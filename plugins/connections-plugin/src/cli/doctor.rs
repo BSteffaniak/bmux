@@ -240,7 +240,7 @@ fn classify_connect(alias: &str, error: &str, relay_ok: Option<bool>) -> (Failur
 /// What the resolve step found.
 struct Resolved {
     known: crate::known_hosts::KnownHost,
-    host_key: iroh::PublicKey,
+    host_key: bmux_plugin_sdk::rt::quic::PublicKey,
     device: DeviceKey,
     transport: ClientTransport,
 }
@@ -256,7 +256,7 @@ async fn diagnose(
     let relay_ok = relay(&resolved.transport, &endpoint, timeout, report).await;
     let connection = handshake(&resolved, &endpoint, relay_ok, timeout, report).await?;
     let result = admit_and_call(&resolved, &connection, timeout, report).await;
-    connection.close(close::DONE.into(), b"doctor done");
+    connection.close(close::DONE, b"doctor done");
     result
 }
 
@@ -282,7 +282,10 @@ fn resolve(
             return Err(report.fail("resolve", started, Failure::Failed, format!("{error:#}")));
         }
     };
-    let Ok(host_key) = known.host_key.parse::<iroh::PublicKey>() else {
+    let Ok(host_key) = known
+        .host_key
+        .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
+    else {
         return Err(report.fail(
             "resolve",
             started,
@@ -320,7 +323,7 @@ fn resolve(
 async fn bind(
     resolved: &Resolved,
     report: &mut Report,
-) -> std::result::Result<iroh::Endpoint, Stop> {
+) -> std::result::Result<bmux_plugin_sdk::rt::quic::Endpoint, Stop> {
     let started = Instant::now();
     let manager = ConnectionManager::shared(resolved.device.secret(), &resolved.transport);
     let endpoint = match manager.endpoint().await {
@@ -344,7 +347,7 @@ async fn bind(
 /// relays are disabled.
 async fn relay(
     transport: &ClientTransport,
-    endpoint: &iroh::Endpoint,
+    endpoint: &bmux_plugin_sdk::rt::quic::Endpoint,
     timeout: Duration,
     report: &mut Report,
 ) -> Option<bool> {
@@ -354,7 +357,9 @@ async fn relay(
         return None;
     }
     let wait = RELAY_WAIT.min(timeout);
-    let online = tokio::time::timeout(wait, endpoint.online()).await.is_ok();
+    let online = bmux_plugin_sdk::rt::time::timeout(wait, endpoint.online())
+        .await
+        .is_ok();
     let relay = crate::host::relay_state(endpoint);
     let url = relay.url.unwrap_or_else(|| "none".to_owned());
     if online {
@@ -388,11 +393,11 @@ async fn relay(
 /// process's endpoint as this device).
 async fn handshake(
     resolved: &Resolved,
-    endpoint: &iroh::Endpoint,
+    endpoint: &bmux_plugin_sdk::rt::quic::Endpoint,
     relay_ok: Option<bool>,
     timeout: Duration,
     report: &mut Report,
-) -> std::result::Result<iroh::endpoint::Connection, Stop> {
+) -> std::result::Result<bmux_plugin_sdk::rt::quic::Connection, Stop> {
     let connection = handshake_with(
         resolved,
         endpoint,
@@ -414,7 +419,8 @@ async fn handshake(
     )
     .await;
     if let Err(error) = presented {
-        let _ = tokio::time::timeout(Duration::from_secs(2), connection.closed()).await;
+        let _ =
+            bmux_plugin_sdk::rt::time::timeout(Duration::from_secs(2), connection.closed()).await;
         let alias = report.host.clone();
         let (failure, message) = refusal(&alias, &connection).unwrap_or_else(|| {
             (
@@ -436,12 +442,12 @@ async fn handshake(
 /// `bmux/session/2` is dialed again on `bmux/session/1` as the device.
 async fn handshake_with(
     resolved: &Resolved,
-    endpoint: &iroh::Endpoint,
+    endpoint: &bmux_plugin_sdk::rt::quic::Endpoint,
     alpn: &'static [u8],
     relay_ok: Option<bool>,
     timeout: Duration,
     report: &mut Report,
-) -> std::result::Result<iroh::endpoint::Connection, Stop> {
+) -> std::result::Result<bmux_plugin_sdk::rt::quic::Connection, Stop> {
     let alias = report.host.clone();
     let known = &resolved.known;
     let deadline = Instant::now() + timeout;
@@ -452,37 +458,34 @@ async fn handshake_with(
             return Err(report.fail("dial", started, Failure::Failed, format!("{error:#}")));
         }
     };
-    let options = iroh::endpoint::ConnectOptions::new().with_transport_config(
-        iroh::endpoint::QuicTransportConfig::builder()
-            .max_idle_timeout(SESSION_IDLE_TIMEOUT.try_into().ok())
-            .build(),
-    );
-    let connecting = match tokio::time::timeout(
-        timeout,
-        endpoint.connect_with_opts(addr, alpn, options),
-    )
-    .await
-    {
-        Ok(Ok(connecting)) => connecting,
-        Ok(Err(error)) => {
-            let (failure, message) = classify_connect(&alias, &format!("{error:#}"), relay_ok);
+    let limits = bmux_plugin_sdk::rt::quic::TransportLimits {
+        max_idle_timeout: Some(SESSION_IDLE_TIMEOUT),
+        ..bmux_plugin_sdk::rt::quic::TransportLimits::default()
+    };
+    // One host operation dials and completes the handshake; a failure names
+    // the stage it stopped in.
+    let connected =
+        bmux_plugin_sdk::rt::time::timeout(timeout, endpoint.connect(&addr, alpn, limits)).await;
+    let connection = match connected {
+        Ok(Ok(connection)) => {
+            report.pass(
+                "dial",
+                started,
+                format!("{} address hint(s)", known.addrs.len()),
+            );
+            connection
+        }
+        Ok(Err(error)) if error.stage == bmux_plugin_sdk::rt::quic::ConnectStage::Dial => {
+            let (failure, message) = classify_connect(&alias, &error.message, relay_ok);
             return Err(report.fail("dial", started, failure, format!("{message} ({error})")));
         }
-        Err(_) => {
-            let (failure, message) = classify_connect(&alias, "timed out", relay_ok);
-            return Err(report.fail("dial", started, failure, message));
-        }
-    };
-    report.pass(
-        "dial",
-        started,
-        format!("{} address hint(s)", known.addrs.len()),
-    );
-    let started = Instant::now();
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    let connection = match tokio::time::timeout(remaining, connecting).await {
-        Ok(Ok(connection)) => connection,
         Ok(Err(error)) => {
+            report.pass(
+                "dial",
+                started,
+                format!("{} address hint(s)", known.addrs.len()),
+            );
+            let started = Instant::now();
             let error = bmux_error::Error::new(error);
             if alpn == SESSION_V2_ALPN && unsupported_protocol(&error) {
                 report.pass(
@@ -525,9 +528,10 @@ async fn handshake_with(
         }
         Err(_) => {
             let (failure, message) = classify_connect(&alias, "timed out", relay_ok);
-            return Err(report.fail("handshake", started, failure, message));
+            return Err(report.fail("dial", started, failure, message));
         }
     };
+    let started = Instant::now();
     let (path, rtt) = path_of(&connection);
     report.path = Some(path);
     report.rtt = rtt;
@@ -543,7 +547,10 @@ async fn handshake_with(
 }
 
 /// The host's refusal of this device, read from the connection's close.
-fn refusal(alias: &str, connection: &iroh::endpoint::Connection) -> Option<(Failure, String)> {
+fn refusal(
+    alias: &str,
+    connection: &bmux_plugin_sdk::rt::quic::Connection,
+) -> Option<(Failure, String)> {
     refused(connection).map(|refused| {
         let failure = if refused.is_revoked() {
             Failure::DeviceRevoked
@@ -560,7 +567,7 @@ fn refusal(alias: &str, connection: &iroh::endpoint::Connection) -> Option<(Fail
 /// step 7, a typed round trip (an observe route every role may call).
 async fn admit_and_call(
     resolved: &Resolved,
-    connection: &iroh::endpoint::Connection,
+    connection: &bmux_plugin_sdk::rt::quic::Connection,
     timeout: Duration,
     report: &mut Report,
 ) -> std::result::Result<(), Stop> {
@@ -582,7 +589,8 @@ async fn admit_and_call(
         Err(error) => {
             // The host closes a refused device's connection right after the
             // handshake; give the close a moment to arrive.
-            let _ = tokio::time::timeout(Duration::from_secs(2), connection.closed()).await;
+            let _ = bmux_plugin_sdk::rt::time::timeout(Duration::from_secs(2), connection.closed())
+                .await;
             let (failure, message) = refusal(&alias, connection).unwrap_or_else(|| {
                 if matches!(
                     error.downcast_ref::<ClientError>(),
@@ -619,7 +627,9 @@ async fn admit_and_call(
             ),
         ),
         Err(error) => {
-            let _ = tokio::time::timeout(Duration::from_millis(500), connection.closed()).await;
+            let _ =
+                bmux_plugin_sdk::rt::time::timeout(Duration::from_millis(500), connection.closed())
+                    .await;
             let (failure, message) = refusal(&alias, connection).unwrap_or_else(|| {
                 (
                     Failure::Failed,
@@ -638,7 +648,7 @@ async fn admit_and_call(
 /// for that move, then report every open path with its RTT. Staying on the relay
 /// is not a failure: the connection works, just with the relay's latency.
 async fn settle_path(
-    connection: &iroh::endpoint::Connection,
+    connection: &bmux_plugin_sdk::rt::quic::Connection,
     timeout: Duration,
     report: &mut Report,
 ) {
@@ -648,7 +658,7 @@ async fn settle_path(
     let mut moved_after = None;
     if initial != "direct" {
         while started.elapsed() < window {
-            tokio::time::sleep(PATH_POLL).await;
+            bmux_plugin_sdk::rt::time::sleep(PATH_POLL).await;
             if path_of(connection).0 == "direct" {
                 moved_after = Some(started.elapsed());
                 break;
@@ -692,7 +702,7 @@ async fn settle_path(
 /// RTT estimate lags on a mostly idle connection; these are measured now.
 async fn latency(
     client: &mut BmuxClient,
-    connection: &iroh::endpoint::Connection,
+    connection: &bmux_plugin_sdk::rt::quic::Connection,
     report: &mut Report,
 ) -> std::result::Result<(), Stop> {
     let alias = report.host.clone();

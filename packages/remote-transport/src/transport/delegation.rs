@@ -17,7 +17,9 @@
 //! host -> device  ACCEPTED, then finish            (or the connection closes)
 //! ```
 use bmux_error::{Context, Result, ensure};
+use bmux_plugin_runtime::rt::{self, quic};
 use std::time::Duration;
+use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// Wire version of the delegation.
 const VERSION: u8 = 1;
@@ -41,12 +43,12 @@ pub const RECEIVE_TIMEOUT: Duration = Duration::from_secs(3);
 /// The device key vouching for one connection's endpoint key, to one host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delegation {
-    pub device: iroh::PublicKey,
-    signature: iroh::Signature,
+    pub device: quic::PublicKey,
+    signature: quic::Signature,
 }
 
 /// What the device key signs: the host and the connection's endpoint key.
-fn message(host: &iroh::PublicKey, endpoint: &iroh::PublicKey) -> Vec<u8> {
+fn message(host: &quic::PublicKey, endpoint: &quic::PublicKey) -> Vec<u8> {
     let mut message = Vec::with_capacity(DOMAIN.len() + 64);
     message.extend_from_slice(DOMAIN);
     message.extend_from_slice(host.as_bytes());
@@ -58,9 +60,9 @@ impl Delegation {
     /// `device` vouching for `endpoint` to `host`.
     #[must_use]
     pub fn sign(
-        device: &iroh::SecretKey,
-        host: &iroh::PublicKey,
-        endpoint: &iroh::PublicKey,
+        device: &quic::SecretKey,
+        host: &quic::PublicKey,
+        endpoint: &quic::PublicKey,
     ) -> Self {
         Self {
             device: device.public(),
@@ -75,9 +77,9 @@ impl Delegation {
     /// Fails when the signature does not check.
     pub fn verify(
         &self,
-        host: &iroh::PublicKey,
-        endpoint: &iroh::PublicKey,
-    ) -> Result<iroh::PublicKey> {
+        host: &quic::PublicKey,
+        endpoint: &quic::PublicKey,
+    ) -> Result<quic::PublicKey> {
         self.device
             .verify(&message(host, endpoint), &self.signature)
             .map_err(|_| bmux_error::err!("invalid session delegation"))?;
@@ -105,9 +107,9 @@ impl Delegation {
         let mut signature = [0; 64];
         signature.copy_from_slice(&bytes[33..]);
         Ok(Self {
-            device: iroh::PublicKey::from_bytes(&device)
+            device: quic::PublicKey::from_bytes(&device)
                 .map_err(|_| bmux_error::err!("invalid session delegation"))?,
-            signature: iroh::Signature::from_bytes(&signature),
+            signature: quic::Signature::from_bytes(&signature),
         })
     }
 }
@@ -119,10 +121,10 @@ impl Delegation {
 /// Fails when the stream fails or the host closes the connection instead of
 /// admitting it (the caller reads the refusal from the close).
 pub async fn present(
-    connection: &iroh::endpoint::Connection,
-    device: &iroh::SecretKey,
-    host: &iroh::PublicKey,
-    endpoint: &iroh::PublicKey,
+    connection: &quic::Connection,
+    device: &quic::SecretKey,
+    host: &quic::PublicKey,
+    endpoint: &quic::PublicKey,
 ) -> Result<()> {
     let exchange = async {
         let (mut send, mut recv) = connection.open_bi().await?;
@@ -135,7 +137,7 @@ pub async fn present(
         ensure!(answer == [ACCEPTED], "the host did not admit the session");
         Ok(())
     };
-    tokio::time::timeout(ADMISSION_TIMEOUT, exchange)
+    rt::time::timeout(ADMISSION_TIMEOUT, exchange)
         .await
         .context("the host did not admit the session in time")?
 }
@@ -146,9 +148,9 @@ pub async fn present(
 /// # Errors
 /// Fails on a missing, malformed, or forged delegation.
 pub async fn receive(
-    connection: &iroh::endpoint::Connection,
-    host: &iroh::PublicKey,
-) -> Result<(iroh::PublicKey, iroh::endpoint::SendStream)> {
+    connection: &quic::Connection,
+    host: &quic::PublicKey,
+) -> Result<(quic::PublicKey, quic::SendStream)> {
     let exchange = async {
         let (send, mut recv) = connection.accept_bi().await?;
         let mut bytes = [0; LENGTH];
@@ -159,13 +161,13 @@ pub async fn receive(
         let device = Delegation::decode(&bytes)?.verify(host, &connection.remote_id())?;
         Ok((device, send))
     };
-    tokio::time::timeout(RECEIVE_TIMEOUT, exchange)
+    rt::time::timeout(RECEIVE_TIMEOUT, exchange)
         .await
         .context("session delegation timed out")?
 }
 
 /// Tell an admitted device so (the stream from [`receive`]).
-pub async fn admit(mut send: iroh::endpoint::SendStream) {
+pub async fn admit(mut send: quic::SendStream) {
     if send.write_all(&[ACCEPTED]).await.is_ok() {
         let _ = send.finish();
     }
@@ -177,29 +179,29 @@ mod tests {
 
     #[test]
     fn a_delegation_checks_only_for_its_host_and_endpoint() {
-        let device = iroh::SecretKey::generate();
-        let host = iroh::SecretKey::generate().public();
-        let endpoint = iroh::SecretKey::generate().public();
+        let device = quic::SecretKey::generate();
+        let host = quic::SecretKey::generate().public();
+        let endpoint = quic::SecretKey::generate().public();
         let delegation = Delegation::sign(&device, &host, &endpoint);
         let decoded = Delegation::decode(&delegation.encode()).unwrap();
         assert_eq!(decoded, delegation);
         assert_eq!(decoded.verify(&host, &endpoint).unwrap(), device.public());
-        let other = iroh::SecretKey::generate().public();
+        let other = quic::SecretKey::generate().public();
         assert!(decoded.verify(&other, &endpoint).is_err(), "another host");
         assert!(decoded.verify(&host, &other).is_err(), "another endpoint");
     }
 
     #[test]
     fn a_tampered_or_unknown_delegation_is_rejected() {
-        let device = iroh::SecretKey::generate();
-        let host = iroh::SecretKey::generate().public();
-        let endpoint = iroh::SecretKey::generate().public();
+        let device = quic::SecretKey::generate();
+        let host = quic::SecretKey::generate().public();
+        let endpoint = quic::SecretKey::generate().public();
         let mut bytes = Delegation::sign(&device, &host, &endpoint).encode();
         bytes[0] = 2;
         assert!(Delegation::decode(&bytes).is_err(), "unknown version");
         bytes[0] = VERSION;
         // Claim another device for the same signature.
-        let impostor = iroh::SecretKey::generate().public();
+        let impostor = quic::SecretKey::generate().public();
         bytes[1..33].copy_from_slice(impostor.as_bytes());
         assert!(
             Delegation::decode(&bytes)

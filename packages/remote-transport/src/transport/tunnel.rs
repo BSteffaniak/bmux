@@ -13,9 +13,10 @@
 //! connection that closes.
 use super::forward::ForwardStream;
 use bmux_error::{Context, Result};
+use bmux_plugin_runtime::rt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
-use tokio::io::AsyncReadExt as _;
+use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 /// Bytes of the token a connection must send first.
 pub const TOKEN_LEN: usize = 16;
@@ -38,8 +39,9 @@ pub struct Offer {
 ///
 /// # Errors
 ///
-/// Fails when no loopback port can be bound or no secure randomness is
-/// available for the token.
+/// Fails when no loopback port can be bound (the calling scope needs the
+/// `tcp-listen` host IO grant) or no secure randomness is available for the
+/// token.
 pub async fn offer(
     stream: ForwardStream,
     wait: Duration,
@@ -47,7 +49,7 @@ pub async fn offer(
     let mut token = [0; TOKEN_LEN];
     switchy_random::os_fill_bytes(&mut token)
         .map_err(|_| bmux_error::err!("no secure randomness for a tunnel token"))?;
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+    let listener = rt::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .context("bind a loopback tunnel port")?;
     let address = listener.local_addr()?;
@@ -60,21 +62,21 @@ pub async fn offer(
 }
 
 async fn relay<S>(
-    listener: tokio::net::TcpListener,
-    mut stream: S,
+    listener: rt::net::TcpListener,
+    stream: S,
     token: [u8; TOKEN_LEN],
     wait: Duration,
 ) -> Result<()>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin,
 {
-    let deadline = tokio::time::Instant::now() + wait;
+    let deadline = rt::time::Instant::now() + wait;
     let mut client = loop {
-        let (mut client, _) = tokio::time::timeout_at(deadline, listener.accept())
+        let (mut client, _) = rt::time::timeout_at(deadline, listener.accept())
             .await
             .context("nobody connected to the tunnel")??;
         let mut sent = [0; TOKEN_LEN];
-        let read = tokio::time::timeout(TOKEN_WAIT, client.read_exact(&mut sent)).await;
+        let read = rt::time::timeout(TOKEN_WAIT, client.read_exact(&mut sent)).await;
         // Compare every byte, so timing says nothing about a wrong token.
         let matches = sent
             .iter()
@@ -89,16 +91,41 @@ where
     };
     // The port served its one connection.
     drop(listener);
-    tokio::io::copy_bidirectional(&mut client, &mut stream)
-        .await
-        .context("tunnel")?;
-    Ok(())
+    join(&mut client, stream).await.context("tunnel")
+}
+
+/// Copy both ways between `client` and `stream` until both directions
+/// ended; finishing one direction shuts down writing on the other side.
+async fn join<S>(client: &mut rt::net::TcpStream, stream: S) -> std::io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut from_client, mut to_client) = switchy_async::io::split(client);
+    let (mut from_stream, mut to_stream) = switchy_async::io::split(stream);
+    let outbound = async {
+        switchy_async::io::copy(&mut from_client, &mut to_stream).await?;
+        to_stream.shutdown().await
+    };
+    let inbound = async {
+        switchy_async::io::copy(&mut from_stream, &mut to_client).await?;
+        to_client.shutdown().await
+    };
+    switchy_async::try_join!(outbound, inbound).map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncWriteExt as _;
+    use bmux_plugin_runtime::rt::io::{HostIo, HostIoSet};
+
+    /// Bind a loopback listener in a scope granted `tcp-listen`.
+    async fn bind_loopback() -> rt::net::TcpListener {
+        bmux_plugin_runtime::background::BackgroundTasks::new()
+            .with_host_io(HostIoSet::NONE.with(HostIo::TcpListen))
+            .scoped(rt::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
+            .await
+            .unwrap()
+    }
 
     /// A forward stream's stand-in: the far half of an in-memory pipe, joined
     /// the way [`ForwardStream`] joins a QUIC stream's halves.
@@ -106,9 +133,7 @@ mod tests {
         wait: Duration,
     ) -> (Offer, tokio::task::JoinHandle<()>, tokio::io::DuplexStream) {
         let (near, far) = tokio::io::duplex(1024);
-        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap();
+        let listener = bind_loopback().await;
         let address = listener.local_addr().unwrap();
         let token = [7; TOKEN_LEN];
         let task = tokio::spawn(async move {

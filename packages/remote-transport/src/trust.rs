@@ -64,7 +64,7 @@ pub enum TrustChange {
 pub struct TrustStore {
     database: Database,
     devices: RwLock<BTreeMap<String, Device>>,
-    events: tokio::sync::broadcast::Sender<TrustChange>,
+    events: switchy_async::sync::broadcast::Sender<TrustChange>,
 }
 
 #[must_use]
@@ -115,7 +115,7 @@ impl TrustStore {
                 devices.insert(device.key.clone(), device);
             }
         }
-        let (events, _) = tokio::sync::broadcast::channel(EVENT_CAPACITY);
+        let (events, _) = switchy_async::sync::broadcast::channel(EVENT_CAPACITY);
         Ok(Self {
             database,
             devices: RwLock::new(devices),
@@ -123,7 +123,7 @@ impl TrustStore {
         })
     }
 
-    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<TrustChange> {
+    pub fn subscribe(&self) -> switchy_async::sync::broadcast::Receiver<TrustChange> {
         self.events.subscribe()
     }
 
@@ -410,7 +410,9 @@ mod tests {
     use super::*;
 
     fn key(n: u8) -> String {
-        iroh::SecretKey::from_bytes(&[n; 32]).public().to_string()
+        bmux_plugin_runtime::rt::quic::SecretKey::from_bytes(&[n; 32])
+            .public()
+            .to_string()
     }
 
     #[test]

@@ -13,9 +13,9 @@ use crate::link::Secret;
 use crate::trust::Role;
 use bmux_error::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use switchy_digest::Sha256;
 use switchy_uuid::Uuid;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const VERSION: u32 = 1;
 pub const MAX_FRAME: usize = 4_096;
@@ -92,8 +92,8 @@ const fn role_byte(role: Role) -> u8 {
 /// Binds the host key, device key, secret, requested role and protocol version.
 #[must_use]
 pub fn transcript(
-    host_key: &iroh::PublicKey,
-    device_key: &iroh::PublicKey,
+    host_key: &bmux_plugin_runtime::rt::quic::PublicKey,
+    device_key: &bmux_plugin_runtime::rt::quic::PublicKey,
     secret: &Secret,
     role: Role,
 ) -> [u8; 32] {
@@ -206,8 +206,8 @@ pub async fn read_frame<T: for<'de> Deserialize<'de>>(
 mod tests {
     use super::*;
 
-    fn key(n: u8) -> iroh::PublicKey {
-        iroh::SecretKey::from_bytes(&[n; 32]).public()
+    fn key(n: u8) -> bmux_plugin_runtime::rt::quic::PublicKey {
+        bmux_plugin_runtime::rt::quic::SecretKey::from_bytes(&[n; 32]).public()
     }
 
     #[test]

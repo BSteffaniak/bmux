@@ -11,8 +11,6 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-# Tokio's runtime (switchy_async's Tokio backend), which this crate's Tokio-based libraries
-# need; it takes precedence over the native runtime in any build that links this crate.
 bmux_client = { workspace = true }
 bmux_config = { workspace = true }
 bmux_connections_admin = { workspace = true }
@@ -22,28 +20,23 @@ bmux_ipc = { workspace = true }
 bmux_permissions_plugin_api = { workspace = true }
 bmux_plugin = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
-bmux_plugin_sdk = { workspace = true }
+bmux_plugin_sdk = { workspace = true, features = ["quic"] }
 bmux_remote_transport = { workspace = true }
 bmux_toml = { workspace = true }
 clap = { workspace = true, features = ["derive", "std", "help", "usage"] }
-iroh = { workspace = true, features = ["unstable-net-report"] }
 libc = { workspace = true }
 qrcode = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
-switchy_async = { workspace = true, features = ["tokio"] }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "sync",
+    "util",
+] }
 switchy_digest = { workspace = true }
 switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native"] }
-tokio = { workspace = true, features = [
-    "io-util",
-    "macros",
-    "net",
-    "rt",
-    "rt-multi-thread",
-    "sync",
-    "time",
-] }
 url = { workspace = true, features = ["std"] }
 
 [features]
@@ -69,9 +62,6 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-switchy_fs = { workspace = true, features = ["std"] }
-tokio      = { workspace = true, features = ["macros", "rt-multi-thread"] }
-
-[package.metadata.cargo-machete]
-# switchy_async is linked only to select its Tokio backend (see [dependencies]).
-ignored = ["switchy_async"]
+bmux_plugin_runtime = { workspace = true }
+switchy_fs          = { workspace = true, features = ["std"] }
+tokio               = { workspace = true, features = ["macros", "rt-multi-thread"] }

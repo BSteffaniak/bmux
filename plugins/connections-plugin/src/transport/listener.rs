@@ -15,16 +15,17 @@ use crate::audit::{Event as AuditEvent, Kind as AuditKind, RefusalLimiter};
 use crate::pairing::protocol::{self, DeviceMessage, HostMessage, Refusal};
 use crate::pairing::{Decision, Sessions};
 use crate::trust::{DeviceState, TrustChange, TrustStore};
-use bmux_error::{Context, Result};
+use bmux_error::Result;
 use bmux_plugin::stream_admission::{
-    StreamAdmissionBinding, StreamIngressError, StreamIngressHandle, StreamRevocation,
+    IngressPort, StreamAdmissionBinding, StreamIngressError, StreamRevocation,
 };
+use bmux_plugin_sdk::rt::{self, quic};
 use bmux_remote_transport::transport::forward;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use switchy_async::sync::{Semaphore, broadcast, watch};
 use switchy_uuid::Uuid;
-use tokio::task::JoinSet;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Live session connections, every device together.
@@ -55,16 +56,16 @@ const RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
 /// bounded number of bidirectional ones, and a bounded receive window, so a
 /// peer (paired or, during a pairing window, not) cannot make the host buffer
 /// without bound.
-fn host_transport() -> iroh::endpoint::QuicTransportConfig {
-    use iroh::endpoint::VarInt;
-    iroh::endpoint::QuicTransportConfig::builder()
+const fn host_transport() -> quic::TransportLimits {
+    quic::TransportLimits {
+        max_idle_timeout: None,
         // One more for the `bmux/session/2` delegation stream: QUIC announces
         // its freed slot only once more streams have closed (an eighth of the
         // limit), so without it the delegation would hold one of the 32.
-        .max_concurrent_bidi_streams(VarInt::from_u32(MAX_STREAMS_PER_CONNECTION + 1))
-        .max_concurrent_uni_streams(VarInt::from_u32(0))
-        .receive_window(VarInt::from_u32(RECEIVE_WINDOW))
-        .build()
+        max_concurrent_bidi_streams: Some(MAX_STREAMS_PER_CONNECTION + 1),
+        max_concurrent_uni_streams: Some(0),
+        receive_window: Some(RECEIVE_WINDOW),
+    }
 }
 
 #[derive(Debug)]
@@ -87,9 +88,9 @@ impl std::error::Error for BindFailure {
 pub struct ListenerContext {
     pub trust: Arc<TrustStore>,
     pub sessions: Arc<Sessions>,
-    pub ingress: StreamIngressHandle,
+    pub ingress: IngressPort,
     /// The host key; pairing transcripts bind it.
-    pub host_key: iroh::PublicKey,
+    pub host_key: quic::PublicKey,
     /// Bounds refusals written to the audit log.
     pub refusals: Arc<RefusalLimiter>,
     /// What forward targets mean on this host; `bmux/forward/1` is offered
@@ -100,16 +101,15 @@ pub struct ListenerContext {
 /// Append `event` to the audit log off the runtime workers (a redb commit).
 fn audit(trust: &Arc<TrustStore>, event: AuditEvent) {
     let trust = Arc::clone(trust);
-    drop(bmux_plugin_sdk::rt::spawn_blocking_named(
-        "remote-audit",
-        move || trust.record(&event),
-    ));
+    drop(rt::spawn_blocking_named("remote-audit", move || {
+        trust.record(&event);
+    }));
 }
 
 struct LiveConnection {
     device_key: String,
     device_name: String,
-    connection: iroh::endpoint::Connection,
+    connection: quic::Connection,
     revocation: StreamRevocation,
     since: Instant,
 }
@@ -161,7 +161,7 @@ impl LiveRegistry {
         for id in &ids {
             if let Some(live) = connections.remove(id) {
                 live.revocation.revoke();
-                live.connection.close(code.into(), reason);
+                live.connection.close(code, reason);
             }
         }
         ids.len()
@@ -184,7 +184,7 @@ impl LiveRegistry {
     fn revoke_all(&self, code: u32, reason: &'static [u8]) {
         for (_, live) in self.lock().drain() {
             live.revocation.revoke();
-            live.connection.close(code.into(), reason);
+            live.connection.close(code, reason);
         }
     }
 
@@ -210,27 +210,29 @@ impl LiveRegistry {
 }
 
 pub struct Listener {
-    endpoint: iroh::Endpoint,
+    endpoint: quic::Endpoint,
     forwarding: bool,
     live: Arc<LiveRegistry>,
-    stop: tokio::sync::watch::Sender<bool>,
-    tasks: Option<bmux_plugin_sdk::rt::JoinHandle<()>>,
+    stop: watch::Sender<bool>,
+    tasks: Option<rt::JoinHandle<()>>,
 }
 
 impl Listener {
-    /// Bind and start accepting. `builder` carries the host key.
-    pub async fn start(builder: iroh::endpoint::Builder, context: ListenerContext) -> Result<Self> {
+    /// Bind and start accepting. `config` carries the host key.
+    pub async fn start(config: quic::EndpointConfig, context: ListenerContext) -> Result<Self> {
         let forwarding = context.forward.is_some();
-        let endpoint = builder
-            .alpns(alpns(forwarding, false))
-            .transport_config(host_transport())
-            .bind()
+        let config = quic::EndpointConfig {
+            alpns: alpns(forwarding, false),
+            transport: host_transport(),
+            ..config
+        };
+        let endpoint = quic::Endpoint::bind(&config)
             .await
             .map_err(|error| BindFailure(bmux_error::Error::new(error)))?;
         let live = Arc::new(LiveRegistry::default());
-        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let (stop, stopped) = watch::channel(false);
         // On the host runtime, in the activation scope when started from it.
-        let tasks = bmux_plugin_sdk::rt::spawn_named(
+        let tasks = rt::spawn_named(
             "remote-listener",
             run(endpoint.clone(), context, Arc::clone(&live), stopped),
         );
@@ -243,7 +245,7 @@ impl Listener {
         })
     }
 
-    pub const fn endpoint(&self) -> &iroh::Endpoint {
+    pub const fn endpoint(&self) -> &quic::Endpoint {
         &self.endpoint
     }
 
@@ -253,7 +255,9 @@ impl Listener {
 
     /// Accept `bmux/pair/1` only while a pairing session is open.
     pub fn set_pairing(&self, open: bool) {
-        self.endpoint.set_alpns(alpns(self.forwarding, open));
+        if let Err(error) = self.endpoint.set_alpns(alpns(self.forwarding, open)) {
+            switchy_log::warn!(error = %error, "connections.listener.alpns_failed");
+        }
     }
 
     /// Close every connection and the endpoint.
@@ -283,16 +287,16 @@ impl Drop for Listener {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Source {
     Ip(std::net::IpAddr),
-    Relayed(iroh::EndpointId),
+    Relayed([u8; 32]),
     Other,
 }
 
 impl Source {
-    fn of(incoming: &iroh::endpoint::Incoming) -> Self {
+    const fn of(incoming: &quic::Incoming) -> Self {
         match incoming.remote_addr() {
-            iroh::endpoint::IncomingAddr::Ip(addr) => Self::Ip(addr.ip()),
-            iroh::endpoint::IncomingAddr::Relay { endpoint_id, .. } => Self::Relayed(endpoint_id),
-            _ => Self::Other,
+            quic::IncomingAddr::Ip { addr } => Self::Ip(addr.ip()),
+            quic::IncomingAddr::Relay { endpoint_id } => Self::Relayed(*endpoint_id),
+            quic::IncomingAddr::Other => Self::Other,
         }
     }
 }
@@ -349,72 +353,40 @@ impl Drop for HandshakeSlot {
     }
 }
 
-/// One remote stream holding a share of [`MAX_REMOTE_STREAMS`] until the
-/// server drops it.
-struct CountedStream<S> {
-    inner: S,
-    _permit: tokio::sync::OwnedSemaphorePermit,
-}
-
-impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for CountedStream<S> {
-    fn poll_read(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
-    }
-}
-
-impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for CountedStream<S> {
-    fn poll_write(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-    fn poll_flush(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
-    }
-    fn poll_shutdown(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
 /// Limits shared by every connection of one listener.
 #[derive(Clone)]
 struct Limits {
-    pairing: Arc<tokio::sync::Semaphore>,
+    pairing: Arc<Semaphore>,
     /// Live connections, session and forward together.
-    sessions: Arc<tokio::sync::Semaphore>,
-    streams: Arc<tokio::sync::Semaphore>,
-    forwards: Arc<tokio::sync::Semaphore>,
+    sessions: Arc<Semaphore>,
+    streams: Arc<Semaphore>,
+    forwards: Arc<Semaphore>,
 }
 
+// The connection slot permit is held across loop turns by design: it is
+// taken before accepting and handed to the accepted connection's task.
+#[allow(clippy::significant_drop_tightening)]
 async fn run(
-    endpoint: iroh::Endpoint,
+    endpoint: quic::Endpoint,
     context: ListenerContext,
     live: Arc<LiveRegistry>,
-    mut stopped: tokio::sync::watch::Receiver<bool>,
+    mut stopped: watch::Receiver<bool>,
 ) {
     let mut changes = context.trust.subscribe();
     let limits = Limits {
-        pairing: Arc::new(tokio::sync::Semaphore::new(MAX_PAIRING_CONNECTIONS)),
-        sessions: Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)),
-        streams: Arc::new(tokio::sync::Semaphore::new(MAX_REMOTE_STREAMS)),
-        forwards: Arc::new(tokio::sync::Semaphore::new(MAX_FORWARD_STREAMS)),
+        pairing: Arc::new(Semaphore::new(MAX_PAIRING_CONNECTIONS)),
+        sessions: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+        streams: Arc::new(Semaphore::new(MAX_REMOTE_STREAMS)),
+        forwards: Arc::new(Semaphore::new(MAX_FORWARD_STREAMS)),
     };
     let handshakes = Arc::new(Handshakes::default());
-    let mut connections = JoinSet::new();
+    // Connection tasks, live and handshaking together: accepting waits for
+    // a slot, so a full listener leaves incoming connections queued in QUIC.
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS + MAX_HANDSHAKES));
+    let mut slot = None;
+    let mut connections: Vec<rt::JoinHandle<()>> = Vec::new();
     loop {
-        tokio::select! {
+        switchy_async::select! {
             _ = stopped.changed() => break,
             change = changes.recv() => match change {
                 Ok(TrustChange::Revoked { key }) => {
@@ -423,43 +395,53 @@ async fn run(
                 // A role change applies to every later request through the
                 // authorizer; the connection keeps running.
                 Ok(TrustChange::RoleChanged { .. } | TrustChange::Activated { .. }) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                Err(broadcast::error::RecvError::Lagged(_)) => {
                     live.revalidate(&context.trust);
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                Err(broadcast::error::RecvError::Closed) => break,
             },
-            incoming = endpoint.accept(), if connections.len() < MAX_CONNECTIONS + MAX_HANDSHAKES => {
-                let Some(incoming) = incoming else { break };
+            acquired = Arc::clone(&slots).acquire_owned(), if slot.is_none() => {
+                slot = acquired.ok();
+            }
+            incoming = endpoint.accept(), if slot.is_some() => {
+                let Ok(Some(incoming)) = incoming else { break };
                 // Refusing costs one packet; a stalled handshake would hold a slot.
-                let Some(slot) = handshakes.admit(Source::of(&incoming)) else {
+                let Some(handshake) = handshakes.admit(Source::of(&incoming)) else {
                     incoming.refuse();
                     continue;
                 };
+                let held = slot.take();
                 let context = context.clone();
                 let live = Arc::clone(&live);
                 let limits = limits.clone();
                 let stopped = stopped.clone();
-                connections.spawn(async move {
-                    let _ = accept(incoming, slot, context, live, limits, stopped).await;
-                });
+                connections.retain(|task| !task.is_finished());
+                connections.push(rt::spawn_named("remote-connection", async move {
+                    let _ = accept(incoming, handshake, context, live, limits, stopped).await;
+                    drop(held);
+                }));
             }
-            _ = connections.join_next(), if !connections.is_empty() => {}
         }
     }
-    connections.shutdown().await;
+    for task in &connections {
+        task.abort();
+    }
+    for task in connections {
+        let _ = task.await;
+    }
 }
 
 async fn accept(
-    incoming: iroh::endpoint::Incoming,
+    incoming: quic::Incoming,
     handshake: HandshakeSlot,
     context: ListenerContext,
     live: Arc<LiveRegistry>,
     limits: Limits,
-    stopped: tokio::sync::watch::Receiver<bool>,
+    stopped: watch::Receiver<bool>,
 ) -> Result<()> {
-    let connection = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming)
+    let connection = rt::time::timeout(HANDSHAKE_TIMEOUT, incoming.accept())
         .await
-        .context("handshake timed out")??;
+        .map_err(|_| bmux_error::err!("handshake timed out"))??;
     let alpn = connection.alpn().to_vec();
     if alpn == SESSION_ALPN || alpn == SESSION_V2_ALPN {
         // The delegation is part of the handshake: an unproven peer holds a
@@ -469,7 +451,7 @@ async fn accept(
                 Ok((device, answer)) => (device, Some(answer)),
                 Err(error) => {
                     switchy_log::debug!(error = %format!("{error:#}"), "connections.session.delegation_refused");
-                    connection.close(close::NOT_PAIRED.into(), b"invalid session delegation");
+                    connection.close(close::NOT_PAIRED, b"invalid session delegation");
                     return Ok(());
                 }
             }
@@ -478,7 +460,7 @@ async fn accept(
         };
         drop(handshake);
         let Ok(_slot) = limits.sessions.try_acquire() else {
-            connection.close(close::BUSY.into(), b"too many connections");
+            connection.close(close::BUSY, b"too many connections");
             return Ok(());
         };
         serve_session(
@@ -499,13 +481,13 @@ async fn accept(
             Ok(admission) => admission,
             Err(error) => {
                 switchy_log::debug!(error = %format!("{error:#}"), "connections.forward.delegation_refused");
-                connection.close(close::NOT_PAIRED.into(), b"invalid session delegation");
+                connection.close(close::NOT_PAIRED, b"invalid session delegation");
                 return Ok(());
             }
         };
         drop(handshake);
         let Ok(_slot) = limits.sessions.try_acquire() else {
-            connection.close(close::BUSY.into(), b"too many connections");
+            connection.close(close::BUSY, b"too many connections");
             return Ok(());
         };
         serve_forward(
@@ -521,19 +503,19 @@ async fn accept(
     } else if alpn == PAIR_ALPN {
         drop(handshake);
         let Ok(_slot) = limits.pairing.try_acquire() else {
-            connection.close(close::NO_PAIRING.into(), b"too many pairing connections");
+            connection.close(close::NO_PAIRING, b"too many pairing connections");
             return Ok(());
         };
         if !context.sessions.is_open() {
-            connection.close(close::NO_PAIRING.into(), b"no pairing session");
+            connection.close(close::NO_PAIRING, b"no pairing session");
             return Ok(());
         }
         let result = serve_pairing(&connection, &context).await;
-        connection.close(close::DONE.into(), b"pairing done");
+        connection.close(close::DONE, b"pairing done");
         result?;
     } else {
         drop(handshake);
-        connection.close(close::NOT_PAIRED.into(), b"unsupported protocol");
+        connection.close(close::NOT_PAIRED, b"unsupported protocol");
     }
     Ok(())
 }
@@ -541,15 +523,15 @@ async fn accept(
 /// Close the connection of a key that is not an active device. A revoked
 /// device learns that it was revoked (it knows its own key); any other key is
 /// simply not paired.
-fn refuse(connection: &iroh::endpoint::Connection, context: &ListenerContext, device_key: &str) {
+fn refuse(connection: &quic::Connection, context: &ListenerContext, device_key: &str) {
     let known = context.trust.get(device_key);
     let revoked = known
         .as_ref()
         .is_some_and(|device| device.state == DeviceState::Revoked);
     if revoked {
-        connection.close(close::REVOKED.into(), b"device revoked");
+        connection.close(close::REVOKED, b"device revoked");
     } else {
-        connection.close(close::NOT_PAIRED.into(), b"device not paired");
+        connection.close(close::NOT_PAIRED, b"device not paired");
     }
     if context.refusals.admit() {
         let event = known.as_ref().map_or_else(
@@ -572,12 +554,12 @@ fn refuse(connection: &iroh::endpoint::Connection, context: &ListenerContext, de
 /// Serve a session connection from `device` (its endpoint key, or the device
 /// that vouched for it, to be told on `answer` once admitted).
 async fn serve_session(
-    connection: iroh::endpoint::Connection,
-    (device, answer): (iroh::PublicKey, Option<iroh::endpoint::SendStream>),
+    connection: quic::Connection,
+    (device, answer): (quic::PublicKey, Option<quic::SendStream>),
     context: &ListenerContext,
     live: &Arc<LiveRegistry>,
-    streams: &Arc<tokio::sync::Semaphore>,
-    mut stopped: tokio::sync::watch::Receiver<bool>,
+    streams: &Arc<Semaphore>,
+    mut stopped: watch::Receiver<bool>,
 ) {
     let device_key = device.to_string();
     // The only check before bmux bytes: the TLS-proven key, or the key that
@@ -586,11 +568,15 @@ async fn serve_session(
         refuse(&connection, context, &device_key);
         return;
     };
+    let connection_id = Uuid::new_v4();
+    let Ok(binding) = context.ingress.bind(principal, connection_id).await else {
+        connection.close(close::STOPPING, b"server unavailable");
+        return;
+    };
+    let revocation = binding.revocation();
     if let Some(answer) = answer {
         delegation::admit(answer).await;
     }
-    let connection_id = Uuid::new_v4();
-    let (binding, revocation) = StreamAdmissionBinding::new(principal, connection_id);
     let device = context.trust.get(&device_key);
     let device_name = device
         .as_ref()
@@ -628,28 +614,25 @@ async fn serve_session(
     {
         let trust = Arc::clone(&context.trust);
         let key = device_key.clone();
-        drop(bmux_plugin_sdk::rt::spawn_blocking_named(
-            "remote-device-touch",
-            move || trust.touch(&key),
-        ));
+        drop(rt::spawn_blocking_named("remote-device-touch", move || {
+            trust.touch(&key);
+        }));
     }
     loop {
-        tokio::select! {
+        switchy_async::select! {
             _ = stopped.changed() => break,
             () = binding.revoked() => break,
             stream = connection.accept_bi() => {
                 let Ok((mut send, mut recv)) = stream else { break };
                 let Ok(permit) = Arc::clone(streams).try_acquire_owned() else {
                     // Too many remote streams: refuse this one, keep the connection.
-                    let _ = send.reset(close::BUSY.into());
-                    let _ = recv.stop(close::BUSY.into());
+                    let _ = send.reset(close::BUSY);
+                    let _ = recv.stop(close::BUSY);
                     continue;
                 };
-                let stream = bmux_ipc::transport::ErasedIpcStream::new(Box::new(CountedStream {
-                    inner: tokio::io::join(recv, send),
-                    _permit: permit,
-                }));
-                match context.ingress.accept(stream, Arc::clone(&binding)) {
+                let Ok(stream) = quic::hand_off(send, recv) else { break };
+                // The permit is held until the server releases the stream.
+                match binding.admit(stream, permit).await {
                     // A full server refuses this stream (it is dropped); others go on.
                     Ok(()) | Err(StreamIngressError::AtCapacity) => {}
                     Err(StreamIngressError::Revoked | StreamIngressError::Unavailable) => break,
@@ -674,7 +657,7 @@ async fn serve_session(
         } else {
             close::STOPPING
         };
-        connection.close(code.into(), b"closed");
+        connection.close(code, b"closed");
     }
     audit(
         &context.trust,
@@ -688,13 +671,13 @@ async fn serve_session(
 /// resolver names, until the connection closes, the device is revoked, or
 /// hosting stops.
 async fn serve_forward(
-    connection: iroh::endpoint::Connection,
-    (device, answer): (iroh::PublicKey, iroh::endpoint::SendStream),
+    connection: quic::Connection,
+    (device, answer): (quic::PublicKey, quic::SendStream),
     context: &ListenerContext,
     resolver: Arc<dyn forward::Resolver>,
     live: &Arc<LiveRegistry>,
-    forwards: &Arc<tokio::sync::Semaphore>,
-    mut stopped: tokio::sync::watch::Receiver<bool>,
+    forwards: &Arc<Semaphore>,
+    mut stopped: watch::Receiver<bool>,
 ) {
     let device_key = device.to_string();
     let (Some(principal), Some(device)) = (
@@ -731,13 +714,13 @@ async fn serve_forward(
         live.revoke_device(&device_key, close::REVOKED, b"device revoked");
     }
     let audited = AuditEvent::new(AuditKind::Disconnected).device(&device);
-    tokio::select! {
+    switchy_async::select! {
         () = forward::serve(connection.clone(), device, resolver, Arc::clone(forwards)) => {}
         _ = stopped.changed() => {}
     }
     live.lock().remove(&connection_id);
     if connection.close_reason().is_none() {
-        connection.close(close::STOPPING.into(), b"closed");
+        connection.close(close::STOPPING, b"closed");
     }
     audit(
         &context.trust,
@@ -748,17 +731,14 @@ async fn serve_forward(
     );
 }
 
-async fn serve_pairing(
-    connection: &iroh::endpoint::Connection,
-    context: &ListenerContext,
-) -> Result<()> {
-    let (mut send, mut recv) = tokio::time::timeout(HANDSHAKE_TIMEOUT, connection.accept_bi())
+async fn serve_pairing(connection: &quic::Connection, context: &ListenerContext) -> Result<()> {
+    let (mut send, mut recv) = rt::time::timeout(HANDSHAKE_TIMEOUT, connection.accept_bi())
         .await
-        .context("pairing stream timed out")??;
+        .map_err(|_| bmux_error::err!("pairing stream timed out"))??;
     let hello: DeviceMessage =
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, protocol::read_frame(&mut recv))
+        rt::time::timeout(HANDSHAKE_TIMEOUT, protocol::read_frame(&mut recv))
             .await
-            .context("pairing hello timed out")??;
+            .map_err(|_| bmux_error::err!("pairing hello timed out"))??;
     let submitted = match context
         .sessions
         .submit(&context.host_key, connection.remote_id(), &hello)
@@ -777,10 +757,14 @@ async fn serve_pairing(
         },
     )
     .await?;
-    let deadline = tokio::time::Instant::from_std(submitted.expires_at);
-    let decision = tokio::select! {
+    // The request expires on the session's clock; wait as long on the host's.
+    let deadline = rt::time::Instant::now()
+        + submitted
+            .expires_at
+            .saturating_duration_since(Instant::now());
+    let decision = switchy_async::select! {
         decision = submitted.decision => decision.unwrap_or(Decision::Refused(Refusal::Expired)),
-        () = tokio::time::sleep_until(deadline) => {
+        () = rt::time::sleep_until(deadline) => {
             context.sessions.withdraw(&submitted.request_id);
             Decision::Refused(Refusal::Expired)
         }
@@ -804,7 +788,7 @@ async fn serve_pairing(
     protocol::write_frame(&mut send, &message).await?;
     let _ = send.finish();
     // Let the device read the outcome before the connection closes.
-    let _ = tokio::time::timeout(Duration::from_secs(2), connection.closed()).await;
+    let _ = rt::time::timeout(Duration::from_secs(2), connection.closed()).await;
     Ok(())
 }
 

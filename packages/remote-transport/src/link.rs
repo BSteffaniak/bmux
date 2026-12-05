@@ -34,7 +34,7 @@ impl Secret {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PairingLink {
-    pub host_key: iroh::PublicKey,
+    pub host_key: bmux_plugin_runtime::rt::quic::PublicKey,
     pub secret: Secret,
     pub relay: Option<String>,
     pub addrs: Vec<SocketAddr>,
@@ -149,7 +149,7 @@ impl PairingLink {
             reader.byte()? == VERSION,
             "unsupported pairing link version"
         );
-        let host_key = iroh::PublicKey::from_bytes(&reader.array::<32>()?)
+        let host_key = bmux_plugin_runtime::rt::quic::PublicKey::from_bytes(&reader.array::<32>()?)
             .map_err(|_| bmux_error::err!("pairing link has an invalid host key"))?;
         let secret = Secret(reader.array::<32>()?);
         let relay_len = usize::from(reader.byte()?);
@@ -159,7 +159,7 @@ impl PairingLink {
             let relay = std::str::from_utf8(reader.take(relay_len)?)
                 .map_err(|_| bmux_error::err!("pairing link is damaged"))?;
             relay
-                .parse::<iroh::RelayUrl>()
+                .parse::<bmux_plugin_runtime::rt::quic::RelayUrl>()
                 .map_err(|_| bmux_error::err!("pairing link has an invalid relay"))?;
             Some(relay.to_owned())
         };
@@ -208,7 +208,7 @@ mod tests {
 
     fn link() -> PairingLink {
         PairingLink {
-            host_key: iroh::SecretKey::from_bytes(&[3; 32]).public(),
+            host_key: bmux_plugin_runtime::rt::quic::SecretKey::from_bytes(&[3; 32]).public(),
             secret: Secret([7; 32]),
             relay: Some("https://relay.example/".into()),
             addrs: vec![

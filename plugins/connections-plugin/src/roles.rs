@@ -4,7 +4,7 @@ use crate::trust::Role;
 use bmux_error::{Result, ensure};
 use bmux_permissions_plugin_api::remote_role_types::RemoteRole;
 use bmux_permissions_plugin_api::{peer_role_commands, remote_role_commands, remote_role_state};
-use bmux_plugin_sdk::TypedServiceClientError;
+use bmux_plugin_sdk::{PluginCommandError, PluginHostServices};
 use switchy_uuid::Uuid;
 
 /// The grant side of the approval transition.
@@ -33,69 +33,74 @@ const fn from_api(role: RemoteRole) -> Role {
     }
 }
 
-/// Grants through the permissions plugin, from inside a service or lifecycle call.
-pub struct PermissionsGrants<'a, C: bmux_plugin::ServiceCaller + Sync + ?Sized> {
-    pub caller: &'a C,
+/// Grants through the permissions plugin's generated clients, with the host
+/// services of the call or activation they serve.
+///
+/// [`RoleGrants`] is synchronous (the trust store's transitions take it
+/// inside their transaction), so each call waits for its async client call on
+/// the host runtime: only from the blocking pool, never a runtime worker.
+pub struct PermissionsGrants {
+    host: Option<PluginHostServices>,
 }
 
-/// One generated permissions call's future, borrowing the dispatch client.
-type Call<'c, T> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = std::result::Result<T, TypedServiceClientError>> + 'c>,
->;
+impl PermissionsGrants {
+    #[must_use]
+    pub const fn new(host: Option<PluginHostServices>) -> Self {
+        Self { host }
+    }
 
-impl<C: bmux_plugin::ServiceCaller + Sync + ?Sized> PermissionsGrants<'_, C> {
-    /// Complete one generated permissions call from this synchronous entry
-    /// (the service dispatch it rides is synchronous).
-    fn call<T>(
-        &self,
-        call: impl for<'c> FnOnce(
-            &'c mut bmux_plugin::ServiceCallerDispatchClient<'_, C>,
-        ) -> Call<'c, T>,
-    ) -> Result<T> {
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(self.caller);
-        bmux_plugin::block_on_typed_dispatch(call(&mut client))
+    fn call<T, F>(&self, call: impl FnOnce(PluginHostServices) -> F) -> Result<T>
+    where
+        F: std::future::Future<Output = std::result::Result<T, PluginCommandError>>
+            + Send
+            + 'static,
+        T: Send + 'static,
+    {
+        let host = self
+            .host
+            .clone()
+            .ok_or_else(|| bmux_error::err!("permissions plugin unavailable: no host services"))?;
+        crate::host::wait(call(host))?
             .map_err(|error| bmux_error::err!("permissions plugin unavailable: {error}"))
     }
 }
 
-impl<C: bmux_plugin::ServiceCaller + Sync + ?Sized> RoleGrants for PermissionsGrants<'_, C> {
+impl RoleGrants for PermissionsGrants {
     fn set(&self, principal: Uuid, role: Role) -> Result<()> {
-        let ack = self.call(|client| {
-            Box::pin(remote_role_commands::client::set_remote_role(
-                client,
-                principal,
-                to_api(role),
-            ))
+        let ack = self.call(move |host| async move {
+            remote_role_commands::v1::Client::remote(host)
+                .set_remote_role(principal, to_api(role))
+                .await
         })?;
         ensure!(ack.ok, "the permissions plugin refused the role");
         Ok(())
     }
 
     fn clear(&self, principal: Uuid) -> Result<()> {
-        let ack = self.call(|client| {
-            Box::pin(remote_role_commands::client::clear_remote_role(
-                client, principal,
-            ))
+        let ack = self.call(move |host| async move {
+            remote_role_commands::v1::Client::remote(host)
+                .clear_remote_role(principal)
+                .await
         })?;
         ensure!(ack.ok, "the permissions plugin refused to clear the role");
         Ok(())
     }
 
     fn grant_peer(&self, principal: Uuid) -> Result<()> {
-        let ack = self.call(|client| {
-            Box::pin(peer_role_commands::client::grant_peer_role(
-                client, principal,
-            ))
+        let ack = self.call(move |host| async move {
+            peer_role_commands::v1::Client::remote(host)
+                .grant_peer_role(principal)
+                .await
         })?;
         ensure!(ack.ok, "the permissions plugin refused the peer role");
         Ok(())
     }
 
     fn clear_peer(&self, principal: Uuid) -> Result<()> {
-        let ack = self.call(|client| {
-            Box::pin(peer_role_commands::client::clear_peer_role(
-                client, principal,
-            ))
+        let ack = self.call(move |host| async move {
+            peer_role_commands::v1::Client::remote(host)
+                .clear_peer_role(principal)
+                .await
         })?;
         ensure!(
             ack.ok,
@@ -105,8 +110,12 @@ impl<C: bmux_plugin::ServiceCaller + Sync + ?Sized> RoleGrants for PermissionsGr
     }
 
     fn get(&self, principal: Uuid) -> Result<Option<Role>> {
-        self.call(|client| Box::pin(remote_role_state::client::remote_role(client, principal)))
-            .map(|role| role.map(from_api))
+        self.call(move |host| async move {
+            remote_role_state::v1::Client::remote(host)
+                .remote_role(principal)
+                .await
+        })
+        .map(|role| role.map(from_api))
     }
 }
 

@@ -9,8 +9,8 @@ use crate::trust::Role;
 use proptest::prelude::*;
 use std::time::Duration;
 
-fn key(n: u8) -> iroh::PublicKey {
-    iroh::SecretKey::from_bytes(&[n; 32]).public()
+fn key(n: u8) -> bmux_plugin_runtime::rt::quic::PublicKey {
+    bmux_plugin_runtime::rt::quic::SecretKey::from_bytes(&[n; 32]).public()
 }
 
 /// Reads one frame of `T` from `bytes` (then EOF).

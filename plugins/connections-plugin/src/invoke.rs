@@ -6,9 +6,9 @@ use bmux_client::BmuxClient;
 use bmux_connections_plugin_api::connection_types::{
     ConnectionError, InvocationOptions, ServiceInvocation, ServiceInvokeKind,
 };
-use bmux_plugin_sdk::CancellationToken;
+use bmux_plugin_sdk::ServiceCancellation;
+use bmux_plugin_sdk::rt::time::Instant;
 use std::time::Duration;
-use tokio::time::Instant;
 
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const MAX_ATTEMPTS: u32 = 10;
@@ -91,16 +91,13 @@ async fn open(
 
 pub async fn invoke(
     paths: &bmux_config::ConfigPaths,
-    cancellation: &CancellationToken,
+    cancellation: &ServiceCancellation,
     invocation: ServiceInvocation,
 ) -> Result<Vec<u8>, ConnectionError> {
     let target = invocation.target.trim().to_owned();
     let options = normalized(invocation.options.as_ref());
-    let timeout_ms = cancellation
-        .deadline_ms
-        .map_or(options.timeout_ms, |deadline| {
-            deadline.min(options.timeout_ms)
-        });
+    // The caller's own deadline cancels this invocation from the host.
+    let timeout_ms = options.timeout_ms;
     if cancellation.is_cancelled() {
         return Err(ConnectionError::Cancelled { target });
     }
@@ -114,7 +111,7 @@ pub async fn invoke(
         if cancellation.is_cancelled() {
             return Err(ConnectionError::Cancelled { target });
         }
-        match tokio::time::timeout_at(deadline, open(paths, &target)).await {
+        match bmux_plugin_sdk::rt::time::timeout_at(deadline, open(paths, &target)).await {
             Err(_) => return Err(timed_out(&target, "connect", timeout_ms)),
             Ok(Ok(opened)) => {
                 client = Some(opened);
@@ -128,7 +125,7 @@ pub async fn invoke(
             if Instant::now() + backoff >= deadline {
                 return Err(timed_out(&target, "retry-backoff", timeout_ms));
             }
-            tokio::time::sleep(backoff).await;
+            bmux_plugin_sdk::rt::time::sleep(backoff).await;
         }
     }
     let Some(mut client) = client else {
@@ -153,7 +150,7 @@ pub async fn invoke(
         ServiceInvokeKind::InvokeQuery => bmux_ipc::InvokeServiceKind::Query,
         ServiceInvokeKind::InvokeCommand => bmux_ipc::InvokeServiceKind::Command,
     };
-    match tokio::time::timeout(
+    match bmux_plugin_sdk::rt::time::timeout(
         remaining,
         client.invoke_service_raw(
             &invocation.capability,
@@ -209,12 +206,13 @@ mod tests {
             options: None,
         };
         assert_eq!(
-            invoke(&paths, &CancellationToken::default(), invocation.clone()).await,
+            invoke(&paths, &ServiceCancellation::new(), invocation.clone()).await,
             Err(ConnectionError::TargetNotFound {
                 target: "nowhere".into()
             })
         );
-        let cancelled = CancellationToken::cancelled();
+        let cancelled = ServiceCancellation::new();
+        cancelled.cancel();
         assert!(matches!(
             invoke(&paths, &cancelled, invocation).await,
             Err(ConnectionError::Cancelled { .. })

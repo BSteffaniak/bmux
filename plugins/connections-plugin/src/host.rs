@@ -11,7 +11,7 @@ use crate::storage::{self, RecordStore};
 use crate::transport::listener::{Listener, ListenerContext, LiveSummary};
 use crate::trust::{Device, Role, TrustStore};
 use bmux_error::{Context, Result, ensure};
-use bmux_plugin::stream_admission::StreamIngressHandle;
+use bmux_plugin::stream_admission::IngressPort;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -144,7 +144,7 @@ pub struct Host {
     sessions: Arc<Sessions>,
     hosting: Mutex<Option<Hosting>>,
     warning: Mutex<Option<String>>,
-    ingress: Mutex<Option<StreamIngressHandle>>,
+    ingress: Mutex<Option<IngressPort>>,
     forward: Mutex<Option<Arc<dyn bmux_remote_transport::transport::forward::Resolver>>>,
 }
 
@@ -162,7 +162,7 @@ impl Host {
         })
     }
 
-    pub fn set_ingress(&self, ingress: Option<StreamIngressHandle>) {
+    pub fn set_ingress(&self, ingress: Option<IngressPort>) {
         *lock(&self.ingress) = ingress;
     }
 
@@ -232,12 +232,12 @@ impl Host {
         if let Err(error) = trust.recover(|principal| Ok(grants.get(principal)?.is_some())) {
             switchy_log::warn!("pending device recovery deferred: {error:#}");
         }
-        let builder = crate::transport::builder(
+        let config = crate::transport::config(
             self.key.secret(),
             &self.settings.relay,
             self.settings.bind_addr,
             &self.settings.external_addrs,
-        )?;
+        );
         let context = ListenerContext {
             trust: Arc::clone(&trust),
             sessions: Arc::clone(&self.sessions),
@@ -246,7 +246,7 @@ impl Host {
             refusals: Arc::default(),
             forward: lock(&self.forward).clone(),
         };
-        let listener = wait(Listener::start(builder, context))??;
+        let listener = wait(Listener::start(config, context))??;
         *hosting = Some(Hosting {
             _lock: host_lock,
             trust,
@@ -458,7 +458,10 @@ impl Host {
 
     /// Address hints for this host: configured external addresses first,
     /// then what the endpoint knows, and its relay.
-    fn address_hints(&self, endpoint: &iroh::Endpoint) -> (Vec<SocketAddr>, Option<String>) {
+    fn address_hints(
+        &self,
+        endpoint: &bmux_plugin_sdk::rt::quic::Endpoint,
+    ) -> (Vec<SocketAddr>, Option<String>) {
         let addr = endpoint.addr();
         let mut addrs = self.settings.external_addrs.clone();
         let mut known: Vec<_> = addr.ip_addrs().copied().collect();
@@ -524,7 +527,9 @@ impl Host {
             // Give the relay a moment so the link carries a relay hint.
             let waiting = endpoint.clone();
             wait(async move {
-                let _ = tokio::time::timeout(Duration::from_secs(3), waiting.online()).await;
+                let _ =
+                    bmux_plugin_sdk::rt::time::timeout(Duration::from_secs(3), waiting.online())
+                        .await;
             })?;
         }
         let ttl = if ttl.is_zero() {
@@ -555,10 +560,8 @@ impl Host {
         }
     }
 
-    pub fn next_pairing_event(&self, session_id: &str, timeout: Duration) -> Result<Event> {
-        let sessions = Arc::clone(&self.sessions);
-        let session_id = session_id.to_owned();
-        let event = wait(async move { sessions.next_event(&session_id, timeout).await })??;
+    pub async fn next_pairing_event(&self, session_id: &str, timeout: Duration) -> Result<Event> {
+        let event = self.sessions.next_event(session_id, timeout).await?;
         if matches!(event, Event::Ended { .. }) {
             self.set_pairing(false);
         }
@@ -675,25 +678,22 @@ pub struct RelayState {
 
 /// The relay state of `endpoint`, from its home relay status and its latest
 /// network report.
-pub fn relay_state(endpoint: &iroh::Endpoint) -> RelayState {
-    use iroh::Watcher as _;
-    let home = endpoint.home_relay_status().get();
-    let connected = home.iter().find(|relay| relay.is_connected());
+pub fn relay_state(endpoint: &bmux_plugin_sdk::rt::quic::Endpoint) -> RelayState {
+    let info = endpoint.relay_info();
+    let connected = info.home.iter().find(|(_, connected)| *connected);
     let url = connected
-        .or_else(|| home.first())
-        .map(|relay| relay.url().clone())
-        .or_else(|| endpoint.addr().relay_urls().next().cloned());
-    let latency = endpoint.net_report().get().and_then(|report| {
-        let wanted = url.as_ref().or(report.preferred_relay.as_ref())?;
-        report
-            .relay_latency
+        .or_else(|| info.home.first())
+        .map(|(url, _)| url.clone())
+        .or_else(|| info.addr_relays.first().cloned());
+    let latency = url.as_ref().or(info.preferred.as_ref()).and_then(|wanted| {
+        info.latencies
             .iter()
-            .filter(|(_, relay, _)| *relay == wanted)
-            .map(|(_, _, latency)| latency)
+            .filter(|(relay, _)| relay == wanted)
+            .map(|(_, latency)| *latency)
             .min()
     });
     RelayState {
-        url: url.map(|url| url.to_string()),
+        url,
         connected: connected.is_some(),
         latency,
     }
@@ -702,7 +702,7 @@ pub fn relay_state(endpoint: &iroh::Endpoint) -> RelayState {
 /// What this machine has stored about hosting, read without a server and
 /// without creating anything: `None` fields were never written.
 pub struct Stored {
-    pub host_key: Option<iroh::PublicKey>,
+    pub host_key: Option<bmux_plugin_sdk::rt::quic::PublicKey>,
     pub preference: Option<bool>,
 }
 

@@ -104,7 +104,7 @@ impl RemoteSettings {
                         "custom relay URLs must be unique HTTPS origins without credentials (plain HTTP only for loopback IP literals)"
                     );
                 }
-                text.parse::<iroh::RelayUrl>()
+                text.parse::<bmux_plugin_sdk::rt::quic::RelayUrl>()
                     .map_err(|_| bmux_error::err!("invalid Iroh relay URL"))?;
             }
         }

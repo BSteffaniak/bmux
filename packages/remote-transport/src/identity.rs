@@ -26,12 +26,12 @@ fn load_or_create(
     directory: &PrivateDirectory,
     name: &str,
     purpose: &str,
-) -> Result<iroh::SecretKey> {
+) -> Result<bmux_plugin_runtime::rt::quic::SecretKey> {
     let name = CString::new(name)?;
     let bytes = if let Some(bytes) = directory.read_record(&name, KEY_LIMIT)? {
         bytes
     } else {
-        let secret = iroh::SecretKey::generate();
+        let secret = bmux_plugin_runtime::rt::quic::SecretKey::generate();
         let record = KeyRecord {
             version: 1,
             purpose: purpose.to_owned(),
@@ -43,7 +43,7 @@ fn load_or_create(
     // Never include secret-bearing parser input in diagnostics.
     let record: KeyRecord =
         serde_json::from_slice(&bytes).map_err(|_| bmux_error::err!("invalid key record"))?;
-    let secret = iroh::SecretKey::from_bytes(&record.secret);
+    let secret = bmux_plugin_runtime::rt::quic::SecretKey::from_bytes(&record.secret);
     if record.version != 1
         || record.purpose != purpose
         || secret.public().to_string() != record.public
@@ -55,7 +55,7 @@ fn load_or_create(
 
 /// The one host key of this machine (per user state directory).
 #[derive(Clone)]
-pub struct HostKey(iroh::SecretKey);
+pub struct HostKey(bmux_plugin_runtime::rt::quic::SecretKey);
 
 impl std::fmt::Debug for HostKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -78,12 +78,12 @@ impl HostKey {
     }
 
     #[must_use]
-    pub const fn secret(&self) -> &iroh::SecretKey {
+    pub const fn secret(&self) -> &bmux_plugin_runtime::rt::quic::SecretKey {
         &self.0
     }
 
     #[must_use]
-    pub fn public(&self) -> iroh::PublicKey {
+    pub fn public(&self) -> bmux_plugin_runtime::rt::quic::PublicKey {
         self.0.public()
     }
 
@@ -94,7 +94,9 @@ impl HostKey {
     ///
     /// Fails when the connections directory can't be opened or read, or the
     /// key record there is malformed or isn't a host key.
-    pub fn existing_public(state_dir: &Path) -> Result<Option<iroh::PublicKey>> {
+    pub fn existing_public(
+        state_dir: &Path,
+    ) -> Result<Option<bmux_plugin_runtime::rt::quic::PublicKey>> {
         let root = storage::connections_dir(state_dir)?;
         let directory = PrivateDirectory::open(&root)?;
         let name = CString::new("host.key")?;
@@ -103,7 +105,7 @@ impl HostKey {
         };
         let record: KeyRecord =
             serde_json::from_slice(&bytes).map_err(|_| bmux_error::err!("invalid key record"))?;
-        let secret = iroh::SecretKey::from_bytes(&record.secret);
+        let secret = bmux_plugin_runtime::rt::quic::SecretKey::from_bytes(&record.secret);
         if record.version != 1
             || record.purpose != HOST_PURPOSE
             || secret.public().to_string() != record.public
@@ -138,7 +140,7 @@ impl HostLock {
 
 /// This client profile's device key.
 #[derive(Clone)]
-pub struct DeviceKey(iroh::SecretKey);
+pub struct DeviceKey(bmux_plugin_runtime::rt::quic::SecretKey);
 
 impl std::fmt::Debug for DeviceKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -164,12 +166,12 @@ impl DeviceKey {
     }
 
     #[must_use]
-    pub const fn secret(&self) -> &iroh::SecretKey {
+    pub const fn secret(&self) -> &bmux_plugin_runtime::rt::quic::SecretKey {
         &self.0
     }
 
     #[must_use]
-    pub fn public(&self) -> iroh::PublicKey {
+    pub fn public(&self) -> bmux_plugin_runtime::rt::quic::PublicKey {
         self.0.public()
     }
 }

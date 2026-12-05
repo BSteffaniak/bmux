@@ -10,6 +10,7 @@ pub mod protocol;
 
 use crate::link::Secret;
 use crate::trust::Role;
+use bmux_plugin_runtime::rt;
 use protocol::{DeviceMessage, Refusal};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
@@ -50,9 +51,9 @@ pub enum Event {
 }
 
 struct Waiting {
-    device_key: iroh::PublicKey,
+    device_key: bmux_plugin_runtime::rt::quic::PublicKey,
     device_name: String,
-    decision: tokio::sync::oneshot::Sender<Decision>,
+    decision: switchy_async::sync::oneshot::Sender<Decision>,
 }
 
 struct Session {
@@ -88,10 +89,10 @@ impl Session {
 
 /// What the owner approves: the request's device and the session's terms.
 pub struct Approval {
-    pub device_key: iroh::PublicKey,
+    pub device_key: bmux_plugin_runtime::rt::quic::PublicKey,
     pub name: String,
     pub role: Role,
-    decision: tokio::sync::oneshot::Sender<Decision>,
+    decision: switchy_async::sync::oneshot::Sender<Decision>,
 }
 
 impl Approval {
@@ -106,7 +107,7 @@ pub struct Submitted {
     pub request_id: String,
     pub phrase: String,
     pub expires_at: Instant,
-    pub decision: tokio::sync::oneshot::Receiver<Decision>,
+    pub decision: switchy_async::sync::oneshot::Receiver<Decision>,
 }
 
 #[derive(Clone, Debug)]
@@ -119,7 +120,7 @@ pub struct Opened {
 #[derive(Default)]
 pub struct Sessions {
     state: Mutex<Option<Session>>,
-    changed: tokio::sync::Notify,
+    changed: switchy_async::sync::Notify,
 }
 
 impl Sessions {
@@ -187,8 +188,8 @@ impl Sessions {
     /// has one waiting.
     pub fn submit(
         &self,
-        host_key: &iroh::PublicKey,
-        device_key: iroh::PublicKey,
+        host_key: &bmux_plugin_runtime::rt::quic::PublicKey,
+        device_key: bmux_plugin_runtime::rt::quic::PublicKey,
         hello: &DeviceMessage,
     ) -> Result<Submitted, Refusal> {
         let DeviceMessage::Hello {
@@ -223,7 +224,7 @@ impl Sessions {
         let request_id = Uuid::new_v4().simple()[..8].to_owned();
         let phrase = protocol::phrase(&session.secret, &transcript);
         let device_name = protocol::sanitize_name(device_name);
-        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let (sender, receiver) = switchy_async::sync::oneshot::channel();
         session.waiting.insert(
             request_id.clone(),
             Waiting {
@@ -290,7 +291,7 @@ impl Sessions {
     ///
     /// Fails when `session_id` is no longer the open session.
     pub async fn next_event(&self, session_id: &str, wait: Duration) -> bmux_error::Result<Event> {
-        let deadline = tokio::time::Instant::now() + wait;
+        let deadline = rt::time::Instant::now() + wait;
         loop {
             let notified = self.changed.notified();
             let mut notified = std::pin::pin!(notified);
@@ -300,9 +301,9 @@ impl Sessions {
                 Err(until_expiry) => until_expiry,
             };
             // Wake at expiry to report it.
-            let wake = deadline.min(tokio::time::Instant::now() + until_expiry);
-            if tokio::time::timeout_at(wake, notified).await.is_err()
-                && tokio::time::Instant::now() >= deadline
+            let wake = deadline.min(rt::time::Instant::now() + until_expiry);
+            if rt::time::timeout_at(wake, notified).await.is_err()
+                && rt::time::Instant::now() >= deadline
             {
                 return Ok(Event::Idle);
             }
@@ -372,8 +373,8 @@ mod fuzz_tests;
 mod tests {
     use super::*;
 
-    fn key(n: u8) -> iroh::PublicKey {
-        iroh::SecretKey::from_bytes(&[n; 32]).public()
+    fn key(n: u8) -> bmux_plugin_runtime::rt::quic::PublicKey {
+        bmux_plugin_runtime::rt::quic::SecretKey::from_bytes(&[n; 32]).public()
     }
 
     fn hello(secret: &Secret, host: u8, device: u8, role: Role) -> DeviceMessage {

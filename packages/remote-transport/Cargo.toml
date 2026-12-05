@@ -12,23 +12,21 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_error = { workspace = true }
-iroh = { workspace = true }
+bmux_plugin_runtime = { workspace = true, features = ["quic"] }
 libc = { workspace = true }
 redb = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "sync",
+    "util",
+] }
 switchy_digest = { workspace = true }
 switchy_log = { workspace = true }
 switchy_random = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
-tokio = { workspace = true, features = [
-    "io-util",
-    "macros",
-    "net",
-    "rt",
-    "sync",
-    "time",
-] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -42,9 +40,14 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-proptest   = { workspace = true }
+proptest = { workspace = true }
 switchy_fs = { workspace = true, features = ["std"] }
-tokio      = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+] }
 
 [features]
 default          = []

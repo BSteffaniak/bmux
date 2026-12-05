@@ -1,57 +1,23 @@
-//! Service routing. Hosting administration is `owner-local` in BPDL (never
-//! reachable from a remote stream); handlers also require a local caller.
+//! The generated service providers. Hosting administration is `owner-local`
+//! in BPDL (never reachable from a remote stream); handlers also require a
+//! local caller, asked of the host for the invocation itself.
+use crate::ConnectionsInstance;
 use crate::host::Host;
-use crate::roles::PermissionsGrants;
+use crate::roles::{PermissionsGrants, RoleGrants};
 use crate::trust::{Device, DeviceState, Role};
 use bmux_connections_plugin_api::hosting_types::{self as api, DeviceRole, PairingEventKind};
 use bmux_connections_plugin_api::{
-    connections_commands, forward_tunnels, hosting_admin_state, hosting_commands, hosting_state,
-    pairing_client_commands, peer_trust_commands, peer_trust_state, peer_trust_types,
-    saved_host_types, saved_hosts_state,
+    connection_types, connections_commands, forward_tunnels, hosting_admin_state, hosting_commands,
+    hosting_state, pairing_client_commands, peer_trust_commands, peer_trust_state,
+    peer_trust_types, saved_host_types, saved_hosts_state,
 };
-use bmux_plugin::ServiceCaller;
-use bmux_plugin_sdk::prelude::*;
+use bmux_plugin_sdk::author::{self, Call};
+use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_EVENT_WAIT: Duration = Duration::from_secs(30);
 
-fn failed(code: &str) -> impl Fn(bmux_error::Error) -> ServiceResponse + '_ {
-    move |error| ServiceResponse::error(code, format!("{error:#}"))
-}
-
-fn require_local(context: &NativeServiceContext) -> Result<(), ServiceResponse> {
-    let caller = bmux_plugin::TypedServiceCaller::from_service_context(context);
-    match caller.current_stream_origin() {
-        Ok(bmux_ipc::StreamProvenance::Local) => Ok(()),
-        _ => Err(ServiceResponse::error(
-            "owner_required",
-            "remote hosting administration requires the local owner",
-        )),
-    }
-}
-
-/// Typed endpoint calls come from local callers or host-internal plugin work.
-fn require_local_or_internal(context: &NativeServiceContext) -> Result<(), ServiceResponse> {
-    let caller = bmux_plugin::TypedServiceCaller::from_service_context(context);
-    match caller.current_stream_origin() {
-        Ok(bmux_ipc::StreamProvenance::Local | bmux_ipc::StreamProvenance::HostInternal) => Ok(()),
-        _ => Err(ServiceResponse::error(
-            "owner_required",
-            "endpoint invocation requires a local caller",
-        )),
-    }
-}
-
-fn host(host: Option<&Host>) -> Result<&Host, ServiceResponse> {
-    host.ok_or_else(|| {
-        ServiceResponse::error(
-            "unavailable",
-            "remote hosting is not active in this process",
-        )
-    })
-}
-
-const fn role(role: DeviceRole) -> Role {
+const fn self_role(role: DeviceRole) -> Role {
     match role {
         DeviceRole::Full => Role::Full,
         DeviceRole::ViewOnly => Role::ViewOnly,
@@ -164,231 +130,408 @@ fn event(event: crate::pairing::Event) -> api::PairingEvent {
     }
 }
 
-// The generated-operation routing table reads best as one list.
-#[allow(clippy::too_many_lines)]
-pub fn invoke(owner: Option<&Host>, context: &NativeServiceContext) -> ServiceResponse {
-    bmux_plugin_sdk::route_service!(context, {
-        hosting_state::client::StatusEndpoint => |(): (), _ctx| {
-            Ok::<_, ServiceResponse>(status(host(owner)?))
-        },
-        hosting_admin_state::client::ListDevicesEndpoint => |(): (), ctx| {
-            require_local(ctx)?;
-            let caller = bmux_plugin::TypedServiceCaller::from_service_context(ctx);
-            let devices = host(owner)?
-                .list_devices(&PermissionsGrants { caller: &caller })
-                .map_err(failed("trust_store"))?;
-            Ok::<_, ServiceResponse>(devices.into_iter().map(device).collect::<Vec<_>>())
-        },
-        hosting_admin_state::client::LiveConnectionsEndpoint => |(): (), ctx| {
-            require_local(ctx)?;
-            Ok::<_, ServiceResponse>(
-                host(owner)?
-                    .live_connections()
+// ---- Generated providers ------------------------------------------------------
+
+/// The invocation's stream origin, from the host (never from request data).
+async fn origin(cx: &Call) -> Option<bmux_ipc::StreamProvenance> {
+    let request = bmux_plugin_sdk::HostServiceOwnedRequest {
+        capability: bmux_plugin_sdk::CORE_INVOCATION_CAPABILITY.to_owned(),
+        kind: bmux_plugin_sdk::ServiceKind::Query,
+        interface: bmux_plugin_sdk::CORE_INVOCATION_INTERFACE_V1.to_owned(),
+        operation: bmux_plugin_sdk::CORE_INVOCATION_STREAM_ORIGIN_OPERATION_V1.to_owned(),
+        payload: Vec::new(),
+    };
+    let payload = cx.host()?.call_service_async(request).await.ok()?;
+    bmux_plugin_sdk::decode_service_message(&payload).ok()
+}
+
+/// Hosting administration requires the local owner.
+async fn require_local(cx: &Call) -> author::Result<()> {
+    match origin(cx).await {
+        Some(bmux_ipc::StreamProvenance::Local) => Ok(()),
+        _ => Err(author::Error::failed(
+            "remote hosting administration requires the local owner",
+        )),
+    }
+}
+
+/// Typed endpoint calls come from local callers or host-internal plugin work.
+async fn require_local_or_internal(cx: &Call) -> author::Result<()> {
+    match origin(cx).await {
+        Some(bmux_ipc::StreamProvenance::Local | bmux_ipc::StreamProvenance::HostInternal) => {
+            Ok(())
+        }
+        _ => Err(author::Error::failed(
+            "endpoint invocation requires a local caller",
+        )),
+    }
+}
+
+// A `map_err` function: errors arrive by value.
+#[allow(clippy::needless_pass_by_value)]
+fn failed(error: bmux_error::Error) -> author::Error {
+    author::Error::failed(format!("{error:#}"))
+}
+
+impl ConnectionsInstance {
+    /// The hosting state of this activation.
+    fn hosting(&self) -> author::Result<Arc<Host>> {
+        self.host()
+            .ok_or_else(|| author::Error::failed("remote hosting is not active in this process"))
+    }
+
+    /// This instance's config paths: its activation's, or the invoking CLI's.
+    fn config_paths(&self) -> author::Result<bmux_config::ConfigPaths> {
+        self.paths()
+            .ok_or_else(|| author::Error::failed("connections plugin is not activated"))
+    }
+
+    /// Run `work` on `host` with the permissions plugin's grants (through
+    /// `cx`'s host services) on the blocking pool: the trust store and the
+    /// key files are synchronous.
+    async fn with_grants<T: Send + 'static>(
+        &self,
+        cx: &Call,
+        name: &str,
+        work: impl FnOnce(&Host, &dyn RoleGrants) -> bmux_error::Result<T> + Send + 'static,
+    ) -> author::Result<T> {
+        let host = self.hosting()?;
+        let grants = PermissionsGrants::new(cx.host().cloned());
+        author::blocking(name, move || work(&host, &grants))
+            .await?
+            .map_err(failed)
+    }
+
+    async fn on_host<T: Send + 'static>(
+        &self,
+        name: &str,
+        work: impl FnOnce(&Host) -> bmux_error::Result<T> + Send + 'static,
+    ) -> author::Result<T> {
+        let host = self.hosting()?;
+        author::blocking(name, move || work(&host))
+            .await?
+            .map_err(failed)
+    }
+}
+
+impl hosting_state::v1::HostingState for ConnectionsInstance {
+    // Status is in memory; the generated trait is async.
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn status(&self, _cx: &Call) -> author::Result<api::HostingStatus> {
+        let host = self.hosting()?;
+        Ok(status(&host))
+    }
+}
+
+impl hosting_admin_state::v1::HostingAdminState for ConnectionsInstance {
+    async fn list_devices(&self, cx: &Call) -> author::Result<Vec<api::Device>> {
+        require_local(cx).await?;
+        let devices = self
+            .with_grants(cx, "connections-list-devices", |host, grants| {
+                host.list_devices(grants)
+            })
+            .await?;
+        Ok(devices.into_iter().map(device).collect())
+    }
+
+    async fn live_connections(&self, cx: &Call) -> author::Result<Vec<api::LiveConnection>> {
+        require_local(cx).await?;
+        Ok(self
+            .hosting()?
+            .live_connections()
+            .into_iter()
+            .map(|live| api::LiveConnection {
+                device_key: live.device_key,
+                name: live.device_name,
+                path: live.path.to_owned(),
+                rtt_ms: live.rtt.map(millis),
+                connected_secs: live.connected_secs,
+                paths: live
+                    .paths
                     .into_iter()
-                    .map(|live| api::LiveConnection {
-                        device_key: live.device_key,
-                        name: live.device_name,
-                        path: live.path.to_owned(),
-                        rtt_ms: live.rtt.map(millis),
-                        connected_secs: live.connected_secs,
-                        paths: live
-                            .paths
-                            .into_iter()
-                            .map(|path| api::ConnectionPath {
-                                kind: path.kind.to_owned(),
-                                remote: path.remote,
-                                rtt_ms: millis(path.rtt),
-                                selected: path.selected,
-                            })
-                            .collect(),
+                    .map(|path| api::ConnectionPath {
+                        kind: path.kind.to_owned(),
+                        remote: path.remote,
+                        rtt_ms: millis(path.rtt),
+                        selected: path.selected,
                     })
-                    .collect::<Vec<_>>(),
-            )
-        },
-        hosting_admin_state::client::AuditLogEndpoint => |request, ctx| {
-            require_local(ctx)?;
-            let caller = bmux_plugin::TypedServiceCaller::from_service_context(ctx);
-            let limit = request.limit.min(MAX_AUDIT_EVENTS) as usize;
-            let events = host(owner)?
-                .audit_log(limit, &PermissionsGrants { caller: &caller })
-                .map_err(failed("trust_store"))?;
-            Ok::<_, ServiceResponse>(events.into_iter().map(audit_event).collect::<Vec<_>>())
-        },
-        hosting_commands::client::SetEnabledEndpoint => |request, ctx| {
-            require_local(ctx)?;
-            let host = host(owner)?;
-            let caller = bmux_plugin::TypedServiceCaller::from_service_context(ctx);
-            host.set_enabled(request.enabled, &PermissionsGrants { caller: &caller })
-                .map_err(failed("hosting"))?;
-            Ok::<_, ServiceResponse>(status(host))
-        },
-        hosting_commands::client::BeginPairingEndpoint => |request, ctx| {
-            require_local(ctx)?;
-            let opened = host(owner)?
-                .begin_pairing(
-                    role(request.role),
-                    request.name,
-                    Duration::from_secs(request.ttl_seconds),
-                )
-                .map_err(failed("pairing"))?;
-            Ok::<_, ServiceResponse>(api::PairingSession {
-                session_id: opened.session_id,
-                link: opened.link,
-                expires_at: opened.expires_at,
+                    .collect(),
             })
-        },
-        hosting_commands::client::NextPairingEventEndpoint => |request, ctx| {
-            require_local(ctx)?;
-            let wait = Duration::from_millis(request.wait_ms).min(MAX_EVENT_WAIT);
-            host(owner)?
-                .next_pairing_event(&request.session_id, wait)
-                .map(event)
-                .map_err(failed("pairing"))
-        },
-        hosting_commands::client::DecidePairingEndpoint => |request, ctx| {
-            require_local(ctx)?;
-            let caller = bmux_plugin::TypedServiceCaller::from_service_context(ctx);
-            host(owner)?
-                .decide_pairing(
-                    &request.session_id,
-                    &request.request_id,
-                    request.approve,
-                    &PermissionsGrants { caller: &caller },
-                )
-                .map(|approved| approved.map(device))
-                .map_err(failed("pairing"))
-        },
-        hosting_commands::client::EndPairingEndpoint => |request, ctx| {
-            require_local(ctx)?;
-            host(owner)?.end_pairing(&request.session_id);
-            Ok::<_, ServiceResponse>(true)
-        },
-        hosting_commands::client::RevokeDeviceEndpoint => |request, ctx| {
-            require_local(ctx)?;
-            let caller = bmux_plugin::TypedServiceCaller::from_service_context(ctx);
-            host(owner)?
-                .revoke(&request.device, &PermissionsGrants { caller: &caller })
-                .map(device)
-                .map_err(failed("revoke"))
-        },
-        hosting_commands::client::SetDeviceRoleEndpoint => |request, ctx| {
-            require_local(ctx)?;
-            let caller = bmux_plugin::TypedServiceCaller::from_service_context(ctx);
-            host(owner)?
-                .set_role(&request.device, role(request.role), &PermissionsGrants { caller: &caller })
-                .map(device)
-                .map_err(failed("role"))
-        },
-        saved_hosts_state::client::ListSavedHostsEndpoint => |(): (), ctx| {
-            require_local_or_internal(ctx)?;
-            let paths = crate::cli::paths_from(&ctx.connection);
-            crate::connector::SavedHostConnector::new(paths)
-                .saved_hosts()
-                .map_err(failed("known_hosts"))
-        },
-        pairing_client_commands::client::RedeemPairingEndpoint => |request, ctx| {
-            require_local(ctx)?;
-            let paths = crate::cli::paths_from(&ctx.connection);
-            let request = request.request;
-            let pair = crate::paired_hosts::PairRequest {
-                link: request.link,
-                alias: request.alias,
-                device_name: request.device_name.unwrap_or_else(crate::host::host_name),
-            };
-            let paired = crate::host::wait(async move {
-                crate::paired_hosts::PairedHosts::new(paths).pair(pair, |_| {}).await
+            .collect())
+    }
+
+    async fn audit_log(&self, cx: &Call, limit: u32) -> author::Result<Vec<api::AuditEvent>> {
+        require_local(cx).await?;
+        let limit = limit.min(MAX_AUDIT_EVENTS) as usize;
+        let events = self
+            .with_grants(cx, "connections-audit-log", move |host, grants| {
+                host.audit_log(limit, grants)
             })
-            .and_then(|paired| paired)
-            .map_err(failed("pairing"))?;
-            Ok::<_, ServiceResponse>(saved_host_types::SavedHost {
-                alias: paired.alias,
-                host_key: paired.host_key,
-                last_path: paired.last_path,
+            .await?;
+        Ok(events.into_iter().map(audit_event).collect())
+    }
+}
+
+impl hosting_commands::v1::HostingCommands for ConnectionsInstance {
+    async fn set_enabled(&self, cx: &Call, enabled: bool) -> author::Result<api::HostingStatus> {
+        require_local(cx).await?;
+        let host = self.hosting()?;
+        self.with_grants(cx, "connections-set-enabled", move |host, grants| {
+            host.set_enabled(enabled, grants)
+        })
+        .await?;
+        Ok(status(&host))
+    }
+
+    async fn begin_pairing(
+        &self,
+        cx: &Call,
+        role: DeviceRole,
+        name: Option<String>,
+        ttl_seconds: u64,
+    ) -> author::Result<api::PairingSession> {
+        require_local(cx).await?;
+        let opened = self
+            .on_host("connections-begin-pairing", move |host| {
+                host.begin_pairing(self_role(role), name, Duration::from_secs(ttl_seconds))
             })
-        },
-        peer_trust_state::client::TransportIdentityEndpoint => |(): (), ctx| {
-            require_local_or_internal(ctx)?;
-            let identity = host(owner)?
-                .transport_identity()
-                .map_err(failed("identity"))?;
-            Ok::<_, ServiceResponse>(peer_trust_types::TransportIdentity {
-                host_key: identity.host_key,
-                device_key: identity.device_key,
-                addrs: identity.addrs.iter().map(ToString::to_string).collect(),
-                relay: identity.relay,
-                host_name: identity.host_name,
+            .await?;
+        Ok(api::PairingSession {
+            session_id: opened.session_id,
+            link: opened.link,
+            expires_at: opened.expires_at,
+        })
+    }
+
+    async fn next_pairing_event(
+        &self,
+        cx: &Call,
+        session_id: String,
+        wait_ms: u64,
+    ) -> author::Result<api::PairingEvent> {
+        require_local(cx).await?;
+        let wait = Duration::from_millis(wait_ms).min(MAX_EVENT_WAIT);
+        self.hosting()?
+            .next_pairing_event(&session_id, wait)
+            .await
+            .map(event)
+            .map_err(failed)
+    }
+
+    async fn decide_pairing(
+        &self,
+        cx: &Call,
+        session_id: String,
+        request_id: String,
+        approve: bool,
+    ) -> author::Result<Option<api::Device>> {
+        require_local(cx).await?;
+        let approved = self
+            .with_grants(cx, "connections-decide-pairing", move |host, grants| {
+                host.decide_pairing(&session_id, &request_id, approve, grants)
             })
-        },
-        peer_trust_commands::client::AdmitDeviceEndpoint => |request, ctx| {
-            require_local_or_internal(ctx)?;
-            let caller = bmux_plugin::TypedServiceCaller::from_service_context(ctx);
-            let (admitted, created) = host(owner)?
-                .admit_peer(&request.device_key, &request.name, &PermissionsGrants { caller: &caller })
-                .map_err(failed("trust_store"))?;
-            Ok::<_, ServiceResponse>(peer_trust_types::AdmittedDevice {
-                device: device(admitted),
-                created,
+            .await?;
+        Ok(approved.map(device))
+    }
+
+    async fn end_pairing(&self, cx: &Call, session_id: String) -> author::Result<bool> {
+        require_local(cx).await?;
+        self.hosting()?.end_pairing(&session_id);
+        Ok(true)
+    }
+
+    async fn revoke_device(
+        &self,
+        cx: &Call,
+        device_selector: String,
+    ) -> author::Result<api::Device> {
+        require_local(cx).await?;
+        self.with_grants(cx, "connections-revoke", move |host, grants| {
+            host.revoke(&device_selector, grants)
+        })
+        .await
+        .map(device)
+    }
+
+    async fn set_device_role(
+        &self,
+        cx: &Call,
+        device_selector: String,
+        role: DeviceRole,
+    ) -> author::Result<api::Device> {
+        require_local(cx).await?;
+        self.with_grants(cx, "connections-set-role", move |host, grants| {
+            host.set_role(&device_selector, self_role(role), grants)
+        })
+        .await
+        .map(device)
+    }
+}
+
+impl saved_hosts_state::v1::SavedHostsState for ConnectionsInstance {
+    async fn list_saved_hosts(
+        &self,
+        cx: &Call,
+    ) -> author::Result<Vec<saved_host_types::SavedHost>> {
+        require_local_or_internal(cx).await?;
+        let paths = self.config_paths()?;
+        author::blocking("connections-saved-hosts", move || {
+            crate::connector::SavedHostConnector::new(paths).saved_hosts()
+        })
+        .await?
+        .map_err(failed)
+    }
+}
+
+impl pairing_client_commands::v1::PairingClientCommands for ConnectionsInstance {
+    async fn redeem_pairing(
+        &self,
+        cx: &Call,
+        request: saved_host_types::PairingRedemption,
+    ) -> author::Result<saved_host_types::SavedHost> {
+        require_local(cx).await?;
+        let pair = crate::paired_hosts::PairRequest {
+            link: request.link,
+            alias: request.alias,
+            device_name: request.device_name.unwrap_or_else(crate::host::host_name),
+        };
+        // In this plugin's own scope: its declared host IO grant applies.
+        let paired = crate::paired_hosts::PairedHosts::new(self.config_paths()?)
+            .pair_in_plugin(pair, |_| {})
+            .await
+            .map_err(failed)?;
+        Ok(saved_host_types::SavedHost {
+            alias: paired.alias,
+            host_key: paired.host_key,
+            last_path: paired.last_path,
+        })
+    }
+}
+
+impl peer_trust_state::v1::PeerTrustState for ConnectionsInstance {
+    async fn transport_identity(
+        &self,
+        cx: &Call,
+    ) -> author::Result<peer_trust_types::TransportIdentity> {
+        require_local_or_internal(cx).await?;
+        let identity = self
+            .on_host("connections-identity", Host::transport_identity)
+            .await?;
+        Ok(peer_trust_types::TransportIdentity {
+            host_key: identity.host_key,
+            device_key: identity.device_key,
+            addrs: identity.addrs.iter().map(ToString::to_string).collect(),
+            relay: identity.relay,
+            host_name: identity.host_name,
+        })
+    }
+}
+
+impl peer_trust_commands::v1::PeerTrustCommands for ConnectionsInstance {
+    async fn admit_device(
+        &self,
+        cx: &Call,
+        device_key: String,
+        name: String,
+    ) -> author::Result<peer_trust_types::AdmittedDevice> {
+        require_local_or_internal(cx).await?;
+        let (admitted, created) = self
+            .with_grants(cx, "connections-admit-peer", move |host, grants| {
+                host.admit_peer(&device_key, &name, grants)
             })
-        },
-        peer_trust_commands::client::RevokeDeviceKeyEndpoint => |request, ctx| {
-            require_local_or_internal(ctx)?;
-            let caller = bmux_plugin::TypedServiceCaller::from_service_context(ctx);
-            host(owner)?
-                .revoke_key(&request.device_key, &PermissionsGrants { caller: &caller })
-                .map_err(failed("trust_store"))
-        },
-        peer_trust_commands::client::EnsureSavedHostEndpoint => |request, ctx| {
-            require_local_or_internal(ctx)?;
-            let paths = crate::cli::paths_from(&ctx.connection);
-            let peer = request.host;
-            let addrs = peer
-                .addrs
-                .iter()
-                .map(|addr| addr.parse())
-                .collect::<Result<Vec<std::net::SocketAddr>, _>>()
-                .map_err(|error| ServiceResponse::error("invalid_request", format!("invalid address hint: {error}")))?;
-            let alias = peer.alias.clone();
-            let (saved, created) = crate::peer_trust::ensure_saved_host(
+            .await?;
+        Ok(peer_trust_types::AdmittedDevice {
+            device: device(admitted),
+            created,
+        })
+    }
+
+    async fn revoke_device_key(&self, cx: &Call, device_key: String) -> author::Result<bool> {
+        require_local_or_internal(cx).await?;
+        self.with_grants(cx, "connections-revoke-key", move |host, grants| {
+            host.revoke_key(&device_key, grants)
+        })
+        .await
+    }
+
+    async fn ensure_saved_host(
+        &self,
+        cx: &Call,
+        host: peer_trust_types::PeerHost,
+    ) -> author::Result<peer_trust_types::EnsuredHost> {
+        require_local_or_internal(cx).await?;
+        let paths = self.config_paths()?;
+        let addrs = host
+            .addrs
+            .iter()
+            .map(|addr| addr.parse())
+            .collect::<Result<Vec<std::net::SocketAddr>, _>>()
+            .map_err(|error| author::Error::failed(format!("invalid address hint: {error}")))?;
+        let alias = host.alias.clone();
+        let (saved, created) = author::blocking("connections-ensure-saved-host", move || {
+            crate::peer_trust::ensure_saved_host(
                 &paths.state_dir,
                 crate::peer_trust::PeerHost {
-                    alias: peer.alias,
-                    host_key: peer.host_key,
+                    alias: host.alias,
+                    host_key: host.host_key,
                     addrs,
-                    relay: peer.relay,
+                    relay: host.relay,
                 },
             )
-            .map_err(failed("known_hosts"))?;
-            Ok::<_, ServiceResponse>(peer_trust_types::EnsuredHost {
-                host: saved_host_types::SavedHost {
-                    alias,
-                    host_key: saved.host_key,
-                    last_path: saved.last_path,
-                },
-                created,
-            })
-        },
-        peer_trust_commands::client::ForgetSavedHostEndpoint => |request, ctx| {
-            require_local_or_internal(ctx)?;
-            let paths = crate::cli::paths_from(&ctx.connection);
-            crate::peer_trust::forget_saved_host(&paths.state_dir, &request.alias, &request.host_key)
-                .map_err(failed("known_hosts"))
-        },
-        forward_tunnels::client::OpenEndpoint => |request, ctx| {
-            require_local_or_internal(ctx)?;
-            let paths = crate::cli::paths_from(&ctx.connection);
-            crate::host::wait(async move {
-                crate::tunnels::open(&paths, &request.host, &request.target).await
-            })
-            .map_err(failed("unavailable"))
-        },
-        connections_commands::client::InvokeServiceEndpoint => |request, ctx| {
-            require_local_or_internal(ctx)?;
-            let paths = crate::cli::paths_from(&ctx.connection);
-            let cancellation = ctx.cancellation.clone();
-            crate::host::wait(async move {
-                crate::invoke::invoke(&paths, &cancellation, request.invocation).await
-            })
-            .map_err(failed("unavailable"))
-        },
-    })
+        })
+        .await?
+        .map_err(failed)?;
+        Ok(peer_trust_types::EnsuredHost {
+            host: saved_host_types::SavedHost {
+                alias,
+                host_key: saved.host_key,
+                last_path: saved.last_path,
+            },
+            created,
+        })
+    }
+
+    async fn forget_saved_host(
+        &self,
+        cx: &Call,
+        alias: String,
+        host_key: String,
+    ) -> author::Result<bool> {
+        require_local_or_internal(cx).await?;
+        let paths = self.config_paths()?;
+        author::blocking("connections-forget-saved-host", move || {
+            crate::peer_trust::forget_saved_host(&paths.state_dir, &alias, &host_key)
+        })
+        .await?
+        .map_err(failed)
+    }
+}
+
+impl connections_commands::v1::ConnectionsCommands for ConnectionsInstance {
+    async fn invoke_service(
+        &self,
+        cx: &Call,
+        invocation: connection_types::ServiceInvocation,
+    ) -> author::Result<Result<Vec<u8>, connection_types::ConnectionError>> {
+        require_local_or_internal(cx).await?;
+        let paths = self.config_paths()?;
+        let cancellation = cx
+            .cancellation()
+            .cloned()
+            .unwrap_or_else(bmux_plugin_sdk::ServiceCancellation::none);
+        Ok(crate::invoke::invoke(&paths, &cancellation, invocation).await)
+    }
+}
+
+impl forward_tunnels::v1::ForwardTunnels for ConnectionsInstance {
+    async fn open(
+        &self,
+        cx: &Call,
+        host: String,
+        target: String,
+    ) -> author::Result<Result<forward_tunnels::Tunnel, forward_tunnels::TunnelError>> {
+        require_local_or_internal(cx).await?;
+        let paths = self.config_paths()?;
+        Ok(crate::tunnels::open(&paths, &host, &target).await)
+    }
 }

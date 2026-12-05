@@ -1,5 +1,5 @@
 //! Relay policy for Iroh endpoints.
-use bmux_error::Result;
+use bmux_plugin_runtime::rt::quic::RelayMode;
 use serde::Deserialize;
 
 /// Which relays an endpoint may use. Direct paths are always tried first; a
@@ -17,24 +17,14 @@ pub enum RelayPolicy {
 }
 
 impl RelayPolicy {
-    /// Configure `builder` for this policy.
-    ///
-    /// # Errors
-    ///
-    /// Fails when a custom relay URL does not parse.
-    pub fn apply(&self, builder: iroh::endpoint::Builder) -> Result<iroh::endpoint::Builder> {
-        Ok(match self {
-            Self::Default => builder,
-            Self::Disabled => builder.clear_address_lookup().clear_relay_transports(),
-            Self::Custom { urls } => {
-                let urls = urls
-                    .iter()
-                    .map(|url| url.parse())
-                    .collect::<Result<Vec<iroh::RelayUrl>, _>>()?;
-                builder
-                    .clear_address_lookup()
-                    .relay_mode(iroh::RelayMode::Custom(iroh::RelayMap::from_iter(urls)))
-            }
-        })
+    /// The endpoint relay mode for this policy (relay URLs are checked when
+    /// the endpoint binds).
+    #[must_use]
+    pub fn mode(&self) -> RelayMode {
+        match self {
+            Self::Default => RelayMode::Default,
+            Self::Disabled => RelayMode::Disabled,
+            Self::Custom { urls } => RelayMode::Custom { urls: urls.clone() },
+        }
     }
 }

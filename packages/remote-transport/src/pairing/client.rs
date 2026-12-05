@@ -28,7 +28,7 @@ pub struct Paired {
 /// message, or the host refuses the request.
 pub async fn pair(
     manager: &ConnectionManager,
-    device_key: iroh::PublicKey,
+    device_key: bmux_plugin_runtime::rt::quic::PublicKey,
     link: &PairingLink,
     device_name: &str,
     role: Role,
@@ -66,7 +66,7 @@ pub async fn pair(
     match first {
         HostMessage::Pending { phrase } => {
             if phrase != expected_phrase {
-                connection.close(0u32.into(), b"phrase mismatch");
+                connection.close(0, b"phrase mismatch");
                 bail!("the host answered with a different phrase; pairing stopped");
             }
             show_phrase(&phrase);
@@ -78,7 +78,7 @@ pub async fn pair(
         let _send = send;
         protocol::read_frame::<HostMessage>(&mut recv).await
     };
-    connection.close(0u32.into(), b"done");
+    connection.close(0, b"done");
     match outcome? {
         HostMessage::Approved {
             principal,

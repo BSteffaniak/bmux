@@ -67,7 +67,7 @@ impl SavedHostConnector {
         let known = self
             .saved(alias)?
             .with_context(|| format!("no saved host named '{alias}'"))?;
-        let host_key: iroh::PublicKey = known
+        let host_key: bmux_plugin_sdk::rt::quic::PublicKey = known
             .host_key
             .parse()
             .map_err(|_| bmux_error::err!("saved host '{alias}' has an invalid host key"))?;
@@ -93,7 +93,11 @@ impl SavedHostConnector {
             Err(error) => {
                 // The host closes refused connections right after the handshake.
                 if let Ok(connection) = manager.connection(&route, CONNECT_TIMEOUT).await {
-                    let _ = tokio::time::timeout(Duration::from_secs(1), connection.closed()).await;
+                    let _ = bmux_plugin_sdk::rt::time::timeout(
+                        Duration::from_secs(1),
+                        connection.closed(),
+                    )
+                    .await;
                     if let Some(refused) = refused(&connection) {
                         return Err(bmux_error::Error::new(refused).context(alias.to_owned()));
                     }
@@ -153,7 +157,8 @@ impl TransportConnector for SavedHostConnector {
         target: &'a str,
         client_name: &'static str,
     ) -> TransportConnectFuture<'a> {
-        Box::pin(async move {
+        // The CLI dials saved hosts outside any plugin scope.
+        Box::pin(bmux_remote_transport::host_scope(async move {
             self.open(target, client_name).await.map_err(|error| {
                 // A host that refuses this device (revoked, never paired) is
                 // `PermissionDenied`: retrying cannot succeed, so callers such
@@ -171,6 +176,6 @@ impl TransportConnector for SavedHostConnector {
                     std::io::Error::new(kind, format!("{error:#}")),
                 ))
             })
-        })
+        }))
     }
 }

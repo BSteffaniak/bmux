@@ -32,3 +32,26 @@ pub mod relay;
 pub mod storage;
 pub mod transport;
 pub mod trust;
+
+use std::future::Future;
+
+/// Run `future` with the host IO remote access needs granted.
+///
+/// That is QUIC endpoints, and TCP for forwarded streams, for host code
+/// outside any plugin scope: the CLI's saved-host connector, an app
+/// embedding the client. Plugin code never calls this; its own declared
+/// grant applies.
+pub fn host_scope<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    host_tasks().scoped(future)
+}
+
+/// [`host_scope`] for a blocking host thread: entered while the guard lives.
+pub fn enter_host_scope() -> bmux_plugin_runtime::rt::ScopeGuard {
+    host_tasks().enter()
+}
+
+fn host_tasks() -> bmux_plugin_runtime::background::BackgroundTasks {
+    use bmux_plugin_runtime::rt::io::HostIo;
+    bmux_plugin_runtime::background::BackgroundTasks::new()
+        .with_host_io([HostIo::Quic, HostIo::TcpConnect].iter().collect())
+}

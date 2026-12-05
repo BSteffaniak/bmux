@@ -8,8 +8,9 @@ use crate::transport::PAIR_ALPN;
 use crate::transport::manager::{ConnectionManager, HostRoute, refusal};
 use bmux_ipc::transport::ErasedIpcStream;
 use bmux_plugin::stream_admission::{
-    StreamAdmissionBinding, StreamIngress, StreamIngressError, StreamIngressHandle,
+    IngressPort, StreamAdmissionBinding, StreamIngress, StreamIngressError, StreamIngressHandle,
 };
+use bmux_plugin_runtime::rt::io::{HostIo, HostIoSet};
 use bmux_remote_transport::transport::forward::{Refusal, Resolution, Resolver, Target};
 use std::sync::atomic::Ordering;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -24,6 +25,7 @@ fn blocking<T: Send>(work: impl FnOnce() -> T + Send) -> T {
         scope
             .spawn(move || {
                 let _entered = runtime.enter();
+                let _granted = bmux_remote_transport::enter_host_scope();
                 work()
             })
             .join()
@@ -70,9 +72,9 @@ fn hosting_with(forward: Option<Arc<dyn Resolver>>) -> Fixture {
     let host = Host::new(root.path(), settings()).unwrap();
     host.set_forward(forward);
     let (sender, accepted) = tokio::sync::mpsc::unbounded_channel();
-    host.set_ingress(Some(StreamIngressHandle::new(Arc::new(FakeIngress(
-        sender,
-    )))));
+    host.set_ingress(Some(IngressPort::Local(StreamIngressHandle::new(
+        Arc::new(FakeIngress(sender)),
+    ))));
     let grants = MemoryGrants::default();
     blocking(|| host.set_enabled(true, &grants)).unwrap();
     assert!(host.status().enabled);
@@ -86,7 +88,7 @@ fn hosting_with(forward: Option<Arc<dyn Resolver>>) -> Fixture {
 
 fn device() -> Arc<ConnectionManager> {
     ConnectionManager::shared(
-        &iroh::SecretKey::generate(),
+        &bmux_plugin_sdk::rt::quic::SecretKey::generate(),
         &crate::transport::manager::ClientTransport {
             relay: RelayPolicy::Disabled,
             bind_addr: Some("127.0.0.1:0".parse().unwrap()),
@@ -134,7 +136,7 @@ async fn pair_named(
     let client = {
         let manager = Arc::clone(manager);
         let shown = Arc::clone(&shown);
-        tokio::spawn(async move {
+        bmux_plugin_sdk::rt::spawn(async move {
             pair(
                 &manager,
                 device_key,
@@ -150,12 +152,11 @@ async fn pair_named(
     };
     let Event::Request {
         request_id, phrase, ..
-    } = blocking(|| {
-        fixture
-            .host
-            .next_pairing_event(&opened.session_id, Duration::from_secs(10))
-    })
-    .unwrap()
+    } = fixture
+        .host
+        .next_pairing_event(&opened.session_id, Duration::from_secs(10))
+        .await
+        .unwrap()
     else {
         panic!("expected a pairing request");
     };
@@ -192,252 +193,272 @@ async fn echo_once(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pairing_then_session_streams_reach_the_server_as_the_principal() {
-    let mut fixture = hosting();
-    let manager = device();
-    let paired = pair_device(&fixture, &manager, true).await.unwrap();
-    let devices = fixture.host.list_devices(&fixture.grants).unwrap();
-    assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].name, "laptop");
-    assert_eq!(devices[0].principal, paired.principal);
-    assert_eq!(
-        fixture.grants.get(paired.principal).unwrap(),
-        Some(Role::Full)
-    );
-    let binding = echo_once(&manager, &mut fixture).await;
-    assert_eq!(binding.subject_id(), paired.principal);
-    // A second client in this process shares the endpoint and the connection.
-    let again = echo_once(&manager, &mut fixture).await;
-    assert_eq!(again.connection_id(), binding.connection_id());
-    assert_eq!(manager.live_connections().await, 1);
-    assert_eq!(
-        manager.endpoint().await.unwrap().bound_sockets(),
-        manager.endpoint().await.unwrap().bound_sockets()
-    );
-    assert_eq!(fixture.host.live_connections().len(), 1);
+    bmux_remote_transport::host_scope(async move {
+        let mut fixture = hosting();
+        let manager = device();
+        let paired = pair_device(&fixture, &manager, true).await.unwrap();
+        let devices = fixture.host.list_devices(&fixture.grants).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, "laptop");
+        assert_eq!(devices[0].principal, paired.principal);
+        assert_eq!(
+            fixture.grants.get(paired.principal).unwrap(),
+            Some(Role::Full)
+        );
+        let binding = echo_once(&manager, &mut fixture).await;
+        assert_eq!(binding.subject_id(), paired.principal);
+        // A second client in this process shares the endpoint and the connection.
+        let again = echo_once(&manager, &mut fixture).await;
+        assert_eq!(again.connection_id(), binding.connection_id());
+        assert_eq!(manager.live_connections().await, 1);
+        assert_eq!(
+            manager.endpoint().await.unwrap().bound_sockets(),
+            manager.endpoint().await.unwrap().bound_sockets()
+        );
+        assert_eq!(fixture.host.live_connections().len(), 1);
 
-    // Role changes keep the connection; the authorizer applies the new role.
-    let changed = fixture
-        .host
-        .set_role("laptop", Role::ViewOnly, &fixture.grants)
-        .unwrap();
-    assert_eq!(changed.role, Role::ViewOnly);
-    assert_eq!(
-        fixture.grants.get(paired.principal).unwrap(),
-        Some(Role::ViewOnly)
-    );
-    assert!(!binding.is_revoked());
+        // Role changes keep the connection; the authorizer applies the new role.
+        let changed = fixture
+            .host
+            .set_role("laptop", Role::ViewOnly, &fixture.grants)
+            .unwrap();
+        assert_eq!(changed.role, Role::ViewOnly);
+        assert_eq!(
+            fixture.grants.get(paired.principal).unwrap(),
+            Some(Role::ViewOnly)
+        );
+        assert!(!binding.is_revoked());
 
-    // Revocation closes the live connection now and refuses reconnects.
-    let connection = manager
-        .connection(&route(&fixture), Duration::from_secs(5))
-        .await
-        .unwrap();
-    fixture.host.revoke("laptop", &fixture.grants).unwrap();
-    tokio::time::timeout(Duration::from_secs(1), binding.revoked())
-        .await
-        .expect("revocation reaches the binding within 1s");
-    tokio::time::timeout(Duration::from_secs(2), connection.closed())
-        .await
-        .unwrap();
-    assert!(refusal(&connection).unwrap().contains("revoked"));
-    assert_eq!(fixture.grants.get(paired.principal).unwrap(), None);
-    // The host refuses the reconnect's delegation. A revoked device is told
-    // so (it knows its own key), not "not paired".
-    let error = manager
-        .connection(&route(&fixture), Duration::from_secs(5))
-        .await
-        .unwrap_err();
-    let refused = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
-        .unwrap_or_else(|| panic!("expected a refusal, got {error:#}"));
-    assert!(refused.is_revoked(), "{refused}");
-    assert!(fixture.accepted.try_recv().is_err());
+        // Revocation closes the live connection now and refuses reconnects.
+        let connection = manager
+            .connection(&route(&fixture), Duration::from_secs(5))
+            .await
+            .unwrap();
+        fixture.host.revoke("laptop", &fixture.grants).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), binding.revoked())
+            .await
+            .expect("revocation reaches the binding within 1s");
+        tokio::time::timeout(Duration::from_secs(2), connection.closed())
+            .await
+            .unwrap();
+        assert!(refusal(&connection).unwrap().contains("revoked"));
+        assert_eq!(fixture.grants.get(paired.principal).unwrap(), None);
+        // The host refuses the reconnect's delegation. A revoked device is told
+        // so (it knows its own key), not "not paired".
+        let error = manager
+            .connection(&route(&fixture), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        let refused = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
+            .unwrap_or_else(|| panic!("expected a refusal, got {error:#}"));
+        assert!(refused.is_revoked(), "{refused}");
+        assert!(fixture.accepted.try_recv().is_err());
 
-    // The audit log saw the whole story, oldest first, without secrets.
-    // Connection events are written off the runtime workers: wait for them.
-    let wanted = [
-        AuditKind::Paired,
-        AuditKind::Connected,
-        AuditKind::RoleChanged,
-        AuditKind::Revoked,
-        AuditKind::Disconnected,
-        AuditKind::Refused,
-    ];
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let events = loop {
-        let events = blocking(|| fixture.host.audit_log(100, &fixture.grants)).unwrap();
+        // The audit log saw the whole story, oldest first, without secrets.
+        // Connection events are written off the runtime workers: wait for them.
+        let wanted = [
+            AuditKind::Paired,
+            AuditKind::Connected,
+            AuditKind::RoleChanged,
+            AuditKind::Revoked,
+            AuditKind::Disconnected,
+            AuditKind::Refused,
+        ];
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let events = loop {
+            let events = blocking(|| fixture.host.audit_log(100, &fixture.grants)).unwrap();
+            let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();
+            if wanted.iter().all(|kind| kinds.contains(kind))
+                || std::time::Instant::now() > deadline
+            {
+                break events;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();
-        if wanted.iter().all(|kind| kinds.contains(kind)) || std::time::Instant::now() > deadline {
-            break events;
+        for kind in wanted {
+            assert!(kinds.contains(&kind), "{kind:?} missing from {kinds:?}");
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
-    let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();
-    for kind in wanted {
-        assert!(kinds.contains(&kind), "{kind:?} missing from {kinds:?}");
-    }
-    let position = |kind| kinds.iter().position(|k| *k == kind).unwrap();
-    assert!(position(AuditKind::Paired) < position(AuditKind::Revoked));
-    assert!(
-        events
-            .iter()
-            .all(|event| event.device_name.as_deref() == Some("laptop"))
-    );
-    blocking(|| fixture.host.stop()).unwrap();
+        let position = |kind| kinds.iter().position(|k| *k == kind).unwrap();
+        assert!(position(AuditKind::Paired) < position(AuditKind::Revoked));
+        assert!(
+            events
+                .iter()
+                .all(|event| event.device_name.as_deref() == Some("laptop"))
+        );
+        blocking(|| fixture.host.stop()).unwrap();
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unknown_devices_are_closed_at_the_handshake_and_pairing_needs_a_session() {
-    let mut fixture = hosting();
-    let stranger = device();
-    // The host closes the connection instead of admitting its delegation.
-    let error = stranger
-        .connection(&route(&fixture), Duration::from_secs(10))
-        .await
-        .unwrap_err();
-    let refused = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
-        .unwrap_or_else(|| panic!("expected a refusal, got {error:#}"));
-    assert!(refused.is_permanent() && !refused.is_revoked(), "{refused}");
-    assert!(fixture.accepted.try_recv().is_err());
-    // Without an open pairing session the pairing ALPN is not offered.
-    assert!(
-        stranger
-            .dial(&route(&fixture), PAIR_ALPN, Duration::from_secs(5))
+    bmux_remote_transport::host_scope(async move {
+        let mut fixture = hosting();
+        let stranger = device();
+        // The host closes the connection instead of admitting its delegation.
+        let error = stranger
+            .connection(&route(&fixture), Duration::from_secs(10))
             .await
-            .is_err()
-    );
-    blocking(|| fixture.host.stop()).unwrap();
+            .unwrap_err();
+        let refused = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
+            .unwrap_or_else(|| panic!("expected a refusal, got {error:#}"));
+        assert!(refused.is_permanent() && !refused.is_revoked(), "{refused}");
+        assert!(fixture.accepted.try_recv().is_err());
+        // Without an open pairing session the pairing ALPN is not offered.
+        assert!(
+            stranger
+                .dial(&route(&fixture), PAIR_ALPN, Duration::from_secs(5))
+                .await
+                .is_err()
+        );
+        blocking(|| fixture.host.stop()).unwrap();
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rejected_and_failed_approvals_leave_no_device() {
-    let fixture = hosting();
-    let manager = device();
-    let rejected = pair_device(&fixture, &manager, false).await.unwrap_err();
-    assert!(rejected.to_string().contains("rejected"), "{rejected:#}");
-    assert_eq!(fixture.host.list_devices(&fixture.grants).unwrap(), []);
-    fixture.grants.fail.store(true, Ordering::SeqCst);
-    let opened = blocking(|| {
-        fixture
-            .host
-            .begin_pairing(Role::Full, None, Duration::from_secs(60))
-    })
-    .unwrap();
-    let link = PairingLink::decode(&opened.link).unwrap();
-    let device_key = manager.device_endpoint().await.unwrap().id();
-    let client = {
-        let manager = Arc::clone(&manager);
-        tokio::spawn(
-            async move { pair(&manager, device_key, &link, "x", Role::Full, |_| {}).await },
-        )
-    };
-    let Event::Request { request_id, .. } = blocking(|| {
-        fixture
+    bmux_remote_transport::host_scope(async move {
+        let fixture = hosting();
+        let manager = device();
+        let rejected = pair_device(&fixture, &manager, false).await.unwrap_err();
+        assert!(rejected.to_string().contains("rejected"), "{rejected:#}");
+        assert_eq!(fixture.host.list_devices(&fixture.grants).unwrap(), []);
+        fixture.grants.fail.store(true, Ordering::SeqCst);
+        let opened = blocking(|| {
+            fixture
+                .host
+                .begin_pairing(Role::Full, None, Duration::from_secs(60))
+        })
+        .unwrap();
+        let link = PairingLink::decode(&opened.link).unwrap();
+        let device_key = manager.device_endpoint().await.unwrap().id();
+        let client = {
+            let manager = Arc::clone(&manager);
+            bmux_plugin_sdk::rt::spawn(async move {
+                pair(&manager, device_key, &link, "x", Role::Full, |_| {}).await
+            })
+        };
+        let Event::Request { request_id, .. } = fixture
             .host
             .next_pairing_event(&opened.session_id, Duration::from_secs(10))
-    })
-    .unwrap() else {
-        panic!("expected a request");
-    };
-    assert!(
-        fixture
-            .host
-            .decide_pairing(&opened.session_id, &request_id, true, &fixture.grants)
-            .is_err()
-    );
-    assert!(
-        client
             .await
             .unwrap()
-            .unwrap_err()
-            .to_string()
-            .contains("could not complete")
-    );
-    assert_eq!(fixture.host.list_devices(&fixture.grants).unwrap(), []);
-    blocking(|| fixture.host.stop()).unwrap();
+        else {
+            panic!("expected a request");
+        };
+        assert!(
+            fixture
+                .host
+                .decide_pairing(&opened.session_id, &request_id, true, &fixture.grants)
+                .is_err()
+        );
+        assert!(
+            client
+                .await
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("could not complete")
+        );
+        assert_eq!(fixture.host.list_devices(&fixture.grants).unwrap(), []);
+        blocking(|| fixture.host.stop()).unwrap();
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn hosting_policy_and_single_host_lock() {
-    let fixture = hosting();
-    // Another runtime of the same user cannot host at the same time.
-    let second = Host::new(fixture.root.path(), settings()).unwrap();
-    let (sender, _accepted) = tokio::sync::mpsc::unbounded_channel();
-    second.set_ingress(Some(StreamIngressHandle::new(Arc::new(FakeIngress(
-        sender,
-    )))));
-    assert!(blocking(|| second.start(&fixture.grants)).is_err());
-    assert_eq!(preference(fixture.root.path()).unwrap(), Some(true));
-    blocking(|| fixture.host.set_enabled(false, &fixture.grants)).unwrap();
-    assert!(!fixture.host.status().enabled);
-    assert_eq!(fixture.host.status().source, "remote disable");
-    blocking(|| second.start(&fixture.grants)).unwrap();
-    blocking(|| second.stop()).unwrap();
-    // An explicit configuration prohibition wins over everything.
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-    let prohibited = Host::new(
-        root.path(),
-        RemoteSettings {
-            allow_full_runtime_ingress: Some(false),
-            ..settings()
-        },
-    )
-    .unwrap();
-    assert!(blocking(|| prohibited.set_enabled(true, &fixture.grants)).is_err());
-    assert_eq!(prohibited.status().source, "config: prohibited");
-    // Pairing needs hosting.
-    assert!(
-        prohibited
-            .begin_pairing(Role::Full, None, Duration::from_secs(60))
-            .is_err()
-    );
+    bmux_remote_transport::host_scope(async move {
+        let fixture = hosting();
+        // Another runtime of the same user cannot host at the same time.
+        let second = Host::new(fixture.root.path(), settings()).unwrap();
+        let (sender, _accepted) = tokio::sync::mpsc::unbounded_channel();
+        second.set_ingress(Some(IngressPort::Local(StreamIngressHandle::new(
+            Arc::new(FakeIngress(sender)),
+        ))));
+        assert!(blocking(|| second.start(&fixture.grants)).is_err());
+        assert_eq!(preference(fixture.root.path()).unwrap(), Some(true));
+        blocking(|| fixture.host.set_enabled(false, &fixture.grants)).unwrap();
+        assert!(!fixture.host.status().enabled);
+        assert_eq!(fixture.host.status().source, "remote disable");
+        blocking(|| second.start(&fixture.grants)).unwrap();
+        blocking(|| second.stop()).unwrap();
+        // An explicit configuration prohibition wins over everything.
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let prohibited = Host::new(
+            root.path(),
+            RemoteSettings {
+                allow_full_runtime_ingress: Some(false),
+                ..settings()
+            },
+        )
+        .unwrap();
+        assert!(blocking(|| prohibited.set_enabled(true, &fixture.grants)).is_err());
+        assert_eq!(prohibited.status().source, "config: prohibited");
+        // Pairing needs hosting.
+        assert!(
+            prohibited
+                .begin_pairing(Role::Full, None, Duration::from_secs(60))
+                .is_err()
+        );
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_changed_host_key_is_reported_as_such() {
-    let fixture = hosting();
-    let manager = device();
-    let mut wrong = route(&fixture);
-    wrong.host_key = iroh::SecretKey::generate().public();
-    let error = crate::transport::open_stream(&manager, &wrong, Duration::from_secs(5))
-        .await
-        .unwrap_err();
-    let explained = crate::connector::explain("desk", error).to_string();
-    assert!(explained.contains("different host key"), "{explained}");
-    assert!(explained.contains("bmux remote forget desk"));
-    blocking(|| fixture.host.stop()).unwrap();
+    bmux_remote_transport::host_scope(async move {
+        let fixture = hosting();
+        let manager = device();
+        let mut wrong = route(&fixture);
+        wrong.host_key = bmux_plugin_sdk::rt::quic::SecretKey::generate().public();
+        let error = crate::transport::open_stream(&manager, &wrong, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        let explained = crate::connector::explain("desk", error).to_string();
+        assert!(explained.contains("different host key"), "{explained}");
+        assert!(explained.contains("bmux remote forget desk"));
+        blocking(|| fixture.host.stop()).unwrap();
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn links_carry_external_addresses_and_the_configured_relay() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-    let external: std::net::SocketAddr = "192.0.2.7:4433".parse().unwrap();
-    let host = Host::new(
-        root.path(),
-        RemoteSettings {
-            external_addrs: vec![external],
-            relay: RelayPolicy::Custom {
-                urls: vec!["http://127.0.0.1:9/".into()],
+    bmux_remote_transport::host_scope(async move {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let external: std::net::SocketAddr = "192.0.2.7:4433".parse().unwrap();
+        let host = Host::new(
+            root.path(),
+            RemoteSettings {
+                external_addrs: vec![external],
+                relay: RelayPolicy::Custom {
+                    urls: vec!["http://127.0.0.1:9/".into()],
+                },
+                ..settings()
             },
-            ..settings()
-        },
-    )
-    .unwrap();
-    let (sender, _accepted) = tokio::sync::mpsc::unbounded_channel();
-    host.set_ingress(Some(StreamIngressHandle::new(Arc::new(FakeIngress(
-        sender,
-    )))));
-    blocking(|| host.set_enabled(true, &MemoryGrants::default())).unwrap();
-    let opened = blocking(|| host.begin_pairing(Role::Full, None, Duration::ZERO)).unwrap();
-    let link = PairingLink::decode(&opened.link).unwrap();
-    assert_eq!(link.addrs.first(), Some(&external));
-    assert!(link.addrs.iter().any(|addr| addr.ip().is_loopback()));
-    assert_eq!(link.relay.as_deref(), Some("http://127.0.0.1:9/"));
-    assert!(opened.expires_at > crate::trust::now_secs() + 500);
-    blocking(|| host.stop()).unwrap();
+        )
+        .unwrap();
+        let (sender, _accepted) = tokio::sync::mpsc::unbounded_channel();
+        host.set_ingress(Some(IngressPort::Local(StreamIngressHandle::new(
+            Arc::new(FakeIngress(sender)),
+        ))));
+        blocking(|| host.set_enabled(true, &MemoryGrants::default())).unwrap();
+        let opened = blocking(|| host.begin_pairing(Role::Full, None, Duration::ZERO)).unwrap();
+        let link = PairingLink::decode(&opened.link).unwrap();
+        assert_eq!(link.addrs.first(), Some(&external));
+        assert!(link.addrs.iter().any(|addr| addr.ip().is_loopback()));
+        assert_eq!(link.relay.as_deref(), Some("http://127.0.0.1:9/"));
+        assert!(opened.expires_at > crate::trust::now_secs() + 500);
+        blocking(|| host.stop()).unwrap();
+    })
+    .await;
 }
 
 /// Opens a stream to the host and sends one frame, so the host sees it.
@@ -456,67 +477,72 @@ async fn open_and_send(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn remote_streams_are_bounded_per_connection_and_in_total() {
-    use crate::transport::listener::MAX_REMOTE_STREAMS;
-    let mut fixture = hosting();
-    let first = device();
-    let second = device();
-    pair_named(&fixture, &first, "first", true).await.unwrap();
-    pair_named(&fixture, &second, "second", true).await.unwrap();
+    bmux_remote_transport::host_scope(async move {
+        use crate::transport::listener::MAX_REMOTE_STREAMS;
+        let mut fixture = hosting();
+        let first = device();
+        let second = device();
+        pair_named(&fixture, &first, "first", true).await.unwrap();
+        pair_named(&fixture, &second, "second", true).await.unwrap();
 
-    // One connection holds at most 32 streams: the 33rd waits for QUIC credit.
-    let mut clients = Vec::new();
-    let mut served = Vec::new();
-    for _ in 0..32 {
-        clients.push(open_and_send(&first, &fixture).await);
-        served.push(
+        // One connection holds at most 32 streams: the 33rd waits for QUIC credit.
+        let mut clients = Vec::new();
+        let mut served = Vec::new();
+        for _ in 0..32 {
+            clients.push(open_and_send(&first, &fixture).await);
+            served.push(
+                tokio::time::timeout(Duration::from_secs(10), fixture.accepted.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        let waiting = tokio::time::timeout(Duration::from_secs(1), async {
+            let (mut stream, _) =
+                crate::transport::open_stream(&first, &route(&fixture), Duration::from_secs(10))
+                    .await
+                    .unwrap();
+            let envelope =
+                bmux_ipc::Envelope::new(1, bmux_ipc::EnvelopeKind::Request, b"x".to_vec());
+            stream.send_envelope(&envelope).await
+        })
+        .await;
+        assert!(waiting.is_err(), "a 33rd stream on one connection opened");
+        assert!(fixture.accepted.try_recv().is_err());
+
+        // Every device together holds at most MAX_REMOTE_STREAMS; past it a stream is reset.
+        for _ in 32..MAX_REMOTE_STREAMS {
+            clients.push(open_and_send(&second, &fixture).await);
+            served.push(
+                tokio::time::timeout(Duration::from_secs(10), fixture.accepted.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        let mut refused = open_and_send(&second, &fixture).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), refused.recv_envelope())
+                .await
+                .unwrap()
+                .is_err(),
+            "a stream past the total limit was served"
+        );
+        assert!(fixture.accepted.try_recv().is_err());
+
+        // A stream the server finishes frees its share.
+        drop(served.pop());
+        let _admitted = open_and_send(&second, &fixture).await;
+        let (mut stream, _) =
             tokio::time::timeout(Duration::from_secs(10), fixture.accepted.recv())
                 .await
                 .unwrap()
-                .unwrap(),
-        );
-    }
-    let waiting = tokio::time::timeout(Duration::from_secs(1), async {
-        let (mut stream, _) =
-            crate::transport::open_stream(&first, &route(&fixture), Duration::from_secs(10))
-                .await
                 .unwrap();
-        let envelope = bmux_ipc::Envelope::new(1, bmux_ipc::EnvelopeKind::Request, b"x".to_vec());
-        stream.send_envelope(&envelope).await
+        assert_eq!(stream.recv_envelope().await.unwrap().payload, b"x");
+        drop(clients);
+        blocking(|| fixture.host.stop()).unwrap();
     })
     .await;
-    assert!(waiting.is_err(), "a 33rd stream on one connection opened");
-    assert!(fixture.accepted.try_recv().is_err());
-
-    // Every device together holds at most MAX_REMOTE_STREAMS; past it a stream is reset.
-    for _ in 32..MAX_REMOTE_STREAMS {
-        clients.push(open_and_send(&second, &fixture).await);
-        served.push(
-            tokio::time::timeout(Duration::from_secs(10), fixture.accepted.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-        );
-    }
-    let mut refused = open_and_send(&second, &fixture).await;
-    assert!(
-        tokio::time::timeout(Duration::from_secs(5), refused.recv_envelope())
-            .await
-            .unwrap()
-            .is_err(),
-        "a stream past the total limit was served"
-    );
-    assert!(fixture.accepted.try_recv().is_err());
-
-    // A stream the server finishes frees its share.
-    drop(served.pop());
-    let _admitted = open_and_send(&second, &fixture).await;
-    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(10), fixture.accepted.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stream.recv_envelope().await.unwrap().payload, b"x");
-    drop(clients);
-    blocking(|| fixture.host.stop()).unwrap();
 }
 
 fn loopback_transport() -> crate::transport::manager::ClientTransport {
@@ -532,37 +558,60 @@ fn loopback_transport() -> crate::transport::manager::ClientTransport {
 /// admits both as the device.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_processes_of_one_device_connect_at_once_as_that_device() {
-    let mut fixture = hosting();
-    let device_key = iroh::SecretKey::generate();
-    let first = ConnectionManager::separate_process(&device_key, &loopback_transport());
-    let second = ConnectionManager::separate_process(&device_key, &loopback_transport());
-    let paired = pair_device(&fixture, &first, true).await.unwrap();
-    let first_binding = echo_once(&first, &mut fixture).await;
-    let second_binding = echo_once(&second, &mut fixture).await;
-    assert_eq!(first_binding.subject_id(), paired.principal);
-    assert_eq!(second_binding.subject_id(), paired.principal);
-    let first_id = first.endpoint().await.unwrap().id();
-    let second_id = second.endpoint().await.unwrap().id();
-    assert_ne!(first_id, second_id);
-    assert_ne!(first_id, device_key.public());
-    assert_ne!(second_id, device_key.public());
-    // Both stay connected, both counted as the one device.
-    assert_eq!(first.live_connections().await, 1);
-    assert_eq!(second.live_connections().await, 1);
-    let live = fixture.host.live_connections();
-    assert_eq!(live.len(), 2);
-    assert!(
-        live.iter()
-            .all(|summary| summary.device_key == device_key.public().to_string())
-    );
-    // Revoking the device ends both.
-    fixture.host.revoke("laptop", &fixture.grants).unwrap();
-    tokio::time::timeout(Duration::from_secs(1), second_binding.revoked())
-        .await
-        .unwrap();
-    for manager in [&first, &second] {
+    bmux_remote_transport::host_scope(async move {
+        let mut fixture = hosting();
+        let device_key = bmux_plugin_sdk::rt::quic::SecretKey::generate();
+        let first = ConnectionManager::separate_process(&device_key, &loopback_transport());
+        let second = ConnectionManager::separate_process(&device_key, &loopback_transport());
+        let paired = pair_device(&fixture, &first, true).await.unwrap();
+        let first_binding = echo_once(&first, &mut fixture).await;
+        let second_binding = echo_once(&second, &mut fixture).await;
+        assert_eq!(first_binding.subject_id(), paired.principal);
+        assert_eq!(second_binding.subject_id(), paired.principal);
+        let first_id = first.endpoint().await.unwrap().id();
+        let second_id = second.endpoint().await.unwrap().id();
+        assert_ne!(first_id, second_id);
+        assert_ne!(first_id, device_key.public());
+        assert_ne!(second_id, device_key.public());
+        // Both stay connected, both counted as the one device.
+        assert_eq!(first.live_connections().await, 1);
+        assert_eq!(second.live_connections().await, 1);
+        let live = fixture.host.live_connections();
+        assert_eq!(live.len(), 2);
+        assert!(
+            live.iter()
+                .all(|summary| summary.device_key == device_key.public().to_string())
+        );
+        // Revoking the device ends both.
+        fixture.host.revoke("laptop", &fixture.grants).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), second_binding.revoked())
+            .await
+            .unwrap();
+        for manager in [&first, &second] {
+            let error =
+                crate::transport::open_stream(manager, &route(&fixture), Duration::from_secs(10))
+                    .await
+                    .unwrap_err();
+            let refused = error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
+                .unwrap_or_else(|| panic!("expected a refusal, got {error:#}"));
+            assert!(refused.is_permanent());
+        }
+        blocking(|| fixture.host.stop()).unwrap();
+    })
+    .await;
+}
+
+/// A device that is not paired is refused on `bmux/session/2` as on
+/// `bmux/session/1`, with the reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unpaired_device_is_refused_on_session_v2() {
+    bmux_remote_transport::host_scope(async move {
+        let fixture = hosting();
+        let manager = device();
         let error =
-            crate::transport::open_stream(manager, &route(&fixture), Duration::from_secs(10))
+            crate::transport::open_stream(&manager, &route(&fixture), Duration::from_secs(10))
                 .await
                 .unwrap_err();
         let refused = error
@@ -570,26 +619,10 @@ async fn two_processes_of_one_device_connect_at_once_as_that_device() {
             .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
             .unwrap_or_else(|| panic!("expected a refusal, got {error:#}"));
         assert!(refused.is_permanent());
-    }
-    blocking(|| fixture.host.stop()).unwrap();
-}
-
-/// A device that is not paired is refused on `bmux/session/2` as on
-/// `bmux/session/1`, with the reason.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_unpaired_device_is_refused_on_session_v2() {
-    let fixture = hosting();
-    let manager = device();
-    let error = crate::transport::open_stream(&manager, &route(&fixture), Duration::from_secs(10))
-        .await
-        .unwrap_err();
-    let refused = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
-        .unwrap_or_else(|| panic!("expected a refusal, got {error:#}"));
-    assert!(refused.is_permanent());
-    assert!(!refused.is_revoked());
-    blocking(|| fixture.host.stop()).unwrap();
+        assert!(!refused.is_revoked());
+        blocking(|| fixture.host.stop()).unwrap();
+    })
+    .await;
 }
 
 /// A peer that completes the `bmux/session/2` handshake and then sends no
@@ -597,146 +630,160 @@ async fn an_unpaired_device_is_refused_on_session_v2() {
 /// slot.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_session_v2_peer_is_dropped_within_the_delegation_deadline() {
-    let fixture = hosting();
-    let route = route(&fixture);
-    let peer = crate::transport::builder(
-        &iroh::SecretKey::generate(),
-        &RelayPolicy::Disabled,
-        Some("127.0.0.1:0".parse().unwrap()),
-        &[],
-    )
-    .unwrap()
-    .bind()
-    .await
-    .unwrap();
-    let addr = crate::transport::endpoint_addr(route.host_key, &route.addrs, None).unwrap();
-    let connection = peer
-        .connect(addr, crate::transport::SESSION_V2_ALPN)
+    bmux_remote_transport::host_scope(async move {
+        let fixture = hosting();
+        let route = route(&fixture);
+        let peer = bmux_plugin_sdk::rt::quic::Endpoint::bind(&crate::transport::config(
+            &bmux_plugin_sdk::rt::quic::SecretKey::generate(),
+            &RelayPolicy::Disabled,
+            Some("127.0.0.1:0".parse().unwrap()),
+            &[],
+        ))
         .await
         .unwrap();
-    let started = std::time::Instant::now();
-    let closed = tokio::time::timeout(Duration::from_secs(10), connection.closed())
-        .await
-        .expect("the host keeps a silent peer");
-    let waited = started.elapsed();
-    assert!(
-        waited
-            >= crate::transport::delegation::RECEIVE_TIMEOUT
-                .saturating_sub(Duration::from_millis(500)),
-        "dropped before the deadline ({waited:?}): {closed:?}"
-    );
-    assert!(
-        waited < crate::transport::delegation::RECEIVE_TIMEOUT + Duration::from_secs(3),
-        "kept {waited:?} past the deadline"
-    );
-    let iroh::endpoint::ConnectionError::ApplicationClosed(close) = closed else {
-        panic!("expected the host to close the connection, got {closed:?}");
-    };
-    assert_eq!(
-        close.error_code.into_inner(),
-        u64::from(crate::transport::close::NOT_PAIRED)
-    );
-    peer.close().await;
-    blocking(|| fixture.host.stop()).unwrap();
+        let addr = crate::transport::endpoint_addr(route.host_key, &route.addrs, None).unwrap();
+        let connection = peer
+            .connect(
+                &addr,
+                crate::transport::SESSION_V2_ALPN,
+                bmux_plugin_sdk::rt::quic::TransportLimits::default(),
+            )
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let closed = tokio::time::timeout(Duration::from_secs(10), connection.closed())
+            .await
+            .expect("the host keeps a silent peer");
+        let waited = started.elapsed();
+        assert!(
+            waited
+                >= crate::transport::delegation::RECEIVE_TIMEOUT
+                    .saturating_sub(Duration::from_millis(500)),
+            "dropped before the deadline ({waited:?}): {closed:?}"
+        );
+        assert!(
+            waited < crate::transport::delegation::RECEIVE_TIMEOUT + Duration::from_secs(3),
+            "kept {waited:?} past the deadline"
+        );
+        assert_eq!(
+            closed.application_code(),
+            Some(u64::from(crate::transport::close::NOT_PAIRED)),
+            "expected the host to close the connection, got {closed:?}"
+        );
+        peer.close().await;
+        blocking(|| fixture.host.stop()).unwrap();
+    })
+    .await;
 }
 
 /// A host from before `bmux/session/2` is dialed on `bmux/session/1` as the
 /// device itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_without_session_v2_is_dialed_as_the_device() {
-    let host_key = iroh::SecretKey::generate();
-    let endpoint = crate::transport::builder(
-        &host_key,
-        &RelayPolicy::Disabled,
-        Some("127.0.0.1:0".parse().unwrap()),
-        &[],
-    )
-    .unwrap()
-    .alpns(vec![crate::transport::SESSION_ALPN.to_vec()])
-    .bind()
-    .await
-    .unwrap();
-    let route = HostRoute {
-        host_key: host_key.public(),
-        addrs: endpoint.bound_sockets(),
-        relay: None,
-    };
-    let accepted = tokio::spawn({
-        let endpoint = endpoint.clone();
-        async move {
-            loop {
-                let incoming = endpoint.accept().await.unwrap();
-                // The `bmux/session/2` attempt fails its handshake here.
-                if let Ok(connection) = incoming.await {
-                    return connection;
+    bmux_remote_transport::host_scope(async move {
+        let host_key = bmux_plugin_sdk::rt::quic::SecretKey::generate();
+        let endpoint =
+            bmux_plugin_sdk::rt::quic::Endpoint::bind(&bmux_plugin_sdk::rt::quic::EndpointConfig {
+                alpns: vec![crate::transport::SESSION_ALPN.to_vec()],
+                ..crate::transport::config(
+                    &host_key,
+                    &RelayPolicy::Disabled,
+                    Some("127.0.0.1:0".parse().unwrap()),
+                    &[],
+                )
+            })
+            .await
+            .unwrap();
+        let route = HostRoute {
+            host_key: host_key.public(),
+            addrs: endpoint.bound_sockets(),
+            relay: None,
+        };
+        let accepted = bmux_plugin_sdk::rt::spawn({
+            let endpoint = endpoint.clone();
+            async move {
+                loop {
+                    let incoming = endpoint.accept().await.unwrap().unwrap();
+                    // The `bmux/session/2` attempt fails its handshake here.
+                    if let Ok(connection) = incoming.accept().await {
+                        return connection;
+                    }
                 }
             }
-        }
-    });
-    let device_key = iroh::SecretKey::generate();
-    let manager = ConnectionManager::separate_process(&device_key, &loopback_transport());
-    let connection = manager
-        .connection(&route, Duration::from_secs(10))
-        .await
-        .unwrap();
-    assert_eq!(connection.alpn(), crate::transport::SESSION_ALPN);
-    let served = tokio::time::timeout(Duration::from_secs(10), accepted)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(served.remote_id(), device_key.public());
-    // Later dials go straight to `bmux/session/1`.
-    manager.forget(&route, &connection).await;
-    connection.close(0u32.into(), b"done");
-    endpoint.close().await;
+        });
+        let device_key = bmux_plugin_sdk::rt::quic::SecretKey::generate();
+        let manager = ConnectionManager::separate_process(&device_key, &loopback_transport());
+        let connection = manager
+            .connection(&route, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(connection.alpn(), crate::transport::SESSION_ALPN);
+        let served = tokio::time::timeout(Duration::from_secs(10), accepted)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(served.remote_id(), device_key.public());
+        // Later dials go straight to `bmux/session/1`.
+        manager.forget(&route, &connection).await;
+        connection.close(0, b"done");
+        endpoint.close().await;
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn admitted_peers_act_with_the_derived_principal_until_revoked() {
-    let fixture = hosting();
-    let peer = iroh::SecretKey::generate().public().to_string();
-    let (admitted, created) =
-        blocking(|| fixture.host.admit_peer(&peer, "node-b", &fixture.grants)).unwrap();
-    assert!(created);
-    assert_eq!(admitted.principal, crate::peer_trust::peer_principal(&peer));
-    assert_eq!(admitted.state, crate::trust::DeviceState::Active);
-    assert_eq!(
-        fixture
-            .grants
-            .roles
-            .lock()
-            .unwrap()
-            .get(&admitted.principal),
-        Some(&Role::Full)
-    );
-    // Admitting again changes nothing; a name in use gets a suffix.
-    let (_, created) =
-        blocking(|| fixture.host.admit_peer(&peer, "node-b", &fixture.grants)).unwrap();
-    assert!(!created);
-    let other = iroh::SecretKey::generate().public().to_string();
-    let (second, _) =
-        blocking(|| fixture.host.admit_peer(&other, "node-b", &fixture.grants)).unwrap();
-    assert_eq!(second.name, "node-b-2");
-    // A host never admits its own host key.
-    let own = fixture.host.status().endpoint_id;
-    assert!(blocking(|| fixture.host.admit_peer(&own, "self", &fixture.grants)).is_err());
+    bmux_remote_transport::host_scope(async move {
+        let fixture = hosting();
+        let peer = bmux_plugin_sdk::rt::quic::SecretKey::generate()
+            .public()
+            .to_string();
+        let (admitted, created) =
+            blocking(|| fixture.host.admit_peer(&peer, "node-b", &fixture.grants)).unwrap();
+        assert!(created);
+        assert_eq!(admitted.principal, crate::peer_trust::peer_principal(&peer));
+        assert_eq!(admitted.state, crate::trust::DeviceState::Active);
+        assert_eq!(
+            fixture
+                .grants
+                .roles
+                .lock()
+                .unwrap()
+                .get(&admitted.principal),
+            Some(&Role::Full)
+        );
+        // Admitting again changes nothing; a name in use gets a suffix.
+        let (_, created) =
+            blocking(|| fixture.host.admit_peer(&peer, "node-b", &fixture.grants)).unwrap();
+        assert!(!created);
+        let other = bmux_plugin_sdk::rt::quic::SecretKey::generate()
+            .public()
+            .to_string();
+        let (second, _) =
+            blocking(|| fixture.host.admit_peer(&other, "node-b", &fixture.grants)).unwrap();
+        assert_eq!(second.name, "node-b-2");
+        // A host never admits its own host key.
+        let own = fixture.host.status().endpoint_id;
+        assert!(blocking(|| fixture.host.admit_peer(&own, "self", &fixture.grants)).is_err());
 
-    assert!(blocking(|| fixture.host.revoke_key(&peer, &fixture.grants)).unwrap());
-    assert!(!blocking(|| fixture.host.revoke_key(&peer, &fixture.grants)).unwrap());
-    assert!(
-        fixture
-            .grants
-            .roles
-            .lock()
-            .unwrap()
-            .get(&admitted.principal)
-            .is_none()
-    );
+        assert!(blocking(|| fixture.host.revoke_key(&peer, &fixture.grants)).unwrap());
+        assert!(!blocking(|| fixture.host.revoke_key(&peer, &fixture.grants)).unwrap());
+        assert!(
+            fixture
+                .grants
+                .roles
+                .lock()
+                .unwrap()
+                .get(&admitted.principal)
+                .is_none()
+        );
 
-    let identity = fixture.host.transport_identity().unwrap();
-    assert_eq!(identity.host_key, own);
-    assert_ne!(identity.device_key, identity.host_key);
-    assert_ne!(identity.addrs, Vec::<std::net::SocketAddr>::new());
+        let identity = fixture.host.transport_identity().unwrap();
+        assert_eq!(identity.host_key, own);
+        assert_ne!(identity.device_key, identity.host_key);
+        assert_ne!(identity.addrs, Vec::<std::net::SocketAddr>::new());
+    })
+    .await;
 }
 
 /// `echo` is a TCP echo service on the host; nothing else exists.
@@ -759,9 +806,9 @@ impl Resolver for EchoTarget {
 async fn echo_service() -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
+    bmux_plugin_sdk::rt::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
-            tokio::spawn(async move {
+            bmux_plugin_sdk::rt::spawn(async move {
                 let (mut read, mut write) = socket.split();
                 let _ = tokio::io::copy(&mut read, &mut write).await;
             });
@@ -775,74 +822,84 @@ async fn echo_service() -> std::net::SocketAddr {
 /// host refuses its next forward connection.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
-    let mut fixture = hosting_with(Some(Arc::new(EchoTarget(echo_service().await))));
-    let manager = device();
-    pair_device(&fixture, &manager, true).await.unwrap();
-    let route = route(&fixture);
-    let mut stream = manager
-        .open_forward(&route, "echo", Duration::from_secs(10))
-        .await
-        .unwrap()
-        .unwrap();
-    stream.write_all(b"ping").await.unwrap();
-    let mut echoed = [0; 4];
-    stream.read_exact(&mut echoed).await.unwrap();
-    assert_eq!(&echoed, b"ping");
-    assert_eq!(
-        manager
-            .open_forward(&route, "nothing", Duration::from_secs(10))
+    bmux_remote_transport::host_scope(async move {
+        let mut fixture = hosting_with(Some(Arc::new(EchoTarget(echo_service().await))));
+        let manager = device();
+        pair_device(&fixture, &manager, true).await.unwrap();
+        let route = route(&fixture);
+        let mut stream = manager
+            .open_forward(&route, "echo", Duration::from_secs(10))
             .await
             .unwrap()
-            .err(),
-        Some(Refusal::NotFound)
-    );
-    // A stream offered as a loopback port carries the same bytes to a
-    // local program that sends the token first.
-    let offered = manager
-        .open_forward(&route, "echo", Duration::from_secs(10))
-        .await
-        .unwrap()
-        .unwrap();
-    let (offer, relay) =
-        bmux_remote_transport::transport::tunnel::offer(offered, Duration::from_secs(10))
+            .unwrap();
+        stream.write_all(b"ping").await.unwrap();
+        let mut echoed = [0; 4];
+        stream.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(&echoed, b"ping");
+        assert_eq!(
+            manager
+                .open_forward(&route, "nothing", Duration::from_secs(10))
+                .await
+                .unwrap()
+                .err(),
+            Some(Refusal::NotFound)
+        );
+        // A stream offered as a loopback port carries the same bytes to a
+        // local program that sends the token first.
+        let offered = manager
+            .open_forward(&route, "echo", Duration::from_secs(10))
+            .await
+            .unwrap()
+            .unwrap();
+        let (offer, relay) = bmux_plugin_runtime::background::BackgroundTasks::new()
+            .with_host_io(HostIoSet::NONE.with(HostIo::TcpListen))
+            .scoped(bmux_remote_transport::transport::tunnel::offer(
+                offered,
+                Duration::from_secs(10),
+            ))
             .await
             .unwrap();
-    let relay = tokio::spawn(relay);
-    let mut local = tokio::net::TcpStream::connect(offer.address).await.unwrap();
-    local.write_all(&offer.token).await.unwrap();
-    local.write_all(b"pong").await.unwrap();
-    local.read_exact(&mut echoed).await.unwrap();
-    assert_eq!(&echoed, b"pong");
-    drop(local);
-    relay.await.unwrap();
-    // Forwarded streams never reach the server.
-    assert!(fixture.accepted.try_recv().is_err());
+        let relay = tokio::spawn(relay);
+        let mut local = tokio::net::TcpStream::connect(offer.address).await.unwrap();
+        local.write_all(&offer.token).await.unwrap();
+        local.write_all(b"pong").await.unwrap();
+        local.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(&echoed, b"pong");
+        drop(local);
+        relay.await.unwrap();
+        // Forwarded streams never reach the server.
+        assert!(fixture.accepted.try_recv().is_err());
 
-    fixture.host.revoke("laptop", &fixture.grants).unwrap();
-    let mut rest = Vec::new();
-    let ended = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest))
-        .await
-        .expect("a revoked device's stream ends");
-    assert!(ended.is_err() || rest.is_empty());
-    let refused = manager
-        .open_forward(&route, "echo", Duration::from_secs(10))
-        .await
-        .unwrap_err();
-    assert!(format!("{refused:#}").contains("revoked"), "{refused:#}");
+        fixture.host.revoke("laptop", &fixture.grants).unwrap();
+        let mut rest = Vec::new();
+        let ended = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest))
+            .await
+            .expect("a revoked device's stream ends");
+        assert!(ended.is_err() || rest.is_empty());
+        let refused = manager
+            .open_forward(&route, "echo", Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert!(format!("{refused:#}").contains("revoked"), "{refused:#}");
+    })
+    .await;
 }
 
 /// A host that resolves no forward targets does not offer `bmux/forward/1`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_without_forward_targets_refuses_forwarding() {
-    let fixture = hosting();
-    let manager = device();
-    pair_device(&fixture, &manager, true).await.unwrap();
-    let error = manager
-        .open_forward(&route(&fixture), "echo", Duration::from_secs(10))
-        .await
-        .unwrap_err();
-    assert!(
-        format!("{error:#}").contains("does not forward streams"),
-        "{error:#}"
-    );
+    bmux_remote_transport::host_scope(async move {
+        let fixture = hosting();
+        let manager = device();
+        pair_device(&fixture, &manager, true).await.unwrap();
+        let error = manager
+            .open_forward(&route(&fixture), "echo", Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("does not forward streams"),
+            "{error:#}"
+        );
+    })
+    .await;
 }

@@ -1,6 +1,7 @@
 //! Iroh (QUIC) transport.
 //!
-//! The ALPNs, endpoint construction, and path reporting. [`manager`] keeps one
+//! The ALPNs, endpoint configuration, and path reporting, over plug-rt's
+//! QUIC endpoints (`bmux_plugin_runtime::rt::quic`). [`manager`] keeps one
 //! endpoint per connecting process and one connection per host; [`delegation`]
 //! proves a device on a connection dialed from a key of the process's own.
 //! Accepting connections (the host's listener) belongs to whoever serves them.
@@ -11,6 +12,7 @@ pub mod tunnel;
 
 use crate::relay::RelayPolicy;
 use bmux_error::Result;
+use bmux_plugin_runtime::rt::quic;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -43,27 +45,21 @@ pub mod close {
     pub const DONE: u32 = 0;
 }
 
-/// An endpoint builder for `secret` under the relay policy, bound only to
-/// `bind_addr` when set, advertising `external_addrs`.
-///
-/// # Errors
-///
-/// Fails when a custom relay URL doesn't parse or iroh rejects `bind_addr`.
-pub fn builder(
-    secret: &iroh::SecretKey,
+/// The endpoint configuration for `secret` under the relay policy, bound
+/// only to `bind_addr` when set, advertising `external_addrs`.
+#[must_use]
+pub fn config(
+    secret: &quic::SecretKey,
     relay: &RelayPolicy,
     bind_addr: Option<SocketAddr>,
     external_addrs: &[SocketAddr],
-) -> Result<iroh::endpoint::Builder> {
-    let builder = iroh::Endpoint::builder(iroh::endpoint::presets::N0).secret_key(secret.clone());
-    let mut builder = relay.apply(builder)?;
-    if let Some(addr) = bind_addr {
-        builder = builder.clear_ip_transports().bind_addr(addr)?;
+) -> quic::EndpointConfig {
+    quic::EndpointConfig {
+        relay: relay.mode(),
+        bind_addr,
+        external_addrs: external_addrs.to_vec(),
+        ..quic::EndpointConfig::new(secret.clone())
     }
-    for addr in external_addrs {
-        builder = builder.external_addr(*addr);
-    }
-    Ok(builder)
 }
 
 /// Where to dial a host: its pinned key plus address and relay hints.
@@ -72,11 +68,11 @@ pub fn builder(
 ///
 /// Fails when `relay` isn't a valid relay URL.
 pub fn endpoint_addr(
-    host_key: iroh::PublicKey,
+    host_key: quic::PublicKey,
     addrs: &[SocketAddr],
     relay: Option<&str>,
-) -> Result<iroh::EndpointAddr> {
-    let mut addr = iroh::EndpointAddr::new(host_key);
+) -> Result<quic::EndpointAddr> {
+    let mut addr = quic::EndpointAddr::new(host_key);
     for direct in addrs {
         addr = addr.with_ip_addr(*direct);
     }
@@ -91,18 +87,16 @@ pub fn endpoint_addr(
 /// iroh records the selection from the transmit addresses, which the
 /// accepting side may never match to one of its paths; with no selection the
 /// open path is reported instead, a direct one first.
-pub fn path_of(connection: &iroh::endpoint::Connection) -> (&'static str, Option<Duration>) {
+#[must_use]
+pub fn path_of(connection: &quic::Connection) -> (&'static str, Option<Duration>) {
     let paths = connection.paths();
     paths
         .iter()
-        .find(iroh::endpoint::Path::is_selected)
-        .or_else(|| paths.iter().find(iroh::endpoint::Path::is_ip))
-        .or_else(|| paths.iter().next())
+        .find(|path| path.selected)
+        .or_else(|| paths.iter().find(|path| !path.relay))
+        .or_else(|| paths.first())
         .map_or(("unknown", None), |path| {
-            (
-                if path.is_relay() { "relay" } else { "direct" },
-                Some(path.rtt()),
-            )
+            (if path.relay { "relay" } else { "direct" }, Some(path.rtt))
         })
 }
 
@@ -124,19 +118,15 @@ pub struct PathInfo {
 /// iroh sends data on a direct path whenever one works and keeps the relay as
 /// a backup, even when the relay's RTT is lower; this shows both.
 #[must_use]
-pub fn paths_of(connection: &iroh::endpoint::Connection) -> Vec<PathInfo> {
+pub fn paths_of(connection: &quic::Connection) -> Vec<PathInfo> {
     let mut paths: Vec<_> = connection
         .paths()
-        .iter()
+        .into_iter()
         .map(|path| PathInfo {
-            kind: if path.is_relay() { "relay" } else { "direct" },
-            remote: match path.remote_addr() {
-                iroh::TransportAddr::Ip(addr) => addr.to_string(),
-                iroh::TransportAddr::Relay(url) => url.to_string(),
-                other => format!("{other:?}"),
-            },
-            rtt: path.rtt(),
-            selected: path.is_selected(),
+            kind: if path.relay { "relay" } else { "direct" },
+            remote: path.remote,
+            rtt: path.rtt,
+            selected: path.selected,
         })
         .collect();
     paths.sort_by_key(|path| (!path.selected, path.rtt));

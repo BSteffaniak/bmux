@@ -39,7 +39,11 @@ use bmux_remote_transport::{audit, identity, known_hosts, link, pairing, storage
 
 pub use cli::kiosk::KioskAttachPort;
 
-use bmux_plugin_sdk::author::{Activation, Call, Deactivation, Declarations, Plugin};
+use bmux_connections_plugin_api::{
+    connections_commands, forward_tunnels, hosting_admin_state, hosting_commands, hosting_state,
+    pairing_client_commands, peer_trust_commands, peer_trust_state, saved_hosts_state,
+};
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use std::sync::{Arc, RwLock};
 
@@ -61,16 +65,17 @@ pub struct ClientHost {
 pub struct ConnectionsInstance {
     client: Option<ClientHost>,
     host: RwLock<Option<Arc<host::Host>>>,
-    /// The activation's host services, for calls made from the listener.
-    services: RwLock<Option<PluginHostServices>>,
+    /// The config paths: the activation's, or the invoking CLI's.
+    paths: RwLock<Option<bmux_config::ConfigPaths>>,
 }
 
 impl ConnectionsInstance {
-    const fn new(client: Option<ClientHost>) -> Self {
+    fn new(client: Option<ClientHost>) -> Self {
+        let paths = client.as_ref().map(|client| client.paths.clone());
         Self {
             client,
             host: RwLock::new(None),
-            services: RwLock::new(None),
+            paths: RwLock::new(paths),
         }
     }
 
@@ -81,41 +86,35 @@ impl ConnectionsInstance {
             .clone()
     }
 
-    fn activate(&self, context: &NativeLifecycleContext) -> Result<(), PluginCommandError> {
-        // A standalone CLI instance never owns host identity or listeners.
-        if self.client.is_some() {
-            return Ok(());
-        }
-        let settings = config::RemoteSettings::load(context.settings.as_ref())
-            .map_err(|error| PluginCommandError::failed(format!("{error:#}")))?;
+    fn paths(&self) -> Option<bmux_config::ConfigPaths> {
+        self.paths
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Start hosting at activation when configured: the host key, the
+    /// listener, and the server ingress the host offers this activation.
+    /// Synchronous (key files, the trust store): run on the blocking pool.
+    fn activate_host(
+        context: &NativeLifecycleContext,
+        services: Option<PluginHostServices>,
+    ) -> bmux_error::Result<host::Host> {
+        let settings = config::RemoteSettings::load(context.settings.as_ref())?;
         let host = host::Host::new(
             std::path::Path::new(&context.connection.state_dir),
             settings,
         )
-        .map_err(|error| {
-            PluginCommandError::failed(format!("remote host key unavailable: {error:#}"))
-        })?;
-        let services = self
-            .services
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        host.set_forward(services.map(|host| {
+        .map_err(|error| error.context("remote host key unavailable"))?;
+        host.set_forward(services.clone().map(|host| {
             Arc::new(forward::Targets { host })
                 as Arc<dyn bmux_remote_transport::transport::forward::Resolver>
         }));
-        let states = bmux_plugin::activation_state_registry(context);
-        host.set_ingress(
-            bmux_plugin::stream_admission::StreamIngressHandle::from_host_registry(&states),
-        );
-        let caller = bmux_plugin::TypedServiceCaller::from_lifecycle_context(context);
-        host.start_at_activation(&roles::PermissionsGrants { caller: &caller })
-            .map_err(|error| PluginCommandError::failed(format!("{error:#}")))?;
-        *self
-            .host
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(host));
-        Ok(())
+        host.set_ingress(bmux_plugin::stream_admission::IngressPort::for_activation(
+            &context.capabilities,
+        ));
+        host.start_at_activation(&roles::PermissionsGrants::new(services))?;
+        Ok(host)
     }
 
     /// Stop hosting with the activation: every remote connection closes.
@@ -176,10 +175,21 @@ fn run_command<'a>(
 
 impl Plugin for ConnectionsInstance {
     fn declare(d: &mut Declarations<Self>) {
-        // Activation and services stay synchronous: their permission and
-        // invocation-origin host calls must run inside the callback entry.
         d.require::<declaration::requires::forward_targets::v1::Client>();
-        d.blocking_activate(|instance, context, _| instance.activate(context));
+        // Remote access: QUIC endpoints, and TCP to forwarded streams' targets.
+        d.host_io(bmux_plugin_sdk::rt::io::HostIo::Quic)
+            .host_io(bmux_plugin_sdk::rt::io::HostIo::TcpConnect)
+            // Forward tunnels offer a loopback port.
+            .host_io(bmux_plugin_sdk::rt::io::HostIo::TcpListen);
+        d.provide::<dyn connections_commands::v1::ConnectionsCommands>()
+            .provide::<dyn saved_hosts_state::v1::SavedHostsState>()
+            .provide::<dyn hosting_commands::v1::HostingCommands>()
+            .provide::<dyn hosting_admin_state::v1::HostingAdminState>()
+            .provide::<dyn hosting_state::v1::HostingState>()
+            .provide::<dyn pairing_client_commands::v1::PairingClientCommands>()
+            .provide::<dyn peer_trust_commands::v1::PeerTrustCommands>()
+            .provide::<dyn peer_trust_state::v1::PeerTrustState>()
+            .provide::<dyn forward_tunnels::v1::ForwardTunnels>();
         for command in [
             "connect",
             "remote-enable",
@@ -203,29 +213,31 @@ impl Plugin for ConnectionsInstance {
         ] {
             d.native_command(command, run_command);
         }
-        d.blocking_services(
-            |instance, context| service::invoke(instance.host().as_deref(), context),
-            None,
-        );
     }
 
-    /// Keep the activation's host services for the listener's onward calls
-    /// (forward targets); the synchronous activation then starts hosting.
-    fn activate(
-        &self,
-        cx: &mut Activation,
-    ) -> impl std::future::Future<Output = Result<(), PluginCommandError>> + Send {
-        let kept = if self.client.is_none() {
-            cx.host().map(|host| {
-                *self
-                    .services
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(host);
-            })
-        } else {
-            Ok(())
-        };
-        std::future::ready(kept)
+    /// In a server, host remote access when configured; a standalone CLI
+    /// instance never owns host identity or listeners.
+    async fn activate(&self, cx: &mut Activation) -> Result<(), PluginCommandError> {
+        if self.client.is_some() {
+            return Ok(());
+        }
+        let context = cx.native_with_capabilities();
+        *self
+            .paths
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(cli::paths_from(&context.connection));
+        let services = cx.host().ok();
+        let host = author::blocking("connections-activate", move || {
+            Self::activate_host(&context, services)
+        })
+        .await?
+        .map_err(|error| PluginCommandError::failed(format!("{error:#}")))?;
+        *self
+            .host
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(host));
+        Ok(())
     }
 
     async fn deactivate(&self, _cx: &mut Deactivation) -> Result<(), PluginCommandError> {

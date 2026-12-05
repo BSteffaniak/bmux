@@ -20,6 +20,7 @@ use super::{
 };
 use crate::relay::RelayPolicy;
 use bmux_error::{Context, Result};
+use bmux_plugin_runtime::rt::{self, quic};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -36,11 +37,11 @@ const LEGACY_RECHECK: Duration = Duration::from_mins(5);
 /// path (the QUIC Initial packets that carry it are not authenticated) costs
 /// at most a few minutes of `bmux/session/1`, never the process lifetime.
 #[derive(Default)]
-struct LegacyHosts(Mutex<HashMap<iroh::PublicKey, Instant>>);
+struct LegacyHosts(Mutex<HashMap<quic::PublicKey, Instant>>);
 
 impl LegacyHosts {
     /// Whether `host` is to be dialed on `bmux/session/1` at `now`.
-    fn is_legacy(&self, host: &iroh::PublicKey, now: Instant) -> bool {
+    fn is_legacy(&self, host: &quic::PublicKey, now: Instant) -> bool {
         let mut hosts = self
             .0
             .lock()
@@ -50,7 +51,7 @@ impl LegacyHosts {
     }
 
     /// `host` refused `bmux/session/2` at `now`.
-    fn mark(&self, host: iroh::PublicKey, now: Instant) {
+    fn mark(&self, host: quic::PublicKey, now: Instant) {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -70,10 +71,18 @@ impl LegacyHosts {
 /// client sooner. QUIC migration (a Wi-Fi switch) still resumes within it.
 pub const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Session and forward connections' limits (see [`SESSION_IDLE_TIMEOUT`]).
+fn session_limits() -> quic::TransportLimits {
+    quic::TransportLimits {
+        max_idle_timeout: Some(SESSION_IDLE_TIMEOUT),
+        ..quic::TransportLimits::default()
+    }
+}
+
 /// How to reach one host.
 #[derive(Clone, Debug)]
 pub struct HostRoute {
-    pub host_key: iroh::PublicKey,
+    pub host_key: quic::PublicKey,
     pub addrs: Vec<SocketAddr>,
     pub relay: Option<String>,
 }
@@ -90,16 +99,15 @@ pub struct ClientTransport {
 pub struct ConnectionManager {
     /// The device key: vouches for this process's connections, and is the
     /// endpoint key only for pairing and hosts without `bmux/session/2`.
-    device: iroh::SecretKey,
+    device: quic::SecretKey,
     /// This process's own endpoint key.
-    session: iroh::SecretKey,
+    session: quic::SecretKey,
     transport: ClientTransport,
-    endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
-    device_endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
+    endpoint: switchy_async::sync::OnceCell<quic::Endpoint>,
+    device_endpoint: switchy_async::sync::OnceCell<quic::Endpoint>,
     /// Hosts found not to speak `bmux/session/2`.
     legacy_hosts: LegacyHosts,
-    connections:
-        tokio::sync::Mutex<HashMap<(iroh::PublicKey, Protocol), iroh::endpoint::Connection>>,
+    connections: switchy_async::sync::Mutex<HashMap<(quic::PublicKey, Protocol), quic::Connection>>,
 }
 
 /// What a cached connection to a host carries. Each is its own QUIC
@@ -125,26 +133,18 @@ impl std::fmt::Debug for ConnectionManager {
 /// host from before `bmux/session/2`): TLS's `no_application_protocol`.
 #[must_use]
 pub fn unsupported_protocol(error: &bmux_error::Error) -> bool {
-    const NO_APPLICATION_PROTOCOL: u8 = 120;
     error.chain().any(|cause| {
-        let closed = match cause.downcast_ref::<iroh::endpoint::ConnectingError>() {
-            Some(iroh::endpoint::ConnectingError::ConnectionError { source, .. }) => Some(source),
-            _ => cause.downcast_ref::<iroh::endpoint::ConnectionError>(),
-        };
-        matches!(
-            closed,
-            Some(iroh::endpoint::ConnectionError::ConnectionClosed(close))
-                if close.error_code
-                    == iroh::endpoint::TransportErrorCode::crypto(NO_APPLICATION_PROTOCOL)
-        )
+        cause
+            .downcast_ref::<quic::ConnectError>()
+            .is_some_and(quic::ConnectError::is_no_application_protocol)
     })
 }
 
-type Shared = Mutex<HashMap<iroh::PublicKey, Arc<ConnectionManager>>>;
+type Shared = Mutex<HashMap<quic::PublicKey, Arc<ConnectionManager>>>;
 
 impl ConnectionManager {
     /// The process-wide manager for this device key.
-    pub fn shared(secret: &iroh::SecretKey, transport: &ClientTransport) -> Arc<Self> {
+    pub fn shared(secret: &quic::SecretKey, transport: &ClientTransport) -> Arc<Self> {
         static MANAGERS: OnceLock<Shared> = OnceLock::new();
         let mut managers = MANAGERS
             .get_or_init(Shared::default)
@@ -153,12 +153,12 @@ impl ConnectionManager {
         Arc::clone(managers.entry(secret.public()).or_insert_with(|| {
             Arc::new(Self {
                 device: secret.clone(),
-                session: iroh::SecretKey::generate(),
+                session: quic::SecretKey::generate(),
                 transport: transport.clone(),
-                endpoint: tokio::sync::OnceCell::new(),
-                device_endpoint: tokio::sync::OnceCell::new(),
+                endpoint: switchy_async::sync::OnceCell::new(),
+                device_endpoint: switchy_async::sync::OnceCell::new(),
                 legacy_hosts: LegacyHosts::default(),
-                connections: tokio::sync::Mutex::default(),
+                connections: switchy_async::sync::Mutex::default(),
             })
         }))
     }
@@ -167,15 +167,15 @@ impl ConnectionManager {
     /// process: its connections are separate from [`Self::shared`]'s, as
     /// another process of the same device would have.
     #[must_use]
-    pub fn separate_process(secret: &iroh::SecretKey, transport: &ClientTransport) -> Arc<Self> {
+    pub fn separate_process(secret: &quic::SecretKey, transport: &ClientTransport) -> Arc<Self> {
         Arc::new(Self {
             device: secret.clone(),
-            session: iroh::SecretKey::generate(),
+            session: quic::SecretKey::generate(),
             transport: transport.clone(),
-            endpoint: tokio::sync::OnceCell::new(),
-            device_endpoint: tokio::sync::OnceCell::new(),
+            endpoint: switchy_async::sync::OnceCell::new(),
+            device_endpoint: switchy_async::sync::OnceCell::new(),
             legacy_hosts: LegacyHosts::default(),
-            connections: tokio::sync::Mutex::default(),
+            connections: switchy_async::sync::Mutex::default(),
         })
     }
 
@@ -185,7 +185,7 @@ impl ConnectionManager {
     ///
     /// Fails when a custom relay URL doesn't parse or the endpoint can't be
     /// bound (a taken `bind_addr` port falls back to any port on its IP).
-    pub async fn endpoint(&self) -> Result<iroh::Endpoint> {
+    pub async fn endpoint(&self) -> Result<quic::Endpoint> {
         Self::bind_once(&self.endpoint, &self.session, &self.transport).await
     }
 
@@ -196,24 +196,22 @@ impl ConnectionManager {
     ///
     /// Fails when a custom relay URL doesn't parse or the endpoint can't be
     /// bound (a taken `bind_addr` port falls back to any port on its IP).
-    pub async fn device_endpoint(&self) -> Result<iroh::Endpoint> {
+    pub async fn device_endpoint(&self) -> Result<quic::Endpoint> {
         Self::bind_once(&self.device_endpoint, &self.device, &self.transport).await
     }
 
     async fn bind_once(
-        cell: &tokio::sync::OnceCell<iroh::Endpoint>,
-        secret: &iroh::SecretKey,
+        cell: &switchy_async::sync::OnceCell<quic::Endpoint>,
+        secret: &quic::SecretKey,
         transport: &ClientTransport,
-    ) -> Result<iroh::Endpoint> {
+    ) -> Result<quic::Endpoint> {
         let secret = secret.clone();
         let transport = transport.clone();
         cell.get_or_try_init(|| async move {
             let bind = |addr| {
-                let secret = secret.clone();
-                let relay = transport.relay.clone();
+                let config = super::config(&secret, &transport.relay, addr, &[]);
                 async move {
-                    super::builder(&secret, &relay, addr, &[])?
-                        .bind()
+                    quic::Endpoint::bind(&config)
                         .await
                         .map_err(bmux_error::Error::new)
                 }
@@ -243,53 +241,37 @@ impl ConnectionManager {
         route: &HostRoute,
         alpn: &'static [u8],
         timeout: Duration,
-    ) -> Result<iroh::endpoint::Connection> {
+    ) -> Result<quic::Connection> {
         let endpoint = self.device_endpoint().await?;
         Self::dial_with(
             &endpoint,
             route,
             alpn,
             timeout,
-            iroh::endpoint::ConnectOptions::new(),
+            quic::TransportLimits::default(),
         )
         .await
     }
 
     async fn dial_with(
-        endpoint: &iroh::Endpoint,
+        endpoint: &quic::Endpoint,
         route: &HostRoute,
         alpn: &'static [u8],
         timeout: Duration,
-        options: iroh::endpoint::ConnectOptions,
-    ) -> Result<iroh::endpoint::Connection> {
+        limits: quic::TransportLimits,
+    ) -> Result<quic::Connection> {
         let addr = endpoint_addr(route.host_key, &route.addrs, route.relay.as_deref())?;
-        let connect = async {
-            let connecting = endpoint
-                .connect_with_opts(addr, alpn, options)
-                .await
-                .map_err(bmux_error::Error::new)?;
-            connecting.await.map_err(bmux_error::Error::new)
-        };
-        tokio::time::timeout(timeout, connect)
+        rt::time::timeout(timeout, endpoint.connect(&addr, alpn, limits))
             .await
             .map_err(|_| bmux_error::err!("the host did not answer within {}s", timeout.as_secs()))?
-            .map_err(|error| error.context("could not reach the host"))
+            .map_err(|error| bmux_error::Error::new(error).context("could not reach the host"))
     }
 
     /// A new session connection to `route`, admitted as this device:
     /// `bmux/session/2` from this process's endpoint, or `bmux/session/1` from
     /// the device endpoint for a host without it.
-    async fn dial_session(
-        &self,
-        route: &HostRoute,
-        timeout: Duration,
-    ) -> Result<iroh::endpoint::Connection> {
-        let options = || {
-            let transport = iroh::endpoint::QuicTransportConfig::builder()
-                .max_idle_timeout(SESSION_IDLE_TIMEOUT.try_into().ok())
-                .build();
-            iroh::endpoint::ConnectOptions::new().with_transport_config(transport)
-        };
+    async fn dial_session(&self, route: &HostRoute, timeout: Duration) -> Result<quic::Connection> {
+        let options = session_limits;
         if !self.legacy_hosts.is_legacy(&route.host_key, Instant::now()) {
             let endpoint = self.endpoint().await?;
             match Self::dial_with(&endpoint, route, SESSION_V2_ALPN, timeout, options()).await {
@@ -305,9 +287,8 @@ impl ConnectionManager {
                         Ok(()) => Ok(connection),
                         Err(error) => {
                             // A refused device's connection closes with the reason.
-                            let _ =
-                                tokio::time::timeout(Duration::from_secs(1), connection.closed())
-                                    .await;
+                            let _ = rt::time::timeout(Duration::from_secs(1), connection.closed())
+                                .await;
                             Err(refused(&connection).map_or(error, Into::into))
                         }
                     };
@@ -326,15 +307,8 @@ impl ConnectionManager {
     /// A new forward connection to `route`, admitted as this device the way
     /// `bmux/session/2` is: from this process's endpoint, vouched for by the
     /// device key. A host without `bmux/forward/1` refuses the ALPN.
-    async fn dial_forward(
-        &self,
-        route: &HostRoute,
-        timeout: Duration,
-    ) -> Result<iroh::endpoint::Connection> {
-        let transport = iroh::endpoint::QuicTransportConfig::builder()
-            .max_idle_timeout(SESSION_IDLE_TIMEOUT.try_into().ok())
-            .build();
-        let options = iroh::endpoint::ConnectOptions::new().with_transport_config(transport);
+    async fn dial_forward(&self, route: &HostRoute, timeout: Duration) -> Result<quic::Connection> {
+        let options = session_limits();
         let endpoint = self.endpoint().await?;
         let connection = Self::dial_with(&endpoint, route, FORWARD_ALPN, timeout, options)
             .await
@@ -349,7 +323,7 @@ impl ConnectionManager {
             delegation::present(&connection, &self.device, &route.host_key, &endpoint.id()).await
         {
             // A refused device's connection closes with the reason.
-            let _ = tokio::time::timeout(Duration::from_secs(1), connection.closed()).await;
+            let _ = rt::time::timeout(Duration::from_secs(1), connection.closed()).await;
             return Err(refused(&connection).map_or(error, Into::into));
         }
         Ok(connection)
@@ -407,7 +381,7 @@ impl ConnectionManager {
         &self,
         route: &HostRoute,
         timeout: Duration,
-    ) -> Result<iroh::endpoint::Connection> {
+    ) -> Result<quic::Connection> {
         self.cached(route, Protocol::Session, timeout).await
     }
 
@@ -418,7 +392,7 @@ impl ConnectionManager {
         route: &HostRoute,
         protocol: Protocol,
         timeout: Duration,
-    ) -> Result<iroh::endpoint::Connection> {
+    ) -> Result<quic::Connection> {
         let key = (route.host_key, protocol);
         let mut connections = self.connections.lock().await;
         if let Some(existing) = connections.get(&key) {
@@ -448,11 +422,7 @@ impl ConnectionManager {
         &self,
         route: &HostRoute,
         timeout: Duration,
-    ) -> Result<(
-        iroh::endpoint::SendStream,
-        iroh::endpoint::RecvStream,
-        &'static str,
-    )> {
+    ) -> Result<(quic::SendStream, quic::RecvStream, &'static str)> {
         for attempt in 0..2 {
             let connection = self.connection(route, timeout).await?;
             let path = path_of(&connection).0;
@@ -477,7 +447,7 @@ impl ConnectionManager {
 
     /// Drop `connection` from the cache (if still cached) so the next use
     /// dials again instead of reusing a connection that failed.
-    pub async fn forget(&self, route: &HostRoute, connection: &iroh::endpoint::Connection) {
+    pub async fn forget(&self, route: &HostRoute, connection: &quic::Connection) {
         self.connections.lock().await.retain(|(host, _), cached| {
             *host != route.host_key || cached.stable_id() != connection.stable_id()
         });
@@ -496,12 +466,8 @@ impl ConnectionManager {
 
 /// A host's refusal, from the application close code, as a user message.
 #[must_use]
-pub fn refusal(connection: &iroh::endpoint::Connection) -> Option<String> {
-    let iroh::endpoint::ConnectionError::ApplicationClosed(close) = connection.close_reason()?
-    else {
-        return None;
-    };
-    let code = u32::try_from(close.error_code.into_inner()).ok()?;
+pub fn refusal(connection: &quic::Connection) -> Option<String> {
+    let code = u32::try_from(connection.close_reason()?.application_code()?).ok()?;
     match code {
         close::NOT_PAIRED => Some(
             "the host does not accept this device: it is not paired or was revoked. Pair again with `bmux connect --pair`"
@@ -550,13 +516,9 @@ impl std::error::Error for Refused {}
 
 /// The host's refusal, if `connection` was closed with one.
 #[must_use]
-pub fn refused(connection: &iroh::endpoint::Connection) -> Option<Refused> {
+pub fn refused(connection: &quic::Connection) -> Option<Refused> {
     let message = refusal(connection)?;
-    let iroh::endpoint::ConnectionError::ApplicationClosed(close) = connection.close_reason()?
-    else {
-        return None;
-    };
-    let code = u32::try_from(close.error_code.into_inner()).ok()?;
+    let code = u32::try_from(connection.close_reason()?.application_code()?).ok()?;
     Some(Refused { code, message })
 }
 
@@ -567,8 +529,8 @@ mod tests {
     #[test]
     fn a_legacy_host_mark_expires() {
         let hosts = LegacyHosts::default();
-        let host = iroh::SecretKey::generate().public();
-        let other = iroh::SecretKey::generate().public();
+        let host = quic::SecretKey::generate().public();
+        let other = quic::SecretKey::generate().public();
         let start = Instant::now();
         assert!(!hosts.is_legacy(&host, start));
         hosts.mark(host, start);
@@ -586,43 +548,49 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn the_endpoint_key_is_the_process_own_and_the_device_endpoint_is_the_device() {
-        let secret = iroh::SecretKey::generate();
-        let transport = ClientTransport {
-            relay: RelayPolicy::Disabled,
-            bind_addr: Some("127.0.0.1:0".parse().unwrap()),
-        };
-        let manager = ConnectionManager::shared(&secret, &transport);
-        let endpoint = manager.endpoint().await.unwrap();
-        assert_ne!(endpoint.id(), secret.public());
-        let device = manager.device_endpoint().await.unwrap();
-        assert_eq!(device.id(), secret.public());
+        crate::host_scope(async move {
+            let secret = quic::SecretKey::generate();
+            let transport = ClientTransport {
+                relay: RelayPolicy::Disabled,
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+            };
+            let manager = ConnectionManager::shared(&secret, &transport);
+            let endpoint = manager.endpoint().await.unwrap();
+            assert_ne!(endpoint.id(), secret.public());
+            let device = manager.device_endpoint().await.unwrap();
+            assert_eq!(device.id(), secret.public());
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn one_manager_and_endpoint_per_device_key() {
-        let secret = iroh::SecretKey::generate();
-        let transport = ClientTransport {
-            relay: RelayPolicy::Disabled,
-            bind_addr: Some("127.0.0.1:0".parse().unwrap()),
-        };
-        let first = ConnectionManager::shared(&secret, &transport);
-        let second = ConnectionManager::shared(&secret, &transport);
-        assert!(Arc::ptr_eq(&first, &second));
-        let endpoint = first.endpoint().await.unwrap();
-        assert!(
-            endpoint
-                .bound_sockets()
-                .iter()
-                .all(|addr| addr.ip().is_loopback())
-        );
-        assert_eq!(
-            second.endpoint().await.unwrap().bound_sockets(),
-            endpoint.bound_sockets()
-        );
-        assert!(!Arc::ptr_eq(
-            &first,
-            &ConnectionManager::shared(&iroh::SecretKey::generate(), &transport)
-        ));
-        assert_eq!(first.live_connections().await, 0);
+        crate::host_scope(async move {
+            let secret = quic::SecretKey::generate();
+            let transport = ClientTransport {
+                relay: RelayPolicy::Disabled,
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+            };
+            let first = ConnectionManager::shared(&secret, &transport);
+            let second = ConnectionManager::shared(&secret, &transport);
+            assert!(Arc::ptr_eq(&first, &second));
+            let endpoint = first.endpoint().await.unwrap();
+            assert!(
+                endpoint
+                    .bound_sockets()
+                    .iter()
+                    .all(|addr| addr.ip().is_loopback())
+            );
+            assert_eq!(
+                second.endpoint().await.unwrap().bound_sockets(),
+                endpoint.bound_sockets()
+            );
+            assert!(!Arc::ptr_eq(
+                &first,
+                &ConnectionManager::shared(&quic::SecretKey::generate(), &transport)
+            ));
+            assert_eq!(first.live_connections().await, 0);
+        })
+        .await;
     }
 }

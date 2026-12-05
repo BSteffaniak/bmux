@@ -87,7 +87,10 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Whether a saved host answers now: a QUIC connection to it (kept in this
 /// process's connection manager, so the attach that follows reuses it).
 async fn probe(manager: Arc<ConnectionManager>, host: KnownHost) -> String {
-    let Ok(host_key) = host.host_key.parse::<iroh::PublicKey>() else {
+    let Ok(host_key) = host
+        .host_key
+        .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
+    else {
         return "invalid host key".to_owned();
     };
     let route = HostRoute {
@@ -98,7 +101,9 @@ async fn probe(manager: Arc<ConnectionManager>, host: KnownHost) -> String {
     match manager.connection(&route, PROBE_TIMEOUT).await {
         Ok(connection) => {
             // A host that refuses this device closes right after the handshake.
-            let _ = tokio::time::timeout(Duration::from_millis(300), connection.closed()).await;
+            let _ =
+                bmux_plugin_sdk::rt::time::timeout(Duration::from_millis(300), connection.closed())
+                    .await;
             if let Some(refused) = refused(&connection) {
                 return format!("refused: {refused}");
             }
@@ -169,7 +174,7 @@ async fn pair_interactively(
         device_name: device_name.unwrap_or_else(crate::host::host_name),
     };
     let saved = PairedHosts::new(paths.clone())
-        .pair(request, |phrase| {
+        .pair_in_plugin(request, |phrase| {
             println!("Verify on the host: {phrase}");
             println!("Waiting for the host owner to approve...");
         })

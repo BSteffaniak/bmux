@@ -54,7 +54,7 @@ pub fn peer_principal(device_key: &str) -> Uuid {
 /// # Errors
 /// Fails when `key` is not a public key.
 pub fn canonical_key(key: &str) -> Result<String> {
-    iroh::PublicKey::from_str(key.trim())
+    bmux_plugin_sdk::rt::quic::PublicKey::from_str(key.trim())
         .map(|key| key.to_string())
         .map_err(|error| bmux_error::err!("{error}"))
 }
@@ -144,7 +144,7 @@ mod tests {
     use super::*;
 
     fn key(seed: u8) -> String {
-        iroh::SecretKey::from_bytes(&[seed; 32])
+        bmux_plugin_sdk::rt::quic::SecretKey::from_bytes(&[seed; 32])
             .public()
             .to_string()
     }
