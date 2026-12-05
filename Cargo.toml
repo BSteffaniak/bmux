@@ -55,6 +55,7 @@ members = [
     "packages/ipc",
     "packages/ports-discovery",
     "packages/ports-gateway",
+    "packages/ports-tls",
     "packages/ports-model",
     "packages/remote-transport",
     "packages/markdown",
@@ -327,6 +328,7 @@ bmux_ports_gateway = { version = "0.0.1-alpha.4", default-features = false, path
 bmux_ports_model = { version = "0.0.1-alpha.4", default-features = false, path = "packages/ports-model" }
 bmux_ports_plugin = { version = "0.0.1-alpha.4", default-features = false, path = "plugins/ports-plugin" }
 bmux_ports_plugin_api = { version = "0.0.1-alpha.4", default-features = false, path = "plugins/ports-plugin-api" }
+bmux_ports_tls = { version = "0.0.1-alpha.4", default-features = false, path = "packages/ports-tls" }
 bmux_presentation_scene = { version = "0.0.1-alpha.4", default-features = false, path = "packages/presentation-scene" }
 bmux_presentation_state = { version = "0.0.1-alpha.4", default-features = false, path = "packages/presentation-state" }
 bmux_presenter = { version = "0.0.1-alpha.4", default-features = false, path = "packages/presenter" }
@@ -522,6 +524,7 @@ serde_json = { version = "1.0.154", default-features = false, features = [
 signal-hook = { version = "0.4.6", default-features = false }
 sshenv_vault = { version = "0.0.1-alpha.6", features = ["macos-keychain"] }
 sysinfo = { version = "0.40.4" }
+time = { version = "0.3.55", default-features = false }
 tokio = { version = "1.54.1", default-features = false }
 tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }

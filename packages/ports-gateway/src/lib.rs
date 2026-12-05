@@ -25,6 +25,10 @@
 //! `localhost:<port>` lists the apps, an unknown app is 404 with that list, a
 //! forbidden one 403, and an unreachable one 502 with the reason.
 
+mod tls;
+
+pub use tls::{Prefixed, serve_any};
+
 use bmux_ports_model::Route;
 use std::fmt::Write as _;
 use std::future::Future;

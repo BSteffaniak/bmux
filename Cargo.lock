@@ -6048,8 +6048,12 @@ name = "bmux_ports_gateway"
 version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_ports_model",
+ "bmux_ports_tls",
  "httparse",
+ "rustls 0.23.46",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_rustls",
 ]
 
 [[package]]
@@ -6075,6 +6079,7 @@ dependencies = [
  "bmux_ports_gateway",
  "bmux_ports_model",
  "bmux_ports_plugin_api",
+ "bmux_ports_tls",
  "bmux_toml",
  "serde",
  "serde_json",
@@ -6096,6 +6101,17 @@ dependencies = [
  "bmux_plugin_sdk",
  "serde",
  "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_ports_tls"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "rcgen",
+ "rustls 0.23.46",
+ "rustls-pemfile",
+ "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "time 0.3.55",
 ]
 
 [[package]]

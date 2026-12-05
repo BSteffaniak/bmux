@@ -1,0 +1,108 @@
+//! HTTP and HTTPS on one port.
+//!
+//! A TLS connection's first byte is a handshake record (`0x16`), which no
+//! HTTP request starts with, so [`serve_any`] reads one byte, hands it back
+//! ([`Prefixed`]), and serves the connection as HTTPS (through
+//! `switchy_rustls`, with the embedder's server configuration) or as HTTP.
+//! Either way the request's `Host` header routes it, and the page links use
+//! the scheme the client spoke.
+use crate::{Listening, Router, Stream, serve};
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf};
+
+/// The first byte of a TLS handshake record.
+const HANDSHAKE: u8 = 0x16;
+
+/// A stream that yields `prefix` before the rest of `inner`: bytes already
+/// read to decide what the connection is, given back.
+pub struct Prefixed<S> {
+    prefix: Vec<u8>,
+    at: usize,
+    inner: S,
+}
+
+impl<S> Prefixed<S> {
+    pub const fn new(prefix: Vec<u8>, inner: S) -> Self {
+        Self {
+            prefix,
+            at: 0,
+            inner,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Prefixed<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.at < this.prefix.len() {
+            let rest = &this.prefix[this.at..];
+            let taken = rest.len().min(buf.remaining());
+            buf.put_slice(&rest[..taken]);
+            this.at += taken;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+/// Serve one client connection on a port that speaks both HTTP and, when
+/// `tls` is given, HTTPS: see [`serve`].
+///
+/// # Errors
+///
+/// As [`serve`], and fails when a TLS handshake fails (a client that
+/// doesn't trust the certificate, say).
+pub async fn serve_any<C: Stream>(
+    mut client: C,
+    router: &dyn Router,
+    port: u16,
+    tls: Option<&Arc<rustls::ServerConfig>>,
+) -> io::Result<()> {
+    let mut first = [0; 1];
+    if client.read(&mut first).await? == 0 {
+        return Ok(());
+    }
+    let client = Prefixed::new(first.to_vec(), client);
+    match tls {
+        Some(config) if first[0] == HANDSHAKE => {
+            let stream = switchy_rustls::accept(Arc::clone(config), client).await?;
+            serve(stream, router, Listening { port, secure: true }).await
+        }
+        _ => {
+            serve(
+                client,
+                router,
+                Listening {
+                    port,
+                    secure: false,
+                },
+            )
+            .await
+        }
+    }
+}

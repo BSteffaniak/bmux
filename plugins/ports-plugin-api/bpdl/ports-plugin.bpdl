@@ -157,6 +157,12 @@ cli-command open "Open an app in this machine's browser" {
     positional 0 name: string required value-name "NAME" summary "The app's name";
 }
 
+cli-command trust "Trust the gateway's HTTPS certificates on this machine" {
+    path ports trust;
+    execution caller-process;
+    option print: boolean summary "Only print where the CA certificate is and how to trust it";
+}
+
 cli-command run "Run a command with a free port in PORT, reachable by name while it runs" {
     path ports run;
     execution caller-process;

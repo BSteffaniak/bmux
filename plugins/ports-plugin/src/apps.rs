@@ -4,7 +4,7 @@
 use crate::gateway;
 use crate::registry::Registry;
 use bmux_plugin_sdk::PluginHostServices;
-use bmux_ports_model::{Origin, Route};
+use bmux_ports_model::Origin;
 use bmux_ports_plugin_api::ports_apps::{AppsSnapshot, PaneApp, STATE_KIND};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -48,7 +48,7 @@ impl Publisher {
 
     /// The registry's pane apps now.
     pub fn snapshot(&self) -> AppsSnapshot {
-        let port = self.gateway.get().address.map(|address| address.port());
+        let gateway = self.gateway.get();
         AppsSnapshot {
             apps: self
                 .registry
@@ -58,13 +58,7 @@ impl Publisher {
                     Origin::Pane { session, pane, .. } => Some(PaneApp {
                         session_id: session,
                         pane_id: pane,
-                        url: port.map(|port| {
-                            Route {
-                                app: endpoint.name.clone(),
-                                host: None,
-                            }
-                            .url(false, port)
-                        }),
+                        url: gateway.url(&endpoint.name),
                         name: endpoint.name.to_string(),
                     }),
                     Origin::Process { .. } | Origin::Exposed => None,

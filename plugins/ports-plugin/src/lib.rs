@@ -23,9 +23,15 @@
 //!
 //! ```toml
 //! [gateway]
-//! enabled = true   # serve the local gateway
-//! port = 1355      # its port on 127.0.0.1 and ::1
+//! enabled = true        # serve the local gateway
+//! port = 1355           # its port on 127.0.0.1 and ::1
+//! https = true          # serve HTTPS on the same port, from a local CA
+//! prefer_https = false  # show https URLs (once `bmux ports trust` ran)
 //! ```
+//!
+//! HTTPS certificates come from a CA kept in `<state_dir>/ports/ca` (see
+//! [`bmux_ports_tls`]); `bmux ports trust` makes this machine's browsers
+//! trust it.
 //!
 //! Names given with `expose` last until `unexpose`, across server restarts
 //! (see [`store`]).
@@ -56,6 +62,7 @@ mod gateway;
 mod registry;
 mod scan;
 mod store;
+mod trust;
 
 use bmux_connections_plugin_api::forward_targets::{
     DeviceRole as WireRole, ForwardDevice, ForwardRefusal, ForwardTarget,
@@ -64,7 +71,7 @@ use bmux_plugin_sdk::ComponentRole;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt::io::HostIo;
-use bmux_ports_model::{DeviceRole, Endpoint, Label, Origin, Route, Sharing};
+use bmux_ports_model::{DeviceRole, Endpoint, Label, Origin, Sharing};
 use declaration::provides::{forward_targets, ports_commands, ports_state};
 use declaration::requires::{
     forward_tunnels, pane_runtime_events, pane_runtime_state, pane_runtime_terminal_events,
@@ -87,6 +94,11 @@ struct Settings {
 struct GatewaySettings {
     enabled: bool,
     port: u16,
+    /// Serve HTTPS on the same port, with certificates from the runtime's
+    /// local CA.
+    https: bool,
+    /// Show `https` app URLs (after `bmux ports trust`).
+    prefer_https: bool,
 }
 
 impl Default for GatewaySettings {
@@ -94,6 +106,8 @@ impl Default for GatewaySettings {
         Self {
             enabled: true,
             port: 1355,
+            https: true,
+            prefer_https: false,
         }
     }
 }
@@ -145,7 +159,7 @@ impl PortsPlugin {
 
     /// An endpoint as the contract describes it.
     fn wire(&self, endpoint: &Endpoint) -> ports_types::Endpoint {
-        let port = self.gateway.get().address.map(|address| address.port());
+        let gateway = self.gateway.get();
         ports_types::Endpoint {
             name: endpoint.name.to_string(),
             address: endpoint.address.to_string(),
@@ -166,13 +180,7 @@ impl PortsPlugin {
                 Origin::Process { .. } | Origin::Exposed => ports_types::Origin::Exposed,
             },
             sharing: wire_sharing(endpoint.sharing),
-            url: port.map(|port| {
-                Route {
-                    app: endpoint.name.clone(),
-                    host: None,
-                }
-                .url(false, port)
-            }),
+            url: gateway.url(&endpoint.name),
         }
     }
 }
@@ -273,9 +281,33 @@ impl Plugin for PortsPlugin {
                     tunnels: cx.service::<forward_tunnels::v1::Client>()?,
                     this_host: gateway::this_host(),
                 };
+                let https = settings
+                    .gateway
+                    .https
+                    .then(|| {
+                        let directory = trust::authority_dir(std::path::Path::new(
+                            &cx.lifecycle().native.connection.state_dir,
+                        ));
+                        bmux_ports_tls::Authority::load_or_create(&directory)
+                            .and_then(|authority| Arc::new(authority).server_config())
+                            .map_err(|error| {
+                                switchy_log::warn!(error = %error, "ports.gateway.https_unavailable");
+                            })
+                            .ok()
+                    })
+                    .flatten()
+                    .map(|config| gateway::Https {
+                        config,
+                        preferred: settings.gateway.prefer_https,
+                    });
                 cx.spawn(
                     "ports-gateway",
-                    gateway::run(settings.gateway.port, router, Arc::clone(&self.gateway)),
+                    gateway::run(
+                        settings.gateway.port,
+                        router,
+                        Arc::clone(&self.gateway),
+                        https,
+                    ),
                 )?;
             }
             Ok(())
@@ -421,6 +453,14 @@ impl declaration::Commands for PortsPlugin {
 
     async fn open(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         cli::open(cx, &context).await
+    }
+
+    fn trust(
+        &self,
+        _cx: &Call,
+        context: NativeCommandContext,
+    ) -> impl Future<Output = author::Result<i32>> + Send {
+        std::future::ready(trust::trust(&context))
     }
 
     fn run(

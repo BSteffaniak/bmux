@@ -13,24 +13,29 @@ version     = { workspace = true }
 [dependencies]
 bmux_ports_model = { workspace = true }
 httparse         = { workspace = true }
+rustls           = { workspace = true }
 switchy_async    = { workspace = true, features = ["io", "macros"] }
 
 [dev-dependencies]
+bmux_ports_tls = { workspace = true }
 switchy_async = { workspace = true, features = [
     "io",
     "macros",
     "rt-multi-thread",
     "test-util",
 ] }
+switchy_fs = { workspace = true, features = ["std"] }
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows. A build that links the Tokio backend anywhere
 # uses it here too, so the gateway always speaks its embedder's I/O traits.
 [target.'cfg(not(windows))'.dependencies]
-switchy_async = { workspace = true, features = ["native"] }
+switchy_async  = { workspace = true, features = ["native"] }
+switchy_rustls = { workspace = true, features = ["native"] }
 
 [target.'cfg(windows)'.dependencies]
-switchy_async = { workspace = true, features = ["tokio"] }
+switchy_async  = { workspace = true, features = ["tokio"] }
+switchy_rustls = { workspace = true, features = ["tokio"] }
 
 [features]
 default          = []

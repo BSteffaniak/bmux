@@ -14146,6 +14146,7 @@ Commands:
   expose    Name a port on this machine so it is reachable by name
   unexpose  Stop reaching a port named with expose
   open      Open an app in this machine's browser
+  trust     Trust the gateway's HTTPS certificates on this machine
   run       Run a command with a free port in PORT, reachable by name while it runs
   help      Print this message or the help of the given subcommand(s)
 
@@ -14167,6 +14168,7 @@ Commands:
   expose    Name a port on this machine so it is reachable by name
   unexpose  Stop reaching a port named with expose
   open      Open an app in this machine's browser
+  trust     Trust the gateway's HTTPS certificates on this machine
   run       Run a command with a free port in PORT, reachable by name while it runs
   help      Print this message or the help of the given subcommand(s)
 
@@ -14188,6 +14190,7 @@ Commands:
   expose    Name a port on this machine so it is reachable by name
   unexpose  Stop reaching a port named with expose
   open      Open an app in this machine's browser
+  trust     Trust the gateway's HTTPS certificates on this machine
   run       Run a command with a free port in PORT, reachable by name while it runs
   help      Print this message or the help of the given subcommand(s)
 
@@ -14385,6 +14388,48 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports trust --help
+exit 0 stdout
+Trust the gateway's HTTPS certificates on this machine
+
+Usage: bmux ports trust [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --print                       Only print where the CA certificate is and how to trust it
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports trust -h
+exit 0 stdout
+Trust the gateway's HTTPS certificates on this machine
+
+Usage: bmux ports trust [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --print                       Only print where the CA certificate is and how to trust it
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help ports trust
+exit 0 stdout
+Trust the gateway's HTTPS certificates on this machine
+
+Usage: bmux ports trust [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --print                       Only print where the CA certificate is and how to trust it
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]

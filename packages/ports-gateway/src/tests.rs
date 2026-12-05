@@ -191,3 +191,63 @@ fn page_text_is_escaped() {
         "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;"
     );
 }
+
+/// A plain request through [`serve_any`]: the byte read to tell HTTP from
+/// TLS is given back, so the app sees the request whole.
+#[switchy_async::test]
+async fn serve_any_passes_plain_http_through_whole() {
+    let router = Echoes::default();
+    let (gateway, mut client) = switchy_async::io::duplex(64 * 1024);
+    let request = b"GET / HTTP/1.1\r\nHost: api.localhost\r\n\r\n".to_vec();
+    let sent = request.clone();
+    let client = switchy_async::task::spawn(async move {
+        client.write_all(&sent).await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut answer = Vec::new();
+        client.read_to_end(&mut answer).await.unwrap();
+        answer
+    });
+    serve_any(gateway, &router, 1355, None).await.unwrap();
+    assert_eq!(client.await.unwrap(), request);
+}
+
+/// HTTPS on the same port: a client that trusts only the local CA reaches
+/// the app the request's `Host` names, over TLS end to end.
+#[switchy_async::test]
+async fn serve_any_answers_tls_with_a_certificate_for_the_name() {
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let authority =
+        std::sync::Arc::new(bmux_ports_tls::Authority::load_or_create(root.path()).unwrap());
+    let server = authority.server_config().unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(authority.certificate_der().clone()).unwrap();
+    let client_config = std::sync::Arc::new(
+        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth(),
+    );
+    let router = Echoes::default();
+    let (gateway, client) = switchy_async::io::duplex(64 * 1024);
+    let request = b"GET / HTTP/1.1\r\nHost: api.localhost:1355\r\n\r\n".to_vec();
+    let sent = request.clone();
+    let client = switchy_async::task::spawn(async move {
+        let name = rustls::pki_types::ServerName::try_from("api.localhost").unwrap();
+        let mut tls = switchy_rustls::connect(client_config, name, client)
+            .await
+            .unwrap();
+        tls.write_all(&sent).await.unwrap();
+        tls.shutdown().await.unwrap();
+        let mut answer = Vec::new();
+        tls.read_to_end(&mut answer).await.unwrap();
+        answer
+    });
+    serve_any(gateway, &router, 1355, Some(&server))
+        .await
+        .unwrap();
+    assert_eq!(client.await.unwrap(), request);
+    assert_eq!(*router.asked.lock().unwrap(), ["api.localhost"]);
+}

@@ -12,7 +12,7 @@ use crate::declaration::requires::forward_tunnels;
 use crate::registry::Registry;
 use crate::scan::Scanner;
 use bmux_plugin_sdk::rt;
-use bmux_ports_gateway::{Connecting, Listening, Listing, Router, Unreachable, Upstream, serve};
+use bmux_ports_gateway::{Connecting, Listing, Router, Unreachable, Upstream, serve_any};
 use bmux_ports_model::{Label, Route};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
@@ -23,6 +23,23 @@ use switchy_async::io::AsyncWriteExt as _;
 pub struct Status {
     pub address: Option<SocketAddr>,
     pub error: Option<String>,
+    /// Whether app URLs are `https` (the gateway serves HTTPS and the
+    /// settings prefer it).
+    pub secure: bool,
+}
+
+impl Status {
+    /// The URL of the app named `app` on this machine, when the gateway
+    /// listens.
+    pub fn url(&self, app: &Label) -> Option<String> {
+        self.address.map(|address| {
+            Route {
+                app: app.clone(),
+                host: None,
+            }
+            .url(self.secure, address.port())
+        })
+    }
 }
 
 /// The gateway's status, shared with the providers.
@@ -42,6 +59,7 @@ impl Shared {
         self.set(Status {
             address: Some(address),
             error: None,
+            secure: false,
         });
     }
 
@@ -172,9 +190,17 @@ impl Router for Local {
     }
 }
 
+/// How the gateway serves HTTPS, when it does.
+pub struct Https {
+    pub config: Arc<bmux_ports_tls::rustls::ServerConfig>,
+    /// Whether app URLs use it.
+    pub preferred: bool,
+}
+
 /// Listen on `port` on loopback and serve connections through `router`
-/// until the activation ends.
-pub async fn run(port: u16, router: Local, status: Arc<Shared>) {
+/// until the activation ends: HTTP, and HTTPS on the same port when `https`
+/// is given.
+pub async fn run(port: u16, router: Local, status: Arc<Shared>, https: Option<Https>) {
     let v4 =
         match rt::net::TcpListener::bind(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)).await {
             Ok(listener) => listener,
@@ -183,6 +209,7 @@ pub async fn run(port: u16, router: Local, status: Arc<Shared>) {
                 status.set(Status {
                     address: None,
                     error: Some(format!("could not listen on 127.0.0.1:{port}: {error}")),
+                    secure: false,
                 });
                 return;
             }
@@ -191,13 +218,11 @@ pub async fn run(port: u16, router: Local, status: Arc<Shared>) {
     status.set(Status {
         address,
         error: None,
+        secure: https.as_ref().is_some_and(|https| https.preferred),
     });
     let port = address.map_or(port, |address| address.port());
     let router: Arc<dyn Router> = Arc::new(router);
-    let listening = Listening {
-        port,
-        secure: false,
-    };
+    let tls = https.map(|https| https.config);
     // Browsers try `::1` for `*.localhost` too; serve it when this machine has
     // IPv6 loopback, and fall back to IPv4 alone otherwise.
     let v6 = rt::net::TcpListener::bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port))
@@ -207,19 +232,26 @@ pub async fn run(port: u16, router: Local, status: Arc<Shared>) {
         let router = Arc::clone(&router);
         drop(rt::spawn_named(
             "ports-gateway-v6",
-            accept(v6, router, listening),
+            accept(v6, router, port, tls.clone()),
         ));
     }
-    accept(v4, router, listening).await;
+    accept(v4, router, port, tls).await;
 }
 
-async fn accept(listener: rt::net::TcpListener, router: Arc<dyn Router>, listening: Listening) {
+async fn accept(
+    listener: rt::net::TcpListener,
+    router: Arc<dyn Router>,
+    port: u16,
+    tls: Option<Arc<bmux_ports_tls::rustls::ServerConfig>>,
+) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
                 let router = Arc::clone(&router);
+                let tls = tls.clone();
                 drop(rt::spawn_named("ports-gateway-connection", async move {
-                    if let Err(error) = serve(stream, router.as_ref(), listening).await {
+                    if let Err(error) = serve_any(stream, router.as_ref(), port, tls.as_ref()).await
+                    {
                         switchy_log::debug!(error = %error, "ports.gateway.connection_ended");
                     }
                 }));

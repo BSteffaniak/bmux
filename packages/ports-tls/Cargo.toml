@@ -1,0 +1,24 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming", "cryptography"]
+description = "HTTPS for bmux ports: a local certificate authority for *.localhost names"
+edition     = { workspace = true }
+keywords    = ["bmux", "ports", "tls", "localhost", "certificate"]
+license     = { workspace = true }
+name        = "bmux_ports_tls"
+readme      = { workspace = true }
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+rcgen          = { workspace = true }
+rustls         = { workspace = true }
+rustls-pemfile = { workspace = true }
+time           = { workspace = true }
+
+[dev-dependencies]
+switchy_fs = { workspace = true, features = ["std"] }
+
+[features]
+default          = []
+fail-on-warnings = []
