@@ -295,6 +295,28 @@ impl Host {
         term
     }
 
+    /// [`Host::attach`] with the attach a child of `/bin/sh`, not the terminal's own
+    /// process, so a test can stop it (`kill -STOP`): a stopped terminal process reads
+    /// as exited. [`Term::child_pid`] is the attach.
+    #[must_use]
+    pub fn attach_under_shell(&self, session: &str) -> Term {
+        let dirs = self.dirs();
+        let root = dirs.config.parent().expect("profile root");
+        let binary = bmux_binary();
+        let binary = binary.to_str().expect("bmux binary path is UTF-8");
+        // Not the command alone: a shell may exec a lone command in place of itself.
+        let script = "\"$0\" \"$@\"; status=$?; exit $status";
+        let mut term = Term::start(
+            "host-viewer",
+            Path::new("/bin/sh"),
+            &["-c", script, binary, "attach", session],
+            self.env.root(),
+            &isolated_env(root, &dirs),
+        );
+        term.wait_attached();
+        term
+    }
+
     /// What the host's own processes last copied to the clipboard, if anything.
     #[must_use]
     pub fn clipboard(&self) -> Option<String> {
@@ -670,6 +692,21 @@ impl Term {
             "{}: `{text}` appeared",
             self.name
         );
+    }
+
+    /// The operating system id of the terminal process's only child.
+    #[must_use]
+    pub fn child_pid(&self) -> u32 {
+        let output = Command::new("pgrep")
+            .args(["-P", &self.process.id().to_string()])
+            .output()
+            .expect("run pgrep");
+        let children = String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .map(|pid| pid.parse().expect("pgrep prints process ids"))
+            .collect::<Vec<u32>>();
+        assert_eq!(children.len(), 1, "{}: children {children:?}", self.name);
+        children[0]
     }
 
     /// Waits for the attach to draw its first frame: the quiet shell's prompt.

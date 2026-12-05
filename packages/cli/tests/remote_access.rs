@@ -1489,6 +1489,52 @@ fn keystroke_echo_times(term: &mut Term, label: &str) -> Vec<Duration> {
         term.wait_text(&shown, STEP);
         samples.push(sent.elapsed());
     }
-    term.send(b"\x15"); // ctrl+u: clear the line
+    clear_line(term, &typed);
     samples
+}
+
+/// Clears the shell's line with ctrl+u from `term` and waits until the shell has taken
+/// it, which is when `typed` leaves the screen. Input from two views has no order between
+/// them: a clear still on its way would erase the keys the next view types.
+fn clear_line(term: &mut Term, typed: &str) {
+    term.send(b"\x15");
+    term.wait_screen(&format!("`{typed}` cleared"), STEP, |screen| {
+        !screen.contains(typed)
+    });
+}
+
+/// Sends `signal` (`STOP` or `CONT`) to process `pid`.
+fn signal(pid: u32, signal: &str) {
+    let status = std::process::Command::new("kill")
+        .args([format!("-{signal}"), pid.to_string()])
+        .status()
+        .expect("run kill");
+    assert!(status.success(), "kill -{signal} {pid}: {status}");
+}
+
+/// The owner's ctrl+u reaches the shell after the remote viewer's first keys when the
+/// owner's input is slow, as under load (the budget gate lost `REM` this way). With the
+/// owner's attach stopped, its ctrl+u waits in its terminal until it resumes; the next
+/// view types only once the clear has landed, so none of its keys are erased.
+#[test]
+fn a_late_line_clear_never_erases_the_next_views_keys() {
+    let fixture = paired("clear", Role::Full);
+    let mut viewer = fixture.client.connect(ALIAS, "work");
+    let mut owner = fixture.host.attach_under_shell("work");
+    let typed = marker("LOCAL");
+    owner.send(typed.as_bytes());
+    viewer.wait_text(&typed, STEP);
+
+    let pid = owner.child_pid();
+    signal(pid, "STOP");
+    let resume = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        signal(pid, "CONT");
+    });
+    clear_line(&mut owner, &typed);
+    let line = format!("{} REMOTE-", harness::PROMPT);
+    viewer.send(b"REMOTE-");
+    viewer.wait_text(&line, STEP);
+    resume.join().expect("resume the owner's attach");
+    owner.wait_text(&line, STEP);
 }
