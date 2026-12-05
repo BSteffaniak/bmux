@@ -1,0 +1,63 @@
+[package]
+authors = { workspace = true }
+categories = [
+    "command-line-utilities",
+    "network-programming",
+    "development-tools",
+]
+description = "bmux-ports: reach local apps by name instead of port, without bmux"
+edition = { workspace = true }
+keywords = ["bmux", "ports", "proxy", "localhost", "gateway"]
+license = { workspace = true }
+name = "bmux_ports_cli"
+readme = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[[bin]]
+name = "bmux-ports"
+path = "src/main.rs"
+
+[dependencies]
+bmux_ports_discovery = { workspace = true }
+bmux_ports_gateway = { workspace = true }
+bmux_ports_model = { workspace = true }
+bmux_ports_tls = { workspace = true }
+clap = { workspace = true, features = [
+    "derive",
+    "std",
+    "help",
+    "usage",
+    "error-context",
+] }
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the
+# native Windows driver is verified there (as the gateway does).
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = [
+    "native",
+    "io",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "time",
+] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = [
+    "tokio",
+    "io",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "time",
+] }
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_ports_discovery/fail-on-warnings",
+    "bmux_ports_gateway/fail-on-warnings",
+    "bmux_ports_model/fail-on-warnings",
+    "bmux_ports_tls/fail-on-warnings",
+]

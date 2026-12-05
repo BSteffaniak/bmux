@@ -6035,6 +6035,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_ports_cli"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_ports_discovery",
+ "bmux_ports_gateway",
+ "bmux_ports_model",
+ "bmux_ports_tls",
+ "clap",
+ "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+]
+
+[[package]]
 name = "bmux_ports_discovery"
 version = "0.0.1-alpha.4"
 dependencies = [
