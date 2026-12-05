@@ -1214,16 +1214,19 @@ impl LoadedExecution {
         if let Some(activation) = activation {
             activation.close().map_err(scope_error)?;
         }
+        // Cancel the calls held now. Another thread may acknowledge one of
+        // them meanwhile (a bridged event dispatch still finishing when
+        // shutdown begins); cancelling the call it held stays harmless.
         let calls = self
             .state
             .lock()
             .map_err(|_| failure("execution state poisoned"))?
             .calls
-            .keys()
-            .copied()
+            .iter()
+            .map(|(id, call)| (*id, call.clone()))
             .collect::<Vec<_>>();
-        for id in calls {
-            self.cancel(id)?;
+        for (id, call) in calls {
+            self.cancel_call(id, &call)?;
         }
         Ok(())
     }
@@ -3240,16 +3243,31 @@ impl LoadedExecution {
     /// The operation is unknown or native cancellation fails.
     pub fn cancel(&self, id: u64) -> Result<()> {
         let call = self.call(id)?;
+        self.cancel_call(id, &call)
+    }
+
+    fn cancel_call(&self, id: u64, call: &Call) -> Result<()> {
         call.cancellation.cancel();
         // Wake the actual authority observed by gates, native subscriptions and
         // queued executors. Cancellation is not settlement or acknowledgement.
         // Lifecycle finalization can retire its root before the retained outcome
         // is acknowledged. Cancellation must not close that removed scope or
         // replace the authoritative failure with a cleanup-side Closed error.
+        //
+        // A scope is removed only when it finishes, after all its work and
+        // admissions settled: then there is nothing left to cancel. An
+        // acknowledgement on another thread finishes the scope just before it
+        // forgets the call, so a caller cancelling every listed call (shutdown)
+        // can meet such a scope (the guest has acknowledged the call by then
+        // too); that must not fail the caller.
         if let Some(invocation) = &call.invocation
             && !call.invocation_retired.load(Ordering::Acquire)
         {
-            invocation.close().map_err(scope_error)?;
+            match invocation.close() {
+                Ok(()) => {}
+                Err(bmux_plugin_runtime::ScopeError::Closed) => return Ok(()),
+                Err(error) => return Err(scope_error(error)),
+            }
         }
         if let ExecutionBackend::Dynamic { artifact, handle } = &self.backend {
             status(unsafe { (artifact.descriptor.cancel)(*handle, id) })?;
@@ -5857,6 +5875,47 @@ mod tests {
         assert!(cleanup.state().is_err());
         execution.acknowledge(id).await.unwrap();
         execution.destroy().await.unwrap();
+    }
+
+    /// Shutdown cancels every call it lists while other threads may still be
+    /// acknowledging theirs. Acknowledgement finishes a call's invocation
+    /// scope (which removes it) just before it forgets the call, so
+    /// cancellation can meet a listed call whose scope is already gone. That
+    /// call has nothing left to cancel: cancelling it succeeds instead of
+    /// failing the whole teardown with "scope is closed or no longer
+    /// retained", which left every plugin undeactivated at server shutdown.
+    #[switchy_async::test]
+    async fn cancelling_a_call_whose_acknowledgement_finished_its_scope_succeeds() {
+        let execution = fixture();
+        let activation = execution.activation().unwrap();
+        let invocation = activation.begin_invocation().unwrap();
+        let admission = invocation.try_admit().unwrap();
+        let id = execution
+            .insert_call(CallStart {
+                future: Some(Box::pin(async { NativeOutcome::Unit })),
+                cancellation: ServiceCancellation::new(),
+                invocation: Some(invocation.clone()),
+                lifecycle: None,
+                admission: Some(admission),
+                operation: None,
+                stream_failure: None,
+                deadline_ms: None,
+                table: None,
+            })
+            .unwrap();
+        while poll_fixture(&execution, id).unwrap().is_pending() {}
+        // An acknowledgement on another thread has finished the scope and
+        // not yet forgotten the call.
+        invocation.close().unwrap();
+        invocation.drain().await.unwrap();
+        invocation.finish().unwrap();
+
+        execution.cancel(id).unwrap();
+        execution.cancel_background_tasks().unwrap();
+
+        // The acknowledgement completes.
+        execution.state.lock().unwrap().calls.remove(&id);
+        execution.drain_background_tasks().await.unwrap();
     }
 
     #[switchy_async::test]
