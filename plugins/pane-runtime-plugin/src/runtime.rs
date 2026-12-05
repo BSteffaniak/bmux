@@ -13100,7 +13100,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
     ) -> Result<(Vec<bmux_pane_runtime_state::AttachPaneFrame>, bool), SessionRuntimeError> {
         let panes = self
             .with_lock_read_named("attach_pane_frames.resolve", |m| {
-                m.attach_pane_data_refs_for_session_panes(session_id, client_id, pane_ids)
+                m.attach_pane_data_refs_for_scene_panes(session_id, client_id, pane_ids)
             })
             .unwrap_or(Err(SessionRuntimeError::Closed))?;
         frames_for_panes(&panes, client_id, max_history_lines)

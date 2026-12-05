@@ -177,7 +177,7 @@ world sessions {
     require capability bmux.contexts.write;
     require capability bmux.pane_runtime.write;
     require optional capability bmux.pane_runtime.spawn.v1;
-    require optional capability bmux.pane_runtime.execution.v1;
+    require optional capability bmux.pane_runtime.execution.v4;
 
     provide feature bmux.sessions;
     publish "bmux.sessions/sessions-events" forward;

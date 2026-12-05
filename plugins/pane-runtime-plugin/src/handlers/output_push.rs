@@ -239,17 +239,26 @@ pub fn pane_output_available(
     session_id: Uuid,
     pane_id: Uuid,
 ) {
+    // A client's scene may show another session's pane (content a plugin
+    // embeds); pane ids are unique, so the pane alone names its readers.
     let mut clients: Vec<Uuid> = subscriptions(host)
         .iter()
-        .filter(|(_, subscription)| {
-            subscription.session_id == session_id && subscription.pane_ids.contains(&pane_id)
-        })
+        .filter(|(_, subscription)| subscription.pane_ids.contains(&pane_id))
         .map(|(client, _)| *client)
         .collect();
     clients.extend(
         frame_subscriptions(host)
             .iter()
-            .filter(|(_, subscription)| subscription.targets.contains(&(session_id, pane_id)))
+            .filter(|(_, subscription)| {
+                if subscription.observer {
+                    subscription.targets.contains(&(session_id, pane_id))
+                } else {
+                    subscription
+                        .targets
+                        .iter()
+                        .any(|(_, pane)| *pane == pane_id)
+                }
+            })
             .map(|(client, _)| *client),
     );
     clients.sort_unstable();
@@ -320,7 +329,8 @@ fn pull_frames(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> Option<V
             .0
             .observe_pane_frames(ClientId(client), &targets, max_history_lines)
     } else {
-        // An attached client's panes are all of one session.
+        // Named by the session the client attached to; its scene may show
+        // another session's pane, found by its id.
         let session_id = targets
             .first()
             .map_or_else(Uuid::nil, |(session, _)| *session);
