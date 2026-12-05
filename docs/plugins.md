@@ -129,6 +129,16 @@ from a `PluginUi` and takes the input forwarded to it.
   manifest are accepted. `examples/process-plugin-python` publishes its
   presentation this way when it is activated.
 
+A plugin can instead publish a **presentation stream**
+(`<plugin id>/presentation-stream`, `delivery = "stream"`): ordered
+service-codec `PresentationFrame`s, the whole presentation then only what
+changed. The server forwards the frames unparsed and in order. An attach
+client that joins, or misses a frame, publishes an empty payload on
+`<stream>/resync` (delivered to a process plugin as an event) and ignores
+changes until the next snapshot. `bmux_plugin_ui::StreamedUi` and the Python
+SDK (`packages/plugin-ui-python`) publish streams;
+`examples/process-plugin-python-ui` is a long-running Python plugin that does.
+
 See the executable split-surface example and stable update guidance in
 `packages/plugin/src/surface.rs`, and the deterministic layout contract in
 `packages/plugin/src/layout.rs`.
@@ -1162,6 +1172,8 @@ Examples:
 
 - `examples/process-plugin-node/`
 - `examples/process-plugin-python/`
+- `examples/process-plugin-python-ui/` (a long-running process drawing attach
+  UI with the Python SDK)
 
 These examples focus on frame transport and process lifecycle behavior
 and emit BMUX service-codec-compatible response payloads.

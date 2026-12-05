@@ -1963,6 +1963,51 @@ mod tests {
     use super::*;
     use crate::RenderStyle;
 
+    /// What the Python SDK publishes (`packages/plugin-ui-python`, whose
+    /// tests keep these fixtures current) decodes, and a client applying it
+    /// holds the UI: the snapshot is a valid owner snapshot, the changes apply
+    /// on top of it.
+    #[test]
+    fn python_frames_decode_and_apply() {
+        let decode = |bytes: &[u8]| -> PresentationFrame {
+            bmux_plugin_sdk::decode_service_message(bytes).expect("a presentation frame")
+        };
+        let snapshot = decode(include_bytes!(
+            "../../plugin-ui-python/tests/fixtures/snapshot.bin"
+        ));
+        let changes = decode(include_bytes!(
+            "../../plugin-ui-python/tests/fixtures/changes.bin"
+        ));
+        assert_eq!((snapshot.epoch, snapshot.sequence), (7, 1));
+        assert_eq!((changes.epoch, changes.sequence), (7, 2));
+        let PresentationFrameBody::Snapshot(presentation) = snapshot.body else {
+            panic!("a snapshot first");
+        };
+        assert_eq!(presentation.layouts.len(), 1);
+        let registry = PluginSurfaceRegistry::new(8);
+        registry
+            .publish_advancing(
+                "example.python-ui",
+                PluginSurfaceSnapshot {
+                    revision: presentation.revision,
+                    surfaces: presentation.surfaces,
+                },
+            )
+            .expect("the snapshot is a valid owner snapshot");
+        let PresentationFrameBody::Changes { publication, .. } = changes.body else {
+            panic!("changes after the snapshot");
+        };
+        registry
+            .apply("example.python-ui", publication)
+            .expect("the changes apply");
+        let surface = registry.surface_arcs()[0].clone();
+        assert!(surface.items.iter().any(|item| matches!(
+            &item.item,
+            crate::RenderLayerItem::Op(RenderOp::TextRun { text, .. }) if text == " clicked 1 "
+        )));
+        assert_eq!(surface.interactive_regions[0].local_id, "/1");
+    }
+
     /// Stream frames cross the wire with the service codec, surfaces and their
     /// selection metadata included.
     #[test]

@@ -328,6 +328,114 @@ fn a_process_plugin_presentation_reaches_streaming_clients() {
         .expect("the plugin's own surfaces");
 }
 
+/// A process plugin written with the Python plugin UI SDK runs long and
+/// publishes its UI as a presentation stream: a client that asks for a
+/// snapshot gets the whole UI, and a click it forwards to the plugin's input
+/// service comes back as the next frame, holding only what changed.
+#[test]
+fn a_python_ui_streams_its_presentation_and_takes_input() {
+    use bmux_plugin::surface::{PresentationFrame, PresentationFrameBody};
+    let source = workspace_root().join("examples/process-plugin-python-ui");
+    let mut sandbox = Sandbox::with_plugin_dirs(&[("example.python-ui", &source)]);
+    // The plugin ships the SDK next to itself.
+    let sdk = workspace_root().join("packages/plugin-ui-python/bmux_ui");
+    let shipped = sandbox.env.root().join("plugins/example.python-ui/bmux_ui");
+    std::fs::create_dir_all(&shipped).expect("create sdk dir");
+    for entry in std::fs::read_dir(&sdk).expect("read sdk") {
+        let entry = entry.expect("sdk entry");
+        if entry
+            .path()
+            .extension()
+            .is_some_and(|extension| extension == "py")
+        {
+            std::fs::copy(entry.path(), shipped.join(entry.file_name())).expect("copy sdk");
+        }
+    }
+    sandbox.start();
+    let paths = bmux_config::ConfigPaths::new(
+        sandbox.env.config_dir.clone(),
+        sandbox.env.runtime_dir.clone(),
+        sandbox.env.data_dir.clone(),
+        sandbox.env.state_dir.clone(),
+    );
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    let stream = bmux_plugin::surface::presentation_stream_kind("example.python-ui");
+    runtime.block_on(async {
+        let client = bmux_client::BmuxClient::connect_with_paths_and_timeout(
+            &paths,
+            "stream-test",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("connect");
+        let mut client =
+            bmux_client::StreamingBmuxClient::from_client(client).expect("streaming client");
+        client.enable_event_push().await.expect("enable event push");
+        let next_frame = async |client: &mut bmux_client::StreamingBmuxClient| loop {
+            let event = switchy_async::time::timeout(
+                Duration::from_secs(20),
+                client.event_receiver().recv(),
+            )
+            .await
+            .expect("a stream frame arrives")
+            .expect("event stream open");
+            if let bmux_client::ServerEvent::PluginBusEvent { kind, payload } = event
+                && kind == stream
+            {
+                break bmux_plugin_sdk::decode_service_message::<PresentationFrame>(&payload)
+                    .expect("a presentation frame");
+            }
+        };
+        // Joining, a client asks for the whole UI.
+        client
+            .emit_on_plugin_bus(format!("{stream}/resync"), Vec::new())
+            .await
+            .expect("resync request");
+        let snapshot = loop {
+            let frame = next_frame(&mut client).await;
+            if matches!(frame.body, PresentationFrameBody::Snapshot(_)) {
+                break frame;
+            }
+        };
+        // A click on " [ + ] " (the third row), forwarded as the host does.
+        let event = bmux_plugin::AttachInputEvent {
+            event_kind: "pointer".into(),
+            phase: "down".into(),
+            button: Some("left".into()),
+            target: Some(bmux_plugin::AttachInputTarget {
+                surface: "main".into(),
+                region: "/2".into(),
+                revision: 0,
+                key: None,
+            }),
+            ..bmux_plugin::AttachInputEvent::default()
+        };
+        let answer = client
+            .invoke_service_raw(
+                "example.python-ui.input",
+                bmux_ipc::InvokeServiceKind::Command,
+                "presentation-input",
+                "handle-input",
+                bmux_plugin_sdk::encode_service_message(&event).expect("encode event"),
+            )
+            .await
+            .expect("the plugin takes the click");
+        let result: bmux_plugin::AttachInputResult =
+            bmux_plugin_sdk::decode_service_message(&answer).expect("an input result");
+        assert!(result.consumed);
+        let changes = next_frame(&mut client).await;
+        assert_eq!(changes.epoch, snapshot.epoch);
+        assert_eq!(changes.sequence, snapshot.sequence + 1);
+        let PresentationFrameBody::Changes { publication, .. } = changes.body else {
+            panic!("only what changed follows the snapshot");
+        };
+        assert_eq!(publication.changes.len(), 1);
+    });
+}
+
 /// A dylib plugin draws attach UI by publishing its presentation as retained
 /// state: the server forwards it to streaming clients (replayed to a client
 /// that connects after it was published), and the snapshot it sends lowers

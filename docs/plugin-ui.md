@@ -102,6 +102,24 @@ whole UI; attach clients compare it and repaint only what changed. Nothing
 reports the allocation back: call `PublishedUi::resize` when you know your
 size, or the UI draws at the size it needs and the host clips it.
 
+### Streaming from outside the attach client
+
+`StreamedUi` is `PublishedUi`'s twin for plugins that publish a presentation
+stream (`<plugin id>/presentation-stream`, declared `stream` in the manifest or
+`publish "..." stream forward;` in BPDL). It returns encoded frames: the whole
+UI from `snapshot()`, then only what changed from `update`, `input` and
+`resize`. Attach clients apply them in order; one that joins, or misses a
+frame, asks for a snapshot on `<stream>/resync`, which reaches the plugin as an
+event: answer it with `snapshot()`. Process plugins run long with
+`process_persistent_worker = true` and may publish at any time.
+
+### Python
+
+`packages/plugin-ui-python` (`bmux_ui`) brings the same model to plugins
+written in Python: `view()` and `update(msg)`, elements with `on_click`,
+`run(app, layout=split("right", 22))`, published as a presentation stream.
+`examples/process-plugin-python-ui` is a complete plugin.
+
 ## Elements and layout
 
 | Element | What it is |
