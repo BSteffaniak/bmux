@@ -26,7 +26,7 @@ pub fn estimate_pixel_size(data: &[u8]) -> ImagePixelSize {
             // Sixel data characters: 0x3F ('?') through 0x7E ('~')
             // Each represents one column of 6 vertical pixels.
             0x3F..=0x7E => {
-                current_x += 1;
+                current_x = current_x.saturating_add(1);
                 if current_x > max_x {
                     max_x = current_x;
                 }
@@ -38,7 +38,7 @@ pub fn estimate_pixel_size(data: &[u8]) -> ImagePixelSize {
             // '-' = Graphics New Line (next 6-pixel band)
             b'-' => {
                 current_x = 0;
-                band_count += 1;
+                band_count = band_count.saturating_add(1);
             }
             // '!' = Repeat introducer: !<count><sixel-char>
             b'!' => {
@@ -53,7 +53,7 @@ pub fn estimate_pixel_size(data: &[u8]) -> ImagePixelSize {
                 }
                 // The next byte is the sixel character to repeat.
                 if i < data.len() && (0x3F..=0x7E).contains(&data[i]) {
-                    current_x += count;
+                    current_x = current_x.saturating_add(count);
                     if current_x > max_x {
                         max_x = current_x;
                     }
@@ -455,6 +455,12 @@ impl SixelBand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn estimated_size_saturates_on_huge_repeat_counts() {
+        let size = estimate_pixel_size(b"!4294967295~!4294967295~~");
+        assert_eq!(size.width, u32::MAX);
+    }
 
     #[test]
     fn cancellable_encoding_preserves_wire_and_stops_inside_band_steps() {
