@@ -60,6 +60,34 @@ fn origin_cup_relative_moves_and_axis_moves_apply_margin_once() {
 }
 
 #[test]
+fn vertical_relative_moves_stop_at_the_margin_ahead_of_them() {
+    let mut grid = stream(12, 7);
+    // Margins at zero-based rows 2 and 4, origin mode off.
+    for (start, moves, row) in [
+        (b"3;1H", b"99B", 4),
+        (b"3;1H", b"99A", 2),
+        (b"3;1H", b"99E", 4),
+        (b"3;1H", b"99F", 2),
+        // From beyond the other margin, the move still stops at the one ahead.
+        (b"1;1H", b"99B", 4),
+        (b"7;1H", b"99A", 2),
+        // From beyond the margin ahead, nothing stops it before the screen's edge.
+        (b"6;1H", b"99B", 6),
+        (b"2;1H", b"99A", 0),
+    ] {
+        grid.process(b"\x1b[3;5r\x1b[");
+        grid.process(start);
+        grid.process(b"\x1b[");
+        grid.process(moves);
+        assert_eq!(
+            grid.grid().cursor().row,
+            row,
+            "CSI {start:?} then CSI {moves:?}"
+        );
+    }
+}
+
+#[test]
 fn ed3_clears_only_history_and_preserves_viewport_cursor_and_style() {
     let mut grid = stream(12, 2);
     grid.process(b"old\r\nvisible\r\n\x1b[31mbottom");

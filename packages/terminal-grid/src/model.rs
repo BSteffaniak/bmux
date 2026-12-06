@@ -1963,8 +1963,24 @@ impl TerminalGrid {
         self.move_cursor_to(row, self.cursor.col);
     }
 
+    /// The rows a relative vertical move (CUU, CUD, CNL, CPL and their ECMA-48 twins) stops
+    /// at, as in xterm: moving up, the top margin from at or below it; moving down, the bottom
+    /// margin from at or above it; otherwise the screen's edge.
+    fn relative_row_bounds(&self) -> (usize, usize) {
+        let (top, bottom) = self.effective_scroll_region();
+        let row = self.cursor.row;
+        (
+            if row >= top { top } else { 0 },
+            if row <= bottom {
+                bottom
+            } else {
+                self.height - 1
+            },
+        )
+    }
+
     pub(crate) fn move_cursor_relative(&mut self, rows: isize, cols: isize) {
-        let (top, bottom) = self.cursor_row_bounds();
+        let (top, bottom) = self.relative_row_bounds();
         self.cursor.row = self
             .cursor
             .row
