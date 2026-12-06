@@ -250,4 +250,3 @@ name = "cursor_down_stops_at_scroll_region_bottom"
 cols = 8
 rows = 6
 input = '\x1b[2;4r\x1b[3;3H\x1b[9BX\x1b[9AY'
-divergence = { tmux = "BMUX-TMUX-004", xterm = "BMUX-XTERM-002" }

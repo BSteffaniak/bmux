@@ -13,10 +13,6 @@
       "summary": "tmux does not implement CHT (CSI Ps I), so the cursor stays put; bmux and xterm move to the Ps-th next tab stop."
     },
     {
-      "id": "BMUX-TMUX-004",
-      "summary": "bmux bug, not a choice: CUU/CUD (and VPR/VPB) inside the scroll region cross its margins unless origin mode is on, because TerminalGrid::move_cursor_relative clamps to the whole screen; tmux stops at the margin. Remove this entry when that is fixed."
-    },
-    {
       "id": "BMUX-TMUX-005",
       "summary": "EL while a wrap is pending (after printing in the last column): bmux erases from the cursor's column, the last one, as a VT100 does; tmux keeps that cell, treating the cursor as past the margin."
     },
