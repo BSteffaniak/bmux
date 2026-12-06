@@ -1167,7 +1167,15 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
                 .move_cursor_row(one_based(values.first()).saturating_sub(1)),
             'b' => {
                 if let Some(ch) = self.grid.characters.last {
-                    for _ in 0..one_based(values.first()) {
+                    // Cap REP to one viewport (at most 65_535 cells) so adversarial
+                    // parameters like `CSI 2147483647 b` cannot hang the parser.
+                    let max_repeat = self
+                        .grid
+                        .width()
+                        .saturating_mul(self.grid.height())
+                        .clamp(1, 65_535);
+                    let count = one_based(values.first()).min(max_repeat);
+                    for _ in 0..count {
                         self.grid.print_char(ch);
                     }
                 }
