@@ -2001,6 +2001,40 @@ impl TerminalGrid {
         self.bump_revision();
     }
 
+    pub(crate) fn tab_forward(&mut self, count: usize) {
+        let steps = count.max(1).min(self.width);
+        for _ in 0..steps {
+            let before = self.cursor.col;
+            self.tab();
+            if self.cursor.col == before {
+                break;
+            }
+        }
+    }
+
+    pub(crate) fn tab_backward(&mut self, count: usize) {
+        self.pending_wrap = false;
+        let steps = count.max(1).min(self.width);
+        for _ in 0..steps {
+            if self.cursor.col == 0 {
+                break;
+            }
+            let prev = self.terminal_state.tab_stops.as_ref().map_or_else(
+                || ((self.cursor.col - 1) / 8) * 8,
+                |stops| {
+                    stops
+                        .iter()
+                        .copied()
+                        .map(usize::from)
+                        .rfind(|&col| col < self.cursor.col)
+                        .unwrap_or(0)
+                },
+            );
+            self.cursor.col = prev;
+        }
+        self.bump_revision();
+    }
+
     pub(crate) fn linefeed(&mut self) {
         self.pending_wrap = false;
         let mut content_changed = false;

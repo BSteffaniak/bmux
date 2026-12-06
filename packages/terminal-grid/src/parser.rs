@@ -1150,16 +1150,16 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
         flatten_params_into(params, self.values);
         let values = &*self.values;
         match action {
-            'A' => self
+            'A' | 'k' => self
                 .grid
                 .move_cursor_relative(-one_based(values.first()).cast_signed(), 0),
-            'B' => self
+            'B' | 'e' => self
                 .grid
                 .move_cursor_relative(one_based(values.first()).cast_signed(), 0),
-            'C' => self
+            'C' | 'a' => self
                 .grid
                 .move_cursor_relative(0, one_based(values.first()).cast_signed()),
-            'D' => self
+            'D' | 'j' => self
                 .grid
                 .move_cursor_relative(0, -one_based(values.first()).cast_signed()),
             'd' => self
@@ -1183,6 +1183,8 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
             'G' | '`' => self
                 .grid
                 .move_cursor_column(one_based(values.first()).saturating_sub(1)),
+            'I' => self.grid.tab_forward(one_based(values.first())),
+            'Z' => self.grid.tab_backward(one_based(values.first())),
             'H' | 'f' => {
                 let row = one_based(values.first()).saturating_sub(1);
                 let col = one_based(values.get(1)).saturating_sub(1);
