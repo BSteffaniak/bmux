@@ -15,14 +15,18 @@ Primary exported object:
 
 - `MobileApiFfi`
 
-Binding generation (example workflow):
+Binding generation:
 
-1. Build the library:
+The crate ships its own `uniffi-bindgen` binary (`src/bin/uniffi-bindgen.rs`), so
+the generator's UniFFI version always matches the library's. `apps/android`'s
+`generateUniffiKotlinBindings` task runs it; by hand:
+
+1. Build the library and the generator:
    - `cargo build -p bmux_mobile_ffi`
 2. Generate Kotlin bindings:
-   - `uniffi-bindgen generate --library target/debug/libbmux_mobile_ffi.dylib --language kotlin --out-dir apps/android/generated/uniffi`
+   - `$CARGO_TARGET_DIR/debug/uniffi-bindgen generate --library $CARGO_TARGET_DIR/debug/libbmux_mobile_ffi.so --language kotlin --out-dir apps/android/app/src/main/java`
 3. Generate Swift bindings:
-   - `uniffi-bindgen generate --library target/debug/libbmux_mobile_ffi.dylib --language swift --out-dir apps/ios/generated/uniffi`
+   - `$CARGO_TARGET_DIR/debug/uniffi-bindgen generate --library $CARGO_TARGET_DIR/debug/libbmux_mobile_ffi.dylib --language swift --out-dir apps/ios/generated/uniffi`
 
 Notes:
 

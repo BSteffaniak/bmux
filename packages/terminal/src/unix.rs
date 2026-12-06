@@ -149,10 +149,17 @@ pub mod sigwinch {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     fn errno_location() -> *mut libc::c_int {
         // SAFETY: returns the calling thread's errno location.
         unsafe { libc::__errno_location() }
+    }
+
+    // Bionic names it `__errno`, not glibc's `__errno_location`.
+    #[cfg(target_os = "android")]
+    fn errno_location() -> *mut libc::c_int {
+        // SAFETY: returns the calling thread's errno location.
+        unsafe { libc::__errno() }
     }
 
     #[cfg(any(

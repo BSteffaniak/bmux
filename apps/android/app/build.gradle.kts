@@ -5,7 +5,11 @@ plugins {
 
 android {
     namespace = "io.bmux.android"
+    // These three match the SDK `nix develop .#android` provides (flake.nix); that SDK is
+    // read-only, so Gradle cannot download a version it lacks. Change both together.
     compileSdk = 36
+    buildToolsVersion = "36.0.0"
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "io.bmux.android"

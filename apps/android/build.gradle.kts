@@ -12,7 +12,6 @@ plugins {
 val workspaceRoot = layout.projectDirectory.dir("../..").asFile
 val generatedDir = layout.projectDirectory.dir("app/src/main/java").asFile
 val generatedJniLibsDir = layout.projectDirectory.dir("generated/jniLibs").asFile
-val localToolsDir = layout.projectDirectory.dir(".tools").asFile
 
 data class AndroidAbi(
     val abi: String,
@@ -109,7 +108,7 @@ val buildAndroidFfiLibs = tasks.register("buildAndroidFfiLibs") {
         }.isSuccess
         if (!hasCargoNdk) {
             throw GradleException(
-                "cargo-ndk is required for Android FFI builds. Enter this repo via 'nix develop' or install cargo-ndk.",
+                "cargo-ndk is required for Android FFI builds. Enter 'nix develop .#android' (or use scripts/android.sh).",
             )
         }
 
@@ -143,27 +142,9 @@ val buildAndroidFfiLibs = tasks.register("buildAndroidFfiLibs") {
     }
 }
 
-val installUniffiBindgen = tasks.register<Exec>("installUniffiBindgen") {
-    group = "bmux"
-    description = "Installs uniffi-bindgen locally for wrapper task usage"
-    workingDir = workspaceRoot
-    commandLine(
-        "cargo",
-        "install",
-        "--locked",
-        "--root",
-        localToolsDir.absolutePath,
-        "uniffi",
-        "--version",
-        "0.31.0",
-        "--features",
-        "cli",
-    )
-}
-
 val cargoBuildMobileFfi = tasks.register<Exec>("cargoBuildMobileFfi") {
     group = "bmux"
-    description = "Builds bmux_mobile_ffi for UniFFI binding generation"
+    description = "Builds bmux_mobile_ffi and its uniffi-bindgen for UniFFI binding generation"
     workingDir = workspaceRoot
     commandLine("cargo", "build", "-p", "bmux_mobile_ffi")
 }
@@ -171,7 +152,6 @@ val cargoBuildMobileFfi = tasks.register<Exec>("cargoBuildMobileFfi") {
 tasks.register<Exec>("generateUniffiKotlinBindings") {
     group = "bmux"
     description = "Generates Kotlin bindings from bmux_mobile_ffi via UniFFI"
-    dependsOn(installUniffiBindgen)
     dependsOn(cargoBuildMobileFfi)
 
     doFirst {
@@ -212,9 +192,10 @@ tasks.register<Exec>("generateUniffiKotlinBindings") {
             throw GradleException("Expected library not found at $libraryPath")
         }
 
+        // The crate's own uniffi-bindgen binary, so its UniFFI version is the library's.
         val bindgenName = if (os.isWindows) "uniffi-bindgen.exe" else "uniffi-bindgen"
-        val bindgenPath = localToolsDir
-            .resolve("bin")
+        val bindgenPath = targetDirectory
+            .resolve("debug")
             .resolve(bindgenName)
             .absolutePath
 

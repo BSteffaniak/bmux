@@ -41,6 +41,35 @@ The shell does not intercept arbitrary commands launched outside it. Such builds
 are not the supported development entry point. A conflicting compiler wrapper
 must be explicitly unset before entering the shell.
 
+## Android shell
+
+The Android SDK is not in the default shell. `nix develop .#android` is the
+default shell plus a pinned, read-only Android SDK: platform 36, build-tools,
+the NDK, the emulator and one Google APIs system image for the host's ABI
+(x86_64, or arm64-v8a on ARM hosts), with `cargo-ndk`. Nix fetches the SDK only
+when something enters this shell, and only `flake.nix` and Gradle name its
+versions: `compileSdk`, `buildToolsVersion` and `ndkVersion` in
+`apps/android/app/build.gradle.kts` must match the flake, because Gradle cannot
+download into the Nix store.
+
+The shell sets `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `ANDROID_NDK_HOME` and
+`BMUX_ANDROID_ABI`, puts `adb` and `emulator` on `PATH`, and points Gradle at
+the SDK's `aapt2` (`android.aapt2FromMavenOverride`). The `aapt2` Gradle
+downloads is dynamically linked and does not run on NixOS.
+
+`scripts/android.sh` enters the shell by itself. It boots a headless emulator
+(`start`), builds and installs the app (`install`), and lets a person or agent
+see and drive it: `screenshot`, `ui` (visible elements with their tap
+coordinates), `tap`, `type`, `key`, `wait`, `logcat` and `test`
+(instrumented tests). Its virtual device lives in `target/android/avd`, apart
+from `~/.android` and Android Studio's. The emulator needs a usable `/dev/kvm`.
+Inside the emulator, the host machine is `10.0.2.2`.
+
+To use Android Studio, launch it from the shell
+(`nix develop .#android --command android-studio apps/android`) or set
+`sdk.dir` in the gitignored `apps/android/local.properties` to the shell's
+`$ANDROID_HOME`.
+
 ## Test temporary directories
 
 On Unix, `cargo nextest` runs a setup script

@@ -31,9 +31,14 @@
           config = {
             allowUnfreePredicate =
               pkg:
-              builtins.elem (nixpkgs.lib.getName pkg) [
-                "codeql"
-              ];
+              builtins.elem (nixpkgs.lib.getName pkg) [ "codeql" ]
+              # The Android SDK and its components (platform, tools, NDK, emulator, system
+              # image). nixpkgs names them after their archive files, so match androidenv's
+              # shared meta; this predicate runs before meta.position is filled in.
+              || (pkg.meta.homepage or null) == "https://developer.android.com/tools";
+            # Only `nix develop .#android` evaluates the Android SDK, so the default
+            # shell never downloads it.
+            android_sdk.accept_license = true;
           };
         };
         cargoMachete = pkgs.rustPlatform.buildRustPackage {
@@ -110,123 +115,179 @@
         llvmTools = pkgs.rust-bin.stable.latest.default.override {
           extensions = [ "llvm-tools-preview" ];
         };
+        # Android SDK for `nix develop .#android` only. Versions match
+        # apps/android/app/build.gradle.kts (compileSdk, buildToolsVersion, ndkVersion);
+        # the SDK is read-only, so Gradle cannot download a missing one.
+        androidAbi = if pkgs.stdenv.hostPlatform.isAarch64 then "arm64-v8a" else "x86_64";
+        androidBuildToolsVersion = "36.0.0";
+        androidSdk =
+          (pkgs.androidenv.composeAndroidPackages {
+            platformVersions = [ "36" ];
+            buildToolsVersions = [ androidBuildToolsVersion ];
+            includeNDK = true;
+            ndkVersions = [ "29.0.14206865" ];
+            # Emulator and one system image for the host's ABI, for scripts/android.sh.
+            includeEmulator = true;
+            includeSystemImages = true;
+            systemImageTypes = [ "google_apis" ];
+            abiVersions = [ androidAbi ];
+            includeSources = false;
+          }).androidsdk;
+        androidSdkRoot = "${androidSdk}/libexec/android-sdk";
+        androidShell = {
+          extraInputs = [
+            androidSdk
+            pkgs.cargo-ndk
+          ];
+          extraShellHook = ''
+            export ANDROID_HOME="${androidSdkRoot}"
+            export ANDROID_SDK_ROOT="${androidSdkRoot}"
+            export ANDROID_NDK_HOME="${androidSdkRoot}/ndk-bundle"
+            export ANDROID_NDK_ROOT="${androidSdkRoot}/ndk-bundle"
+            # cargo-ndk also reads NDK_HOME, which a global SDK may set to another NDK.
+            export NDK_HOME="${androidSdkRoot}/ndk-bundle"
+            export PATH="${androidSdkRoot}/platform-tools:${androidSdkRoot}/emulator:$PATH"
+            # Gradle downloads its own aapt2 from Maven, a dynamically linked binary that
+            # cannot run on NixOS; use the SDK's.
+            export GRADLE_OPTS="''${GRADLE_OPTS:+$GRADLE_OPTS }-Dorg.gradle.project.android.aapt2FromMavenOverride=${androidSdkRoot}/build-tools/${androidBuildToolsVersion}/aapt2"
+            # Emulator ABI for the app's FFI build (apps/android: bmux.android.abis).
+            export BMUX_ANDROID_ABI="${androidAbi}"
+            if [ -z "''${BMUX_SHELL_QUIET:-}" ]; then
+              echo "Android SDK: $ANDROID_HOME (emulator ABI $BMUX_ANDROID_ABI)"
+            fi
+          '';
+        };
+        # One shell definition for every dev shell, so the Android shell stays a superset
+        # of the default one (same toolchain, target directory and checks).
+        mkBmuxShell =
+          {
+            extraInputs ? [ ],
+            extraShellHook ? "",
+          }:
+          pkgs.mkShell {
+            buildInputs =
+              with pkgs;
+              [
+                rustToolchain
+                cargo-deny
+                cargoNextest
+                rust-analyzer
+                cargoMachete
+                markdownlint-cli
+                pkg-config
+                openssl
+                jdk21_headless
+                fish
+                codeql
+                python3
+                gh
+                hcloud
+                liveOpenTofu
+              ]
+              ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (
+                with pkgs;
+                [
+                  libxkbcommon
+                  wayland
+                  libGL
+                  vulkan-loader
+                  libx11
+                  libxcursor
+                  libxi
+                  libxrandr
+                ]
+              )
+              ++ extraInputs;
+
+            # Native dependencies remain development-shell inputs, never server crates.
+            LD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
+              pkgs.lib.makeLibraryPath (
+                with pkgs;
+                [
+                  libxkbcommon
+                  wayland
+                  libGL
+                  vulkan-loader
+                  libx11
+                  libxcursor
+                  libxi
+                  libxrandr
+                ]
+              )
+            );
+
+            shellHook = ''
+              for override in RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER; do
+                if [ -n "''${!override:-}" ]; then
+                  echo "BMUX: $override conflicts with the Nix-owned compiler; unset it before entering." >&2
+                  exit 1
+                fi
+              done
+              export PATH="${rustToolchain}/bin:$PATH"
+              # Cargo runs `cargo <tool>` from $CARGO_HOME/bin BEFORE PATH unless PATH names
+              # that directory. Name it last, so this shell's cargo-deny, nextest and machete
+              # win over older `cargo install`ed copies (an old cargo-deny cannot parse the
+              # current advisory database).
+              cargo_home_bin="''${CARGO_HOME:-$HOME/.cargo}/bin"
+              case ":$PATH:" in
+                *":$cargo_home_bin:"*) ;;
+                *) export PATH="$PATH:$cargo_home_bin" ;;
+              esac
+              export RUSTC="${rustToolchain}/bin/rustc"
+              export RUSTDOC="${rustToolchain}/bin/rustdoc"
+              export BMUX_NIX_TOOLCHAIN="${rustToolchain}"
+              checkout="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
+              export CARGO_TARGET_DIR="$checkout/target/nix/${builtins.baseNameOf rustToolchain}"
+              # Debug builds keep their debug info beside the build (split DWARF `.dwo` files
+              # in the target directory) instead of inside each executable: a debug bmux
+              # shrinks from gigabytes to a fraction of that, so linking, Cargo's uplift copy
+              # and every read of the executable (identity digests, retained images) shrink
+              # with it. Debuggers and backtraces read the `.dwo` files in place. Set here
+              # rather than in Cargo.toml because Windows accepts only packed debug info, and
+              # target rustflags would replace the simulation workspace's build rustflags.
+              export CARGO_PROFILE_DEV_SPLIT_DEBUGINFO="''${CARGO_PROFILE_DEV_SPLIT_DEBUGINFO:-unpacked}"
+              for tool in cargo rustc cargo-clippy clippy-driver; do
+                if [ "$(command -v "$tool")" != "${rustToolchain}/bin/$tool" ]; then
+                  echo "BMUX: $tool does not resolve to the locked Nix toolchain" >&2
+                  exit 1
+                fi
+              done
+              ${extraShellHook}
+              # Scripts that re-enter the shell for each command (scripts/android.sh) set
+              # BMUX_SHELL_QUIET to keep their output to what they report.
+              if [ -z "''${BMUX_SHELL_QUIET:-}" ]; then
+                echo "bmux development environment loaded"
+                echo "Available tools:"
+                echo "  - cargo ($(cargo --version))"
+                echo "  - rustc ($(rustc --version))"
+                echo "  - clippy ($(cargo clippy --version))"
+                echo "  - cargo-deny ($(cargo deny --version))"
+                echo "  - cargo-machete ($(cargo machete --version))"
+                echo "  - markdownlint ($(markdownlint --version))"
+                echo "  - java ($(java -version 2>&1 | head -1))"
+                echo "  - codeql ($(codeql --version | head -1))"
+                echo ""
+                echo "Run 'markdownlint *.md **/*.md' to lint all markdown files"
+                echo "Run 'markdownlint --fix *.md **/*.md' to auto-fix markdown issues"
+                echo "Run 'cargo clippy --all-targets -- -D warnings' for strict linting"
+              fi
+
+              # Only exec fish if we're in an interactive shell (not running a command)
+              if [ -z "$IN_NIX_SHELL_FISH" ] && [ -z "$BASH_EXECUTION_STRING" ]; then
+                case "$-" in
+                  *i*) export IN_NIX_SHELL_FISH=1; exec fish ;;
+                esac
+              fi
+            '';
+          };
       in
       {
         packages.rust-toolchain = rustToolchain;
         packages.llvm-tools = llvmTools;
         # Native non-Nix CI can consume this value instead of floating rustup stable.
         rustVersion = rustToolchain.version;
-        devShells.default = pkgs.mkShell {
-          buildInputs =
-            with pkgs;
-            [
-              rustToolchain
-              cargo-deny
-              cargoNextest
-              rust-analyzer
-              cargo-ndk
-              cargoMachete
-              markdownlint-cli
-              pkg-config
-              openssl
-              jdk21_headless
-              fish
-              codeql
-              python3
-              gh
-              hcloud
-              liveOpenTofu
-            ]
-            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (
-              with pkgs;
-              [
-                libxkbcommon
-                wayland
-                libGL
-                vulkan-loader
-                libx11
-                libxcursor
-                libxi
-                libxrandr
-              ]
-            );
-
-          # Native dependencies remain development-shell inputs, never server crates.
-          LD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
-            pkgs.lib.makeLibraryPath (
-              with pkgs;
-              [
-                libxkbcommon
-                wayland
-                libGL
-                vulkan-loader
-                libx11
-                libxcursor
-                libxi
-                libxrandr
-              ]
-            )
-          );
-
-          shellHook = ''
-            for override in RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER; do
-              if [ -n "''${!override:-}" ]; then
-                echo "BMUX: $override conflicts with the Nix-owned compiler; unset it before entering." >&2
-                exit 1
-              fi
-            done
-            export PATH="${rustToolchain}/bin:$PATH"
-            # Cargo runs `cargo <tool>` from $CARGO_HOME/bin BEFORE PATH unless PATH names
-            # that directory. Name it last, so this shell's cargo-deny, nextest and machete
-            # win over older `cargo install`ed copies (an old cargo-deny cannot parse the
-            # current advisory database).
-            cargo_home_bin="''${CARGO_HOME:-$HOME/.cargo}/bin"
-            case ":$PATH:" in
-              *":$cargo_home_bin:"*) ;;
-              *) export PATH="$PATH:$cargo_home_bin" ;;
-            esac
-            export RUSTC="${rustToolchain}/bin/rustc"
-            export RUSTDOC="${rustToolchain}/bin/rustdoc"
-            export BMUX_NIX_TOOLCHAIN="${rustToolchain}"
-            checkout="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
-            export CARGO_TARGET_DIR="$checkout/target/nix/${builtins.baseNameOf rustToolchain}"
-            # Debug builds keep their debug info beside the build (split DWARF `.dwo` files
-            # in the target directory) instead of inside each executable: a debug bmux
-            # shrinks from gigabytes to a fraction of that, so linking, Cargo's uplift copy
-            # and every read of the executable (identity digests, retained images) shrink
-            # with it. Debuggers and backtraces read the `.dwo` files in place. Set here
-            # rather than in Cargo.toml because Windows accepts only packed debug info, and
-            # target rustflags would replace the simulation workspace's build rustflags.
-            export CARGO_PROFILE_DEV_SPLIT_DEBUGINFO="''${CARGO_PROFILE_DEV_SPLIT_DEBUGINFO:-unpacked}"
-            for tool in cargo rustc cargo-clippy clippy-driver; do
-              if [ "$(command -v "$tool")" != "${rustToolchain}/bin/$tool" ]; then
-                echo "BMUX: $tool does not resolve to the locked Nix toolchain" >&2
-                exit 1
-              fi
-            done
-            echo "bmux development environment loaded"
-            echo "Available tools:"
-            echo "  - cargo ($(cargo --version))"
-            echo "  - rustc ($(rustc --version))"
-            echo "  - clippy ($(cargo clippy --version))"
-            echo "  - cargo-deny ($(cargo deny --version))"
-            echo "  - cargo-machete ($(cargo machete --version))"
-            echo "  - markdownlint ($(markdownlint --version))"
-            echo "  - java ($(java -version 2>&1 | head -1))"
-            echo "  - codeql ($(codeql --version | head -1))"
-            echo ""
-            echo "Run 'markdownlint *.md **/*.md' to lint all markdown files"
-            echo "Run 'markdownlint --fix *.md **/*.md' to auto-fix markdown issues"
-            echo "Run 'cargo clippy --all-targets -- -D warnings' for strict linting"
-
-            # Only exec fish if we're in an interactive shell (not running a command)
-            if [ -z "$IN_NIX_SHELL_FISH" ] && [ -z "$BASH_EXECUTION_STRING" ]; then
-              case "$-" in
-                *i*) export IN_NIX_SHELL_FISH=1; exec fish ;;
-              esac
-            fi
-          '';
-        };
+        devShells.default = mkBmuxShell { };
+        devShells.android = mkBmuxShell androidShell;
       }
     );
 }

@@ -1,5 +1,4 @@
 .gradle/
-.tools/
 generated/
 app/src/main/java/uniffi/
 app/build/

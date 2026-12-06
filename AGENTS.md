@@ -244,6 +244,33 @@ terminal protocol problems; `bmux drive guide` explains the commands.
 
 Check UI changes this way before finishing, and report what you saw.
 
+## Android App (REQUIRED for Android changes)
+
+The Android app lives in `apps/android` (Kotlin/Compose) over the Rust
+`packages/mobile-ffi` (UniFFI). Its SDK comes from `nix develop .#android`, never
+the default shell and never a system or Android Studio SDK; see
+`docs/development-toolchain.md`. Keep `compileSdk`, `buildToolsVersion` and
+`ndkVersion` in `apps/android/app/build.gradle.kts` equal to the flake's.
+
+`scripts/android.sh` enters that shell itself and drives a local headless emulator:
+
+- `scripts/android.sh start` (once per session), `install`, `launch`
+- See it: `screenshot` (prints a PNG path; view the image), `ui` (visible elements
+  with tap coordinates), `logcat` (the app's lines and crashes)
+- Drive it: `tap --text T` / `tap --id ID` / `tap X Y`, `type TEXT`, `key BACK`,
+  `wait --text T [--gone]`
+- `scripts/android.sh stop` when finished
+
+If a change touches `apps/android/**` or `packages/mobile-ffi/**`, run:
+
+- `scripts/android.sh start`
+- `scripts/android.sh install`
+- `scripts/android.sh test` (instrumented tests on the emulator)
+
+and for UI changes, launch the app, look at it with `screenshot` and `ui`, and
+report what you saw. `packages/mobile-ffi/**` changes also need the Rust
+commands above (clippy, nextest, machete).
+
 ## Minimum Required Commands (CLI/runtime work)
 
 For changes in `packages/cli/**` (runtime, input, pane/layout, protocol,
@@ -281,6 +308,8 @@ This includes edits under:
   - Run at least CLI/runtime commands 1-4; include 5 if behavior affects runtime startup.
 - Any plugin changes under `plugins/**`
   - Run `bmux plugin rebuild --all-workspace-plugins`.
+- Android changes under `apps/android/**` or `packages/mobile-ffi/**`
+  - Run `scripts/android.sh install` and `scripts/android.sh test` on the emulator.
 - Docs-only changes
   - No mandatory runtime commands.
 
@@ -304,6 +333,7 @@ Agents should report test execution in final response using this format:
 - `./scripts/compat-matrix.sh` - PASS/FAIL (if required)
 - `bmux plugin rebuild --all-workspace-plugins` - PASS/FAIL (if required)
 - `cargo sim pty --regression` - PASS/FAIL (if required)
+- `scripts/android.sh install` / `scripts/android.sh test` - PASS/FAIL (if required)
 - `cargo sim pane-runtime` (300 verified runs) - PASS/FAIL (if required)
 - `cargo sim local-terminal` (300 verified runs) - PASS/FAIL (if required)
 
