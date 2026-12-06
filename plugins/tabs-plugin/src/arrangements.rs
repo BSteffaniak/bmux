@@ -7,7 +7,6 @@ use bmux_plugin_sdk::{
     PluginEventKind, PluginHostServices, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
     StatefulPluginResult, StatefulPluginSnapshot, StorageGetRequest, StorageSetRequest,
 };
-use bmux_snapshot_runtime::StatefulPluginRegistry;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -59,7 +58,7 @@ pub fn write_state(caller: &impl HostRuntimeApi, state: &State) -> Result<(), St
         .map_err(|error| error.to_string())
 }
 
-const ID: PluginEventKind = PluginEventKind::from_static("bmux.tabs/arrangements");
+pub const ID: PluginEventKind = PluginEventKind::from_static("bmux.tabs/arrangements");
 fn key() -> bmux_plugin_sdk::StorageKey {
     bmux_plugin_sdk::storage_key!("tabs.arrangements.v1")
 }
@@ -112,7 +111,7 @@ pub fn activate(
     data_dir: &str,
     registry: &PluginStateRegistry,
     recovery: Arc<switchy_async::sync::Notify>,
-) -> Result<(), String> {
+) -> Result<StatefulPluginHandle, String> {
     {
         let _guard = TAB_ORDER_MUTATION.lock_blocking()?;
         if read(&caller)?.is_none() {
@@ -151,17 +150,7 @@ pub fn activate(
             write(registry, &caller, &orders)?;
         }
     }
-    let stateful = bmux_snapshot_runtime::get_or_init_stateful_registry(
-        || registry.get::<StatefulPluginRegistry>(),
-        |fresh| {
-            registry.register_communal::<StatefulPluginRegistry>(fresh);
-        },
-    );
-    stateful
-        .write()
-        .map_err(|_| "stateful registry lock poisoned")?
-        .push(StatefulPluginHandle::new(Arrangements { caller, recovery }));
-    Ok(())
+    Ok(StatefulPluginHandle::new(Arrangements { caller, recovery }))
 }
 
 fn snapshot_state(snapshot: &StatefulPluginSnapshot) -> Result<State, String> {

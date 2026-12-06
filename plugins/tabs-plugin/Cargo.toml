@@ -24,6 +24,7 @@ bmux_plugin_sdk = { workspace = true }
 bmux_ports_plugin_api = { workspace = true }
 bmux_session_models = { workspace = true }
 bmux_sessions_plugin_api = { workspace = true }
+bmux_snapshot_plugin_api = { workspace = true }
 bmux_snapshot_runtime = { workspace = true }
 bmux_tabs_plugin_api = { workspace = true }
 bmux_toml = { workspace = true }
@@ -74,6 +75,7 @@ fail-on-warnings = [
     "bmux_contexts_plugin_api/fail-on-warnings",
     "bmux_pane_runtime_plugin_api/fail-on-warnings",
     "bmux_sessions_plugin_api/fail-on-warnings",
+    "bmux_snapshot_plugin_api/fail-on-warnings",
     "bmux_snapshot_runtime/fail-on-warnings",
     "bmux_tabs_plugin_api/fail-on-warnings",
     "bmux_workspaces_plugin_api/fail-on-warnings",

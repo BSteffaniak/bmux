@@ -61,7 +61,6 @@ use bmux_plugin_sdk::{
     PluginEventKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
     StatefulPluginResult, StatefulPluginSnapshot, StorageGetRequest, StorageSetRequest,
 };
-use bmux_snapshot_runtime::StatefulPluginRegistry;
 use bmux_tabs_plugin_api::tabs_personal_commands::PersonalAck;
 use bmux_tabs_plugin_api::tabs_personal_views::{
     PersonalMember, PersonalView, PersonalViewError, PersonalViewSummary, PersonalWorkspace,
@@ -90,7 +89,7 @@ pub const MAX_OUTCOMES: usize = 4096;
 /// owner's next commit.
 pub const OUTCOME_RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
 const DEFAULT_VIEW_NAME: &str = "default";
-const SNAPSHOT_ID: PluginEventKind = PluginEventKind::from_static("bmux.tabs/personal-views");
+pub const SNAPSHOT_ID: PluginEventKind = PluginEventKind::from_static("bmux.tabs/personal-views");
 
 /// Serializes every personal-view read-modify-write, in process and across
 /// processes sharing the installation.
@@ -1510,26 +1509,11 @@ fn decode_snapshot(snapshot: &StatefulPluginSnapshot) -> Result<SnapshotState> {
     Ok(state)
 }
 
-/// Register the `bmux.tabs/personal-views` snapshot participant, which reads
-/// and writes storage through the activation's host services.
-///
-/// # Errors
-/// The stateful registry lock is poisoned.
-pub fn activate(
-    host: bmux_plugin_sdk::PluginHostServices,
-    states: &PluginStateRegistry,
-) -> std::result::Result<(), String> {
-    let stateful = bmux_snapshot_runtime::get_or_init_stateful_registry(
-        || states.get::<StatefulPluginRegistry>(),
-        |fresh| {
-            states.register_communal::<StatefulPluginRegistry>(fresh);
-        },
-    );
-    stateful
-        .write()
-        .map_err(|_| "stateful registry lock poisoned")?
-        .push(StatefulPluginHandle::new(PersonalViews { caller: host }));
-    Ok(())
+/// The `bmux.tabs/personal-views` snapshot participant, which reads and
+/// writes storage through the activation's host services.
+#[must_use]
+pub fn participant(host: bmux_plugin_sdk::PluginHostServices) -> StatefulPluginHandle {
+    StatefulPluginHandle::new(PersonalViews { caller: host })
 }
 
 struct PersonalViews {

@@ -6776,6 +6776,7 @@ dependencies = [
  "bmux_ports_plugin_api",
  "bmux_session_models",
  "bmux_sessions_plugin_api",
+ "bmux_snapshot_plugin_api",
  "bmux_snapshot_runtime",
  "bmux_tab_bar_plugin",
  "bmux_tabs_plugin_api",

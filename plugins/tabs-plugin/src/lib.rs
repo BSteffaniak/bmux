@@ -41,6 +41,7 @@ use bmux_plugin_sdk::{
     PromptValidation, PromptValue, StorageGetRequest, StorageSetRequest,
     perf_telemetry::{PhaseChannel, emit as emit_phase_timing},
 };
+use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use bmux_tabs_plugin_api::tabs_commands::{
     FloatingPaneMoveDirection, PaneDirection, PaneResizeDirection, PaneZoomAck, Selector, TabAck,
     TabMovePlacement,
@@ -1375,6 +1376,8 @@ pub struct TabsPlugin {
     /// The frontend activation's prompt and action ports (an attachment's
     /// kept instance, which runs `rename-tab`).
     frontend: bmux_plugin::activation_ports::ActivationPorts,
+    /// The arrangement and personal view snapshot participants.
+    snapshot: Arc<bmux_snapshot_runtime::OwnParticipants>,
 }
 
 type StatusBoardHandle = Arc<Mutex<status::StatusBoard>>;
@@ -1390,7 +1393,16 @@ impl Plugin for TabsPlugin {
             .provide::<dyn declaration::provides::tabs_personal_attachment::v1::TabsPersonalAttachment>()
             .provide::<dyn declaration::provides::tabs_personal_actions::v1::TabsPersonalActions>()
             .provide::<dyn declaration::provides::tabs_personal_labels::v1::TabsPersonalLabels>()
-            .commands::<dyn declaration::Commands>();
+            .commands::<dyn declaration::Commands>()
+            // The snapshot plugin saves and restores the shared arrangement
+            // and the personal views through its participant point, in
+            // either packaging mode.
+            .extend::<participant::Point>(participant::Data {
+                participants: vec![
+                    arrangements::ID.as_str().to_owned(),
+                    personal_views::SNAPSHOT_ID.as_str().to_owned(),
+                ],
+            });
     }
 
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
@@ -1432,23 +1444,29 @@ impl Plugin for TabsPlugin {
             .clone_from(&settings);
         // Storage migration and the arrangement authority switch are
         // synchronous filesystem and storage work.
-        let (activation_host, activation_states, recovery) = (
+        let (activation_host, activation_states, recovery, snapshot) = (
             host.clone(),
             Arc::clone(&states),
             Arc::clone(&self.recovery),
+            Arc::clone(&self.snapshot),
         );
         author::blocking("bmux.tabs.activate", move || {
             {
                 let _migration = TAB_ORDER_MUTATION.lock_blocking()?;
                 storage_migration::migrate(std::path::Path::new(&data_dir))?;
             }
-            arrangements::activate(
+            let arrangement = arrangements::activate(
                 activation_host.clone(),
                 &data_dir,
                 &activation_states,
                 recovery,
             )?;
-            personal_views::activate(activation_host, &activation_states)
+            snapshot
+                .install(arrangement)
+                .map_err(|error| error.message)?;
+            snapshot
+                .install(personal_views::participant(activation_host))
+                .map_err(|error| error.message)
         })
         .await?
         .map_err(author::Error::failed)?;
@@ -5025,6 +5043,8 @@ fn parse_pane_id_argument(arguments: &[String]) -> Result<Uuid, String> {
 }
 
 bmux_plugin_sdk::plugin!(TabsPlugin);
+
+bmux_snapshot_runtime::serve_own_participants!(TabsPlugin, snapshot);
 
 /// Serve a fake's synchronous `call_service_raw` through the asynchronous
 /// route generated clients use: test fakes answer at once.
