@@ -2,10 +2,30 @@
 //! Coordinator runs this target against development and explicitly staged payloads.
 #![cfg(unix)]
 
+#[path = "support/packaging.rs"]
+mod packaging;
 #[path = "support/recording_cleanup.rs"]
 mod recording_cleanup;
+#[path = "support/recording_dylib.rs"]
+mod recording_dylib;
 #[path = "support/stable_executable.rs"]
 mod stable_executable;
+/// What the shared packager needs from CLI test support.
+mod support {
+    pub fn bmux_binary() -> std::path::PathBuf {
+        super::stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux"))
+    }
+
+    pub fn assert_success(output: &std::process::Output, operation: &str) {
+        assert!(
+            output.status.success(),
+            "{operation} failed with {:?}: {}{}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
 
 use serde_json::Value;
 use serial_test::serial;
@@ -888,6 +908,27 @@ fn direct_interactive_record_routes_keyboard_resize_and_finalizes() {
     assert!(
         !root.exists(),
         "successful interactive fixture leaked its root"
+    );
+}
+
+/// `bmux record` with the recording plugin loaded as a dynamic library, in
+/// the caller's host and the dedicated runtime it starts: keyboard, resize
+/// and every output byte reach the recording, and the terminal is restored.
+#[test]
+#[serial]
+fn interactive_record_with_a_dynamic_recording_plugin_finalizes() {
+    let fixture = Fixture::new();
+    let (config, _) = recording_dylib::select_dynamic_recording(&fixture.root);
+    fs::write(fixture.root.join("config/bmux.toml"), config).expect("select the dynamic plugin");
+    let (report, transcript) = fixture.interactive("normal");
+    assert_eq!(report["exit_code"], 0);
+    assert_eq!(report["restored"], true, "outer termios not restored");
+    assert_eq!(report["sent_input"], true);
+    assert_complete(&fixture, &transcript, 0);
+    let raw = fs::read(fixture.root.join("exports/output.pty")).unwrap();
+    assert!(
+        raw.windows("KEY:quit héllo\n".len())
+            .any(|window| window == "KEY:quit héllo\n".as_bytes())
     );
 }
 

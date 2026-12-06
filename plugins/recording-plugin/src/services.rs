@@ -245,7 +245,7 @@ impl provides::recording_process_v4::v1::RecordingProcessV4 for RecordingPlugin 
         options: process::ProgramOptions,
         runtime_root: String,
     ) -> author::Result<Result<process::RunStatus, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(RecordingProcessV4Service::start(
             &service,
             run_id,
@@ -261,7 +261,7 @@ impl provides::recording_process_v4::v1::RecordingProcessV4 for RecordingPlugin 
         cx: &Call,
         run_id: Uuid,
     ) -> author::Result<Result<process::RunStatus, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(RecordingProcessV4Service::status(&service, run_id).await)
     }
 
@@ -270,7 +270,7 @@ impl provides::recording_process_v4::v1::RecordingProcessV4 for RecordingPlugin 
         cx: &Call,
         run_id: Uuid,
     ) -> author::Result<Result<process::RunStatus, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(RecordingProcessV4Service::reconcile(&service, run_id).await)
     }
 
@@ -281,7 +281,7 @@ impl provides::recording_process_v4::v1::RecordingProcessV4 for RecordingPlugin 
         since: u64,
         max_bytes: u32,
     ) -> author::Result<Result<process::OutputRead, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(RecordingProcessV4Service::read(&service, run_id, since, max_bytes).await)
     }
 
@@ -290,7 +290,7 @@ impl provides::recording_process_v4::v1::RecordingProcessV4 for RecordingPlugin 
         cx: &Call,
         run_id: Uuid,
     ) -> author::Result<Result<String, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(RecordingProcessV4Service::screen(&service, run_id).await)
     }
 
@@ -301,7 +301,7 @@ impl provides::recording_process_v4::v1::RecordingProcessV4 for RecordingPlugin 
         data: Vec<u8>,
         mutation_id: Uuid,
     ) -> author::Result<Result<pane::TerminalInputReceipt, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(RecordingProcessV4Service::send(&service, run_id, data, mutation_id).await)
     }
 
@@ -311,7 +311,7 @@ impl provides::recording_process_v4::v1::RecordingProcessV4 for RecordingPlugin 
         run_id: Uuid,
         mutation_id: Uuid,
     ) -> author::Result<Result<pane::TerminalInputReceipt, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(RecordingProcessV4Service::input_receipt(&service, run_id, mutation_id).await)
     }
 
@@ -325,7 +325,7 @@ impl provides::recording_process_v4::v1::RecordingProcessV4 for RecordingPlugin 
         input_mutation_id: Option<Uuid>,
         grace_ms: u32,
     ) -> author::Result<Result<pane::TerminalResolutionReceipt, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(RecordingProcessV4Service::resolve(
             &service,
             run_id,
@@ -344,7 +344,7 @@ impl provides::recording_process_v4::v1::RecordingProcessV4 for RecordingPlugin 
         run_id: Uuid,
         timeout_ms: u32,
     ) -> author::Result<Result<process::RunStatus, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(RecordingProcessV4Service::wait(&service, run_id, timeout_ms).await)
     }
 
@@ -354,7 +354,7 @@ impl provides::recording_process_v4::v1::RecordingProcessV4 for RecordingPlugin 
         run_id: Uuid,
         grace_ms: u32,
     ) -> author::Result<Result<process::RunStatus, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(RecordingProcessV4Service::terminate(&service, run_id, grace_ms).await)
     }
 
@@ -365,7 +365,7 @@ impl provides::recording_process_v4::v1::RecordingProcessV4 for RecordingPlugin 
         expected_revision: u64,
         terminate_running: bool,
     ) -> author::Result<Result<process::RunStatus, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(RecordingProcessV4Service::finish(
             &service,
             run_id,
@@ -383,7 +383,7 @@ impl provides::recording_process_presentation_v1::v1::RecordingProcessPresentati
         &self,
         cx: &Call,
     ) -> author::Result<Result<presentation::PresentationCapabilities, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(RecordingProcessPresentationV1Service::capabilities(&service).await)
     }
 
@@ -395,7 +395,7 @@ impl provides::recording_process_presentation_v1::v1::RecordingProcessPresentati
         cols: u16,
         rows: u16,
     ) -> author::Result<Result<(), process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(
             RecordingProcessPresentationV1Service::resize(&service, run_id, format, cols, rows)
                 .await,
@@ -407,7 +407,7 @@ impl provides::recording_process_presentation_v1::v1::RecordingProcessPresentati
         cx: &Call,
         run_id: Uuid,
     ) -> author::Result<Result<pane::TerminalExecutionScreen, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(RecordingProcessPresentationV1Service::present(&service, run_id).await)
     }
 }
@@ -416,7 +416,7 @@ impl provides::recording_process_live_presentation_v1::v1::RecordingProcessLiveP
     for RecordingPlugin
 {
     async fn capabilities(&self, cx: &Call) -> author::Result<live::LiveCapabilities> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         service
             .live_capabilities()
             .await
@@ -430,7 +430,7 @@ impl provides::recording_process_live_presentation_v1::v1::RecordingProcessLiveP
         after: Option<live::LiveCursor>,
         max_bytes: u32,
     ) -> author::Result<Result<Option<live::LiveFrame>, live::LiveError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(service.live_read(run_id, after, max_bytes).await)
     }
 
@@ -442,7 +442,7 @@ impl provides::recording_process_live_presentation_v1::v1::RecordingProcessLiveP
         timeout_ms: u32,
         max_bytes: u32,
     ) -> author::Result<Result<Option<live::LiveFrame>, live::LiveError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(service
             .live_wait_present(run_id, after, timeout_ms, max_bytes)
             .await)
@@ -453,7 +453,7 @@ impl provides::recording_process_human_input_v1::v1::RecordingProcessHumanInputV
     for RecordingPlugin
 {
     async fn capabilities(&self, cx: &Call) -> author::Result<human::HumanInputCapabilities> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         service
             .human_capabilities()
             .await
@@ -465,7 +465,7 @@ impl provides::recording_process_human_input_v1::v1::RecordingProcessHumanInputV
         cx: &Call,
         run_id: Uuid,
     ) -> author::Result<Result<human::HumanInputStream, human::HumanInputError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(service.human_open(run_id).await)
     }
 
@@ -477,7 +477,7 @@ impl provides::recording_process_human_input_v1::v1::RecordingProcessHumanInputV
         sequence: u64,
         data: Vec<u8>,
     ) -> author::Result<Result<human::HumanInputAck, human::HumanInputError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(service.human_push(run_id, stream, sequence, data).await)
     }
 
@@ -487,7 +487,7 @@ impl provides::recording_process_human_input_v1::v1::RecordingProcessHumanInputV
         run_id: Uuid,
         stream: human::HumanInputStream,
     ) -> author::Result<Result<(), human::HumanInputError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(service.human_close(run_id, stream).await)
     }
 }
@@ -496,7 +496,7 @@ impl provides::recording_process_presentation_wait_v1::v1::RecordingProcessPrese
     for RecordingPlugin
 {
     async fn capabilities(&self, cx: &Call) -> author::Result<wait::WaitCapabilities> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         service
             .wait_capabilities()
             .await
@@ -511,7 +511,7 @@ impl provides::recording_process_presentation_wait_v1::v1::RecordingProcessPrese
         timeout_ms: u32,
         max_bytes: u32,
     ) -> author::Result<Result<Option<wait::PresentationFrame>, wait::WaitError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(service
             .wait_present(run_id, after, timeout_ms, max_bytes)
             .await)
@@ -522,7 +522,7 @@ impl provides::recording_process_environment_v1::v1::RecordingProcessEnvironment
     for RecordingPlugin
 {
     async fn capabilities(&self, cx: &Call) -> author::Result<u32> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         service
             .environment_capabilities()
             .await
@@ -536,7 +536,7 @@ impl provides::recording_process_environment_v1::v1::RecordingProcessEnvironment
         options: process::ProgramOptions,
         environment: Vec<EnvironmentEntry>,
     ) -> author::Result<Result<process::RunStatus, process::ProcessError>> {
-        let service = self.process(cx)?;
+        let service = self.process(cx).await?;
         Ok(service
             .start_environment(launch_mutation_id, options, environment)
             .await

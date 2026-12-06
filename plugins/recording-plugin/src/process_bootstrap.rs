@@ -383,6 +383,7 @@ pub(crate) async fn bootstrap(context: &NativeCommandContext) -> Result<Dedicate
 }
 
 fn isolated_config(context: &NativeCommandContext, paths: &ConfigPaths) -> Result<String> {
+    use std::fmt::Write as _;
     let runtime = serde_json::to_string(&paths.runtime_dir.to_string_lossy())?;
     let mut enabled = std::collections::BTreeSet::from([
         "bmux.recording".to_owned(),
@@ -443,6 +444,23 @@ fn isolated_config(context: &NativeCommandContext, paths: &ConfigPaths) -> Resul
             "[plugins]\n",
             &format!("[plugins]\ndisabled = {disabled}\n"),
         );
+    }
+    // The dedicated runtime runs the same implementations the caller selected:
+    // a plugin the caller loaded as a dynamic library is selected from the
+    // same manifest there.
+    for plugin in &context.registered_plugins {
+        if let Some(manifest) = plugin
+            .dynamic_manifest
+            .as_ref()
+            .filter(|_| enabled.contains(&plugin.id))
+        {
+            writeln!(
+                config,
+                "[plugins.sources.{}]\nsource = \"dynamic\"\nmanifest = {}",
+                serde_json::to_string(&plugin.id)?,
+                serde_json::to_string(manifest)?,
+            )?;
+        }
     }
     // Preserve explicit plugin discovery roots, never inherited user product settings.
     if !context.plugin_search_roots.is_empty() {
@@ -792,6 +810,42 @@ mod tests {
         let _server = listener.accept().unwrap();
         drop(listener);
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// The dedicated runtime selects each enabled plugin from the dynamic
+    /// library the caller loaded it from, and leaves the rest to discovery.
+    #[test]
+    fn isolated_config_selects_the_callers_dynamic_libraries() {
+        let info = |id: &str, manifest: Option<&str>| bmux_plugin_sdk::RegisteredPluginInfo {
+            id: id.into(),
+            display_name: id.into(),
+            version: "1".into(),
+            bundled_static: manifest.is_none(),
+            required_capabilities: Vec::new(),
+            provided_capabilities: Vec::new(),
+            commands: Vec::new(),
+            command_schemas: Vec::new(),
+            dynamic_manifest: manifest.map(Into::into),
+        };
+        let mut context = crate::tests::command_context(
+            "recording-process-start",
+            &[],
+            bmux_plugin_sdk::NativeCommandInvocationSource::Cli,
+        );
+        context.registered_plugins = vec![
+            info("bmux.recording", Some("/plugins/recording/recording.toml")),
+            info("bmux.sessions", None),
+            info(
+                "example.unrelated",
+                Some("/plugins/unrelated/unrelated.toml"),
+            ),
+        ];
+        let config = isolated_config(&context, &paths(Path::new("/dedicated"))).unwrap();
+        assert!(config.contains(
+            "[plugins.sources.\"bmux.recording\"]\nsource = \"dynamic\"\nmanifest = \"/plugins/recording/recording.toml\"\n"
+        ));
+        assert!(!config.contains("[plugins.sources.\"bmux.sessions\"]"));
+        assert!(!config.contains("unrelated/unrelated.toml"));
     }
 
     #[test]

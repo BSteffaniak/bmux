@@ -32,6 +32,7 @@ mod commands;
 mod durable;
 mod export;
 mod from_recording;
+mod host_capture;
 mod interactive_command;
 mod interactive_terminal;
 mod platform;
@@ -259,6 +260,12 @@ pub struct RecordingActivationConfiguration {
     pub host: Arc<dyn RecordingHost>,
 }
 
+/// An activation's configuration, and its host bridge attachment when dynamic.
+type SelectedConfiguration = (
+    RecordingActivationConfiguration,
+    Option<Arc<host_capture::HostCapture>>,
+);
+
 impl RecordingPlugin {
     fn states(&self) -> Arc<PluginStateRegistry> {
         self.states.read().map_or_else(
@@ -267,79 +274,73 @@ impl RecordingPlugin {
         )
     }
 
-    /// `events` is consulted only for the default composition, which publishes
-    /// on the bus the activation received.
+    /// The default composition takes its configuration and sink slot from
+    /// the recording bridge the host offered this activation: in its host
+    /// state when bundled, as a plug-rt activation service when dynamic.
+    /// `host` publishes a dynamic activation's recording events and `events`
+    /// a bundled one's.
     fn configuration(
         &self,
-        native: &bmux_plugin_sdk::NativeLifecycleContext,
+        host: Option<bmux_plugin_sdk::PluginHostServices>,
         events: impl FnOnce() -> Option<Arc<bmux_plugin::EventBus>>,
-    ) -> Result<RecordingActivationConfiguration, PluginCommandError> {
+    ) -> Result<SelectedConfiguration, PluginCommandError> {
         if let Some(binding) = &self.binding {
-            return binding
+            let configuration = binding
                 .read()
                 .map_err(|_| PluginCommandError::failed("recording configuration poisoned"))?
                 .clone()
                 .ok_or_else(|| {
                     PluginCommandError::unavailable("recording activation configuration not bound")
-                });
+                })?;
+            return Ok((configuration, None));
         }
-        let config = match self.states().get::<RecordingPluginConfig>() {
-            Some(config) => config
-                .read()
-                .map_err(|_| PluginCommandError::failed("recording configuration poisoned"))?
-                .clone(),
-            // A host that registered no configuration (a dynamic library's
-            // activation reaches no in-process registry) records under the
-            // host's own directories, with rolling capture dormant.
-            None => host_directory_configuration(&native.connection)?,
+        let decode = |bytes: &[u8]| {
+            serde_json::from_slice::<RecordingPluginConfig>(bytes).map_err(|error| {
+                PluginCommandError::failed(format!("host recording configuration invalid: {error}"))
+            })
         };
-        Ok(RecordingActivationConfiguration {
-            config,
-            host: Arc::new(ActivationRecordingHost {
-                events: events(),
-                states: self.states(),
-            }),
-        })
+        if rt::is_dynamic_build() {
+            let remote = bmux_recording_bridge::RemoteBridge::for_instance(rt::current_instance())
+                .ok_or_else(|| {
+                    PluginCommandError::unavailable(
+                        "the host offered this activation no recording sink bridge",
+                    )
+                })?;
+            let config = decode(&remote.config().map_err(PluginCommandError::unavailable)?)?;
+            let capture = host_capture::HostCapture::new(remote);
+            return Ok((
+                RecordingActivationConfiguration {
+                    config,
+                    host: Arc::new(RemoteRecordingHost {
+                        capture: Arc::clone(&capture),
+                        events: host,
+                    }),
+                },
+                Some(capture),
+            ));
+        }
+        let bridge = self
+            .states()
+            .get::<bmux_recording_bridge::RecordingBridge>()
+            .ok_or_else(|| {
+                PluginCommandError::unavailable(
+                    "the host registered no recording bridge for this activation",
+                )
+            })?
+            .read()
+            .map_err(|_| PluginCommandError::failed("recording bridge poisoned"))?
+            .clone();
+        Ok((
+            RecordingActivationConfiguration {
+                config: decode(bridge.config())?,
+                host: Arc::new(LocalBridgeHost {
+                    bridge,
+                    events: events(),
+                }),
+            },
+            None,
+        ))
     }
-}
-
-/// Recording configuration rooted in the host's state directory, as the
-/// host's default paths place recordings, with rolling capture dormant and no
-/// automatic export or startup recording.
-fn host_directory_configuration(
-    connection: &bmux_plugin_sdk::HostConnectionInfo,
-) -> Result<RecordingPluginConfig, PluginCommandError> {
-    let directory = |value: &str| {
-        let path = PathBuf::from(value);
-        path.is_absolute().then_some(path)
-    };
-    let (Some(config_dir), Some(runtime_dir), Some(data_dir), Some(state_dir)) = (
-        directory(&connection.config_dir),
-        directory(&connection.runtime_dir),
-        directory(&connection.data_dir),
-        directory(&connection.state_dir),
-    ) else {
-        return Err(PluginCommandError::unavailable(
-            "recording configuration missing and the host directories are not absolute",
-        ));
-    };
-    let paths = bmux_config::ConfigPaths::new(config_dir, runtime_dir, data_dir, state_dir);
-    let defaults = bmux_config::BmuxConfig::default().recording;
-    Ok(RecordingPluginConfig {
-        recordings_dir: paths.recordings_dir(),
-        rolling_recordings_dir: paths.rolling_recordings_dir(),
-        rolling_segment_mb: defaults.segment_mb,
-        retention_days: defaults.retention_days,
-        rolling_defaults: RollingRecordingSettings {
-            window_secs: 0,
-            event_kinds: Vec::new(),
-        },
-        rolling_auto_start: false,
-        auto_export: false,
-        auto_export_dir: None,
-        auto_export_fps: defaults.export.fps.max(1),
-        startup_recording: None,
-    })
 }
 
 impl Plugin for RecordingPlugin {
@@ -368,14 +369,18 @@ impl Plugin for RecordingPlugin {
         if self.binding.is_none() {
             *slot_mut(&self.states)? = bmux_plugin::activation_state_registry(&native);
         }
-        let binding = self.configuration(&native, || bmux_plugin::activation_event_bus(&native))?;
+        let (binding, capture) = self.configuration(cx.host().ok(), || {
+            bmux_plugin::activation_event_bus(&native)
+        })?;
         let owner = {
             let mut selected = self
                 .owner
                 .write()
                 .map_err(|_| PluginCommandError::failed("recording owner poisoned"))?;
             selected
-                .get_or_insert_with(|| RecordingOwner::new(binding.host, binding.config))
+                .get_or_insert_with(|| {
+                    RecordingOwner::new(binding.host, binding.config).with_capture(capture)
+                })
                 .clone()
         };
         owner.bind_process(&native)?;
@@ -630,12 +635,18 @@ impl RecordingPlugin {
         work: impl FnOnce(&RecordingOwner) -> T + Send + 'static,
     ) -> author::Result<T> {
         let owner = self.active_owner()?;
+        // As with a direct sink, everything the host produced before this
+        // call is in the runtimes first.
+        owner.flush_host_capture().await?;
         author::blocking(name, move || work(&owner)).await
     }
 
-    /// The process service bound to this call's host authority.
-    fn process(&self, cx: &Call) -> author::Result<process_runtime::ProcessService> {
-        self.active_owner()?
+    /// The process service bound to this call's host authority, after
+    /// everything the host produced so far reached the runtimes.
+    async fn process(&self, cx: &Call) -> author::Result<process_runtime::ProcessService> {
+        let owner = self.active_owner()?;
+        owner.flush_host_capture().await?;
+        owner
             .dispatch_process(cx)
             .map_err(|error| author::Error::unavailable(error.to_string()))
     }
@@ -651,6 +662,7 @@ impl RecordingPlugin {
             return Ok(process_commands::run(&context).await);
         }
         let owner = self.active_owner()?;
+        owner.flush_host_capture().await?;
         if should_queue_recording_cut_for_non_cli(&context) {
             return owner.run_recording_cut_command_queued(cx, &context);
         }
@@ -702,6 +714,8 @@ pub struct RecordingOwner {
     task_panicked: Arc<std::sync::atomic::AtomicBool>,
     lifecycle: Arc<switchy_async::sync::Mutex<()>>,
     activation_claimed: Arc<std::sync::atomic::AtomicBool>,
+    /// A dynamic activation's attachment to the host recording bridge.
+    capture: Option<Arc<host_capture::HostCapture>>,
 }
 impl RecordingOwner {
     pub fn new(host: Arc<dyn RecordingHost>, config: RecordingPluginConfig) -> Self {
@@ -733,6 +747,26 @@ impl RecordingOwner {
             task_panicked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             lifecycle: Arc::new(switchy_async::sync::Mutex::new(())),
             activation_claimed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            capture: None,
+        }
+    }
+
+    /// Feed the runtimes from the host bridge `capture` attaches to (a
+    /// dynamic activation).
+    fn with_capture(mut self, capture: Option<Arc<host_capture::HostCapture>>) -> Self {
+        self.capture = capture;
+        self
+    }
+
+    /// Wait until every event the host produced so far reached the
+    /// runtimes (immediate when the host calls the sink directly).
+    async fn flush_host_capture(&self) -> Result<(), PluginCommandError> {
+        match &self.capture {
+            Some(capture) => capture
+                .flush()
+                .await
+                .map_err(PluginCommandError::unavailable),
+            None => Ok(()),
         }
     }
     /// Bind process orchestration to this activation's host directories.
@@ -769,6 +803,7 @@ impl RecordingOwner {
                 runtime_root,
                 isolated,
                 Arc::clone(&self.manual),
+                self.capture.clone(),
             ));
         Ok(())
     }
@@ -818,6 +853,24 @@ impl RecordingOwner {
                 rolling: Arc::clone(&rolling),
             })))
             .map_err(PluginCommandError::failed)?;
+        // A dynamic activation's runtimes tell the host what they keep
+        // before anything starts.
+        if let Some(capture) = &self.capture {
+            manual
+                .lock()
+                .map_err(|_| PluginCommandError::failed("manual runtime poisoned"))?
+                .report_interest(capture.reporter(host_capture::MANUAL))
+                .map_err(|error| PluginCommandError::failed(error.to_string()))?;
+            if let Some(runtime) = rolling
+                .lock()
+                .map_err(|_| PluginCommandError::failed("rolling runtime poisoned"))?
+                .as_mut()
+            {
+                runtime
+                    .report_interest(capture.reporter(host_capture::ROLLING))
+                    .map_err(|error| PluginCommandError::failed(error.to_string()))?;
+            }
+        }
         if let Some(options) = config.startup_recording.as_ref() {
             auto_start_manual(&manual, options)?;
         }
@@ -932,6 +985,10 @@ impl RecordingOwner {
             }
         }
         self.drain_tasks().await?;
+        // Everything the host pushed reaches the writers before they stop.
+        if let Some(capture) = &self.capture {
+            capture.drain().await.map_err(PluginCommandError::failed)?;
+        }
         // Stopping joins each writer and durably publishes its manifest.
         let manual = Arc::clone(
             &self
@@ -2345,26 +2402,24 @@ fn empty_clear_report() -> RecordingRollingClearReport {
     }
 }
 
-/// Default composition: publishes on the bus this activation received.
-/// Without one (for example a dynamic artifact) recording events are
-/// dropped, never routed to a process-wide bus.
-struct ActivationRecordingHost {
+/// Default composition, bundled: the sink goes into the host's slot through
+/// the recording bridge in its host state, and events are published on the
+/// bus this activation received (dropped without one, never routed to a
+/// process-wide bus).
+struct LocalBridgeHost {
+    bridge: bmux_recording_bridge::RecordingBridge,
     events: Option<Arc<bmux_plugin::EventBus>>,
-    states: Arc<PluginStateRegistry>,
 }
-impl RecordingHost for ActivationRecordingHost {
+impl RecordingHost for LocalBridgeHost {
     fn install_sink(&self, sink: RecordingSinkHandle) -> Result<(), String> {
         if let Some(events) = &self.events {
             events
                 .register_channel::<recording_events::RecordingEvent>(recording_events::EVENT_KIND);
         }
-        self.states.register(&Arc::new(RwLock::new(sink)));
-        Ok(())
+        self.bridge.install_local(sink)
     }
     fn remove_sink(&self) -> Result<(), String> {
-        // Existing server-held sink handles share the owned stopped runtimes.
-        // Revocation is supplied by activation-owned ports on the shared path.
-        Ok(())
+        self.bridge.remove_local()
     }
     fn publish(&self, event: recording_events::RecordingEvent) -> Result<(), String> {
         let Some(events) = &self.events else {
@@ -2373,6 +2428,37 @@ impl RecordingHost for ActivationRecordingHost {
         events
             .emit(&recording_events::EVENT_KIND, event)
             .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// Default composition, dynamic: the sink is fed from the host bridge this
+/// activation attached to, and events are published through the
+/// activation's host services.
+struct RemoteRecordingHost {
+    capture: Arc<host_capture::HostCapture>,
+    events: Option<bmux_plugin_sdk::PluginHostServices>,
+}
+impl RecordingHost for RemoteRecordingHost {
+    fn install_sink(&self, sink: RecordingSinkHandle) -> Result<(), String> {
+        if let Some(events) = &self.events
+            && let Err(error) =
+                events.register_event_channel(recording_events::EVENT_KIND.as_str(), false)
+        {
+            switchy_log::warn!(%error, "recording events channel unavailable");
+        }
+        self.capture.attach(sink)
+    }
+    fn remove_sink(&self) -> Result<(), String> {
+        self.capture.detach()
+    }
+    fn publish(&self, event: recording_events::RecordingEvent) -> Result<(), String> {
+        let Some(events) = &self.events else {
+            return Ok(());
+        };
+        let payload = serde_json::to_vec(&event).map_err(|error| error.to_string())?;
+        events
+            .publish_event(recording_events::EVENT_KIND.as_str(), &payload)
             .map_err(|error| error.to_string())
     }
 }

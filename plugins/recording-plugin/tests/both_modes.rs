@@ -1,23 +1,31 @@
 //! The recording plugin's generated providers, run in both packaging modes
-//! by `TestHost`: a manual recording is started, written through the real
-//! bounded writer, stopped (joining the writer and durably publishing its
-//! manifest), and its segments are read back from disk.
+//! by `TestHost`, with the host's recording configuration and producer sink
+//! reached through the recording bridge: in host state when bundled, as the
+//! activation service offered to `bmux.recording` when dynamic.
 //!
-//! The test host registers no recording configuration, so the plugin records
-//! under the host's state directory, with rolling capture dormant.
+//! The test plays the host's producers (pane output and input, as the pane
+//! runtime writes them) through the sink slot the bridge installs into, so
+//! the dynamic path crosses plug-rt exactly as a server's pane output does.
+//! The real-session path is covered by the CLI's dynamic recording test.
 
 use bmux_plugin_test::{Mode, TestHost, both_modes};
-use bmux_recording_plugin_api::{recording_commands, recording_state, recording_types};
+use bmux_recording_bridge::{RECORDING_PLUGIN_ID, RecordingBridge, SINK_SERVICE, SinkCell};
+use bmux_recording_plugin_api::{
+    RecordingPluginConfig, RollingRecordingSettings, recording_commands, recording_state,
+    recording_types,
+};
 use bmux_recording_protocol::{RecordingEventEnvelope, RecordingEventKind, RecordingPayload};
+use bmux_recording_runtime::{RecordMeta, RecordingSink};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 type Envelope = RecordingEventEnvelope<bmux_ipc::Event, bmux_ipc::ErrorCode>;
 
 const EVENTS: usize = 300;
 
-fn read_events(summary: &recording_types::RecordingSummary) -> Vec<Envelope> {
-    let directory = std::path::Path::new(&summary.path);
+fn read_segments(directory: &Path, segments: &[String]) -> Vec<Envelope> {
     let mut events = Vec::new();
-    for segment in &summary.segments {
+    for segment in segments {
         let bytes = std::fs::read(directory.join(segment)).expect("read recording segment");
         let frames = bmux_recording_protocol::read_frames::<Envelope>(&bytes)
             .expect("parse recording segment");
@@ -26,12 +34,70 @@ fn read_events(summary: &recording_types::RecordingSummary) -> Vec<Envelope> {
     events
 }
 
+fn read_events(summary: &recording_types::RecordingSummary) -> Vec<Envelope> {
+    read_segments(Path::new(&summary.path), &summary.segments)
+}
+
+fn output(events: &[Envelope], session: switchy_uuid::Uuid) -> Vec<u8> {
+    events
+        .iter()
+        .filter(|event| {
+            event.kind == RecordingEventKind::PaneOutputRaw && event.session_id == Some(session)
+        })
+        .flat_map(|event| match &event.payload {
+            RecordingPayload::Bytes { data } => data.clone(),
+            other => panic!("pane output carries bytes, not {other:?}"),
+        })
+        .collect()
+}
+
+/// A fresh directory for one host's recordings.
+fn recordings_root(mode: Mode) -> PathBuf {
+    let dir = bmux_test_tmp::root().join(format!(
+        "bmux-recording-both-modes-{mode:?}-{}-{}",
+        std::process::id(),
+        switchy_uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The host composition's configuration: rolling capture of pane output,
+/// started on activation.
+fn config(root: &Path) -> RecordingPluginConfig {
+    RecordingPluginConfig {
+        recordings_dir: root.join("recordings"),
+        rolling_recordings_dir: root.join("rolling"),
+        rolling_segment_mb: 8,
+        retention_days: 7,
+        rolling_defaults: RollingRecordingSettings {
+            window_secs: 300,
+            event_kinds: vec![RecordingEventKind::PaneOutputRaw],
+        },
+        rolling_auto_start: true,
+        auto_export: false,
+        auto_export_dir: None,
+        auto_export_fps: 10,
+        startup_recording: None,
+    }
+}
+
+async fn host(mode: Mode, root: &Path) -> bmux_plugin_test::Result<(TestHost, Arc<SinkCell>)> {
+    let slot = Arc::new(SinkCell::default());
+    let bridge = RecordingBridge::new(serde_json::to_vec(&config(root)).unwrap(), slot.clone());
+    let host = TestHost::new(mode)
+        .host_state(&Arc::new(RwLock::new(bridge.clone())))
+        .offer(RECORDING_PLUGIN_ID, SINK_SERVICE, bridge.services())?
+        .load(bmux_recording_plugin::plugin_crate())
+        .await?;
+    Ok((host, slot))
+}
+
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_recording_is_written_durably_in_both_modes() {
     both_modes(|mode| async move {
-        let host = TestHost::new(mode)
-            .load(bmux_recording_plugin::plugin_crate())
-            .await?;
+        let root = recordings_root(mode);
+        let (host, _slot) = host(mode, &root).await?;
         let commands = host.client::<recording_commands::v3::Client>();
         let state = host.client::<recording_state::v1::Client>();
 
@@ -46,8 +112,8 @@ async fn manual_recording_is_written_durably_in_both_modes() {
             .await?
             .expect("recording starts");
         assert!(
-            std::path::Path::new(&started.path).is_absolute(),
-            "{mode:?}: recordings live under the host's directories"
+            Path::new(&started.path).starts_with(root.join("recordings")),
+            "{mode:?}: recordings live where the host configured them"
         );
         let status = state.status().await?;
         assert_eq!(status.active.map(|active| active.id), Some(started.id));
@@ -81,9 +147,7 @@ async fn manual_recording_is_written_durably_in_both_modes() {
         assert_eq!(summary.event_count, EVENTS as u64, "{mode:?}");
         assert!(summary.ended_epoch_ms.is_some());
         assert!(
-            std::path::Path::new(&summary.path)
-                .join("manifest.json")
-                .is_file(),
+            Path::new(&summary.path).join("manifest.json").is_file(),
             "{mode:?}: stop publishes the manifest"
         );
 
@@ -125,7 +189,157 @@ async fn manual_recording_is_written_durably_in_both_modes() {
                 .all(|recording| recording.id != started.id)
         );
         assert!(matches!(mode, Mode::Bundled | Mode::Dylib));
-        host.shutdown().await
+        host.shutdown().await?;
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+/// The host's pane output reaches the plugin's recordings in both modes: the
+/// rolling recording the configuration auto-starts keeps all of it, a manual
+/// recording started later keeps exactly what follows its start (its
+/// interest applies before `start` returns), and stopping it first takes in
+/// everything the host produced before the call.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_pane_output_reaches_rolling_and_manual_recordings_in_both_modes() {
+    both_modes(|mode| async move {
+        let root = recordings_root(mode);
+        let (host, slot) = host(mode, &root).await?;
+        let commands = host.client::<recording_commands::v3::Client>();
+        let state = host.client::<recording_state::v1::Client>();
+
+        // Rolling capture runs as configured.
+        let rolling = state.rolling_status().await?;
+        assert!(rolling.available, "{mode:?}");
+        assert_eq!(rolling.rolling_window_secs, Some(300));
+        let rolling_recording = rolling.active.expect("rolling capture auto-starts");
+        assert!(Path::new(&rolling_recording.path).starts_with(root.join("rolling")));
+
+        let session = switchy_uuid::Uuid::new_v4();
+        let other_session = switchy_uuid::Uuid::new_v4();
+        let meta = |session| RecordMeta {
+            session_id: Some(session),
+            pane_id: Some(switchy_uuid::Uuid::from_u128(7)),
+            client_id: None,
+        };
+        // The pane runtime's producer: the host's sink, called from its own
+        // threads, copying output only when something keeps it.
+        let produce = |session, range: std::ops::Range<usize>| {
+            let slot = slot.clone();
+            std::thread::spawn(move || {
+                for index in range {
+                    let kind = RecordingEventKind::PaneOutputRaw;
+                    assert!(
+                        slot.accepts(kind, meta(session)),
+                        "rolling keeps pane output"
+                    );
+                    slot.record(
+                        kind,
+                        RecordingPayload::Bytes {
+                            data: format!("line {index}\n").into_bytes(),
+                        },
+                        meta(session),
+                    );
+                }
+            })
+            .join()
+            .unwrap();
+        };
+        let expected = |range: std::ops::Range<usize>| -> Vec<u8> {
+            range
+                .flat_map(|index| format!("line {index}\n").into_bytes())
+                .collect()
+        };
+        produce(session, 0..200);
+        produce(other_session, 0..10);
+
+        let manual = commands
+            .start(
+                Some(session),
+                true,
+                Some(format!("pane-output-{mode:?}")),
+                None,
+                Some(vec![
+                    recording_types::RecordingEventKind::PaneOutputRaw,
+                    recording_types::RecordingEventKind::PaneInputRaw,
+                ]),
+            )
+            .await?
+            .expect("manual recording starts");
+        produce(session, 200..1200);
+        produce(other_session, 10..20);
+        // Pane input, checked as the pane runtime acknowledges human input:
+        // it reports the manual recording's own enqueue result.
+        let checked = {
+            let slot = slot.clone();
+            std::thread::spawn(move || {
+                slot.record_checked(
+                    RecordingEventKind::PaneInputRaw,
+                    RecordingPayload::Bytes {
+                        data: b"typed".to_vec(),
+                    },
+                    meta(session),
+                )
+            })
+            .join()
+            .unwrap()
+        };
+        assert_eq!(checked, Ok(()), "{mode:?}");
+
+        commands
+            .stop(Some(manual.id))
+            .await?
+            .expect("manual recording stops");
+        let summary = state
+            .list_recordings()
+            .await?
+            .into_iter()
+            .find(|recording| recording.id == manual.id)
+            .expect("listed");
+        let events = read_events(&summary);
+        assert_eq!(output(&events, session), expected(200..1200), "{mode:?}");
+        assert!(output(&events, other_session).is_empty(), "session filter");
+        assert!(events.iter().any(|event| {
+            event.kind == RecordingEventKind::PaneInputRaw
+                && event.payload
+                    == RecordingPayload::Bytes {
+                        data: b"typed".to_vec(),
+                    }
+        }));
+        // Ordered as produced.
+        assert!(events.windows(2).all(|pair| pair[0].seq < pair[1].seq));
+
+        // Nothing keeps input now: the rolling recording does not capture it.
+        assert!(!slot.accepts(RecordingEventKind::PaneInputRaw, meta(session)));
+
+        let rolling_id = commands
+            .rolling_stop()
+            .await?
+            .expect("rolling recording stops");
+        assert_eq!(rolling_id, rolling_recording.id);
+        let directory = Path::new(&rolling_recording.path);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(directory.join("manifest.json")).unwrap())
+                .unwrap();
+        let segments: Vec<String> =
+            serde_json::from_value(manifest["summary"]["segments"].clone()).unwrap();
+        let rolled = read_segments(directory, &segments);
+        assert_eq!(output(&rolled, session), expected(0..1200), "{mode:?}");
+        assert_eq!(
+            output(&rolled, other_session),
+            expected(0..20),
+            "rolling keeps every session"
+        );
+        // Nothing records any more: the producer copies nothing.
+        assert!(!slot.accepts(RecordingEventKind::PaneOutputRaw, meta(session)));
+
+        host.shutdown().await?;
+        // Deactivation withdrew the plugin's sink.
+        assert!(slot.current().is_none(), "{mode:?}");
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
     })
     .await
     .unwrap();

@@ -697,7 +697,7 @@ async fn run_server_start_inner(
         effective_rolling_enabled,
         &effective_rolling_settings,
         startup_recording,
-    );
+    )?;
     register_snapshot_plugin_config(&server.plugin_state_registry(), &config, &paths);
     register_pane_runtime_plugin_config(
         &server.plugin_state_registry(),
@@ -1070,20 +1070,19 @@ async fn run_server_start_inner(
     Ok(0)
 }
 
-/// Register the recording plugin's startup config (paths + rolling
-/// defaults + auto-start flag) into the plugin state registry. Called
-/// between `load_enabled_plugins` and `activate_loaded_plugins` so the
-/// recording plugin's `activate` callback can read it and construct
-/// its own `RecordingRuntime` instances without depending on
-/// `packages/server`.
+/// Offer the recording plugin its startup configuration (paths, rolling
+/// defaults, auto-start, startup recording) and the producers' sink slot
+/// through the recording bridge, between `load_enabled_plugins` and
+/// `activate_loaded_plugins`: a bundled activation finds it in the server's
+/// state, a dynamic one opens the bridge offered to its id.
 fn register_recording_plugin_config(
-    registry: &bmux_plugin::PluginStateRegistry,
+    registry: &std::sync::Arc<bmux_plugin::PluginStateRegistry>,
     config: &BmuxConfig,
     paths: &ConfigPaths,
     rolling_auto_start: bool,
     rolling_settings: &bmux_recording_plugin_api::RollingRecordingSettings,
     startup_recording: Option<ManualRecordingStartOptions>,
-) {
+) -> Result<()> {
     let plugin_config = recording_plugin_config(
         config,
         paths,
@@ -1091,8 +1090,7 @@ fn register_recording_plugin_config(
         rolling_settings,
         startup_recording,
     );
-    let handle = std::sync::Arc::new(std::sync::RwLock::new(plugin_config));
-    registry.register::<bmux_recording_plugin_api::RecordingPluginConfig>(&handle);
+    super::recording_bridge::offer(registry, &plugin_config)
 }
 
 fn set_startup_recording_env(

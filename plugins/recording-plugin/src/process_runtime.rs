@@ -79,6 +79,8 @@ pub(crate) struct ProcessBinding {
     isolated: bool,
     mutation: Arc<Mutex<()>>,
     manual: Arc<std::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
+    /// A dynamic activation's attachment to the host recording bridge.
+    capture: Option<Arc<crate::host_capture::HostCapture>>,
 }
 
 impl ProcessBinding {
@@ -87,6 +89,7 @@ impl ProcessBinding {
         runtime_root: String,
         isolated: bool,
         manual: Arc<std::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
+        capture: Option<Arc<crate::host_capture::HostCapture>>,
     ) -> Self {
         Self {
             root,
@@ -94,6 +97,7 @@ impl ProcessBinding {
             isolated,
             mutation: Arc::new(Mutex::new(())),
             manual,
+            capture,
         }
     }
 
@@ -106,6 +110,7 @@ impl ProcessBinding {
             isolated: self.isolated,
             mutation: Arc::clone(&self.mutation),
             manual: Arc::clone(&self.manual),
+            capture: self.capture.clone(),
         }
     }
 }
@@ -117,6 +122,7 @@ pub(crate) struct ProcessService {
     isolated: bool,
     mutation: Arc<Mutex<()>>,
     manual: Arc<std::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
+    capture: Option<Arc<crate::host_capture::HostCapture>>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -1090,6 +1096,14 @@ impl ProcessService {
         let final_screen = self
             .execution_screen(&mut client, execution(&initial)?)
             .await?;
+        // Every output event the host produced reaches the writer before it
+        // closes, as it would through a direct sink.
+        if let Some(capture) = &self.capture {
+            capture
+                .flush()
+                .await
+                .map_err(|error| bmux_error::err!("recording host capture: {error}"))?;
+        }
         // Join the original writer before asynchronous independent spool verification;
         // never hold recording authority's mutex across a service round trip.
         self.close_original_writer(&initial, status.output_watermark)?;

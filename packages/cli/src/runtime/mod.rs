@@ -57,6 +57,7 @@ pub use plugin_runtime::RuntimeCommandState;
 #[cfg(feature = "docs-test")]
 pub use plugin_runtime::bundled_cli_command_for_docs;
 mod prompt;
+mod recording_bridge;
 mod sandbox_cli;
 mod server_autostart;
 mod server_commands;

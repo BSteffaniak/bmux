@@ -37,6 +37,9 @@ pub struct RecordingRuntime {
     rolling_segment_max_age_secs: Option<u64>,
     process_capture: bool,
     writer_ack: Option<(Uuid, writer_ack::WriterAck)>,
+    /// Where a dynamic activation reports what this runtime keeps, so the
+    /// host forwards it; `None` when the host calls the sink directly.
+    interest: Option<crate::host_capture::InterestReporter>,
 }
 
 /// Which part of the rolling recording a cut keeps.
@@ -109,6 +112,19 @@ struct ActiveRecording {
     path: PathBuf,
 }
 
+/// What a recording with these settings keeps, as the host bridge filters.
+fn capture_filter(
+    session: Option<Uuid>,
+    capture_input: bool,
+    kinds: &[RecordingEventKind],
+) -> bmux_recording_bridge::CaptureFilter {
+    bmux_recording_bridge::CaptureFilter {
+        session,
+        kinds: kinds.to_vec(),
+        capture_input,
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Manifest {
     pub(crate) summary: RecordingSummary,
@@ -141,6 +157,7 @@ impl RecordingRuntime {
             rolling_segment_max_age_secs: None,
             process_capture: false,
             writer_ack: None,
+            interest: None,
         }
     }
 
@@ -159,6 +176,7 @@ impl RecordingRuntime {
             rolling_segment_max_age_secs: Some(DEFAULT_ROLLING_SEGMENT_MAX_AGE_SECS),
             process_capture: false,
             writer_ack: None,
+            interest: None,
         }
     }
 
@@ -171,6 +189,26 @@ impl RecordingRuntime {
 
     pub(crate) fn enable_process_capture(&mut self) {
         self.process_capture = true;
+    }
+
+    /// Report what this runtime's recordings keep through `interest` from now
+    /// on, starting with the active one.
+    pub(crate) fn report_interest(
+        &mut self,
+        interest: crate::host_capture::InterestReporter,
+    ) -> Result<()> {
+        let filter = self.active.as_ref().map(|active| {
+            capture_filter(
+                active.session_filter,
+                active.capture_input,
+                &active.event_kinds,
+            )
+        });
+        interest
+            .set(filter)
+            .map_err(|error| bmux_error::err!("recording interest not applied: {error}"))?;
+        self.interest = Some(interest);
+        Ok(())
     }
 
     /// Start a new recording session.
@@ -189,7 +227,34 @@ impl RecordingRuntime {
         if self.active.is_some() {
             bmux_error::bail!("recording already active")
         }
+        // The host forwards what this recording keeps before it becomes
+        // active, so it sees the very next event, as a direct sink would.
+        if let Some(interest) = &self.interest {
+            interest
+                .set(Some(capture_filter(
+                    session_filter,
+                    capture_input,
+                    &event_kinds,
+                )))
+                .map_err(|error| bmux_error::err!("recording interest not applied: {error}"))?;
+        }
+        let started = self.start_writer(session_filter, capture_input, name, profile, event_kinds);
+        if started.is_err()
+            && let Some(interest) = &self.interest
+        {
+            let _ = interest.set(None);
+        }
+        started
+    }
 
+    fn start_writer(
+        &mut self,
+        session_filter: Option<Uuid>,
+        capture_input: bool,
+        name: Option<String>,
+        profile: RecordingProfile,
+        event_kinds: Vec<RecordingEventKind>,
+    ) -> Result<RecordingSummary> {
         crate::durable::private_directory(&self.root_dir).with_context(|| {
             format!(
                 "failed creating recordings root {}",
@@ -307,6 +372,11 @@ impl RecordingRuntime {
         {
             self.active = Some(active);
             bmux_error::bail!("active recording id does not match requested id")
+        }
+        // Nothing records here any more; narrowing late only forwards events
+        // this runtime drops.
+        if let Some(interest) = &self.interest {
+            let _ = interest.set(None);
         }
 
         drop(active.sender);

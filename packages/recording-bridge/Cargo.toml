@@ -1,0 +1,37 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Neutral bridge carrying host recording events and configuration to a recording plugin in either packaging mode"
+edition     = { workspace = true }
+keywords    = ["bmux", "recording", "bridge", "primitive"]
+license     = { workspace = true }
+name        = "bmux_recording_bridge"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_codec              = { workspace = true }
+bmux_ipc                = { workspace = true }
+bmux_plugin_runtime     = { workspace = true }
+bmux_recording_protocol = { workspace = true }
+bmux_recording_runtime  = { workspace = true }
+serde                   = { workspace = true, features = ["derive", "std"] }
+switchy_uuid            = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+bmux_plugin = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "macros",
+    "rt-multi-thread",
+    "time",
+] }
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_codec/fail-on-warnings",
+    "bmux_ipc/fail-on-warnings",
+    "bmux_recording_protocol/fail-on-warnings",
+    "bmux_recording_runtime/fail-on-warnings",
+]

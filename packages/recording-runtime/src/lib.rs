@@ -97,7 +97,7 @@ impl RecordingSink for NoopRecordingSink {
 
 /// Default rolling-recording configuration (window seconds + enabled
 /// event kinds).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RollingRecordingSettings {
     pub window_secs: u64,
     pub event_kinds: Vec<RecordingEventKind>,

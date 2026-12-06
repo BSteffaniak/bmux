@@ -397,6 +397,7 @@ mod tests {
                 provided_capabilities: vec!["bmux.example.read".to_string()],
                 commands: vec!["status".to_string(), "run".to_string()],
                 command_schemas: Vec::new(),
+                dynamic_manifest: None,
             }],
             active_keybindings: Vec::new(),
             host: HostMetadata {

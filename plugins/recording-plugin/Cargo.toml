@@ -25,6 +25,7 @@ bmux_plugin = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
 bmux_raster = { workspace = true, features = ["gif"] }
+bmux_recording_bridge = { workspace = true }
 bmux_recording_plugin_api = { workspace = true }
 bmux_recording_protocol = { workspace = true }
 bmux_recording_runtime = { workspace = true }
@@ -76,6 +77,7 @@ fail-on-warnings = [
     "bmux_ipc/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
     "bmux_pane_runtime_plugin_api/fail-on-warnings",
+    "bmux_recording_bridge/fail-on-warnings",
     "bmux_recording_plugin_api/fail-on-warnings",
     "bmux_recording_protocol/fail-on-warnings",
     "bmux_recording_runtime/fail-on-warnings",

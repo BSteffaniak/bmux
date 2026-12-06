@@ -304,12 +304,11 @@ pub struct ManualRecordingStartOptions {
     pub event_kinds: Option<Vec<protocol::RecordingEventKind>>,
 }
 
-/// CLI-provided configuration values needed by the recording plugin's
-/// `activate` callback to construct manual + rolling runtimes.
-/// Registered into `PluginStateRegistry` by CLI bootstrap (before
-/// plugin activation) so the plugin can reach startup config without
-/// depending on `packages/server` or CLI internals.
-#[derive(Debug, Clone)]
+/// Host-selected configuration the recording plugin's activation builds its
+/// manual and rolling runtimes from. The host composition serves it (as
+/// JSON) through the recording sink bridge in both packaging modes, so the
+/// plugin never depends on `packages/server` or CLI internals.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RecordingPluginConfig {
     /// Root directory for the (non-rolling) manual recordings.
     pub recordings_dir: std::path::PathBuf,

@@ -1329,15 +1329,27 @@ fn recording_plugin_exists() {
         revoke < release,
         "sink revocation must precede ownership release"
     );
-    let legacy_host = plugin_lib
-        .split_once("impl RecordingHost for ActivationRecordingHost {")
-        .expect("default activation host adapter must retain real sink registration")
+    // The default composition installs its sink through the host's recording
+    // bridge: in process when bundled, by attaching when dynamic.
+    let local_host = plugin_lib
+        .split_once("impl RecordingHost for LocalBridgeHost {")
+        .expect("default bundled host adapter must retain real sink registration")
         .1
         .split_once("fn remove_sink(")
         .unwrap()
         .0;
-    assert!(legacy_host.contains("sink: RecordingSinkHandle"));
-    assert!(legacy_host.contains("self.states.register(&Arc::new(RwLock::new(sink)))"));
+    assert!(local_host.contains("sink: RecordingSinkHandle"));
+    assert!(local_host.contains("self.bridge.install_local(sink)"));
+    let remote_host = plugin_lib
+        .split_once("impl RecordingHost for RemoteRecordingHost {")
+        .expect("default dynamic host adapter must attach to the host bridge")
+        .1
+        .split_once("fn remove_sink(")
+        .unwrap()
+        .0;
+    assert!(remote_host.contains("self.capture.attach(sink)"));
+    // No configuration is invented when the host offered none.
+    assert!(!plugin_lib.contains("fn host_directory_configuration("));
 }
 
 /// Verify that `Request::Recording*` (15 variants) and

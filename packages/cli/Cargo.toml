@@ -64,6 +64,7 @@ bmux_plugin_sdk = { workspace = true }
 bmux_plugin_ui = { workspace = true }
 bmux_presentation_scene = { workspace = true }
 bmux_recording_bootstrap = { workspace = true }
+bmux_recording_bridge = { workspace = true }
 bmux_recording_plugin_api = { workspace = true }
 bmux_recording_protocol = { workspace = true }
 bmux_recording_runtime = { workspace = true }
@@ -281,6 +282,7 @@ fail-on-warnings = [
     "bmux_playbook?/fail-on-warnings",
     "bmux_recording_plugin?/fail-on-warnings",
     "bmux_recording_bootstrap/fail-on-warnings",
+    "bmux_recording_bridge/fail-on-warnings",
     "bmux_connections_admin?/fail-on-warnings",
     "bmux_recording_plugin_api/fail-on-warnings",
     "bmux_recording_protocol/fail-on-warnings",

@@ -532,7 +532,13 @@ impl ProductionPlugin {
             // Startup explicitly selects trusted native execution; shared loading
             // pins copied artifact bytes and verifies embedded identity.
             let execution = unsafe {
-                if let Some(definition) = owner.definitions.get(&plugin.manifest.id) {
+                // A host definition overrides only the bundled implementation;
+                // a dynamic selection loads the library's own definition.
+                if let Some(definition) = owner
+                    .definitions
+                    .get(&plugin.manifest.id)
+                    .filter(|_| plugin.bundled_static)
+                {
                     owner.loader.load_selected_execution_with_definition(
                         &selected,
                         owner.runtime,

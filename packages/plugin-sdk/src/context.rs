@@ -103,6 +103,11 @@ pub struct RegisteredPluginInfo {
     pub commands: Vec<String>,
     #[serde(default)]
     pub command_schemas: Vec<crate::PluginCommand>,
+    /// The manifest of the native dynamic library this host selected for
+    /// the plugin; `None` when it is bundled. A host the plugin starts
+    /// selects the same implementation through it.
+    #[serde(default)]
+    pub dynamic_manifest: Option<String>,
 }
 
 /// A keybinding that is active for the current command invocation context.

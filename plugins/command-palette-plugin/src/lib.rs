@@ -784,6 +784,7 @@ mod tests {
             required_capabilities: Vec::new(),
             provided_capabilities: Vec::new(),
             commands: vec!["give".into(), "submit".into()],
+            dynamic_manifest: None,
             command_schemas: vec![
                 PluginCommand::new("give", "Give feedback about what's on screen"),
                 PluginCommand::new("submit", "Deliver a feedback prompt's answer").internal(true),
@@ -815,6 +816,7 @@ mod tests {
             required_capabilities: Vec::new(),
             provided_capabilities: Vec::new(),
             commands: names.iter().map(ToString::to_string).collect(),
+            dynamic_manifest: None,
             command_schemas: names
                 .iter()
                 .map(|name| PluginCommand::new(*name, format!("Broadcast {name}")))
@@ -1050,6 +1052,7 @@ mod tests {
             required_capabilities: Vec::new(),
             provided_capabilities: Vec::new(),
             commands: vec!["ping".into()],
+            dynamic_manifest: None,
             command_schemas: vec![PluginCommand::new("ping", "Ping the test plugin")],
         };
         bmux_plugin_sdk::NativeCommandContext {

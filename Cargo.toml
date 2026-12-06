@@ -90,6 +90,7 @@ members = [
     "packages/pane-runtime-state",
     "packages/recording-protocol",
     "packages/recording-runtime",
+    "packages/recording-bridge",
     "packages/server",
     "packages/session-state",
     "packages/session/models",
@@ -342,6 +343,7 @@ bmux_presenter_plugin_api = { version = "0.0.1-alpha.4", default-features = fals
 bmux_presenter_runtime = { version = "0.0.1-alpha.4", default-features = false, path = "packages/presenter-runtime" }
 bmux_pty = { version = "0.0.1-alpha.4", default-features = false, path = "packages/pty" }
 bmux_raster = { version = "0.0.1-alpha.4", default-features = false, path = "packages/raster" }
+bmux_recording_bridge = { version = "0.0.1-alpha.4", default-features = false, path = "packages/recording-bridge" }
 bmux_recording_protocol = { version = "0.0.1-alpha.4", default-features = false, path = "packages/recording-protocol" }
 bmux_recording_runtime = { version = "0.0.1-alpha.4", default-features = false, path = "packages/recording-runtime" }
 bmux_remote_transport = { version = "0.0.1-alpha.4", default-features = false, path = "packages/remote-transport" }

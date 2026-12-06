@@ -538,6 +538,14 @@ fn execution_owner<'a>(
     approval_store: Option<&'a bmux_config::artifact_approval::ArtifactApprovalStore>,
     cli_command: Option<&'a str>,
 ) -> selected::ExecutionOwner<'a> {
+    // The command host offers the recording plugin its configuration and
+    // sink slot as the server does, through the recording bridge.
+    if let Err(error) = super::recording_bridge::offer(
+        &HOST_STATE,
+        &super::recording_bridge::command_configuration(&state.config, &state.paths),
+    ) {
+        warn!(%error, "recording bridge not offered to the command host");
+    }
     selected::ExecutionOwner {
         cli_command,
         runtime_owner: state
@@ -1501,8 +1509,15 @@ pub(super) fn registered_plugin_infos_from_loaded(
                 .map(|c| c.name.clone())
                 .collect(),
             command_schemas: plugin.declaration.commands.clone(),
+            dynamic_manifest: dynamic_manifest(&plugin.registered),
         })
         .collect()
+}
+
+/// The manifest a native dynamic plugin was selected from.
+fn dynamic_manifest(plugin: &bmux_plugin::RegisteredPlugin) -> Option<String> {
+    (!plugin.bundled_static && plugin.manifest.runtime == PluginRuntime::Native)
+        .then(|| plugin.manifest_path.to_string_lossy().into_owned())
 }
 
 pub(super) fn registered_plugin_infos_from_registry(
@@ -1534,6 +1549,7 @@ pub(super) fn registered_plugin_infos_from_registry(
                 .map(|c| c.name.clone())
                 .collect(),
             command_schemas: plugin.declaration.commands.clone(),
+            dynamic_manifest: dynamic_manifest(plugin),
         })
         .collect()
 }

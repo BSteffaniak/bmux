@@ -17,6 +17,26 @@ mod stable_executable;
 use recording_cleanup::cleanup_short_tmp;
 #[path = "support/generated_manifest.rs"]
 mod generated_manifest;
+#[path = "support/packaging.rs"]
+mod packaging;
+#[path = "support/recording_dylib.rs"]
+mod recording_dylib;
+/// What the shared packager needs from CLI test support.
+mod support {
+    pub fn bmux_binary() -> std::path::PathBuf {
+        super::stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux"))
+    }
+
+    pub fn assert_success(output: &std::process::Output, operation: &str) {
+        assert!(
+            output.status.success(),
+            "{operation} failed with {:?}: {}{}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
 
 use serde_json::Value;
 use serial_test::serial;
@@ -797,6 +817,56 @@ fn old_durable_versions_are_rejected_without_rewriting_evidence() {
     assert_eq!(
         env.json(&["recording", "process", "status", &id, "--json"])["run_id"],
         id
+    );
+}
+
+/// The recording plugin loaded as a dynamic library records a process in
+/// both hosts it runs in: the caller's command host and the dedicated
+/// runtime, which selects the same library. Every output byte reaches the
+/// library's recording through the host's recording bridge before finish
+/// finalizes it.
+#[test]
+#[serial]
+fn a_dynamic_recording_plugin_records_a_process_in_its_dedicated_runtime() {
+    let env = RecordingEnv::new();
+    let (config, manifest) = recording_dylib::select_dynamic_recording(&env.root);
+    fs::write(env.root.join("config/bmux.toml"), config).expect("select the dynamic plugin");
+    let id = env.start(
+        "stty -opost\nprintf DYLIB-FIRST\ni=0\nwhile [ \"$i\" -lt 1024 ]; do printf '0123456789abcdef'; i=$((i+1)); done\nprintf DYLIB-LAST\nexit 3\n",
+        &[],
+    );
+    let expected = format!("DYLIB-FIRST{}DYLIB-LAST", "0123456789abcdef".repeat(1024)).into_bytes();
+    let status = env.wait_exit(&id);
+    assert_eq!(status["exit_code"].as_u64(), Some(3));
+    assert_eq!(status["output_drained"].as_bool(), Some(true));
+    // The dedicated runtime selects the library the caller loaded.
+    let dedicated = PathBuf::from(status["runtime_root"].as_str().expect("runtime root"));
+    let dedicated_config =
+        fs::read_to_string(dedicated.join("config/bmux.toml")).expect("dedicated config");
+    assert!(
+        dedicated_config.contains(&format!(
+            "[plugins.sources.\"bmux.recording\"]\nsource = \"dynamic\"\nmanifest = {}",
+            serde_json::to_string(&manifest.to_string_lossy()).unwrap()
+        )),
+        "dedicated runtime must load the caller's dynamic recording plugin:\n{dedicated_config}"
+    );
+    assert_eq!(read_all(&env, &id), expected);
+    let path = env.finish(&id, "dylib-exports", &["raw", "text", "events"]);
+    assert_eq!(
+        fs::read(path.join("output.pty")).expect("raw artifact"),
+        expected
+    );
+    assert!(
+        fs::read_to_string(path.join("output.txt"))
+            .expect("text artifact")
+            .contains("DYLIB-LAST")
+    );
+    let events = fs::read_to_string(path.join("events.jsonl")).expect("events artifact");
+    assert!(
+        events
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("event JSON"))
+            .any(|event| event["kind"] == "pane_output_raw")
     );
 }
 

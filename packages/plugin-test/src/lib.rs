@@ -208,6 +208,41 @@ impl TestHost {
         self
     }
 
+    /// Offer `value` in the host state of plugins loaded afterwards, as a
+    /// server registers its handles: bundled activations find it there.
+    #[must_use]
+    pub fn host_state<T: std::any::Any + Send + Sync>(
+        mut self,
+        value: &Arc<std::sync::RwLock<T>>,
+    ) -> Self {
+        let states = self
+            .states
+            .get_or_insert_with(|| Arc::new(bmux_plugin::PluginStateRegistry::new()));
+        states.register(value);
+        self
+    }
+
+    /// Offer `services` as plug-rt activation service `name` to dynamic
+    /// activations of `plugin_id` loaded afterwards, and to no other plugin.
+    ///
+    /// # Errors
+    /// That plugin is already offered `name`.
+    pub fn offer(
+        mut self,
+        plugin_id: &str,
+        name: &'static str,
+        services: Arc<dyn bmux_plugin_runtime::rt::services::ScopeServices>,
+    ) -> Result<Self> {
+        let states = self
+            .states
+            .get_or_insert_with(|| Arc::new(bmux_plugin::PluginStateRegistry::new()));
+        bmux_plugin::activation_offers::ActivationServiceOffers::offer_in(
+            states, plugin_id, name, services,
+        )
+        .map_err(|error| fail(error.to_string()))?;
+        Ok(self)
+    }
+
     /// Declare extension point `E`, as a host program does; plugins loaded
     /// afterwards may contribute to it. Contributions to points the host
     /// does not declare fail `load`.
@@ -296,6 +331,11 @@ impl TestHost {
             execution.bind_activation_binder(bmux_plugin::state_registry_activation_binder(
                 Arc::clone(states),
             ))?;
+            if self.mode == Mode::Dylib {
+                // The loader binds a dynamic activation the services this
+                // host state offers its plugin id.
+                execution.bind_host_state(Arc::clone(states))?;
+            }
         }
         let id = execution.begin_activation(
             lifecycle(
