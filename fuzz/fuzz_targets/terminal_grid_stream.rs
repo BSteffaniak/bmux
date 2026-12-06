@@ -56,8 +56,10 @@ fuzz_target!(|data: &[u8]| {
         rest = tail;
     }
 
-    // Snapshots must hydrate. (They do not yet round-trip exactly: see the
-    // ignored hydration test in packages/terminal-grid/tests/fuzz_grid_ansi.rs.)
     let snapshot = stream.snapshot(0, stream.grid().main_row_count());
-    TerminalGridStream::from_snapshot(&snapshot, LIMITS).expect("snapshot hydrates");
+    let hydrated = TerminalGridStream::from_snapshot(&snapshot, LIMITS).expect("snapshot hydrates");
+    assert_eq!(
+        hydrated.snapshot(0, hydrated.grid().main_row_count()),
+        snapshot
+    );
 });

@@ -3,9 +3,9 @@
 //!
 //! Each seed generates a stream of hostile VT/ANSI, UTF-8 and wide-character
 //! input and feeds it in random chunks with random resizes, checking the
-//! grid's invariants after every step; an ignored test also requires every
+//! grid's invariants after every step; another test also requires every
 //! step's snapshot to hydrate into an identical stream that stays identical
-//! on the next input (it does not yet). A failure names its seed;
+//! on the next input. A failure names its seed;
 //! replay it with `BMUX_TEST_SEED=<seed>`, or widen the run with
 //! `BMUX_TEST_SEEDS=<count>` (see `bmux_test_support::rng::seeds`).
 
@@ -305,9 +305,6 @@ fn adversarial_streams_keep_invariants_and_hydrate() {
 /// Hydration must restore everything a snapshot captures, and everything
 /// later input depends on.
 #[test]
-#[ignore = "hydration loses state on most seeds (BMUX_TEST_SEED=2, 3, 10: wide and \
-            joined clusters, width-1 wrapped history); enable once terminal-grid \
-            snapshots round-trip"]
 fn hydrated_streams_equal_the_live_one() {
     for seed in seeds(DEFAULT_SEEDS) {
         run_seed(
