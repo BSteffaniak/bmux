@@ -52,7 +52,7 @@ fn run(home: &Path, settings: &[(&str, &str)], args: &[&str]) -> String {
 
 #[test]
 fn printed_bytes_match_fixture_under_every_colour_setting() {
-    let home = std::env::temp_dir().join(format!("bmux-cli-colour-{}", std::process::id()));
+    let home = bmux_test_tmp::root().join(format!("bmux-cli-colour-{}", std::process::id()));
     std::fs::create_dir_all(home.join("run")).unwrap();
     let mut out = String::new();
     for args in INVOCATIONS {

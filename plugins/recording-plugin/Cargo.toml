@@ -56,6 +56,7 @@ ttf-parser = { workspace = true }
 
 [dev-dependencies]
 bmux_plugin_test = { workspace = true }
+bmux_test_tmp    = { workspace = true }
 switchy_fs       = { workspace = true, features = ["std"] }
 
 [features]

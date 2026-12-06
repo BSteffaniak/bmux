@@ -769,7 +769,7 @@ mod tests {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         // An exclusively owned fixture with the same byte length as macOS's
         // default /private/var/folders/.../T, without mutating process TMPDIR.
-        let base = PathBuf::from(format!("/tmp/bp-{}", Uuid::new_v4().simple()));
+        let base = bmux_test_tmp::root().join(format!("bp-{}", &Uuid::new_v4().simple()[..16]));
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&base)

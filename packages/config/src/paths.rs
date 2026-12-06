@@ -694,7 +694,7 @@ mod tests {
     #[test]
     fn runtime_creation_and_managed_legacy_migration() {
         use std::os::unix::fs::PermissionsExt as _;
-        let root = PathBuf::from("/tmp").join(format!(
+        let root = std::env::temp_dir().join(format!(
             "bmux-config-runtime-mode-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

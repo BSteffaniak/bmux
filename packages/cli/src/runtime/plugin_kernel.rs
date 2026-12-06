@@ -1,3 +1,4 @@
+use bmux_cli_args::Parser as _;
 use bmux_cli_schema::Cli;
 use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, ConfigPaths};
@@ -11,7 +12,6 @@ use bmux_plugin_sdk::{
     ServiceRequest, decode_service_message, encode_service_message,
 };
 use bmux_server::{BmuxServer, ServiceInvokeContext};
-use bmux_cli_args::Parser as _;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -3787,7 +3787,7 @@ mod tests {
 
         let directory = switchy_fs::standard::temp_dir::Builder::new()
             .prefix("bmux-overlap-")
-            .tempdir_in("/tmp")
+            .tempdir_in(bmux_test_tmp::root())
             .unwrap();
         let path = directory.path().join("private/s");
         let endpoint = bmux_ipc::IpcEndpoint::unix_socket(path.clone());

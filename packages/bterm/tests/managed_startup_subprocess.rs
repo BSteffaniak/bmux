@@ -25,13 +25,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let base = std::env::var_os("BMUX_TEST_TMP_ROOT")
-            .map_or_else(
-                || std::path::PathBuf::from("/tmp"),
-                std::path::PathBuf::from,
-            )
-            .canonicalize()
-            .unwrap();
+        let base = bmux_test_tmp::root();
         let root = loop {
             let id = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
             let root = base.join(format!("bts-{}-{id}", std::process::id()));
@@ -109,8 +103,18 @@ impl Fixture {
     }
 }
 
-// Roots intentionally remain available for failure diagnostics. In particular,
-// unwinding never removes ownership evidence while a finite-lived child runs.
+// Roots remain available for failure diagnostics. In particular, unwinding never
+// removes ownership evidence while a finite-lived child runs. A passing test has
+// released (and seen exit of) every child it started, so its root is removed.
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("startup fixture retained at {}", self.root.display());
+        } else if let Err(error) = fs::remove_dir_all(&self.root) {
+            eprintln!("failed removing fixture {}: {error}", self.root.display());
+        }
+    }
+}
 
 fn probe(root: &Path) -> RuntimeProbe {
     if root.join("ready").exists() {

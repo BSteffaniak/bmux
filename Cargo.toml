@@ -27,6 +27,7 @@ members = [
     "packages/attach_pipeline/models",
     "packages/bench",
     "packages/replay-marker",
+    "packages/test-tmp",
     "packages/bench-cli",
     "packages/bmux",
     "packages/bterm",
@@ -226,6 +227,7 @@ bmux_bench = { version = "0.0.1-alpha.4", default-features = false, path = "pack
 bmux_bench_cli = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bench-cli" }
 bmux_frontend_runtime = { version = "0.0.1-alpha.4", default-features = false, path = "packages/frontend-runtime" }
 bmux_replay_marker = { version = "0.0.1-alpha.4", default-features = false, path = "packages/replay-marker" }
+bmux_test_tmp = { version = "0.0.1-alpha.4", default-features = false, path = "packages/test-tmp" }
 bmux_wipe = { version = "0.0.1-alpha.4", default-features = false, path = "packages/wipe" }
 bterm_native_platform = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bterm-native-platform" }
 bterm_native_renderer = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bterm-native-renderer" }

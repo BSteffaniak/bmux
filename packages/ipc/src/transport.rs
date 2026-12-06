@@ -906,8 +906,7 @@ mod tests {
         fn new() -> Self {
             use std::os::unix::fs::DirBuilderExt as _;
             // Keep Unix socket names within macOS's shorter sun_path limit.
-            let path =
-                std::path::PathBuf::from("/tmp").join(format!("bmux-ipc-{}", Uuid::new_v4()));
+            let path = bmux_test_tmp::root().join(format!("bmux-ipc-{}", Uuid::new_v4()));
             std::fs::DirBuilder::new()
                 .mode(0o700)
                 .create(&path)

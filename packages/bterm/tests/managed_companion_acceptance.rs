@@ -62,13 +62,7 @@ impl Fixture {
 
     fn with_idle_grace(idle_grace_seconds: u64) -> Self {
         assert!((30..=120).contains(&idle_grace_seconds));
-        let base = std::env::var_os("BMUX_TEST_TMP_ROOT")
-            .map_or_else(
-                || std::path::PathBuf::from("/tmp"),
-                std::path::PathBuf::from,
-            )
-            .canonicalize()
-            .unwrap();
+        let base = bmux_test_tmp::root();
         let root = loop {
             let id = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
             let root = base.join(format!("bta-{}-{id}", std::process::id()));
@@ -422,7 +416,10 @@ fn incomplete_bundle_cannot_silently_fall_back_to_another_companion() {
     preflight.await_idle_exit(&ready);
     let fixture = Fixture::new();
     let detached = fixture.root.join("bterm");
-    fs::copy(&binary, &detached).unwrap();
+    // The same bytes at a new path: a hard link unless the roots are on another volume.
+    if fs::hard_link(&binary, &detached).is_err() {
+        fs::copy(&binary, &detached).unwrap();
+    }
     // Execute actual frontend bytes with no manifest or sibling companion. The
     // original complete bundle stays untouched, including its live runtimes.
     let (success, output, diagnostics) = fixture.invoke(&detached);

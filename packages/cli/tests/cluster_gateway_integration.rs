@@ -15,7 +15,7 @@ struct TempDirGuard {
 
 impl TempDirGuard {
     fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
+        let path = bmux_test_tmp::root().join(format!(
             "bmux-cluster-gateway-tests-{label}-{}",
             switchy_uuid::Uuid::new_v4()
         ));

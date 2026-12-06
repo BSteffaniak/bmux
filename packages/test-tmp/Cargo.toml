@@ -1,0 +1,17 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools::testing"]
+description = "Where bmux tests put their temporary directories: BMUX_TEST_TMP_ROOT, else /tmp"
+edition     = { workspace = true }
+keywords    = ["bmux", "testing"]
+license     = { workspace = true }
+name        = "bmux_test_tmp"
+publish     = false
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+
+[features]
+default          = []
+fail-on-warnings = []

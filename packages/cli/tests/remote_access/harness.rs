@@ -364,7 +364,8 @@ impl Client {
         let root = switchy_fs::standard::temp_dir::Builder::new()
             .prefix(&format!("bra-{label}-"))
             .disable_cleanup(std::env::var_os("BMUX_TEST_KEEP_ARTIFACTS").is_some())
-            .tempdir_in(short_tmp_root())
+            // Short: Unix socket paths must stay under 104 bytes on macOS.
+            .tempdir_in(bmux_test_tmp::root())
             .expect("create client root");
         let base = root.path();
         let dirs = Dirs {
@@ -499,17 +500,6 @@ impl Client {
                 }
             }
         }
-    }
-}
-
-/// `$TMPDIR` when nextest's setup script made it short (see `scripts/nextest-test-tmpdir.sh`),
-/// otherwise `/tmp`: Unix socket paths must stay under 104 bytes on macOS.
-fn short_tmp_root() -> PathBuf {
-    let tmp = std::env::temp_dir();
-    if tmp.as_os_str().len() <= 40 {
-        tmp
-    } else {
-        PathBuf::from("/tmp")
     }
 }
 

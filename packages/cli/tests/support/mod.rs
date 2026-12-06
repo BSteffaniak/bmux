@@ -33,7 +33,7 @@ pub fn bmux_binary() -> PathBuf {
 /// Short root for isolated process trees: `/tmp` unless `BMUX_TEST_TMP_ROOT` names
 /// another short directory, for volumes where `/tmp` can't hold a full run.
 fn test_tmp_root() -> PathBuf {
-    std::env::var_os("BMUX_TEST_TMP_ROOT").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
+    bmux_test_tmp::root()
 }
 
 /// 64 random bits: unique per run while keeping server socket paths under the

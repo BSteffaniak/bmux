@@ -4816,6 +4816,7 @@ dependencies = [
  "bmux_terminal",
  "bmux_terminal_grid",
  "bmux_terminal_protocol",
+ "bmux_test_tmp",
  "bmux_text_edit",
  "bmux_theme_plugin",
  "bmux_toml",
@@ -5555,6 +5556,7 @@ dependencies = [
  "bmux_codec",
  "bmux_performance_state",
  "bmux_recording_protocol",
+ "bmux_test_tmp",
  "libc",
  "lz4_flex 0.14.2",
  "proptest",
@@ -6358,6 +6360,7 @@ dependencies = [
  "bmux_recording_runtime",
  "bmux_terminal",
  "bmux_terminal_grid",
+ "bmux_test_tmp",
  "font8x8",
  "fontdb",
  "libc",
@@ -6489,6 +6492,7 @@ dependencies = [
  "bmux_session_models",
  "bmux_session_state",
  "bmux_snapshot_runtime",
+ "bmux_test_tmp",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -6806,6 +6810,10 @@ dependencies = [
  "serde",
  "switchy_time 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
 ]
+
+[[package]]
+name = "bmux_test_tmp"
+version = "0.0.1-alpha.4"
 
 [[package]]
 name = "bmux_text_edit"
@@ -7148,6 +7156,7 @@ dependencies = [
  "bmux_pane_runtime_plugin_api",
  "bmux_plugin_sdk",
  "bmux_terminal_protocol",
+ "bmux_test_tmp",
  "bmux_toml",
  "bmux_tui",
  "bterm_native_platform",

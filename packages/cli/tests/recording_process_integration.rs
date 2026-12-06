@@ -51,11 +51,11 @@ struct RecordingEnv {
 impl RecordingEnv {
     fn new() -> Self {
         let fixture_base = std::env::var_os("BMUX_RECORDING_TEST_TMP_ROOT")
-            .map_or_else(std::env::temp_dir, PathBuf::from);
+            .map_or_else(bmux_test_tmp::root, PathBuf::from);
         assert!(fixture_base.is_absolute(), "fixture base must be absolute");
         let root = fixture_base.join(format!("bmux-rp-{}", switchy_uuid::Uuid::new_v4().simple()));
         let socket_base = std::env::var_os("BMUX_RECORDING_TEST_SOCKET_ROOT")
-            .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
+            .map_or_else(bmux_test_tmp::root, PathBuf::from)
             .canonicalize()
             .expect("canonical socket base");
         assert!(socket_base.is_absolute(), "socket base must be absolute");

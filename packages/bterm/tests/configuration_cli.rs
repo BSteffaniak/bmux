@@ -116,13 +116,7 @@ fn shared_bundle() -> &'static Path {
 
 impl Inspection {
     fn new() -> Self {
-        #[cfg(unix)]
-        let temporary = std::env::var_os("BMUX_TEST_TMP_ROOT")
-            .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
-            .canonicalize()
-            .unwrap();
-        #[cfg(not(unix))]
-        let temporary = std::env::temp_dir().canonicalize().unwrap();
+        let temporary = bmux_test_tmp::root();
         let root = loop {
             let id = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
             let candidate = temporary.join(format!("btc-{}-{id}", std::process::id()));

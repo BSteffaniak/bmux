@@ -202,5 +202,6 @@ async fn real_group_move_keeps_server_responsive() {
     // Workspace catalog is durable; unsnapshotted local PTYs/contexts are not
     // adopted by a freshly restarted server.
     assert_eq!(workspace.unwrap().id, source);
-    server.kill();
+    // Retire rather than kill: a verified retirement releases the fixture root.
+    server.finish();
 }

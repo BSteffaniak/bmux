@@ -40,7 +40,7 @@ struct TempDirGuard {
 
 impl TempDirGuard {
     fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
+        let path = bmux_test_tmp::root().join(format!(
             "bmux-playbook-integration-{label}-{}",
             switchy_uuid::Uuid::new_v4()
         ));
@@ -2413,7 +2413,7 @@ fn playbook_diff_detects_changes() {
     );
 
     // Write to temp files.
-    let dir = std::env::temp_dir().join(format!("bmux-diff-test-{}", std::process::id()));
+    let dir = bmux_test_tmp::root().join(format!("bmux-diff-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let left_path = dir.join("left.json");
     let right_path = dir.join("right.json");
@@ -2466,7 +2466,7 @@ fn playbook_diff_detects_changes() {
 fn playbook_diff_identical() {
     let result_json = run_playbook_fixture_raw("echo_hello.dsl");
 
-    let dir = std::env::temp_dir().join(format!("bmux-diff-identical-{}", std::process::id()));
+    let dir = bmux_test_tmp::root().join(format!("bmux-diff-identical-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("result.json");
     std::fs::write(&path, &result_json).unwrap();

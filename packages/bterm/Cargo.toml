@@ -43,6 +43,7 @@ switchy_digest = { workspace = true }
 switchy_uuid = { workspace = true }
 
 [dev-dependencies]
+bmux_test_tmp = { workspace = true }
 switchy_fs = { workspace = true, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]

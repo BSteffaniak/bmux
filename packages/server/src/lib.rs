@@ -5732,11 +5732,19 @@ mod tests {
         assert!(*server.shutdown_tx.subscribe().borrow());
     }
 
+    /// A socket path in a fresh private directory under the short test root.
     #[cfg(unix)]
     fn private_socket_path() -> std::path::PathBuf {
-        std::path::PathBuf::from("/tmp")
+        bmux_test_tmp::root()
             .join(format!("bmux-{}", Uuid::new_v4().simple()))
             .join("ipc.sock")
+    }
+
+    /// Remove a [`private_socket_path`] socket and the directory it was bound in.
+    #[cfg(unix)]
+    fn remove_private_socket(path: &std::path::Path) -> std::io::Result<()> {
+        std::fs::remove_file(path)?;
+        path.parent().map_or(Ok(()), std::fs::remove_dir)
     }
 
     #[cfg(unix)]
@@ -5845,7 +5853,7 @@ mod tests {
                 .is_err()
         );
         drop((aborts, listener));
-        std::fs::remove_file(path).unwrap(); // This fixture owns the socket pathname.
+        remove_private_socket(&path).unwrap(); // This fixture owns the socket pathname.
     }
 
     /// A connected, handshaken raw client of a live connection, and what
@@ -5865,7 +5873,7 @@ mod tests {
     #[cfg(unix)]
     impl Drop for LaneFixture {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = remove_private_socket(&self.path);
         }
     }
 
@@ -6581,9 +6589,7 @@ mod tests {
     #[cfg(unix)]
     #[switchy_async::test]
     async fn nonreading_socket_terminates_writer_and_releases_admission() {
-        let path = std::path::PathBuf::from("/tmp")
-            .join(format!("bmux-{}", Uuid::new_v4().simple()))
-            .join("ipc.sock");
+        let path = private_socket_path();
         let endpoint = IpcEndpoint::UnixSocket(path.clone());
         let listener = LocalIpcListener::bind(&endpoint).unwrap();
         let peer = LocalIpcStream::connect(&endpoint).await.unwrap();
@@ -6614,7 +6620,7 @@ mod tests {
             path.exists(),
             "generic listener drop preserves endpoint ownership"
         );
-        std::fs::remove_file(&path).unwrap(); // This isolated fixture owns the socket pathname.
+        remove_private_socket(&path).unwrap(); // This isolated fixture owns the socket pathname.
     }
 
     #[switchy_async::test]

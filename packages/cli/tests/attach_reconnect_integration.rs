@@ -21,7 +21,7 @@ impl Drive {
     fn new() -> Self {
         // Short: the drive server's socket path must fit a Unix socket address.
         let id = switchy_uuid::Uuid::new_v4().simple();
-        let root = std::env::temp_dir().join(format!("brc-{}", &id[..8]));
+        let root = bmux_test_tmp::root().join(format!("brc-{}", &id[..8]));
         for dir in ["config", "runtime", "data", "state", "logs", "drive"] {
             let path = root.join(dir);
             std::fs::create_dir_all(&path).expect("create drive directory");

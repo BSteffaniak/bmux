@@ -40,6 +40,7 @@ switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native"] }
 
 [dev-dependencies]
+bmux_test_tmp = { workspace = true }
 switchy_fs = { workspace = true, features = ["std"] }
 
 
