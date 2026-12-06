@@ -1134,6 +1134,8 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
     fn apply_csi(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
         if !ignore && is_soft_reset(params, intermediates, action) {
             self.grid.soft_reset_input_modes();
+            // DECSTR also returns the rendition to normal (VT510, xterm).
+            self.grid.set_graphic_rendition(&[0]);
             return;
         }
         if ignore
@@ -2709,6 +2711,16 @@ mod tests {
         assert_eq!(stream.grid().protocol_state(), expected);
         assert_eq!(tracker.protocol_state(), expected);
         assert!(stream.grid().revision() > revision);
+    }
+
+    #[test]
+    fn soft_reset_returns_the_rendition_to_normal() {
+        let mut stream = TerminalGridStream::new(10, 2, GridLimits::default()).unwrap();
+        stream.process(b"\x1b[1;4;31mA\x1b[!pB");
+        let row = &stream.grid().viewport_rows()[0];
+        let palette = stream.grid().palette();
+        assert!(palette.get(row.cells()[0].style()).bold);
+        assert_eq!(palette.get(row.cells()[1].style()), crate::Style::default());
     }
 
     #[test]
