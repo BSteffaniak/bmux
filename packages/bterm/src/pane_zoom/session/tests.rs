@@ -42,6 +42,21 @@ fn stored_session(root: &std::path::Path) -> (PreferenceStore, PaneZoomSession<u
     (store, state)
 }
 
+/// The stored target for `token` once the save started by `flush` lands.
+///
+/// `flush` waits only its shutdown budget (200ms) for the save; on a loaded
+/// disk the write finishes after it returns, so tests wait for the file.
+fn saved_target(store: &PreferenceStore, token: &PaneViewRestoreToken) -> f64 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(saved) = store.load_pane(token).unwrap() {
+            return saved.target_scale;
+        }
+        assert!(Instant::now() < deadline, "pane zoom save never landed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn wait_restore(session: &mut PaneZoomSession<u32>, current: Option<u32>) {
     let deadline = Instant::now() + Duration::from_secs(2);
     while session.loading.is_some() {
@@ -221,7 +236,7 @@ fn real_action_save_is_restored_by_another_named_view_session() {
         )
         .unwrap();
     state.flush();
-    assert_eq!(store.load_pane(&token).unwrap().unwrap().target_scale, 1.75);
+    assert_eq!(saved_target(&store, &token), 1.75);
     let (_, mut reopened) = stored_session(root.path());
     let new_live = PaneViewBinding::new("attach-b/view", "pane/execution").unwrap();
     reopened.observe(new_live.clone(), 22, 1.0, token).unwrap();
@@ -729,7 +744,7 @@ fn saved_requested_scale_survives_dpi_cap_and_independent_named_views() {
     first.action(action, now).unwrap();
     first.set_raster_cap(1250, now).unwrap();
     first.flush();
-    assert_eq!(store.load_pane(&token).unwrap().unwrap().target_scale, 2.5);
+    assert_eq!(saved_target(&store, &token), 2.5);
     let (_, mut second) = stored_session(root.path());
     second.set_raster_cap(1500, now).unwrap();
     let other = PaneViewBinding::new("second-instance", "pane/source").unwrap();
