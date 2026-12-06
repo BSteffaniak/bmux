@@ -1,0 +1,67 @@
+# The public share relay for bmux.io links (packages/share-relay).
+#
+# Deploy from the repository root:
+#   fly deploy . --config infra/share-relay/fly.toml --remote-only
+#
+# One always-on machine: the relay keeps published shares in memory, so
+# machines and visitors must reach the same instance. Fly terminates TLS
+# for *.bmux.io and bmux.io (wildcard certificate, `fly certs add`) and
+# hands the relay plain HTTP; machines dial QUIC on UDP 4433 at the app's
+# dedicated IPv4 (relay.bmux.io), which Fly delivers only to
+# fly-global-services.
+app = "bmux-share-relay"
+primary_region = "iad"
+
+[build]
+  dockerfile = "../../packages/share-relay/Dockerfile"
+
+[env]
+  RUST_LOG = "info"
+
+[processes]
+  relay = "--domain bmux.io --http 0.0.0.0:8080 --quic fly-global-services:4433 --advertise relay.bmux.io:4433 --public-scheme https --key-file /data/relay.key --blocked /data/blocked.txt"
+
+[mounts]
+  source = "share_relay_data"
+  destination = "/data"
+  processes = ["relay"]
+
+[[services]]
+  internal_port = 8080
+  protocol = "tcp"
+  processes = ["relay"]
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  # Fly only terminates TLS: the relay reads each visitor's own HTTP/1.1
+  # stream (upgrades included) rather than Fly's proxied requests.
+  [[services.ports]]
+    port = 443
+    handlers = ["tls"]
+
+    [services.ports.tls_options]
+      alpn = ["http/1.1"]
+
+  [[services.ports]]
+    port = 80
+    handlers = ["http"]
+    force_https = true
+
+  [services.concurrency]
+    type = "connections"
+    soft_limit = 2000
+    hard_limit = 4000
+
+[[services]]
+  internal_port = 4433
+  protocol = "udp"
+  processes = ["relay"]
+
+  [[services.ports]]
+    port = 4433
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+  processes = ["relay"]

@@ -1,0 +1,7 @@
+# Keep the build context to sources: no build output, history or editor state.
+target
+**/target
+.git
+**/node_modules
+.direnv
+result

@@ -33,7 +33,7 @@ rustls-pemfile = { workspace = true }
 # The Tokio backend: the gateway then speaks Tokio's I/O traits, which the
 # relay's sockets and QUIC streams implement.
 switchy_async = { workspace = true, features = ["tokio", "io", "net"] }
-switchy_log = { workspace = true }
+switchy_log = { workspace = true, features = ["fmt", "tracing"] }
 tokio = { workspace = true, features = [
     "macros",
     "net",

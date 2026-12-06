@@ -14,6 +14,7 @@
 //! Point `*.<domain>` (DNS) at the relay, and open the QUIC port (UDP) and
 //! the HTTP(S) port (TCP).
 
+use bmux_remote_transport::relay::RelayPolicy;
 use bmux_remote_transport::transport::share::PublicBase;
 use bmux_share_relay::{Config, start};
 use clap::Parser;
@@ -34,9 +35,10 @@ struct Cli {
     /// Where the public front listens.
     #[arg(long, default_value = "0.0.0.0:8080")]
     http: SocketAddr,
-    /// Where machines dial the relay (QUIC over UDP).
+    /// Where machines dial the relay (QUIC over UDP): an address, or a
+    /// host name and port (on Fly, `fly-global-services:4433`).
     #[arg(long, default_value = "0.0.0.0:4433")]
-    quic: SocketAddr,
+    quic: String,
     /// `host:port` machines dial (default: the domain and the QUIC port).
     #[arg(long)]
     advertise: Option<String>,
@@ -61,10 +63,38 @@ struct Cli {
     /// A file of blocked machines' endpoint keys, one per line.
     #[arg(long)]
     blocked: Option<PathBuf>,
+    /// iroh relays machines may reach the relay through when their UDP
+    /// doesn't: `default` (iroh's public relays), `none`, or relay URLs.
+    #[arg(long, value_delimiter = ',', default_value = "default")]
+    iroh_relays: Vec<String>,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // Logs to stderr (Fly collects them), `RUST_LOG` choosing how much.
+    let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "info".to_owned());
+    let _ = switchy_log::set_global_default(switchy_log::registry::Registry::new(
+        switchy_log::filter::Filter::new(&filter),
+        vec![Box::new(switchy_log::fmt::FmtLayer::new(
+            switchy_log::fmt::Stderr,
+        ))],
+    ));
+    // The QUIC stack logs through `tracing`.
+    let _ = switchy_log::tracing_bridge::TracingBridge::init();
+    let Some(quic) = std::net::ToSocketAddrs::to_socket_addrs(cli.quic.as_str())
+        .ok()
+        .and_then(|mut addrs| addrs.find(SocketAddr::is_ipv4))
+    else {
+        eprintln!("bmux-share-relay: --quic {} is not an address", cli.quic);
+        return ExitCode::FAILURE;
+    };
+    let relays = match cli.iroh_relays.as_slice() {
+        [only] if only == "default" => RelayPolicy::Default,
+        [only] if only == "none" => RelayPolicy::Disabled,
+        urls => RelayPolicy::Custom {
+            urls: urls.to_vec(),
+        },
+    };
     let default_port = if cli.public_scheme == "https" {
         443
     } else {
@@ -77,14 +107,15 @@ fn main() -> ExitCode {
             port: cli.public_port.unwrap_or(default_port),
         },
         http: cli.http,
-        quic: cli.quic,
+        quic,
         advertise: cli
             .advertise
-            .unwrap_or_else(|| format!("{}:{}", cli.domain, cli.quic.port())),
+            .unwrap_or_else(|| format!("{}:{}", cli.domain, quic.port())),
         key_file: cli.key_file,
         tls: cli.tls_cert.zip(cli.tls_key),
         contact: cli.contact,
         blocked: cli.blocked,
+        relays,
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

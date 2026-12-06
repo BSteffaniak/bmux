@@ -23,6 +23,14 @@ use bmux_ports_plugin_api::ports_types::{Share, ShareError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// bmux's public relay: links are `https://<app>-<id>.bmux.io/`.
+pub const PUBLIC_RELAY: &str =
+    "18298d32eaaf394f9694a681907631f5d8d61aab6f2d4193b1db497567a5aceb@relay.bmux.io:4433";
+
+/// How long a share on the public relay lasts when no `--for` is given: a
+/// link nobody remembers shouldn't stay open on the internet.
+pub const PUBLIC_RELAY_DEFAULT_EXPIRY: u64 = 24 * 60 * 60;
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -146,6 +154,8 @@ impl Keeper {
             url: None,
             expires_at: None,
         });
+        let expires_in = expires_in
+            .or_else(|| (grant.relay == PUBLIC_RELAY).then_some(PUBLIC_RELAY_DEFAULT_EXPIRY));
         grant.expires_at = expires_in.map(|seconds| now().saturating_add(seconds));
         let (slug, url) = self.publish(&grant).await?;
         grant.slug = Some(slug);

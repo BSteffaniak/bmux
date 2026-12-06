@@ -451,6 +451,7 @@ impl Relay {
             },
         );
         drop(shares);
+        switchy_log::info!(slug = %slug, host = %host, "share.relay.published");
         Answer::Published {
             url: self.base.url(&slug),
             slug,
@@ -498,7 +499,7 @@ impl Relay {
             .get(slug)
             .map(|share| share.connection.clone())
             .ok_or(Refusal::NotFound)?;
-        match rt::time::timeout(OPEN_TIMEOUT, forward::open(&connection, slug)).await {
+        let opened = match rt::time::timeout(OPEN_TIMEOUT, forward::open(&connection, slug)).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(error)) => Err(Refusal::Unavailable(format!(
                 "the host is offline ({error:#})"
@@ -506,7 +507,11 @@ impl Relay {
             Err(_) => Err(Refusal::Unavailable(
                 "the host did not answer in time".to_owned(),
             )),
+        };
+        if let Err(refusal) = &opened {
+            switchy_log::info!(slug, refusal = %refusal, "share.relay.open_refused");
         }
+        opened
     }
 }
 

@@ -28,6 +28,7 @@ pub mod screen;
 
 use bmux_ports_gateway::{Connecting, Listing, Router, Screened, Unreachable, Upstream, serve_any};
 use bmux_ports_model::{Label, Route};
+use bmux_remote_transport::relay::RelayPolicy;
 use bmux_remote_transport::transport::forward::Refusal;
 use bmux_remote_transport::transport::share::{PublicBase, Relay, SHARE_ALPN};
 use std::net::SocketAddr;
@@ -54,6 +55,10 @@ pub struct Config {
     /// A file of blocked machines' endpoint keys, one per line (`#`
     /// comments), re-read every 30 seconds.
     pub blocked: Option<PathBuf>,
+    /// The iroh relays machines may reach this relay through when their UDP
+    /// doesn't (blocked networks, or a host whose UDP drops large packets);
+    /// direct paths are still preferred.
+    pub relays: RelayPolicy,
 }
 
 /// The endpoint keys in a blocklist file's text.
@@ -198,6 +203,36 @@ impl Running {
     }
 }
 
+/// Accept machines on `endpoint` until it closes, serving each on `relay`.
+async fn accept_hosts(endpoint: quic::Endpoint, relay: Arc<Relay>, scope: BackgroundTasks) {
+    loop {
+        // One failed accept (a stray or refused handshake) must not stop
+        // the relay accepting: only the endpoint closing does.
+        let incoming = match endpoint.accept().await {
+            Ok(Some(incoming)) => incoming,
+            Ok(None) => break,
+            Err(error) => {
+                switchy_log::warn!(error = %error, "share.relay.accept_failed");
+                continue;
+            }
+        };
+        let relay = Arc::clone(&relay);
+        tokio::spawn(scope.scoped(async move {
+                match incoming.accept().await {
+                    Ok(connection) => {
+                        switchy_log::info!(host = %connection.remote_id(), "share.relay.host_connected");
+                        relay.serve_host(connection).await;
+                        switchy_log::info!("share.relay.host_gone");
+                    }
+                    Err(error) => {
+                        switchy_log::info!(error = %error, "share.relay.handshake_failed");
+                    }
+                }
+            }));
+    }
+    switchy_log::warn!("share.relay.endpoint_closed");
+}
+
 /// Start a relay with `config` on the current Tokio runtime.
 ///
 /// # Errors
@@ -212,12 +247,7 @@ pub async fn start(config: &Config) -> Result<Running> {
     let endpoint = scope
         .scoped(quic::Endpoint::bind(&quic::EndpointConfig {
             alpns: vec![SHARE_ALPN.to_vec()],
-            ..bmux_remote_transport::transport::config(
-                &key,
-                &bmux_remote_transport::relay::RelayPolicy::Disabled,
-                Some(config.quic),
-                &[],
-            )
+            ..bmux_remote_transport::transport::config(&key, &config.relays, Some(config.quic), &[])
         }))
         .await
         .context("bind the relay's QUIC endpoint")?;
@@ -244,17 +274,7 @@ pub async fn start(config: &Config) -> Result<Running> {
     let accepting = endpoint.clone();
     let hosts = Arc::clone(&relay);
     let accept_scope = scope.clone();
-    let quic = tokio::spawn(scope.scoped(async move {
-        while let Ok(Some(incoming)) = accepting.accept().await {
-            let relay = Arc::clone(&hosts);
-            tokio::spawn(accept_scope.scoped(async move {
-                if let Ok(connection) = incoming.accept().await {
-                    switchy_log::info!(host = %connection.remote_id(), "share.relay.host_connected");
-                    relay.serve_host(connection).await;
-                }
-            }));
-        }
-    }));
+    let quic = tokio::spawn(scope.scoped(accept_hosts(accepting, hosts, accept_scope)));
     let router: Arc<dyn Router> = Arc::new(Shares {
         relay: Arc::clone(&relay),
         contact: config.contact.clone(),

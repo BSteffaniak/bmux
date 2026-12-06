@@ -81,6 +81,7 @@ async fn a_shared_app_is_reached_through_its_link() {
         tls: None,
         contact: None,
         blocked: None,
+        relays: bmux_remote_transport::relay::RelayPolicy::Disabled,
     })
     .await
     .unwrap();

@@ -103,12 +103,21 @@ struct Settings {
     share: ShareSettings,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ShareSettings {
     /// The relay public links go through: `<endpoint-key>@<host>:<port>`,
-    /// as `bmux-share-relay` prints it.
-    relay: Option<String>,
+    /// as `bmux-share-relay` prints it. bmux's public relay (links on
+    /// bmux.io) unless set; `""` turns sharing off.
+    relay: String,
+}
+
+impl Default for ShareSettings {
+    fn default() -> Self {
+        Self {
+            relay: shares::PUBLIC_RELAY.to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -201,7 +210,7 @@ impl PortsPlugin {
             bmux_ports_model::grants::Store::new(std::path::Path::new(
                 &cx.lifecycle().native.connection.state_dir,
             )),
-            settings.share.relay.clone(),
+            Some(settings.share.relay.clone()).filter(|relay| !relay.is_empty()),
             host,
         );
         *self

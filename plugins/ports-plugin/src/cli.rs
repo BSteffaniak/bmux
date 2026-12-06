@@ -171,11 +171,9 @@ fn describe(error: &PortsError) -> String {
 fn share_error(error: &bmux_ports_plugin_api::ports_types::ShareError) -> String {
     use bmux_ports_plugin_api::ports_types::ShareError;
     match error {
-        ShareError::NotConfigured => {
-            "no share relay is set: run `bmux-share-relay` somewhere public \
-             and set its address as relay under [plugins.settings.\"bmux.ports\".share]"
-                .to_owned()
-        }
+        ShareError::NotConfigured => "sharing is turned off: relay is empty under \
+             [plugins.settings.\"bmux.ports\".share]"
+            .to_owned(),
         ShareError::NoSuchApp { name } => format!("no app is named {name}"),
         ShareError::NotShared { name } => format!("{name} isn't shared"),
         ShareError::Relay { reason } => format!("the relay: {reason}"),
