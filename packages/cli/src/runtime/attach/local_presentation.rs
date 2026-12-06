@@ -15,6 +15,12 @@ const BANNER_OWNER: &str = "bmux.attach_local.connection";
 const BANNER_SURFACE_ID: &str = "connection-banner";
 /// Retained compositor identities are unique across owners.
 const BANNER_RETAINED_ID: Uuid = Uuid::from_u128(0x6d75_785f_636f_6e6e_6563_7469_6f6e_0001);
+/// The dim fill beside a session sized by a smaller terminal.
+const MARGIN_OWNER: &str = "bmux.attach_local.viewport";
+const MARGIN_RIGHT_ID: Uuid = Uuid::from_u128(0x6d75_785f_7669_6577_706f_7274_0000_0001);
+const MARGIN_BOTTOM_ID: Uuid = Uuid::from_u128(0x6d75_785f_7669_6577_706f_7274_0000_0002);
+/// What fills the margin: a dotted, dimmed area, as tmux shows it.
+const MARGIN_GLYPH: char = '\u{b7}';
 
 /// One attach-local row overlay: where it sits and what it draws.
 struct LocalRow<'a> {
@@ -150,16 +156,139 @@ fn publish_row(
     let _ = registry.publish(owner, PluginSurfaceSnapshot { revision, surfaces });
 }
 
+/// Fill the part of `remaining` (the area left after layout splits) that the
+/// session's content does not reach, when another, smaller terminal sizes the
+/// session; `content` is the session's content rectangle on screen. `None`
+/// removes the fill. `label` (who sizes the session) is written into the
+/// margin: below the session when there is room, else beside it.
+pub fn publish_viewport_margins(
+    registry: &PluginSurfaceRegistry,
+    content: Option<ExtensionRect>,
+    remaining: ExtensionRect,
+    label: Option<&str>,
+) {
+    let margins = content.map_or((0, 0), |content| viewport_margins(content, remaining));
+    let previous = registry.owner_surface_arcs(MARGIN_OWNER);
+    let revision = previous
+        .as_ref()
+        .map_or(1, |(revision, _)| revision.saturating_add(1).max(1));
+    let (right, bottom) = margins;
+    let mut surfaces = Vec::new();
+    let label_below = bottom > 0;
+    if right > 0 && remaining.h > 0 {
+        surfaces.push(margin_surface(
+            "viewport-margin-right",
+            MARGIN_RIGHT_ID,
+            Anchor::Right,
+            Size {
+                width: Length::Cells(right),
+                height: Length::Fill,
+            },
+            (right, remaining.h),
+            label.filter(|_| !label_below),
+            revision,
+        ));
+    }
+    if bottom > 0 && remaining.w > 0 {
+        surfaces.push(margin_surface(
+            "viewport-margin-bottom",
+            MARGIN_BOTTOM_ID,
+            Anchor::Bottom,
+            Size {
+                width: Length::Fill,
+                height: Length::Cells(bottom),
+            },
+            (remaining.w, bottom),
+            label,
+            revision,
+        ));
+    }
+    if previous
+        .as_ref()
+        .is_some_and(|(_, previous)| snapshots_match(previous, &surfaces))
+    {
+        return;
+    }
+    if surfaces.is_empty() && previous.is_none() {
+        return;
+    }
+    let _ = registry.publish(MARGIN_OWNER, PluginSurfaceSnapshot { revision, surfaces });
+}
+
+/// Columns right of, and rows below, `content` inside `remaining`.
+fn viewport_margins(content: ExtensionRect, remaining: ExtensionRect) -> (u16, u16) {
+    let right_edge = |rect: ExtensionRect| rect.x.saturating_add(rect.w);
+    let bottom_edge = |rect: ExtensionRect| rect.y.saturating_add(rect.h);
+    (
+        right_edge(remaining).saturating_sub(right_edge(content).max(remaining.x)),
+        bottom_edge(remaining).saturating_sub(bottom_edge(content).max(remaining.y)),
+    )
+}
+
+fn margin_surface(
+    surface_id: &str,
+    retained_id: Uuid,
+    anchor: Anchor,
+    size: Size,
+    (cols, rows): (u16, u16),
+    label: Option<&str>,
+    revision: u64,
+) -> PluginSurface {
+    let style = RenderStyle::new().dim();
+    let line = MARGIN_GLYPH.to_string().repeat(usize::from(cols));
+    let mut ops = vec![RenderOp::clear_rect(
+        ExtensionRect::new(0, 0, cols, rows),
+        RenderStyle::new(),
+    )];
+    ops.extend((0..rows).map(|row| RenderOp::text_run(0, row, &line, style)));
+    // The label sits on the strip's first row, one cell in, cut to fit.
+    if let Some(label) = label
+        && cols > 2
+        && rows > 0
+    {
+        let text = format!(" {label} ")
+            .chars()
+            .take(usize::from(cols - 1))
+            .collect::<String>();
+        ops.push(RenderOp::text_run(1, 0, text, RenderStyle::new()));
+    }
+    PluginSurface {
+        text_cursor: None,
+        items: Vec::new(),
+        id: PluginSurfaceId::new(MARGIN_OWNER, surface_id, retained_id),
+        revision,
+        target: PluginSurfaceTarget::Overlay(OverlayPlacement::Anchored {
+            area: OverlayArea::Remaining,
+            anchor,
+            size,
+            margin: Insets::default(),
+        }),
+        clip_rect: None,
+        metadata: None,
+        interactive_regions: Vec::new(),
+        accepts_input: false,
+        // Below the notification and banner rows, above nothing: the margin
+        // is outside every pane.
+        layer: 30,
+        z: 0,
+        opaque: true,
+        modal: false,
+        visible: true,
+        ops,
+    }
+}
+
 /// Which publication of the attach-local rows `registry` holds: it changes
 /// whenever a row is published or taken down.
 #[must_use]
-pub fn rows_revision(registry: &PluginSurfaceRegistry) -> [Option<u64>; 2] {
-    [OWNER, BANNER_OWNER].map(|owner| registry.owner_revision(owner))
+pub fn rows_revision(registry: &PluginSurfaceRegistry) -> [Option<u64>; 3] {
+    [OWNER, BANNER_OWNER, MARGIN_OWNER].map(|owner| registry.owner_revision(owner))
 }
 
 pub fn uninstall(registry: &PluginSurfaceRegistry) {
     registry.remove_owner(OWNER);
     registry.remove_owner(BANNER_OWNER);
+    registry.remove_owner(MARGIN_OWNER);
 }
 
 fn snapshots_match(previous: &[std::sync::Arc<PluginSurface>], current: &[PluginSurface]) -> bool {

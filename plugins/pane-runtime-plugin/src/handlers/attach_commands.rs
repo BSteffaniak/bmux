@@ -14,6 +14,12 @@ use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
     AttachCommandError, AttachGrant as AttachGrantRecord, AttachOutput as AttachOutputRecord,
     AttachReady, AttachRetargetReady, AttachViewportSet, ContextSelector, SessionSelector,
 };
+use bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::{
+    ClaimViewportRequest, CurrentViewportOwnerRequest, SetClientLabelRequest,
+};
+use bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::{
+    ViewportOwnership, ViewportSizingPolicy,
+};
 use bmux_pane_runtime_plugin_api::pane_runtime_events::PaneEvent;
 use bmux_pane_runtime_state::{RuntimeStartPending, SessionRuntimeError};
 use bmux_plugin_sdk::{NativeServiceContext, ServiceResponse};
@@ -1162,7 +1168,9 @@ pub fn attach_set_viewport(
         .0
         .current_for_client(client_id)
         .map(|c| c.id);
-    host.emit_attach_view_changed_for_layout(session_id);
+    // The manager publishes a view change when the report changed the
+    // session's size or owner; a report from a client that does not own the
+    // session changes nothing others see.
     Ok(AttachViewportSet {
         session_id: req.session_id,
         cols,
@@ -1377,6 +1385,105 @@ pub fn detach(
         follow.0.set_selected_target(client_id, None, None);
     }
     Ok(0)
+}
+
+// ── attach-viewport-owner-v1 ─────────────────────────────────────────────
+
+fn viewport_owner_error(error: SessionRuntimeError) -> AttachCommandError {
+    match error {
+        SessionRuntimeError::NotFound => AttachCommandError::SessionNotFound,
+        SessionRuntimeError::NotAttached => failed("client is not attached to session runtime"),
+        other => failed(format!("viewport ownership failed: {other:?}")),
+    }
+}
+
+fn viewport_ownership_record(
+    session_id: SessionId,
+    ownership: crate::runtime::ViewportOwnership,
+) -> ViewportOwnership {
+    use crate::runtime::viewport_owner::SizingPolicy;
+    let (cols, rows, top_inset, right_inset, bottom_inset, left_inset) =
+        ownership.viewport.map_or((0, 0, 0, 0, 0, 0), |viewport| {
+            (
+                viewport.cols,
+                viewport.rows,
+                viewport.top_inset,
+                viewport.right_inset,
+                viewport.bottom_inset,
+                viewport.left_inset,
+            )
+        });
+    ViewportOwnership {
+        session_id: session_id.0,
+        policy: match ownership.policy {
+            SizingPolicy::Latest => ViewportSizingPolicy::Latest,
+            SizingPolicy::First => ViewportSizingPolicy::First,
+            SizingPolicy::Largest => ViewportSizingPolicy::Largest,
+            SizingPolicy::Smallest => ViewportSizingPolicy::Smallest,
+        },
+        cols,
+        rows,
+        top_inset,
+        right_inset,
+        bottom_inset,
+        left_inset,
+        owner_client_id: ownership.owner.map(|owner| owner.0),
+        owner_label: ownership.owner_label,
+        caller_is_owner: ownership.caller_is_owner,
+    }
+}
+
+pub fn claim_viewport(
+    host: &crate::runtime::PaneRuntimeHost,
+    req: &ClaimViewportRequest,
+    ctx: &NativeServiceContext,
+) -> Result<ViewportOwnership, AttachCommandError> {
+    let client_id = caller_client_id(ctx)?;
+    let session_id = SessionId(req.session_id);
+    // Sizing the session's panes is input, as for `attach-set-viewport`.
+    if !session_action_allowed(host, ctx, session_id, client_id, "pane.resize")? {
+        return Err(AttachCommandError::Denied {
+            reason: "the session policy does not let this client resize it".to_string(),
+        });
+    }
+    let ownership = crate::runtime::claim_viewport(
+        host,
+        session_id,
+        client_id,
+        req.cols,
+        req.rows,
+        (
+            req.top_inset,
+            req.right_inset,
+            req.bottom_inset,
+            req.left_inset,
+        ),
+        (req.cell_pixel_w, req.cell_pixel_h),
+    )
+    .map_err(viewport_owner_error)?;
+    Ok(viewport_ownership_record(session_id, ownership))
+}
+
+pub fn current_viewport_owner(
+    host: &crate::runtime::PaneRuntimeHost,
+    req: &CurrentViewportOwnerRequest,
+    ctx: &NativeServiceContext,
+) -> Result<ViewportOwnership, AttachCommandError> {
+    let client_id = caller_client_id(ctx)?;
+    let session_id = SessionId(req.session_id);
+    let ownership = crate::runtime::viewport_ownership(host, session_id, client_id)
+        .map_err(viewport_owner_error)?;
+    Ok(viewport_ownership_record(session_id, ownership))
+}
+
+pub fn set_client_label(
+    host: &crate::runtime::PaneRuntimeHost,
+    req: &SetClientLabelRequest,
+    ctx: &NativeServiceContext,
+) -> Result<(), AttachCommandError> {
+    let client_id = caller_client_id(ctx)?;
+    crate::runtime::set_client_label(host, client_id, &req.label)
+        .map_err(viewport_owner_error)
 }
 
 #[cfg(test)]
@@ -1747,3 +1854,4 @@ mod selection_tests {
         ));
     }
 }
+

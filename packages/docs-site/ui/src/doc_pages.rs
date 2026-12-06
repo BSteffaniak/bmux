@@ -192,6 +192,13 @@ pub static DOC_PAGES: &[DocPage] = &[
         nav_label: "Pane Padding",
     },
     docs_markdown_page! {
+        source: "docs/viewport-sizing.md",
+        route: "/docs/viewport-sizing",
+        title: "Viewport Sizing",
+        section: USAGE,
+        nav_label: "Viewport Sizing",
+    },
+    docs_markdown_page! {
         source: "docs/remote-pairing.md",
         route: "/docs/remote-pairing",
         title: "Remote Pairing",

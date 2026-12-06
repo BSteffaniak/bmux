@@ -109,6 +109,7 @@ plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-spawn
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-readiness-v1 172dbca82298ae4d1e13c82b3197dd2a8bc3a1a6b886d1f7370c51df6522f990
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-state 2f4f210ce04f3909e76b2b7556aae36f0c1071c0366bc4cf356feca8c6e7d358
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-commands 669df4d91d3bdcb3ed4adbaf109b423c978d59468b4310201b2c1f4321668dbb
+plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-viewport-owner-v1 d5cf995eb2522fcb154b6febdc7784244e4e9a9fe649d7273490a82245ea6054
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-runtime-commands 3daaaa8cb32e29a149a6fc26f20ce424d52f250a965d38b9ec05b81bf6ba4eba
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-runtime-state/v3 5a641eab3abb0ff8a1af00723fe2971b52fb5a2d92913d98fb55d34d6aaebcb3
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-events 61892f9d357bb63775fb15f914c08e6ae9f3bb27e212ef908ce9b667b01e4fbb

@@ -446,6 +446,15 @@ fn route_authorized(
         "attach-runtime-commands", "attach-retarget-context" => |req: attach_commands::AttachRetargetContextArgs, ctx| {
             attach_commands::attach_retarget_context(host, &req, ctx)
         },
+        "attach-viewport-owner-v1", "claim-viewport" => |req: bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::ClaimViewportRequest, ctx| {
+            Ok::<_, ServiceResponse>(attach_commands::claim_viewport(host, &req, ctx))
+        },
+        "attach-viewport-owner-v1", "current-viewport-owner" => |req: bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::CurrentViewportOwnerRequest, ctx| {
+            Ok::<_, ServiceResponse>(attach_commands::current_viewport_owner(host, &req, ctx))
+        },
+        "attach-viewport-owner-v1", "set-client-label" => |req: bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::SetClientLabelRequest, ctx| {
+            Ok::<_, ServiceResponse>(attach_commands::set_client_label(host, &req, ctx))
+        },
         "attach-runtime-commands", "set-client-attach-policy" => |req: attach_commands::SetClientAttachPolicyArgs, ctx| {
             Ok::<_, ServiceResponse>(attach_commands::set_client_attach_policy(host, req, ctx))
         },

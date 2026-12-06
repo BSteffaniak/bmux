@@ -1414,6 +1414,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  claim-viewport                   Size the attached session to this terminal
   pane-padding                     
   permissions                      Permissions provider status
   hot-path-policy                  Inspect effective hot-path policy decision
@@ -1470,8 +1471,8 @@ Commands:
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
-  move-floating-pane               Move a floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
@@ -1649,6 +1650,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  claim-viewport                   Size the attached session to this terminal
   pane-padding                     
   permissions                      Permissions provider status
   hot-path-policy                  Inspect effective hot-path policy decision
@@ -1705,8 +1707,8 @@ Commands:
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
-  move-floating-pane               Move a floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane

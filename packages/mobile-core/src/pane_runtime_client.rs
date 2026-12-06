@@ -148,19 +148,13 @@ pub trait PaneRuntimeClientExt {
         rows: u16,
     ) -> impl Future<Output = ClientResult<(u16, u16)>> + Send;
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the four independent viewport edges mirror the generated typed attach contract; a second wrapper DTO would obscure that boundary"
-    )]
-    fn attach_set_viewport_with_insets(
+    /// Take the session's size with this device's viewport: the app resized
+    /// while in use (rotated, keyboard shown).
+    fn attach_claim_viewport(
         &mut self,
         session_id: Uuid,
         cols: u16,
         rows: u16,
-        top_inset: u16,
-        right_inset: u16,
-        bottom_inset: u16,
-        left_inset: u16,
     ) -> impl Future<Output = ClientResult<(u16, u16)>> + Send;
 
     fn attach_input(
@@ -204,27 +198,13 @@ impl PaneRuntimeClientExt for bmux_client::BmuxClient {
         attach_set_viewport_with_insets(self, session_id, cols, rows, 0, 0, 0, 0).await
     }
 
-    async fn attach_set_viewport_with_insets(
+    async fn attach_claim_viewport(
         &mut self,
         session_id: Uuid,
         cols: u16,
         rows: u16,
-        top_inset: u16,
-        right_inset: u16,
-        bottom_inset: u16,
-        left_inset: u16,
     ) -> ClientResult<(u16, u16)> {
-        attach_set_viewport_with_insets(
-            self,
-            session_id,
-            cols,
-            rows,
-            top_inset,
-            right_inset,
-            bottom_inset,
-            left_inset,
-        )
-        .await
+        attach_claim_viewport(self, session_id, cols, rows).await
     }
 
     async fn attach_input(&mut self, session_id: Uuid, data: Vec<u8>) -> ClientResult<usize> {
@@ -269,27 +249,13 @@ impl PaneRuntimeClientExt for bmux_client::StreamingBmuxClient {
         attach_set_viewport_with_insets(self, session_id, cols, rows, 0, 0, 0, 0).await
     }
 
-    async fn attach_set_viewport_with_insets(
+    async fn attach_claim_viewport(
         &mut self,
         session_id: Uuid,
         cols: u16,
         rows: u16,
-        top_inset: u16,
-        right_inset: u16,
-        bottom_inset: u16,
-        left_inset: u16,
     ) -> ClientResult<(u16, u16)> {
-        attach_set_viewport_with_insets(
-            self,
-            session_id,
-            cols,
-            rows,
-            top_inset,
-            right_inset,
-            bottom_inset,
-            left_inset,
-        )
-        .await
+        attach_claim_viewport(self, session_id, cols, rows).await
     }
 
     async fn attach_input(&mut self, session_id: Uuid, data: Vec<u8>) -> ClientResult<usize> {
@@ -341,6 +307,26 @@ async fn open_attach_stream_info(
         }),
         Ok(Err(err)) => typed_server_error("attach-open", &err),
         Err(err) => typed_dispatch_error("attach-open", &err),
+    }
+}
+
+/// Falls back to only reporting the size on a server without
+/// `attach-viewport-owner-v1`, or a session that refuses this device its size.
+async fn attach_claim_viewport(
+    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+    session_id: Uuid,
+    cols: u16,
+    rows: u16,
+) -> ClientResult<(u16, u16)> {
+    match bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::claim_viewport(
+        client, session_id, cols, rows, 0, 0, 0, 0, 0, 0,
+    )
+    .await
+    {
+        Ok(Ok(ownership)) => Ok((ownership.cols, ownership.rows)),
+        Ok(Err(_)) | Err(_) => {
+            attach_set_viewport_with_insets(client, session_id, cols, rows, 0, 0, 0, 0).await
+        }
     }
 }
 

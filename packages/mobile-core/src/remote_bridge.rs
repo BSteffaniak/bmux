@@ -705,8 +705,10 @@ async fn handle_session_command(
             cols,
             response,
         } => {
+            // A resize happens only while the app is in use: take the
+            // session's size (see `attach-viewport-owner-v1`).
             let result = client
-                .attach_set_viewport_with_insets(session_id, cols, rows, 0, 0, 0, 0)
+                .attach_claim_viewport(session_id, cols, rows)
                 .await
                 .map(|(_cols, _rows)| {
                     state.set_viewport(AttachViewport {

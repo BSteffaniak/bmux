@@ -1057,6 +1057,60 @@ interface pane-runtime-commands {
     ) -> result<session-ack, session-runtime-command-error>;
 }
 
+// Which attached client sizes a session. Every client that may resize the
+// session (`pane.resize`) reports its viewport with `attach-set-viewport`; the
+// session uses one report, picked by the pane-runtime `viewport.sizing`
+// setting. Under `latest` (default), attaching, focusing or zooming a pane, a
+// claim and typing (after the owner idles briefly) move ownership; a report
+// alone never does.
+@capability(ATTACH_RUNTIME_WRITE)
+@access(input)
+interface attach-viewport-owner-v1 {
+    enum viewport-sizing-policy { latest, first, largest, smallest }
+
+    record viewport-ownership {
+        session_id: uuid,
+        policy: viewport-sizing-policy,
+        // The session's effective viewport; zero before any client sized it.
+        cols: u16,
+        rows: u16,
+        top_inset: u16,
+        right_inset: u16,
+        bottom_inset: u16,
+        left_inset: u16,
+        // The client whose viewport the session uses, when one client decides
+        // (`latest` and `first`), and the label it gave itself.
+        owner_client_id: uuid?,
+        owner_label: string?,
+        caller_is_owner: bool,
+    }
+
+    // Report the caller's viewport and take the session's size with it: an
+    // explicit claim, or the caller resized a focused terminal showing the
+    // session. Denied to a caller the session policy does not let resize.
+    @access(observe) command claim-viewport(
+        session_id: uuid,
+        cols: u16,
+        rows: u16,
+        top_inset: u16,
+        right_inset: u16,
+        bottom_inset: u16,
+        left_inset: u16,
+        cell_pixel_w: u16,
+        cell_pixel_h: u16,
+    ) -> result<viewport-ownership, attach-runtime-commands.attach-command-error>;
+
+    // Who sizes a session the caller is attached to.
+    @access(observe) command current-viewport-owner(session_id: uuid)
+        -> result<viewport-ownership, attach-runtime-commands.attach-command-error>;
+
+    // Name the caller (a host or device name) for other clients' "sized by"
+    // hints, while it stays attached. Control characters are dropped and the
+    // label is cut to 64 characters; an empty label clears it.
+    @access(observe) command set-client-label(label: string)
+        -> result<unit, attach-runtime-commands.attach-command-error>;
+}
+
 @capability(ATTACH_RUNTIME_WRITE)
 @access(input)
 interface attach-runtime-commands {
@@ -1790,6 +1844,7 @@ world pane-runtime {
     provide pane-runtime-state;
     provide pane-runtime-commands;
     provide attach-runtime-commands;
+    provide attach-viewport-owner-v1;
     provide attach-runtime-state;
     provide pane-runtime-events capability bmux.pane_runtime.read;
     provide pane-runtime-terminal-events capability bmux.pane_runtime.read;
@@ -1832,6 +1887,10 @@ component {
     native-abi "1.1";
     bundled-only "uses block_in_place, Tokio tasks and timers directly instead of plug-rt";
 }
+
+// Take the attached session's size for the terminal running this command:
+// the size this client last reported. Bound to the `claim_viewport` action.
+cli-command claim-viewport "Size the attached session to this terminal";
 
 cli-command pane-padding-show "Show effective padding for a pane" {
     path pane-padding show;

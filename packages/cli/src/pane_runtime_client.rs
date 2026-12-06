@@ -5401,6 +5401,79 @@ fn pane_runtime_context_selector(selector: ContextSelector) -> AttachCommands::C
 }
 
 /// The error code a pane-runtime domain rejection reports to callers.
+/// Who sizes a session, as this client sees it (`attach-viewport-owner-v1`).
+pub use bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::{
+    ViewportOwnership, ViewportSizingPolicy,
+};
+
+/// Take the session's size with this terminal's viewport: the claim action,
+/// or this focused terminal was resized while showing the session.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the four independent viewport edges mirror the generated typed attach contract"
+)]
+pub async fn claim_attach_viewport<C: bmux_plugin_sdk::TypedDispatchClient>(
+    client: &mut C,
+    session_id: Uuid,
+    cols: u16,
+    rows: u16,
+    top_inset: u16,
+    right_inset: u16,
+    bottom_inset: u16,
+    left_inset: u16,
+) -> ClientResult<ViewportOwnership> {
+    match bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::claim_viewport(
+        client,
+        session_id,
+        cols,
+        rows,
+        top_inset,
+        right_inset,
+        bottom_inset,
+        left_inset,
+        cell_pixel_width(),
+        cell_pixel_height(),
+    )
+    .await
+    {
+        Ok(Ok(ownership)) => Ok(ownership),
+        Ok(Err(err)) => typed_server_error("claim-viewport", &err),
+        Err(err) => typed_dispatch_error("claim-viewport", &err),
+    }
+}
+
+/// Who sizes a session this client is attached to.
+pub async fn current_viewport_owner<C: bmux_plugin_sdk::TypedDispatchClient>(
+    client: &mut C,
+    session_id: Uuid,
+) -> ClientResult<ViewportOwnership> {
+    match bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::current_viewport_owner(
+        client, session_id,
+    )
+    .await
+    {
+        Ok(Ok(ownership)) => Ok(ownership),
+        Ok(Err(err)) => typed_server_error("current-viewport-owner", &err),
+        Err(err) => typed_dispatch_error("current-viewport-owner", &err),
+    }
+}
+
+/// Name this client for other clients' "sized by" hints.
+pub async fn set_attach_client_label<C: bmux_plugin_sdk::TypedDispatchClient>(
+    client: &mut C,
+    label: String,
+) -> ClientResult<()> {
+    match bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::set_client_label(
+        client, label,
+    )
+    .await
+    {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => typed_server_error("set-client-label", &err),
+        Err(err) => typed_dispatch_error("set-client-label", &err),
+    }
+}
+
 trait DomainErrorCode: std::fmt::Debug {
     fn error_code(&self) -> ErrorCode;
 }

@@ -40,3 +40,4 @@ pub mod state;
 mod terminal_outputs;
 mod theme_tokens;
 mod tui_surface;
+mod viewport_owner;

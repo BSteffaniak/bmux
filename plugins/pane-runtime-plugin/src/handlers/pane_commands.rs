@@ -530,11 +530,24 @@ pub fn focus_pane(
         }
     }
     .map_err(|e| failed_command(e.to_string()))?;
+    note_viewport_claim(host, session_id, ctx);
     emit_attach_view_changed_scene(host, session_id);
     Ok(PaneAck {
         session_id: req.session_id,
         pane_id,
     })
+}
+
+/// Focusing or zooming a pane is using the session: the calling attached
+/// client takes the session's size (see `runtime::viewport_owner`).
+fn note_viewport_claim(
+    host: &crate::runtime::PaneRuntimeHost,
+    session_id: SessionId,
+    ctx: &bmux_plugin_sdk::NativeServiceContext,
+) {
+    if let Some(client_id) = ctx.caller_client_id {
+        crate::runtime::note_viewport_claim(host, session_id, ClientId(client_id));
+    }
 }
 
 pub fn resize_pane(
@@ -686,6 +699,7 @@ pub fn zoom_pane(
         .0
         .toggle_zoom(session_id)
         .map_err(|e| failed_command(e.to_string()))?;
+    note_viewport_claim(host, session_id, ctx);
     emit_attach_view_changed_scene(host, session_id);
     Ok(PaneAck {
         session_id: req.session_id,
@@ -744,9 +758,17 @@ pub fn move_floating_pane(
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let session_id = SessionId(req.session_id);
     ensure_session_mutation_allowed(ctx, session_id, "pane.floating.move")?;
+    // An attached client places the pane in its own screen coordinates, which
+    // may sit offset from the session's (see `runtime::client_scene_offset`).
+    let (dx, dy) = ctx.caller_client_id.map_or((0, 0), |client| {
+        crate::runtime::client_scene_offset(host, session_id, ClientId(client))
+    });
+    let unshift = |value: u16, by: i32| {
+        u16::try_from((i32::from(value) - by).clamp(0, i32::from(u16::MAX))).unwrap_or(0)
+    };
     let summary = handle
         .0
-        .move_floating_pane(session_id, req.pane_id, req.x, req.y)
+        .move_floating_pane(session_id, req.pane_id, unshift(req.x, dx), unshift(req.y, dy))
         .map_err(|e| failed_command(e.to_string()))?;
     emit_attach_view_changed_scene_all(host);
     Ok(floating_ack(session_id, summary))
@@ -797,13 +819,15 @@ pub fn focus_floating_pane(
     req: &FloatingPaneTargetArgs,
     ctx: &bmux_plugin_sdk::NativeServiceContext,
 ) -> Result<FloatingPaneAck, PaneCommandError> {
-    mutate_floating_target(
+    let ack = mutate_floating_target(
         host,
         req,
         ctx,
         "pane.floating.focus",
         |handle, session_id, pane_id| handle.0.focus_floating_pane(session_id, pane_id),
-    )
+    )?;
+    note_viewport_claim(host, SessionId(req.session_id), ctx);
+    Ok(ack)
 }
 
 pub fn raise_floating_pane(

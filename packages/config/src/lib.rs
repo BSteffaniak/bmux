@@ -2074,9 +2074,6 @@ impl Default for ScrollbackBehaviorConfig {
 #[serde(default)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct BehaviorConfig {
-    /// Immediately resize panes to the largest remaining client when a client
-    /// disconnects, rather than keeping the previous dimensions
-    pub aggressive_resize: bool,
     /// Highlight panes in the status bar when they produce output while
     /// unfocused, so you can tell which panes have new activity
     pub visual_activity: bool,
@@ -2173,7 +2170,6 @@ pub struct BehaviorConfig {
 impl Default for BehaviorConfig {
     fn default() -> Self {
         Self {
-            aggressive_resize: false,
             visual_activity: false,
             bell_action: BellAction::Any,
             automatic_rename: false,

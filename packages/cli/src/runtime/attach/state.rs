@@ -857,6 +857,14 @@ pub struct AttachViewState {
     pub(super) presentation_only: bool,
     pub(super) allow_retarget: bool,
     pub(super) viewport_guard: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Whether this terminal has focus (focus reporting; assumed until told
+    /// otherwise). Resizing a focused terminal takes the session's size.
+    pub(super) terminal_focused: bool,
+    /// Who sizes the attached session, as last asked; `None` before asking,
+    /// or when the server does not say.
+    pub(super) viewport_ownership: Option<crate::pane_runtime_client::ViewportOwnership>,
+    /// The server lacks `attach-viewport-owner-v1`: stop asking.
+    pub(super) viewport_ownership_unsupported: bool,
     pub(super) presentation: bmux_tui::presentation::PresentationState,
     pub(super) observer: Option<super::observer::AttachObserverPublisher>,
     pub async_services: Option<bmux_plugin::AsyncServiceClient>,
@@ -1472,6 +1480,9 @@ impl AttachViewState {
             presentation_only: false,
             allow_retarget: true,
             viewport_guard: None,
+            terminal_focused: true,
+            viewport_ownership: None,
+            viewport_ownership_unsupported: false,
             presentation: bmux_tui::presentation::PresentationState::new(
                 bmux_tui::geometry::Rect::new(0, 0, 0, 0),
             ),

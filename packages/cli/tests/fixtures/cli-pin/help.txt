@@ -66,6 +66,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  claim-viewport                   Size the attached session to this terminal
   pane-padding                     
   permissions                      Permissions provider status
   hot-path-policy                  Inspect effective hot-path policy decision
@@ -122,8 +123,8 @@ Commands:
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
-  move-floating-pane               Move a floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
@@ -213,6 +214,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  claim-viewport                   Size the attached session to this terminal
   pane-padding                     
   permissions                      Permissions provider status
   hot-path-policy                  Inspect effective hot-path policy decision
@@ -269,8 +271,8 @@ Commands:
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
-  move-floating-pane               Move a floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
@@ -360,6 +362,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  claim-viewport                   Size the attached session to this terminal
   pane-padding                     
   permissions                      Permissions provider status
   hot-path-policy                  Inspect effective hot-path policy decision
@@ -416,8 +419,8 @@ Commands:
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
-  move-floating-pane               Move a floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
@@ -13010,6 +13013,45 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
+$ bmux claim-viewport --help
+exit 0 stdout
+Size the attached session to this terminal
+
+Usage: bmux claim-viewport [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux claim-viewport -h
+exit 0 stdout
+Size the attached session to this terminal
+
+Usage: bmux claim-viewport [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help claim-viewport
+exit 0 stdout
+Size the attached session to this terminal
+
+Usage: bmux claim-viewport [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
 $ bmux pane-padding --help
 exit 0 stdout
 Usage: bmux pane-padding [OPTIONS] [COMMAND]
@@ -19973,54 +20015,6 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux move-floating-pane --help
-exit 0 stdout
-Move a floating pane
-
-Usage: bmux move-floating-pane [OPTIONS] --pane-id <PANE_ID> --x <X> --y <Y>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pane-id <PANE_ID>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --x <X>                       
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --y <Y>                       
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux move-floating-pane -h
-exit 0 stdout
-Move a floating pane
-
-Usage: bmux move-floating-pane [OPTIONS] --pane-id <PANE_ID> --x <X> --y <Y>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pane-id <PANE_ID>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --x <X>                       
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --y <Y>                       
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help move-floating-pane
-exit 0 stdout
-Move a floating pane
-
-Usage: bmux move-floating-pane [OPTIONS] --pane-id <PANE_ID> --x <X> --y <Y>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pane-id <PANE_ID>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --x <X>                       
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --y <Y>                       
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
 $ bmux connect --help
 exit 0 stdout
 Attach to a saved host, or pair this device with a host
@@ -20078,6 +20072,54 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --device-name <NAME>          Name this device shows to the host owner (with --pair)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux move-floating-pane --help
+exit 0 stdout
+Move a floating pane
+
+Usage: bmux move-floating-pane [OPTIONS] --pane-id <PANE_ID> --x <X> --y <Y>
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pane-id <PANE_ID>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --x <X>                       
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --y <Y>                       
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux move-floating-pane -h
+exit 0 stdout
+Move a floating pane
+
+Usage: bmux move-floating-pane [OPTIONS] --pane-id <PANE_ID> --x <X> --y <Y>
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pane-id <PANE_ID>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --x <X>                       
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --y <Y>                       
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help move-floating-pane
+exit 0 stdout
+Move a floating pane
+
+Usage: bmux move-floating-pane [OPTIONS] --pane-id <PANE_ID> --x <X> --y <Y>
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pane-id <PANE_ID>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --x <X>                       
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --y <Y>                       
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 

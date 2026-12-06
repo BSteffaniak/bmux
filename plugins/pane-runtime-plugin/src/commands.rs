@@ -139,6 +139,35 @@ fn selected_session(
     ))
 }
 
+/// Size the session the calling client is attached to by that client's last
+/// reported viewport (`claim-viewport`).
+pub(crate) fn claim_viewport(
+    host: &crate::runtime::PaneRuntimeHost,
+    context: &NativeCommandContext,
+) -> Result<i32, PluginCommandError> {
+    let client_id = context
+        .caller_client_id
+        .map(ClientId)
+        .ok_or_else(|| PluginCommandError::failed("claim-viewport needs an attached client"))?;
+    let session_id = handle(host)?
+        .session_for_client(client_id)
+        .map_err(|_| PluginCommandError::failed("claim-viewport needs an attached client"))?;
+    crate::runtime::note_viewport_claim(host, session_id, client_id);
+    let ownership = crate::runtime::viewport_ownership(host, session_id, client_id)
+        .map_err(|error| PluginCommandError::failed(format!("claim-viewport failed: {error:?}")))?;
+    if ownership.policy != crate::runtime::viewport_owner::SizingPolicy::Latest {
+        return Err(PluginCommandError::failed(
+            "this session's size follows the pane runtime's viewport.sizing setting, not the latest client",
+        ));
+    }
+    if !ownership.caller_is_owner {
+        return Err(PluginCommandError::failed(
+            "this client cannot size the session (view-only, or not attached to it)",
+        ));
+    }
+    Ok(bmux_plugin_sdk::EXIT_OK)
+}
+
 fn handle(
     host: &crate::runtime::PaneRuntimeHost,
 ) -> Result<PanePaddingRuntimeHandle, PluginCommandError> {

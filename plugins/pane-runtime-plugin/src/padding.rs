@@ -237,6 +237,9 @@ struct PaneRuntimeSettings {
     /// the strict padding parse does not reject the plugin's other table.
     #[serde(rename = "execution")]
     _execution: Option<bmux_toml::Value>,
+    /// Parsed by `runtime::viewport_owner::ViewportSettings`.
+    #[serde(rename = "viewport")]
+    _viewport: Option<bmux_toml::Value>,
 }
 
 #[derive(Debug, Clone)]

@@ -19,6 +19,7 @@ pub(crate) mod session_control;
 mod shell_callback;
 #[cfg(feature = "simulator")]
 pub mod simulation;
+pub(crate) mod viewport_owner;
 mod startup_capture;
 
 use crate::platform::{
@@ -1580,6 +1581,11 @@ struct SessionRuntimeManager {
     padding_previews: BTreeMap<Uuid, PanePaddingPreviewTransaction>,
     // Coalesced invalidations captured under the manager lock and published after unlock.
     pending_layout_revisions: BTreeMap<SessionId, u64>,
+    /// Which attached client sizes each session (`viewport` settings).
+    viewport_settings: viewport_owner::ViewportSettings,
+    /// Names clients gave themselves, shown to other clients as the owner of
+    /// a session's size.
+    client_labels: BTreeMap<ClientId, String>,
     pane_exit_tx: mpsc::UnboundedSender<PaneExitEvent>,
     host: PaneRuntimeHost,
 }
@@ -1792,8 +1798,10 @@ struct SessionRuntimeHandle {
     attached_clients: BTreeSet<ClientId>,
     scrollback_pins: BTreeMap<(ClientId, Uuid), ScrollbackPin>,
     next_scrollback_pin_id: u64,
+    /// The session's effective viewport, decided by `viewport_sizing`.
     attach_viewport: Option<AttachViewport>,
     attach_view_revision: u64,
+    viewport_sizing: viewport_owner::ViewportSizing,
 }
 
 struct PinReservation {
@@ -6719,6 +6727,42 @@ fn pane_content_rect(
     )
 }
 
+/// Move every surface of `scene` by (`dx`, `dy`) cells, clamped to the screen.
+fn translate_attach_scene(scene: &mut AttachScene, dx: i32, dy: i32) {
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    let shift = |rect: &mut AttachRect| {
+        let moved = |value: u16, by: i32| {
+            u16::try_from((i32::from(value) + by).clamp(0, i32::from(u16::MAX)))
+                .unwrap_or(u16::MAX)
+        };
+        rect.x = moved(rect.x, dx);
+        rect.y = moved(rect.y, dy);
+    };
+    for surface in &mut scene.surfaces {
+        shift(&mut surface.rect);
+        shift(&mut surface.content_rect);
+        for region in &mut surface.interactive_regions {
+            shift(&mut region.rect);
+        }
+    }
+}
+
+/// The offset `client`'s scene of `session_id` sits at (see
+/// `SessionRuntimeManager::client_scene_offset`); positions a client sends in
+/// its own screen coordinates are moved back by it.
+pub(crate) fn client_scene_offset(
+    host: &PaneRuntimeHost,
+    session_id: SessionId,
+    client_id: ClientId,
+) -> (i32, i32) {
+    with_viewport_manager(host, |manager| {
+        Ok(manager.client_scene_offset(session_id, client_id))
+    })
+    .unwrap_or((0, 0))
+}
+
 fn scene_root_from_viewport(viewport: Option<AttachViewport>) -> LayoutRect {
     let Some(viewport) = viewport else {
         return LayoutRect {
@@ -7055,6 +7099,128 @@ pub(crate) fn observe_viewport(
     result
 }
 
+/// Who sizes a session, as one attached client sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ViewportOwnership {
+    pub policy: viewport_owner::SizingPolicy,
+    pub viewport: Option<AttachViewport>,
+    /// The client whose viewport the session uses, when one client decides
+    /// (`latest` and `first`).
+    pub owner: Option<ClientId>,
+    pub owner_label: Option<String>,
+    pub caller_is_owner: bool,
+}
+
+fn with_viewport_manager<R>(
+    host: &PaneRuntimeHost,
+    operation: impl FnOnce(&mut SessionRuntimeManager) -> Result<R, SessionRuntimeError>,
+) -> Result<R, SessionRuntimeError> {
+    let handle = host
+        .pane_padding_handle()
+        .ok_or(SessionRuntimeError::NotFound)?;
+    with_padding_manager(&handle.0, operation)
+}
+
+/// Record a client's viewport and take ownership of the session's size with
+/// it: the claim action, or a focused terminal's resize.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the viewport, its insets and cell pixels travel together, as in set_attach_viewport"
+)]
+pub(crate) fn claim_viewport(
+    host: &PaneRuntimeHost,
+    session_id: SessionId,
+    client_id: ClientId,
+    cols: u16,
+    rows: u16,
+    insets: (u16, u16, u16, u16),
+    cell_pixels: (u16, u16),
+) -> Result<ViewportOwnership, SessionRuntimeError> {
+    if crate::handlers::attach_commands::observer_identity(host, client_id) {
+        return Err(SessionRuntimeError::NotAttached);
+    }
+    let (top, right, bottom, left) = insets;
+    with_viewport_manager(host, |manager| {
+        manager.set_attach_viewport(
+            session_id,
+            client_id,
+            cols,
+            rows,
+            top,
+            right,
+            bottom,
+            left,
+            cell_pixels.0,
+            cell_pixels.1,
+        )?;
+        manager.note_viewport_interaction(
+            session_id,
+            client_id,
+            viewport_owner::Interaction::Claim,
+        );
+        manager.viewport_ownership(session_id, client_id)
+    })
+}
+
+/// A client focused or zoomed a pane of the session: it takes the session's
+/// size when it may size it. Ignores clients that are not attached.
+pub(crate) fn note_viewport_claim(host: &PaneRuntimeHost, session_id: SessionId, client_id: ClientId) {
+    if crate::handlers::attach_commands::observer_identity(host, client_id) {
+        return;
+    }
+    let _ = with_viewport_manager(host, |manager| {
+        manager.note_viewport_interaction(
+            session_id,
+            client_id,
+            viewport_owner::Interaction::Claim,
+        );
+        Ok(())
+    });
+}
+
+pub(crate) fn viewport_ownership(
+    host: &PaneRuntimeHost,
+    session_id: SessionId,
+    client_id: ClientId,
+) -> Result<ViewportOwnership, SessionRuntimeError> {
+    with_viewport_manager(host, |manager| {
+        manager.viewport_ownership(session_id, client_id)
+    })
+}
+
+/// Name the calling client for other clients' "sized by" hints. An empty
+/// label clears it.
+pub(crate) fn set_client_label(
+    host: &PaneRuntimeHost,
+    client_id: ClientId,
+    label: &str,
+) -> Result<(), SessionRuntimeError> {
+    let label = viewport_owner::sanitize_label(label);
+    with_viewport_manager(host, |manager| {
+        let attached = manager
+            .runtimes
+            .values()
+            .filter(|runtime| runtime.attached_clients.contains(&client_id))
+            .count();
+        if attached == 0 {
+            return Err(SessionRuntimeError::NotAttached);
+        }
+        match label {
+            Some(label) => manager.client_labels.insert(client_id, label),
+            None => manager.client_labels.remove(&client_id),
+        };
+        let attached = manager
+            .runtimes
+            .values()
+            .flat_map(|runtime| runtime.attached_clients.iter().copied())
+            .collect::<BTreeSet<_>>();
+        manager
+            .client_labels
+            .retain(|client, _| attached.contains(client));
+        Ok(())
+    })
+}
+
 /// Open an already-running output stream without selection or PTY sizing.
 pub(crate) fn begin_observer_attach(
     host: &PaneRuntimeHost,
@@ -7310,6 +7476,8 @@ impl SessionRuntimeManager {
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            viewport_settings: viewport_owner::ViewportSettings::default(),
+            client_labels: BTreeMap::new(),
             pane_exit_tx,
             host,
         }
@@ -7521,6 +7689,7 @@ impl SessionRuntimeManager {
                 next_scrollback_pin_id: 1,
                 attach_viewport: None,
                 attach_view_revision: 0,
+                viewport_sizing: viewport_owner::ViewportSizing::default(),
             }),
         })
     }
@@ -7665,6 +7834,7 @@ impl SessionRuntimeManager {
                 next_scrollback_pin_id: 1,
                 attach_viewport,
                 attach_view_revision: 0,
+                viewport_sizing: viewport_owner::ViewportSizing::default(),
             },
         );
         let runtime = self
@@ -10304,11 +10474,37 @@ impl SessionRuntimeManager {
                     }),
             );
         }
+        // Another client may size the session: place it at this client's own
+        // content origin (beside its own sidebar and bars), not the sizing
+        // client's.
+        let (dx, dy) = self.client_scene_offset(session_id, client_id);
+        translate_attach_scene(&mut scene, dx, dy);
         let pane_id = focused_pane_for_scene(&scene, session.focused_pane_id);
         Ok(AttachScene {
             focus: AttachFocusTarget::Pane { pane_id },
             ..scene
         })
+    }
+
+    /// How far this client's scene sits from the session's own coordinates:
+    /// its content origin minus that of the viewport the session is sized
+    /// from. Zero for the sizing client and for clients that report no size.
+    fn client_scene_offset(&self, session_id: SessionId, client_id: ClientId) -> (i32, i32) {
+        let Some(runtime) = self.runtimes.get(&session_id) else {
+            return (0, 0);
+        };
+        let (Some(effective), Some(report)) = (
+            runtime.attach_viewport,
+            runtime.viewport_sizing.report(client_id),
+        ) else {
+            return (0, 0);
+        };
+        let effective = effective.content_region();
+        let own = report.viewport.content_region();
+        (
+            i32::from(own.x) - i32::from(effective.x),
+            i32::from(own.y) - i32::from(effective.y),
+        )
     }
 
     fn pane_session_for_attach(
@@ -10846,6 +11042,9 @@ impl SessionRuntimeManager {
             output.register_client_at_tail(client_id);
         }
         drop(outputs);
+        // Attaching is using the session: this client's next viewport report
+        // takes its size.
+        runtime.viewport_sizing.attached(client_id);
         if runtime.attach_viewport.is_some() {
             resize_session_ptys(&self.padding_config, runtime);
         }
@@ -10907,7 +11106,18 @@ impl SessionRuntimeManager {
                     }
                 }
             }
+            let was_owner = runtime.viewport_sizing.owner() == Some(client_id);
+            runtime.viewport_sizing.detached(client_id);
+            // Same size, new owner: other clients' hints still change.
+            if was_owner
+                && !self.apply_viewport_sizing(session_id, false)
+                && let Some(revision) = self.bump_attach_view_revision(session_id)
+            {
+                self.pending_layout_revisions.insert(session_id, revision);
+            }
         }
+        // Labels outlive one attachment (a retarget ends one and begins
+        // another); `set_client_label` prunes those of detached clients.
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -10946,20 +11156,33 @@ impl SessionRuntimeManager {
             bottom_inset,
             left_inset,
         );
-        runtime.attach_viewport = Some(viewport);
-        resize_session_ptys(&self.padding_config, runtime);
-
-        // Update cell pixel dimensions for image placement sizing.
-        #[cfg(feature = "image-registry")]
-        if cell_pixel_width > 0 && cell_pixel_height > 0 {
-            for pane in runtime.panes.values() {
-                if let Ok(mut size) = pane.cell_pixel_size.lock() {
-                    *size = (cell_pixel_width, cell_pixel_height);
-                }
-            }
+        // A report sizes the session only when this client owns it (or just
+        // attached, or nobody does): see `viewport_owner`.
+        let owner_before = runtime.viewport_sizing.owner();
+        runtime.viewport_sizing.record(
+            client_id,
+            viewport,
+            (cell_pixel_width, cell_pixel_height),
+            Instant::now(),
+        );
+        let owner_changed = runtime.viewport_sizing.owner() != owner_before;
+        // A report from the client the session is sized by re-applies its
+        // size even when unchanged, as every report did before ownership.
+        let sizes_session = runtime
+            .viewport_sizing
+            .resolve(self.viewport_settings.policy)
+            .is_some_and(|sizing| sizing.sized_by.is_none_or(|owner| owner == client_id));
+        if !self.apply_viewport_sizing(session_id, sizes_session)
+            && owner_changed
+            && let Some(revision) = self.bump_attach_view_revision(session_id)
+        {
+            self.pending_layout_revisions.insert(session_id, revision);
         }
-        #[cfg(not(feature = "image-registry"))]
-        let _ = (cell_pixel_width, cell_pixel_height);
+        let viewport = self
+            .runtimes
+            .get(&session_id)
+            .and_then(|runtime| runtime.attach_viewport)
+            .unwrap_or(viewport);
 
         Ok((
             viewport.cols,
@@ -10969,6 +11192,93 @@ impl SessionRuntimeManager {
             viewport.bottom_inset,
             viewport.left_inset,
         ))
+    }
+
+    /// Size the session from its sizing state. PTYs are resized and the view
+    /// invalidated only when the effective viewport changes (or `force`).
+    /// Returns whether it changed.
+    fn apply_viewport_sizing(&mut self, session_id: SessionId, force: bool) -> bool {
+        let policy = self.viewport_settings.policy;
+        let Some(runtime) = self.runtimes.get_mut(&session_id) else {
+            return false;
+        };
+        let Some(sizing) = runtime.viewport_sizing.resolve(policy) else {
+            return false;
+        };
+        let changed = runtime.attach_viewport != Some(sizing.viewport);
+        // Cell pixel size for image placement follows the sizing client.
+        #[cfg(feature = "image-registry")]
+        if sizing.cell_pixels.0 > 0 && sizing.cell_pixels.1 > 0 {
+            for pane in runtime.panes.values() {
+                if let Ok(mut size) = pane.cell_pixel_size.lock() {
+                    *size = sizing.cell_pixels;
+                }
+            }
+        }
+        #[cfg(not(feature = "image-registry"))]
+        let _ = sizing.cell_pixels;
+        if !changed && !force {
+            return false;
+        }
+        runtime.attach_viewport = Some(sizing.viewport);
+        resize_session_ptys(&self.padding_config, runtime);
+        if let Some(revision) = self.bump_attach_view_revision(session_id) {
+            self.pending_layout_revisions.insert(session_id, revision);
+        }
+        changed
+    }
+
+    /// A client interacted with a session; move ownership of its size when
+    /// the policy says so.
+    fn note_viewport_interaction(
+        &mut self,
+        session_id: SessionId,
+        client_id: ClientId,
+        interaction: viewport_owner::Interaction,
+    ) {
+        let hold = self.viewport_settings.typing_hold;
+        let Some(runtime) = self.runtimes.get_mut(&session_id) else {
+            return;
+        };
+        let before = runtime.viewport_sizing.owner();
+        runtime
+            .viewport_sizing
+            .interact(client_id, interaction, Instant::now(), hold);
+        let owner_changed = runtime.viewport_sizing.owner() != before;
+        // A new owner of the same size still changes who other clients see
+        // as sizing the session.
+        if !self.apply_viewport_sizing(session_id, false)
+            && owner_changed
+            && let Some(revision) = self.bump_attach_view_revision(session_id)
+        {
+            self.pending_layout_revisions.insert(session_id, revision);
+        }
+    }
+
+    fn viewport_ownership(
+        &self,
+        session_id: SessionId,
+        client_id: ClientId,
+    ) -> Result<ViewportOwnership, SessionRuntimeError> {
+        let runtime = self
+            .runtimes
+            .get(&session_id)
+            .ok_or(SessionRuntimeError::NotFound)?;
+        if !runtime.attached_clients.contains(&client_id) {
+            return Err(SessionRuntimeError::NotAttached);
+        }
+        let policy = self.viewport_settings.policy;
+        let sized_by = runtime
+            .viewport_sizing
+            .resolve(policy)
+            .and_then(|sizing| sizing.sized_by);
+        Ok(ViewportOwnership {
+            policy,
+            viewport: runtime.attach_viewport,
+            owner: sized_by,
+            owner_label: sized_by.and_then(|owner| self.client_labels.get(&owner).cloned()),
+            caller_is_owner: sized_by == Some(client_id),
+        })
     }
 
     fn apply_stored_attach_viewport(&mut self, session_id: SessionId) {
@@ -11002,6 +11312,9 @@ impl SessionRuntimeManager {
             }
             runtime.focused_pane_id
         };
+        // Typing is using the session. Resize before delivering the input, so
+        // the program sees its new size before the keystroke.
+        self.note_viewport_interaction(session_id, client_id, viewport_owner::Interaction::Typing);
 
         let scene = self.build_attach_scene_for_client(session_id, client_id)?;
         let focused_pane_id = match scene.focus {
@@ -12148,8 +12461,16 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             return Err(SessionRuntimeError::NotAttached);
         }
         let lookup_started = switchy_time::Instant::now();
+        let mut typing_matters = false;
         let owner_session_id = self
             .with_lock_read(|m| {
+                typing_matters = m.runtimes.get(&session_id).is_some_and(|runtime| {
+                    runtime.viewport_sizing.typing_matters(
+                        client_id,
+                        lookup_started,
+                        m.viewport_settings.typing_hold,
+                    )
+                });
                 let scene = m
                     .build_attach_scene_for_client(session_id, client_id)
                     .ok()?;
@@ -12178,6 +12499,18 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         let lookup = lookup_started.elapsed();
         if lookup > Duration::from_millis(2) {
             warn!(attach_session_id = %session_id.0, owner_session_id = %owner_session_id.0, %pane_id, lookup_us = lookup.as_micros(), "pane direct input lookup exceeded hot-path budget");
+        }
+        // Typing is using the session (see `viewport_owner`). Most keystrokes
+        // change nothing there and skip the write lock; one that may move the
+        // session's size resizes before the keystroke is delivered.
+        if typing_matters {
+            let _ = self.with_lock_named("write_input_to_pane.viewport", |m| {
+                m.note_viewport_interaction(
+                    session_id,
+                    client_id,
+                    viewport_owner::Interaction::Typing,
+                );
+            });
         }
 
         // Register only after the authorized visible target has been resolved.
@@ -14588,6 +14921,31 @@ impl PanePaddingRuntimeHandle {
         self.replace_padding_config_with_hook(padding_config, || Ok(()))
     }
 
+    /// Install a later activation's padding and viewport sizing settings.
+    pub(crate) fn reconfigure(
+        &self,
+        padding_config: PanePaddingConfig,
+        viewport_settings: viewport_owner::ViewportSettings,
+    ) -> Result<(), SessionRuntimeError> {
+        self.replace_viewport_settings(viewport_settings)?;
+        self.replace_padding_config(padding_config)
+    }
+
+    /// Install new viewport sizing settings and re-size every session by them.
+    pub(crate) fn replace_viewport_settings(
+        &self,
+        settings: viewport_owner::ViewportSettings,
+    ) -> Result<(), SessionRuntimeError> {
+        with_padding_manager(&self.0, |manager| {
+            manager.viewport_settings = settings;
+            let sessions = manager.runtimes.keys().copied().collect::<Vec<_>>();
+            for session_id in sessions {
+                manager.apply_viewport_sizing(session_id, false);
+            }
+            Ok(())
+        })
+    }
+
     /// Install a new global padding default live, keeping configured rules.
     pub(crate) fn replace_padding_defaults(&self, defaults: PanePaddingSpec) -> Result<(), String> {
         let config = {
@@ -14748,6 +15106,7 @@ pub(crate) fn activate_pane_runtime(
     host: &PaneRuntimeHost,
     config: PaneRuntimePluginConfig,
     padding_config: PanePaddingConfig,
+    viewport_settings: viewport_owner::ViewportSettings,
 ) -> std::result::Result<(), String> {
     switchy_log::debug!(
         persist_runtime_overrides = padding_config.persist_runtime_overrides,
@@ -14759,11 +15118,11 @@ pub(crate) fn activate_pane_runtime(
     // duplicate participant and a second manager.
     if let Some(existing) = host.pane_padding_handle() {
         return existing
-            .replace_padding_config(padding_config)
+            .reconfigure(padding_config, viewport_settings)
             .map_err(|error| error.to_string());
     }
     let (pane_exit_tx, pane_exit_rx) = mpsc::unbounded_channel();
-    let manager = Arc::new(Mutex::new(SessionRuntimeManager::new(
+    let mut manager = SessionRuntimeManager::new(
         host.clone(),
         config.shell,
         config.pane_term.clone(),
@@ -14772,7 +15131,9 @@ pub(crate) fn activate_pane_runtime(
         config.shell_integration_root,
         padding_config,
         pane_exit_tx,
-    )));
+    );
+    manager.viewport_settings = viewport_settings;
+    let manager = Arc::new(Mutex::new(manager));
     let lifecycle = host
         .states()
         .get_or_insert_with(bmux_plugin_runtime::shutdown::ShutdownRegistry::default);
@@ -14884,9 +15245,9 @@ mod tests {
     async fn two_instances_keep_separate_runtime_and_activation_state() {
         let first = PaneRuntimeHost::detached();
         let second = PaneRuntimeHost::detached();
-        activate_pane_runtime(&first, two_instance_config(), PanePaddingConfig::default())
+        activate_pane_runtime(&first, two_instance_config(), PanePaddingConfig::default(), viewport_owner::ViewportSettings::default())
             .expect("first activation");
-        activate_pane_runtime(&second, two_instance_config(), PanePaddingConfig::default())
+        activate_pane_runtime(&second, two_instance_config(), PanePaddingConfig::default(), viewport_owner::ViewportSettings::default())
             .expect("second activation");
         let first_manager = first.spawn_runtime_handle().expect("first manager").0;
         let second_manager = second.spawn_runtime_handle().expect("second manager").0;
@@ -14983,6 +15344,7 @@ mod tests {
                 shell_integration_root: None,
             },
             PanePaddingConfig::default(),
+            viewport_owner::ViewportSettings::default(),
         )
         .expect("activate pane runtime");
         let manager = host.spawn_runtime_handle().expect("activated runtime").0;
@@ -15057,6 +15419,7 @@ mod tests {
                 shell_integration_root: None,
             },
             PanePaddingConfig::default(),
+            viewport_owner::ViewportSettings::default(),
         )
         .expect("activate pane runtime");
         let manager = host.spawn_runtime_handle().expect("activated runtime").0;
@@ -16644,6 +17007,114 @@ exit 7"#
             .set_attach_viewport(session_id, client_id, 120, 30, 0, 0, 0, 0, 0, 0)
             .expect("set wide viewport");
         assert_eq!(*last_requested_size.lock().unwrap(), (28, 40));
+    }
+
+    #[switchy_async::test]
+    async fn the_client_using_a_session_sizes_it() {
+        let session_id = SessionId(crate::ids::new_uuid());
+        let big = ClientId(crate::ids::new_uuid());
+        let small = ClientId(crate::ids::new_uuid());
+        let pane_id = crate::ids::new_uuid();
+        let mut runtime = runtime_with_panes(&[pane_id]);
+        runtime.attached_clients.insert(big);
+        runtime.attached_clients.insert(small);
+        let mut manager = manager_with_runtime(session_id, runtime);
+        let last_requested_size =
+            Arc::clone(&manager.runtimes[&session_id].panes[&pane_id].last_requested_size);
+
+        manager
+            .set_attach_viewport(session_id, big, 120, 40, 0, 0, 0, 0, 0, 0)
+            .expect("big reports");
+        assert_eq!(*last_requested_size.lock().unwrap(), (38, 118));
+        manager.pending_layout_revisions.clear();
+        // Another client's report (a resync, a resize) does not take the size.
+        let effective = manager
+            .set_attach_viewport(session_id, small, 80, 24, 0, 0, 0, 0, 0, 0)
+            .expect("small reports");
+        assert_eq!((effective.0, effective.1), (120, 40));
+        assert_eq!(*last_requested_size.lock().unwrap(), (38, 118));
+        assert!(manager.pending_layout_revisions.is_empty());
+
+        // Focusing a pane does.
+        manager.note_viewport_interaction(session_id, small, viewport_owner::Interaction::Claim);
+        assert_eq!(*last_requested_size.lock().unwrap(), (22, 78));
+        assert!(manager.pending_layout_revisions.contains_key(&session_id));
+        let ownership = manager.viewport_ownership(session_id, big).unwrap();
+        assert_eq!(ownership.owner, Some(small));
+        assert!(!ownership.caller_is_owner);
+
+        // Typing right after the owner's claim waits out the hold.
+        manager.note_viewport_interaction(session_id, big, viewport_owner::Interaction::Typing);
+        assert_eq!(*last_requested_size.lock().unwrap(), (22, 78));
+
+        // The owner leaves: the remaining client sizes the session again.
+        manager.end_attach(session_id, small);
+        assert_eq!(*last_requested_size.lock().unwrap(), (38, 118));
+        let ownership = manager.viewport_ownership(session_id, big).unwrap();
+        assert!(ownership.caller_is_owner);
+    }
+
+    #[switchy_async::test]
+    async fn a_client_sees_the_session_beside_its_own_chrome() {
+        let session_id = SessionId(crate::ids::new_uuid());
+        let owner = ClientId(crate::ids::new_uuid());
+        let with_sidebar = ClientId(crate::ids::new_uuid());
+        let pane_id = crate::ids::new_uuid();
+        let mut runtime = runtime_with_panes(&[pane_id]);
+        runtime.layout_root = Some(PaneLayoutNode::Leaf { pane_id });
+        runtime.attached_clients.insert(owner);
+        runtime.attached_clients.insert(with_sidebar);
+        let mut manager = manager_with_runtime(session_id, runtime);
+        // The owner has a status row on top; the other a 30-column sidebar.
+        manager
+            .set_attach_viewport(session_id, owner, 100, 30, 1, 0, 0, 0, 0, 0)
+            .unwrap();
+        manager
+            .set_attach_viewport(session_id, with_sidebar, 160, 50, 0, 0, 0, 30, 0, 0)
+            .unwrap();
+        let pane_rect = |client| {
+            manager
+                .build_attach_scene_for_client(session_id, client)
+                .unwrap()
+                .surfaces
+                .into_iter()
+                .find(|surface| surface.pane_id == Some(pane_id))
+                .unwrap()
+                .rect
+        };
+        let at_owner = pane_rect(owner);
+        assert_eq!((at_owner.x, at_owner.y, at_owner.w, at_owner.h), (0, 1, 100, 29));
+        // Same size, placed beside the sidebar rather than under it.
+        let beside = pane_rect(with_sidebar);
+        assert_eq!((beside.x, beside.y, beside.w, beside.h), (30, 0, 100, 29));
+        assert_eq!(manager.client_scene_offset(session_id, with_sidebar), (30, -1));
+        assert_eq!(manager.client_scene_offset(session_id, owner), (0, 0));
+    }
+
+    #[switchy_async::test]
+    async fn smallest_policy_fits_every_client() {
+        let session_id = SessionId(crate::ids::new_uuid());
+        let wide = ClientId(crate::ids::new_uuid());
+        let tall = ClientId(crate::ids::new_uuid());
+        let pane_id = crate::ids::new_uuid();
+        let mut runtime = runtime_with_panes(&[pane_id]);
+        runtime.attached_clients.insert(wide);
+        runtime.attached_clients.insert(tall);
+        let mut manager = manager_with_runtime(session_id, runtime);
+        manager.viewport_settings.policy = viewport_owner::SizingPolicy::Smallest;
+        let last_requested_size =
+            Arc::clone(&manager.runtimes[&session_id].panes[&pane_id].last_requested_size);
+        manager
+            .set_attach_viewport(session_id, wide, 200, 30, 0, 0, 0, 0, 0, 0)
+            .unwrap();
+        manager
+            .set_attach_viewport(session_id, tall, 90, 60, 0, 0, 0, 0, 0, 0)
+            .unwrap();
+        assert_eq!(*last_requested_size.lock().unwrap(), (28, 88));
+        assert_eq!(
+            manager.viewport_ownership(session_id, wide).unwrap().owner,
+            None
+        );
     }
 
     #[switchy_async::test]
@@ -18580,6 +19051,7 @@ exit 7"#
                 left_inset: 0,
             }),
             attach_view_revision: 0,
+            viewport_sizing: viewport_owner::ViewportSizing::default(),
         }
     }
 
@@ -19032,6 +19504,8 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            viewport_settings: viewport_owner::ViewportSettings::default(),
+            client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
             pane_input_index: Arc::new(RwLock::new(BTreeMap::new())),
             client_write_permissions: Arc::new(RwLock::new(BTreeMap::new())),
@@ -19118,6 +19592,8 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            viewport_settings: viewport_owner::ViewportSettings::default(),
+            client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([
                 (attach_session_id, attach_runtime),
                 (owner_session_id, owner_runtime),
@@ -19193,6 +19669,8 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            viewport_settings: viewport_owner::ViewportSettings::default(),
+            client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([
                 (attach_session_id, attach_runtime),
                 (owner_session_id, owner_runtime),
@@ -22371,6 +22849,8 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            viewport_settings: viewport_owner::ViewportSettings::default(),
+            client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([
                 (attach_session_id, attach_runtime),
                 (other_session_id, other_runtime),
@@ -22426,6 +22906,8 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            viewport_settings: viewport_owner::ViewportSettings::default(),
+            client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([
                 (attach_session_id, attach_runtime),
                 (other_session_id, other_runtime),
@@ -22473,6 +22955,8 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            viewport_settings: viewport_owner::ViewportSettings::default(),
+            client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
             pane_input_index: Arc::new(RwLock::new(BTreeMap::new())),
             client_write_permissions: Arc::new(RwLock::new(BTreeMap::new())),
@@ -22524,6 +23008,8 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            viewport_settings: viewport_owner::ViewportSettings::default(),
+            client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
             pane_input_index: Arc::new(RwLock::new(BTreeMap::new())),
             client_write_permissions: Arc::new(RwLock::new(BTreeMap::new())),
@@ -22567,6 +23053,8 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            viewport_settings: viewport_owner::ViewportSettings::default(),
+            client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
             pane_input_index: Arc::new(RwLock::new(BTreeMap::new())),
             client_write_permissions: Arc::new(RwLock::new(BTreeMap::new())),

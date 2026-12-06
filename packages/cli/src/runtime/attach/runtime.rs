@@ -6879,6 +6879,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     update_attach_viewport_with_geometry(&mut client, &view_state, terminal.geometry())
         .await
         .map_err(map_attach_client_error)?;
+    super::viewport_owner::announce_label(&mut client, &view_state).await;
     hydrate_attach_state_from_snapshot(&mut client, &mut view_state)
         .await
         .map_err(map_attach_client_error)?;
@@ -7882,7 +7883,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             geometry,
             &runtime_appearance,
         );
-        publish_attach_local_rows(&mut view_state, geometry, Instant::now());
+        let claim_key = claim_viewport_key(&attach_keymap, &view_state.active_mode_id);
+        publish_attach_local_rows(
+            &mut view_state,
+            geometry,
+            claim_key.as_deref(),
+            Instant::now(),
+        );
 
         let scrollback_config = &attach_config.behavior.scrollback;
         let now = Instant::now();
@@ -8086,6 +8093,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             )
             .await;
             drop(current_pane_ids);
+            // A view change may move who sizes the session (another
+            // terminal took it, or gave it back).
+            super::viewport_owner::refresh(&mut client, &mut view_state).await;
             view_state.dirty.layout_needs_refresh = false;
 
             // Scroll mode is derived from the focused pane's own scrollback
@@ -9662,6 +9672,7 @@ fn discard_attach_view(view_state: &mut AttachViewState) {
 fn publish_attach_local_rows(
     view_state: &mut AttachViewState,
     geometry: TerminalGeometry,
+    claim_key: Option<&str>,
     now: Instant,
 ) {
     let _ = view_state.clear_expired_transient_status(now);
@@ -9678,6 +9689,13 @@ fn publish_attach_local_rows(
         view_state.link.banner().as_ref(),
         geometry.cols,
         geometry.rows,
+    );
+    let area = super::viewport_owner::content_area(view_state, geometry);
+    super::local_presentation::publish_viewport_margins(
+        surfaces,
+        super::viewport_owner::foreign_content(view_state, area),
+        area,
+        super::viewport_owner::hint(view_state, area, claim_key).as_deref(),
     );
     if super::local_presentation::rows_revision(surfaces) != before {
         view_state
@@ -11860,7 +11878,12 @@ fn build_attach_local_presentation_snapshot(
             key_hint_or_unbound(keymap, &view_state.active_mode_id, &RuntimeAction::ShowHelp);
         let detach =
             key_hint_or_unbound(keymap, &view_state.active_mode_id, &RuntimeAction::Detach);
-        format!("{help} help | {detach} detach")
+        let claim = claim_viewport_key(keymap, &view_state.active_mode_id);
+        let area = super::viewport_owner::content_area(view_state, geometry);
+        super::viewport_owner::hint(view_state, area, claim.as_deref()).map_or_else(
+            || format!("{help} help | {detach} detach"),
+            |sized| format!("{sized} | {help} help"),
+        )
     });
     let resolved_appearance = runtime_appearance.for_mode(&snapshot_mode_id(view_state, zoomed));
     AttachLocalPresentationSnapshot {
@@ -11947,6 +11970,24 @@ pub const fn attach_exit_message(reason: AttachExitReason) -> Option<&'static st
         AttachExitReason::ConnectionLost => Some("attach ended: connection to server lost"),
         AttachExitReason::SessionGone => Some(super::connection_banner::GONE_MESSAGE),
     }
+}
+
+/// The key bound to `claim_viewport` in `mode_id`, or in NORMAL mode.
+fn claim_viewport_key(keymap: &Keymap, mode_id: &str) -> Option<String> {
+    let action = RuntimeAction::PluginCommand {
+        plugin_id: "bmux.pane_runtime".to_string(),
+        command_name: "claim-viewport".to_string(),
+        args: Vec::new(),
+    };
+    // Bound in another mode only (the default binds it in NORMAL): say which.
+    keymap
+        .primary_binding_for_action_in_mode(mode_id, &action)
+        .or_else(|| {
+            (mode_id != "normal")
+                .then(|| keymap.primary_binding_for_action_in_mode("normal", &action))
+                .flatten()
+                .map(|key| format!("NORMAL {key}"))
+        })
 }
 
 pub fn key_hint_or_unbound(keymap: &Keymap, mode_id: &str, action: &RuntimeAction) -> String {
@@ -12072,11 +12113,19 @@ fn apply_attach_profile_switch_with_path(
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct AttachViewportInsets {
-    top: u16,
-    right: u16,
-    bottom: u16,
-    left: u16,
+pub(super) struct AttachViewportInsets {
+    pub(super) top: u16,
+    pub(super) right: u16,
+    pub(super) bottom: u16,
+    pub(super) left: u16,
+}
+
+/// The chrome insets this terminal reports with its viewport.
+pub(super) fn attach_viewport_insets(
+    geometry: TerminalGeometry,
+    view_state: &AttachViewState,
+) -> AttachViewportInsets {
+    resolved_attach_viewport_insets(geometry, &view_state.presentation_layouts)
 }
 
 fn resolved_attach_viewport_insets(
@@ -15532,6 +15581,8 @@ async fn hydrate_attach_state_from_snapshot_mode(
     };
     if hydrated.is_ok() {
         view_state.link.note_round_trip();
+        // Who sizes the session changes with the layout it brings.
+        super::viewport_owner::refresh(client, view_state).await;
     } else {
         view_state.link.request_resync();
     }
@@ -16661,6 +16712,7 @@ pub async fn handle_attach_terminal_event(
         Some(TerminalInputEvent::FocusLost) => Some(false),
         _ => None,
     } {
+        view_state.terminal_focused = focused;
         if let Some(alerts) = &view_state.attach_alerts {
             alerts
                 .write()
@@ -16719,9 +16771,17 @@ pub async fn handle_attach_terminal_event(
         view_state
             .dirty
             .mark_retained_surfaces_dirty(AttachDirtySource::LayoutChanged);
-        update_attach_viewport_with_geometry(client, view_state, geometry)
-            .await
-            .context(AttachOp::Resize)?;
+        if view_state.terminal_focused {
+            // Resizing the terminal in use takes the session's size; an
+            // unfocused one (a window manager rearranging) only reports it.
+            super::viewport_owner::claim_with_geometry(client, view_state, geometry)
+                .await
+                .context(AttachOp::Resize)?;
+        } else {
+            update_attach_viewport_with_geometry(client, view_state, geometry)
+                .await
+                .context(AttachOp::Resize)?;
+        }
     }
 
     if view_state.prompt.is_active() {
@@ -22826,7 +22886,7 @@ mod tests {
                 // the last step), then the frame. Nothing else marks the
                 // frame dirty: the row's own change must.
                 let now = if step == 2 { start + ttl } else { start };
-                publish_attach_local_rows(state, TerminalGeometry { cols: 80, rows: 24 }, now);
+                publish_attach_local_rows(state, TerminalGeometry { cols: 80, rows: 24 }, None, now);
                 assert_eq!(state.transient_status.as_deref(), status);
                 let mut bytes = Vec::new();
                 render_attach_frame_to_writer(

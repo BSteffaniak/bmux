@@ -21,7 +21,7 @@ use bmux_pane_runtime_plugin_api::{
     pane_runtime_events::{self, PaneEvent},
     pane_runtime_focus::{self, SessionFocusStateMap},
 };
-use bmux_plugin_sdk::author::{self, Activation, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{TypedServiceRegistrationContext, TypedServiceRegistry};
@@ -256,6 +256,14 @@ impl Plugin for PaneRuntimePlugin {
             .blocking_command("pane-padding-set", Self::run_command)
             .blocking_command("pane-padding-configure", Self::run_command)
             .blocking_command("pane-padding-reset", Self::run_command)
+            .native_command(
+                "claim-viewport",
+                |plugin: &Self, _cx: &Call, context: NativeCommandContext| {
+                    std::future::ready(
+                        commands::claim_viewport(&plugin.host(), &context),
+                    )
+                },
+            )
             .blocking_services(Self::invoke_service, None)
             .typed_services(|_, context, registry| {
                 Self::register_typed_services(&context, registry);
@@ -331,7 +339,10 @@ impl PaneRuntimePlugin {
             });
         let padding_config = padding::PanePaddingConfig::parse(context.settings.as_ref())
             .map_err(PluginCommandError::invalid_arguments)?;
-        runtime::activate_pane_runtime(host, config, padding_config)
+        let viewport_settings =
+            runtime::viewport_owner::ViewportSettings::parse(context.settings.as_ref())
+                .map_err(PluginCommandError::invalid_arguments)?;
+        runtime::activate_pane_runtime(host, config, padding_config, viewport_settings)
             .map_err(PluginCommandError::failed)?;
         Ok(())
     }

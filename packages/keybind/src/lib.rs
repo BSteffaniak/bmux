@@ -552,6 +552,16 @@ const STATIC_BINDABLE_ACTIONS: &[StaticBindableAction] = &[
         },
     ),
     static_action(
+        "claim_viewport",
+        "Size Session To This Terminal",
+        "keybind: claim_viewport",
+        ActionTarget::Plugin {
+            plugin_id: "bmux.pane_runtime",
+            command_name: "claim-viewport",
+            args: &[],
+        },
+    ),
+    static_action(
         "window_prev",
         "Previous Window",
         "keybind: window_prev",
