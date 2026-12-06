@@ -1,0 +1,60 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming", "web-programming::http-server"]
+description = "A relay for bmux share links: public URLs for apps on machines that dial it"
+edition     = { workspace = true }
+keywords    = ["bmux", "ports", "share", "relay", "tunnel"]
+license     = { workspace = true }
+name        = "bmux_share_relay"
+readme      = { workspace = true }
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[[bin]]
+name = "bmux-share-relay"
+path = "src/main.rs"
+
+[dependencies]
+bmux_error = { workspace = true }
+bmux_plugin_runtime = { workspace = true, features = ["quic"] }
+bmux_ports_gateway = { workspace = true }
+bmux_ports_model = { workspace = true }
+bmux_ports_tls = { workspace = true }
+bmux_remote_transport = { workspace = true }
+clap = { workspace = true, features = [
+    "derive",
+    "std",
+    "help",
+    "usage",
+    "error-context",
+] }
+rustls-pemfile = { workspace = true }
+# The Tokio backend: the gateway then speaks Tokio's I/O traits, which the
+# relay's sockets and QUIC streams implement.
+switchy_async = { workspace = true, features = ["tokio", "io", "net"] }
+switchy_log = { workspace = true }
+tokio = { workspace = true, features = [
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "signal",
+    "time",
+    "io-util",
+] }
+
+[dev-dependencies]
+switchy_fs = { workspace = true, features = ["std"] }
+
+[package.metadata.cargo-machete]
+# switchy_async is linked only to select its Tokio backend (see [dependencies]).
+ignored = ["switchy_async"]
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_error/fail-on-warnings",
+    "bmux_ports_gateway/fail-on-warnings",
+    "bmux_ports_model/fail-on-warnings",
+    "bmux_ports_tls/fail-on-warnings",
+    "bmux_remote_transport/fail-on-warnings",
+]

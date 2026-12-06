@@ -86,6 +86,12 @@ pub trait Router: Send + Sync {
     fn host_name(&self, route: &Route) -> String {
         route.host_name()
     }
+
+    /// The index page's title and HTML body, when the router has its own
+    /// (a public relay, say, which lists nothing); `None` lists the apps.
+    fn index(&self) -> Option<(String, String)> {
+        None
+    }
 }
 
 /// The gateway's own address, for links on its pages.
@@ -241,6 +247,9 @@ async fn index<C: Stream>(
     router: &dyn Router,
     listening: Listening,
 ) -> std::io::Result<()> {
+    if let Some((title, body)) = router.index() {
+        return respond(client, 200, &title, &body).await;
+    }
     let body = format!(
         "<p>Apps reachable through this gateway:</p>{}",
         app_list(router, listening).await

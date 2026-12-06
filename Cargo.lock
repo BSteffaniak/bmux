@@ -6548,6 +6548,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_share_relay"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_error",
+ "bmux_plugin_runtime",
+ "bmux_ports_gateway",
+ "bmux_ports_model",
+ "bmux_ports_tls",
+ "bmux_remote_transport",
+ "clap",
+ "rustls-pemfile",
+ "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_log",
+ "tokio",
+]
+
+[[package]]
 name = "bmux_sidebar_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
