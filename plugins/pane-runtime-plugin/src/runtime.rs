@@ -208,6 +208,9 @@ pub(crate) struct PaneRuntimeHost {
     resurrection: Arc<crate::application_resurrection::ResurrectionClient>,
     /// Owned pane cleanup tasks still settling for this activation.
     shutdown_owners: Arc<Mutex<BTreeMap<Uuid, PaneShutdownOwner>>>,
+    /// This activation's snapshot participants, served through the snapshot
+    /// plugin's participant point.
+    snapshot: Arc<bmux_snapshot_runtime::OwnParticipants>,
 }
 
 impl std::fmt::Debug for PaneRuntimeHost {
@@ -247,7 +250,12 @@ impl PaneRuntimeHost {
             input_scopes: Arc::default(),
             resurrection: Arc::default(),
             shutdown_owners: Arc::default(),
+            snapshot: Arc::default(),
         }
+    }
+
+    pub(crate) fn snapshot_participants(&self) -> &bmux_snapshot_runtime::OwnParticipants {
+        &self.snapshot
     }
 
     pub(crate) fn managed_scope(&self) -> &managed_scope::ManagedScope {

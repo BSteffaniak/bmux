@@ -1,10 +1,11 @@
 //! Pane-runtime plugin `StatefulPlugin` participant.
 //!
 //! Panes, layouts, floating surfaces and per-pane resurrection fields
-//! belong to this plugin. The snapshot-orchestration plugin iterates
-//! every registered `StatefulPlugin` participant when building/restoring
-//! a combined envelope; this module registers the pane-runtime participant
-//! so that state is persisted alongside the other plugin-owned slices.
+//! belong to this plugin. The snapshot-orchestration plugin saves and
+//! restores every participant contributed to its participant point; this
+//! module creates the pane-runtime participant, which the plugin serves
+//! there, so that state is persisted alongside the other plugin-owned
+//! slices.
 
 use bmux_attach_layout_protocol::{PaneLaunchCommand, PaneSplitDirection};
 use bmux_plugin_sdk::{
@@ -12,7 +13,8 @@ use bmux_plugin_sdk::{
     StatefulPluginResult, StatefulPluginSnapshot,
 };
 use bmux_session_models::{ClientId, SessionId};
-use bmux_snapshot_runtime::StatefulPluginRegistry;
+use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
+use bmux_snapshot_plugin_api::snapshot_participant_types_v1::ParticipantSnapshot;
 use serde::{Deserialize, Serialize};
 use switchy_log::warn;
 use switchy_uuid::Uuid;
@@ -26,7 +28,7 @@ use bmux_pane_runtime_state::{
 };
 
 /// Stable id for the pane-runtime plugin snapshot surface.
-const PANE_RUNTIME_PLUGIN_SNAPSHOT_ID: PluginEventKind =
+pub(crate) const PANE_RUNTIME_PLUGIN_SNAPSHOT_ID: PluginEventKind =
     PluginEventKind::from_static("bmux.pane_runtime/pane-runtime");
 
 /// Current schema version for pane-runtime snapshots. Bump on any
@@ -206,10 +208,10 @@ pub struct PaneRuntimeStateful {
 }
 
 impl PaneRuntimeStateful {
-    /// Register a `StatefulPluginHandle` wrapping this participant in
-    /// the process-wide stateful-plugin registry (creating the
-    /// registry slot if absent). Intended to be called once from
-    /// pane-runtime plugin activation after the manager has been constructed.
+    /// Serve this participant from the activation's own participants (the
+    /// plugin contributes them to the snapshot plugin's participant point).
+    /// Intended to be called once from pane-runtime plugin activation after
+    /// the manager has been constructed.
     pub(crate) fn register(
         host: &crate::runtime::PaneRuntimeHost,
         freeze: impl Fn() -> bmux_error::Result<()> + Send + Sync + 'static,
@@ -218,17 +220,85 @@ impl PaneRuntimeStateful {
             freeze: Box::new(freeze),
             host: host.clone(),
         };
-        let handle = StatefulPluginHandle::new(participant);
-        let registry = host.states();
-        let stateful_registry = bmux_snapshot_runtime::get_or_init_stateful_registry(
-            || registry.get::<StatefulPluginRegistry>(),
-            |fresh| {
-                registry.register_communal::<StatefulPluginRegistry>(fresh);
-            },
-        );
-        if let Ok(mut guard) = stateful_registry.write() {
-            guard.push(handle);
+        if let Err(error) = host
+            .snapshot_participants()
+            .install(StatefulPluginHandle::new(participant))
+        {
+            warn!(%error, "pane runtime snapshot participant not served");
         }
+    }
+}
+
+/// The pane runtime's snapshot participant, served from the activation's
+/// host (it exists once a backend activation built the runtime).
+impl participant::Behavior for crate::PaneRuntimePlugin {
+    async fn restore_dependencies(
+        &self,
+        _cx: &bmux_plugin_sdk::author::Call,
+        participant_id: String,
+    ) -> bmux_plugin_sdk::author::Result<Vec<String>> {
+        self.host()
+            .snapshot_participants()
+            .restore_dependencies(&participant_id)
+            .await
+    }
+
+    async fn snapshot(
+        &self,
+        _cx: &bmux_plugin_sdk::author::Call,
+        participant_id: String,
+    ) -> bmux_plugin_sdk::author::Result<ParticipantSnapshot> {
+        let (schema_version, payload) = self
+            .host()
+            .snapshot_participants()
+            .snapshot(&participant_id)
+            .await?;
+        Ok(ParticipantSnapshot {
+            participant_id,
+            schema_version,
+            payload,
+        })
+    }
+
+    async fn validate(
+        &self,
+        _cx: &bmux_plugin_sdk::author::Call,
+        snapshot: ParticipantSnapshot,
+    ) -> bmux_plugin_sdk::author::Result<()> {
+        self.host()
+            .snapshot_participants()
+            .validate(
+                &snapshot.participant_id,
+                snapshot.schema_version,
+                snapshot.payload,
+            )
+            .await
+    }
+
+    async fn restore(
+        &self,
+        _cx: &bmux_plugin_sdk::author::Call,
+        snapshot: ParticipantSnapshot,
+    ) -> bmux_plugin_sdk::author::Result<()> {
+        self.host()
+            .snapshot_participants()
+            .restore(
+                &snapshot.participant_id,
+                snapshot.schema_version,
+                snapshot.payload,
+            )
+            .await
+    }
+
+    async fn quiesce(
+        &self,
+        _cx: &bmux_plugin_sdk::author::Call,
+        participant_id: String,
+    ) -> bmux_plugin_sdk::author::Result<()> {
+        self.host()
+            .snapshot_participants()
+            .quiesce(&participant_id)
+            .await
     }
 }
 
@@ -338,7 +408,10 @@ fn build_pane_runtime_payload(
 /// sessions-plugin participant's responsibility, restored earlier in
 /// the envelope iteration), reconstruct the pane runtime via
 /// `SessionRuntimeManager::restore_runtime`.
-fn validate_snapshot_owner(recorded: Option<&str>, selected: Option<&str>) -> bmux_error::Result<()> {
+fn validate_snapshot_owner(
+    recorded: Option<&str>,
+    selected: Option<&str>,
+) -> bmux_error::Result<()> {
     bmux_error::ensure!(
         recorded == selected,
         "pane snapshot belongs to a legacy or different managed target; retained authority requires explicit recovery, not replay"
@@ -447,10 +520,16 @@ fn forget_unrestored(
         panes = ?skipped,
         "not restoring program executions whose process authority was lost (argv is never replayed); every other pane is restored"
     );
-    let kept: Vec<Uuid> = restorable.sessions.iter().map(|entry| entry.session_id).collect();
+    let kept: Vec<Uuid> = restorable
+        .sessions
+        .iter()
+        .map(|entry| entry.session_id)
+        .collect();
     for entry in &payload.sessions {
         if !kept.contains(&entry.session_id) {
-            let _ = session_manager.0.remove_session(SessionId(entry.session_id));
+            let _ = session_manager
+                .0
+                .remove_session(SessionId(entry.session_id));
         }
     }
 }
@@ -1139,7 +1218,11 @@ mod tests {
         .unwrap();
         let (restorable, skipped) = super::restorable(&payload);
         assert_eq!(skipped, vec![execution, only_execution]);
-        assert_eq!(restorable.sessions.len(), 1, "the execution-only session is dropped");
+        assert_eq!(
+            restorable.sessions.len(),
+            1,
+            "the execution-only session is dropped"
+        );
         let entry = &restorable.sessions[0];
         assert_eq!(
             entry.panes.iter().map(|pane| pane.id).collect::<Vec<_>>(),

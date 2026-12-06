@@ -25,6 +25,7 @@ use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations
 use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{TypedServiceRegistrationContext, TypedServiceRegistry};
+use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use std::collections::BTreeMap;
 
 // Every module is loaded through `inject_yields_mod!`: under the simulator, each `.await` in
@@ -268,6 +269,15 @@ impl Plugin for PaneRuntimePlugin {
             .typed_services(|_, context, registry| {
                 Self::register_typed_services(&context, registry);
                 Ok(())
+            })
+            // The snapshot plugin saves and restores the pane runtime through
+            // its participant point.
+            .extend::<participant::Point>(participant::Data {
+                participants: vec![
+                    snapshot::PANE_RUNTIME_PLUGIN_SNAPSHOT_ID
+                        .as_str()
+                        .to_owned(),
+                ],
             });
     }
 }

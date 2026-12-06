@@ -11,11 +11,11 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_error = { workspace = true }
 bmux_client_state         = { workspace = true }
 bmux_codec                = { workspace = true }
 bmux_config               = { workspace = true }
 bmux_context_state        = { workspace = true }
+bmux_error                = { workspace = true }
 bmux_ipc                  = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk           = { workspace = true }
@@ -26,6 +26,12 @@ serde                     = { workspace = true, features = ["derive", "std"] }
 serde_json                = { workspace = true }
 switchy_error_derive      = { workspace = true }
 switchy_uuid              = { workspace = true, features = ["serde"] }
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+# The pane runtime links this crate for the participant point it contributes to: only the
+# generated contract in lib.rs. The offline snapshot utility runs in the CLI, never in a run.
+only = ["lib.rs"]
 
 [package.metadata.cargo-machete]
 # `bmux_plugin_schema_macros::schema!` generates references to SDK transport
