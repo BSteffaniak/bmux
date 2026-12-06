@@ -340,12 +340,11 @@ fn a_process_plugin_presentation_reaches_streaming_clients() {
 }
 
 /// A process plugin written with the Python plugin UI SDK runs long and
-/// publishes its UI as a presentation stream: a client that asks for a
-/// snapshot gets the whole UI, and a click it forwards to the plugin's input
-/// service comes back as the next frame, holding only what changed.
+/// describes its UI: a client that asks for it gets the description (which
+/// attach clients run with the Rust UI runtime), and a handler firing it sends
+/// back on `<stream>/input` reaches the app, whose new description follows.
 #[test]
-fn a_python_ui_streams_its_presentation_and_takes_input() {
-    use bmux_plugin::surface::{PresentationFrame, PresentationFrameBody};
+fn a_python_ui_describes_itself_and_takes_its_handlers_back() {
     let source = workspace_root().join("examples/process-plugin-python-ui");
     let mut sandbox = Sandbox::with_plugin_dirs(&[("example.python-ui", &source)]);
     // The plugin ships the SDK next to itself.
@@ -373,7 +372,7 @@ fn a_python_ui_streams_its_presentation_and_takes_input() {
         .enable_all()
         .build()
         .expect("test runtime");
-    let stream = bmux_plugin::surface::presentation_stream_kind("example.python-ui");
+    let stream = bmux_plugin_ui::described::ui_description_kind("example.python-ui");
     runtime.block_on(async {
         let client = bmux_client::BmuxClient::connect_with_paths_and_timeout(
             &paths,
@@ -385,65 +384,53 @@ fn a_python_ui_streams_its_presentation_and_takes_input() {
         let mut client =
             bmux_client::StreamingBmuxClient::from_client(client).expect("streaming client");
         client.enable_event_push().await.expect("enable event push");
-        let next_frame = async |client: &mut bmux_client::StreamingBmuxClient| loop {
+        let next_description = async |client: &mut bmux_client::StreamingBmuxClient| loop {
             let event = switchy_async::time::timeout(
                 Duration::from_secs(20),
                 client.event_receiver().recv(),
             )
             .await
-            .expect("a stream frame arrives")
+            .expect("a description arrives")
             .expect("event stream open");
             if let bmux_client::ServerEvent::PluginBusEvent { kind, payload } = event
                 && kind == stream
             {
-                break bmux_plugin_sdk::decode_service_message::<PresentationFrame>(&payload)
-                    .expect("a presentation frame");
+                break bmux_plugin_sdk::decode_service_message::<
+                    bmux_plugin_ui::described::Description,
+                >(&payload)
+                .expect("a description");
             }
         };
-        // Joining, a client asks for the whole UI.
+        let texts = |node: &bmux_plugin_ui::described::Node| -> Vec<String> {
+            let bmux_plugin_ui::described::NodeKind::Column(children) = &node.kind else {
+                panic!("a column");
+            };
+            children
+                .iter()
+                .filter_map(|child| match &child.kind {
+                    bmux_plugin_ui::described::NodeKind::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Joining, a client asks for the UI.
         client
             .emit_on_plugin_bus(format!("{stream}/resync"), Vec::new())
             .await
             .expect("resync request");
-        let snapshot = loop {
-            let frame = next_frame(&mut client).await;
-            if matches!(frame.body, PresentationFrameBody::Snapshot(_)) {
-                break frame;
-            }
-        };
-        // A click on " [ + ] " (the third row), forwarded as the host does.
-        let event = bmux_plugin::AttachInputEvent {
-            event_kind: "pointer".into(),
-            phase: "down".into(),
-            button: Some("left".into()),
-            target: Some(bmux_plugin::AttachInputTarget {
-                surface: "main".into(),
-                region: "/2".into(),
-                revision: 0,
-                key: None,
-            }),
-            ..bmux_plugin::AttachInputEvent::default()
-        };
-        let answer = client
-            .invoke_service_raw(
-                "example.python-ui.input",
-                bmux_ipc::InvokeServiceKind::Command,
-                "presentation-input",
-                "handle-input",
-                bmux_plugin_sdk::encode_service_message(&event).expect("encode event"),
+        let description = next_description(&mut client).await;
+        assert!(texts(&description.root).contains(&" clicked 0 times ".to_owned()));
+        // " [ + ] " (the third element) fires its click, as a client does.
+        let fired = bmux_plugin_ui::described::DescribedInput::Click { id: "/2".into() };
+        client
+            .emit_on_plugin_bus(
+                bmux_plugin::surface::stream_input_kind(&stream),
+                bmux_plugin_sdk::encode_service_message(&fired).expect("encode input"),
             )
             .await
-            .expect("the plugin takes the click");
-        let result: bmux_plugin::AttachInputResult =
-            bmux_plugin_sdk::decode_service_message(&answer).expect("an input result");
-        assert!(result.consumed);
-        let changes = next_frame(&mut client).await;
-        assert_eq!(changes.epoch, snapshot.epoch);
-        assert_eq!(changes.sequence, snapshot.sequence + 1);
-        let PresentationFrameBody::Changes { publication, .. } = changes.body else {
-            panic!("only what changed follows the snapshot");
-        };
-        assert_eq!(publication.changes.len(), 1);
+            .expect("send input");
+        let description = next_description(&mut client).await;
+        assert!(texts(&description.root).contains(&" clicked 1 times ".to_owned()));
     });
 }
 

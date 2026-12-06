@@ -137,9 +137,17 @@ service-codec `PresentationFrame`s, the whole presentation then only what
 changed. The server forwards the frames unparsed and in order. An attach
 client that joins, or misses a frame, publishes an empty payload on
 `<stream>/resync` (delivered to a process plugin as an event) and ignores
-changes until the next snapshot. `bmux_plugin_ui::StreamedUi` and the Python
-SDK (`packages/plugin-ui-python`) publish streams;
-`examples/process-plugin-python-ui` is a long-running Python plugin that does.
+changes until the next snapshot. `bmux_plugin_ui::StreamedUi` publishes
+streams.
+
+Or it can **describe** its UI (`<plugin id>/ui`, `delivery = "stream"`):
+service-codec `bmux_plugin_ui::described::Description`s, which attach clients
+run with the Rust UI runtime, sending handler firings back on
+`<plugin id>/ui/input`. The Python SDK (`packages/plugin-ui-python`) does
+this; `examples/process-plugin-python-ui` is a long-running Python plugin that
+does. For every stream a plugin declares, the server delivers what clients
+send on `<stream>/resync` (no payload) and `<stream>/input` (the frame's
+bytes, as a JSON array) to the plugin as events.
 
 See the executable split-surface example and stable update guidance in
 `packages/plugin/src/surface.rs`, and the deterministic layout contract in

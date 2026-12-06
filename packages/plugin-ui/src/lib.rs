@@ -49,6 +49,7 @@
 //! input events the host delivers.
 
 mod attach;
+pub mod described;
 mod element;
 mod published;
 mod runtime;
@@ -61,6 +62,20 @@ pub use element::{Element, Insets, Layer, Length, LiveHandle, Placement, Pointer
 pub use published::PublishedUi;
 pub use runtime::{Capture, Effects, Mount, PluginUi, UiRuntime, ViewCx};
 pub use streamed::StreamedUi;
+
+/// A frame of output for the terminal `content` a plugin drives
+/// ([`Element::terminal`]): publish it on the plugin's
+/// [`terminal_output_kind`](bmux_plugin::surface::terminal_output_kind)
+/// stream. `data` is what the terminal's program would write to its tty.
+#[must_use]
+pub fn terminal_output(content: switchy_uuid::Uuid, data: impl Into<Vec<u8>>) -> Vec<u8> {
+    let frame = bmux_plugin::surface::TerminalBytes {
+        content,
+        data: data.into(),
+    };
+    // A frame is plain data: encoding it cannot fail.
+    bmux_plugin_sdk::encode_service_message(&frame).unwrap_or_default()
+}
 
 #[cfg(test)]
 mod tests;

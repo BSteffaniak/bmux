@@ -10,6 +10,7 @@ use std::sync::{Arc, RwLock};
 pub type AttachCompanionCallback = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 /// Registry selection supplied by the invoking presentation runtime.
+#[derive(Clone)]
 pub struct AttachPresentationResources {
     pub layouts: Arc<crate::layout::PluginLayoutRegistry>,
     pub allocations: Arc<crate::layout::AllocationRegistry>,

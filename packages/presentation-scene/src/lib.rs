@@ -14,7 +14,7 @@ pub mod theme;
 
 pub use interaction::{RenderStylePatch, StateStyle, restyled_within};
 pub use paint::{
-    BorderGlyphs, ContentEmbed, ExtensionRect, RenderCell, RenderColor, RenderDamage,
+    BorderGlyphs, ContentEmbed, EmbedSource, ExtensionRect, RenderCell, RenderColor, RenderDamage,
     RenderExtensionLayer, RenderLayerItem, RenderLayerScene, RenderLayerSceneBuilder,
     RenderNamedColor, RenderOp, RenderOpBatchBuilder, RenderSceneItem, RenderSceneItemKey,
     RenderStyle, RenderTextSpan, RenderUnderCell, TerminalGraphicFill, TerminalGraphicOverlay,

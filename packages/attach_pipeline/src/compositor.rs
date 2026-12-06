@@ -362,7 +362,7 @@ pub fn resolve_plugin_surface_rects<S: std::borrow::Borrow<PluginSurface>>(
 /// Live content a plugin surface embeds ([`bmux_plugin::ContentEmbed`]), placed
 /// on the screen: shown by a scene surface of its own, stacked just above the
 /// surface that embeds it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacedEmbed {
     /// The scene surface showing the content: stable for one embedding
     /// surface and item key, so moving an embed is not a new surface.
@@ -374,6 +374,10 @@ pub struct PlacedEmbed {
     pub z: i32,
     /// The content takes input as a pane does.
     pub interactive: bool,
+    /// Where the content comes from.
+    pub source: bmux_plugin::EmbedSource,
+    /// The plugin that embeds it (and drives it, for a terminal it drives).
+    pub owner: String,
 }
 
 /// Where the embeds of `surfaces` show, given each surface's resolved rect
@@ -426,6 +430,8 @@ pub fn place_embeds<S: std::borrow::Borrow<PluginSurface>>(
                 layer: surface.layer,
                 z: surface.z.saturating_add(1),
                 interactive: embed.interactive,
+                source: embed.source,
+                owner: surface.id.owner_plugin_id.clone(),
             });
         }
     }
@@ -4828,6 +4834,7 @@ mod tests {
                     rect: *rect,
                     content: *content,
                     interactive: false,
+                    source: bmux_plugin::EmbedSource::Pane,
                 }),
             })
             .collect();
@@ -4911,6 +4918,8 @@ mod tests {
             layer: 0,
             z: 1,
             interactive: false,
+            source: bmux_plugin::EmbedSource::Pane,
+            owner: "test".to_owned(),
         };
         inject_embeds(
             &mut scene,

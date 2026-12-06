@@ -25,41 +25,41 @@ class Counter:
 run(Counter(), layout=split("right", 22))
 ```
 
-The runtime publishes the UI as a presentation stream: the whole UI when an
-attach client joins or asks for it, then only what changed, as service-codec
-frames. Input arrives as invocations of the plugin's `presentation-input`
-service: a click on an element with `on_click` becomes its message; keys reach
-an element with `on_key(key) -> msg` once a click focused it (or the app's own
-`key(key)`); wheel steps reach `on_scroll(delta) -> msg`. Attach clients also
-send the space they allocate the UI, which it is then drawn at. `embed(pane,
-width, height, interactive=False)` shows a terminal; an app with
-`embed_resized(pane, width, height) -> msg` hears when one is laid out at a new
-size.
+The runtime describes the UI (`bmux_plugin_ui::described::Description`, on
+`<plugin id>/ui`) whenever it changes or an attach client asks for it; attach
+clients lay it out, paint it and take its input with the Rust UI runtime, so
+the element set is defined once, there. Handlers fire back as events: a click
+on an element with `on_click` becomes its message; keys reach an element with
+`on_key(key) -> msg` once a click focused it (or the app's own `key(key)`);
+wheel steps reach `on_scroll(delta) -> msg`. `embed(pane, width, height,
+interactive=False)` shows a pane; `terminal(id, width, height)` shows a
+terminal the plugin drives itself with `Runtime.write_terminal(id, data)` (an
+app with `redraw_terminals(runtime)` redraws them when a client joins, and
+`terminal_input(id, data)` takes keys typed into interactive ones). An app
+with `embed_resized(content, width, height) -> msg` hears when an embed is
+laid out at a new size. Sizes are cells or `"fill"`.
 
-The plugin's manifest declares the long-running process, the stream and the
-input service (see `examples/process-plugin-python-ui/plugin.toml`):
+The plugin's manifest declares the long-running process and the stream (see
+`examples/process-plugin-python-ui/plugin.toml`):
 
 ```toml
 runtime                   = "process"
 process_persistent_worker = true
-provided_capabilities     = ["<plugin id>.input"]
 
 [[event_publications]]
 delivery                     = "stream"
 forward_to_streaming_clients = true
-kind                         = "<plugin id>/presentation-stream"
-
-[[services]]
-capability   = "<plugin id>.input"
-interface_id = "presentation-input"
-kind         = "command"
+kind                         = "<plugin id>/ui"
 ```
+
+A plugin with terminals also declares `<plugin id>/terminal-output` the same
+way.
 
 Ship the `bmux_ui` directory next to the plugin's script. Change the app from
 another thread (a timer, data arriving) with `Runtime.update(change)`, which
-publishes what changed.
+publishes the UI if it changed.
 
 Modules: `codec` (the bmux service codec, typed-stable mode), `protocol` (the
-process plugin protocol), `ui` (elements, the streamed runtime, the event
-loop). Tests: `python3 -m unittest tests/test_frames.py` here; `tests/fixtures`
-holds frames the Rust side decodes in its own tests.
+process plugin protocol), `ui` (elements, the description, the event loop).
+Tests: `python3 -m unittest tests/test_description.py` here; `tests/fixtures`
+holds what the Rust side decodes and runs in its own tests.

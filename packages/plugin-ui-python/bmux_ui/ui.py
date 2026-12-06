@@ -1,9 +1,10 @@
 """Declarative attach UI for Python plugins, in the shape of `bmux_plugin_ui`.
 
 An app has a ``view()`` that returns elements and an ``update(msg)`` that
-changes its state. The runtime paints the view, publishes the whole UI when
-an attach client asks for it and only what changed otherwise, and turns
-clicks on elements into the app's messages::
+changes its state. The runtime describes the view to attach clients, which lay
+it out, paint it and take its input with the Rust runtime (`bmux_plugin_ui`'s
+``described`` module: the element set is defined there, once); handlers that
+fire come back here as the app's messages::
 
     class Counter:
         def __init__(self):
@@ -27,13 +28,12 @@ import os
 import sys
 import threading
 import time
-import unicodedata
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from . import protocol
-from .codec import I16, I32, U8, U16, U64, Some, Uuid, Variant, decode, encode
+from .codec import I32, U8, U16, Some, Uuid, Variant, decode, encode
 
 # ── Styles and colors ──────────────────────────────────────────────────────
 
@@ -80,10 +80,10 @@ class Style:
 
 @dataclass
 class Element:
-    kind: str
-    content: str = ""
-    style: Style = field(default_factory=Style)
-    children: list[Element] = field(default_factory=list)
+    """One element: its kind's fields (``kind`` is a ``NodeKind`` variant of
+    ``bmux_plugin_ui::described``), sizes and handlers."""
+
+    kind: Variant
     on_click: Any = None
     # ``on_key(key) -> msg | None``: the element takes keyboard focus on a
     # click and gets the keys pressed while it has it.
@@ -91,13 +91,10 @@ class Element:
     # ``on_scroll(delta) -> msg | None``: wheel steps over the element.
     on_scroll: Callable[[int], Any] | None = None
     key: str | None = None
-    width: int | None = None
-    height: int | None = None
-    pane: uuid.UUID | None = None
-    interactive: bool = False
-
-
-Handlers = dict  # on_click, on_key and on_scroll, as given
+    width: int | str | None = None
+    height: int | str | None = None
+    padding: tuple[int, int, int, int] | None = None
+    background: Style | None = None
 
 
 def text(
@@ -110,47 +107,39 @@ def text(
     key: str | None = None,
 ) -> Element:
     """One line of text; with ``on_click``, clicking it sends that message."""
-    return Element(
-        "text", content, style or Style(), on_click=on_click, on_key=on_key, on_scroll=on_scroll, key=key
-    )
+    kind = Variant("Text", fields={"text": content, "style": (style or Style()).encoded()})
+    return Element(kind, on_click=on_click, on_key=on_key, on_scroll=on_scroll, key=key)
 
 
-def row(
-    children: list[Element],
-    *,
-    on_click: Any = None,
-    on_key: Callable[[str], Any] | None = None,
-    on_scroll: Callable[[int], Any] | None = None,
-    key: str | None = None,
-) -> Element:
-    """Children left to right."""
-    return Element(
-        "row", children=children, on_click=on_click, on_key=on_key, on_scroll=on_scroll, key=key
-    )
+def _container(name: str, children: list[Element], **handlers: Any) -> Element:
+    return Element(Variant(name, children), **handlers)
 
 
-def column(
-    children: list[Element],
-    *,
-    on_click: Any = None,
-    on_key: Callable[[str], Any] | None = None,
-    on_scroll: Callable[[int], Any] | None = None,
-    key: str | None = None,
-) -> Element:
-    """Children top to bottom."""
-    return Element(
-        "column", children=children, on_click=on_click, on_key=on_key, on_scroll=on_scroll, key=key
-    )
+def row(children: list[Element], **handlers: Any) -> Element:
+    """Children left to right. Takes ``on_click``, ``on_key``, ``on_scroll``,
+    ``key``, ``width``, ``height``, ``padding`` and ``background``."""
+    return _container("Row", children, **handlers)
 
 
-def spacer(width: int) -> Element:
-    return Element("text", " " * width)
+def column(children: list[Element], **handlers: Any) -> Element:
+    """Children top to bottom (the same options as ``row``)."""
+    return _container("Column", children, **handlers)
+
+
+def stack(children: list[Element], **handlers: Any) -> Element:
+    """Children over each other, later ones on top."""
+    return _container("Stack", children, **handlers)
+
+
+def spacer(width: int | str = "fill") -> Element:
+    """Empty space: ``width`` cells, or a share of what is left (``"fill"``)."""
+    return Element(Variant("Empty"), width=width)
 
 
 def embed(
     content: uuid.UUID | str,
-    width: int,
-    height: int,
+    width: int | str,
+    height: int | str,
     *,
     interactive: bool = False,
     key: str | None = None,
@@ -160,36 +149,58 @@ def embed(
     keeps its own size, so whoever runs it sizes it to the element. With
     ``interactive``, a click focuses it and keys reach it (its owner must share
     its input)."""
-    pane = content if isinstance(content, uuid.UUID) else uuid.UUID(content)
-    return Element("embed", key=key, width=width, height=height, pane=pane, interactive=interactive)
+    return _embed(content, "Pane", width, height, interactive, key)
 
 
-def text_width(value: str) -> int:
-    return sum(2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in value)
+def terminal(
+    content: uuid.UUID | str,
+    width: int | str,
+    height: int | str,
+    *,
+    interactive: bool = False,
+    key: str | None = None,
+) -> Element:
+    """A terminal this plugin drives itself: write its output with
+    ``Runtime.write_terminal(content, data)`` and the host emulates it, as it
+    does panes. With ``interactive``, keys typed into it reach the app's
+    ``terminal_input(content, data)``."""
+    return _embed(content, "Output", width, height, interactive, key)
 
 
-def _size(element: Element) -> tuple[int, int]:
-    if element.kind == "text":
-        return text_width(element.content), 1
-    if element.kind == "embed":
-        return element.width or 0, element.height or 0
-    sizes = [_size(child) for child in element.children]
-    if element.kind == "row":
-        return sum(w for w, _ in sizes), max((h for _, h in sizes), default=0)
-    return max((w for w, _ in sizes), default=0), sum(h for _, h in sizes)
+def _embed(content, source, width, height, interactive, key) -> Element:
+    content = content if isinstance(content, uuid.UUID) else uuid.UUID(content)
+    kind = Variant(
+        "Embed",
+        fields={"content": Uuid(content.bytes), "interactive": interactive, "source": Variant(source)},
+    )
+    return Element(kind, key=key, width=width, height=height)
 
 
-@dataclass
-class Painted:
-    """Items keyed by element path (in paint order) and clickable regions."""
-
-    items: list[tuple[str, Variant]] = field(default_factory=list)
-    regions: list[tuple[str, tuple[int, int, int, int], Handlers]] = field(default_factory=list)
+# ── Describing a view ──────────────────────────────────────────────────────
 
 
-def _paint(element: Element, x: int, y: int, width: int, path: str, out: Painted) -> None:
-    w, h = _size(element)
-    handlers = {
+def _size(size: int | str | None) -> Any:
+    if size is None:
+        return None
+    if size == "fill":
+        return Some(Variant("Fill"))
+    return Some(Variant("Cells", U16(size)))
+
+
+def _node(element: Element, path: str, handlers: dict[str, dict]) -> dict:
+    """``element`` as a ``Node``; its handlers are kept in ``handlers`` under
+    the node's id (its key, or its path in the view)."""
+    kind = element.kind
+    if kind.name in ("Row", "Column", "Stack"):
+        kind = Variant(
+            kind.name,
+            [
+                _node(child, f"{path}/{child.key if child.key is not None else index}", handlers)
+                for index, child in enumerate(kind.value)
+            ],
+        )
+    node_id = element.key if element.key is not None else (path or "/")
+    own = {
         name: handler
         for name, handler in (
             ("click", element.on_click),
@@ -198,41 +209,22 @@ def _paint(element: Element, x: int, y: int, width: int, path: str, out: Painted
         )
         if handler is not None
     }
-    if handlers:
-        out.regions.append((path, (x, y, max(width, w), h), handlers))
-    if element.kind == "embed":
-        rect = {"x": U16(x), "y": U16(y), "w": U16(w), "h": U16(h)}
-        fields = {"rect": rect, "content": Uuid(element.pane.bytes)}
-        if element.interactive:
-            fields["interactive"] = True
-        out.items.append((f"{path}#embed", Variant("Embed", fields)))
-        return
-    if element.kind == "text":
-        if element.content:
-            run = Variant(
-                "TextRun",
-                fields={
-                    "x": U16(x),
-                    "y": U16(y),
-                    "text": element.content,
-                    "style": element.style.encoded(),
-                },
-            )
-            out.items.append((f"{path}#0", Variant("Op", run)))
-        return
-    offset = 0
-    for index, child in enumerate(element.children):
-        child_path = f"{path}/{child.key if child.key is not None else index}"
-        cw, ch = _size(child)
-        if element.kind == "row":
-            _paint(child, x + offset, y, cw, child_path, out)
-            offset += cw
-        else:
-            _paint(child, x, y + offset, width, child_path, out)
-            offset += ch
-
-
-# ── Layout ─────────────────────────────────────────────────────────────────
+    if own:
+        handlers[node_id] = own
+    padding = element.padding
+    return {
+        "kind": kind,
+        "id": Some(node_id) if own or element.key is not None else None,
+        "width": _size(element.width),
+        "height": _size(element.height),
+        "padding": None
+        if padding is None
+        else Some(dict(zip(("top", "right", "bottom", "left"), map(U16, padding)))),
+        "background": None if element.background is None else Some(element.background.encoded()),
+        "click": "click" in own,
+        "keys": "key" in own,
+        "scroll": "scroll" in own,
+    }
 
 
 def split(edge: str, cells: int, *, order: int = 0) -> dict:
@@ -241,197 +233,73 @@ def split(edge: str, cells: int, *, order: int = 0) -> dict:
     return {"edge": edge.capitalize(), "cells": cells, "order": order}
 
 
-# ── The streamed runtime ───────────────────────────────────────────────────
+class DescribedUi:
+    """An app described to attach clients: ``Description`` frames to publish
+    on ``<plugin id>/ui``, and the handler firings they send back."""
 
-
-class StreamedUi:
-    """An app published as a presentation stream: frames to publish on
-    ``<plugin id>/presentation-stream``."""
-
-    def __init__(
-        self, app: Any, plugin_id: str, surface: str, layout: dict, *, epoch: int | None = None
-    ) -> None:
+    def __init__(self, app: Any, plugin_id: str, surface: str, layout: dict) -> None:
         self.app = app
         self.plugin_id = plugin_id
         self.surface = surface
         self.layout = layout
-        # New each run, so clients that followed an earlier run start again.
-        self.epoch = time.time_ns() if epoch is None else epoch
-        self.sequence = 0
-        self.items: dict[str, dict] = {}
-        self.regions: list = []
-        self.handlers: dict[str, Handlers] = {}
-        # The space the host allocated, once it says (``allocation`` events).
-        self.size: tuple[int, int] | None = None
-        # Each embedded pane's size as last laid out.
-        self.embed_sizes: dict[uuid.UUID, tuple[int, int]] = {}
-        self.endpoint = {
-            "capability": f"{plugin_id}.input",
-            "interface_id": "presentation-input",
-            "operation": "handle-input",
-        }
+        self.handlers: dict[str, dict] = {}
+        self.sent: bytes | None = None
 
-    def _layout_id(self) -> dict:
-        return {"owner_plugin_id": self.plugin_id, "local_id": self.surface}
-
-    def _layouts(self) -> list:
-        return [
-            {
-                "id": self._layout_id(),
-                "order": I32(self.layout["order"]),
-                "operation": Variant(
-                    "Split",
-                    fields={
-                        "edge": Variant(self.layout["edge"]),
-                        "extent": Variant("Cells", U16(self.layout["cells"])),
-                    },
-                ),
-            }
-        ]
-
-    def _render(self) -> tuple[dict[str, dict], list]:
-        painted = Painted()
-        natural, _ = _size(view := self.app.view())
-        width = self.size[0] if self.size else max(natural, self.layout["cells"])
-        _paint(view, 0, 0, width, "", painted)
-        # Embedded panes laid out at a new size: the app resizes what shows them.
-        sizes = {
-            uuid.UUID(bytes=item.value["content"].raw): (
-                int(item.value["rect"]["w"]),
-                int(item.value["rect"]["h"]),
-            )
-            for _, item in painted.items
-            if item.name == "Embed"
-        }
-        resized = [(pane, size) for pane, size in sizes.items() if self.embed_sizes.get(pane) != size]
-        self.embed_sizes = sizes
-        on_resize = getattr(self.app, "embed_resized", None)
-        messages = [on_resize(pane, *size) for pane, size in resized] if on_resize else []
-        messages = [msg for msg in messages if msg is not None]
-        if messages:
-            for msg in messages:
-                self.app.update(msg)
-            return self._render()
-        items = {
-            f"{order:06}{key}": {
-                "key": f"{order:06}{key}",
-                "z": I16(0),
-                "item": item,
-            }
-            for order, (key, item) in enumerate(painted.items)
-        }
-        self.handlers = {path or "/": handlers for path, _, handlers in painted.regions}
-        regions = [
-            {
-                "local_id": path or "/",
-                "rect": {"x": U16(x), "y": U16(y), "w": U16(w), "h": U16(h)},
-                "focusable": "key" in handlers,
-                "cursor": Variant("Pointer" if "click" in handlers else "Default"),
-                "endpoint": Some(self.endpoint),
-                "key": None,
-            }
-            for path, (x, y, w, h), handlers in painted.regions
-        ]
-        return items, regions
-
-    def _frame(self, body: Variant) -> bytes:
-        self.sequence += 1
-        return encode({"epoch": U64(self.epoch), "sequence": U64(self.sequence), "body": body})
-
-    def snapshot(self) -> bytes:
-        """The whole UI: what a joining client starts from."""
-        self.items, self.regions = self._render()
-        revision = U64(self.sequence + 1)
-        surface = {
-            "id": {
-                "owner_plugin_id": self.plugin_id,
-                "local_id": self.surface,
-                "retained_id": Uuid(
-                    uuid.uuid5(uuid.NAMESPACE_URL, f"bmux:{self.plugin_id}/{self.surface}").bytes
-                ),
-            },
-            "revision": revision,
-            "target": Variant("Layout", self._layout_id()),
-            "interactive_regions": self.regions,
-            "accepts_input": True,
-            "opaque": True,
-            "items": list(self.items.values()),
-        }
-        return self._frame(
-            Variant(
-                "Snapshot",
-                {
-                    "revision": revision,
-                    "layouts": self._layouts(),
-                    "surfaces": [surface],
-                    # Where the host sends the space it allocates.
-                    "input": Some(self.endpoint),
+    def _layout(self) -> dict:
+        return {
+            "id": {"owner_plugin_id": self.plugin_id, "local_id": self.surface},
+            "order": I32(self.layout["order"]),
+            "operation": Variant(
+                "Split",
+                fields={
+                    "edge": Variant(self.layout["edge"]),
+                    "extent": Variant("Cells", U16(self.layout["cells"])),
                 },
-            )
-        )
-
-    def changes(self) -> bytes | None:
-        """What changed since the last frame, or ``None``."""
-        items, regions = self._render()
-        changes = [Variant("Remove", key) for key in self.items if key not in items]
-        changes += [Variant("Upsert", item) for key, item in items.items() if self.items.get(key) != item]
-        regions_changed = regions != self.regions
-        self.items, self.regions = items, regions
-        if not changes and not regions_changed:
-            return None
-        patch = {
-            "local_id": self.surface,
-            "ops": None,
-            "items": changes,
-            "interactive_regions": Some(regions) if regions_changed else None,
-            "metadata": None,
-            "visible": None,
+            ),
         }
-        return self._frame(
-            Variant(
-                "Changes",
-                fields={"layouts": None, "publication": {"changes": [Variant("Patch", patch)]}},
-            )
-        )
 
-    def input(self, event: dict) -> tuple[dict, bytes | None]:
-        """An input event the host forwarded: the ``AttachInputResult`` to
-        answer with, and the frame to publish when the UI changed."""
-        target = event.get("target") or {}
-        region = target.get("region") if isinstance(target, dict) else None
-        handlers = self.handlers.get(region, {})
-        kind, phase = event.get("event_kind"), event.get("phase")
-        allocation = event.get("allocation")
-        msg = None
-        if allocation:
-            # The host gave the UI this space: draw at it.
-            self.size = (allocation["w"], allocation["h"])
-            result = {
-                "consumed": True,
-                "capture_pointer": False,
-                "capture_keyboard": [],
-                "release_capture": False,
-                "dirty": False,
-            }
-            return result, self.changes()
-        if kind == "pointer" and phase == "down":
-            msg = handlers.get("click")
-        elif kind == "pointer" and phase == "wheel" and "scroll" in handlers:
-            msg = handlers["scroll"](event.get("wheel_delta", 0))
-        elif kind == "key" and phase in ("press", "repeat") and event.get("key"):
+    def description(self) -> bytes:
+        """The whole UI, as it is now."""
+        handlers: dict[str, dict] = {}
+        root = _node(self.app.view(), "", handlers)
+        self.handlers = handlers
+        self.sent = encode(
+            {"layout": self._layout(), "root": root, "keys": hasattr(self.app, "key")}
+        )
+        return self.sent
+
+    def changed(self) -> bytes | None:
+        """The UI if it changed since it was last described, or ``None``."""
+        previous = self.sent
+        current = self.description()
+        return None if current == previous else current
+
+    def message(self, fired: Variant) -> Any:
+        """The app's message for a handler firing (a ``DescribedInput``)."""
+        fields = fired.fields or {}
+        handlers = self.handlers.get(fields.get("id") or "", {})
+        if fired.name == "Click":
+            return handlers.get("click")
+        if fired.name == "Key":
             on_key = handlers.get("key") or getattr(self.app, "key", None)
-            msg = on_key(event["key"]) if on_key else None
-        result = {
-            "consumed": msg is not None,
-            "capture_pointer": False,
-            "capture_keyboard": [],
-            "release_capture": False,
-            "dirty": False,
-        }
+            return on_key(fields["key"]) if on_key else None
+        if fired.name == "Scroll":
+            on_scroll = handlers.get("scroll")
+            return on_scroll(fields["delta"]) if on_scroll else None
+        if fired.name == "EmbedResized":
+            on_resize = getattr(self.app, "embed_resized", None)
+            content = uuid.UUID(bytes=bytes(fields["content"]))
+            return on_resize(content, fields["width"], fields["height"]) if on_resize else None
+        return None
+
+    def input(self, payload: bytes) -> bytes | None:
+        """A handler firing an attach client sent: the description to publish
+        when the app changed."""
+        msg = self.message(decode(payload))
         if msg is None:
-            return result, None
+            return None
         self.app.update(msg)
-        return result, self.changes()
+        return self.changed()
 
 
 # ── The event loop ─────────────────────────────────────────────────────────
@@ -445,14 +313,15 @@ class Runtime:
 
     def __init__(self, app: Any, layout: dict, *, surface: str = "main") -> None:
         self.plugin_id = os.environ.get("BMUX_PLUGIN_ID", "example.python-ui")
-        self.ui = StreamedUi(app, self.plugin_id, surface, layout)
-        self.stream_kind = f"{self.plugin_id}/presentation-stream"
+        self.ui = DescribedUi(app, self.plugin_id, surface, layout)
+        self.stream_kind = f"{self.plugin_id}/ui"
+        self.terminal_kind = f"{self.plugin_id}/terminal-output"
         self._stdout = sys.stdout.buffer
         self._lock = threading.Lock()
 
-    def _publish(self, frame: bytes | None) -> None:
+    def _publish(self, kind: str, frame: bytes | None) -> None:
         if frame is not None:
-            self._write(protocol.publish(self.stream_kind, frame))
+            self._write(protocol.publish(kind, frame))
 
     def _write(self, payload: bytes) -> None:
         with self._lock:
@@ -460,11 +329,17 @@ class Runtime:
 
     def update(self, change: Callable[[Any], None]) -> None:
         """Change the app from another thread (a timer, data arriving) and
-        publish what changed."""
+        publish the UI if it changed."""
         with self._lock:
             change(self.ui.app)
-            frame = self.ui.changes()
-        self._publish(frame)
+            frame = self.ui.changed()
+        self._publish(self.stream_kind, frame)
+
+    def write_terminal(self, content: uuid.UUID, data: bytes) -> None:
+        """Output for the ``terminal(content, ...)`` this plugin drives: what
+        its program would write to a tty. Publish ``terminal-output``."""
+        frame = encode({"content": Uuid(content.bytes), "data": data})
+        self._publish(self.terminal_kind, frame)
 
     def serve(self) -> int:
         stdin = sys.stdin.buffer
@@ -483,23 +358,30 @@ class Runtime:
         if name == "Lifecycle":
             if fields.get("symbol") == self.ACTIVATE:
                 with self._lock:
-                    frame = self.ui.snapshot()
-                self._publish(frame)
+                    frame = self.ui.description()
+                self._publish(self.stream_kind, frame)
             self._write(protocol.lifecycle_response(invocation_id))
         elif name == "Event":
-            kind = fields.get("event", {}).get("kind", "")
+            event = fields.get("event", {})
+            kind = event.get("kind", "")
             if kind == f"{self.stream_kind}/resync":
                 with self._lock:
-                    frame = self.ui.snapshot()
-                self._publish(frame)
+                    frame = self.ui.description()
+                self._publish(self.stream_kind, frame)
+            elif kind == f"{self.stream_kind}/input":
+                with self._lock:
+                    frame = self.ui.input(bytes(event.get("payload") or []))
+                self._publish(self.stream_kind, frame)
+            elif kind == f"{self.terminal_kind}/resync":
+                redraw = getattr(self.ui.app, "redraw_terminals", None)
+                if redraw:
+                    redraw(self)
+            elif kind == f"{self.terminal_kind}/input":
+                typed = decode(bytes(event.get("payload") or []))
+                on_input = getattr(self.ui.app, "terminal_input", None)
+                if on_input:
+                    on_input(uuid.UUID(bytes=bytes(typed["content"])), bytes(typed["data"]))
             self._write(protocol.event_response(invocation_id))
-        elif name == "Service":
-            request = fields["context"]["request"]
-            event = decode(request["payload"])
-            with self._lock:
-                result, frame = self.ui.input(event)
-            self._publish(frame)
-            self._write(protocol.service_response(invocation_id, encode(result)))
         else:
             self._write(protocol.command_response(invocation_id))
 

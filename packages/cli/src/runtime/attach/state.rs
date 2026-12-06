@@ -971,6 +971,8 @@ pub struct AttachViewState {
     /// The interactive embedded content that has keyboard focus, which this
     /// client shows as its focused pane (the server's focus is unchanged).
     pub embed_focus: Option<Uuid>,
+    /// Terminals plugins drive, followed for the embeds that show them.
+    pub terminal_outputs: super::terminal_outputs::TerminalOutputs,
     /// Each plugin surface as last lowered, kept while its published surface,
     /// placement and the viewport are unchanged: reconciling the root surfaces
     /// re-lowers only the ones that changed.
@@ -1543,6 +1545,7 @@ impl AttachViewState {
             retained_plugin_surface_ids: BTreeSet::new(),
             embeds: Vec::new(),
             embed_focus: None,
+            terminal_outputs: super::terminal_outputs::TerminalOutputs::default(),
             plugin_lowering: std::sync::Mutex::default(),
             clicks: ClickCounter::default(),
             theme: bmux_presentation_scene::ThemeColors::default(),

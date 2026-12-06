@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use bmux_plugin::surface::{PluginSurfaceCursor, PluginSurfaceRegion, PluginSurfaceRegionStates};
 use bmux_plugin::{
-    AttachPointerButton, AttachPointerPhase, ContentEmbed, ExtensionRect, RenderLayerItem,
-    RenderOp, RenderStyle, RenderTextSpan,
+    AttachPointerButton, AttachPointerPhase, ContentEmbed, EmbedSource, ExtensionRect,
+    RenderLayerItem, RenderOp, RenderStyle, RenderTextSpan,
 };
 use bmux_presentation_scene::scene::{Align, Anchor, OverlayArea, Side};
 use bmux_presentation_scene::{StateStyle, clip_render_text_run_to_rect, render_text_width_u16};
@@ -326,6 +326,7 @@ enum Kind<Msg> {
     Embed {
         content: switchy_uuid::Uuid,
         interactive: bool,
+        source: EmbedSource,
     },
     Lazy {
         deps: u64,
@@ -439,6 +440,23 @@ impl<Msg> Element<Msg> {
         Self::of(Kind::Embed {
             content,
             interactive: false,
+            source: EmbedSource::Pane,
+        })
+    }
+
+    /// A terminal this plugin drives itself, shown in the element's cells:
+    /// the plugin publishes the terminal's output as it would write it to a
+    /// tty ([`crate::terminal_output`] frames on its
+    /// `<plugin id>/terminal-output` stream) and the host emulates it, with
+    /// colors, cursor and scrollback, as it emulates panes. `content` names
+    /// it among the plugin's terminals. With [`Self::interactive`], the keys
+    /// typed into it come back on `<plugin id>/terminal-output/input`.
+    #[must_use]
+    pub fn terminal(content: switchy_uuid::Uuid) -> Self {
+        Self::of(Kind::Embed {
+            content,
+            interactive: false,
+            source: EmbedSource::Output,
         })
     }
 
@@ -1022,12 +1040,14 @@ impl<Msg: Clone> Element<Msg> {
             Kind::Embed {
                 content,
                 interactive,
+                source,
             } => out.items.push((
                 format!("{path}#embed"),
                 RenderLayerItem::Embed(ContentEmbed {
                     rect: inner,
                     content,
                     interactive,
+                    source,
                 }),
             )),
             Kind::Canvas(ops) => {

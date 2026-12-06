@@ -806,6 +806,7 @@ fn an_embed_publishes_where_it_is_laid_out_and_moves_by_patch() {
             rect: ExtensionRect::new(0, 1, 20, 4),
             content,
             interactive: false,
+            source: bmux_plugin::EmbedSource::Pane,
         }]
     );
     let publication = ui.send(());
@@ -899,5 +900,83 @@ fn an_allocation_event_draws_the_ui_at_the_space_it_was_given() {
     assert!(
         ui.input(&event).1.is_empty(),
         "the same space changes nothing"
+    );
+}
+
+/// The description the Python SDK publishes (its test writes the fixture)
+/// runs as a Rust UI: laid out, painted and hit-tested here, and a click
+/// fires the handler the Python app named, as the Python SDK reads it.
+#[test]
+fn a_python_description_runs_as_a_rust_ui() {
+    use crate::described::{DescribedInput, DescribedUi, Description};
+    let description: Description = bmux_plugin_sdk::decode_service_message(include_bytes!(
+        "../../plugin-ui-python/tests/fixtures/description.bin"
+    ))
+    .expect("a description");
+    assert_eq!(description.layout.id.local_id, "main");
+    let fired = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = fired.clone();
+    let mut app = DescribedUi::with_sink(Arc::new(move |input| sink.lock().unwrap().push(input)));
+    assert!(app.describe(description.clone()));
+    assert!(
+        !app.describe(description),
+        "an unchanged description is no change"
+    );
+    let mut ui = UiRuntime::new(
+        app,
+        Mount::new(
+            "example.python-ui",
+            "main",
+            PluginSurfaceTarget::Explicit(ExtensionRect::new(0, 0, 20, 6)),
+        ),
+    );
+    let registry = PluginSurfaceRegistry::new(8);
+    registry.apply("example.python-ui", ui.render()).unwrap();
+    let surface = registry.surface_arcs()[0].clone();
+    assert!(surface.items.iter().any(|item| matches!(
+        &item.item,
+        bmux_plugin::RenderLayerItem::Op(RenderOp::TextRun { text, y: 0, .. }) if text == " clicked 0 "
+    )));
+    assert!(surface.items.iter().any(|item| matches!(
+        &item.item,
+        bmux_plugin::RenderLayerItem::Embed(embed)
+            if embed.content == switchy_uuid::Uuid::from_u128(42)
+                && embed.rect == ExtensionRect::new(0, 2, 20, 3)
+    )));
+    assert!(
+        surface
+            .interactive_regions
+            .iter()
+            .any(|region| region.local_id == "/1")
+    );
+    let click = AttachInputEvent {
+        target: Some(AttachInputTarget {
+            surface: "main".to_owned(),
+            region: "/1".to_owned(),
+            revision: 1,
+            key: None,
+        }),
+        ..click("/1", 1)
+    };
+    assert!(ui.input(&click).0.consumed);
+    let fired = fired.lock().unwrap().clone();
+    // Laying the embed out told the app its size; the click fired after.
+    assert_eq!(
+        fired,
+        [
+            DescribedInput::EmbedResized {
+                content: switchy_uuid::Uuid::from_u128(42),
+                width: 20,
+                height: 3
+            },
+            DescribedInput::Click {
+                id: "/1".to_owned()
+            }
+        ]
+    );
+    assert_eq!(
+        bmux_plugin_sdk::encode_service_message(&fired[1]).unwrap(),
+        include_bytes!("../../plugin-ui-python/tests/fixtures/click.bin"),
+        "the Python SDK reads what fired"
     );
 }

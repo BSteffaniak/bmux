@@ -6,7 +6,6 @@ runtime    = "process"
 version    = "0.1.0"
 # One long-running process: it keeps its state and publishes on its own.
 process_persistent_worker = true
-provided_capabilities = ["example.python-ui.input"]
 
 [plugin_api]
 minimum = "1.0"
@@ -14,14 +13,9 @@ minimum = "1.0"
 [native_abi]
 minimum = "1.0"
 
-# The UI: ordered frames forwarded to every attach client.
+# The UI, described to every attach client, which runs it; its handlers fire
+# back as `example.python-ui/ui/input` events.
 [[event_publications]]
 delivery                     = "stream"
 forward_to_streaming_clients = true
-kind                         = "example.python-ui/presentation-stream"
-
-# Input on the UI's regions arrives as invocations of this service.
-[[services]]
-capability   = "example.python-ui.input"
-interface_id = "presentation-input"
-kind         = "command"
+kind                         = "example.python-ui/ui"

@@ -194,7 +194,7 @@ impl PluginUi for HelpView {
                 Element::empty()
                     .id(HELP)
                     .focusable()
-                    .on_key(HelpView::key)
+                    .on_key(Self::key)
                     .on_scroll(|delta| HelpMsg::Scroll(isize::from(delta))),
             ]),
         )
@@ -322,6 +322,7 @@ impl HostViews {
 
     /// Help's scroll position.
     #[must_use]
+    #[cfg(any(test, feature = "bundled-plugin-playbook"))]
     pub fn help_scroll(&self) -> usize {
         self.help()
             .and_then(|help| help.read(|view| view.scroll))
@@ -363,7 +364,7 @@ impl HostViews {
                 if changed {
                     lines.clone_into(&mut view.lines);
                     view.geometry = Some(geometry);
-                    view.theme = theme.clone();
+                    view.theme = *theme;
                     let visible = view.visible_rows();
                     view.scroll = view.scroll.min(view.lines.len().saturating_sub(visible));
                 }
@@ -387,6 +388,7 @@ impl HostViews {
         self.help_focus_pending = false;
     }
 
+    #[cfg(any(test, feature = "bundled-plugin-playbook"))]
     /// Run `key` (a key name) through help as its focused region would:
     /// whether help took it.
     pub fn help_key(&self, key: &str) -> bool {

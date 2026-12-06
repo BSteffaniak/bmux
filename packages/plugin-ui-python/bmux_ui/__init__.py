@@ -4,8 +4,8 @@ See ``bmux_ui.ui`` for the app model (``view``/``update``) and ``run``.
 """
 
 from .ui import (
+    DescribedUi,
     Runtime,
-    StreamedUi,
     Style,
     column,
     embed,
@@ -15,13 +15,15 @@ from .ui import (
     run,
     spacer,
     split,
+    stack,
+    terminal,
     text,
     token,
 )
 
 __all__ = [
+    "DescribedUi",
     "Runtime",
-    "StreamedUi",
     "Style",
     "column",
     "embed",
@@ -31,6 +33,8 @@ __all__ = [
     "run",
     "spacer",
     "split",
+    "stack",
+    "terminal",
     "text",
     "token",
 ]

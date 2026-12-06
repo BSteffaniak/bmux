@@ -5,10 +5,10 @@ A counter panel drawn by a Python plugin with the plugin UI SDK
 changes the state, and `run(...)` serves it.
 
 The plugin runs as one long-running process (`process_persistent_worker =
-true`) and publishes its UI as a presentation stream
-(`example.python-ui/presentation-stream`, `stream` delivery): the whole UI when
-an attach client joins or asks for it, then only what changed. Clicks on its
-regions arrive as invocations of the `presentation-input` service it declares.
+true`) and describes its UI on `example.python-ui/ui` (`stream` delivery).
+Attach clients run the description with the Rust UI runtime; a click on an
+element with `on_click` comes back as an `example.python-ui/ui/input` event,
+the app updates, and the plugin publishes its new description.
 
 See `docs/plugin-ui.md` for the model and `docs/plugins.md` for installing a
 process plugin.

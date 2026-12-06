@@ -6041,6 +6041,7 @@ dependencies = [
  "bmux_plugin_sdk",
  "bmux_presentation_scene",
  "bmux_tui",
+ "serde",
  "serde_json",
  "switchy_uuid",
 ]

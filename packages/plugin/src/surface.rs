@@ -531,6 +531,30 @@ pub fn presentation_resync_kind(plugin_id: &str) -> String {
     format!("{}/resync", presentation_stream_kind(plugin_id))
 }
 
+/// The stream a plugin publishes the output of the terminals it drives on
+/// ([`crate::EmbedSource::Output`] embeds), as [`TerminalBytes`] frames.
+#[must_use]
+pub fn terminal_output_kind(plugin_id: &str) -> String {
+    format!("{plugin_id}/terminal-output")
+}
+
+/// Where attach clients send input for a stream's content (the keys typed
+/// into a terminal a plugin drives), as [`TerminalBytes`] frames.
+#[must_use]
+pub fn stream_input_kind(stream: &str) -> String {
+    format!("{stream}/input")
+}
+
+/// Bytes for one terminal a plugin drives: its output on
+/// [`terminal_output_kind`], or input typed into it on [`stream_input_kind`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TerminalBytes {
+    /// The embedded content the bytes are for.
+    pub content: Uuid,
+    #[serde(with = "bmux_codec::serde_bytes_vec")]
+    pub data: Vec<u8>,
+}
+
 /// One frame of a plugin's presentation stream: the whole presentation, or
 /// only what changed since the frame before it.
 ///
@@ -1984,65 +2008,6 @@ mod tests {
     use super::*;
     use crate::RenderStyle;
 
-    /// What the Python SDK publishes (`packages/plugin-ui-python`, whose
-    /// tests keep these fixtures current) decodes, and a client applying it
-    /// holds the UI: the snapshot is a valid owner snapshot, the changes apply
-    /// on top of it.
-    #[test]
-    fn python_frames_decode_and_apply() {
-        let decode = |bytes: &[u8]| -> PresentationFrame {
-            bmux_plugin_sdk::decode_service_message(bytes).expect("a presentation frame")
-        };
-        let snapshot = decode(include_bytes!(
-            "../../plugin-ui-python/tests/fixtures/snapshot.bin"
-        ));
-        let changes = decode(include_bytes!(
-            "../../plugin-ui-python/tests/fixtures/changes.bin"
-        ));
-        assert_eq!((snapshot.epoch, snapshot.sequence), (7, 1));
-        assert_eq!((changes.epoch, changes.sequence), (7, 2));
-        let PresentationFrameBody::Snapshot(presentation) = snapshot.body else {
-            panic!("a snapshot first");
-        };
-        assert_eq!(presentation.layouts.len(), 1);
-        assert_eq!(
-            presentation
-                .input
-                .as_ref()
-                .map(|input| input.operation.as_str()),
-            Some("handle-input"),
-            "the host sends allocations where input goes"
-        );
-        let registry = PluginSurfaceRegistry::new(8);
-        registry
-            .publish_advancing(
-                "example.python-ui",
-                PluginSurfaceSnapshot {
-                    revision: presentation.revision,
-                    surfaces: presentation.surfaces,
-                },
-            )
-            .expect("the snapshot is a valid owner snapshot");
-        let PresentationFrameBody::Changes { publication, .. } = changes.body else {
-            panic!("changes after the snapshot");
-        };
-        registry
-            .apply("example.python-ui", publication)
-            .expect("the changes apply");
-        let surface = registry.surface_arcs()[0].clone();
-        assert!(surface.items.iter().any(|item| matches!(
-            &item.item,
-            crate::RenderLayerItem::Op(RenderOp::TextRun { text, .. }) if text == " clicked 1 "
-        )));
-        assert_eq!(surface.interactive_regions[0].local_id, "/1");
-        assert!(surface.items.iter().any(|item| matches!(
-            &item.item,
-            crate::RenderLayerItem::Embed(embed)
-                if embed.content == Uuid::from_u128(42)
-                    && embed.rect == ExtensionRect::new(0, 2, 20, 3)
-        )));
-    }
-
     /// Stream frames cross the wire with the service codec, surfaces and their
     /// selection metadata included.
     #[test]
@@ -2348,6 +2313,7 @@ mod tests {
                 rect: ExtensionRect::new(0, 1, 10, 4),
                 content: Uuid::from_u128(9),
                 interactive: false,
+                source: crate::EmbedSource::Pane,
             }),
         };
         let in_pane = PluginSurface::pane(

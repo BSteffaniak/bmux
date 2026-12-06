@@ -115,16 +115,26 @@ frame, asks for a snapshot on `<stream>/resync`, which reaches the plugin as an
 event: answer it with `snapshot()`. Process plugins run long with
 `process_persistent_worker = true` and may publish at any time.
 
-### Python
+### Described UIs: other languages
 
-`packages/plugin-ui-python` (`bmux_ui`) brings the same model to plugins
-written in Python: `view()` and `update(msg)`, elements with `on_click`,
-`run(app, layout=split("right", 22))`, published as a presentation stream;
-`embed(content, width, height)` shows a terminal.
-Elements take `on_click`, `on_key` (a focusable element's keys) and
-`on_scroll`; an app's `embed_resized(pane, width, height)` hears its embeds'
-sizes, and the UI is drawn at the space attach clients allocate it.
-`examples/process-plugin-python-ui` is a complete plugin.
+A plugin that does not link this crate describes its UI as data instead:
+`bmux_plugin_ui::described` defines a `Description` (a layout request and a
+tree of `Node`s, which name the elements of the table below) published on a
+`<plugin id>/ui` stream. Attach clients run each description as a
+`DescribedUi`, a `PluginUi`, so the element set, layout, painting, diffing and
+hit-testing are this crate's alone; a language's SDK builds nodes and handles
+what comes back. A node with an `id` can ask for clicks, keys (it becomes
+focusable) and wheel steps, which fire as `DescribedInput` frames on
+`<plugin id>/ui/input`, delivered to the plugin as events carrying the
+frame's bytes; embeds laid out at a new size fire `EmbedResized`. A client
+that starts following asks for the description on `<plugin id>/ui/resync`.
+
+`packages/plugin-ui-python` (`bmux_ui`) is the Python SDK: `view()` and
+`update(msg)`, `text`, `row`, `column`, `stack`, `spacer`, `embed` and
+`terminal`, with `on_click`, `on_key` and `on_scroll`, served by
+`run(app, layout=split("right", 22))`. An app's `key(key)` takes keys no
+element does, and `embed_resized(content, width, height)` hears its embeds'
+sizes. `examples/process-plugin-python-ui` is a complete plugin.
 
 ## Elements and layout
 
@@ -247,6 +257,16 @@ Element::column(vec![
   may type into it. Otherwise an embed takes no input.
 
 `examples/terminal-panel-plugin` runs `top` in a panel this way.
+
+`Element::terminal(content)` shows a terminal the plugin drives itself, with
+no program session: the plugin publishes what its program would write to a
+tty on its `<plugin id>/terminal-output` stream (declared `stream`), as
+`bmux_plugin_ui::terminal_output(content, bytes)` frames, and each attach
+client emulates it locally, as it emulates panes, sized to the element. A
+client that starts showing it asks for the screen on
+`<plugin id>/terminal-output/resync`: redraw it whole. With `.interactive()`,
+the keys typed into it come back as `TerminalBytes` frames on
+`<plugin id>/terminal-output/input`, delivered to the plugin as events.
 
 ## Editors and the terminal cursor
 

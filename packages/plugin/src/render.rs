@@ -92,7 +92,7 @@ use std::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
 
 pub use bmux_presentation_scene::paint::{
-    BorderGlyphs, ContentEmbed, ExtensionRect, RenderCell, RenderColor, RenderDamage,
+    BorderGlyphs, ContentEmbed, EmbedSource, ExtensionRect, RenderCell, RenderColor, RenderDamage,
     RenderExtensionLayer, RenderLayerItem, RenderLayerScene, RenderLayerSceneBuilder,
     RenderNamedColor, RenderOp, RenderOpBatchBuilder, RenderSceneItem, RenderSceneItemKey,
     RenderStyle, RenderTextSpan, RenderUnderCell, TerminalGraphicFill, TerminalGraphicOverlay,
@@ -243,10 +243,12 @@ pub struct AttachInputEvent {
     pub allocation: Option<ExtensionRect>,
 }
 
-/// An input event, typed. Producers build events from it
-/// ([`AttachInputEvent::of`]) and consumers read events as it
-/// ([`AttachInputEvent::input`]): the wire fields are written and read in
-/// those two places only, so a new kind of input is one variant here.
+/// An input event, typed.
+///
+/// Producers build events from it ([`AttachInputEvent::of`]) and consumers
+/// read events as it ([`AttachInputEvent::input`]): the wire fields are
+/// written and read in those two places only, so a new kind of input is one
+/// variant here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachInput<'a> {
     Pointer(AttachPointerInput),
@@ -417,7 +419,7 @@ impl AttachInputEvent {
 
     /// The pane with focus and the pane under the pointer, as context.
     #[must_use]
-    pub fn panes(
+    pub const fn panes(
         mut self,
         focused: Option<AttachInputPaneContext>,
         hovered: Option<AttachInputPaneContext>,

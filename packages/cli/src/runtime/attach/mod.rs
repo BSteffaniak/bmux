@@ -1,8 +1,10 @@
 pub mod adapters;
 mod committed_source;
 pub mod connection_banner;
+mod described_uis;
 mod device_seal;
 mod display_capture;
+mod embeds;
 pub mod events;
 pub mod frontend_bindings;
 pub mod headless;
@@ -35,5 +37,6 @@ mod scrollback_modes;
 #[cfg(any(test, feature = "bundled-plugin-playbook"))]
 pub mod sim;
 pub mod state;
+mod terminal_outputs;
 mod theme_tokens;
 mod tui_surface;

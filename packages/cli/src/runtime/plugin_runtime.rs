@@ -1115,46 +1115,44 @@ pub(in crate::runtime) fn attach_companions_for_registry(
             companions: host_attach_companions().snapshot(),
             published: Vec::new(),
             streamed: Vec::new(),
+            described: Vec::new(),
         };
     };
     install_enabled_client_adapters(config, registry, paths);
     let enabled = effective_enabled_plugins(config, registry)
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>();
-    let published = registry
-        .iter()
-        .filter(|plugin| enabled.contains(plugin.manifest.id.as_str()))
-        .filter(|plugin| {
-            let kind = bmux_plugin::surface::presentation_event_kind(&plugin.manifest.id);
-            plugin
-                .manifest
-                .event_publications
-                .iter()
-                .any(|publication| {
-                    publication.forward_to_streaming_clients
-                        && publication.delivery == bmux_plugin_sdk::PluginEventDelivery::State
-                        && publication.kind.as_str() == kind
-                })
-        })
-        .map(|plugin| plugin.manifest.id.clone())
-        .collect();
-    let streamed = registry
-        .iter()
-        .filter(|plugin| enabled.contains(plugin.manifest.id.as_str()))
-        .filter(|plugin| {
-            let kind = bmux_plugin::surface::presentation_stream_kind(&plugin.manifest.id);
-            plugin
-                .manifest
-                .event_publications
-                .iter()
-                .any(|publication| {
-                    publication.forward_to_streaming_clients
-                        && publication.delivery == bmux_plugin_sdk::PluginEventDelivery::Stream
-                        && publication.kind.as_str() == kind
-                })
-        })
-        .map(|plugin| plugin.manifest.id.clone())
-        .collect();
+    let declaring = |kind: fn(&str) -> String, delivery| -> Vec<String> {
+        registry
+            .iter()
+            .filter(|plugin| enabled.contains(plugin.manifest.id.as_str()))
+            .filter(|plugin| {
+                let kind = kind(&plugin.manifest.id);
+                plugin
+                    .manifest
+                    .event_publications
+                    .iter()
+                    .any(|publication| {
+                        publication.forward_to_streaming_clients
+                            && publication.delivery == delivery
+                            && publication.kind.as_str() == kind
+                    })
+            })
+            .map(|plugin| plugin.manifest.id.clone())
+            .collect()
+    };
+    let published = declaring(
+        bmux_plugin::surface::presentation_event_kind,
+        bmux_plugin_sdk::PluginEventDelivery::State,
+    );
+    let streamed = declaring(
+        bmux_plugin::surface::presentation_stream_kind,
+        bmux_plugin_sdk::PluginEventDelivery::Stream,
+    );
+    let described = declaring(
+        bmux_plugin_ui::described::ui_description_kind,
+        bmux_plugin_sdk::PluginEventDelivery::Stream,
+    );
     AttachPresentationPlugins {
         companions: host_attach_companions()
             .snapshot()
@@ -1163,6 +1161,7 @@ pub(in crate::runtime) fn attach_companions_for_registry(
             .collect(),
         published,
         streamed,
+        described,
     }
 }
 
@@ -1175,6 +1174,8 @@ pub(in crate::runtime) struct AttachPresentationPlugins {
     /// Enabled plugins that publish a presentation stream
     /// (`<id>/presentation-stream`).
     pub streamed: Vec<String>,
+    /// Enabled plugins that publish a described UI (`<id>/ui`).
+    pub described: Vec<String>,
 }
 
 pub(super) fn validate_enabled_plugins(

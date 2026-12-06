@@ -1,3 +1,7 @@
+use super::embeds::{
+    apply_embed_focus, feed_terminal_outputs, focus_attach_embed, follow_terminal_outputs,
+    is_local_terminal, placed_embeds,
+};
 use bmux_appearance::{RUNTIME_APPEARANCE_STATE_KIND, RuntimeAppearance};
 use bmux_attach_layout_protocol::attach_layout_protocol::{
     AttachLayoutSnapshot, AttachSurfaceSummary, STATE_KIND as ATTACH_LAYOUT_STATE_KIND,
@@ -3762,7 +3766,7 @@ async fn notify_extensions_of_layout(
     current_pane_ids
 }
 
-fn mark_pane_surface_dirty(
+pub(super) fn mark_pane_surface_dirty(
     dirty: &mut AttachDirtyFlags,
     layout_state: &AttachLayoutState,
     pane_id: Uuid,
@@ -6812,9 +6816,17 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         &presentation_resources,
         &view_state.stream_resyncs,
     );
+    let described_uis = super::described_uis::DescribedUis::install(
+        &presentation_plugins.described,
+        &presentation_resources,
+        &view_state.stream_resyncs,
+    );
+    let described_fired = described_uis.fired();
+    let described_wake = described_fired.wake();
     // Allocations of published UIs' layouts, sent to those UIs.
     let allocation_feedback =
         super::published_presentations::allocation_feedback(&presentation_resources);
+    let terminal_output_wake = view_state.terminal_outputs.wake();
     let allocation_wake = allocation_feedback
         .read()
         .map(|feedback| feedback.wake())
@@ -7494,6 +7506,18 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     execute_surface_action(&mut client, &mut view_state, true, &invocation).await;
                 }
             }
+            // Handlers of described UIs fired: tell their plugins.
+            () = described_wake.notified() => {
+                for (kind, payload) in described_fired.take() {
+                    if let Err(error) = client.emit_on_plugin_bus(kind.as_str(), payload).await {
+                        switchy_log::debug!(%kind, %error, "described UI input not sent");
+                    }
+                }
+            }
+            // Output of terminals plugins drive, for the embeds showing them.
+            () = terminal_output_wake.notified() => {
+                feed_terminal_outputs(&mut view_state);
+            }
             // Alerts plugins posted: shown on this terminal, bursts limited.
             () = alert_wake.notified() => {
                 let posted = attach_alerts
@@ -7885,6 +7909,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             );
             if embeds != view_state.embeds {
                 view_state.embeds = embeds;
+                follow_terminal_outputs(&mut view_state);
                 view_state
                     .dirty
                     .mark_layout_refresh(AttachDirtySource::SceneChanged);
@@ -7940,6 +7965,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 &view_state,
                 DamageRect::new(0, 0, geometry.cols, geometry.rows),
             );
+            follow_terminal_outputs(&mut view_state);
             bmux_attach_pipeline::inject_embeds(&mut layout_state.scene, &view_state.embeds);
             apply_embed_focus(&mut view_state, &mut layout_state);
             if view_state.cached_layout_state.as_ref() != Some(&layout_state) {
@@ -10845,9 +10871,10 @@ fn output_batch_pane_ids(
     visible_scene_pane_ids(scene)
         .into_iter()
         .filter(|pane_id| {
-            view_state
-                .scrollback_for(*pane_id)
-                .is_none_or(|view| view.pin.is_none())
+            !is_local_terminal(view_state, *pane_id)
+                && view_state
+                    .scrollback_for(*pane_id)
+                    .is_none_or(|view| view.pin.is_none())
         })
         .collect()
 }
@@ -12687,42 +12714,6 @@ impl RetainedFramePlan {
     const fn graph_damaged(&self) -> bool {
         self.damage.graph_damaged()
     }
-}
-
-/// Where the content plugin surfaces embed shows in `viewport`.
-fn placed_embeds(
-    view_state: &AttachViewState,
-    viewport: DamageRect,
-) -> Vec<bmux_attach_pipeline::PlacedEmbed> {
-    let surfaces = view_state.presentation_surfaces.surface_arcs();
-    let embeds = surfaces.iter().any(|surface| {
-        surface
-            .items
-            .iter()
-            .any(|item| matches!(item.item, bmux_plugin::RenderLayerItem::Embed(_)))
-    });
-    if !embeds {
-        return Vec::new();
-    }
-    let Ok(plugin_layout) = resolve_plugin_layout(
-        ExtensionRect::new(viewport.x, viewport.y, viewport.w, viewport.h),
-        (1, 1),
-        &view_state.presentation_layouts.requests(),
-    ) else {
-        return Vec::new();
-    };
-    let allocations = plugin_layout
-        .allocations
-        .into_iter()
-        .map(|allocation| (allocation.id, allocation.rect))
-        .collect::<BTreeMap<_, _>>();
-    let rects = bmux_attach_pipeline::resolve_plugin_surface_rects(
-        &surfaces,
-        &allocations,
-        plugin_layout.remaining,
-        viewport,
-    );
-    bmux_attach_pipeline::place_embeds(&surfaces, &rects, viewport)
 }
 
 fn retained_plugin_surfaces(
@@ -15561,7 +15552,10 @@ async fn hydrate_embedded_content(
     apply_embed_focus(view_state, &mut layout);
     let missing = visible_scene_pane_ids(&layout.scene)
         .into_iter()
-        .filter(|pane_id| !view_state.pane_buffers.contains_key(pane_id))
+        .filter(|pane_id| {
+            !view_state.pane_buffers.contains_key(pane_id)
+                && !is_local_terminal(view_state, *pane_id)
+        })
         .collect::<Vec<_>>();
     view_state.cached_layout_state = Some(layout.clone());
     hydrate_attach_revealed_panes_from_snapshot(client, view_state, &layout, &missing).await
@@ -17568,25 +17562,34 @@ async fn invoke_plugin_surface_pointer_event(
             .is_some_and(|surface| surface.modal);
         return Ok(modal);
     }
-    use bmux_plugin::{AttachPointerButton, AttachPointerPhase};
     let (phase, button) = match event.phase {
-        bmux_attach_pipeline::RetainedPointerPhase::Enter => (AttachPointerPhase::Enter, None),
-        bmux_attach_pipeline::RetainedPointerPhase::Move => (AttachPointerPhase::Move, None),
-        bmux_attach_pipeline::RetainedPointerPhase::Leave => (AttachPointerPhase::Leave, None),
-        bmux_attach_pipeline::RetainedPointerPhase::Down => {
-            (AttachPointerPhase::Down, event.button)
+        bmux_attach_pipeline::RetainedPointerPhase::Enter => {
+            (bmux_plugin::AttachPointerPhase::Enter, None)
         }
-        bmux_attach_pipeline::RetainedPointerPhase::Up => (AttachPointerPhase::Up, event.button),
-        bmux_attach_pipeline::RetainedPointerPhase::Wheel => (AttachPointerPhase::Wheel, None),
+        bmux_attach_pipeline::RetainedPointerPhase::Move => {
+            (bmux_plugin::AttachPointerPhase::Move, None)
+        }
+        bmux_attach_pipeline::RetainedPointerPhase::Leave => {
+            (bmux_plugin::AttachPointerPhase::Leave, None)
+        }
+        bmux_attach_pipeline::RetainedPointerPhase::Down => {
+            (bmux_plugin::AttachPointerPhase::Down, event.button)
+        }
+        bmux_attach_pipeline::RetainedPointerPhase::Up => {
+            (bmux_plugin::AttachPointerPhase::Up, event.button)
+        }
+        bmux_attach_pipeline::RetainedPointerPhase::Wheel => {
+            (bmux_plugin::AttachPointerPhase::Wheel, None)
+        }
         bmux_attach_pipeline::RetainedPointerPhase::Drag => {
-            (AttachPointerPhase::Drag, event.button)
+            (bmux_plugin::AttachPointerPhase::Drag, event.button)
         }
     };
     let button = button.map(|button| match button {
-        bmux_attach_pipeline::RetainedPointerButton::Primary => AttachPointerButton::Left,
-        bmux_attach_pipeline::RetainedPointerButton::Secondary => AttachPointerButton::Right,
-        bmux_attach_pipeline::RetainedPointerButton::Middle => AttachPointerButton::Middle,
-        bmux_attach_pipeline::RetainedPointerButton::Other(_) => AttachPointerButton::Other,
+        bmux_attach_pipeline::RetainedPointerButton::Primary => bmux_plugin::AttachPointerButton::Left,
+        bmux_attach_pipeline::RetainedPointerButton::Secondary => bmux_plugin::AttachPointerButton::Right,
+        bmux_attach_pipeline::RetainedPointerButton::Middle => bmux_plugin::AttachPointerButton::Middle,
+        bmux_attach_pipeline::RetainedPointerButton::Other(_) => bmux_plugin::AttachPointerButton::Other,
     });
     let hook_id = event.hit.region_id.as_ref().map_or_else(String::new, |id| {
         format!(
@@ -20272,11 +20275,30 @@ async fn send_attach_bytes_to_focused(
     if view_state.input_suspended {
         return Ok(());
     }
-    if let Some(pane_id) = focused_attach_pane_id(view_state) {
-        client
-            .send_one_way_pane_direct_input(view_state.attached_id, pane_id, bytes)
-            .await?;
+    let Some(pane_id) = focused_attach_pane_id(view_state) else {
+        return Ok(());
+    };
+    // Keys typed into a terminal a plugin drives go back to that plugin.
+    if let Some(embed) = view_state
+        .embeds
+        .iter()
+        .find(|embed| embed.content == pane_id && embed.source == bmux_plugin::EmbedSource::Output)
+    {
+        let frame = bmux_plugin::surface::TerminalBytes {
+            content: pane_id,
+            data: bytes,
+        };
+        let Ok(payload) = bmux_plugin_sdk::encode_service_message(&frame) else {
+            return Ok(());
+        };
+        let kind = bmux_plugin::surface::stream_input_kind(
+            &bmux_plugin::surface::terminal_output_kind(&embed.owner),
+        );
+        return client.emit_on_plugin_bus(kind, payload).await.map(drop);
     }
+    client
+        .send_one_way_pane_direct_input(view_state.attached_id, pane_id, bytes)
+        .await?;
     Ok(())
 }
 
@@ -20291,52 +20313,6 @@ fn attach_scene_pane_is_floating(view_state: &AttachViewState, pane_id: Uuid) ->
                     && surface.kind == AttachSurfaceKind::FloatingPane
             })
         })
-}
-
-/// Show the focused interactive embed, if it is still shown, as `layout`'s
-/// focused pane; otherwise it loses focus.
-fn apply_embed_focus(view_state: &mut AttachViewState, layout: &mut AttachLayoutState) {
-    let Some(content) = view_state.embed_focus else {
-        return;
-    };
-    let shown = layout.scene.surfaces.iter().any(|surface| {
-        surface.visible && surface.accepts_input && surface.pane_id == Some(content)
-    }) && view_state
-        .embeds
-        .iter()
-        .any(|embed| embed.interactive && embed.content == content);
-    if shown {
-        layout.focused_pane_id = content;
-        layout.scene.focus =
-            bmux_attach_layout_protocol::AttachFocusTarget::Pane { pane_id: content };
-        // The terminal cursor is the focused embed's.
-        for surface in &mut layout.scene.surfaces {
-            surface.cursor_owner = surface.accepts_input && surface.pane_id == Some(content);
-        }
-    } else {
-        view_state.embed_focus = None;
-    }
-}
-
-/// Focus interactive embedded content: locally, since its pane belongs to no
-/// layout the server focuses in.
-fn focus_attach_embed(view_state: &mut AttachViewState, content: Uuid) {
-    let previous_focus = focused_attach_pane_id(view_state);
-    view_state.embed_focus = Some(content);
-    view_state.mouse.last_focused_pane_id = Some(content);
-    let Some(mut layout_state) = view_state.cached_layout_state.take() else {
-        return;
-    };
-    apply_embed_focus(view_state, &mut layout_state);
-    for pane in previous_focus.into_iter().chain(std::iter::once(content)) {
-        mark_pane_surface_dirty(
-            &mut view_state.dirty,
-            &layout_state,
-            pane,
-            AttachDirtySource::FocusChanged,
-        );
-    }
-    view_state.cached_layout_state = Some(layout_state);
 }
 
 pub async fn focus_attach_pane(
@@ -22220,10 +22196,86 @@ mod tests {
         let mut shown = layout.scene.clone();
         let placed = bmux_attach_pipeline::PlacedEmbed {
             content: pane,
-            ..state.embeds[0]
+            ..state.embeds[0].clone()
         };
         bmux_attach_pipeline::inject_embeds(&mut shown, &[placed]);
         assert_eq!(shown.surfaces.len(), layout.scene.surfaces.len());
+    }
+
+    #[switchy_async::test]
+    async fn a_terminal_a_plugin_drives_is_emulated_from_its_output_stream() {
+        use bmux_plugin::surface::{PluginSurfaceSnapshot, PluginSurfaceTarget};
+        let session = Uuid::new_v4();
+        let pane = Uuid::new_v4();
+        let terminal = Uuid::new_v4();
+        let mut state = AttachViewState::with_private_presentation(AttachOpenInfo {
+            session_id: session,
+            context_id: None,
+            can_write: true,
+        });
+        let mut layout = retry_test_layout(&mut state, pane, session);
+        layout.scene.surfaces[0].rect.w = 60;
+        layout.scene.surfaces[0].content_rect.w = 60;
+        state.presentation_extensions = Arc::new(bmux_plugin::RenderExtensionRegistry::new());
+        let (publisher, observer) = super::super::observer::attach_observer_channel();
+        state.set_observer(publisher);
+        let mut panel = embedding_panel("panel", terminal);
+        panel.target = PluginSurfaceTarget::Explicit(ExtensionRect::new(60, 0, 20, 24));
+        for item in &mut panel.items {
+            if let bmux_plugin::RenderLayerItem::Embed(embed) = &mut item.item {
+                embed.source = bmux_plugin::EmbedSource::Output;
+            }
+        }
+        let surfaces = state.presentation_surfaces.clone();
+        let owner = surfaces.publisher("test.panel");
+        owner
+            .publish(PluginSurfaceSnapshot {
+                revision: 1,
+                surfaces: vec![panel],
+            })
+            .unwrap();
+        state.embeds = placed_embeds(&state, DamageRect::new(0, 0, 80, 24));
+        follow_terminal_outputs(&mut state);
+        bmux_attach_pipeline::inject_embeds(&mut layout.scene, &state.embeds);
+        assert_eq!(
+            output_batch_pane_ids(&layout.scene, &state),
+            vec![pane],
+            "the terminal is not read from the server"
+        );
+        assert!(
+            state
+                .stream_resyncs
+                .lock()
+                .unwrap()
+                .contains("test.panel/terminal-output/resync"),
+            "the plugin is asked for the screen"
+        );
+        resize_attach_grids_for_scene_with_size(&mut state.pane_buffers, &layout.scene, 80, 24);
+
+        let wake = state.terminal_outputs.wake();
+        let kind = bmux_plugin::PluginEventKind::from(bmux_plugin::surface::terminal_output_kind(
+            "test.panel",
+        ));
+        state
+            .presentation_events
+            .emit_from_bytes(
+                &kind,
+                &bmux_plugin_ui::terminal_output(terminal, "\x1b[31mdriven\x1b[0m"),
+            )
+            .unwrap();
+        wake.notified().await;
+        feed_terminal_outputs(&mut state);
+        state
+            .dirty
+            .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
+        state.dirty.mark_full_frame(AttachDirtySource::SceneChanged);
+        render_observed_test_frame(&mut state, &layout);
+        let frame = observer.latest().unwrap();
+        let row = frame.prepared.buffer().cells()[2 * 80 + 60..2 * 80 + 80]
+            .iter()
+            .map(|cell| cell.symbol.to_string())
+            .collect::<String>();
+        assert!(row.starts_with("driven"), "{row:?}");
     }
 
     #[test]
@@ -22244,6 +22296,8 @@ mod tests {
             layer: 0,
             z: 1,
             interactive,
+            source: bmux_plugin::EmbedSource::Pane,
+            owner: "test".to_owned(),
         };
         state.embeds = vec![placed(true)];
         bmux_attach_pipeline::inject_embeds(&mut layout.scene, &state.embeds);
@@ -22289,6 +22343,7 @@ mod tests {
                         rect: ExtensionRect::new(0, 2, 20, 5),
                         content: embedded,
                         interactive: false,
+                        source: bmux_plugin::EmbedSource::Pane,
                     }),
                 },
             ],

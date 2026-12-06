@@ -822,10 +822,30 @@ pub struct ContentEmbed {
     pub rect: ExtensionRect,
     pub content: switchy_uuid::Uuid,
     /// The content takes input: a click focuses it and keys, paste and the
-    /// pointer then reach it as they reach a pane. Its owner must share its
-    /// input (`pane-runtime-shared-input-v1`) for the host to deliver it.
+    /// pointer then reach it as they reach a pane. A pane's owner must share
+    /// its input (`pane-runtime-shared-input-v1`) for the host to deliver it.
     #[serde(default)]
     pub interactive: bool,
+    /// Where the content comes from.
+    #[serde(default)]
+    pub source: EmbedSource,
+}
+
+/// Where embedded content comes from.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum EmbedSource {
+    /// A pane: its program's terminal, run by the pane runtime.
+    #[default]
+    Pane,
+    /// A terminal the embedding plugin drives itself: it publishes the
+    /// terminal's output (escape sequences and all) on its
+    /// `<plugin id>/terminal-output` stream, and the host emulates it. Input
+    /// on an interactive one comes back on `<plugin id>/terminal-output/input`;
+    /// a host that starts following asks for the screen on
+    /// `<plugin id>/terminal-output/resync`.
+    Output,
 }
 
 /// Retained declarative scene item for renderer-owned diffing: a keyed, z-ordered
