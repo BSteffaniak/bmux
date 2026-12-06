@@ -885,6 +885,7 @@ world tabs {
     require capability bmux.workspaces.write;
     require capability bmux.storage;
     require optional capability bmux.pane_runtime.spawn.v1;
+    require optional capability bmux.snapshot.changes.v1;
 
     provide feature bmux.tabs;
     // Reactive state channel carrying the ordered tab list. The server

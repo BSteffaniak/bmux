@@ -7,7 +7,9 @@
 //! is in flight; signals that arrive while it runs are folded into exactly
 //! one more report after it, so the receiver always hears of the last
 //! change, within one report's round trip. A failed report is dropped: the
-//! next signal reports again.
+//! next signal reports again. Reports run on the host runtime captured when
+//! the report was made, so a signal from a plugin's own thread still
+//! reports.
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -22,6 +24,8 @@ struct State {
     running: AtomicBool,
     report: Box<Report>,
     name: &'static str,
+    /// The host runtime reachable where the report was made.
+    runtime: Option<bmux_plugin_runtime::rt::RuntimeContext>,
 }
 
 /// Reports changes one at a time, folding the ones that arrive meanwhile.
@@ -59,6 +63,7 @@ impl CoalescedReport {
             running: AtomicBool::new(false),
             report: Box::new(move || Box::pin(report())),
             name,
+            runtime: bmux_plugin_runtime::rt::RuntimeContext::capture(),
         }))
     }
 
@@ -66,6 +71,14 @@ impl CoalescedReport {
     /// Without a reachable host runtime nothing is reported.
     pub fn signal(&self) {
         self.0.pending.store(true, Ordering::Release);
+        let _runtime = (!bmux_plugin_runtime::rt::runtime_available())
+            .then(|| {
+                self.0
+                    .runtime
+                    .as_ref()
+                    .map(bmux_plugin_runtime::rt::RuntimeContext::enter)
+            })
+            .flatten();
         if !bmux_plugin_runtime::rt::runtime_available()
             || self.0.running.swap(true, Ordering::AcqRel)
         {

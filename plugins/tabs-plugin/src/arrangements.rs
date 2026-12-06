@@ -90,12 +90,7 @@ pub fn write(
     let mut state = read_state(caller)?.unwrap_or_default();
     state.orders = orders.clone();
     write_state(caller, &state)?;
-    if let Some(flag) = states.get::<bmux_snapshot_runtime::SnapshotDirtyFlagHandle>() {
-        flag.read()
-            .map_err(|_| "snapshot dirty flag lock poisoned")?
-            .0
-            .mark_dirty();
-    }
+    crate::SnapshotChanges::signal(states);
     Ok(())
 }
 

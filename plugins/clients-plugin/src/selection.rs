@@ -406,6 +406,7 @@ mod tests {
             let adapter = crate::FollowStateAdapter {
                 inner: inner.clone(),
                 events: crate::ClientEvents::default(),
+                snapshot_changes: None,
             };
             if clear_follow {
                 adapter.clear_all_follow_state();

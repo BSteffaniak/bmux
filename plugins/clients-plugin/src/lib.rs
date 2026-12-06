@@ -76,6 +76,8 @@ impl<T: ServiceCaller + TypedDispatchClient + Clone + Send + Sync + 'static> Hos
 struct FollowStateAdapter {
     inner: Arc<RwLock<FollowState>>,
     events: ClientEvents,
+    /// Reports saved follow-state changes to the snapshot plugin.
+    snapshot_changes: Option<bmux_plugin::coalesced_report::CoalescedReport>,
 }
 
 /// This activation's client event publisher. Without a host-supplied bus
@@ -174,6 +176,10 @@ impl FollowStateWriter for FollowStateAdapter {
 
     fn disconnect_client(&self, client_id: ClientId) -> Vec<FollowTargetGoneUpdate> {
         let updates = self.with_write(|state| state.disconnect_client(client_id), Vec::new());
+        // A disconnect changes the follow state the snapshot plugin saves.
+        if let Some(changes) = &self.snapshot_changes {
+            changes.signal();
+        }
         for update in &updates {
             self.events.emit(ClientEvent::FollowTargetGone {
                 follower_client_id: update.follower_client_id.0,
@@ -523,6 +529,20 @@ impl Plugin for ClientsPlugin {
         let adapter = FollowStateAdapter {
             inner: Arc::clone(&state),
             events: self.events(),
+            snapshot_changes: cx.host().ok().map(|host| {
+                bmux_plugin::coalesced_report::CoalescedReport::new(
+                    "clients-snapshot-changes",
+                    move || {
+                        let changes =
+                            bmux_snapshot_plugin_api::snapshot_changes_v1::v1::Client::remote(
+                                host.clone(),
+                            );
+                        async move {
+                            let _ = changes.mark_dirty().await;
+                        }
+                    },
+                )
+            }),
         };
         let handle = Arc::new(RwLock::new(FollowStateHandle::new(adapter)));
         registry.register::<FollowStateHandle>(&handle);

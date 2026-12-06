@@ -1030,12 +1030,8 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
     }
 
     fn mark_snapshot_dirty(&self) {
-        if let Some(flag) = self
-            .states
-            .and_then(PluginStateRegistry::get::<bmux_snapshot_runtime::SnapshotDirtyFlagHandle>)
-            && let Ok(flag) = flag.read()
-        {
-            flag.0.mark_dirty();
+        if let Some(states) = self.states {
+            crate::SnapshotChanges::signal(states);
         }
     }
 

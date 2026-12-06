@@ -1382,6 +1382,36 @@ pub struct TabsPlugin {
 
 type StatusBoardHandle = Arc<Mutex<status::StatusBoard>>;
 
+/// Reports to the snapshot plugin that saved tab state changed (registered
+/// on the activation's state registry, read by storage writers).
+pub(crate) struct SnapshotChanges(bmux_plugin::coalesced_report::CoalescedReport);
+
+impl SnapshotChanges {
+    /// Signal the change found in `states`, if this activation reports any.
+    pub(crate) fn signal(states: &bmux_plugin::PluginStateRegistry) {
+        if let Some(changes) = states.get::<Self>()
+            && let Ok(changes) = changes.read()
+        {
+            changes.0.signal();
+        }
+    }
+}
+
+/// A report of saved-state changes to the snapshot plugin through `host`;
+/// without a snapshot plugin the report fails and nothing is saved.
+fn snapshot_changes(
+    host: &bmux_plugin_sdk::PluginHostServices,
+) -> bmux_plugin::coalesced_report::CoalescedReport {
+    let host = host.clone();
+    bmux_plugin::coalesced_report::CoalescedReport::new("tabs-snapshot-changes", move || {
+        let changes =
+            bmux_snapshot_plugin_api::snapshot_changes_v1::v1::Client::remote(host.clone());
+        async move {
+            let _ = changes.mark_dirty().await;
+        }
+    })
+}
+
 impl Plugin for TabsPlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn declaration::provides::tabs_catalog_v1::v1::TabsCatalogV1>()
@@ -1430,6 +1460,11 @@ impl Plugin for TabsPlugin {
         // dynamic library; both serve the typed channels below.
         let events = bmux_plugin::activation_event_bus(&native);
         let states = bmux_plugin::activation_state_registry(&native);
+        // Tell the snapshot plugin when saved tab state changes, in either
+        // packaging mode.
+        states.register::<SnapshotChanges>(&Arc::new(std::sync::RwLock::new(SnapshotChanges(
+            snapshot_changes(&host),
+        ))));
         {
             let mut runtime_state = self
                 .runtime_state

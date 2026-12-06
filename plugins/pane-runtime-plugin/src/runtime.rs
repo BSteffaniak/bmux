@@ -53,7 +53,6 @@ use bmux_recording_protocol::{RecordingEventKind, RecordingPayload as ProtocolRe
 use bmux_recording_runtime::{RecordMeta, RecordingSinkHandle};
 use bmux_session_models::{ClientId, SessionId};
 use bmux_session_state::SessionManagerHandle;
-use bmux_snapshot_runtime::{SnapshotDirtyFlag, SnapshotDirtyFlagHandle};
 use bmux_terminal_grid::{
     ChunkMark, FilterVerdict, GridLimits, ProtocolState, SequenceHeader, SequenceObserver,
     StreamedString, TerminalGrid, TerminalGridStream,
@@ -211,6 +210,8 @@ pub(crate) struct PaneRuntimeHost {
     /// This activation's snapshot participants, served through the snapshot
     /// plugin's participant point.
     snapshot: Arc<bmux_snapshot_runtime::OwnParticipants>,
+    /// This activation's report of saved-state changes to the snapshot plugin.
+    snapshot_changes: Arc<std::sync::OnceLock<bmux_plugin::coalesced_report::CoalescedReport>>,
 }
 
 impl std::fmt::Debug for PaneRuntimeHost {
@@ -251,6 +252,7 @@ impl PaneRuntimeHost {
             resurrection: Arc::default(),
             shutdown_owners: Arc::default(),
             snapshot: Arc::default(),
+            snapshot_changes: Arc::default(),
         }
     }
 
@@ -350,13 +352,21 @@ impl PaneRuntimeHost {
             .unwrap_or_else(SessionManagerHandle::noop)
     }
 
-    fn snapshot_dirty_flag(&self) -> Arc<SnapshotDirtyFlag> {
-        self.handle::<SnapshotDirtyFlagHandle>()
-            .map_or_else(|| Arc::new(SnapshotDirtyFlag::new()), |handle| handle.0)
+    /// Report changes of saved pane state to the snapshot plugin through
+    /// `changes` (set once, at activation).
+    pub(crate) fn report_snapshot_changes(
+        &self,
+        changes: bmux_plugin::coalesced_report::CoalescedReport,
+    ) {
+        let _ = self.snapshot_changes.set(changes);
     }
 
+    /// Saved pane state changed: tell the snapshot plugin, when this
+    /// activation reports changes.
     pub(crate) fn mark_snapshot_dirty(&self) {
-        self.snapshot_dirty_flag().mark_dirty();
+        if let Some(changes) = self.snapshot_changes.get() {
+            changes.signal();
+        }
     }
 
     /// Publish what a pane's program signalled through its output (see

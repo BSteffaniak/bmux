@@ -229,6 +229,24 @@ impl PaneRuntimeStateful {
     }
 }
 
+/// A report of saved pane-state changes to the snapshot plugin through
+/// `services`; without a snapshot plugin the report fails and nothing is
+/// saved.
+pub(crate) fn changes_report(
+    services: bmux_plugin_sdk::PluginHostServices,
+) -> bmux_plugin::coalesced_report::CoalescedReport {
+    bmux_plugin::coalesced_report::CoalescedReport::new(
+        "pane-runtime-snapshot-changes",
+        move || {
+            let changes =
+                bmux_snapshot_plugin_api::snapshot_changes_v1::v1::Client::remote(services.clone());
+            async move {
+                let _ = changes.mark_dirty().await;
+            }
+        },
+    )
+}
+
 /// The pane runtime's snapshot participant, served from the activation's
 /// host (it exists once a backend activation built the runtime).
 impl participant::Behavior for crate::PaneRuntimePlugin {
