@@ -42,9 +42,10 @@ runs a program instead of the worker's shell.
 The low-level commands below (`cluster init`, `cluster enrollment-token
 create`, `cluster join <token> --issuer`) remain for automation.
 
-Known limits: a member that leaves keeps the saved hosts and devices of the
-others (the others drop its entries); the device an invite paired is not
-removed from the issuer on leave (`bmux remote revoke` removes it).
+`bmux cluster leave` undoes that trust: the leaving machine forgets every
+saved host and device the cluster created once its leave commits, and the
+others drop the leaver's after a short grace (a revoked member's at once).
+Saved hosts and devices paired by hand are never touched.
 
 ## Overview
 
