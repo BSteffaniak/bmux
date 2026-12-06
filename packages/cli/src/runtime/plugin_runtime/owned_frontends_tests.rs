@@ -145,7 +145,7 @@ fn owner_binds_actual_activation_once_and_releases_it_on_deactivation() {
             },
         )));
         let worker_frontends = frontends.clone();
-        let worker_state = state.clone();
+        let worker_state = state;
         let worker_id = plugin_id.clone();
         owner.handle().block_on(async move {
             switchy_async::task::spawn_blocking(move || {
@@ -175,10 +175,7 @@ fn owner_binds_actual_activation_once_and_releases_it_on_deactivation() {
         assert_eq!(held_id, Some(scopes[0].id()));
         assert!(scopes[0].try_admit().is_ok());
 
-        owner
-            .handle()
-            .block_on(frontends.deactivate_all(&state))
-            .unwrap();
+        owner.handle().block_on(frontends.deactivate_all()).unwrap();
         assert!(!frontends.contains(&plugin_id));
         assert!(held.lock().unwrap().is_none(), "component released it");
         assert!(scopes[0].try_admit().is_err(), "host half revoked");
@@ -337,7 +334,7 @@ fn owner_offers_its_event_bus_and_state_registry_to_frontends() {
             .with_host_handles(events.clone(), states),
         );
         let worker_frontends = frontends.clone();
-        let worker_state = state.clone();
+        let worker_state = state;
         owner.handle().block_on(async move {
             switchy_async::task::spawn_blocking(move || {
                 let _selected = SelectedCommandStateGuard::enter(&worker_state);
@@ -358,10 +355,7 @@ fn owner_offers_its_event_bus_and_state_registry_to_frontends() {
             "frontend received a state registry"
         );
 
-        owner
-            .handle()
-            .block_on(frontends.deactivate_all(&state))
-            .unwrap();
+        owner.handle().block_on(frontends.deactivate_all()).unwrap();
     });
 }
 
@@ -417,7 +411,7 @@ fn host_instance_commands_keep_the_frontend_of_a_dual_role_plugin() {
             |_: &ActivationScope, _: &ActivationCapabilities| Ok(()),
         )));
         let worker_frontends = frontends.clone();
-        let worker_state = state.clone();
+        let worker_state = state;
         let worker_id = plugin_id.clone();
         owner.handle().block_on(async move {
             switchy_async::task::spawn_blocking(move || {
@@ -448,10 +442,68 @@ fn host_instance_commands_keep_the_frontend_of_a_dual_role_plugin() {
             vec![ComponentRole::Frontend],
             "one instance, created as the plugin's frontend component"
         );
-        owner
-            .handle()
-            .block_on(frontends.deactivate_all(&state))
-            .unwrap();
+        owner.handle().block_on(frontends.deactivate_all()).unwrap();
         assert!(!frontends.contains(&plugin_id));
     });
+}
+
+#[test]
+fn dropped_owner_still_deactivates_its_instances() {
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let driver = crate::runtime_owner::RuntimeDriver::new(runtime).unwrap();
+    let owner = driver.owner();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let paths = ConfigPaths::new(
+        root.path().join("config"),
+        root.path().join("runtime"),
+        root.path().join("data"),
+        root.path().join("state"),
+    );
+    let (registry, plugin_id, held) = register("frontend");
+    let state = build_runtime_command_state(
+        BmuxConfig::default(),
+        paths,
+        Arc::new(registry),
+        Some(&owner),
+    )
+    .unwrap();
+    let frontends = OwnedFrontends::new(Arc::new(
+        |scope: &ActivationScope, capabilities: &ActivationCapabilities| {
+            capabilities
+                .insert(HostToken(scope.clone()))
+                .map_err(|error| bmux_plugin_sdk::PluginError::ServiceProtocol {
+                    details: error.message,
+                })
+        },
+    ));
+    // An attachment cancelled mid-flight drops its owner from a runtime
+    // worker without awaiting `deactivate_all`.
+    owner.handle().block_on(async move {
+        switchy_async::task::spawn_blocking(move || {
+            let _selected = SelectedCommandStateGuard::enter(&state);
+            let plugin = state.registry.get(&plugin_id).unwrap();
+            let context = command_context(&state, plugin);
+            frontends
+                .instance(plugin, &state, &context)
+                .unwrap()
+                .expect("frontend-only plugin is host-owned");
+            drop(frontends);
+        })
+        .await
+        .unwrap();
+    });
+    drop(owner);
+    // Without deactivation the instance stays active and pins the runtime
+    // until shutdown abandons it.
+    driver
+        .shutdown_within(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert!(
+        held.lock().unwrap().is_none(),
+        "the component was deactivated"
+    );
 }

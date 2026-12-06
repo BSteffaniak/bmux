@@ -8794,8 +8794,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     view_state.prompt.release_all();
     // Release every activation-bound frontend channel with this attachment.
     if let Some(frontends) = view_state.owned_frontends.take()
-        && let Some(state) = view_state.command_state.as_ref()
-        && let Err(error) = frontends.deactivate_all(state).await
+        && let Err(error) = frontends.deactivate_all().await
     {
         warn!(%error, "attach.frontends.deactivate_failed");
     }

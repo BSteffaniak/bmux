@@ -39,7 +39,16 @@ use std::sync::{Arc, Mutex};
 pub struct OwnedFrontends {
     binder: Arc<bmux_plugin::ActivationBinder>,
     host_handles: Option<HostHandles>,
-    instances: Mutex<BTreeMap<String, ProductionPlugin>>,
+    instances: Mutex<BTreeMap<String, Kept>>,
+}
+
+/// One kept instance, with what its deactivation needs.
+struct Kept {
+    plugin: ProductionPlugin,
+    lifecycle: bmux_plugin_sdk::NativeLifecycleContext,
+    /// The runtime that deactivates it when its owner is dropped without
+    /// [`OwnedFrontends::deactivate_all`].
+    runtime: Option<crate::runtime_owner::WeakRuntimeOwner>,
 }
 
 /// The owner's event bus and plugin state registry, offered to each frontend
@@ -95,7 +104,7 @@ impl OwnedFrontends {
             .lock()
             .map_err(|_| bmux_error::err!("owned frontend instances poisoned"))?;
         if let Some(existing) = instances.get(id) {
-            return Ok(Some(existing.clone()));
+            return Ok(Some(existing.plugin.clone()));
         }
         let definitions = super::standalone_provider_definitions(state)?;
         let loaded = super::load_kept_component(plugin, state, &definitions, role)
@@ -126,7 +135,14 @@ impl OwnedFrontends {
             return Err(bmux_error::Error::from(error))
                 .with_context(|| format!("host-owned plugin '{id}' activation failed"));
         }
-        instances.insert(id.to_string(), loaded.clone());
+        instances.insert(
+            id.to_string(),
+            Kept {
+                plugin: loaded.clone(),
+                lifecycle: super::command_lifecycle_context(state, &loaded.declaration),
+                runtime: state.runtime_owner.clone(),
+            },
+        );
         drop(instances);
         Ok(Some(loaded))
     }
@@ -135,26 +151,14 @@ impl OwnedFrontends {
     ///
     /// # Errors
     /// Returns the first deactivation failure after attempting all instances.
-    pub async fn deactivate_all(&self, state: &RuntimeCommandState) -> Result<()> {
+    pub async fn deactivate_all(&self) -> Result<()> {
         let instances = std::mem::take(
             &mut *self
                 .instances
                 .lock()
                 .map_err(|_| bmux_error::err!("owned frontend instances poisoned"))?,
         );
-        let mut first_error = None;
-        for (id, instance) in instances {
-            let lifecycle = super::command_lifecycle_context(state, &instance.declaration);
-            if let Err(error) = instance.deactivate_async(&lifecycle).await {
-                switchy_log::warn!(plugin_id = %id, %error, "host-owned instance deactivation failed");
-                // Revoke what deactivation could not settle.
-                let _ = instance.cancel_background_tasks();
-                first_error.get_or_insert_with(|| {
-                    bmux_error::err!("host-owned plugin '{id}' deactivation failed: {error}")
-                });
-            }
-        }
-        first_error.map_or(Ok(()), Err)
+        deactivate(instances).await
     }
 
     #[cfg(test)]
@@ -184,14 +188,47 @@ fn kept_role(plugin: &bmux_plugin::RegisteredPlugin, command: &str) -> Option<Co
     })
 }
 
+/// Deactivate `instances`, attempting all of them.
+async fn deactivate(instances: BTreeMap<String, Kept>) -> Result<()> {
+    let mut first_error = None;
+    for (id, kept) in instances {
+        if let Err(error) = kept.plugin.deactivate_async(&kept.lifecycle).await {
+            switchy_log::warn!(plugin_id = %id, %error, "host-owned instance deactivation failed");
+            // Revoke what deactivation could not settle.
+            let _ = kept.plugin.cancel_background_tasks();
+            first_error.get_or_insert_with(|| {
+                bmux_error::err!("host-owned plugin '{id}' deactivation failed: {error}")
+            });
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
 impl Drop for OwnedFrontends {
-    /// An owner that ended without graceful deactivation still closes each
-    /// activation, revoking every capability minted from it.
+    /// An owner that ended without [`Self::deactivate_all`] (its attachment
+    /// was cancelled) still deactivates each instance, on the runtime that
+    /// runs them. Merely closing an activation would leave its instance
+    /// active, pinning that runtime until its shutdown gives up on it.
     fn drop(&mut self) {
-        if let Ok(instances) = self.instances.get_mut() {
-            for instance in instances.values() {
-                let _ = instance.cancel_background_tasks();
-            }
+        let instances = self
+            .instances
+            .get_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let runtime = instances
+            .values()
+            .find_map(|kept| kept.runtime.as_ref()?.upgrade());
+        if let Some(runtime) = runtime {
+            drop(runtime.handle().spawn(async move {
+                if let Err(error) = deactivate(instances).await {
+                    switchy_log::warn!(%error, "dropped host-owned instances deactivation failed");
+                }
+            }));
+            return;
+        }
+        // Without a runtime nothing can deactivate them: revoke what they hold.
+        for kept in instances.values() {
+            let _ = kept.plugin.cancel_background_tasks();
         }
     }
 }
