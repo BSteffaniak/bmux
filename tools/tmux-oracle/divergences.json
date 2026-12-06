@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "oracle": "tmux",
+  "divergences": [
+    {
+      "id": "BMUX-TMUX-001",
+      "category": "alternate_screen",
+      "status": "documented",
+      "summary": "DECSET 1049h homes cursor to (0, 0) in bmux_terminal_grid, whereas tmux/xterm preserve the prior cursor column/row unless followed by CUP.",
+      "sequence": "\\x1b[?1049h"
+    },
+    {
+      "id": "BMUX-TMUX-002",
+      "category": "graphics",
+      "status": "intentional_superset",
+      "summary": "bmux intercepts, stores, and composites Kitty, Sixel, and iTerm2 graphics via bmux_image rather than passthrough-only."
+    },
+    {
+      "id": "BMUX-TMUX-003",
+      "category": "keyboard",
+      "status": "intentional_superset",
+      "summary": "bmux implements full Kitty CSI-u keyboard protocol parsing and encoding via bmux_keyboard."
+    }
+  ]
+}
