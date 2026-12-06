@@ -111,7 +111,9 @@ impl OracleRun {
         match self {
             Self::Nextest(target) => {
                 command
+                    // --no-capture so the oracle's case counts reach the log.
                     .args(["nextest", "run", "--run-ignored", "only", "--no-fail-fast"])
+                    .arg("--no-capture")
                     .args(["--package", &target.package])
                     .args(["--test", &target.test]);
             }
