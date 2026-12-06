@@ -22,7 +22,7 @@ use bmux_attach_pipeline_models::{
 use bmux_attach_view_protocol::AttachViewComponent;
 use bmux_client::{AttachLayoutState, AttachPaneSnapshotState, AttachSnapshotState};
 use bmux_error::{Context, Result};
-use bmux_terminal_grid::{GridLimits, GridMode, GridSnapshot, TerminalGridStream};
+use bmux_terminal_grid::{GridLimits, GridSnapshot, TerminalGridStream};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 use switchy_uuid::Uuid;
@@ -348,16 +348,12 @@ impl AttachScenePipeline {
                         pane_snapshot.stream_end
                     )
                 })?;
-            let protocol = stream.grid().protocol_state();
-            let alternate_screen = stream.grid().mode() == GridMode::Alternate;
             let buffer = self.pane_buffers.entry(pane_snapshot.pane_id).or_default();
             buffer.set_terminal_grid(stream);
             buffer.visual_row_fingerprints.clear();
-            buffer.protocol_tracker.restore(
-                protocol,
-                alternate_screen,
-                &pane_snapshot.snapshot.pending_bytes,
-            );
+            buffer
+                .protocol_tracker
+                .restore_snapshot(&pane_snapshot.snapshot);
             buffer.expected_stream_start = Some(pane_snapshot.stream_end);
             buffer.forget_drawn_rows();
             sync_protocol_hints_from_buffer(
@@ -949,6 +945,40 @@ mod tests {
             tracker.protocol_state(),
             bmux_terminal_grid::ProtocolState::default()
         );
+    }
+
+    #[test]
+    fn snapshot_taken_mid_synchronized_update_restores_it_to_the_protocol_tracker() {
+        let pane_id = Uuid::new_v4();
+        let mut producer = TerminalGridStream::new(10, 2, GridLimits::default()).unwrap();
+        let mut live = bmux_terminal_grid::TerminalProtocolTracker::new();
+        let opened = b"\x1b[?2026hpartial";
+        producer.process(opened);
+        let _ = live.process(opened);
+        let mut pipeline = AttachScenePipeline::new(AttachViewport {
+            cols: 10,
+            rows: 2,
+            top_inset: 0,
+            right_inset: 0,
+            bottom_inset: 0,
+            left_inset: 0,
+        });
+        pipeline
+            .hydrate_pane_grid_snapshots(vec![AttachPaneGridSnapshotState {
+                pane_id,
+                stream_end: opened.len() as u64,
+                snapshot: producer.snapshot(0, 2),
+            }])
+            .unwrap();
+        let tracker = &mut pipeline
+            .pane_buffers
+            .get_mut(&pane_id)
+            .unwrap()
+            .protocol_tracker;
+        assert_eq!(tracker.synchronized_update(), live.synchronized_update());
+        let closed = b"\x1b[?2026l";
+        assert_eq!(tracker.process(closed), live.process(closed));
+        assert!(!tracker.synchronized_update());
     }
 
     #[test]

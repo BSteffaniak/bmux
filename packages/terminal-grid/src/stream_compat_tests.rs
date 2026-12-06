@@ -36,11 +36,7 @@ fn semantic(mut snapshot: GridSnapshot) -> GridSnapshot {
 
 fn restored_protocol(snapshot: &GridSnapshot) -> TerminalProtocolTracker {
     let mut tracker = TerminalProtocolTracker::new();
-    tracker.restore(
-        snapshot.protocol,
-        snapshot.mode == "alternate",
-        &snapshot.pending_bytes,
-    );
+    tracker.restore_snapshot(snapshot);
     tracker
 }
 
@@ -532,6 +528,31 @@ fn split_osc_keeps_a_selector_that_rules_out_pointer_shapes() {
             assert_protocol(&live, &tracker);
             assert_protocol(&hydrated, &restored);
         }
+    }
+}
+
+#[test]
+fn tracker_restored_mid_synchronized_update_follows_the_live_one() {
+    // Split inside the closing sequence too, so the restored prefix must carry on.
+    let mut live = stream();
+    let mut tracker = TerminalProtocolTracker::new();
+    for opened in [b"\x1b[?2026hframe".as_slice(), b"\x1b[?20"] {
+        live.process(opened);
+        let _ = tracker.process(opened);
+    }
+    let mut restored = restored_protocol(&wire_snapshot(&capture(&live)));
+    assert!(restored.synchronized_update());
+    for chunk in [b"26l".as_slice(), b"\x1b[?2026h", b"\x1b[?2026l"] {
+        assert_eq!(restored.process(chunk), tracker.process(chunk));
+        assert_eq!(
+            restored.synchronized_update(),
+            tracker.synchronized_update()
+        );
+        live.process(chunk);
+        assert_eq!(
+            restored.synchronized_update(),
+            live.grid().synchronized_update()
+        );
     }
 }
 

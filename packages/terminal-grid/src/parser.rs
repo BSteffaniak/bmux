@@ -448,6 +448,17 @@ impl TerminalProtocolTracker {
         self.alternate_screen = alternate_screen;
     }
 
+    /// [`Self::restore`] at the watermark `snapshot` was taken at, with everything it carries
+    /// for the tracker, a synchronized update it left open included.
+    pub fn restore_snapshot(&mut self, snapshot: &crate::GridSnapshot) {
+        self.restore(
+            snapshot.protocol,
+            snapshot.mode == "alternate",
+            &snapshot.pending_bytes,
+        );
+        self.synchronized_update = snapshot.synchronized_update;
+    }
+
     pub fn set_protocol_state(&mut self, protocol: ProtocolState) {
         self.protocol = protocol;
     }
