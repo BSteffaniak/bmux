@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use bmux_plugin::layout::{PluginLayoutRequest, PluginLayoutSnapshot};
+use bmux_plugin::layout::PluginLayoutRequest;
 use bmux_plugin::surface::{PluginSurfacePublication, PluginSurfaceTarget};
 use bmux_plugin::{AttachInputResult, AttachPresentationResources};
 
@@ -44,11 +44,11 @@ impl<A: PluginUi> Shared<A> {
         }
         let request = ui.app().layout(&ui.cx());
         drop(ui);
-        self.republish_layout(&owner, request);
+        self.republish_layout(request);
         Some(value)
     }
 
-    fn republish_layout(&self, owner: &str, request: Option<PluginLayoutRequest>) {
+    fn republish_layout(&self, request: Option<PluginLayoutRequest>) {
         let Some(request) = request else {
             return;
         };
@@ -58,22 +58,11 @@ impl<A: PluginUi> Shared<A> {
         if last.as_ref() == Some(&request) {
             return;
         }
-        let revision = self
-            .layouts
-            .owner_revision(owner)
-            .unwrap_or(0)
-            .saturating_add(1);
-        if self
-            .layouts
-            .publish(
-                owner,
-                PluginLayoutSnapshot {
-                    revision,
-                    requests: vec![request.clone()],
-                },
-            )
-            .is_ok()
-        {
+        // Only this mount's request: the owner's other mounts keep theirs.
+        if self.layouts.upsert_request(request.clone()).is_ok() {
+            if let Some(previous) = last.as_ref().filter(|previous| previous.id != request.id) {
+                self.layouts.remove_request(&previous.id);
+            }
             *last = Some(request);
         }
     }
@@ -159,7 +148,6 @@ where
         mount: Mount,
         layout: Option<PluginLayoutRequest>,
     ) -> Self {
-        let owner = mount.owner.clone();
         let endpoint = mount.endpoint();
         let target = mount.target.clone();
         let shared = Arc::new(Shared {
@@ -180,7 +168,7 @@ where
             );
         }
         if let Some(request) = layout {
-            shared.republish_layout(&owner, Some(request));
+            shared.republish_layout(Some(request));
         }
         let ui = Arc::downgrade(&shared);
         resources.input.register(
@@ -270,18 +258,28 @@ where
 impl<A: PluginUi> Drop for MountedUi<A> {
     fn drop(&mut self) {
         let shared = &self.handle.shared;
-        let Ok(ui) = shared.runtime.lock() else {
+        let Ok(mut ui) = shared.runtime.lock() else {
             return;
         };
         let mount = ui.mount().clone();
+        // Only what this mount published: the owner's other mounts stay.
+        let take_down = ui.take_down();
         drop(ui);
         self.input.remove(&mount.endpoint());
-        shared.surfaces.remove_owner(&mount.owner);
+        let _ = shared.surfaces.apply(&mount.owner, take_down);
+        // The owner's last mount leaves no trace.
+        if shared
+            .surfaces
+            .owner_snapshot(&mount.owner)
+            .is_some_and(|snapshot| snapshot.surfaces.is_empty())
+        {
+            shared.surfaces.remove_owner(&mount.owner);
+        }
         if let PluginSurfaceTarget::Layout(id) = &mount.target {
             self.allocations.remove(id);
         }
-        if shared.layout.lock().is_ok_and(|layout| layout.is_some()) {
-            shared.layouts.remove_owner(&mount.owner);
+        if let Some(request) = shared.layout.lock().ok().and_then(|layout| layout.clone()) {
+            shared.layouts.remove_request(&request.id);
         }
     }
 }

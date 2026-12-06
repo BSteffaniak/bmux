@@ -97,7 +97,7 @@ pub struct Pointer {
 
 /// Where a [`Layer`] is shown. The host resolves the position, so it follows
 /// what it is attached to as that moves.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Placement {
     /// Beside the element with this `id` (in any of this UI's surfaces).
     Attached {
@@ -117,7 +117,7 @@ pub enum Placement {
 
 /// A part of a view shown as its own surface over the others: a menu, a
 /// popover, a toast stack. It is sized by its content.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Layer {
     /// The layer surface's owner-local id: unique among the owner's surfaces.
     pub key: String,

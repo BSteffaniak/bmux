@@ -561,6 +561,16 @@ impl<A: PluginUi> UiRuntime<A> {
         surfaces.into_iter().map(|(_, surface)| surface).collect()
     }
 
+    /// Take down every surface this UI published (its own and its layers'),
+    /// leaving the owner's other surfaces.
+    pub fn take_down(&mut self) -> PluginSurfacePublication {
+        let changes = std::mem::take(&mut self.published)
+            .into_keys()
+            .map(|local_id| bmux_plugin::surface::PluginSurfaceChange::Remove { local_id })
+            .collect();
+        PluginSurfacePublication::new(changes)
+    }
+
     /// Forget what was published, so the next render publishes every surface
     /// whole: after a change set was rejected (the registry no longer holds
     /// what it patches).

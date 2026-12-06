@@ -904,51 +904,85 @@ fn an_allocation_event_draws_the_ui_at_the_space_it_was_given() {
 }
 
 /// The description the Python SDK publishes (its test writes the fixture)
-/// runs as a Rust UI: laid out, painted and hit-tested here, and a click
-/// fires the handler the Python app named, as the Python SDK reads it.
+/// runs as Rust UIs, one per surface: every kind of element lays out and
+/// paints here, a surface with no layout shows only its modal layer, and a
+/// click fires the handler the Python app named, framed as the Python SDK
+/// reads it.
 #[test]
+#[allow(clippy::too_many_lines)] // One walk through every element kind of one fixture.
 fn a_python_description_runs_as_a_rust_ui() {
-    use crate::described::{DescribedInput, DescribedUi, Description};
+    use crate::described::{DescribedInput, DescribedUi, Description, Fired};
     let description: Description = bmux_plugin_sdk::decode_service_message(include_bytes!(
         "../../plugin-ui-python/tests/fixtures/description.bin"
     ))
     .expect("a description");
-    assert_eq!(description.layout.id.local_id, "main");
+    let [main, popups] = &description.surfaces[..] else {
+        panic!("two surfaces: {description:?}");
+    };
+    assert_eq!(
+        main.layout
+            .as_ref()
+            .map(|layout| layout.id.local_id.as_str()),
+        Some("main")
+    );
+    assert!(popups.layout.is_none() && popups.keys);
+
     let fired = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sink = fired.clone();
-    let mut app = DescribedUi::with_sink(Arc::new(move |input| sink.lock().unwrap().push(input)));
-    assert!(app.describe(description.clone()));
-    assert!(
-        !app.describe(description),
-        "an unchanged description is no change"
-    );
-    let mut ui = UiRuntime::new(
-        app,
-        Mount::new(
-            "example.python-ui",
-            "main",
-            PluginSurfaceTarget::Explicit(ExtensionRect::new(0, 0, 20, 6)),
-        ),
-    );
-    let registry = PluginSurfaceRegistry::new(8);
-    registry.apply("example.python-ui", ui.render()).unwrap();
+    let run = |surface: &crate::described::SurfaceDescription, rect| {
+        let sink = fired.clone();
+        let mut app =
+            DescribedUi::with_sink(Arc::new(move |input| sink.lock().unwrap().push(input)));
+        assert!(app.describe(surface.clone()));
+        assert!(
+            !app.describe(surface.clone()),
+            "an unchanged surface is no change"
+        );
+        let mut ui = UiRuntime::new(
+            app,
+            Mount::new(
+                "example.python-ui",
+                surface.name.clone(),
+                PluginSurfaceTarget::Explicit(rect),
+            ),
+        );
+        let registry = PluginSurfaceRegistry::new(8);
+        registry.apply("example.python-ui", ui.render()).unwrap();
+        (ui, registry)
+    };
+
+    let (mut ui, registry) = run(main, ExtensionRect::new(0, 0, 20, 12));
     let surface = registry.surface_arcs()[0].clone();
-    assert!(surface.items.iter().any(|item| matches!(
-        &item.item,
-        bmux_plugin::RenderLayerItem::Op(RenderOp::TextRun { text, y: 0, .. }) if text == " clicked 0 "
-    )));
+    let text_at = |want: &str, at_y: u16, at_x: u16| {
+        surface.items.iter().any(|item| match &item.item {
+            bmux_plugin::RenderLayerItem::Op(RenderOp::TextRun { text, x, y, .. }) => {
+                text == want && *y == at_y && *x == at_x
+            }
+            _ => false,
+        })
+    };
+    assert!(text_at(" clicked 0 ", 0, 0));
     assert!(surface.items.iter().any(|item| matches!(
         &item.item,
         bmux_plugin::RenderLayerItem::Embed(embed)
             if embed.content == switchy_uuid::Uuid::from_u128(42)
                 && embed.rect == ExtensionRect::new(0, 2, 20, 3)
     )));
+    assert!(text_at("drawn", 5, 0), "the canvas draws in its own cells");
     assert!(
-        surface
-            .interactive_regions
-            .iter()
-            .any(|region| region.local_id == "/1")
+        text_at("placed", 6, 2),
+        "placed children sit at their cells"
     );
+    for (row, y) in [("row 10", 7), ("row 11", 8), ("row 12", 9)] {
+        assert!(text_at(row, y, 0), "{row} shows at {y}");
+    }
+    let plus = surface
+        .interactive_regions
+        .iter()
+        .find(|region| region.local_id == "/1")
+        .expect("the button's region");
+    assert!(!plus.states.hover.is_empty(), "the host paints its hover");
+    assert_eq!(plus.states.tooltip.as_deref(), Some("add one"));
+
     let click = AttachInputEvent {
         target: Some(AttachInputTarget {
             surface: "main".to_owned(),
@@ -959,24 +993,42 @@ fn a_python_description_runs_as_a_rust_ui() {
         ..click("/1", 1)
     };
     assert!(ui.input(&click).0.consumed);
-    let fired = fired.lock().unwrap().clone();
-    // Laying the embed out told the app its size; the click fired after.
+    let input = fired.lock().unwrap().pop().expect("the click fired");
     assert_eq!(
-        fired,
-        [
-            DescribedInput::EmbedResized {
-                content: switchy_uuid::Uuid::from_u128(42),
-                width: 20,
-                height: 3
-            },
-            DescribedInput::Click {
-                id: "/1".to_owned()
-            }
-        ]
+        input,
+        DescribedInput::Click {
+            id: "/1".to_owned()
+        }
     );
+    // The host frames it with its surface, as the Python SDK reads it.
+    let framed = Fired {
+        surface: "main".to_owned(),
+        input,
+    };
     assert_eq!(
-        bmux_plugin_sdk::encode_service_message(&fired[1]).unwrap(),
+        bmux_plugin_sdk::encode_service_message(&framed).unwrap(),
         include_bytes!("../../plugin-ui-python/tests/fixtures/click.bin"),
         "the Python SDK reads what fired"
+    );
+
+    // The popup surface takes no space; its modal menu is a surface of its own.
+    let (_popups, registry) = run(popups, ExtensionRect::new(0, 0, 0, 0));
+    let surfaces = registry.surface_arcs();
+    let menu = surfaces
+        .iter()
+        .find(|surface| surface.id.local_id == "menu")
+        .expect("the menu layer is its own surface");
+    assert!(menu.modal);
+    assert!(
+        menu.interactive_regions
+            .iter()
+            .any(|region| region.local_id == "pick")
+    );
+    assert!(
+        surfaces
+            .iter()
+            .filter(|surface| surface.id.local_id == "popups")
+            .all(|surface| !surface.visible),
+        "a surface without a layout shows only its layers"
     );
 }

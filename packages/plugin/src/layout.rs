@@ -370,6 +370,72 @@ impl PluginLayoutRegistry {
         Ok(PluginLayoutPublishOutcome::Applied)
     }
 
+    /// Add `request` to its owner's retained requests, or replace the one
+    /// with its id, leaving the owner's others: for an owner whose parts
+    /// (several mounted UIs, say) each publish their own request.
+    ///
+    /// # Errors
+    ///
+    /// The owner's requests with it would not be a valid snapshot.
+    pub fn upsert_request(
+        &self,
+        request: PluginLayoutRequest,
+    ) -> Result<PluginLayoutPublishOutcome, PluginLayoutPublishError> {
+        let owner = request.id.owner_plugin_id.clone();
+        self.edit_owner(&owner, |requests| {
+            match requests.iter_mut().find(|current| current.id == request.id) {
+                Some(current) if *current == request => return false,
+                Some(current) => *current = request,
+                None => requests.push(request),
+            }
+            true
+        })
+    }
+
+    /// Take down one retained request, leaving its owner's others.
+    pub fn remove_request(&self, id: &PluginLayoutId) -> bool {
+        self.edit_owner(&id.owner_plugin_id, |requests| {
+            let before = requests.len();
+            requests.retain(|request| request.id != *id);
+            requests.len() != before
+        })
+        .is_ok_and(|outcome| outcome == PluginLayoutPublishOutcome::Applied)
+    }
+
+    /// Change `owner`'s requests in place (under one lock, so concurrent
+    /// edits of one owner do not lose each other): `edit` says whether it
+    /// changed anything.
+    fn edit_owner(
+        &self,
+        owner: &str,
+        edit: impl FnOnce(&mut Vec<PluginLayoutRequest>) -> bool,
+    ) -> Result<PluginLayoutPublishOutcome, PluginLayoutPublishError> {
+        let mut snapshots = self
+            .snapshots
+            .write()
+            .map_err(|_| PluginLayoutPublishError::ConflictingRevision)?;
+        let current = snapshots.get(owner);
+        let mut requests = current
+            .map(|snapshot| snapshot.requests.clone())
+            .unwrap_or_default();
+        if !edit(&mut requests) {
+            return Ok(PluginLayoutPublishOutcome::Unchanged);
+        }
+        if requests.is_empty() {
+            snapshots.remove(owner);
+        } else {
+            let snapshot = PluginLayoutSnapshot {
+                revision: current.map_or(1, |snapshot| snapshot.revision.saturating_add(1)),
+                requests,
+            };
+            validate_snapshot(owner, &snapshot, self.maximum_requests_per_owner)?;
+            snapshots.insert(owner.to_owned(), snapshot);
+        }
+        drop(snapshots);
+        self.notify_changed();
+        Ok(PluginLayoutPublishOutcome::Applied)
+    }
+
     /// Remove all retained intent for an owner, as on plugin disable or unload.
     pub fn remove_owner(&self, owner_plugin_id: &str) -> bool {
         let removed = self
@@ -578,6 +644,36 @@ fn split_region(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Parts of one owner publish their own requests: adding, replacing and
+    /// removing one leaves the others.
+    #[test]
+    fn requests_of_one_owner_are_kept_apart() {
+        let registry = PluginLayoutRegistry::new(8);
+        let request = |name: &str, cells| {
+            PluginLayoutRequest::split(
+                PluginLayoutId::new("owner", name),
+                0,
+                LayoutEdge::Right,
+                LayoutExtent::Cells(cells),
+            )
+        };
+        assert_eq!(
+            registry.upsert_request(request("a", 10)),
+            Ok(PluginLayoutPublishOutcome::Applied)
+        );
+        registry.upsert_request(request("b", 5)).unwrap();
+        assert_eq!(
+            registry.upsert_request(request("b", 5)),
+            Ok(PluginLayoutPublishOutcome::Unchanged)
+        );
+        registry.upsert_request(request("a", 12)).unwrap();
+        assert_eq!(registry.requests(), vec![request("a", 12), request("b", 5)]);
+        assert!(registry.remove_request(&PluginLayoutId::new("owner", "a")));
+        assert_eq!(registry.requests(), vec![request("b", 5)]);
+        assert!(registry.remove_request(&PluginLayoutId::new("owner", "b")));
+        assert_eq!(registry.owner_revision("owner"), None);
+    }
 
     #[test]
     fn allocation_registries_isolate_identical_layout_ids() {

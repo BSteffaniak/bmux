@@ -401,8 +401,11 @@ fn a_python_ui_describes_itself_and_takes_its_handlers_back() {
                 .expect("a description");
             }
         };
-        let texts = |node: &bmux_plugin_ui::described::Node| -> Vec<String> {
-            let bmux_plugin_ui::described::NodeKind::Column(children) = &node.kind else {
+        let texts = |description: &bmux_plugin_ui::described::Description| -> Vec<String> {
+            let [surface] = &description.surfaces[..] else {
+                panic!("one surface");
+            };
+            let bmux_plugin_ui::described::NodeKind::Column(children) = &surface.root.kind else {
                 panic!("a column");
             };
             children
@@ -419,9 +422,12 @@ fn a_python_ui_describes_itself_and_takes_its_handlers_back() {
             .await
             .expect("resync request");
         let description = next_description(&mut client).await;
-        assert!(texts(&description.root).contains(&" clicked 0 times ".to_owned()));
+        assert!(texts(&description).contains(&" clicked 0 times ".to_owned()));
         // " [ + ] " (the third element) fires its click, as a client does.
-        let fired = bmux_plugin_ui::described::DescribedInput::Click { id: "/2".into() };
+        let fired = bmux_plugin_ui::described::Fired {
+            surface: "main".into(),
+            input: bmux_plugin_ui::described::DescribedInput::Click { id: "/2".into() },
+        };
         client
             .emit_on_plugin_bus(
                 bmux_plugin::surface::stream_input_kind(&stream),
@@ -430,7 +436,7 @@ fn a_python_ui_describes_itself_and_takes_its_handlers_back() {
             .await
             .expect("send input");
         let description = next_description(&mut client).await;
-        assert!(texts(&description.root).contains(&" clicked 1 times ".to_owned()));
+        assert!(texts(&description).contains(&" clicked 1 times ".to_owned()));
     });
 }
 

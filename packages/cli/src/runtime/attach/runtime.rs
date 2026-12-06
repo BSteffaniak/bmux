@@ -7517,6 +7517,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             // Output of terminals plugins drive, for the embeds showing them.
             () = terminal_output_wake.notified() => {
                 feed_terminal_outputs(&mut view_state);
+                // A terminal that lost output asks its plugin to redraw it now.
+                flush_stream_resyncs(&mut client, &view_state).await;
             }
             // Alerts plugins posted: shown on this terminal, bursts limited.
             () = alert_wake.notified() => {
@@ -17586,10 +17588,18 @@ async fn invoke_plugin_surface_pointer_event(
         }
     };
     let button = button.map(|button| match button {
-        bmux_attach_pipeline::RetainedPointerButton::Primary => bmux_plugin::AttachPointerButton::Left,
-        bmux_attach_pipeline::RetainedPointerButton::Secondary => bmux_plugin::AttachPointerButton::Right,
-        bmux_attach_pipeline::RetainedPointerButton::Middle => bmux_plugin::AttachPointerButton::Middle,
-        bmux_attach_pipeline::RetainedPointerButton::Other(_) => bmux_plugin::AttachPointerButton::Other,
+        bmux_attach_pipeline::RetainedPointerButton::Primary => {
+            bmux_plugin::AttachPointerButton::Left
+        }
+        bmux_attach_pipeline::RetainedPointerButton::Secondary => {
+            bmux_plugin::AttachPointerButton::Right
+        }
+        bmux_attach_pipeline::RetainedPointerButton::Middle => {
+            bmux_plugin::AttachPointerButton::Middle
+        }
+        bmux_attach_pipeline::RetainedPointerButton::Other(_) => {
+            bmux_plugin::AttachPointerButton::Other
+        }
     });
     let hook_id = event.hit.region_id.as_ref().map_or_else(String::new, |id| {
         format!(

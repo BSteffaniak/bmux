@@ -28,16 +28,28 @@ run(Counter(), layout=split("right", 22))
 The runtime describes the UI (`bmux_plugin_ui::described::Description`, on
 `<plugin id>/ui`) whenever it changes or an attach client asks for it; attach
 clients lay it out, paint it and take its input with the Rust UI runtime, so
-the element set is defined once, there. Handlers fire back as events: a click
-on an element with `on_click` becomes its message; keys reach an element with
-`on_key(key) -> msg` once a click focused it (or the app's own `key(key)`);
-wheel steps reach `on_scroll(delta) -> msg`. `embed(pane, width, height,
-interactive=False)` shows a pane; `terminal(id, width, height)` shows a
-terminal the plugin drives itself with `Runtime.write_terminal(id, data)` (an
-app with `redraw_terminals(runtime)` redraws them when a client joins, and
-`terminal_input(id, data)` takes keys typed into interactive ones). An app
-with `embed_resized(content, width, height) -> msg` hears when an embed is
-laid out at a new size. Sizes are cells or `"fill"`.
+the element set is defined once, there.
+
+Elements: `text`, `spans`, `row`, `column`, `stack`, `spacer`, `canvas`
+(with `op_text`, `op_fill`, `op_clear`), `place`, `layer` (menus, popovers,
+modal dialogs: anchored in the terminal or attached beside an element),
+`virtual_list`, `embed` (a pane) and `terminal` (a terminal the plugin drives
+with `Runtime.write_terminal(id, data)`; an app's `redraw_terminals(runtime)`
+redraws them when a client joins or lost output, and `terminal_input(id,
+data)` takes keys typed into interactive ones). Every element takes the same
+options: `key`, `width`/`height` (cells or `"fill"`), `padding`,
+`background`, the handlers `on_click`, `on_activate`, `on_double_click`,
+`on_right_click`, `on_focus_lost` (messages) and `on_key`, `on_scroll`,
+`on_paste`, `on_pointer` (functions returning one), `focusable`,
+`focus_on_hover`, `hover`/`pressed`/`focused` styles, `tooltip`, `cursor`,
+`role` and `caret`. A misspelled option is an error.
+
+An app has a `view()`, shown as one surface where `run(app, layout=...)`
+says, with its own `key(key)` and `paste(text)` taking what no element does;
+or a `surfaces()` returning `surface(name, element, layout=None, on_key=...,
+on_paste=...)` values, each placed by its own layout (one without a layout
+shows only its layers). An app with `embed_resized(content, width, height)`
+hears when an embed is laid out at a new size.
 
 The plugin's manifest declares the long-running process and the stream (see
 `examples/process-plugin-python-ui/plugin.toml`):

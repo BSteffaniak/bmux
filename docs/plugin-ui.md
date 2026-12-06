@@ -118,23 +118,33 @@ event: answer it with `snapshot()`. Process plugins run long with
 ### Described UIs: other languages
 
 A plugin that does not link this crate describes its UI as data instead:
-`bmux_plugin_ui::described` defines a `Description` (a layout request and a
-tree of `Node`s, which name the elements of the table below) published on a
-`<plugin id>/ui` stream. Attach clients run each description as a
-`DescribedUi`, a `PluginUi`, so the element set, layout, painting, diffing and
-hit-testing are this crate's alone; a language's SDK builds nodes and handles
-what comes back. A node with an `id` can ask for clicks, keys (it becomes
-focusable) and wheel steps, which fire as `DescribedInput` frames on
-`<plugin id>/ui/input`, delivered to the plugin as events carrying the
-frame's bytes; embeds laid out at a new size fire `EmbedResized`. A client
-that starts following asks for the description on `<plugin id>/ui/resync`.
+`bmux_plugin_ui::described` defines a `Description`, published on a
+`<plugin id>/ui` stream: every surface the plugin shows, each a name, an
+optional layout request and a tree of `Node`s. Nodes name the elements of the
+table below (all of them but `lazy` and `live`, which only matter to code
+running in the attach client) with their sizes, padding, background, host-
+painted hover/pressed/focused styles, tooltip, pointer shape, role and caret.
+Attach clients run each surface as a `DescribedUi`, a `PluginUi`, so the
+element set, layout, painting, diffing and hit-testing are this crate's
+alone; a language's SDK builds nodes and handles what comes back.
+
+- A node with an `id` lists the `Handler`s it wants (click, activate, double
+  and right click, keys, scroll, paste, focus lost, every pointer event).
+  They fire as `Fired { surface, input }` frames on `<plugin id>/ui/input`,
+  delivered to the plugin as events carrying the frame's bytes; embeds laid
+  out at a new size fire `EmbedResized`.
+- A surface without a layout shows only its layers: a plugin can show just a
+  popup, a modal dialog or toasts. A layer attaches to elements of its own
+  surface.
+- A virtual list carries the rows from its offset that the plugin built
+  (enough to fill the space shown), so a long list costs what is visible.
+- A client that starts following asks for the description on
+  `<plugin id>/ui/resync`.
 
 `packages/plugin-ui-python` (`bmux_ui`) is the Python SDK: `view()` and
-`update(msg)`, `text`, `row`, `column`, `stack`, `spacer`, `embed` and
-`terminal`, with `on_click`, `on_key` and `on_scroll`, served by
-`run(app, layout=split("right", 22))`. An app's `key(key)` takes keys no
-element does, and `embed_resized(content, width, height)` hears its embeds'
-sizes. `examples/process-plugin-python-ui` is a complete plugin.
+`update(msg)` (or `surfaces()` for more than one surface), served by
+`run(app, layout=split("right", 22))`. `examples/process-plugin-python-ui`
+is a complete plugin.
 
 ## Elements and layout
 
