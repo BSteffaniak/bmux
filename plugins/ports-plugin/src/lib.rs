@@ -67,6 +67,7 @@ pub mod declaration {
 
 mod apps;
 mod cli;
+mod forward;
 mod gateway;
 mod lan;
 mod registry;
@@ -516,6 +517,10 @@ impl declaration::Commands for PortsPlugin {
 
     async fn open(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         cli::open(cx, &context).await
+    }
+
+    async fn forward(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        forward::forward(cx, &context).await
     }
 
     fn trust(

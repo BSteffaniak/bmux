@@ -146,7 +146,7 @@ impl Local {
 }
 
 /// Connect to an offered tunnel and send its token.
-async fn connect_tunnel(tunnel: &forward_tunnels::Tunnel) -> std::io::Result<Upstream> {
+pub async fn connect_tunnel(tunnel: &forward_tunnels::Tunnel) -> std::io::Result<Upstream> {
     let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid tunnel offer");
     let address: SocketAddr = tunnel.address.parse().map_err(|_| invalid())?;
     let token = decode_hex(&tunnel.token).ok_or_else(invalid)?;

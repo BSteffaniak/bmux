@@ -919,6 +919,41 @@ fn gate11_apps_on_a_paired_host_are_reached_through_the_gateway() {
     let unknown = gateway_get(b_gateway, "api.nowhere.localhost");
     assert!(unknown.starts_with("HTTP/1.1 502"), "{unknown}");
     assert!(unknown.contains("no saved host is named"), "{unknown}");
+
+    // Any TCP protocol, not only HTTP: node B forwards a local port to the
+    // app on node A, and raw bytes go both ways.
+    let mut forward = node_b
+        .command(&["ports", "forward", "api.node-a"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start bmux ports forward");
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(forward.stdout.take().expect("forward stdout")),
+        &mut line,
+    )
+    .expect("forward prints its port");
+    let address = line
+        .split_whitespace()
+        .find_map(|word| word.parse::<std::net::SocketAddr>().ok())
+        .unwrap_or_else(|| panic!("no address in {line:?}"));
+    let raw = {
+        use std::io::{Read as _, Write as _};
+        let mut stream = std::net::TcpStream::connect(address).expect("connect to the forward");
+        stream.set_read_timeout(Some(STEP)).expect("read timeout");
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: anything\r\nConnection: close\r\n\r\n")
+            .expect("send raw bytes");
+        let mut response = String::new();
+        stream
+            .read_to_string(&mut response)
+            .expect("read raw bytes");
+        response
+    };
+    let _ = forward.kill();
+    let _ = forward.wait();
+    assert!(raw.ends_with("hello from node a"), "{raw}");
 }
 
 // ---------------------------------------------------------------------------------------

@@ -263,6 +263,12 @@ impl Host {
         self.env.run(args)
     }
 
+    /// A host CLI command to spawn, for one that runs until stopped.
+    #[must_use]
+    pub fn command(&self, args: &[&str]) -> Command {
+        self.env.command(args)
+    }
+
     /// Runs a host CLI command and requires success.
     pub fn ok(&self, args: &[&str], what: &str) -> String {
         let output = self.run(args);
