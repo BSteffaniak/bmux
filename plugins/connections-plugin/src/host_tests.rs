@@ -797,7 +797,8 @@ async fn admitted_peers_act_with_the_derived_principal_until_revoked() {
     .await;
 }
 
-/// `echo` is a TCP echo service on the host; nothing else exists.
+/// `echo` is a TCP echo service on the host and `udp-echo` a UDP service;
+/// nothing else exists.
 struct EchoTarget(std::net::SocketAddr);
 
 impl Resolver for EchoTarget {
@@ -805,10 +806,10 @@ impl Resolver for EchoTarget {
         Box::pin(async move {
             // The name the owner approved, not the one the device sent.
             assert_eq!(device.name, "laptop");
-            if target == "echo" {
-                Ok(Target::Tcp(self.0))
-            } else {
-                Err(Refusal::NotFound)
+            match target {
+                "echo" => Ok(Target::Tcp(self.0)),
+                "udp-echo" => Ok(Target::Udp("127.0.0.1:9".parse().unwrap())),
+                _ => Err(Refusal::NotFound),
             }
         })
     }
@@ -838,11 +839,13 @@ async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
         let manager = device();
         pair_device(&fixture, &manager, true).await.unwrap();
         let route = route(&fixture);
-        let mut stream = manager
+        let forwarded = manager
             .open_forward(&route, "echo", Duration::from_secs(10))
             .await
             .unwrap()
             .unwrap();
+        assert!(!forwarded.datagrams);
+        let mut stream = forwarded.stream;
         stream.write_all(b"ping").await.unwrap();
         let mut echoed = [0; 4];
         stream.read_exact(&mut echoed).await.unwrap();
@@ -861,7 +864,8 @@ async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
             .open_forward(&route, "echo", Duration::from_secs(10))
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .stream;
         let (offer, relay) = bmux_plugin_runtime::background::BackgroundTasks::new()
             .with_host_io(HostIoSet::NONE.with(HostIo::TcpListen))
             .scoped(bmux_remote_transport::transport::tunnel::offer(
@@ -878,6 +882,16 @@ async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
         assert_eq!(&echoed, b"pong");
         drop(local);
         relay.await.unwrap();
+        // A UDP target is refused, with why, until plug-rt relays UDP.
+        let udp = manager
+            .open_forward(&route, "udp-echo", Duration::from_secs(10))
+            .await
+            .unwrap()
+            .err();
+        assert!(
+            matches!(&udp, Some(Refusal::Unavailable(reason)) if reason.contains("UDP")),
+            "{udp:?}"
+        );
         // Forwarded streams never reach the server.
         assert!(fixture.accepted.try_recv().is_err());
 

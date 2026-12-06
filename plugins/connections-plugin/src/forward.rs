@@ -34,6 +34,10 @@ impl Resolver for Targets {
                     .parse()
                     .map(Target::Tcp)
                     .map_err(|_| Refusal::Unavailable("the host named an invalid address".into())),
+                Ok(Ok(forward_targets::ForwardTarget::Udp { address })) => address
+                    .parse()
+                    .map(Target::Udp)
+                    .map_err(|_| Refusal::Unavailable("the host named an invalid address".into())),
                 Ok(Err(forward_targets::ForwardRefusal::NotFound)) => Err(Refusal::NotFound),
                 Ok(Err(forward_targets::ForwardRefusal::Forbidden)) => Err(Refusal::Forbidden),
                 Ok(Err(forward_targets::ForwardRefusal::Unavailable { reason })) => {

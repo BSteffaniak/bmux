@@ -12,6 +12,10 @@ use switchy_uuid::Uuid;
 pub enum Transport {
     #[default]
     Tcp,
+    /// Named by hand only (`expose --udp`): a bound UDP socket looks the same
+    /// whether it serves or only asks (a resolver's, say), so none is found
+    /// on its own.
+    Udp,
 }
 
 /// What an endpoint speaks above its transport, as far as anyone knows.

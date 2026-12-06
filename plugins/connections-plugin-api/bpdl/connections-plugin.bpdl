@@ -317,6 +317,8 @@ interface forward-targets {
     variant forward-target {
         // A TCP service at `address` (`ip:port`), connected to from the host.
         tcp { address: string },
+        // A UDP service at `address`: the stream carries its datagrams.
+        udp { address: string },
     }
 
     variant forward-refusal {
@@ -345,6 +347,9 @@ interface forward-tunnels {
         address: string,
         // Bytes to send first on the connection, as lowercase hex.
         token: string,
+        // The target is a UDP service: after the token, the connection
+        // carries datagrams, each its length (u16 BE) then its bytes.
+        datagrams: bool,
     }
 
     variant tunnel-error {

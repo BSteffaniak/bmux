@@ -40,6 +40,7 @@ pub struct Found {
 struct Exposed {
     address: SocketAddr,
     sharing: Sharing,
+    transport: Transport,
 }
 
 /// Why `expose` or `unexpose` was refused.
@@ -145,18 +146,24 @@ impl Registry {
         name: &Label,
         address: SocketAddr,
         sharing: Sharing,
+        transport: Transport,
     ) -> Result<Endpoint, Refusal> {
         let mut inner = self.write();
         if inner
             .exposed
             .get(name)
-            .is_some_and(|exposed| exposed.address != address)
+            .is_some_and(|exposed| exposed.address != address || exposed.transport != transport)
         {
             return Err(Refusal::Taken);
         }
-        inner
-            .exposed
-            .insert(name.clone(), Exposed { address, sharing });
+        inner.exposed.insert(
+            name.clone(),
+            Exposed {
+                address,
+                sharing,
+                transport,
+            },
+        );
         inner.held.insert(name.clone(), Key::Exposed(name.clone()));
         inner.reassign();
         let endpoint = inner.endpoints[name].clone();
@@ -172,6 +179,7 @@ impl Registry {
             .iter()
             .map(|(name, exposed)| bmux_ports_model::exposed::Entry {
                 name: name.clone(),
+                transport: exposed.transport,
                 address: exposed.address,
                 sharing: exposed.sharing,
             })
@@ -214,6 +222,7 @@ impl Inner {
         let exposed_ports: Vec<u16> = self
             .exposed
             .values()
+            .filter(|exposed| exposed.transport == Transport::Tcp)
             .map(|exposed| exposed.address.port())
             .collect();
         // A port named by hand is that app; the scan finding it too is not a
@@ -246,7 +255,7 @@ impl Inner {
                     assigned.clone(),
                     Endpoint {
                         name: assigned.clone(),
-                        transport: Transport::Tcp,
+                        transport: exposed.transport,
                         address: exposed.address,
                         protocol: AppProtocol::Unknown,
                         origin: Origin::Exposed,
@@ -352,6 +361,7 @@ mod tests {
                 &label("api"),
                 SocketAddr::from(([127, 0, 0, 1], 9000)),
                 Sharing::Local,
+                Transport::Tcp,
             )
             .unwrap();
         assert_eq!(exposed.origin, Origin::Exposed);
@@ -371,6 +381,7 @@ mod tests {
                 &label("dash"),
                 SocketAddr::from(([127, 0, 0, 1], 8080)),
                 Sharing::AllDevices,
+                Transport::Tcp,
             )
             .unwrap();
         assert_eq!(
@@ -388,17 +399,18 @@ mod tests {
         let registry = Registry::default();
         let address = SocketAddr::from(([127, 0, 0, 1], 9000));
         registry
-            .expose(&label("api"), address, Sharing::default())
+            .expose(&label("api"), address, Sharing::default(), Transport::Tcp)
             .unwrap();
         // Re-exposing the same port (to change its sharing) is fine.
         registry
-            .expose(&label("api"), address, Sharing::Local)
+            .expose(&label("api"), address, Sharing::Local, Transport::Tcp)
             .unwrap();
         assert_eq!(
             registry.expose(
                 &label("api"),
                 SocketAddr::from(([127, 0, 0, 1], 9001)),
-                Sharing::Local
+                Sharing::Local,
+                Transport::Tcp
             ),
             Err(Refusal::Taken)
         );

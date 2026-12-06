@@ -26,6 +26,12 @@ interface ports-types {
         network,
     }
 
+    enum transport {
+        @default tcp,
+        // Named by hand only (`expose --udp`); reached with `forward`.
+        udp,
+    }
+
     enum app-protocol {
         http,
         @default unknown,
@@ -44,6 +50,7 @@ interface ports-types {
         name: string,
         // Where the app listens on this machine (`ip:port`).
         address: string,
+        transport: transport,
         protocol: app-protocol,
         origin: origin,
         sharing: sharing,
@@ -78,7 +85,12 @@ interface ports-state {
 interface ports-commands {
     // Name `port` on this machine. A name given by hand outranks one found
     // in a pane, and lasts until `unexpose`.
-    command expose(port: u16, name: string, sharing: ports-types.sharing?)
+    command expose(
+        port: u16,
+        name: string,
+        sharing: ports-types.sharing?,
+        transport: ports-types.transport?,
+    )
         -> result<ports-types.endpoint, ports-types.ports-error>;
     command unexpose(name: string) -> result<unit, ports-types.ports-error>;
 }
@@ -146,6 +158,7 @@ cli-command expose "Name a port on this machine so it is reachable by name" {
     option name: string short "n" required value-name "NAME" summary "The app's name";
     option sharing: choice values("local", "full-devices", "all-devices", "network")
         summary "Who besides this machine may reach it (default: full-devices)";
+    option udp: boolean summary "The app speaks UDP (reach it with bmux ports forward)";
 }
 
 cli-command unexpose "Stop reaching a port named with expose" {

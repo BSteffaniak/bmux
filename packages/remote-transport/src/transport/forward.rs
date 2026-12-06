@@ -19,11 +19,21 @@
 //! ```text
 //! device -> host  version (1) | target length (u16 BE) | target (UTF-8)
 //! host -> device  OPEN (0), then raw bytes both ways
+//!                 or OPEN_DATAGRAMS (5), then datagrams both ways
 //!                 or a refusal code | reason length (u16 BE) | reason, then finish
+//! datagram        length (u16 BE) | payload
 //! ```
 //!
-//! Finishing one direction half-closes the joined service connection in that
-//! direction, as TCP does; a stream reset or a closed connection ends both.
+//! A TCP target joins the stream to a connection: finishing one direction
+//! half-closes the joined service connection in that direction, as TCP does;
+//! a stream reset or a closed connection ends both.
+//!
+//! A UDP target ([`Target::Udp`]) carries datagrams instead: each one
+//! length-prefixed on the stream ([`encode_datagram`]), sent to the service
+//! from a socket the host binds for this stream alone, so the service's
+//! replies come back on the same stream. The stream ending ends the socket.
+//! Datagrams keep their order and are never lost on the way (the stream is
+//! reliable); a UDP service sees them as any client's.
 use crate::trust::Device;
 use bmux_error::{Context, Result, ensure};
 use bmux_plugin_runtime::rt::{self, quic};
@@ -43,6 +53,10 @@ pub const MAX_TARGET: usize = 256;
 pub const MAX_REASON: usize = 256;
 /// The host's answer when the stream is joined to the target.
 const OPEN: u8 = 0;
+/// The host's answer when the stream carries datagrams to a UDP target.
+const OPEN_DATAGRAMS: u8 = 5;
+/// The largest datagram a stream carries (its length prefix's range).
+pub const MAX_DATAGRAM: usize = u16::MAX as usize;
 /// Stream reset code for a request the host could not read.
 const MALFORMED_REQUEST: u32 = 400;
 /// How long the host waits for a stream's request. A device sends it right
@@ -114,6 +128,46 @@ impl std::fmt::Display for Refusal {
 pub enum Target {
     /// A TCP service, connected to from the host.
     Tcp(SocketAddr),
+    /// A UDP service: the stream carries datagrams to and from it.
+    Udp(SocketAddr),
+}
+
+/// One datagram as a forward stream carries it: its length (u16 BE), then
+/// it. `None` when it is longer than [`MAX_DATAGRAM`].
+#[must_use]
+pub fn encode_datagram(payload: &[u8]) -> Option<Vec<u8>> {
+    let length = u16::try_from(payload.len()).ok()?;
+    let mut frame = Vec::with_capacity(2 + payload.len());
+    frame.extend_from_slice(&length.to_be_bytes());
+    frame.extend_from_slice(payload);
+    Some(frame)
+}
+
+/// Read one datagram from a forward stream; `None` at the end of the stream.
+///
+/// # Errors
+///
+/// Fails when the stream fails or ends inside a datagram.
+pub async fn read_datagram<R: switchy_async::io::AsyncRead + Unpin>(
+    reader: &mut R,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let mut length = [0; 2];
+    match reader.read_exact(&mut length).await {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let mut payload = vec![0; usize::from(u16::from_be_bytes(length))];
+    reader.read_exact(&mut payload).await?;
+    Ok(Some(payload))
+}
+
+/// An opened forward stream, and whether it carries datagrams (a UDP
+/// target) rather than bytes.
+#[derive(Debug)]
+pub struct Forwarded {
+    pub stream: ForwardStream,
+    pub datagrams: bool,
 }
 
 /// A boxed resolution, so resolvers can be shared as `dyn Resolver`.
@@ -190,6 +244,7 @@ async fn serve_stream(
     };
     let address = match resolver.resolve(device, &target).await {
         Ok(Target::Tcp(address)) => address,
+        Ok(Target::Udp(address)) => return serve_datagrams(send, address).await,
         Err(refusal) => return refuse(&mut send, &refusal).await,
     };
     let service = match rt::time::timeout(CONNECT_TIMEOUT, rt::net::TcpStream::connect(address))
@@ -227,6 +282,19 @@ async fn join(
         send.shutdown().await
     };
     switchy_async::try_join!(inbound, outbound).map(|_| ())
+}
+
+/// Join a stream to the UDP service at `address`.
+///
+/// Plugins have no UDP sockets on the host runtime yet (plug-rt), so for
+/// now a UDP target is refused as unavailable. The protocol is fixed
+/// ([`OPEN_DATAGRAMS`], [`encode_datagram`]), so devices already understand
+/// the answer a host that can relay UDP will give.
+async fn serve_datagrams(mut send: quic::SendStream, address: SocketAddr) -> Result<()> {
+    let reason = Refusal::Unavailable(format!(
+        "{address} is a UDP service, and this host can't relay UDP yet"
+    ));
+    refuse(&mut send, &reason).await
 }
 
 async fn read_request(recv: &mut quic::RecvStream) -> Result<String> {
@@ -280,7 +348,7 @@ fn truncate(text: &str, limit: usize) -> &str {
 pub async fn open(
     connection: &quic::Connection,
     target: &str,
-) -> Result<std::result::Result<ForwardStream, Refusal>> {
+) -> Result<std::result::Result<Forwarded, Refusal>> {
     let length = u16::try_from(target.len())
         .ok()
         .filter(|length| (1..=MAX_TARGET).contains(&usize::from(*length)))
@@ -296,8 +364,8 @@ pub async fn open(
     send.write_all(&request).await?;
     let answer = async {
         let code = recv.read_u8().await?;
-        if code == OPEN {
-            return Ok(None);
+        if code == OPEN || code == OPEN_DATAGRAMS {
+            return Ok(Ok(code == OPEN_DATAGRAMS));
         }
         let length = usize::from(recv.read_u16().await?);
         ensure!(length <= MAX_REASON, "forward refusal reason is too long");
@@ -305,13 +373,16 @@ pub async fn open(
         recv.read_exact(&mut reason).await?;
         let reason = String::from_utf8_lossy(&reason).into_owned();
         Refusal::from_wire(code, reason)
-            .map(Some)
+            .map(Err)
             .ok_or_else(|| bmux_error::err!("unknown forward answer {code}"))
     };
-    let refusal = rt::time::timeout(ANSWER_TIMEOUT, answer)
+    let answer = rt::time::timeout(ANSWER_TIMEOUT, answer)
         .await
         .context("the host did not answer the forward request in time")??;
-    Ok(refusal.map_or_else(|| Ok(switchy_async::io::join(recv, send)), Err))
+    Ok(answer.map(|datagrams| Forwarded {
+        stream: switchy_async::io::join(recv, send),
+        datagrams,
+    }))
 }
 
 #[cfg(test)]
@@ -330,6 +401,7 @@ mod tests {
             assert_eq!(Refusal::from_wire(refusal.code(), reason), Some(refusal));
         }
         assert_eq!(Refusal::from_wire(OPEN, String::new()), None);
+        assert_eq!(Refusal::from_wire(OPEN_DATAGRAMS, String::new()), None);
         assert_eq!(Refusal::from_wire(200, String::new()), None);
     }
 
@@ -463,7 +535,8 @@ mod tests {
                     .open_forward(&route, "echo", TIMEOUT)
                     .await
                     .unwrap()
-                    .unwrap();
+                    .unwrap()
+                    .stream;
                 let message = format!("hello {round}");
                 stream.write_all(message.as_bytes()).await.unwrap();
                 // Finishing our direction half-closes the service's input; the

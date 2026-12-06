@@ -346,7 +346,7 @@ impl ConnectionManager {
         route: &HostRoute,
         target: &str,
         timeout: Duration,
-    ) -> Result<std::result::Result<forward::ForwardStream, forward::Refusal>> {
+    ) -> Result<std::result::Result<forward::Forwarded, forward::Refusal>> {
         for attempt in 0..2 {
             let connection = self.cached(route, Protocol::Forward, timeout).await?;
             match forward::open(&connection, target).await {

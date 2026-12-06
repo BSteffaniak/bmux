@@ -82,7 +82,7 @@ use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt::io::HostIo;
 use bmux_ports_model::exposed::Store;
-use bmux_ports_model::{DeviceRole, Endpoint, Label, Origin, Sharing};
+use bmux_ports_model::{DeviceRole, Endpoint, Label, Origin, Sharing, Transport};
 use declaration::provides::{forward_targets, ports_commands, ports_state};
 use declaration::requires::{
     forward_tunnels, pane_runtime_events, pane_runtime_state, pane_runtime_terminal_events,
@@ -250,6 +250,10 @@ impl PortsPlugin {
                 Origin::Process { .. } | Origin::Exposed => ports_types::Origin::Exposed,
             },
             sharing: wire_sharing(endpoint.sharing),
+            transport: match endpoint.transport {
+                Transport::Tcp => ports_types::Transport::Tcp,
+                Transport::Udp => ports_types::Transport::Udp,
+            },
             url: gateway.url(&endpoint.name),
         }
     }
@@ -307,7 +311,7 @@ impl Plugin for PortsPlugin {
             for entry in entries {
                 if self
                     .registry
-                    .expose(&entry.name, entry.address, entry.sharing)
+                    .expose(&entry.name, entry.address, entry.sharing, entry.transport)
                     .is_err()
                 {
                     switchy_log::warn!(name = %entry.name, "ports.store.duplicate_entry");
@@ -426,6 +430,7 @@ impl ports_commands::v1::PortsCommands for PortsPlugin {
         port: u16,
         name: String,
         sharing: Option<ports_types::Sharing>,
+        transport: Option<ports_types::Transport>,
     ) -> impl Future<Output = author::Result<Result<ports_types::Endpoint, ports_types::PortsError>>>
     + Send {
         let result = (|| {
@@ -438,9 +443,18 @@ impl ports_commands::v1::PortsCommands for PortsPlugin {
                 });
             }
             let sharing = sharing.map_or_else(Sharing::default, model_sharing);
+            let transport = match transport {
+                Some(ports_types::Transport::Udp) => Transport::Udp,
+                Some(ports_types::Transport::Tcp) | None => Transport::Tcp,
+            };
             let endpoint = self
                 .registry
-                .expose(&name, SocketAddr::from(([127, 0, 0, 1], port)), sharing)
+                .expose(
+                    &name,
+                    SocketAddr::from(([127, 0, 0, 1], port)),
+                    sharing,
+                    transport,
+                )
                 .map_err(|_| ports_types::PortsError::NameTaken {
                     name: name.to_string(),
                 })?;
@@ -494,8 +508,10 @@ fn resolve(
         .and_then(|name| registry.get(&name))
         .ok_or(ForwardRefusal::NotFound)?;
     if endpoint.sharing.admits(role) {
-        Ok(ForwardTarget::Tcp {
-            address: endpoint.connect_address().to_string(),
+        let address = endpoint.connect_address().to_string();
+        Ok(match endpoint.transport {
+            Transport::Tcp => ForwardTarget::Tcp { address },
+            Transport::Udp => ForwardTarget::Udp { address },
         })
     } else {
         Err(ForwardRefusal::Forbidden)

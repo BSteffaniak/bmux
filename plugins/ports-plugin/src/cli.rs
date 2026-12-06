@@ -121,9 +121,11 @@ pub async fn expose(cx: &Call, context: &NativeCommandContext) -> author::Result
             )));
         }
     };
+    let udp = arguments.iter().any(|argument| argument == "--udp");
+    let transport = udp.then_some(bmux_ports_plugin_api::ports_types::Transport::Udp);
     let host = cx.require_host("ports-commands/expose")?.clone();
     let result = ports_commands::v1::Client::remote(host)
-        .expose(port, name, sharing)
+        .expose(port, name, sharing, transport)
         .await
         .map_err(|error| failed("expose", error))?;
     match result {

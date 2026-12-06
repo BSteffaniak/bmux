@@ -5,7 +5,7 @@
 //! read when its owner starts (the bmux ports plugin, or `bmux-ports`). An
 //! entry that no longer reads as a name, address and sharing is skipped and
 //! reported, so one bad entry costs only itself.
-use crate::{Label, Sharing};
+use crate::{Label, Sharing, Transport};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,7 @@ pub struct Entry {
     pub name: Label,
     pub address: SocketAddr,
     pub sharing: Sharing,
+    pub transport: Transport,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -31,6 +32,9 @@ struct RecordEntry {
     name: String,
     address: String,
     sharing: Sharing,
+    /// Records from before UDP apps name TCP ports.
+    #[serde(default)]
+    transport: Transport,
 }
 
 /// Where this runtime keeps its exposed names.
@@ -85,6 +89,7 @@ impl Store {
                     name,
                     address,
                     sharing: entry.sharing,
+                    transport: entry.transport,
                 })
             })
             .collect();
@@ -105,6 +110,7 @@ impl Store {
                     name: entry.name.to_string(),
                     address: entry.address.to_string(),
                     sharing: entry.sharing,
+                    transport: entry.transport,
                 })
                 .collect(),
         };
@@ -130,6 +136,7 @@ mod tests {
 
     fn entry(name: &str, port: u16, sharing: Sharing) -> Entry {
         Entry {
+            transport: Transport::Tcp,
             name: Label::new(name).unwrap(),
             address: SocketAddr::from(([127, 0, 0, 1], port)),
             sharing,

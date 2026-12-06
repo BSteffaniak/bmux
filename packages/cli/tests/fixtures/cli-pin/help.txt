@@ -14261,6 +14261,7 @@ Options:
       --sharing <sharing>           Who besides this machine may reach it (default: full-devices) [possible values: local, full-devices, all-devices, network]
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --udp                         The app speaks UDP (reach it with bmux ports forward)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -14279,6 +14280,7 @@ Options:
       --sharing <sharing>           Who besides this machine may reach it (default: full-devices) [possible values: local, full-devices, all-devices, network]
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --udp                         The app speaks UDP (reach it with bmux ports forward)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -14297,6 +14299,7 @@ Options:
       --sharing <sharing>           Who besides this machine may reach it (default: full-devices) [possible values: local, full-devices, all-devices, network]
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --udp                         The app speaks UDP (reach it with bmux ports forward)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 

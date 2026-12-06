@@ -54,12 +54,12 @@ pub async fn open(
         addrs: known.addrs,
         relay: known.relay,
     };
-    let stream = match manager
+    let forwarded = match manager
         .open_forward(&route, target, CONNECT_TIMEOUT)
         .await
         .map_err(unreachable)?
     {
-        Ok(stream) => stream,
+        Ok(forwarded) => forwarded,
         Err(Refusal::NotFound) => return Err(TunnelError::NotFound),
         Err(Refusal::Forbidden) => return Err(TunnelError::Forbidden),
         Err(Refusal::Unavailable(reason)) => return Err(TunnelError::Unavailable { reason }),
@@ -69,7 +69,8 @@ pub async fn open(
             });
         }
     };
-    let (offer, relay) = tunnel::offer(stream, OFFER_WAIT)
+    let datagrams = forwarded.datagrams;
+    let (offer, relay) = tunnel::offer(forwarded.stream, OFFER_WAIT)
         .await
         .map_err(unreachable)?;
     drop(bmux_plugin_sdk::rt::spawn_named(
@@ -82,5 +83,6 @@ pub async fn open(
             let _ = write!(hex, "{byte:02x}");
             hex
         }),
+        datagrams,
     })
 }

@@ -13,7 +13,7 @@ use crate::registry::Registry;
 use crate::scan::Scanner;
 use bmux_plugin_sdk::rt;
 use bmux_ports_gateway::{Connecting, Listing, Router, Unreachable, Upstream, serve_any};
-use bmux_ports_model::{Label, Route};
+use bmux_ports_model::{Label, Route, Transport};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use switchy_async::io::AsyncWriteExt as _;
@@ -89,6 +89,13 @@ pub fn this_host() -> Option<Label> {
 impl Local {
     /// The app on this machine, looking again once when it isn't there.
     async fn local(&self, app: &Label) -> Result<Upstream, Unreachable> {
+        if self
+            .registry
+            .get(app)
+            .is_some_and(|endpoint| endpoint.transport == Transport::Udp)
+        {
+            return Err(udp_app(app));
+        }
         // A name nobody knows yet may be a server that just started, and
         // one that refuses may have moved or stopped: look again, once,
         // before answering.
@@ -139,10 +146,20 @@ impl Local {
                 )));
             }
         };
+        if tunnel.datagrams {
+            return Some(Err(udp_app(app)));
+        }
         Some(connect_tunnel(&tunnel).await.map_err(|error| {
             Unreachable::Unavailable(format!("the tunnel to '{host}' closed ({error})"))
         }))
     }
+}
+
+/// Why the gateway (HTTP) doesn't reach a UDP app, and what does.
+fn udp_app(app: &Label) -> Unreachable {
+    Unreachable::Unavailable(format!(
+        "{app} is a UDP app, which a browser can't reach; use `bmux ports forward {app}` for a local UDP port"
+    ))
 }
 
 /// Connect to an offered tunnel and send its token.

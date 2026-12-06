@@ -19,13 +19,23 @@ fn forward_targets_follow_each_apps_sharing() {
     let registry = Registry::default();
     let at = |port: u16| SocketAddr::from(([0, 0, 0, 0], port));
     registry
-        .expose(&label("api"), at(3000), Sharing::FullDevices)
+        .expose(
+            &label("api"),
+            at(3000),
+            Sharing::FullDevices,
+            Transport::Tcp,
+        )
         .unwrap();
     registry
-        .expose(&label("docs"), at(4000), Sharing::AllDevices)
+        .expose(
+            &label("docs"),
+            at(4000),
+            Sharing::AllDevices,
+            Transport::Tcp,
+        )
         .unwrap();
     registry
-        .expose(&label("db"), at(5432), Sharing::Local)
+        .expose(&label("db"), at(5432), Sharing::Local, Transport::Tcp)
         .unwrap();
     let full = device(WireRole::Full);
     let viewer = device(WireRole::ViewOnly);
@@ -66,6 +76,7 @@ fn endpoints_are_described_with_their_gateway_url_once_it_listens() {
             &label("api"),
             SocketAddr::from(([127, 0, 0, 1], 3000)),
             Sharing::Local,
+            Transport::Tcp,
         )
         .unwrap();
     assert_eq!(plugin.wire(&endpoint).url, None);

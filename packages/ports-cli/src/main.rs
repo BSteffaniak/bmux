@@ -31,7 +31,7 @@ mod apps;
 use apps::Apps;
 use bmux_ports_gateway::{Router, serve_any};
 use bmux_ports_model::exposed::{Entry, Store};
-use bmux_ports_model::{Label, Route, Sharing};
+use bmux_ports_model::{Label, Route, Sharing, Transport};
 use clap::{Parser, Subcommand};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -145,6 +145,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 name: name.clone(),
                 address: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
                 sharing: Sharing::Local,
+                transport: Transport::Tcp,
             });
             store.save(&entries).map_err(|error| error.to_string())?;
             println!("{name} → 127.0.0.1:{port}");

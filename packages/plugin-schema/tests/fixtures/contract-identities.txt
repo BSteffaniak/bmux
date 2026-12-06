@@ -73,8 +73,8 @@ plugins/connections-plugin-api/bpdl/connections-plugin.bpdl pairing-client-comma
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl peer-trust-types b906ac1a4bbbacc724bbac2e5967263649e536c7009ec8e010606845404cd264
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl peer-trust-commands b902cc0e8c80f6ec99d20bdd30dc63e49bbb78aeb04d4a62278ebed8fcc9067f
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl peer-trust-state 4b661ba39329ea66f9665858187e83e1313bff4dccffb95407068897f0aedbe3
-plugins/connections-plugin-api/bpdl/connections-plugin.bpdl forward-targets 8c153ffadf8a34df974d9e9779fa3cbfcdad0ada2a74a8b52da5f6ca5f53c5c3
-plugins/connections-plugin-api/bpdl/connections-plugin.bpdl forward-tunnels 87f2d24ab5a694211594949cd230fd6983a660b0b7a43fe123ef5752947bf102
+plugins/connections-plugin-api/bpdl/connections-plugin.bpdl forward-targets ea16df88babbb8059135c6ef708e3c048d6553e156073dfdadc47e767cbec322
+plugins/connections-plugin-api/bpdl/connections-plugin.bpdl forward-tunnels 375edf5ee30066858449c28b9042c13fec2fd6bb4753aac23a3bda170eaf4f89
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-spawn-v1 93e07110bc168c8840f70f0fc23c711c50fa05185c659a185146482bdab3e85c
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-visits-v1 c7c2d63a52098d0b822c8764b3d46de40d8059d45344d208b166992ad3b834ed
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-creation-order-v1 3b128fa065d0ed4a2ffa9bd9498a02a7617093dd6d145ddef63bd9a713958600
@@ -131,8 +131,8 @@ plugins/playbook-plugin-api/bpdl/playbook-plugin.bpdl playbook-types 7b481f5c5a4
 plugins/playbook-plugin-api/bpdl/playbook-plugin.bpdl playbook-state 610075e71fb24737d6fd92fd6dff2dd85331f15214ca193c42c2bbc3d20c66e3
 plugins/playbook-plugin-api/bpdl/playbook-plugin.bpdl playbook-commands 131251e4660f2e1e8296a2517b62acd85ae3fcf3a76b42bf7707fcbd67e80775
 plugins/ports-plugin-api/bpdl/ports-plugin.bpdl ports-types f61712b5a64c4c125d1ae35eca0c548c4294f4831eb4f8acac11439cb171a23a
-plugins/ports-plugin-api/bpdl/ports-plugin.bpdl ports-state 4a8d7c258f84a7c781452c0c3cf9a08680efb550bdd669b0100dd3ad27cc6fa1
-plugins/ports-plugin-api/bpdl/ports-plugin.bpdl ports-commands c3962bce668900773d69b6a91fbfdf1bf210f7c04a2491876e46aae7f1060851
+plugins/ports-plugin-api/bpdl/ports-plugin.bpdl ports-state 404211a43688e5cd4eb34a442dac623836afc761d2a9e1fe76ec5fd0b7f24e92
+plugins/ports-plugin-api/bpdl/ports-plugin.bpdl ports-commands ea380573a2b4d6c65c0b1dba1e77cf4e12a33eb776aaf86f754b5755324e5a0c
 plugins/ports-plugin-api/bpdl/ports-plugin.bpdl ports-apps 46a28c733751cefde4d97184bf7fbe76fbe6bbc6fa1dc7d912d0c6df5730ccf5
 plugins/presenter-plugin-api/bpdl/presenter-plugin.bpdl presenter-view-v2 ebc2fdd6f702479bce89a2c10b6a4c3c51f9146331c2d7ba6e1ce5546330cebd
 plugins/presenter-plugin-api/bpdl/presenter-plugin.bpdl presenter-host-v1 eed9207c6e5b20c46811040d8aa184bfb43ee66bfc9740f2a35a58ea44eb4117
