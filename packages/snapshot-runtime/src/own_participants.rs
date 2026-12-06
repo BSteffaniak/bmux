@@ -27,6 +27,12 @@ fn unavailable(id: &str) -> author::Error {
 }
 
 impl OwnParticipants {
+    /// An empty set.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(RwLock::new(Vec::new()))
+    }
+
     /// Serve `handle` under its id, replacing a handle with the same id (a
     /// re-activation).
     ///

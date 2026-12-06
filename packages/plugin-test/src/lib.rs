@@ -22,7 +22,7 @@
 //! - [`TestHost::fake`] serves an interface from an in-test provider;
 //! - each plugin owns the extension points under its id and reads them
 //!   through its activation's port (`bmux_plugin::owned_extensions`), as in
-//!   a server (load an owner before the plugins contributing to its points);
+//!   a server, in any load order;
 //! - [`TestHost::start`] runs the plugins' host lifecycle startup steps and
 //!   [`TestHost::shutdown`] their shutdown steps, as a server does.
 //!
