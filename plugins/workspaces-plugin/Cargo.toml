@@ -11,18 +11,30 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_clients_plugin_api    = { workspace = true }
-bmux_contexts_plugin_api   = { workspace = true }
-bmux_plugin                = { workspace = true }
-bmux_plugin_schema_macros  = { workspace = true }
-bmux_plugin_sdk            = { workspace = true }
-bmux_snapshot_runtime      = { workspace = true }
-bmux_tabs_plugin_api       = { workspace = true }
+bmux_clients_plugin_api = { workspace = true }
+bmux_contexts_plugin_api = { workspace = true }
+bmux_plugin = { workspace = true }
+bmux_plugin_schema_macros = { workspace = true }
+bmux_plugin_sdk = { workspace = true }
+bmux_snapshot_plugin_api = { workspace = true }
+bmux_snapshot_runtime = { workspace = true }
+bmux_tabs_plugin_api = { workspace = true }
 bmux_workspaces_plugin_api = { workspace = true }
-serde                      = { workspace = true, features = ["derive", "std"] }
-serde_json                 = { workspace = true }
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-switchy_uuid               = { workspace = true, features = ["native", "serde"] }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
+switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -35,6 +47,7 @@ fail-on-warnings = [
     "bmux_plugin_sdk/fail-on-warnings",
     "bmux_clients_plugin_api/fail-on-warnings",
     "bmux_contexts_plugin_api/fail-on-warnings",
+    "bmux_snapshot_plugin_api/fail-on-warnings",
     "bmux_snapshot_runtime/fail-on-warnings",
     "bmux_tabs_plugin_api/fail-on-warnings",
     "bmux_workspaces_plugin_api/fail-on-warnings",

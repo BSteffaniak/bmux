@@ -136,3 +136,69 @@ impl OwnParticipants {
 fn failed(error: bmux_plugin_sdk::StatefulPluginError) -> author::Error {
     author::Error::failed(error.to_string())
 }
+
+/// Implement the snapshot plugin's participant point behavior
+/// (`bmux_snapshot_plugin_api::extension_points::participant_v1::Behavior`)
+/// for `$plugin` by serving the [`OwnParticipants`] in its field `$field`.
+///
+/// The calling crate depends on `bmux_snapshot_plugin_api` and declares
+/// the contribution with `Declarations::extend`.
+#[macro_export]
+macro_rules! serve_own_participants {
+    ($plugin:ty, $field:ident) => {
+        impl ::bmux_snapshot_plugin_api::extension_points::participant_v1::Behavior for $plugin {
+            async fn restore_dependencies(
+                &self,
+                _cx: &::bmux_plugin_sdk::author::Call,
+                participant_id: ::std::string::String,
+            ) -> ::bmux_plugin_sdk::author::Result<::std::vec::Vec<::std::string::String>> {
+                self.$field.restore_dependencies(&participant_id).await
+            }
+
+            async fn snapshot(
+                &self,
+                _cx: &::bmux_plugin_sdk::author::Call,
+                participant_id: ::std::string::String,
+            ) -> ::bmux_plugin_sdk::author::Result<
+                ::bmux_snapshot_plugin_api::snapshot_participant_types_v1::ParticipantSnapshot,
+            > {
+                let (schema_version, payload) = self.$field.snapshot(&participant_id).await?;
+                Ok(
+                    ::bmux_snapshot_plugin_api::snapshot_participant_types_v1::ParticipantSnapshot {
+                        participant_id,
+                        schema_version,
+                        payload,
+                    },
+                )
+            }
+
+            async fn validate(
+                &self,
+                _cx: &::bmux_plugin_sdk::author::Call,
+                snapshot: ::bmux_snapshot_plugin_api::snapshot_participant_types_v1::ParticipantSnapshot,
+            ) -> ::bmux_plugin_sdk::author::Result<()> {
+                self.$field
+                    .validate(&snapshot.participant_id, snapshot.schema_version, snapshot.payload)
+                    .await
+            }
+
+            async fn restore(
+                &self,
+                _cx: &::bmux_plugin_sdk::author::Call,
+                snapshot: ::bmux_snapshot_plugin_api::snapshot_participant_types_v1::ParticipantSnapshot,
+            ) -> ::bmux_plugin_sdk::author::Result<()> {
+                self.$field
+                    .restore(&snapshot.participant_id, snapshot.schema_version, snapshot.payload)
+                    .await
+            }
+
+            async fn quiesce(
+                &self,
+                _cx: &::bmux_plugin_sdk::author::Call,
+                participant_id: ::std::string::String,
+            ) -> ::bmux_plugin_sdk::author::Result<()> {
+                self.$field.quiesce(&participant_id).await
+            }
+        }
+    };
+}

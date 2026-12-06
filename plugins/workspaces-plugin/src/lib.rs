@@ -25,6 +25,7 @@ use bmux_plugin_sdk::{
     EXIT_OK, HostServiceOwnedRequest, NativeCommandContext, PluginCommandError, ServiceKind,
     StorageGetRequest, StorageGetResponse, StorageKey, StorageSetRequest, TypedDispatchClient,
 };
+use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use bmux_tabs_plugin_api::tabs_placement_v1;
 use bmux_workspaces_plugin_api::workspaces_commands::{WorkspaceAck, WorkspaceCommandError};
 use bmux_workspaces_plugin_api::workspaces_events::{self, WorkspaceEvent};
@@ -195,6 +196,8 @@ impl WorkspaceEvents {
 #[derive(Default)]
 pub struct WorkspacesPlugin {
     events: std::sync::RwLock<WorkspaceEvents>,
+    /// The workspace catalog's snapshot participant.
+    snapshot: bmux_snapshot_runtime::OwnParticipants,
 }
 
 impl WorkspacesPlugin {
@@ -228,7 +231,12 @@ impl Plugin for WorkspacesPlugin {
         d.provide::<dyn WorkspacesState>()
             .provide::<dyn WorkspacesCommands>()
             .provide::<dyn WorkspacesActivationV1>()
-            .commands::<dyn declaration::Commands>();
+            .commands::<dyn declaration::Commands>()
+            // The snapshot plugin saves and restores the workspace catalog
+            // through its participant point, in either packaging mode.
+            .extend::<participant::Point>(participant::Data {
+                participants: vec![snapshot::ID.as_str().to_owned()],
+            });
     }
 
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
@@ -256,8 +264,8 @@ impl Plugin for WorkspacesPlugin {
             .await
             .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
         let state = Arc::new(RwLock::new(state));
-        snapshot::register(&events.states, &context, Arc::clone(&state))
-            .map_err(PluginCommandError::failed)?;
+        self.snapshot
+            .install(snapshot::participant(&context, Arc::clone(&state)))?;
         events.states.register::<WorkspaceState>(&state);
         if let Some(bus) = &events.bus {
             bus.register_channel::<WorkspaceEvent>(workspaces_events::EVENT_KIND);
@@ -265,6 +273,8 @@ impl Plugin for WorkspacesPlugin {
         Ok(())
     }
 }
+
+bmux_snapshot_runtime::serve_own_participants!(WorkspacesPlugin, snapshot);
 
 /// Every manifest command is hand-declared (raw argv); each dispatches on
 /// its name exactly as one shared body.

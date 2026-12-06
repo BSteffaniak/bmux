@@ -1,15 +1,14 @@
 //! Workspace catalog snapshot participant. Attachment navigation is excluded.
 use super::{WorkspaceRecord, WorkspaceState};
-use bmux_plugin::{HostRuntimeApi, PluginStateRegistry, TypedServiceCaller};
+use bmux_plugin::{HostRuntimeApi, TypedServiceCaller};
 use bmux_plugin_sdk::{
     NativeLifecycleContext, PluginEventKind, StatefulPlugin, StatefulPluginError,
     StatefulPluginHandle, StatefulPluginResult, StatefulPluginSnapshot, StorageGetRequest,
     StorageKey, StorageSetRequest,
 };
-use bmux_snapshot_runtime::StatefulPluginRegistry;
 use std::sync::{Arc, RwLock};
 
-const ID: PluginEventKind = PluginEventKind::from_static("bmux.workspaces/catalog");
+pub const ID: PluginEventKind = PluginEventKind::from_static("bmux.workspaces/catalog");
 
 /// Storage key of the persisted workspace catalog.
 pub fn catalog_key() -> StorageKey {
@@ -34,25 +33,15 @@ fn save_catalog(caller: &impl HostRuntimeApi, records: &[WorkspaceRecord]) -> Re
         .storage_set(&StorageSetRequest::new(catalog_key(), value))
         .map_err(|error| error.to_string())
 }
-pub fn register(
-    registry: &PluginStateRegistry,
+/// The catalog's snapshot participant for this activation.
+pub fn participant(
     context: &NativeLifecycleContext,
     state: Arc<RwLock<WorkspaceState>>,
-) -> Result<(), String> {
-    let participants = bmux_snapshot_runtime::get_or_init_stateful_registry(
-        || registry.get::<StatefulPluginRegistry>(),
-        |fresh| {
-            registry.register_communal::<StatefulPluginRegistry>(fresh);
-        },
-    );
-    participants
-        .write()
-        .map_err(|_| "stateful registry lock poisoned")?
-        .push(StatefulPluginHandle::new(Catalog {
-            caller: TypedServiceCaller::from_lifecycle_context(context),
-            state,
-        }));
-    Ok(())
+) -> StatefulPluginHandle {
+    StatefulPluginHandle::new(Catalog {
+        caller: TypedServiceCaller::from_lifecycle_context(context),
+        state,
+    })
 }
 struct Catalog {
     caller: TypedServiceCaller,
