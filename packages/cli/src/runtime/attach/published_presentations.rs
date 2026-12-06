@@ -76,12 +76,7 @@ impl AllocationFeedback {
         let Some(endpoint) = self.endpoints.get(owner) else {
             return;
         };
-        let event = AttachInputEvent {
-            event_kind: "allocation".to_owned(),
-            phase: "set".to_owned(),
-            allocation: Some(rect),
-            ..AttachInputEvent::default()
-        };
+        let event = AttachInputEvent::of(bmux_plugin::AttachInput::Allocation(rect));
         let Ok(payload) = bmux_plugin_sdk::encode_service_message(&event) else {
             return;
         };
@@ -357,7 +352,12 @@ fn follow_endpoints(
 /// Deliver `event` to the plugin by invoking `endpoint`. Pointer moves are not
 /// forwarded: a remote round trip per motion event would flood the plugin.
 fn forward(endpoint: &AttachInputEndpoint, event: &AttachInputEvent) -> Option<AttachInputResult> {
-    if event.event_kind == "pointer" && matches!(event.phase.as_str(), "move" | "drag") {
+    if let bmux_plugin::AttachInput::Pointer(pointer) = event.input()
+        && matches!(
+            pointer.phase,
+            bmux_plugin::AttachPointerPhase::Move | bmux_plugin::AttachPointerPhase::Drag
+        )
+    {
         return None;
     }
     let payload = bmux_plugin_sdk::encode_service_message(event).ok()?;
@@ -524,8 +524,7 @@ mod tests {
         assert_eq!(sent[0].endpoint, endpoint());
         let event: AttachInputEvent =
             bmux_plugin_sdk::decode_service_message(&sent[0].payload).unwrap();
-        assert_eq!(event.event_kind, "allocation");
-        assert_eq!(event.allocation, Some(rect));
+        assert_eq!(event.input(), bmux_plugin::AttachInput::Allocation(rect));
         // A new snapshot may be a restarted plugin: it is told again.
         let mut again = presentation(1, "x");
         again.input = Some(endpoint());

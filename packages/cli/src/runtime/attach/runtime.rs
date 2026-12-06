@@ -68,7 +68,6 @@ use bmux_terminal::terminal;
 use bmux_terminal::terminal::{Clear, ClearType};
 use bmux_tui::component::{Component, Constraints, LayoutCx};
 use bmux_tui::composition::TextBlock;
-use bmux_tui::frame::Frame as TuiFrame;
 use bmux_tui::geometry::{Insets as TuiInsets, Rect as TuiRect, Size as TuiSize};
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::prelude::Line as TuiLine;
@@ -1396,7 +1395,7 @@ fn native_capture_committed_text(view: &mut AttachViewState, text: &str) -> bool
             .mark_overlay_dirty(AttachDirtySource::PromptOverlay);
         return true;
     }
-    view.help_overlay_open
+    view.help_open()
         || try_handle_plugin_surface_paste(view, text)
         || view.retained_compositor.has_modal_scope()
 }
@@ -2237,7 +2236,7 @@ use super::state::{
     AttachScrollbackCursor, AttachScrollbackPosition, AttachUiEffect, AttachUiMode,
     AttachUiReduction, AttachViewState, PaneRenderBuffer, PaneScrollbackView, ScrollbackPin,
 };
-use super::tui_surface::{buffer_render_ops, component_theme, surface_buffer};
+use super::tui_surface::component_theme;
 use crate::connection::CliAttachEndpointConnector;
 use crate::pane_runtime_client::{
     AttachGrantTarget, BmuxPaneRuntimeClientExt, GrantAndOpenError, PaneFrameResult,
@@ -7280,7 +7279,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                                 follow_target_id,
                                 Some(self_client_id),
                                 global,
-                                &attach_help_lines,
                                 &mut view_state,
                                 &mut display_capture,
                                 kernel_client_factory.as_ref(),
@@ -7320,7 +7318,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                             follow_target_id,
                             Some(self_client_id),
                             global,
-                            &attach_help_lines,
                             &mut view_state,
                             &mut display_capture,
                             kernel_client_factory.as_ref(),
@@ -7361,7 +7358,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                             follow_target_id,
                             Some(self_client_id),
                             global,
-                            &attach_help_lines,
                             &mut view_state,
                             &mut display_capture,
                             kernel_client_factory.as_ref(),
@@ -7609,7 +7605,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         match attach_try!('attach_loop, view_state, exit_reason, AttachOp::Action,
                             handle_attach_loop_event(
                                 AttachLoopEvent::ActionDispatch(action), &mut client, &mut attach_input_processor,
-                                follow_target_id, Some(self_client_id), global, &attach_help_lines,
+                                follow_target_id, Some(self_client_id), global,
                                 &mut view_state, &mut display_capture, kernel_client_factory.as_ref(),
                             ).await
                         ) {
@@ -7720,7 +7716,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         follow_target_id,
                         self_client_id,
                         global,
-                        &attach_help_lines,
                         &mut view_state,
                         &mut display_capture,
                         kernel_client_factory.as_ref(),
@@ -7774,7 +7769,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     follow_target_id,
                     self_client_id,
                     global,
-                    &attach_help_lines,
                     &mut view_state,
                     &mut display_capture,
                     kernel_client_factory.as_ref(),
@@ -8109,7 +8103,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 AttachDirtyReasons::from_view_state(&view_state, dirty_layout_frame, true);
             perf_window.record_dirty_reasons(dirty_reasons);
             let dirty_events = view_state.dirty.dirty_events().to_vec();
-            let help_scroll = view_state.help_overlay_scroll;
             // Publish the committed target before presenting a frame that
             // shows it; observers must never see the frame first.
             terminal.set_attached_session_id(view_state.attached_id);
@@ -8121,7 +8114,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 &layout_state,
                 &runtime_appearance,
                 &attach_help_lines,
-                help_scroll,
                 &attach_config.behavior.damage,
                 attach_config.logs.client.slow_terminal_write_ms,
                 &mut display_capture,
@@ -8428,7 +8420,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             AttachDirtyReasons::from_view_state(&view_state, dirty_layout_frame, false);
         perf_window.record_dirty_reasons(dirty_reasons);
         let dirty_events = view_state.dirty.dirty_events().to_vec();
-        let help_scroll = view_state.help_overlay_scroll;
         // Publish the committed target before presenting a frame that shows
         // it; observers must never see the frame first.
         terminal.set_attached_session_id(view_state.attached_id);
@@ -8440,7 +8431,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             &layout_state,
             &runtime_appearance,
             &attach_help_lines,
-            help_scroll,
             &attach_config.behavior.damage,
             attach_config.logs.client.slow_terminal_write_ms,
             &mut display_capture,
@@ -8529,14 +8519,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         let Some(layout_state) = view_state.cached_layout_state.clone() else {
             return Ok(());
         };
-        let help_scroll = view_state.help_overlay_scroll;
         render_attach_frame_to_output(
             terminal.output(),
             &mut view_state,
             &layout_state,
             &runtime_appearance,
             &attach_help_lines,
-            help_scroll,
             &attach_config.behavior.damage,
             attach_config.logs.client.slow_terminal_write_ms,
             &mut display_capture,
@@ -8785,7 +8773,6 @@ async fn handle_attach_stream_server_event(
     follow_target_id: Option<Uuid>,
     self_client_id: Uuid,
     global: bool,
-    attach_help_lines: &[String],
     view_state: &mut AttachViewState,
     display_capture: &mut DisplayCaptureFanout,
     kernel_client_factory: Option<&KernelClientFactory>,
@@ -9179,7 +9166,6 @@ async fn handle_attach_stream_server_event(
             follow_target_id,
             Some(self_client_id),
             global,
-            attach_help_lines,
             view_state,
             display_capture,
             kernel_client_factory,
@@ -11782,7 +11768,7 @@ fn prefer_nonempty_window_list_snapshot(
 }
 
 fn snapshot_mode_id(view_state: &AttachViewState, zoomed: bool) -> String {
-    if view_state.help_overlay_open {
+    if view_state.help_open() {
         "help".to_string()
     } else if view_state.prompt.is_active() {
         "prompt".to_string()
@@ -11808,7 +11794,7 @@ fn build_attach_local_presentation_snapshot(
         .as_ref()
         .is_some_and(|state| state.zoomed);
     let scrollback_active = view_state.scrollback_active();
-    let mode_label = if view_state.help_overlay_open {
+    let mode_label = if view_state.help_open() {
         "HELP".to_string()
     } else if view_state.prompt.is_active() {
         "PROMPT".to_string()
@@ -12115,108 +12101,6 @@ pub fn adjust_help_overlay_scroll(
     next.min(max_scroll)
 }
 
-pub const fn help_overlay_accepts_key_kind(kind: KeyEventKind) -> bool {
-    matches!(kind, KeyEventKind::Press | KeyEventKind::Repeat)
-}
-
-pub fn handle_help_overlay_terminal_key_event(
-    key: &TerminalKeyEvent,
-    help_lines: &[String],
-    view_state: &mut AttachViewState,
-    geometry: TerminalGeometry,
-) -> bool {
-    key.to_terminal()
-        .is_some_and(|key| handle_help_overlay_key_event(&key, help_lines, view_state, geometry))
-}
-
-pub fn handle_help_overlay_key_event(
-    key: &KeyEvent,
-    help_lines: &[String],
-    view_state: &mut AttachViewState,
-    geometry: TerminalGeometry,
-) -> bool {
-    if !help_overlay_accepts_key_kind(key.kind) {
-        return false;
-    }
-
-    match key.code {
-        KeyCode::Esc | KeyCode::Enter => {
-            view_state.help_overlay_open = false;
-            view_state.help_overlay_scroll = 0;
-            view_state
-                .dirty
-                .mark_overlay_dirty(AttachDirtySource::HelpOverlay);
-            true
-        }
-        KeyCode::Up | KeyCode::Char('k') => {
-            view_state.help_overlay_scroll = adjust_help_overlay_scroll(
-                view_state.help_overlay_scroll,
-                -1,
-                help_lines.len(),
-                help_overlay_visible_rows(help_lines, geometry),
-            );
-            view_state
-                .dirty
-                .mark_overlay_dirty(AttachDirtySource::HelpOverlay);
-            true
-        }
-        KeyCode::Down | KeyCode::Char('j') => {
-            view_state.help_overlay_scroll = adjust_help_overlay_scroll(
-                view_state.help_overlay_scroll,
-                1,
-                help_lines.len(),
-                help_overlay_visible_rows(help_lines, geometry),
-            );
-            view_state
-                .dirty
-                .mark_overlay_dirty(AttachDirtySource::HelpOverlay);
-            true
-        }
-        KeyCode::PageUp => {
-            let page = help_overlay_visible_rows(help_lines, geometry).cast_signed();
-            view_state.help_overlay_scroll = adjust_help_overlay_scroll(
-                view_state.help_overlay_scroll,
-                -page,
-                help_lines.len(),
-                help_overlay_visible_rows(help_lines, geometry),
-            );
-            view_state
-                .dirty
-                .mark_overlay_dirty(AttachDirtySource::HelpOverlay);
-            true
-        }
-        KeyCode::PageDown => {
-            let page = help_overlay_visible_rows(help_lines, geometry).cast_signed();
-            view_state.help_overlay_scroll = adjust_help_overlay_scroll(
-                view_state.help_overlay_scroll,
-                page,
-                help_lines.len(),
-                help_overlay_visible_rows(help_lines, geometry),
-            );
-            view_state
-                .dirty
-                .mark_overlay_dirty(AttachDirtySource::HelpOverlay);
-            true
-        }
-        KeyCode::Home => {
-            view_state.help_overlay_scroll = 0;
-            view_state
-                .dirty
-                .mark_overlay_dirty(AttachDirtySource::HelpOverlay);
-            true
-        }
-        KeyCode::End => {
-            let visible = help_overlay_visible_rows(help_lines, geometry);
-            view_state.help_overlay_scroll = help_lines.len().saturating_sub(visible);
-            view_state
-                .dirty
-                .mark_overlay_dirty(AttachDirtySource::HelpOverlay);
-            true
-        }
-        _ => false,
-    }
-}
-
 #[allow(clippy::cast_possible_truncation)] // Terminal dimensions bounded by u16
 pub fn help_overlay_surface(lines: &[String], geometry: TerminalGeometry) -> Option<AttachSurface> {
     if geometry.cols < 20 || geometry.rows < 6 {
@@ -12265,6 +12149,7 @@ pub fn help_overlay_surface(lines: &[String], geometry: TerminalGeometry) -> Opt
 }
 
 #[allow(clippy::cast_possible_truncation)] // Overlay geometry is clamped to terminal bounds before u16 conversion.
+#[cfg(test)]
 fn help_overlay_render_ops(
     surface_meta: &AttachSurface,
     lines: &[String],
@@ -12277,28 +12162,37 @@ fn help_overlay_render_ops(
         surface_meta.rect.w,
         surface_meta.rect.h,
     );
-    let component_theme = component_theme(appearance);
-    let modal_theme = component_theme.modal_theme();
+    let mut buffer = super::tui_surface::surface_buffer(area);
+    let mut frame = bmux_tui::frame::Frame::new(&mut buffer);
+    paint_help(
+        &mut PaintCx::new(&mut frame),
+        area,
+        lines,
+        scroll,
+        &component_theme(appearance),
+    );
+    super::tui_surface::buffer_render_ops(&buffer)
+}
+
+/// The help view's content in `area`: its frame, the lines from `scroll`, and
+/// its key hints.
+pub(super) fn paint_help(
+    cx: &mut PaintCx<'_, '_>,
+    area: TuiRect,
+    lines: &[String],
+    scroll: usize,
+    theme: &ComponentTheme,
+) {
     let modal = ModalFrame::new(
         ModalSizing::fixed(
-            TuiSize::new(surface_meta.rect.w, surface_meta.rect.h),
+            TuiSize::new(area.width, area.height),
             TuiInsets::new(0, 0, 0, 0),
         ),
-        modal_theme,
+        theme.modal_theme(),
     )
     .title(TuiLine::raw("bmux help"))
     .padding(TuiInsets::new(0, 1, 0, 1));
-    let mut buffer = surface_buffer(area);
-    let mut frame = TuiFrame::new(&mut buffer);
-    paint_help_overlay(
-        &mut PaintCx::new(&mut frame),
-        area,
-        &modal,
-        lines,
-        scroll,
-        &component_theme,
-    );
-    buffer_render_ops(&buffer)
+    paint_help_overlay(cx, area, &modal, lines, scroll, theme);
 }
 
 fn paint_help_overlay(
@@ -13216,7 +13110,7 @@ fn host_overlay_surfaces(
         .overlay_surface(geometry)
         .is_some_and(|surface| {
             retained_surface_extension_chrome_owned(
-                super::host_overlays::prompt_surface_id(),
+                super::host_views::surface_id(super::host_views::PROMPT),
                 attach_surface_damage_rect(&surface),
                 &view.presentation_extensions.snapshot(),
                 capabilities,
@@ -13225,15 +13119,15 @@ fn host_overlay_surfaces(
     view.prompt.set_extension_chrome(prompt_chrome);
     [
         help_overlay_surface(help, geometry)
-            .filter(|_| view.help_overlay_open)
+            .filter(|_| view.help_open())
             .map(|surface| AttachSurface {
-                id: super::host_overlays::help_surface_id(),
+                id: super::host_views::surface_id(super::host_views::HELP),
                 ..surface
             }),
         view.prompt
             .overlay_surface(geometry)
             .map(|surface| AttachSurface {
-                id: super::host_overlays::prompt_surface_id(),
+                id: super::host_views::surface_id(super::host_views::PROMPT),
                 ..surface
             }),
     ]
@@ -13256,8 +13150,8 @@ fn refresh_retained_extensions(
         .collect::<Vec<_>>();
     // Overlays published last frame are previewed as they are now (or gone).
     let overlay_ids = [
-        super::host_overlays::help_surface_id(),
-        super::host_overlays::prompt_surface_id(),
+        super::host_views::surface_id(super::host_views::HELP),
+        super::host_views::surface_id(super::host_views::PROMPT),
     ];
     preview_surfaces.extend(
         previewed_plugin_surfaces(view, geometry)
@@ -13463,7 +13357,6 @@ pub fn render_attach_frame_to_writer<W: Write + ?Sized>(
     layout_state: &AttachLayoutState,
     runtime_appearance: &RuntimeAppearance,
     help_lines: &[String],
-    help_scroll: usize,
     damage_config: &bmux_config::DamageBehaviorConfig,
     slow_terminal_write_ms: u64,
     display_capture: &mut DisplayCaptureFanout,
@@ -13476,7 +13369,6 @@ pub fn render_attach_frame_to_writer<W: Write + ?Sized>(
         layout_state,
         runtime_appearance,
         help_lines,
-        help_scroll,
         damage_config,
         slow_terminal_write_ms,
         display_capture,
@@ -13492,7 +13384,6 @@ fn render_attach_frame_to_output(
     layout_state: &AttachLayoutState,
     runtime_appearance: &RuntimeAppearance,
     help_lines: &[String],
-    help_scroll: usize,
     damage_config: &bmux_config::DamageBehaviorConfig,
     slow_terminal_write_ms: u64,
     display_capture: &mut DisplayCaptureFanout,
@@ -13527,7 +13418,6 @@ fn render_attach_frame_to_output(
         layout_state,
         runtime_appearance,
         help_lines,
-        help_scroll,
         damage_config,
         slow_terminal_write_ms,
         display_capture,
@@ -13657,7 +13547,6 @@ fn render_attach_frame_inner(
     layout_state: &AttachLayoutState,
     runtime_appearance: &RuntimeAppearance,
     help_lines: &[String],
-    help_scroll: usize,
     damage_config: &bmux_config::DamageBehaviorConfig,
     slow_terminal_write_ms: u64,
     display_capture: &mut DisplayCaptureFanout,
@@ -13686,7 +13575,7 @@ fn render_attach_frame_inner(
         .iter()
         .find_map(|surface| surface.pane_id.as_ref())
         .map(|pane_id| appearance_resolver.for_pane(pane_id));
-    let current_help_overlay_surface = if view_state.help_overlay_open {
+    let current_help_overlay_surface = if view_state.help_open() {
         help_overlay_surface(help_lines, geometry)
     } else {
         None
@@ -13697,13 +13586,10 @@ fn render_attach_frame_inner(
     let (top_inset, bottom_inset) = (0, 0);
     let terminal_size = (geometry.cols, geometry.rows);
     let viewport = DamageRect::new(0, 0, terminal_size.0, terminal_size.1);
-    let help_overlay =
-        current_help_overlay_surface
-            .as_ref()
-            .map(|surface| super::host_overlays::Overlay {
-                rect: attach_surface_extension_rect(surface),
-                ops: help_overlay_render_ops(surface, help_lines, help_scroll, runtime_appearance),
-            });
+    // Help is a view of its own: it is told what it shows, and where.
+    view_state
+        .host_views
+        .sync_help(help_lines, geometry, &component_theme(runtime_appearance));
     let prompt_overlay_render = if view_state.prompt.is_active() {
         let extensions = view_state
             .prepared_extensions
@@ -13712,7 +13598,7 @@ fn render_attach_frame_inner(
         let prompt_surface = view_state.prompt.overlay_surface(geometry);
         let extension_chrome = prompt_surface.as_ref().is_some_and(|surface| {
             retained_surface_extension_chrome_owned(
-                super::host_overlays::prompt_surface_id(),
+                super::host_views::surface_id(super::host_views::PROMPT),
                 attach_surface_damage_rect(surface),
                 extensions,
                 terminal_render_capabilities(view_state),
@@ -13726,27 +13612,26 @@ fn render_attach_frame_inner(
     } else {
         None
     };
-    let prompt_overlay =
-        prompt_overlay_render
-            .as_ref()
-            .map(|render| super::host_overlays::Overlay {
-                rect: attach_surface_extension_rect(&render.surface),
-                ops: render.ops.clone(),
-            });
-    let overlay_rects = help_overlay
+    let prompt_overlay = prompt_overlay_render
+        .as_ref()
+        .map(|render| super::host_views::Overlay {
+            rect: attach_surface_extension_rect(&render.surface),
+            ops: render.ops.clone(),
+        });
+    let overlay_rects = current_help_overlay_surface
         .iter()
-        .chain(prompt_overlay.iter())
-        .map(|overlay| {
+        .map(attach_surface_damage_rect)
+        .chain(prompt_overlay.iter().map(|overlay| {
             DamageRect::new(
                 overlay.rect.x,
                 overlay.rect.y,
                 overlay.rect.w,
                 overlay.rect.h,
             )
-        })
+        }))
         .collect::<Vec<_>>();
-    match view_state.host_overlays.show(
-        help_overlay,
+    match view_state.host_views.show(
+        super::host_views::PROMPT,
         prompt_overlay,
         &view_state.presentation_surfaces,
     ) {
@@ -13765,6 +13650,13 @@ fn render_attach_frame_inner(
         viewport,
         damage_policy,
     );
+    // Help, once shown, holds the keyboard as a focused plugin region does.
+    if let Some(region) = view_state.host_views.pending_help_focus()
+        && view_state.retained_compositor.focus_allowed(&region)
+    {
+        view_state.plugin_focus.focus(region);
+        view_state.host_views.help_focused();
+    }
     let frame_plan =
         RenderFramePlan::from_damage(retained_plan, &frame_damage, damage_config.visualize);
     scroll_exclusions.extend(view_state.retained_compositor.content_covering_rects());
@@ -13805,7 +13697,7 @@ fn render_attach_frame_inner(
         }
         clear_retained_background(canvas, &frame_plan.retained.damage.graph);
         let retained_capabilities = terminal_render_capabilities(view_state);
-        let appearance_mode_id = if view_state.help_overlay_open {
+        let appearance_mode_id = if view_state.help_open() {
             "help"
         } else if view_state.prompt.is_active() {
             "prompt"
@@ -13896,27 +13788,25 @@ fn render_attach_frame_inner(
         // Paint in stacking order, as hit testing and occlusion see it.
         retained_plugin_repaints.sort_by_key(|(surface, _)| (surface.layer, surface.z, surface.id));
         let plugin_surface_repaints = retained_plugin_repaints.len();
-        let help_id = super::host_overlays::help_surface_id();
-        let prompt_id = super::host_overlays::prompt_surface_id();
         let mut prompt_painted = false;
         for (surface, repaint) in retained_plugin_repaints {
             let painted =
                 queue_retained_render_ops(canvas, &surface, &repaint, retained_capabilities)?;
             overlay_rendered |= painted;
-            // The host overlays: traced, and framed by extension chrome.
-            if painted && (surface.id == help_id || surface.id == prompt_id) {
+            // Host views are traced, and framed by extension chrome.
+            if let Some(view) = super::host_views::host_view(surface.id).filter(|_| painted) {
                 if let Some(trace) = render_trace.as_deref_mut() {
                     let (rows, cells) = (
                         surface.rect.h,
                         u64::from(surface.rect.w).saturating_mul(u64::from(surface.rect.h)),
                     );
-                    trace.push(if surface.id == help_id {
+                    trace.push(if view == super::host_views::HELP {
                         AttachRenderTraceOp::HelpOverlay { rows, cells }
                     } else {
                         AttachRenderTraceOp::PromptOverlay { rows, cells }
                     });
                 }
-                prompt_painted |= surface.id == prompt_id;
+                prompt_painted |= view == super::host_views::PROMPT;
                 overlay_rendered |= queue_retained_extension_scenes(
                     canvas,
                     &surface,
@@ -13976,8 +13866,7 @@ fn render_attach_frame_inner(
             .and_then(|region| surface_of_region(view_state, region))
             .and_then(|id| view_state.retained_compositor.surfaces().get(&id))
             .and_then(|surface| surface.text_cursor);
-        let pending_cursor_state = if view_state.help_overlay_open || view_state.prompt.is_active()
-        {
+        let pending_cursor_state = if view_state.help_open() || view_state.prompt.is_active() {
             overlay_cursor_state
         } else if let Some((x, y)) = focused_text_cursor {
             // A focused surface showing a text cursor owns the terminal cursor.
@@ -15964,7 +15853,6 @@ pub async fn handle_attach_loop_event(
     _follow_target_id: Option<Uuid>,
     _self_client_id: Option<Uuid>,
     _global: bool,
-    help_lines: &[String],
     view_state: &mut AttachViewState,
     display_capture: &mut DisplayCaptureFanout,
     kernel_client_factory: Option<&KernelClientFactory>,
@@ -15976,7 +15864,6 @@ pub async fn handle_attach_loop_event(
                 client,
                 terminal_event,
                 attach_input_processor,
-                help_lines,
                 view_state,
                 display_capture,
                 kernel_client_factory,
@@ -16762,7 +16649,6 @@ pub async fn handle_attach_terminal_event(
     client: &mut StreamingBmuxClient,
     terminal_event: AttachTerminalEvent,
     attach_input_processor: &mut InputProcessor,
-    help_lines: &[String],
     view_state: &mut AttachViewState,
     display_capture: &mut DisplayCaptureFanout,
     kernel_client_factory: Option<&KernelClientFactory>,
@@ -16892,20 +16778,6 @@ pub async fn handle_attach_terminal_event(
         }
     }
 
-    if view_state.help_overlay_open {
-        let handled = match &normalized_event {
-            Some(TerminalInputEvent::Key(key)) => {
-                handle_help_overlay_terminal_key_event(key, help_lines, view_state, geometry)
-            }
-            _ => {
-                matches!(&raw_event, Event::Key(key) if handle_help_overlay_key_event(key, help_lines, view_state, geometry))
-            }
-        };
-        if handled {
-            return Ok(AttachLoopControl::Continue);
-        }
-    }
-
     let paste_text = match &normalized_event {
         Some(TerminalInputEvent::Paste(text)) => Some(text),
         _ => match &raw_event {
@@ -16914,7 +16786,7 @@ pub async fn handle_attach_terminal_event(
         },
     };
     if let Some(text) = paste_text
-        && (view_state.help_overlay_open
+        && (view_state.help_open()
             || try_handle_plugin_surface_paste(view_state, text)
             || view_state.retained_compositor.has_modal_scope())
     {
@@ -16981,7 +16853,7 @@ pub async fn handle_attach_terminal_event(
                 display_capture.record_activity(DisplayActivityKind::Input);
             }
             AttachEventAction::Send(bytes) => {
-                if view_state.help_overlay_open || view_state.prompt.is_active() {
+                if view_state.help_open() || view_state.prompt.is_active() {
                     continue;
                 }
                 if view_state.can_write {
@@ -17005,7 +16877,7 @@ pub async fn handle_attach_terminal_event(
                 command_name,
                 args,
             } => {
-                if view_state.help_overlay_open || view_state.prompt.is_active() {
+                if view_state.help_open() || view_state.prompt.is_active() {
                     continue;
                 }
                 if let Err(error) = handle_attach_plugin_command_action(
@@ -17083,26 +16955,17 @@ pub async fn handle_attach_terminal_event(
                     continue;
                 }
                 if matches!(action, RuntimeAction::ShowHelp) {
-                    view_state.help_overlay_open = !view_state.help_overlay_open;
-                    if view_state.help_overlay_open {
-                        view_state.mouse.clear_pointer_gestures();
-                    } else {
-                        view_state.help_overlay_scroll = 0;
-                    }
-                    view_state
-                        .dirty
-                        .mark_overlay_dirty(AttachDirtySource::HelpOverlay);
+                    let open = !view_state.help_open();
+                    view_state.set_help_open(open);
                     continue;
                 }
-                if view_state.help_overlay_open {
+                if view_state.help_open() {
+                    // Before help's region holds the keyboard (the frame
+                    // that shows it), keys leaving a mode close it.
                     if matches!(action, RuntimeAction::ExitMode)
                         || matches!(action, RuntimeAction::ForwardToPane(_))
                     {
-                        view_state.help_overlay_open = false;
-                        view_state.help_overlay_scroll = 0;
-                        view_state
-                            .dirty
-                            .mark_overlay_dirty(AttachDirtySource::HelpOverlay);
+                        view_state.set_help_open(false);
                     }
                     continue;
                 }
@@ -17705,20 +17568,25 @@ async fn invoke_plugin_surface_pointer_event(
             .is_some_and(|surface| surface.modal);
         return Ok(modal);
     }
+    use bmux_plugin::{AttachPointerButton, AttachPointerPhase};
     let (phase, button) = match event.phase {
-        bmux_attach_pipeline::RetainedPointerPhase::Enter => ("enter", None),
-        bmux_attach_pipeline::RetainedPointerPhase::Move => ("move", None),
-        bmux_attach_pipeline::RetainedPointerPhase::Leave => ("leave", None),
-        bmux_attach_pipeline::RetainedPointerPhase::Down => ("down", event.button),
-        bmux_attach_pipeline::RetainedPointerPhase::Up => ("up", event.button),
-        bmux_attach_pipeline::RetainedPointerPhase::Wheel => ("wheel", None),
-        bmux_attach_pipeline::RetainedPointerPhase::Drag => ("drag", event.button),
+        bmux_attach_pipeline::RetainedPointerPhase::Enter => (AttachPointerPhase::Enter, None),
+        bmux_attach_pipeline::RetainedPointerPhase::Move => (AttachPointerPhase::Move, None),
+        bmux_attach_pipeline::RetainedPointerPhase::Leave => (AttachPointerPhase::Leave, None),
+        bmux_attach_pipeline::RetainedPointerPhase::Down => {
+            (AttachPointerPhase::Down, event.button)
+        }
+        bmux_attach_pipeline::RetainedPointerPhase::Up => (AttachPointerPhase::Up, event.button),
+        bmux_attach_pipeline::RetainedPointerPhase::Wheel => (AttachPointerPhase::Wheel, None),
+        bmux_attach_pipeline::RetainedPointerPhase::Drag => {
+            (AttachPointerPhase::Drag, event.button)
+        }
     };
     let button = button.map(|button| match button {
-        bmux_attach_pipeline::RetainedPointerButton::Primary => "left",
-        bmux_attach_pipeline::RetainedPointerButton::Secondary => "right",
-        bmux_attach_pipeline::RetainedPointerButton::Middle => "middle",
-        bmux_attach_pipeline::RetainedPointerButton::Other(_) => "other",
+        bmux_attach_pipeline::RetainedPointerButton::Primary => AttachPointerButton::Left,
+        bmux_attach_pipeline::RetainedPointerButton::Secondary => AttachPointerButton::Right,
+        bmux_attach_pipeline::RetainedPointerButton::Middle => AttachPointerButton::Middle,
+        bmux_attach_pipeline::RetainedPointerButton::Other(_) => AttachPointerButton::Other,
     });
     let hook_id = event.hit.region_id.as_ref().map_or_else(String::new, |id| {
         format!(
@@ -17733,33 +17601,32 @@ async fn invoke_plugin_surface_pointer_event(
     } else {
         0
     };
-    let input = AttachInputEvent {
-        click_count,
-        allocation: None,
-        target: event
+    let input = AttachInputEvent::of(bmux_plugin::AttachInput::Pointer(
+        bmux_plugin::AttachPointerInput {
+            phase,
+            button,
+            col: event.hit.surface_x,
+            row: event.hit.surface_y,
+            screen_col: event.hit.absolute_x,
+            screen_row: event.hit.absolute_y,
+            wheel_delta: event.wheel_delta,
+            clicks: click_count,
+        },
+    ))
+    .target(
+        event
             .hit
             .region_id
             .as_ref()
             .and_then(|id| view_state.retained_compositor.input_target(id)),
-        hook_id,
-        event_kind: "pointer".to_owned(),
-        phase: phase.to_owned(),
-        button: button.map(str::to_owned),
-        key: None,
-        col: Some(event.hit.surface_x),
-        row: Some(event.hit.surface_y),
-        screen_col: Some(event.hit.absolute_x),
-        screen_row: Some(event.hit.absolute_y),
-        wheel_delta: event.wheel_delta,
-        modifiers: AttachInputModifiers {
-            control: modifiers.contains(KeyModifiers::CONTROL),
-            shift: modifiers.contains(KeyModifiers::SHIFT),
-            alt: modifiers.contains(KeyModifiers::ALT),
-            ..Default::default()
-        },
-        focused_pane: None,
-        hovered_pane: None,
-    };
+    )
+    .hook(hook_id)
+    .modifiers(AttachInputModifiers {
+        control: modifiers.contains(KeyModifiers::CONTROL),
+        shift: modifiers.contains(KeyModifiers::SHIFT),
+        alt: modifiers.contains(KeyModifiers::ALT),
+        ..Default::default()
+    });
     let result = match view_state.presentation_input.dispatch(&endpoint, &input) {
         bmux_plugin::AttachPresentationInputDispatch::Handled(result) => result,
         bmux_plugin::AttachPresentationInputDispatch::Unhandled => {
@@ -17981,24 +17848,7 @@ fn dispatch_presentation_escape(view_state: &mut AttachViewState, key_name: &str
         && !view_state.retained_compositor.has_modal_scope()
         && view_state.plugin_focus.focused().is_none()
     {
-        let input = AttachInputEvent {
-            click_count: 0,
-            target: None,
-            hook_id: String::new(),
-            event_kind: "shortcut".into(),
-            phase: "press".into(),
-            key: Some(key_name.to_string()),
-            button: None,
-            col: None,
-            row: None,
-            wheel_delta: 0,
-            modifiers: AttachInputModifiers::default(),
-            focused_pane: None,
-            hovered_pane: None,
-            screen_col: None,
-            screen_row: None,
-            allocation: None,
-        };
+        let input = AttachInputEvent::of(bmux_plugin::AttachInput::Shortcut { key: key_name });
         if let Some(result) = view_state.presentation_input.shortcut(&input) {
             if result.dirty {
                 view_state
@@ -18036,38 +17886,17 @@ async fn try_handle_plugin_surface_key(
         let _ = view_state.plugin_focus.clear();
         return Ok(false);
     };
-    let input = AttachInputEvent {
-        click_count: 0,
-        target: view_state.retained_compositor.input_target(&target),
-        hook_id: format!(
-            "{}:{}:{}",
-            target.owner_plugin_id, target.surface_local_id, target.region_local_id
-        ),
-        event_kind: "key".to_owned(),
-        phase: match key.kind {
-            super::input::TerminalKeyPhase::Press => "press".to_owned(),
-            super::input::TerminalKeyPhase::Repeat => "repeat".to_owned(),
-            super::input::TerminalKeyPhase::Release => "release".to_owned(),
-        },
-        button: None,
-        key: Some(key_name),
-        col: None,
-        row: None,
-        wheel_delta: 0,
-        modifiers: AttachInputModifiers {
-            shift: key.modifiers.shift,
-            alt: key.modifiers.alt,
-            control: key.modifiers.control,
-            super_key: key.modifiers.super_key,
-            hyper: key.modifiers.hyper,
-            meta: key.modifiers.meta,
-        },
-        focused_pane: attach_input_focused_context(view_state),
-        hovered_pane: None,
-        screen_col: None,
-        screen_row: None,
-        allocation: None,
-    };
+    let input = AttachInputEvent::of(bmux_plugin::AttachInput::Key {
+        key: &key_name,
+        phase: attach_key_phase(key.kind),
+    })
+    .target(view_state.retained_compositor.input_target(&target))
+    .hook(format!(
+        "{}:{}:{}",
+        target.owner_plugin_id, target.surface_local_id, target.region_local_id
+    ))
+    .modifiers(attach_key_modifiers(key))
+    .panes(attach_input_focused_context(view_state), None);
     let result = match view_state.presentation_input.dispatch(&endpoint, &input) {
         bmux_plugin::AttachPresentationInputDispatch::Handled(result) => result,
         bmux_plugin::AttachPresentationInputDispatch::Unhandled => {
@@ -18334,6 +18163,29 @@ const fn attach_input_event_modifiers(modifiers: KeyModifiers) -> AttachInputMod
     }
 }
 
+const fn attach_key_phase(kind: super::input::TerminalKeyPhase) -> bmux_plugin::AttachKeyPhase {
+    match kind {
+        super::input::TerminalKeyPhase::Press => bmux_plugin::AttachKeyPhase::Press,
+        super::input::TerminalKeyPhase::Repeat => bmux_plugin::AttachKeyPhase::Repeat,
+        super::input::TerminalKeyPhase::Release => bmux_plugin::AttachKeyPhase::Release,
+    }
+}
+
+const fn attach_key_modifiers(key: &TerminalKeyEvent) -> AttachInputModifiers {
+    AttachInputModifiers {
+        shift: key.modifiers.shift,
+        alt: key.modifiers.alt,
+        control: key.modifiers.control,
+        super_key: key.modifiers.super_key,
+        hyper: key.modifiers.hyper,
+        meta: key.modifiers.meta,
+    }
+}
+
+/// Input hooks (render extensions' own input API) speak a legacy wire of
+/// their own: pointer events are `mouse`, with `scroll-up`-style phases that
+/// hook declarations subscribe to by name. Presentation input is typed
+/// ([`bmux_plugin::AttachInput`]).
 const fn attach_input_mouse_phase(kind: MouseEventKind) -> (&'static str, Option<&'static str>) {
     match kind {
         MouseEventKind::Down(button) => ("down", Some(mouse_button_name(button))),
@@ -18355,6 +18207,26 @@ const fn mouse_button_name(button: MouseButton) -> &'static str {
     }
 }
 
+/// The key name a plugin UI receives for `key` (a key event of the terminal
+/// library), as [`attach_input_key_name`] names terminal key events.
+pub fn help_key_name(key: &KeyEvent) -> Option<String> {
+    if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+        return None;
+    }
+    Some(match key.code {
+        KeyCode::Up => "up".to_owned(),
+        KeyCode::Down => "down".to_owned(),
+        KeyCode::PageUp => "pageup".to_owned(),
+        KeyCode::PageDown => "pagedown".to_owned(),
+        KeyCode::Home => "home".to_owned(),
+        KeyCode::End => "end".to_owned(),
+        KeyCode::Esc => "esc".to_owned(),
+        KeyCode::Enter => "enter".to_owned(),
+        KeyCode::Char(ch) => ch.to_string(),
+        _ => return None,
+    })
+}
+
 fn attach_input_key_name(key: &TerminalKeyEvent) -> Option<String> {
     if key.kind == super::input::TerminalKeyPhase::Release {
         return None;
@@ -18371,6 +18243,8 @@ fn attach_input_key_name(key: &TerminalKeyEvent) -> Option<String> {
         super::input::TerminalKeyCode::Delete => "delete".to_string(),
         super::input::TerminalKeyCode::Home => "home".to_string(),
         super::input::TerminalKeyCode::End => "end".to_string(),
+        super::input::TerminalKeyCode::PageUp => "pageup".to_string(),
+        super::input::TerminalKeyCode::PageDown => "pagedown".to_string(),
         super::input::TerminalKeyCode::Backspace => "backspace".to_string(),
         super::input::TerminalKeyCode::Char(ch) => ch.to_string(),
         _ => return None,
@@ -18673,24 +18547,13 @@ async fn try_handle_attach_input_hook_key(
             target: None,
             hook_id: hook.id.clone(),
             event_kind: "key".to_string(),
-            phase: match key.kind {
-                super::input::TerminalKeyPhase::Press => "press".to_string(),
-                super::input::TerminalKeyPhase::Repeat => "repeat".to_string(),
-                super::input::TerminalKeyPhase::Release => "release".to_string(),
-            },
+            phase: attach_key_phase(key.kind).name().to_owned(),
             button: None,
             key: Some(key_name.clone()),
             col: None,
             row: None,
             wheel_delta: 0,
-            modifiers: AttachInputModifiers {
-                shift: key.modifiers.shift,
-                alt: key.modifiers.alt,
-                control: key.modifiers.control,
-                super_key: key.modifiers.super_key,
-                hyper: key.modifiers.hyper,
-                meta: key.modifiers.meta,
-            },
+            modifiers: attach_key_modifiers(key),
             focused_pane: focused.clone(),
             hovered_pane: None,
             screen_col: None,
@@ -18908,7 +18771,7 @@ async fn handle_attach_mouse_event_at(
         view_state.mouse.clear_pointer_gestures();
         return Ok(());
     }
-    if view_state.help_overlay_open || view_state.prompt.is_active() {
+    if view_state.help_open() || view_state.prompt.is_active() {
         view_state.mouse.clear_pointer_gestures();
         return Ok(());
     }
@@ -19643,7 +19506,7 @@ fn native_clipboard_paste(view: &mut AttachViewState) -> Option<Event> {
 // irrelevant once text has arrived; execution-local mode controls its encoding.
 pub(super) fn pane_paste_bytes(view: &AttachViewState, text: &str) -> Option<Vec<u8>> {
     if !view.can_write
-        || view.help_overlay_open
+        || view.help_open()
         || view.prompt.is_active()
         || view.retained_compositor.has_modal_scope()
         || focused_attach_pane_id(view).is_none()
@@ -20636,10 +20499,7 @@ pub(super) fn committed_pointer_border_intent(
     row: u16,
 ) -> Option<bmux_terminal_protocol::pointer_shape::PointerShape> {
     use bmux_terminal_protocol::pointer_shape::PointerShape;
-    if !view.can_write
-        || !view.mouse.config.enabled
-        || view.help_overlay_open
-        || view.prompt.is_active()
+    if !view.can_write || !view.mouse.config.enabled || view.help_open() || view.prompt.is_active()
     {
         return None;
     }
@@ -21947,7 +21807,6 @@ mod tests {
             &headless_layout,
             &RuntimeAppearance::default(),
             &[],
-            0,
             &bmux_config::DamageBehaviorConfig::default(),
             u64::MAX,
             &mut DisplayCaptureFanout::default(),
@@ -21975,7 +21834,6 @@ mod tests {
                 &headless_layout,
                 &RuntimeAppearance::default(),
                 &[],
-                0,
                 &bmux_config::DamageBehaviorConfig::default(),
                 u64::MAX,
                 &mut DisplayCaptureFanout::default(),
@@ -22121,7 +21979,6 @@ mod tests {
             &layout,
             &RuntimeAppearance::default(),
             &[],
-            0,
             &bmux_config::DamageBehaviorConfig::default(),
             u64::MAX,
             &mut DisplayCaptureFanout::default(),
@@ -22606,7 +22463,6 @@ mod tests {
                 &layout,
                 &RuntimeAppearance::default(),
                 &[],
-                0,
                 &bmux_config::DamageBehaviorConfig::default(),
                 u64::MAX,
                 &mut DisplayCaptureFanout::default(),
@@ -22814,7 +22670,6 @@ mod tests {
                     &layout,
                     &RuntimeAppearance::default(),
                     &[],
-                    0,
                     &bmux_config::DamageBehaviorConfig::default(),
                     u64::MAX,
                     &mut DisplayCaptureFanout::default(),
@@ -22915,7 +22770,6 @@ mod tests {
                     &layout,
                     &RuntimeAppearance::default(),
                     &[],
-                    0,
                     &bmux_config::DamageBehaviorConfig::default(),
                     u64::MAX,
                     &mut DisplayCaptureFanout::default(),
@@ -22949,7 +22803,6 @@ mod tests {
             layout,
             &RuntimeAppearance::default(),
             &[],
-            0,
             &bmux_config::DamageBehaviorConfig::default(),
             u64::MAX,
             &mut DisplayCaptureFanout::default(),
@@ -23171,7 +23024,6 @@ mod tests {
             &layout,
             &RuntimeAppearance::default(),
             &[],
-            0,
             &bmux_config::DamageBehaviorConfig::default(),
             u64::MAX,
             &mut DisplayCaptureFanout::default(),
@@ -23260,7 +23112,6 @@ mod tests {
                 &layout,
                 &RuntimeAppearance::default(),
                 &[],
-                0,
                 &bmux_config::DamageBehaviorConfig::default(),
                 u64::MAX,
                 &mut capture,
@@ -23359,7 +23210,6 @@ mod tests {
             &layout,
             &RuntimeAppearance::default(),
             &[],
-            0,
             &bmux_config::DamageBehaviorConfig::default(),
             u64::MAX,
             &mut DisplayCaptureFanout::default(),
@@ -23472,7 +23322,6 @@ mod tests {
                 &layout,
                 &RuntimeAppearance::default(),
                 &[],
-                0,
                 &bmux_config::DamageBehaviorConfig::default(),
                 u64::MAX,
                 &mut DisplayCaptureFanout::default(),
@@ -23565,7 +23414,6 @@ mod tests {
             layout,
             &RuntimeAppearance::default(),
             &[],
-            0,
             &bmux_config::DamageBehaviorConfig::default(),
             u64::MAX,
             &mut DisplayCaptureFanout::default(),
@@ -23696,7 +23544,6 @@ mod tests {
                 &layout,
                 &RuntimeAppearance::default(),
                 &[],
-                0,
                 &bmux_config::DamageBehaviorConfig::default(),
                 u64::MAX,
                 &mut DisplayCaptureFanout::default(),
@@ -23761,7 +23608,6 @@ mod tests {
                 &layout,
                 &RuntimeAppearance::default(),
                 &[],
-                0,
                 &bmux_config::DamageBehaviorConfig::default(),
                 u64::MAX,
                 &mut DisplayCaptureFanout::default(),
@@ -23828,7 +23674,6 @@ mod tests {
             layout,
             &RuntimeAppearance::default(),
             &[],
-            0,
             &bmux_config::DamageBehaviorConfig::default(),
             u64::MAX,
             &mut DisplayCaptureFanout::default(),
@@ -25650,14 +25495,18 @@ mod tests {
         frame_damage: &mut bmux_attach_pipeline::FrameDamage,
         prompt: AttachPromptOverlayRender,
     ) -> RetainedFramePlan {
-        let overlay = super::super::host_overlays::Overlay {
+        let overlay = super::super::host_views::Overlay {
             rect: attach_surface_extension_rect(&prompt.surface),
             ops: prompt.ops.clone(),
         };
         let rects = [attach_surface_damage_rect(&prompt.surface)];
         if view_state
-            .host_overlays
-            .show(None, Some(overlay), &view_state.presentation_surfaces)
+            .host_views
+            .show(
+                super::super::host_views::PROMPT,
+                Some(overlay),
+                &view_state.presentation_surfaces,
+            )
             .expect("the prompt publishes")
         {
             view_state
@@ -26302,7 +26151,6 @@ mod tests {
             &layout_state,
             &RuntimeAppearance::default(),
             &[],
-            0,
             &bmux_config::DamageBehaviorConfig::default(),
             u64::MAX,
             &mut DisplayCaptureFanout::default(),
@@ -26322,7 +26170,6 @@ mod tests {
             &layout_state,
             &RuntimeAppearance::default(),
             &[],
-            0,
             &bmux_config::DamageBehaviorConfig::default(),
             u64::MAX,
             &mut DisplayCaptureFanout::default(),
@@ -26354,7 +26201,6 @@ mod tests {
                 &layout_state,
                 &RuntimeAppearance::default(),
                 &[],
-                0,
                 &bmux_config::DamageBehaviorConfig::default(),
                 u64::MAX,
                 &mut DisplayCaptureFanout::default(),
@@ -26461,7 +26307,6 @@ mod tests {
                 &layout_state,
                 &RuntimeAppearance::default(),
                 &[],
-                0,
                 &bmux_config::DamageBehaviorConfig::default(),
                 u64::MAX,
                 &mut DisplayCaptureFanout::default(),
@@ -29268,9 +29113,9 @@ mod tests {
         view.mouse.config.enabled = false;
         assert_ne!(super::super::pointer_shape::resolve(view), expected);
         view.mouse.config.enabled = true;
-        view.help_overlay_open = true;
+        view.set_help_open(true);
         assert_ne!(super::super::pointer_shape::resolve(view), expected);
-        view.help_overlay_open = false;
+        view.set_help_open(false);
         if shape != bmux_terminal_protocol::pointer_shape::PointerShape::Grab {
             view.mouse.config.resize_borders = false;
             assert_ne!(super::super::pointer_shape::resolve(view), expected);
@@ -31144,94 +30989,81 @@ mod tests {
     }
 
     #[test]
-    fn help_overlay_repeat_navigation_is_handled() {
-        let mut view_state = AttachViewState::new(bmux_client::AttachOpenInfo {
+    fn help_takes_its_keys_through_its_published_region() {
+        let mut view_state = AttachViewState::with_private_presentation(AttachOpenInfo {
             context_id: None,
-            session_id: switchy_uuid::Uuid::new_v4(),
+            session_id: Uuid::new_v4(),
             can_write: true,
         });
-        view_state.help_overlay_open = true;
-        view_state.dirty.full_pane_redraw = false;
-        view_state.dirty.overlay_needs_redraw = false;
         let lines = (0..200)
             .map(|idx| format!("line {idx}"))
             .collect::<Vec<_>>();
-
-        let handled = handle_help_overlay_key_event(
-            &TermKeyEvent::new_with_kind(
-                TermKeyCode::Down,
-                KeyModifiers::NONE,
-                TermKeyEventKind::Repeat,
-            ),
+        view_state.set_help_open(true);
+        view_state.host_views.sync_help(
             &lines,
-            &mut view_state,
             TerminalGeometry { cols: 80, rows: 24 },
+            &bmux_tui_components::theme::ComponentTheme::default(),
         );
-        assert!(handled);
-        assert!(view_state.help_overlay_scroll > 0);
-        assert!(view_state.dirty.overlay_needs_redraw);
-        assert!(!view_state.dirty.full_pane_redraw);
+        assert!(view_state.help_open());
+        let help = view_state
+            .presentation_surfaces
+            .surface_arcs()
+            .into_iter()
+            .find(|surface| surface.id.local_id == super::super::host_views::HELP)
+            .expect("help is published");
+        let region = help
+            .interactive_regions
+            .iter()
+            .find(|region| region.local_id == super::super::host_views::HELP)
+            .expect("help takes input over its whole view");
+        assert!(region.focusable);
+        assert_eq!(
+            view_state
+                .host_views
+                .pending_help_focus()
+                .map(|id| id.region_local_id),
+            Some(super::super::host_views::HELP.to_owned()),
+            "opening help hands it the keyboard"
+        );
+        let endpoint = region.endpoint.clone().expect("a runtime endpoint");
+        let key = |name: &str, phase| {
+            let event = AttachInputEvent::of(bmux_plugin::AttachInput::Key { key: name, phase })
+                .target(Some(bmux_plugin::AttachInputTarget {
+                    surface: super::super::host_views::HELP.to_owned(),
+                    region: super::super::host_views::HELP.to_owned(),
+                    revision: help.revision,
+                    key: None,
+                }));
+            match view_state.presentation_input.dispatch(&endpoint, &event) {
+                bmux_plugin::AttachPresentationInputDispatch::Handled(result) => result.consumed,
+                _ => false,
+            }
+        };
+        assert!(key("down", bmux_plugin::AttachKeyPhase::Press));
+        assert!(key("down", bmux_plugin::AttachKeyPhase::Repeat));
+        assert_eq!(view_state.host_views.help_scroll(), 2);
+        assert!(key("pagedown", bmux_plugin::AttachKeyPhase::Press));
+        assert!(view_state.host_views.help_scroll() > 2);
+        assert!(
+            key("x", bmux_plugin::AttachKeyPhase::Press),
+            "a modal view keeps the keys it does not use"
+        );
+        key("down", bmux_plugin::AttachKeyPhase::Release);
+        assert!(key("esc", bmux_plugin::AttachKeyPhase::Press));
+        assert!(!view_state.help_open());
+        assert_eq!(view_state.host_views.help_scroll(), 0);
+        assert!(
+            view_state
+                .presentation_surfaces
+                .surface_arcs()
+                .iter()
+                .all(|surface| surface.id.local_id != super::super::host_views::HELP),
+            "closing withdraws its surface"
+        );
     }
 
     #[test]
-    fn help_overlay_release_is_ignored() {
-        let mut view_state = AttachViewState::new(bmux_client::AttachOpenInfo {
-            context_id: None,
-            session_id: switchy_uuid::Uuid::new_v4(),
-            can_write: true,
-        });
-        view_state.help_overlay_open = true;
-        view_state.help_overlay_scroll = 5;
-        let lines = (0..200)
-            .map(|idx| format!("line {idx}"))
-            .collect::<Vec<_>>();
-
-        let handled = handle_help_overlay_key_event(
-            &TermKeyEvent::new_with_kind(
-                TermKeyCode::Down,
-                KeyModifiers::NONE,
-                TermKeyEventKind::Release,
-            ),
-            &lines,
-            &mut view_state,
-            TerminalGeometry { cols: 80, rows: 24 },
-        );
-        assert!(!handled);
-        assert_eq!(view_state.help_overlay_scroll, 5);
-    }
-
-    #[test]
-    fn help_overlay_close_marks_overlay_redraw_without_full_pane_redraw() {
-        let mut view_state = AttachViewState::new(bmux_client::AttachOpenInfo {
-            context_id: None,
-            session_id: switchy_uuid::Uuid::new_v4(),
-            can_write: true,
-        });
-        view_state.help_overlay_open = true;
-        view_state.help_overlay_scroll = 3;
-        view_state.dirty.full_pane_redraw = false;
-        view_state.dirty.overlay_needs_redraw = false;
-
-        let handled = handle_help_overlay_key_event(
-            &TermKeyEvent::new_with_kind(
-                TermKeyCode::Esc,
-                KeyModifiers::NONE,
-                TermKeyEventKind::Press,
-            ),
-            &[],
-            &mut view_state,
-            TerminalGeometry { cols: 80, rows: 24 },
-        );
-
-        assert!(handled);
-        assert!(!view_state.help_overlay_open);
-        assert_eq!(view_state.help_overlay_scroll, 0);
-        assert!(view_state.dirty.overlay_needs_redraw);
-        assert!(!view_state.dirty.full_pane_redraw);
-    }
-
-    #[test]
-    fn the_help_overlay_is_a_modal_runtime_view_at_its_rect() {
+    fn a_painted_host_view_is_a_modal_layer_at_its_rect() {
         let surface = AttachSurface {
             id: HELP_OVERLAY_SURFACE_ID,
             kind: AttachSurfaceKind::Overlay,
@@ -31258,8 +31090,8 @@ mod tests {
         };
 
         let registry = bmux_plugin::surface::PluginSurfaceRegistry::new(8);
-        let mut overlays = super::super::host_overlays::HostOverlays::default();
-        let help = super::super::host_overlays::Overlay {
+        let mut overlays = super::super::host_views::HostViews::default();
+        let help = super::super::host_views::Overlay {
             rect: attach_surface_extension_rect(&surface),
             ops: help_overlay_render_ops(
                 &surface,
@@ -31268,16 +31100,27 @@ mod tests {
                 &RuntimeAppearance::default(),
             ),
         };
-        assert!(overlays.show(Some(help.clone()), None, &registry).unwrap());
         assert!(
-            !overlays.show(Some(help), None, &registry).unwrap(),
+            overlays
+                .show(
+                    super::super::host_views::PROMPT,
+                    Some(help.clone()),
+                    &registry
+                )
+                .unwrap()
+        );
+        assert!(
+            !overlays
+                .show(super::super::host_views::PROMPT, Some(help), &registry)
+                .unwrap(),
             "an unchanged overlay publishes nothing"
         );
         let surfaces = registry.surface_arcs();
         let index = surfaces
             .iter()
             .position(|published| {
-                published.id.retained_id == super::super::host_overlays::help_surface_id()
+                published.id.retained_id
+                    == super::super::host_views::surface_id(super::super::host_views::PROMPT)
             })
             .expect("help is published");
         assert!(surfaces[index].modal && surfaces[index].opaque);
@@ -31306,9 +31149,14 @@ mod tests {
         }));
         assert!(!ops.iter().any(|op| matches!(op, RenderOp::Border { .. })));
         // Closing it withdraws its surface.
-        assert!(overlays.show(None, None, &registry).unwrap());
+        assert!(
+            overlays
+                .show(super::super::host_views::PROMPT, None, &registry)
+                .unwrap()
+        );
         assert!(registry.surface_arcs().iter().all(|published| {
-            published.id.retained_id != super::super::host_overlays::help_surface_id()
+            published.id.retained_id
+                != super::super::host_views::surface_id(super::super::host_views::PROMPT)
         }));
     }
 

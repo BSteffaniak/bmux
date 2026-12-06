@@ -802,7 +802,6 @@ async fn context_switch_event_survives_a_slow_server() {
         None,
         self_client_id,
         false,
-        &[],
         &mut state,
         &mut display_capture,
         None,

@@ -878,7 +878,7 @@ pub struct AttachViewState {
     /// its own registry and painted through them.
     pub(super) decoration_layers: Option<DecorationLayers>,
     /// The client's own overlays (help, prompt), published as a runtime view.
-    pub(super) host_overlays: super::host_overlays::HostOverlays,
+    pub(super) host_views: super::host_views::HostViews,
     pub presentation_layouts: std::sync::Arc<bmux_plugin::layout::PluginLayoutRegistry>,
     pub presentation_allocations: std::sync::Arc<bmux_plugin::layout::AllocationRegistry>,
     pub presentation_surfaces: std::sync::Arc<bmux_plugin::surface::PluginSurfaceRegistry>,
@@ -931,8 +931,6 @@ pub struct AttachViewState {
     /// output from the preserved per-client server cursor even if the pane has
     /// gone quiet and no fresh output event arrives.
     pub scrollback_replay_pending: bool,
-    pub help_overlay_open: bool,
-    pub help_overlay_scroll: usize,
     pub prompt: AttachPromptState,
     pub transient_status: Option<String>,
     pub transient_status_until: Option<Instant>,
@@ -1400,6 +1398,34 @@ impl AttachResizePacer {
 }
 
 impl AttachViewState {
+    /// Whether help is open.
+    #[must_use]
+    pub fn help_open(&self) -> bool {
+        self.host_views.help_open()
+    }
+
+    /// Open or close help: it takes the keyboard while it is open.
+    pub fn set_help_open(&mut self, open: bool) {
+        let resources = bmux_plugin::AttachPresentationResources {
+            layouts: self.presentation_layouts.clone(),
+            allocations: self.presentation_allocations.clone(),
+            surfaces: self.presentation_surfaces.clone(),
+            input: self.presentation_input.clone(),
+            events: self.presentation_events.clone(),
+            states: std::sync::Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            plugin_settings: std::sync::Arc::default(),
+            local_state_dir: None,
+        };
+        self.host_views.set_help_open(open, &resources);
+        if open {
+            self.mouse.clear_pointer_gestures();
+        }
+        self.dirty
+            .mark_retained_surfaces_dirty(AttachDirtySource::HelpOverlay);
+        self.dirty
+            .mark_overlay_dirty(AttachDirtySource::HelpOverlay);
+    }
+
     /// Bind the explicitly authorized observer to this view, never a global registry.
     pub fn set_observer(&mut self, publisher: super::observer::AttachObserverPublisher) {
         self.pane_zoom
@@ -1460,7 +1486,7 @@ impl AttachViewState {
             ),
             pane_scenes: None,
             decoration_layers: None,
-            host_overlays: super::host_overlays::HostOverlays::default(),
+            host_views: super::host_views::HostViews::default(),
             presentation_layouts: std::sync::Arc::new(
                 bmux_plugin::layout::PluginLayoutRegistry::new(PRESENTATION_OWNER_CONTRIBUTIONS),
             ),
@@ -1492,8 +1518,6 @@ impl AttachViewState {
             scrollback_fetch: None,
             scrollback_cache: super::scrollback_cache::ScrollbackCache::default(),
             scrollback_replay_pending: false,
-            help_overlay_open: false,
-            help_overlay_scroll: 0,
             prompt: AttachPromptState::default(),
             transient_status: None,
             transient_status_until: None,

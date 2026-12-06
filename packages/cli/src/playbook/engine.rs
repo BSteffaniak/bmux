@@ -1657,7 +1657,6 @@ mod tests {
             &layout,
             &bmux_appearance::RuntimeAppearance::default(),
             &[],
-            0,
             &bmux_config::DamageBehaviorConfig::default(),
             u64::MAX,
             &mut DisplayCaptureFanout::default(),

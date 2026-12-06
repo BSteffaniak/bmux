@@ -6,8 +6,8 @@ use super::prompt_ui::PromptKeyDisposition;
 use super::runtime::{
     AttachPointerContinuation, attach_key_event_actions, attach_mouse_forward_bytes_for_target,
     build_attach_help_lines, continue_attach_builtin_pointer_owner, handle_attach_ui_action_at,
-    handle_help_overlay_key_event, maybe_begin_attach_mouse_selection_drag,
-    reduce_attach_mouse_floating_drag_event, reduce_attach_mouse_resize_event,
+    maybe_begin_attach_mouse_selection_drag, reduce_attach_mouse_floating_drag_event,
+    reduce_attach_mouse_resize_event,
 };
 use super::state::{AttachPointerOwner, AttachUiEffect, AttachViewState, PaneRenderBuffer};
 use crate::input::{InputProcessor, RuntimeAction};
@@ -84,7 +84,7 @@ impl AttachSimHarness {
     }
 
     pub fn render(&mut self) -> &str {
-        self.rendered_status = if self.view_state.help_overlay_open {
+        self.rendered_status = if self.view_state.help_open() {
             "HELP".to_string()
         } else if self.view_state.prompt.is_active() {
             "PROMPT".to_string()
@@ -106,7 +106,7 @@ impl AttachSimHarness {
 
     pub fn send_mouse(&mut self, event: TerminalMouseEvent) {
         if !self.view_state.mouse.config.enabled
-            || self.view_state.help_overlay_open
+            || self.view_state.help_open()
             || self.view_state.prompt.is_active()
         {
             self.view_state.mouse.clear_pointer_gestures();
@@ -287,8 +287,7 @@ impl AttachSimHarness {
 
     #[cfg(test)]
     pub fn open_help_overlay(&mut self) {
-        self.view_state.help_overlay_open = true;
-        self.view_state.mouse.clear_pointer_gestures();
+        self.view_state.set_help_open(true);
     }
 
     #[cfg(test)]
@@ -598,14 +597,17 @@ impl AttachSimHarness {
                 }
                 continue;
             }
-            if self.view_state.help_overlay_open {
+            if self.view_state.help_open() {
+                // As the attach client does: help holds the keyboard.
                 let help_lines = build_attach_help_lines(&BmuxConfig::default());
-                if handle_help_overlay_key_event(
-                    &key,
+                self.view_state.host_views.sync_help(
                     &help_lines,
-                    &mut self.view_state,
                     self.geometry,
-                ) {
+                    &bmux_tui_components::theme::ComponentTheme::default(),
+                );
+                if let Some(name) = super::runtime::help_key_name(&key)
+                    && self.view_state.host_views.help_key(&name)
+                {
                     emitted.push("help:handled".to_string());
                     continue;
                 }
@@ -668,12 +670,8 @@ impl AttachSimHarness {
 
     fn apply_ui_action(&mut self, ui_action: &RuntimeAction) {
         if matches!(ui_action, RuntimeAction::ShowHelp) {
-            self.view_state.help_overlay_open = !self.view_state.help_overlay_open;
-            if self.view_state.help_overlay_open {
-                self.view_state.mouse.clear_pointer_gestures();
-            } else {
-                self.view_state.help_overlay_scroll = 0;
-            }
+            let open = !self.view_state.help_open();
+            self.view_state.set_help_open(open);
         } else {
             handle_attach_ui_action_at(ui_action, &mut self.view_state, self.clock.now());
         }
@@ -695,12 +693,12 @@ impl AttachSimHarness {
         self.view_state.selection_active()
     }
 
-    pub const fn help_overlay_open(&self) -> bool {
-        self.view_state.help_overlay_open
+    pub fn help_overlay_open(&self) -> bool {
+        self.view_state.help_open()
     }
 
-    pub const fn help_overlay_scroll(&self) -> usize {
-        self.view_state.help_overlay_scroll
+    pub fn help_overlay_scroll(&self) -> usize {
+        self.view_state.host_views.help_scroll()
     }
 
     pub const fn prompt_active(&self) -> bool {

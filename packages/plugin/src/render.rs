@@ -243,8 +243,10 @@ pub struct AttachInputEvent {
     pub allocation: Option<ExtensionRect>,
 }
 
-/// An input event, typed: what [`AttachInputEvent::input`] reads from its wire
-/// fields, so producers match on it instead of comparing strings.
+/// An input event, typed. Producers build events from it
+/// ([`AttachInputEvent::of`]) and consumers read events as it
+/// ([`AttachInputEvent::input`]): the wire fields are written and read in
+/// those two places only, so a new kind of input is one variant here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachInput<'a> {
     Pointer(AttachPointerInput),
@@ -256,6 +258,9 @@ pub enum AttachInput<'a> {
     Shortcut {
         key: &'a str,
     },
+    /// The cells the host allocated the UI's layout: for a UI outside the
+    /// attach client, which cannot read the host's allocations.
+    Allocation(ExtensionRect),
     /// A kind or phase this version does not know.
     Other,
 }
@@ -276,6 +281,30 @@ pub struct AttachPointerInput {
     pub clicks: u8,
 }
 
+/// Names on the wire, both ways: one table per enum.
+macro_rules! wire_names {
+    ($name:ident { $($variant:ident => $wire:literal),* $(,)? }) => {
+        impl $name {
+            /// Its name on the wire.
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $wire,)*
+                }
+            }
+
+            /// The variant named `name` on the wire.
+            #[must_use]
+            pub fn parse(name: &str) -> Option<Self> {
+                match name {
+                    $($wire => Some(Self::$variant),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachPointerPhase {
     Enter,
@@ -287,6 +316,16 @@ pub enum AttachPointerPhase {
     Wheel,
 }
 
+wire_names!(AttachPointerPhase {
+    Enter => "enter",
+    Move => "move",
+    Leave => "leave",
+    Down => "down",
+    Up => "up",
+    Drag => "drag",
+    Wheel => "wheel",
+});
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachPointerButton {
     Left,
@@ -295,6 +334,13 @@ pub enum AttachPointerButton {
     Other,
 }
 
+wire_names!(AttachPointerButton {
+    Left => "left",
+    Right => "right",
+    Middle => "middle",
+    Other => "other",
+});
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachKeyPhase {
     Press,
@@ -302,27 +348,96 @@ pub enum AttachKeyPhase {
     Release,
 }
 
+wire_names!(AttachKeyPhase {
+    Press => "press",
+    Repeat => "repeat",
+    Release => "release",
+});
+
 impl AttachInputEvent {
+    /// The wire event for `input`; [`Self::input`] reads it back. Context
+    /// (the target, modifiers, panes, a hook) is added with the builders.
+    #[must_use]
+    pub fn of(input: AttachInput<'_>) -> Self {
+        let event = Self::default();
+        match input {
+            AttachInput::Pointer(pointer) => Self {
+                event_kind: "pointer".to_owned(),
+                phase: pointer.phase.name().to_owned(),
+                button: pointer.button.map(|button| button.name().to_owned()),
+                col: Some(pointer.col),
+                row: Some(pointer.row),
+                screen_col: Some(pointer.screen_col),
+                screen_row: Some(pointer.screen_row),
+                wheel_delta: pointer.wheel_delta,
+                click_count: pointer.clicks,
+                ..event
+            },
+            AttachInput::Key { key, phase } => Self {
+                event_kind: "key".to_owned(),
+                phase: phase.name().to_owned(),
+                key: Some(key.to_owned()),
+                ..event
+            },
+            AttachInput::Shortcut { key } => Self {
+                event_kind: "shortcut".to_owned(),
+                phase: AttachKeyPhase::Press.name().to_owned(),
+                key: Some(key.to_owned()),
+                ..event
+            },
+            AttachInput::Allocation(rect) => Self {
+                event_kind: "allocation".to_owned(),
+                phase: "set".to_owned(),
+                allocation: Some(rect),
+                ..event
+            },
+            AttachInput::Other => event,
+        }
+    }
+
+    /// Addressed to the region `target`.
+    #[must_use]
+    pub fn target(mut self, target: Option<AttachInputTarget>) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Routed by the input hook `hook_id` (or a legacy region id).
+    #[must_use]
+    pub fn hook(mut self, hook_id: impl Into<String>) -> Self {
+        self.hook_id = hook_id.into();
+        self
+    }
+
+    #[must_use]
+    pub const fn modifiers(mut self, modifiers: AttachInputModifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+
+    /// The pane with focus and the pane under the pointer, as context.
+    #[must_use]
+    pub fn panes(
+        mut self,
+        focused: Option<AttachInputPaneContext>,
+        hovered: Option<AttachInputPaneContext>,
+    ) -> Self {
+        self.focused_pane = focused;
+        self.hovered_pane = hovered;
+        self
+    }
+
     /// This event, typed.
     #[must_use]
     pub fn input(&self) -> AttachInput<'_> {
         match self.event_kind.as_str() {
+            // `mouse` is what input hooks have always called pointer events.
             "pointer" | "mouse" => {
-                let phase = match self.phase.as_str() {
-                    "enter" => AttachPointerPhase::Enter,
-                    "move" => AttachPointerPhase::Move,
-                    "leave" => AttachPointerPhase::Leave,
-                    "down" => AttachPointerPhase::Down,
-                    "up" => AttachPointerPhase::Up,
-                    "drag" => AttachPointerPhase::Drag,
-                    "wheel" => AttachPointerPhase::Wheel,
-                    _ => return AttachInput::Other,
+                let Some(phase) = AttachPointerPhase::parse(&self.phase) else {
+                    return AttachInput::Other;
                 };
-                let button = self.button.as_deref().map(|button| match button {
-                    "left" => AttachPointerButton::Left,
-                    "right" => AttachPointerButton::Right,
-                    "middle" => AttachPointerButton::Middle,
-                    _ => AttachPointerButton::Other,
+                let button = self.button.as_deref().map(|button| {
+                    AttachPointerButton::parse(button).unwrap_or(AttachPointerButton::Other)
                 });
                 AttachInput::Pointer(AttachPointerInput {
                     phase,
@@ -335,22 +450,17 @@ impl AttachInputEvent {
                     clicks: self.click_count,
                 })
             }
-            "key" => {
-                let Some(key) = self.key.as_deref() else {
-                    return AttachInput::Other;
-                };
-                let phase = match self.phase.as_str() {
-                    "press" => AttachKeyPhase::Press,
-                    "repeat" => AttachKeyPhase::Repeat,
-                    "release" => AttachKeyPhase::Release,
-                    _ => return AttachInput::Other,
-                };
-                AttachInput::Key { key, phase }
-            }
+            "key" => match (self.key.as_deref(), AttachKeyPhase::parse(&self.phase)) {
+                (Some(key), Some(phase)) => AttachInput::Key { key, phase },
+                _ => AttachInput::Other,
+            },
             "shortcut" => self
                 .key
                 .as_deref()
                 .map_or(AttachInput::Other, |key| AttachInput::Shortcut { key }),
+            "allocation" => self
+                .allocation
+                .map_or(AttachInput::Other, AttachInput::Allocation),
             _ => AttachInput::Other,
         }
     }
@@ -871,6 +981,57 @@ mod tests {
             }
         );
         assert_eq!(AttachInputEvent::default().input(), AttachInput::Other);
+    }
+
+    #[test]
+    fn every_typed_input_survives_the_wire() {
+        let inputs = [
+            AttachInput::Pointer(AttachPointerInput {
+                phase: AttachPointerPhase::Down,
+                button: Some(AttachPointerButton::Right),
+                col: 3,
+                row: 1,
+                screen_col: 43,
+                screen_row: 9,
+                wheel_delta: 0,
+                clicks: 2,
+            }),
+            AttachInput::Pointer(AttachPointerInput {
+                phase: AttachPointerPhase::Wheel,
+                button: None,
+                col: 0,
+                row: 0,
+                screen_col: 0,
+                screen_row: 0,
+                wheel_delta: -3,
+                clicks: 0,
+            }),
+            AttachInput::Key {
+                key: "ctrl+c",
+                phase: AttachKeyPhase::Repeat,
+            },
+            AttachInput::Shortcut { key: "alt+t" },
+            AttachInput::Allocation(ExtensionRect::new(60, 1, 20, 22)),
+        ];
+        for input in inputs {
+            let event = AttachInputEvent::of(input);
+            assert_eq!(event.input(), input);
+            let wire = bmux_plugin_sdk::encode_service_message(&event).expect("encodes");
+            let decoded: AttachInputEvent =
+                bmux_plugin_sdk::decode_service_message(&wire).expect("decodes");
+            assert_eq!(decoded.input(), input, "{event:?}");
+        }
+        for phase in [
+            AttachPointerPhase::Enter,
+            AttachPointerPhase::Move,
+            AttachPointerPhase::Leave,
+            AttachPointerPhase::Down,
+            AttachPointerPhase::Up,
+            AttachPointerPhase::Drag,
+            AttachPointerPhase::Wheel,
+        ] {
+            assert_eq!(AttachPointerPhase::parse(phase.name()), Some(phase));
+        }
     }
 
     use super::*;

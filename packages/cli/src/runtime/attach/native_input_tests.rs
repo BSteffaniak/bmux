@@ -50,7 +50,6 @@ fn render(view: &mut AttachViewState, layout: &AttachLayoutState) {
         layout,
         &RuntimeAppearance::default(),
         &[],
-        0,
         &bmux_config::DamageBehaviorConfig::default(),
         u64::MAX,
         &mut DisplayCaptureFanout::default(),
@@ -821,7 +820,6 @@ async fn reduce_paste(
         client,
         event,
         &mut processor,
-        &[],
         view,
         &mut DisplayCaptureFanout::default(),
         None,
@@ -1005,7 +1003,7 @@ async fn native_text_plugin_capture_has_one_owner_and_never_falls_through_to_pty
             .await
             .unwrap();
     }
-    view.help_overlay_open = true;
+    view.set_help_open(true);
     assert!(native_capture_committed_text(&mut view, "blocked"));
     assert_eq!(received.lock().unwrap().len(), 3);
 }

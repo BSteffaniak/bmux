@@ -140,7 +140,6 @@ impl Harness {
             &self.layout,
             &RuntimeAppearance::default(),
             &[],
-            0,
             &bmux_config::DamageBehaviorConfig::default(),
             u64::MAX,
             &mut DisplayCaptureFanout::default(),

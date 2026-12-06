@@ -702,7 +702,7 @@ impl<A: PluginUi> UiRuntime<A> {
         event: &AttachInputEvent,
     ) -> (AttachInputResult, PluginSurfacePublication) {
         // A host outside this process reports the space it gave the UI.
-        if let Some(rect) = event.allocation {
+        if let AttachInput::Allocation(rect) = event.input() {
             let consumed = AttachInputResult {
                 consumed: true,
                 ..AttachInputResult::default()

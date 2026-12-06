@@ -1405,6 +1405,11 @@ impl RetainedFocusState {
         self.focused.take()
     }
 
+    /// Give `target` the keyboard (a view the host opens holds it).
+    pub fn focus(&mut self, target: PluginSurfaceRegionId) {
+        self.focused = Some(target);
+    }
+
     pub fn reconcile(&mut self, compositor: &RetainedCompositor) -> bool {
         let present = |target: &PluginSurfaceRegionId| {
             compositor.surfaces().values().any(|surface| {
