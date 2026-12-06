@@ -4192,7 +4192,9 @@ impl TerminalGrid {
             }
             row_index = line_end;
         }
-        self.pending_history_cells = trim_trailing_blank_cells(next_pending);
+        // Only a line that goes on on screen leaves hidden rows, so their trailing blanks are
+        // inside it, as a soft-wrapped row scrolling off keeps them.
+        self.pending_history_cells = next_pending;
         self.log_pending_change();
         self.history_bytes = self
             .main_history
@@ -5444,6 +5446,25 @@ mod tests {
         let mut budget = metadata + text_bytes;
         grid.charge_resize_working_copy(&mut budget).unwrap();
         assert_eq!(budget, 0);
+    }
+
+    #[test]
+    fn resize_keeps_blanks_ending_the_hidden_part_of_a_line() {
+        // At two columns the line's middle row is blank and scrolls above the screen, while
+        // the line goes on below it: those blanks are inside the line.
+        let mut grid = TerminalGrid::new(
+            6,
+            1,
+            GridLimits {
+                scrollback_rows: 100,
+            },
+        )
+        .unwrap();
+        grid.process(b"ab  cd");
+        grid.resize(2, 1).unwrap();
+        grid.process(b"\r\n");
+        grid.resize(6, 2).unwrap();
+        assert_eq!(crate::content_text(&grid).lines().next(), Some("ab  cd"));
     }
 
     #[test]
