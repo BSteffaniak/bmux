@@ -8,6 +8,9 @@
         "packages/terminal-grid/src/vt_parser_tests.rs",
         "packages/terminal-grid/tests/fuzz_grid_ansi.rs",
         "packages/terminal-grid/tests/parser_traces.rs",
+        "packages/terminal-grid/tests/libvterm_corpus.rs",
+        "packages/terminal-grid/tests/alacritty_ref_corpus.rs",
+        "packages/terminal-grid/tests/utf8_stress_corpus.rs",
         "fuzz/fuzz_targets/terminal_grid_stream.rs"
       ],
       "oracles": [
