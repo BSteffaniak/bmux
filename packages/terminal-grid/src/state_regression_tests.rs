@@ -167,3 +167,13 @@ fn mode_1048_saves_and_restores_the_cursor_like_decsc() {
     assert!(restored.current_style.bold);
     assert!(!restored.current_style.underline);
 }
+
+#[test]
+fn erasing_to_the_end_of_a_wrapped_row_ends_its_wrap() {
+    for (erase, wrapped) in [(&b"\x1b[K"[..], false), (b"\x1b[2K", false), (b"\x1b[1K", true)] {
+        let mut grid = stream(4, 3);
+        grid.process(b"abcdef\x1b[1;2H");
+        grid.process(erase);
+        assert_eq!(grid.grid().viewport_rows()[0].wrapped(), wrapped, "{erase:?}");
+    }
+}

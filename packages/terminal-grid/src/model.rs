@@ -2264,13 +2264,21 @@ impl TerminalGrid {
         let col = self.cursor.col;
         let row = self.cursor_absolute_row();
         let fill = self.erase_style();
-        match mode {
-            0 => self.active_row_mut(row).clear_range(col, width, fill),
-            1 => self
-                .active_row_mut(row)
-                .clear_range(0, col.saturating_add(1), fill),
-            2 => self.active_row_mut(row).clear_range(0, width, fill),
-            _ => {}
+        let (start, end) = match mode {
+            0 => (col, width),
+            1 => (0, col.saturating_add(1)),
+            2 => (0, width),
+            _ => {
+                self.bump_content_revision();
+                return;
+            }
+        };
+        let target = self.active_row_mut(row);
+        target.clear_range(start, end, fill);
+        // With its last column erased the row no longer runs on into the next (xterm,
+        // libvterm).
+        if end == width {
+            target.set_wrapped(false);
         }
         self.bump_content_revision();
     }
