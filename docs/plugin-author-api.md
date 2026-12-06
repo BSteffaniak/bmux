@@ -461,6 +461,26 @@ to their listener's or child's grant.
 plugin opens UDP sockets itself (Iroh owns its own sockets and runtime, see
 Known gaps). Windows named pipes are not proxied either.
 
+### Libraries linked into plugins
+
+A library that hosts and plugins both link, and that spawns tasks, sets
+timers or opens sockets for its caller (`bmux_tui_runtime`, `bmux_web_host`,
+the presenter transport in `bmux_presenter_runtime`), reaches the runtime
+through `rt::linked` and `rt::time`, never Tokio directly: a dynamic
+plugin's image has no runtime of its own. (`bmux_client` does the same with
+its own task wrapper and `rt::net`.)
+
+- `rt::linked::{spawn, spawn_blocking, JoinSet}` and
+  `rt::linked::net::{bind, connect}` are exactly the image's runtime in hosts
+  and bundled plugins (unscoped tasks, the runtime's own `JoinSet`, sockets
+  with no host IO check), so host behaviour does not change. Inside a dynamic
+  plugin they are plug-rt: tasks join the calling instance's scope, and
+  sockets are host IO, checked against what the plugin declared.
+- `rt::time` is the runtime's own timers in hosts and bundled builds.
+- Plugin code itself uses `rt::spawn` and `rt::net`; a guardrail keeps
+  `rt::linked` out of plugin crates, since bundled it would skip the host IO
+  check.
+
 ## Prompts and runtime actions
 
 A frontend opens prompts and dispatches runtime actions only through the
@@ -639,14 +659,6 @@ component roles from the same package.
   `rt::quic` (the runtime's `quic` feature: the host owns and drives each
   endpoint, as for the connections plugin); until then it stays
   `bundled_only`.
-- Libraries a plugin links that call the async runtime themselves
-  (`bmux_tui_runtime`, `bmux_web_host`, the presenter's TLS transport) find
-  no runtime inside a dylib: plug-rt serves the plugin's own code, not
-  theirs. (The BMUX client spawns its tasks on plug-rt and connects to a
-  Unix-domain endpoint through `rt::net` inside a dylib.) The presenter
-  loads as a dylib and serves managed hosting (its providers, watchers and
-  timers are plug-rt), but refuses playback, joining, hosting from the CLI
-  and playbook demos unless bundled.
 - `block_in_place` and private executors have no plug-rt equivalent by
   design: synchronous work goes to `rt::spawn_blocking` (or
   `HostAsyncHandle::run_blocking`), and bodies awaiting it become async.

@@ -53,9 +53,14 @@ impl Plugin for PresenterPlugin {
             .provide::<dyn presenter_host_v1::v1::PresenterHostV1>()
             .provide::<dyn presenter_host_v2::v1::PresenterHostV2>()
             .commands::<dyn declaration::Commands>()
-            // Standalone TLS hosts listen; owned playbook services are child
-            // processes; headless hosts stop on an interrupt.
+            // Standalone TLS hosts and browser views listen; joining connects
+            // to a TLS host; viewers, managed hosting from the CLI, broadcast
+            // sources and playbook owners connect to the local server; owned
+            // playbook services are child processes; hosts and players stop
+            // on an interrupt.
             .host_io(HostIo::TcpListen)
+            .host_io(HostIo::TcpConnect)
+            .host_io(HostIo::UnixConnect)
             .host_io(HostIo::Process)
             .host_io(HostIo::Signal);
     }

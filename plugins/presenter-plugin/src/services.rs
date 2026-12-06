@@ -332,7 +332,6 @@ impl ManagedHosts {
                     "managed presentation requires unavailable playbook service {interface}; no local fallback"
                 );
             }
-            crate::commands::image_runtime("managed playbook demos")?;
             Some(environment)
         } else {
             None

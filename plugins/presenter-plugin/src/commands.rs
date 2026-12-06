@@ -15,24 +15,6 @@ pub(crate) fn paths(context: &NativeCommandContext) -> bmux_config::ConfigPaths 
         context.connection.state_dir.clone().into(),
     )
 }
-/// Refuse work that runs on a library's own async runtime when this plugin
-/// is a dynamic library.
-///
-/// The terminal UI runtime, the browser host and the TLS presentation
-/// transport spawn tasks, set timers and open sockets on the async runtime of
-/// the image they are linked into. plug-rt serves this plugin's own
-/// code in both packaging modes, but a dynamic library has no runtime of its
-/// own for those libraries, so only the bundled presenter runs them.
-pub(crate) fn image_runtime(what: &str) -> Result<()> {
-    bmux_error::ensure!(
-        !rt::is_dynamic_build(),
-        "{what} needs the bundled presenter: its terminal, browser and TLS libraries run on \
-         the async runtime of the image they are linked into, which a dynamic presenter \
-         library does not have"
-    );
-    Ok(())
-}
-
 fn host_runtime() -> Result<rt::RuntimeContext> {
     rt::RuntimeContext::capture().context("host runtime unavailable for demo execution")
 }
@@ -54,7 +36,6 @@ pub(crate) async fn run(
             allow_playbooks,
             web,
         } => {
-            image_runtime("presentation playback")?;
             let loaded = crate::source::loaded(&source)?;
             let approval = allow_playbooks
                 .then(|| crate::playbook::Approval::prepare(&source, &loaded.deck))
@@ -103,12 +84,8 @@ pub(crate) async fn run(
                 None => crate::player::run(player).await,
             }
         }
-        crate::cli::Command::Join(options) => {
-            image_runtime("joining a presentation")?;
-            crate::viewer::join(options, context).await
-        }
+        crate::cli::Command::Join(options) => crate::viewer::join(options, context).await,
         crate::cli::Command::Host(options) => {
-            image_runtime("presentation hosting")?;
             let browser = crate::web::Browser::start(options.web, &paths(context)).await?;
             let presenter = crate::source::credential(&options.presenter_credential)?;
             let audience = options

@@ -7,7 +7,7 @@
 //! task that polls the file on a plug-rt timer and parses it on the blocking
 //! pool. Stopping it settles the owner and lets the instance retire.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use bmux_plugin_sdk::author;
 use bmux_plugin_test::{Mode, TestHost, both_modes};
@@ -312,6 +312,328 @@ async fn retirement_waits_for_managed_hosts_to_stop() {
         );
         std::fs::remove_dir_all(&dir).map_err(|error| failed("remove deck", error))?;
         Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+// ---- Standalone CLI commands --------------------------------------------------
+//
+// Playback, hosting and joining run the terminal UI runtime, the browser host
+// and the TLS transport, which call the runtime of the image they are linked
+// into: the host's own in a bundled build, plug-rt inside the dynamic library.
+// They run until interrupted, as Ctrl-C stops them from a terminal.
+
+const DEADLINE: Duration = Duration::from_secs(20);
+
+/// A loopback port nothing listens on right now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("reserve a loopback port")
+        .port()
+}
+
+/// A private (0600) file, as credentials and TLS keys must be.
+fn private_file(path: &std::path::Path, contents: &[u8]) {
+    std::fs::write(path, contents).expect("write a private file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .expect("make the file private");
+    }
+}
+
+/// Run one standalone command, checking it with `check` while it runs, then
+/// interrupt it until it returns. The test keeps its own interrupt listener,
+/// so an interrupt raised before the command listens is ignored.
+async fn interrupted<C, F>(
+    host: &TestHost,
+    command: &str,
+    arguments: &[&str],
+    check: C,
+) -> author::Result<()>
+where
+    C: FnOnce() -> F,
+    F: std::future::Future<Output = author::Result<()>>,
+{
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _ignored =
+        switchy_async::signal::unix::signal(switchy_async::signal::unix::SignalKind::interrupt())
+            .map_err(|error| failed("listen for interrupts", error))?;
+    let done = AtomicBool::new(false);
+    let run = async {
+        let result = host.cli_command(PLUGIN, command, arguments).await;
+        done.store(true, Ordering::SeqCst);
+        result
+    };
+    let drive = async {
+        let checked = check().await;
+        let deadline = std::time::Instant::now() + DEADLINE;
+        while !done.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            // SAFETY: signals this process; its own listener keeps it alive.
+            unsafe {
+                libc::kill(libc::getpid(), libc::SIGINT);
+            }
+            switchy_async::time::sleep(Duration::from_millis(100)).await;
+        }
+        checked
+    };
+    let (exit, checked) = switchy_async::join!(run, drive);
+    checked?;
+    assert_eq!(exit?, 0, "{command} exits cleanly when interrupted");
+    Ok(())
+}
+
+/// Browser assets the web host serves (it checks only their presence, size
+/// and WebAssembly headers).
+fn browser_assets(dir: &std::path::Path) -> std::path::PathBuf {
+    let assets = dir.join("web-assets");
+    std::fs::create_dir_all(&assets).expect("create the asset directory");
+    for name in [
+        "index.html",
+        "bootstrap.js",
+        "canvas-viewer.js",
+        "live-viewer.js",
+        "live-page.js",
+        "style.css",
+        "bmux_web_renderer.js",
+        "presenter-adapter.js",
+        "bmux_presenter.js",
+    ] {
+        std::fs::write(assets.join(name), b"// fixture\n").expect("write an asset");
+    }
+    for name in ["bmux_web_renderer_bg.wasm", "bmux_presenter_bg.wasm"] {
+        std::fs::write(assets.join(name), b"\0asm\x01\0\0\0").expect("write an asset");
+    }
+    assets
+}
+
+/// One HTTP/1.1 GET against the loopback browser host.
+async fn http_get(port: u16, path: &str) -> std::io::Result<String> {
+    use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = switchy_async::net::TcpStream::connect(("127.0.0.1", port)).await?;
+    stream
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .await?;
+    let mut response = Vec::new();
+    switchy_async::time::timeout(
+        Duration::from_secs(5),
+        (&mut stream).take(1 << 20).read_to_end(&mut response),
+    )
+    .await
+    .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+    Ok(String::from_utf8_lossy(&response).into_owned())
+}
+
+/// The audience deck a browser document carries (its `content` bytes).
+fn published_deck(response: &str) -> Option<String> {
+    let (_, body) = response.split_once("\r\n\r\n")?;
+    let document: serde_json::Value = serde_json::from_str(body).ok()?;
+    let content: Vec<u8> = document["content"]
+        .as_array()?
+        .iter()
+        .map(|byte| byte.as_u64().and_then(|byte| u8::try_from(byte).ok()))
+        .collect::<Option<_>>()?;
+    String::from_utf8(content).ok()
+}
+
+/// `present play --web-only`: headless playback publishes the deck to a
+/// browser host served by the web host library.
+async fn headless_play(mode: Mode) -> author::Result<()> {
+    let dir = deck_dir(mode);
+    let source = dir.join("deck.md");
+    std::fs::write(&source, "# Opening\n\nfirst\n\n---\n\n# Middle\n\nsecond\n")
+        .map_err(|error| failed("write deck", error))?;
+    let assets = browser_assets(&dir);
+    let port = free_port().to_string();
+    let host = TestHost::new(mode)
+        .load(bmux_presenter_plugin::plugin_crate())
+        .await?;
+    let source_arg = source.to_string_lossy().into_owned();
+    let assets_arg = assets.to_string_lossy().into_owned();
+    let arguments = [
+        source_arg.as_str(),
+        "--web-only",
+        "--web-assets",
+        assets_arg.as_str(),
+        "--web-port",
+        port.as_str(),
+        "--web-auth",
+        "none",
+    ];
+    let port: u16 = port.parse().expect("a port");
+    interrupted(&host, "present-play", &arguments, || async move {
+        let deadline = std::time::Instant::now() + DEADLINE;
+        loop {
+            let response = http_get(port, "/document?version=1").await;
+            if let Ok(response) = &response
+                && response.starts_with("HTTP/1.1 200")
+                && published_deck(response).is_some_and(|deck| deck.contains("# Opening"))
+            {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(author::Error::failed(format!(
+                    "{mode:?}: the browser host never served the deck: {response:?}"
+                )));
+            }
+            switchy_async::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await?;
+    host.shutdown().await?;
+    std::fs::remove_dir_all(&dir).map_err(|error| failed("remove deck", error))?;
+    Ok(())
+}
+
+/// A participant of a standalone TLS host, authenticated as the presenter
+/// (with a credential) or as public audience.
+async fn participant(
+    port: u16,
+    ca: &[u8],
+    credential: Option<String>,
+    mode: bmux_presenter_runtime::InteractionMode,
+) -> author::Result<(bmux_presenter_runtime::transport::Client, Option<u64>)> {
+    use bmux_presenter_runtime::{Response, transport};
+    let tls = transport::tls_client_config(ca).map_err(|error| failed("trust", error))?;
+    let deadline = std::time::Instant::now() + DEADLINE;
+    let mut client = loop {
+        match transport::Client::connect_tls(
+            ([127, 0, 0, 1], port).into(),
+            "localhost".into(),
+            Arc::clone(&tls),
+            4 * 1024 * 1024,
+            Duration::from_secs(5),
+        )
+        .await
+        {
+            Ok(client) => break client,
+            Err(error) if std::time::Instant::now() >= deadline => {
+                return Err(failed("connect to the TLS host", error));
+            }
+            Err(_) => switchy_async::time::sleep(Duration::from_millis(100)).await,
+        }
+    };
+    match client
+        .authenticate(credential, mode)
+        .await
+        .map_err(|error| failed("authenticate", error))?
+    {
+        Response::Authenticated { next_action_id, .. } => Ok((client, next_action_id)),
+        other => Err(failed("authenticate", other)),
+    }
+}
+
+async fn snapshot(
+    client: &mut bmux_presenter_runtime::transport::Client,
+) -> author::Result<bmux_presenter_runtime::protocol::Snapshot> {
+    use bmux_presenter_runtime::{Poll, Request, Response};
+    match client
+        .request(Request::Snapshot)
+        .await
+        .map_err(|error| failed("snapshot", error))?
+    {
+        Response::Poll(Poll::Snapshot { snapshot, .. }) => Ok(*snapshot),
+        other => Err(failed("snapshot", other)),
+    }
+}
+
+/// `present host`: a standalone TLS host the presenter navigates and an
+/// audience participant follows, over the TLS transport.
+async fn tls_host(mode: Mode) -> author::Result<()> {
+    use bmux_presenter_runtime::{Action, InteractionMode, Request, Response, Submission};
+    let dir = deck_dir(mode);
+    let source = dir.join("deck.md");
+    std::fs::write(&source, "# Opening\n\nfirst\n\n---\n\n# Middle\n\nsecond\n")
+        .map_err(|error| failed("write deck", error))?;
+    let certificate = rcgen::generate_simple_self_signed(vec!["localhost".into()])
+        .map_err(|error| failed("certificate", error))?;
+    let ca = certificate.cert.pem();
+    let (cert, key, credential) = (
+        dir.join("cert.pem"),
+        dir.join("key.pem"),
+        dir.join("presenter"),
+    );
+    private_file(&cert, ca.as_bytes());
+    private_file(&key, certificate.signing_key.serialize_pem().as_bytes());
+    let secret = format!("presenter-{}", Uuid::new_v4().simple());
+    private_file(&credential, secret.as_bytes());
+    let port = free_port();
+    let listen = format!("127.0.0.1:{port}");
+    let host = TestHost::new(mode)
+        .load(bmux_presenter_plugin::plugin_crate())
+        .await?;
+    let (source_arg, cert_arg, key_arg, credential_arg) = (
+        source.to_string_lossy().into_owned(),
+        cert.to_string_lossy().into_owned(),
+        key.to_string_lossy().into_owned(),
+        credential.to_string_lossy().into_owned(),
+    );
+    let arguments = [
+        source_arg.as_str(),
+        "--listen",
+        listen.as_str(),
+        "--cert",
+        cert_arg.as_str(),
+        "--key",
+        key_arg.as_str(),
+        "--presenter-credential",
+        credential_arg.as_str(),
+        "--public-read",
+    ];
+    interrupted(&host, "present-host", &arguments, || async move {
+        let (mut presenter, next) =
+            participant(port, ca.as_bytes(), Some(secret), InteractionMode::Shared).await?;
+        let (mut audience, _) =
+            participant(port, ca.as_bytes(), None, InteractionMode::ReceiveOnly).await?;
+        let first = snapshot(&mut presenter).await?;
+        let slides: Vec<_> = first
+            .deck
+            .slides
+            .iter()
+            .map(|slide| slide.id.clone())
+            .collect();
+        assert_eq!(slides.len(), 2, "{mode:?}");
+        assert_eq!(
+            snapshot(&mut audience).await?.state.slide_id,
+            Some(slides[0].clone())
+        );
+        let submitted = presenter
+            .request(Request::Submit(Submission {
+                action_id: next.unwrap_or(1),
+                expected: first.cursor.clone(),
+                action: Action::Navigate(bmux_presenter::NavigationAction::Next),
+            }))
+            .await
+            .map_err(|error| failed("navigate", error))?;
+        assert!(
+            matches!(submitted, Response::Acknowledged(_)),
+            "{mode:?}: {submitted:?}"
+        );
+        // The audience follows the presenter's slide.
+        let followed = snapshot(&mut audience).await?;
+        assert_eq!(followed.state.slide_id, Some(slides[1].clone()), "{mode:?}");
+        assert!(followed.cursor.revision > first.cursor.revision);
+        Ok(())
+    })
+    .await?;
+    host.shutdown().await?;
+    std::fs::remove_dir_all(&dir).map_err(|error| failed("remove deck", error))?;
+    Ok(())
+}
+
+/// Both commands in one test: interrupts are process-wide, so they must not
+/// overlap another command that stops on one.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standalone_play_and_tls_host_in_both_modes() {
+    both_modes(|mode| async move {
+        headless_play(mode).await?;
+        tls_host(mode).await
     })
     .await
     .unwrap();

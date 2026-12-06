@@ -458,6 +458,43 @@ impl TestHost {
     /// # Errors
     /// The plugin is not loaded or the command failed.
     pub async fn command(&self, plugin_id: &str, command: &str, arguments: &[&str]) -> Result<i32> {
+        self.run_command(
+            plugin_id,
+            command,
+            arguments,
+            bmux_plugin_sdk::NativeCommandInvocationSource::default(),
+        )
+        .await
+    }
+
+    /// Run one plugin command as a standalone CLI invocation does
+    /// (`bmux <plugin> <command>`): the command may own the terminal and
+    /// print. Returns its exit code.
+    ///
+    /// # Errors
+    /// The plugin is not loaded or the command failed.
+    pub async fn cli_command(
+        &self,
+        plugin_id: &str,
+        command: &str,
+        arguments: &[&str],
+    ) -> Result<i32> {
+        self.run_command(
+            plugin_id,
+            command,
+            arguments,
+            bmux_plugin_sdk::NativeCommandInvocationSource::Cli,
+        )
+        .await
+    }
+
+    async fn run_command(
+        &self,
+        plugin_id: &str,
+        command: &str,
+        arguments: &[&str],
+        invocation_source: bmux_plugin_sdk::NativeCommandInvocationSource,
+    ) -> Result<i32> {
         let plugin = self.plugin(plugin_id)?;
         let context = NativeCommandContext {
             plugin_id: plugin_id.to_owned(),
@@ -479,7 +516,7 @@ impl TestHost {
             settings: None,
             plugin_settings_map: std::collections::BTreeMap::new(),
             caller_client_id: None,
-            invocation_source: bmux_plugin_sdk::NativeCommandInvocationSource::default(),
+            invocation_source,
             host_service_port: None,
             host_kernel_bridge: None,
         };

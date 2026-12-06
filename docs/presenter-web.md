@@ -8,7 +8,7 @@ semantics. A local presenter can still see notes independently.
 
 ## Explicit opt-in
 
-With matching native BMUX and bundled presenter plugin:
+With matching native BMUX and presenter plugin (bundled or a dynamic library):
 
 ```sh
 bmux present play deck.md --presenter --web
