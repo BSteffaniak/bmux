@@ -102,7 +102,7 @@ use plugin_kernel::{
 };
 use plugin_runtime::{
     activate_loaded_plugins, build_runtime_command_state, command_accepts_repeat,
-    deactivate_loaded_plugins, dispatch_loaded_plugin_event, effective_enabled_plugins,
+    deactivate_loaded_plugins, dispatch_loaded_plugin_event_off_runtime, effective_enabled_plugins,
     install_enabled_client_adapters, load_enabled_plugins, plugin_command_policy_hints,
     plugin_event_bridge_loop, plugin_host_metadata, plugin_system_event,
     resolve_plugin_search_paths, run_external_plugin_command, run_plugin_keybinding_command,

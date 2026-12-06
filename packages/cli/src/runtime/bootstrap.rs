@@ -26,8 +26,8 @@ use super::plugin_kernel::RuntimeLoggingHandle;
 use super::{
     ConnectionContext, ConnectionPolicyScope, EFFECTIVE_LOG_LEVEL, LOG_CONTROL,
     activate_loaded_plugins, active_runtime_name, cleanup_stale_pid_file,
-    deactivate_loaded_plugins, dispatch_loaded_plugin_event, event_level, load_enabled_plugins,
-    map_client_connect_error, plugin_event_bridge_loop, plugin_system_event,
+    deactivate_loaded_plugins, dispatch_loaded_plugin_event_off_runtime, event_level,
+    load_enabled_plugins, map_client_connect_error, plugin_event_bridge_loop, plugin_system_event,
     register_plugin_service_handlers, remove_server_pid_file, resolve_log_level,
     run_session_attach_with_client, scan_available_plugins, server_is_running,
     validate_enabled_plugins, wait_for_server_running, write_server_pid_file,
@@ -758,7 +758,11 @@ async fn run_server_start_inner(
         bmux_plugin::host_lifecycle::register(&extension_points, &startup, &shutdown)?;
     }
     super::dispatch::startup_future_marker("plugins.after_activate", 0);
-    dispatch_loaded_plugin_event(&loaded_plugins, &plugin_system_event("server_starting"))?;
+    dispatch_loaded_plugin_event_off_runtime(
+        &loaded_plugins,
+        plugin_system_event("server_starting"),
+    )
+    .await?;
     // Spawn a plugin-bus → streaming-client forwarder task for every
     // `event_publications` entry that opted into
     // `forward_to_streaming_clients`. These live for the server's
@@ -919,7 +923,11 @@ async fn run_server_start_inner(
             server_identity.started_at_epoch_ms,
         )
         .map_err(bmux_error::Error::msg)?;
-    dispatch_loaded_plugin_event(&loaded_plugins, &plugin_system_event("server_started"))?;
+    dispatch_loaded_plugin_event_off_runtime(
+        &loaded_plugins,
+        plugin_system_event("server_started"),
+    )
+    .await?;
     let ownership = startup_ownership
         .as_ref()
         .context("foreground startup has no lifetime claim")?;
@@ -1018,8 +1026,11 @@ async fn run_server_start_inner(
     // which can take time. A pinned reference would keep the future alive.
     drop(managed_idle_context);
     drop(server_loop);
-    if let Err(error) =
-        dispatch_loaded_plugin_event(&loaded_plugins, &plugin_system_event("server_stopping"))
+    if let Err(error) = dispatch_loaded_plugin_event_off_runtime(
+        &loaded_plugins,
+        plugin_system_event("server_stopping"),
+    )
+    .await
     {
         warn!("failed delivering server_stopping plugin event: {error}");
     }

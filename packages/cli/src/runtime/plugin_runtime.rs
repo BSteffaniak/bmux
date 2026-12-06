@@ -2399,6 +2399,19 @@ impl PluginTeardown for LoadedPluginTeardown<'_> {
     }
 }
 
+/// [`dispatch_loaded_plugin_event`] from async host code: the synchronous
+/// dispatch runs on a blocking worker. Run in place, its waits would poll
+/// runtime resources inside this task without ever yielding, and once the
+/// task's cooperative budget ran out every poll would answer pending with an
+/// immediate wake: a livelock of the calling task.
+pub(super) async fn dispatch_loaded_plugin_event_off_runtime(
+    loaded_plugins: &std::sync::Arc<Vec<ProductionPlugin>>,
+    event: PluginEvent,
+) -> Result<()> {
+    let plugins = std::sync::Arc::clone(loaded_plugins);
+    dispatch_plugin_callback(move || dispatch_loaded_plugin_event(&plugins, &event)).await?
+}
+
 pub(super) fn dispatch_loaded_plugin_event(
     loaded_plugins: &[ProductionPlugin],
     event: &PluginEvent,
