@@ -97,6 +97,9 @@ pub(crate) struct StreamSlot {
     frames: VecDeque<Vec<u8>>,
     pub(crate) outcome: Option<Vec<u8>>,
     waiter: Option<Waker>,
+    /// Host threads blocked in [`StreamEvents::push_blocking`] until a frame
+    /// is taken or the stream ends.
+    credit_waiters: Vec<std::thread::Thread>,
     closed: bool,
     pub(crate) abort: Option<switchy_async::task::AbortHandle>,
 }
@@ -108,13 +111,21 @@ impl StreamSlot {
             frames: VecDeque::new(),
             outcome: None,
             waiter: None,
+            credit_waiters: Vec::new(),
             closed: false,
             abort: None,
         }
     }
-    /// Stop admitting frames and wake the plugin.
+    /// Wake every host thread waiting for credit.
+    fn wake_credit_waiters(&mut self) {
+        for waiter in self.credit_waiters.drain(..) {
+            waiter.unpark();
+        }
+    }
+    /// Stop admitting frames and wake the plugin (and blocked pushers).
     pub(crate) fn close(&mut self) -> Option<Waker> {
         self.closed = true;
+        self.wake_credit_waiters();
         self.waiter.take()
     }
     pub(crate) fn finish(&mut self, outcome: Vec<u8>) -> Option<Waker> {
@@ -137,6 +148,7 @@ impl StreamSlot {
     pub(crate) fn taken(&mut self, terminal: bool) {
         if !terminal {
             self.frames.pop_front();
+            self.wake_credit_waiters();
         }
     }
     pub(crate) const fn is_closed_without_outcome(&self) -> bool {
@@ -181,6 +193,66 @@ impl StreamEvents {
             waker.wake();
         }
         Ok(())
+    }
+
+    /// End the stream from the provider side: no more frames are admitted,
+    /// blocked pushers return [`StreamRefused::Closed`], and the plugin sees
+    /// the stream closed once it took the frames already queued.
+    pub fn close(&self) {
+        let waker = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .close();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// Queue one frame for the plugin, blocking this host thread while the
+    /// consumer holds no credit: a stalled consumer stalls the producer, as
+    /// a full bounded queue does, and nothing is dropped.
+    ///
+    /// Never call it from a task of the host runtime that the plugin's
+    /// consumer needs to make progress.
+    ///
+    /// # Errors
+    /// The stream ended ([`StreamRefused::Closed`]) before the frame was
+    /// queued; the frame is not delivered.
+    pub fn push_blocking(&self, frame: Vec<u8>) -> Result<(), StreamRefused> {
+        let mut frame = Some(frame);
+        loop {
+            let waker = {
+                let mut slot = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if slot.closed {
+                    return Err(StreamRefused::Closed);
+                }
+                if slot.frames.len() >= slot.window {
+                    // Registered under the slot lock every `taken` and
+                    // `close` takes, so their unpark cannot be missed; a
+                    // spurious wake re-checks.
+                    slot.credit_waiters.push(std::thread::current());
+                    None
+                } else {
+                    if let Some(frame) = frame.take() {
+                        slot.frames.push_back(frame);
+                    }
+                    Some(slot.waiter.take())
+                }
+            };
+            match waker {
+                Some(waker) => {
+                    if let Some(waker) = waker {
+                        waker.wake();
+                    }
+                    return Ok(());
+                }
+                None => std::thread::park(),
+            }
+        }
     }
 }
 

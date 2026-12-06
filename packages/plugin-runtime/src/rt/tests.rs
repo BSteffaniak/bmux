@@ -871,3 +871,80 @@ async fn dynamic_completed_futures_are_dropped_in_place() {
 async fn dynamic_panicked_futures_are_dropped_in_place() {
     dynamic_futures_are_dropped_where_they_were_polled(Ending::Panic).await;
 }
+
+/// Serves `feed`: hands its event sender to the test, so a host thread can
+/// push into it, and stays open until the plugin cancels.
+struct FeedScope(std::sync::Mutex<Option<std::sync::mpsc::Sender<super::services::StreamEvents>>>);
+impl super::services::ScopeServices for FeedScope {
+    fn provides(&self, name: &str) -> bool {
+        name == "feed"
+    }
+    fn open(
+        &self,
+        _: &str,
+        _: Vec<u8>,
+        events: super::services::StreamEvents,
+    ) -> Option<super::services::ServiceOutcome> {
+        self.0.lock().unwrap().take()?.send(events).ok()?;
+        Some(Box::pin(std::future::pending()))
+    }
+}
+
+/// A host thread pushing into a stream whose consumer holds no credit waits
+/// until the plugin takes a frame, drops nothing, and is released with an
+/// error when the plugin ends the stream.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blocking_pushes_wait_for_credit_and_end_with_the_stream() {
+    use super::services::{StreamItem, StreamRefused};
+    let (host, client) = dynamic(true);
+    let tasks = BackgroundTasks::new();
+    host.bind_scope(64, tasks.clone());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    host.bind_scope_services(
+        64,
+        "feed",
+        Arc::new(FeedScope(std::sync::Mutex::new(Some(sender)))),
+    );
+    let mut call = client.scope_service_open(64, "feed", &[], 2);
+    let events = receiver.recv().unwrap();
+    let pushed = Arc::new(AtomicUsize::new(0));
+    let producer = {
+        let pushed = Arc::clone(&pushed);
+        std::thread::spawn(move || {
+            for frame in 0..5_u8 {
+                if events.push_blocking(vec![frame]).is_err() {
+                    return Err(frame);
+                }
+                pushed.fetch_add(1, Ordering::SeqCst);
+            }
+            // The window is full again: this push waits until the stream ends.
+            events.push_blocking(vec![9]).map_err(|refused| {
+                assert_eq!(refused, StreamRefused::Closed);
+                9
+            })
+        })
+    };
+    // Two frames fit the window; the third push waits for credit.
+    while pushed.load(Ordering::SeqCst) < 2 {
+        std::thread::yield_now();
+    }
+    switchy_async::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(pushed.load(Ordering::SeqCst), 2);
+    for expected in 0..3_u8 {
+        assert_eq!(
+            call.next().await.unwrap(),
+            StreamItem::Event(vec![expected])
+        );
+    }
+    while pushed.load(Ordering::SeqCst) < 5 {
+        std::thread::yield_now();
+    }
+    // Frames 3 and 4 fill the window again; the sixth push waits until the
+    // plugin ends the stream.
+    switchy_async::time::sleep(Duration::from_millis(50)).await;
+    assert!(!producer.is_finished());
+    drop(call);
+    assert_eq!(producer.join().unwrap(), Err(9));
+    host.unbind_scope(64);
+    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+}

@@ -17,6 +17,7 @@
 pub type StreamOrigin = bmux_ipc::StreamProvenance;
 
 pub mod action_dispatch;
+pub mod activation_offers;
 pub mod activation_ports;
 mod attach_alerts;
 #[cfg(feature = "tui")]

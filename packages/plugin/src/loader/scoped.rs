@@ -308,6 +308,9 @@ struct DynamicArtifact {
     bundled_only: Option<String>,
     // Host IO the library's validated declaration grants its scopes.
     host_io: bmux_plugin_runtime::rt::io::HostIoSet,
+    // The plugin id the library's validated metadata declares: the identity
+    // host activation service offers are matched against.
+    plugin_id: String,
     // Copied once from this retained library's validated v3 declaration export.
     // Never substitute discovery metadata or another implementation's contracts.
     service_contracts: Vec<bmux_plugin_sdk::definition::DeclaredServiceContract>,
@@ -405,7 +408,8 @@ impl DefinitionArtifact {
             (descriptor.metadata)(out.as_mut_ptr(), out.len(), len)
         })?
         .ok_or_else(|| failure("metadata discovery cannot be pending"))?;
-        let metadata = serde_json::from_slice(&bytes).map_err(|e| failure(e.to_string()))?;
+        let metadata: PluginMetadata =
+            serde_json::from_slice(&bytes).map_err(|e| failure(e.to_string()))?;
         let read_wake = unsafe { abi::validate_descriptor_host_wake(pointer) }
             .map_err(|code| failure(format!("unsupported native host-wake descriptor: {code}")))?
             .map(|extension| extension.read_wake)
@@ -433,6 +437,7 @@ impl DefinitionArtifact {
         } else {
             Vec::new()
         };
+        let plugin_id = metadata.plugin_id.clone();
         Ok(Self {
             metadata,
             backend: ArtifactBackend::Dynamic(Arc::new(DynamicArtifact {
@@ -443,6 +448,7 @@ impl DefinitionArtifact {
                 plug_rt: None,
                 bundled_only,
                 host_io,
+                plugin_id,
                 service_contracts,
             })),
             bundled_executable: None,
@@ -1132,6 +1138,17 @@ impl LoadedExecution {
             // Owned by this activation's scope: released when it is unbound.
             crate::activation_ports::serve_dynamic(plug_rt, *handle, &capabilities);
             crate::stream_admission::serve_dynamic(plug_rt, *handle, &capabilities);
+            let host_state = self
+                .host_state
+                .lock()
+                .map_err(|_| failure("host state selection poisoned"))?
+                .clone();
+            crate::activation_offers::serve_dynamic(
+                plug_rt,
+                *handle,
+                &artifact.plugin_id,
+                host_state.as_deref(),
+            );
         }
         Ok(capabilities)
     }
