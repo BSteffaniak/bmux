@@ -1,0 +1,272 @@
+//! `share-links`: this machine's shares on relays (see
+//! [`bmux_remote_transport::transport::share`]).
+//!
+//! Each relay gets one keeper task while anything is shared on it: it dials
+//! the relay with this machine's device key (so a share's link is the same
+//! after every reconnect and restart), republishes every share, serves the
+//! visitors' streams until the connection drops, and dials again with
+//! backoff. Visitors' streams are resolved through `share-targets`, whose
+//! provider (the owner of the shares) decides on every stream what a link
+//! still reaches. Withdrawing the last share on a relay closes its
+//! connection.
+use crate::cli::CLIENT_PROFILE;
+use crate::connector::client_transport;
+use crate::declaration::requires::{forward_targets, share_targets};
+use crate::identity::DeviceKey;
+use crate::transport::manager::ConnectionManager;
+use bmux_connections_plugin_api::share_links::{Published, ShareError};
+use bmux_plugin_sdk::PluginHostServices;
+use bmux_remote_transport::transport::forward::{Refusal, Resolve, Target};
+use bmux_remote_transport::transport::share::{HostSession, RelayAddr, SECRET_LEN};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How long dialing a relay may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// The first wait before dialing a lost relay again, doubled up to
+/// [`MAX_BACKOFF`].
+const FIRST_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// Visitor streams one relay connection serves at once.
+const MAX_STREAMS: usize = 256;
+
+type Session = Option<Arc<HostSession>>;
+
+/// One relay: what is shared on it, and its current connection.
+struct Relay {
+    address: RelayAddr,
+    /// Slug to `(app, secret)`.
+    published: Mutex<BTreeMap<String, (String, [u8; SECRET_LEN])>>,
+    session: switchy_async::sync::watch::Sender<Session>,
+    /// The keeper's last dial error, for a publish that waited in vain.
+    last_error: Mutex<Option<String>>,
+}
+
+impl Relay {
+    fn published(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (String, [u8; SECRET_LEN])>> {
+        self.published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// This machine's shares, on every relay.
+pub struct Shares {
+    host: PluginHostServices,
+    paths: bmux_config::ConfigPaths,
+    relays: Mutex<BTreeMap<String, Arc<Relay>>>,
+}
+
+fn secret_from_hex(text: &str) -> Option<[u8; SECRET_LEN]> {
+    if text.len() != SECRET_LEN * 2 {
+        return None;
+    }
+    let mut secret = [0; SECRET_LEN];
+    for (slot, at) in secret.iter_mut().zip((0..text.len()).step_by(2)) {
+        *slot = u8::from_str_radix(text.get(at..at + 2)?, 16).ok()?;
+    }
+    Some(secret)
+}
+
+impl Shares {
+    pub fn new(host: PluginHostServices, paths: bmux_config::ConfigPaths) -> Arc<Self> {
+        Arc::new(Self {
+            host,
+            paths,
+            relays: Mutex::default(),
+        })
+    }
+
+    fn relays(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<Relay>>> {
+        self.relays
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The relay at `address`, with its keeper started when it is new.
+    fn relay(self: &Arc<Self>, address: &RelayAddr) -> Arc<Relay> {
+        let key = address.to_string();
+        let mut relays = self.relays();
+        if let Some(relay) = relays.get(&key) {
+            return Arc::clone(relay);
+        }
+        let relay = Arc::new(Relay {
+            address: address.clone(),
+            published: Mutex::default(),
+            session: switchy_async::sync::watch::channel(None).0,
+            last_error: Mutex::default(),
+        });
+        relays.insert(key.clone(), Arc::clone(&relay));
+        drop(relays);
+        let shares = Arc::clone(self);
+        let kept = Arc::clone(&relay);
+        drop(bmux_plugin_sdk::rt::spawn_named(
+            "connections-share-relay",
+            async move {
+                shares.keep(&kept).await;
+                shares.relays().remove(&key);
+            },
+        ));
+        relay
+    }
+
+    /// Keep `relay` connected while anything is shared on it.
+    async fn keep(self: &Arc<Self>, relay: &Arc<Relay>) {
+        let mut backoff = FIRST_BACKOFF;
+        loop {
+            match self.connect(&relay.address).await {
+                Ok(session) => {
+                    backoff = FIRST_BACKOFF;
+                    let shares: Vec<(String, [u8; SECRET_LEN])> =
+                        relay.published().values().cloned().collect();
+                    for (app, secret) in shares {
+                        if let Ok(Err(reason)) = session.publish(&app, &secret).await {
+                            switchy_log::warn!(app = %app, reason = %reason, "connections.share.republish_refused");
+                        }
+                    }
+                    relay.session.send_replace(Some(Arc::clone(&session)));
+                    session
+                        .serve(
+                            self.resolve(),
+                            Arc::new(switchy_async::sync::Semaphore::new(MAX_STREAMS)),
+                        )
+                        .await;
+                    relay.session.send_replace(None);
+                }
+                Err(error) => {
+                    switchy_log::debug!(relay = %relay.address, error = %format!("{error:#}"), "connections.share.dial_failed");
+                    *relay
+                        .last_error
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(format!("{error:#}"));
+                }
+            }
+            if relay.published().is_empty() {
+                return;
+            }
+            bmux_plugin_sdk::rt::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(MAX_BACKOFF);
+        }
+    }
+
+    async fn connect(&self, address: &RelayAddr) -> bmux_error::Result<Arc<HostSession>> {
+        let device = DeviceKey::load_or_create(&self.paths.state_dir, CLIENT_PROFILE)?;
+        let manager = ConnectionManager::shared(device.secret(), &client_transport(&self.paths)?);
+        let endpoint = manager.device_endpoint().await?;
+        Ok(Arc::new(
+            HostSession::connect(&endpoint, address, CONNECT_TIMEOUT).await?,
+        ))
+    }
+
+    /// Visitors' streams, resolved by the shares' owner.
+    fn resolve(&self) -> Resolve {
+        let host = self.host.clone();
+        Arc::new(move |slug: String| {
+            let host = host.clone();
+            Box::pin(async move {
+                let answer = share_targets::v1::Client::remote(host).resolve(slug).await;
+                match answer {
+                    Ok(Ok(forward_targets::ForwardTarget::Tcp { address })) => address
+                        .parse()
+                        .map(Target::Tcp)
+                        .map_err(|_| Refusal::Unavailable("invalid address".into())),
+                    Ok(Ok(forward_targets::ForwardTarget::Udp { address })) => address
+                        .parse()
+                        .map(Target::Udp)
+                        .map_err(|_| Refusal::Unavailable("invalid address".into())),
+
+                    Ok(Err(forward_targets::ForwardRefusal::Forbidden)) => Err(Refusal::Forbidden),
+                    Ok(Err(forward_targets::ForwardRefusal::Unavailable { reason })) => {
+                        Err(Refusal::Unavailable(reason))
+                    }
+                    // Not shared, or nobody owns shares here (so nothing is).
+                    Ok(Err(forward_targets::ForwardRefusal::NotFound)) | Err(_) => {
+                        Err(Refusal::NotFound)
+                    }
+                }
+            })
+        })
+    }
+
+    /// Publish `app`'s share made with `secret` on `relay`.
+    pub async fn publish(
+        self: &Arc<Self>,
+        relay: &str,
+        app: &str,
+        secret: &str,
+    ) -> Result<Published, ShareError> {
+        let address: RelayAddr =
+            relay
+                .parse()
+                .map_err(|error: bmux_error::Error| ShareError::Invalid {
+                    reason: format!("{error:#}"),
+                })?;
+        let secret = secret_from_hex(secret).ok_or_else(|| ShareError::Invalid {
+            reason: "a share secret is 32 hex digits".to_owned(),
+        })?;
+        let relay = self.relay(&address);
+        let mut sessions = relay.session.subscribe();
+        let session =
+            bmux_plugin_sdk::rt::time::timeout(CONNECT_TIMEOUT, sessions.wait_for(Option::is_some))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|session| session.clone())
+                .ok_or_else(|| ShareError::Unreachable {
+                    reason: relay
+                        .last_error
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone()
+                        .unwrap_or_else(|| "the relay did not answer in time".to_owned()),
+                })?;
+        match session.publish(app, &secret).await {
+            Ok(Ok((slug, url))) => {
+                relay
+                    .published()
+                    .insert(slug.clone(), (app.to_owned(), secret));
+                Ok(Published { slug, url })
+            }
+            Ok(Err(reason)) => {
+                // Nothing else shared here: don't keep the relay for nothing.
+                if relay.published().is_empty() {
+                    session.close();
+                }
+                Err(ShareError::Refused { reason })
+            }
+            Err(error) => Err(ShareError::Unreachable {
+                reason: format!("{error:#}"),
+            }),
+        }
+    }
+
+    /// Withdraw the share `slug` from `relay`.
+    pub async fn withdraw(&self, relay: &str, slug: &str) -> Result<(), ShareError> {
+        let address: RelayAddr =
+            relay
+                .parse()
+                .map_err(|error: bmux_error::Error| ShareError::Invalid {
+                    reason: format!("{error:#}"),
+                })?;
+        let relay = self.relays().get(&address.to_string()).cloned();
+        let Some(relay) = relay else {
+            return Ok(());
+        };
+        let empty = {
+            let mut published = relay.published();
+            published.remove(slug);
+            published.is_empty()
+        };
+        let session = relay.session.borrow().clone();
+        if let Some(session) = session {
+            let _ = session.withdraw(slug).await;
+            if empty {
+                // The keeper sees nothing shared and stops.
+                session.close();
+            }
+        }
+        Ok(())
+    }
+}

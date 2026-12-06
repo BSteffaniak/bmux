@@ -9,7 +9,7 @@ use bmux_connections_plugin_api::hosting_types::{self as api, DeviceRole, Pairin
 use bmux_connections_plugin_api::{
     connection_types, connections_commands, forward_tunnels, hosting_admin_state, hosting_commands,
     hosting_state, pairing_client_commands, peer_trust_commands, peer_trust_state,
-    peer_trust_types, saved_host_types, saved_hosts_state,
+    peer_trust_types, saved_host_types, saved_hosts_state, share_links,
 };
 use bmux_plugin_sdk::author::{self, Call};
 use std::sync::Arc;
@@ -532,5 +532,34 @@ impl forward_tunnels::v1::ForwardTunnels for ConnectionsInstance {
         require_local_or_internal(cx).await?;
         let paths = self.config_paths()?;
         Ok(crate::tunnels::open(&paths, &host, &target).await)
+    }
+}
+
+impl share_links::v1::ShareLinks for ConnectionsInstance {
+    async fn publish(
+        &self,
+        cx: &Call,
+        relay: String,
+        app: String,
+        secret: String,
+    ) -> author::Result<Result<share_links::Published, share_links::ShareError>> {
+        require_local_or_internal(cx).await?;
+        let shares = self
+            .shares()
+            .ok_or_else(|| author::Error::failed("share links run in the server"))?;
+        Ok(shares.publish(&relay, &app, &secret).await)
+    }
+
+    async fn withdraw(
+        &self,
+        cx: &Call,
+        relay: String,
+        slug: String,
+    ) -> author::Result<Result<(), share_links::ShareError>> {
+        require_local_or_internal(cx).await?;
+        let shares = self
+            .shares()
+            .ok_or_else(|| author::Error::failed("share links run in the server"))?;
+        Ok(shares.withdraw(&relay, &slug).await)
     }
 }

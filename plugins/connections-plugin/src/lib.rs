@@ -30,6 +30,7 @@ pub mod paired_hosts;
 mod peer_trust;
 mod roles;
 mod service;
+mod shares;
 mod transport;
 mod tunnels;
 
@@ -41,7 +42,7 @@ pub use cli::kiosk::KioskAttachPort;
 
 use bmux_connections_plugin_api::{
     connections_commands, forward_tunnels, hosting_admin_state, hosting_commands, hosting_state,
-    pairing_client_commands, peer_trust_commands, peer_trust_state, saved_hosts_state,
+    pairing_client_commands, peer_trust_commands, peer_trust_state, saved_hosts_state, share_links,
 };
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
@@ -67,6 +68,8 @@ pub struct ConnectionsInstance {
     host: RwLock<Option<Arc<host::Host>>>,
     /// The config paths: the activation's, or the invoking CLI's.
     paths: RwLock<Option<bmux_config::ConfigPaths>>,
+    /// The server's share links, once it activated.
+    shares: RwLock<Option<Arc<shares::Shares>>>,
 }
 
 impl ConnectionsInstance {
@@ -76,11 +79,19 @@ impl ConnectionsInstance {
             client,
             host: RwLock::new(None),
             paths: RwLock::new(paths),
+            shares: RwLock::new(None),
         }
     }
 
     fn host(&self) -> Option<Arc<host::Host>> {
         self.host
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn shares(&self) -> Option<Arc<shares::Shares>> {
+        self.shares
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
@@ -175,7 +186,8 @@ fn run_command<'a>(
 
 impl Plugin for ConnectionsInstance {
     fn declare(d: &mut Declarations<Self>) {
-        d.require::<declaration::requires::forward_targets::v1::Client>();
+        d.require::<declaration::requires::forward_targets::v1::Client>()
+            .require::<declaration::requires::share_targets::v1::Client>();
         // Remote access: QUIC endpoints, and TCP to forwarded streams' targets.
         d.host_io(bmux_plugin_sdk::rt::io::HostIo::Quic)
             .host_io(bmux_plugin_sdk::rt::io::HostIo::TcpConnect)
@@ -189,7 +201,8 @@ impl Plugin for ConnectionsInstance {
             .provide::<dyn pairing_client_commands::v1::PairingClientCommands>()
             .provide::<dyn peer_trust_commands::v1::PeerTrustCommands>()
             .provide::<dyn peer_trust_state::v1::PeerTrustState>()
-            .provide::<dyn forward_tunnels::v1::ForwardTunnels>();
+            .provide::<dyn forward_tunnels::v1::ForwardTunnels>()
+            .provide::<dyn share_links::v1::ShareLinks>();
         for command in [
             "connect",
             "remote-enable",
@@ -228,6 +241,15 @@ impl Plugin for ConnectionsInstance {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(cli::paths_from(&context.connection));
         let services = cx.host().ok();
+        if let Some(services) = &services {
+            *self
+                .shares
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(shares::Shares::new(
+                services.clone(),
+                cli::paths_from(&context.connection),
+            ));
+        }
         let host = author::blocking("connections-activate", move || {
             Self::activate_host(&context, services)
         })

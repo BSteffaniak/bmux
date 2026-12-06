@@ -15,15 +15,25 @@ name = "bmux"
 path = "src/main.rs"
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-bmux_bench             = { workspace = true, optional = true }
-bmux_bench_cli         = { workspace = true, optional = true }
+bmux_bench = { workspace = true, optional = true }
+bmux_bench_cli = { workspace = true, optional = true }
 bmux_connections_admin = { workspace = true, optional = true }
-bmux_frontend_runtime  = { workspace = true }
-bmux_plugin_runtime    = { workspace = true }
+bmux_frontend_runtime = { workspace = true }
+bmux_plugin_runtime = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 # Internal bmux packages
 bmux_appearance = { workspace = true }
-bmux_color = { workspace = true }
 bmux_attach_image_protocol = { workspace = true }
 bmux_attach_layout_protocol = { workspace = true }
 bmux_attach_pipeline = { workspace = true }
@@ -34,6 +44,7 @@ bmux_cli_schema = { workspace = true }
 bmux_client = { workspace = true }
 bmux_clients_plugin_api = { workspace = true }
 bmux_codec = { workspace = true }
+bmux_color = { workspace = true }
 bmux_config = { workspace = true }
 bmux_context_state = { workspace = true }
 bmux_contexts_plugin_api = { workspace = true }
@@ -82,7 +93,9 @@ bmux_tui_components = { workspace = true, features = [
     "text-view",
     "virtual-list",
 ] }
-bmux_web_host = { workspace = true, features = ["presentation"], optional = true }
+bmux_web_host = { workspace = true, features = [
+    "presentation",
+], optional = true }
 bmux_web_renderer = { workspace = true }
 sshenv_vault = { workspace = true, optional = true }
 
@@ -109,11 +122,11 @@ bmux_decoration_plugin_renderer = { workspace = true, optional = true }
 bmux_feedback_plugin = { workspace = true, optional = true }
 bmux_finder_plugin = { workspace = true, optional = true }
 bmux_pane_runtime_plugin = { workspace = true, optional = true }
-bmux_ports_plugin = { workspace = true, optional = true }
 bmux_performance_plugin = { workspace = true, optional = true }
 bmux_permissions_plugin = { workspace = true, optional = true }
 bmux_playbook_plugin = { workspace = true, optional = true }
 bmux_plugin_cli_plugin = { workspace = true, optional = true }
+bmux_ports_plugin = { workspace = true, optional = true }
 bmux_presenter_plugin = { workspace = true, optional = true }
 bmux_prompted_actions_plugin = { workspace = true, optional = true }
 bmux_recording_plugin = { workspace = true, optional = true }
@@ -130,6 +143,7 @@ bmux_workspaces_plugin = { workspace = true, optional = true }
 bmux_error = { workspace = true }
 bmux_image = { workspace = true, optional = true }
 bmux_terminal = { workspace = true }
+bmux_toml = { workspace = true }
 bmux_unicode_segmentation = { workspace = true }
 moosicbox_log_runtime = { workspace = true, features = ["switchy-log"] }
 moosicbox_log_watch = { workspace = true, features = [
@@ -138,11 +152,10 @@ moosicbox_log_watch = { workspace = true, features = [
 ] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
-switchy_digest = { workspace = true }
-switchy_regex = { workspace = true }
 switchy = { workspace = true, features = ["fs-native-directories"] }
-bmux_toml = { workspace = true }
+switchy_digest = { workspace = true }
 switchy_log = { workspace = true, features = ["fmt"] }
+switchy_regex = { workspace = true }
 switchy_uuid = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -167,7 +180,6 @@ docs-test = ["bundled-plugins"]
 bench = ["dep:bmux_bench_cli", "bmux_bench_cli/internal"]
 # Root plugin surface benchmark (`runtime::attach::runtime::surface_bench`), run by
 # scripts/perf-render.py; it installs a counting global allocator in the test binary.
-surface-bench = ["dep:bmux_bench"]
 device-seal = [
     "dep:sshenv_vault",
     "moosicbox_log_runtime/log-bridge",
@@ -175,10 +187,15 @@ device-seal = [
     "bmux_server/device-seal",
     "bmux_pane_runtime_plugin?/device-seal",
 ]
+surface-bench = ["dep:bmux_bench"]
 
 # Local browser presentation (`bmux attach --web`): links the web host and its
 # HTTP/TLS stack. Without it the flags stay parseable but are refused.
-web = ["bmux_cli_schema/web", "dep:bmux_web_host", "moosicbox_log_runtime/log-bridge"]
+web = [
+    "bmux_cli_schema/web",
+    "dep:bmux_web_host",
+    "moosicbox_log_runtime/log-bridge",
+]
 
 # Features that link third-party crates logging through `log` or `tracing` (iroh,
 # the web host, image codecs, plugin dependencies) bridge those records into BMUX's
@@ -361,10 +378,10 @@ bundled-plugin-feedback-embedded-bcode = [
 ]
 bundled-plugin-finder = ["dep:bmux_finder_plugin"]
 bundled-plugin-pane-runtime = ["dep:bmux_pane_runtime_plugin"]
-bundled-plugin-ports = ["dep:bmux_ports_plugin"]
 bundled-plugin-performance = ["dep:bmux_performance_plugin"]
 bundled-plugin-permissions = ["dep:bmux_permissions_plugin"]
 bundled-plugin-playbook = ["dep:bmux_playbook", "dep:bmux_playbook_plugin"]
+bundled-plugin-ports = ["dep:bmux_ports_plugin"]
 bundled-plugin-presenter = ["dep:bmux_presenter_plugin"]
 bundled-plugin-prompted-actions = ["dep:bmux_prompted_actions_plugin"]
 bundled-plugin-recording = ["dep:bmux_recording_plugin"]
@@ -434,21 +451,29 @@ image-sixel = [
 bmux_cluster_plugin_api     = { workspace = true }
 bmux_connections_plugin_api = { workspace = true }
 # The mobile core pairs and attaches against a real host in remote-access tests.
-bmux_mobile_core            = { workspace = true }
-bmux_plugin_schema          = { workspace = true }
+bmux_mobile_core   = { workspace = true }
+bmux_plugin_schema = { workspace = true }
 # Remote-access acceptance tests drive real terminals and run a loopback relay.
-bmux_pty                   = { workspace = true, features = ["native"] }
+bmux_pty = { workspace = true, features = ["native"] }
 # Recording tests decode the GIFs they export.
-bmux_raster                = { workspace = true, features = ["gif"] }
+bmux_raster = { workspace = true, features = ["gif"] }
+# The share gate runs a relay's share protocol in the test process.
+bmux_remote_transport = { workspace = true }
 bmux_workspaces_plugin_api = { workspace = true }
-iroh                       = { workspace = true }
-iroh-relay                 = { workspace = true, features = ["server"] }
-serde_json                 = { workspace = true }
-serial_test                = { workspace = true }
+iroh = { workspace = true }
+iroh-relay = { workspace = true, features = ["server"] }
+serde_json = { workspace = true }
+serial_test = { workspace = true }
 switchy_fs = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "time",
+] }
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.
 [target.'cfg(not(windows))'.dependencies]
 switchy_async = { workspace = true, features = ["native"] }
-

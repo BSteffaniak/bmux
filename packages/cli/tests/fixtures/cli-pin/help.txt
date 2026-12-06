@@ -14148,6 +14148,9 @@ Commands:
   open      Open an app in this machine's browser
   forward   Reach an app over any TCP protocol on a local port
   trust     Trust the gateway's HTTPS certificates on this machine
+  share     Share an app through a public link
+  unshare   Stop an app's public link
+  shares    List the apps shared through public links
   run       Run a command with a free port in PORT, reachable by name while it runs
   help      Print this message or the help of the given subcommand(s)
 
@@ -14171,6 +14174,9 @@ Commands:
   open      Open an app in this machine's browser
   forward   Reach an app over any TCP protocol on a local port
   trust     Trust the gateway's HTTPS certificates on this machine
+  share     Share an app through a public link
+  unshare   Stop an app's public link
+  shares    List the apps shared through public links
   run       Run a command with a free port in PORT, reachable by name while it runs
   help      Print this message or the help of the given subcommand(s)
 
@@ -14194,6 +14200,9 @@ Commands:
   open      Open an app in this machine's browser
   forward   Reach an app over any TCP protocol on a local port
   trust     Trust the gateway's HTTPS certificates on this machine
+  share     Share an app through a public link
+  unshare   Stop an app's public link
+  shares    List the apps shared through public links
   run       Run a command with a free port in PORT, reachable by name while it runs
   help      Print this message or the help of the given subcommand(s)
 
@@ -14487,6 +14496,144 @@ Usage: bmux ports trust [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --print                       Only print where the CA certificate is and how to trust it
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports share --help
+exit 0 stdout
+Share an app through a public link
+
+Usage: bmux ports share [OPTIONS] <APP>
+
+Arguments:
+  <APP>  The app's name
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --for <DURATION>              Stop the link after this long: 30m, 2h, 7d (default: until unshare)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports share -h
+exit 0 stdout
+Share an app through a public link
+
+Usage: bmux ports share [OPTIONS] <APP>
+
+Arguments:
+  <APP>  The app's name
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --for <DURATION>              Stop the link after this long: 30m, 2h, 7d (default: until unshare)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help ports share
+exit 0 stdout
+Share an app through a public link
+
+Usage: bmux ports share [OPTIONS] <APP>
+
+Arguments:
+  <APP>  The app's name
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --for <DURATION>              Stop the link after this long: 30m, 2h, 7d (default: until unshare)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports unshare --help
+exit 0 stdout
+Stop an app's public link
+
+Usage: bmux ports unshare [OPTIONS] <APP>
+
+Arguments:
+  <APP>  The app's name
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports unshare -h
+exit 0 stdout
+Stop an app's public link
+
+Usage: bmux ports unshare [OPTIONS] <APP>
+
+Arguments:
+  <APP>  The app's name
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help ports unshare
+exit 0 stdout
+Stop an app's public link
+
+Usage: bmux ports unshare [OPTIONS] <APP>
+
+Arguments:
+  <APP>  The app's name
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports shares --help
+exit 0 stdout
+List the apps shared through public links
+
+Usage: bmux ports shares [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports shares -h
+exit 0 stdout
+List the apps shared through public links
+
+Usage: bmux ports shares [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help ports shares
+exit 0 stdout
+List the apps shared through public links
+
+Usage: bmux ports shares [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]

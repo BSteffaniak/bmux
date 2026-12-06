@@ -24,6 +24,7 @@
 
 pub mod endpoint;
 pub mod exposed;
+pub mod grants;
 pub mod label;
 pub mod names;
 pub mod route;

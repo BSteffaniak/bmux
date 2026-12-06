@@ -4798,6 +4798,7 @@ dependencies = [
  "bmux_recording_plugin_api",
  "bmux_recording_protocol",
  "bmux_recording_runtime",
+ "bmux_remote_transport",
  "bmux_replay_marker",
  "bmux_scene_protocol",
  "bmux_server",
@@ -4842,6 +4843,7 @@ dependencies = [
  "switchy_log",
  "switchy_regex",
  "switchy_uuid",
+ "tokio",
  "windows-sys 0.61.2",
 ]
 

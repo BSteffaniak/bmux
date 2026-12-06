@@ -168,6 +168,115 @@ fn describe(error: &PortsError) -> String {
     }
 }
 
+fn share_error(error: &bmux_ports_plugin_api::ports_types::ShareError) -> String {
+    use bmux_ports_plugin_api::ports_types::ShareError;
+    match error {
+        ShareError::NotConfigured => {
+            "no share relay is set: run `bmux-share-relay` somewhere public \
+             and set its address as relay under [plugins.settings.\"bmux.ports\".share]"
+                .to_owned()
+        }
+        ShareError::NoSuchApp { name } => format!("no app is named {name}"),
+        ShareError::NotShared { name } => format!("{name} isn't shared"),
+        ShareError::Relay { reason } => format!("the relay: {reason}"),
+    }
+}
+
+/// When a share ends, for people: `until 15:04 UTC (in 2h)`.
+fn until(expires_at: Option<u64>) -> String {
+    let Some(at) = expires_at else {
+        return "until unshared".to_owned();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let left = at.saturating_sub(now);
+    let (hours, minutes) = (left / 3600, (left % 3600) / 60);
+    if hours > 0 {
+        format!("for {hours}h {minutes}m more")
+    } else {
+        format!("for {}m more", minutes.max(1))
+    }
+}
+
+pub async fn share(cx: &Call, context: &NativeCommandContext) -> author::Result<i32> {
+    let app = positionals(&context.arguments, &["--for"])
+        .first()
+        .copied()
+        .ok_or_else(|| failed("ports share", "give an app's name"))?
+        .to_owned();
+    let expires_in = match option(&context.arguments, "--for", None) {
+        None => None,
+        Some(text) => Some(
+            bmux_ports_model::grants::parse_duration(text).ok_or_else(|| {
+                failed(
+                    "--for",
+                    format!("{text:?} is not a duration such as 30m, 2h or 7d"),
+                )
+            })?,
+        ),
+    };
+    let host = cx.require_host("ports-commands/share")?.clone();
+    let result = ports_commands::v1::Client::remote(host)
+        .share(app, expires_in)
+        .await
+        .map_err(|error| failed("share", error))?;
+    match result {
+        Ok(share) => {
+            println!(
+                "{} ({})",
+                share.url.as_deref().unwrap_or("(no link yet)"),
+                until(share.expires_at)
+            );
+            Ok(0)
+        }
+        Err(error) => {
+            eprintln!("{}", share_error(&error));
+            Ok(1)
+        }
+    }
+}
+
+pub async fn unshare(cx: &Call, context: &NativeCommandContext) -> author::Result<i32> {
+    let app = positionals(&context.arguments, &[])
+        .first()
+        .copied()
+        .ok_or_else(|| failed("ports unshare", "give an app's name"))?
+        .to_owned();
+    let host = cx.require_host("ports-commands/unshare")?.clone();
+    let result = ports_commands::v1::Client::remote(host)
+        .unshare(app)
+        .await
+        .map_err(|error| failed("unshare", error))?;
+    match result {
+        Ok(()) => Ok(0),
+        Err(error) => {
+            eprintln!("{}", share_error(&error));
+            Ok(1)
+        }
+    }
+}
+
+pub async fn shares(cx: &Call, _context: &NativeCommandContext) -> author::Result<i32> {
+    let host = cx.require_host("ports-state/list-shares")?.clone();
+    let shares = ports_state::v1::Client::remote(host)
+        .list_shares()
+        .await
+        .map_err(|error| failed("list shares", error))?;
+    if shares.is_empty() {
+        println!("nothing is shared: `bmux ports share APP` makes a public link");
+    }
+    for share in shares {
+        println!(
+            "{:<20} {}  ({})",
+            share.app,
+            share.url.as_deref().unwrap_or("(not published)"),
+            until(share.expires_at)
+        );
+    }
+    Ok(0)
+}
+
 /// `bmux ports open NAME`: the app's URL through the gateway, opened with
 /// this machine's opener (`open`, `xdg-open` or `start`). The URL is the
 /// server's gateway, so this opens it on the machine running the command.

@@ -957,6 +957,194 @@ fn gate11_apps_on_a_paired_host_are_reached_through_the_gateway() {
 }
 
 // ---------------------------------------------------------------------------------------
+// Gate 12: public share links through a relay the host dials.
+// ---------------------------------------------------------------------------------------
+
+/// A share relay on loopback: the share protocol's relay side and a minimal
+/// public front that routes `<slug>.share.localhost` requests to it.
+#[cfg(feature = "bundled-plugin-ports")]
+struct ShareRelay {
+    address: String,
+    front: SocketAddr,
+    runtime: tokio::runtime::Runtime,
+}
+
+#[cfg(feature = "bundled-plugin-ports")]
+impl ShareRelay {
+    fn start() -> Self {
+        use bmux_remote_transport::transport::share::{PublicBase, Relay, SHARE_ALPN};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("relay runtime");
+        // The relay is a host process: its scope holds the QUIC grant.
+        let scope = bmux_plugin_runtime::background::BackgroundTasks::new().with_host_io(
+            bmux_plugin_runtime::rt::io::HostIoSet::NONE
+                .with(bmux_plugin_runtime::rt::io::HostIo::Quic),
+        );
+        let (address, front) = runtime.block_on(scope.clone().scoped(async move {
+            use bmux_plugin_runtime::rt::quic;
+            let secret = quic::SecretKey::generate();
+            let endpoint = quic::Endpoint::bind(&quic::EndpointConfig {
+                alpns: vec![SHARE_ALPN.to_vec()],
+                ..bmux_remote_transport::transport::config(
+                    &secret,
+                    &bmux_remote_transport::relay::RelayPolicy::Disabled,
+                    Some("127.0.0.1:0".parse().unwrap()),
+                    &[],
+                )
+            })
+            .await
+            .expect("bind the relay endpoint");
+            let address = format!("{}@{}", secret.public(), endpoint.bound_sockets()[0]);
+            let relay = Relay::new(PublicBase {
+                scheme: "http".to_owned(),
+                domain: "share.localhost".to_owned(),
+                port: 80,
+            });
+            let hosts = std::sync::Arc::clone(&relay);
+            let accepting = scope.clone();
+            tokio::spawn(scope.scoped(async move {
+                while let Ok(Some(incoming)) = endpoint.accept().await {
+                    let relay = std::sync::Arc::clone(&hosts);
+                    tokio::spawn(accepting.scoped(async move {
+                        if let Ok(connection) = incoming.accept().await {
+                            relay.serve_host(connection).await;
+                        }
+                    }));
+                }
+            }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let front = listener.local_addr().unwrap();
+            let visiting = scope.clone();
+            tokio::spawn(async move {
+                while let Ok((mut visitor, _)) = listener.accept().await {
+                    let relay = std::sync::Arc::clone(&relay);
+                    tokio::spawn(visiting.scoped(async move {
+                        let mut head = Vec::new();
+                        let mut byte = [0; 1];
+                        while !head.ends_with(b"\r\n\r\n")
+                            && visitor.read_exact(&mut byte).await.is_ok()
+                        {
+                            head.push(byte[0]);
+                        }
+                        let text = String::from_utf8_lossy(&head).to_string();
+                        let slug = text
+                            .lines()
+                            .find_map(|line| line.strip_prefix("Host: "))
+                            .and_then(|host| relay.base().slug_of(host.trim()));
+                        let opened = match slug {
+                            Some(slug) => relay.open(&slug).await.ok(),
+                            None => None,
+                        };
+                        let Some(forwarded) = opened else {
+                            let _ = visitor
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .await;
+                            return;
+                        };
+                        let mut stream = forwarded.stream;
+                        if stream.write_all(&head).await.is_ok() {
+                            let _ = tokio::io::copy_bidirectional(&mut visitor, &mut stream).await;
+                        }
+                    }));
+                }
+            });
+            (address, front)
+        }));
+        Self {
+            address,
+            front,
+            runtime,
+        }
+    }
+
+    /// `GET /` for `url`'s host through the front; the whole response.
+    fn get(&self, url: &str) -> String {
+        use std::io::{Read as _, Write as _};
+        let _ = &self.runtime;
+        let host = url
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_owned();
+        let mut stream = std::net::TcpStream::connect(self.front).expect("connect to the relay");
+        stream.set_read_timeout(Some(STEP)).expect("read timeout");
+        write!(
+            stream,
+            "GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        )
+        .expect("send request");
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response);
+        response
+    }
+}
+
+/// The link `bmux ports share` printed.
+#[cfg(feature = "bundled-plugin-ports")]
+fn link(output: &str) -> String {
+    output
+        .split_whitespace()
+        .find(|word| word.starts_with("http://"))
+        .unwrap_or_else(|| panic!("no link in {output:?}"))
+        .to_owned()
+}
+
+/// An app shared through a relay is reached by its link from anywhere,
+/// keeps its link when shared again and across a server restart, stops at
+/// once when unshared, and gets a new link when shared after that.
+#[test]
+#[cfg(feature = "bundled-plugin-ports")]
+fn gate12_a_shared_app_is_reached_through_its_public_link() {
+    let relay = ShareRelay::start();
+    let config = format!(
+        "[plugins.settings.\"bmux.ports\".gateway]\nport = {}\n\n[plugins.settings.\"bmux.ports\".share]\nrelay = \"{}\"\n",
+        free_tcp_port(),
+        relay.address
+    );
+    let mut host = Host::start_with(
+        "share-h",
+        RemoteSettings::loopback_host(reserve_udp_port()),
+        &config,
+    );
+    let app_port = serve_http("hello through a share link");
+    host.ok(
+        &["ports", "expose", &app_port.to_string(), "--name", "api"],
+        "expose the app",
+    );
+    let first = link(&host.ok(&["ports", "share", "api", "--for", "1h"], "share the app"));
+    let visit = relay.get(&first);
+    assert!(visit.ends_with("hello through a share link"), "{visit}");
+    // Sharing again keeps the link.
+    let again = link(&host.ok(&["ports", "share", "api"], "share again"));
+    assert_eq!(again, first);
+    let listed = host.ok(&["ports", "shares"], "list shares");
+    assert!(listed.contains(&first), "{listed}");
+
+    host.ok(&["ports", "unshare", "api"], "unshare");
+    let stopped = relay.get(&first);
+    assert!(stopped.starts_with("HTTP/1.1 404"), "{stopped}");
+
+    // Shared after an unshare, an app gets a new link: whoever held the old
+    // one doesn't get it back.
+    let shared = link(&host.ok(&["ports", "share", "api"], "share once more"));
+    assert_ne!(shared, first);
+    assert!(relay.get(&first).starts_with("HTTP/1.1 404"));
+    // The link survives the server restarting: the grant is saved and
+    // republished.
+    host.restart();
+    let deadline = Instant::now() + STEP;
+    let mut visit = relay.get(&shared);
+    while !visit.ends_with("hello through a share link") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+        visit = relay.get(&shared);
+    }
+    assert!(visit.ends_with("hello through a share link"), "{visit}");
+}
+
+// ---------------------------------------------------------------------------------------
 // Gate 10: a cluster from fresh machines with `cluster create`, `invite` and `join`.
 // ---------------------------------------------------------------------------------------
 

@@ -72,6 +72,7 @@ mod gateway;
 mod lan;
 mod registry;
 mod scan;
+mod shares;
 mod trust;
 
 use bmux_connections_plugin_api::forward_targets::{
@@ -83,7 +84,7 @@ use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt::io::HostIo;
 use bmux_ports_model::exposed::Store;
 use bmux_ports_model::{DeviceRole, Endpoint, Label, Origin, Sharing, Transport};
-use declaration::provides::{forward_targets, ports_commands, ports_state};
+use declaration::provides::{forward_targets, ports_commands, ports_state, share_targets};
 use declaration::requires::{
     forward_tunnels, pane_runtime_events, pane_runtime_state, pane_runtime_terminal_events,
 };
@@ -99,6 +100,15 @@ use bmux_ports_plugin_api::ports_types;
 struct Settings {
     gateway: GatewaySettings,
     lan: LanSettings,
+    share: ShareSettings,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ShareSettings {
+    /// The relay public links go through: `<endpoint-key>@<host>:<port>`,
+    /// as `bmux-share-relay` prints it.
+    relay: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -162,6 +172,8 @@ pub struct PortsPlugin {
     apps: RwLock<Option<Arc<apps::Publisher>>>,
     /// The server instance's mDNS registrations, when the network is served.
     announcer: RwLock<Option<Arc<lan::Announcer>>>,
+    /// The server instance's share grants.
+    shares: RwLock<Option<Arc<shares::Keeper>>>,
 }
 
 impl PortsPlugin {
@@ -177,6 +189,33 @@ impl PortsPlugin {
         {
             switchy_log::warn!(error = %error, "ports.store.save_failed");
         }
+    }
+
+    /// Keep the share grants: republish them and withdraw each as it expires.
+    fn start_shares(&self, cx: &Activation, settings: &Settings) -> author::Result<()> {
+        let Ok(host) = cx.host() else {
+            return Ok(());
+        };
+        let keeper = shares::Keeper::new(
+            Arc::clone(&self.registry),
+            bmux_ports_model::grants::Store::new(std::path::Path::new(
+                &cx.lifecycle().native.connection.state_dir,
+            )),
+            settings.share.relay.clone(),
+            host,
+        );
+        *self
+            .shares
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&keeper));
+        cx.spawn("ports-shares", keeper.run())
+    }
+
+    fn keeper(&self) -> Option<Arc<shares::Keeper>> {
+        self.shares
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The gateway's HTTPS, from the CA in `state_dir`, when it is enabled
@@ -282,6 +321,8 @@ impl Plugin for PortsPlugin {
         d.provide::<dyn ports_state::v1::PortsState>()
             .provide::<dyn ports_commands::v1::PortsCommands>()
             .provide::<dyn forward_targets::v1::ForwardTargets>()
+            .provide::<dyn share_targets::v1::ShareTargets>()
+            .require::<declaration::requires::share_links::v1::Client>()
             .require::<pane_runtime_state::v1::Client>()
             .require::<forward_tunnels::v1::Client>()
             .subscribe::<pane_runtime_terminal_events::v1::Client>()
@@ -321,6 +362,7 @@ impl Plugin for PortsPlugin {
                 .store
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(store);
+            self.start_shares(cx, &settings)?;
             let scanner = Arc::new(scan::Scanner::new(
                 cx.service::<pane_runtime_state::v1::Client>()?,
                 Arc::clone(&self.registry),
@@ -403,6 +445,17 @@ impl ports_state::v1::PortsState for PortsPlugin {
             .collect())
     }
 
+    fn list_shares(
+        &self,
+        _cx: &Call,
+    ) -> impl Future<Output = author::Result<Vec<ports_types::Share>>> + Send {
+        let shares = self
+            .keeper()
+            .map(|keeper| keeper.list().iter().map(shares::wire).collect())
+            .unwrap_or_default();
+        std::future::ready(Ok(shares))
+    }
+
     fn gateway(
         &self,
         _cx: &Call,
@@ -478,6 +531,49 @@ impl ports_commands::v1::PortsCommands for PortsPlugin {
         }
         std::future::ready(Ok(result))
     }
+
+    async fn share(
+        &self,
+        _cx: &Call,
+        app: String,
+        expires_in_secs: Option<u64>,
+    ) -> author::Result<Result<ports_types::Share, ports_types::ShareError>> {
+        let Ok(app) = Label::new(&app) else {
+            return Ok(Err(ports_types::ShareError::NoSuchApp { name: app }));
+        };
+        let Some(keeper) = self.keeper() else {
+            return Ok(Err(ports_types::ShareError::Relay {
+                reason: "shares run in the server".to_owned(),
+            }));
+        };
+        Ok(keeper.share(&app, expires_in_secs).await)
+    }
+
+    async fn unshare(
+        &self,
+        _cx: &Call,
+        app: String,
+    ) -> author::Result<Result<(), ports_types::ShareError>> {
+        let (Ok(label), Some(keeper)) = (Label::new(&app), self.keeper()) else {
+            return Ok(Err(ports_types::ShareError::NotShared { name: app }));
+        };
+        Ok(keeper.unshare(&label).await)
+    }
+}
+
+impl share_targets::v1::ShareTargets for PortsPlugin {
+    fn resolve(
+        &self,
+        _cx: &Call,
+        slug: String,
+    ) -> impl Future<Output = author::Result<Result<ForwardTarget, ForwardRefusal>>> + Send {
+        let answer = self
+            .keeper()
+            .map_or(Err(ForwardRefusal::NotFound), |keeper| {
+                keeper.resolve(&slug)
+            });
+        std::future::ready(Ok(answer))
+    }
 }
 
 impl forward_targets::v1::ForwardTargets for PortsPlugin {
@@ -533,6 +629,18 @@ impl declaration::Commands for PortsPlugin {
 
     async fn open(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         cli::open(cx, &context).await
+    }
+
+    async fn share(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        cli::share(cx, &context).await
+    }
+
+    async fn unshare(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        cli::unshare(cx, &context).await
+    }
+
+    async fn shares(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        cli::shares(cx, &context).await
     }
 
     async fn forward(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {

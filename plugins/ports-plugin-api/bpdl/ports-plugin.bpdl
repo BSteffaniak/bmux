@@ -65,6 +65,24 @@ interface ports-types {
         error: string?,
     }
 
+    // An app shared through a relay: a public link anyone can open.
+    record share {
+        app: string,
+        // The link, once the relay published it.
+        url: string?,
+        // Seconds since the Unix epoch after which the link reaches nothing.
+        expires-at: u64?,
+    }
+
+    variant share-error {
+        // No relay is set (`[share] relay` in the ports settings).
+        not-configured,
+        no-such-app { name: string },
+        not-shared { name: string },
+        // The relay couldn't be reached or refused the share.
+        relay { reason: string },
+    }
+
     variant ports-error {
         invalid-name { reason: string },
         name-taken { name: string },
@@ -78,6 +96,8 @@ interface ports-state {
     // Every app with a name, sorted by name.
     query list-endpoints() -> list<ports-types.endpoint>;
     query gateway() -> ports-types.gateway-status;
+    // Every app shared through a relay, by name.
+    query list-shares() -> list<ports-types.share>;
 }
 
 @capability(PORTS_WRITE)
@@ -93,6 +113,12 @@ interface ports-commands {
     )
         -> result<ports-types.endpoint, ports-types.ports-error>;
     command unexpose(name: string) -> result<unit, ports-types.ports-error>;
+    // Share `app` through the configured relay: a public link to it, the
+    // same link every time the same app is shared, reaching it until
+    // `unshare` or `expires-in-secs` from now.
+    command share(app: string, expires-in-secs: u64?)
+        -> result<ports-types.share, ports-types.share-error>;
+    command unshare(app: string) -> result<unit, ports-types.share-error>;
 }
 
 // Every app found in a pane, published whenever they change, so views can
@@ -120,6 +146,7 @@ world ports {
     provide ports-state;
     provide ports-commands;
     provide connections.forward-targets;
+    provide connections.share-targets;
     require pane.pane-runtime-state;
     // What starts the lookups: commands starting and finishing in panes
     // (shell integration), and panes exiting or restarting.
@@ -128,6 +155,8 @@ world ports {
     // Apps on saved hosts (`api.desk.localhost`), when remote access is
     // installed.
     require optional connections.forward-tunnels;
+    // Public links, through a relay, when remote access is installed.
+    require optional connections.share-links;
     // The apps found in panes. Consumed on the server (the tabs plugin shows
     // each tab's apps), so it is not forwarded.
     publish "bmux.ports/ports-apps" state;
@@ -186,6 +215,25 @@ cli-command trust "Trust the gateway's HTTPS certificates on this machine" {
     path ports trust;
     execution caller-process;
     option print: boolean summary "Only print where the CA certificate is and how to trust it";
+}
+
+cli-command share "Share an app through a public link" {
+    path ports share;
+    execution caller-process;
+    positional 0 app: string required value-name "APP" summary "The app's name";
+    option for: string value-name "DURATION"
+        summary "Stop the link after this long: 30m, 2h, 7d (default: until unshare)";
+}
+
+cli-command unshare "Stop an app's public link" {
+    path ports unshare;
+    execution caller-process;
+    positional 0 app: string required value-name "APP" summary "The app's name";
+}
+
+cli-command shares "List the apps shared through public links" {
+    path ports shares;
+    execution caller-process;
 }
 
 cli-command run "Run a command with a free port in PORT, reachable by name while it runs" {

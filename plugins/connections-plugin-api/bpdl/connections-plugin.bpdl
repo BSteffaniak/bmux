@@ -370,6 +370,47 @@ interface forward-tunnels {
     command open(host: string, target: string) -> result<tunnel, tunnel-error>;
 }
 
+// Share links: an app reached from anywhere, by anyone with its link,
+// through a relay this machine dials (`bmux/share/1`). The relay is
+// `<endpoint-key>@<host>:<port>` (it prints it when it starts). A share is
+// published with a secret its owner keeps: the same app and secret always
+// give the same link, and only this machine can publish it. Published
+// shares stay published while the server runs, republished after the
+// relay connection drops; each visitor's stream is resolved through
+// `share-targets`, so the owner decides on every stream what a link still
+// reaches.
+@capability(CONNECTIONS_INVOKE)
+@access(owner-local)
+interface share-links {
+    record published {
+        // `<app>-<token>`: the share's name on the relay.
+        slug: string,
+        // The share's public link.
+        url: string,
+    }
+
+    variant share-error {
+        // The relay address or share is malformed.
+        invalid { reason: string },
+        // The relay couldn't be reached.
+        unreachable { reason: string },
+        // The relay refused the share.
+        refused { reason: string },
+    }
+
+    command publish(relay: string, app: string, secret: string) -> result<published, share-error>;
+    command withdraw(relay: string, slug: string) -> result<unit, share-error>;
+}
+
+// What a share reaches on this machine, asked once per visitor stream: the
+// owner of the shares provides it.
+@capability(CONNECTIONS_FORWARD)
+@access(owner-local)
+interface share-targets {
+    query resolve(slug: string)
+        -> result<forward-targets.forward-target, forward-targets.forward-refusal>;
+}
+
 /// What `bmux.connections` provides to and requires from the host and other plugins.
 world connections {
     provide connections-commands;
@@ -381,10 +422,12 @@ world connections {
     provide peer-trust-commands;
     provide peer-trust-state;
     provide forward-tunnels;
+    provide share-links;
     require capability bmux.commands;
     require capability bmux.permissions.write;
     require capability bmux.permissions.read;
     require optional forward-targets;
+    require optional share-targets;
 
     provide feature bmux.connections;
 }

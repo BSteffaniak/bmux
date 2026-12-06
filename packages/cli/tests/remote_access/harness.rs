@@ -263,6 +263,11 @@ impl Host {
         self.env.run(args)
     }
 
+    /// Kill the server and start it again on the same state.
+    pub fn restart(&mut self) {
+        self.env.restart();
+    }
+
     /// A host CLI command to spawn, for one that runs until stopped.
     #[must_use]
     pub fn command(&self, args: &[&str]) -> Command {
