@@ -59,15 +59,70 @@ struct NextestTarget {
     test: String,
 }
 
-/// A differential oracle: an ignored test target comparing bmux against a
-/// reference implementation, run only where its tools are installed.
+/// A differential oracle: compares bmux against a reference implementation,
+/// run only where its tools are installed.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Oracle {
     name: String,
-    nextest: NextestTarget,
+    run: OracleRun,
     /// Platforms CI runs this oracle on.
     platforms: BTreeSet<Platform>,
+}
+
+/// How an oracle runs.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum OracleRun {
+    /// An ignored test target: `cargo nextest run -p PACKAGE --test TEST --run-ignored only`.
+    Nextest(NextestTarget),
+    /// An external conformance suite run by the PTY conformance host:
+    /// `cargo run -p bmux_pty_conformance -- SUITE`, declared in
+    /// `tools/pty-conformance/suites/SUITE.toml`.
+    PtyConformance(String),
+}
+
+/// The package that runs [`OracleRun::PtyConformance`] suites.
+const PTY_CONFORMANCE_PACKAGE: &str = "bmux_pty_conformance";
+
+/// Where the PTY conformance suites are declared, relative to its package.
+const PTY_CONFORMANCE_SUITES: &str = "suites";
+
+impl OracleRun {
+    fn check(&self, workspaces: &Workspaces) -> Option<String> {
+        match self {
+            Self::Nextest(target) => check_nextest(workspaces, target),
+            Self::PtyConformance(suite) => {
+                let Some(package) = workspaces.main.get(PTY_CONFORMANCE_PACKAGE) else {
+                    return Some(format!("no workspace package {PTY_CONFORMANCE_PACKAGE}"));
+                };
+                let spec = package
+                    .manifest_dir()
+                    .join(PTY_CONFORMANCE_SUITES)
+                    .join(format!("{suite}.toml"));
+                (!spec.is_file()).then(|| format!("no PTY conformance suite {}", spec.display()))
+            }
+        }
+    }
+
+    fn command(&self, root: &Path) -> Command {
+        let mut command = Command::new(cargo());
+        command.current_dir(root);
+        match self {
+            Self::Nextest(target) => {
+                command
+                    .args(["nextest", "run", "--run-ignored", "only", "--no-fail-fast"])
+                    .args(["--package", &target.package])
+                    .args(["--test", &target.test]);
+            }
+            Self::PtyConformance(suite) => {
+                command
+                    .args(["run", "--package", PTY_CONFORMANCE_PACKAGE, "--"])
+                    .arg(suite);
+            }
+        }
+        command
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -99,6 +154,7 @@ struct Metadata {
 #[derive(Debug, Deserialize)]
 struct Package {
     name: String,
+    manifest_path: PathBuf,
     targets: Vec<Target>,
 }
 
@@ -110,6 +166,10 @@ struct Target {
 }
 
 impl Package {
+    fn manifest_dir(&self) -> &Path {
+        self.manifest_path.parent().unwrap_or(&self.manifest_path)
+    }
+
     fn target(&self, kind: &str, name: &str) -> Option<&Target> {
         self.targets
             .iter()
@@ -251,7 +311,7 @@ fn check_feature(workspaces: &Workspaces, feature: &FeatureEntry) -> Vec<String>
             .filter_map(|test| check_test(workspaces, test)),
     );
     for oracle in &feature.oracles {
-        problems.extend(check_nextest(workspaces, &oracle.nextest));
+        problems.extend(oracle.run.check(workspaces));
     }
     for platform in PLATFORMS {
         match feature.platforms.get(&platform) {
@@ -333,7 +393,7 @@ pub fn verify_inventory() -> Result<()> {
 }
 
 /// `cargo xtask run-oracles [NAME...]`: run the named oracles (every one when
-/// none is named), each as its ignored nextest target.
+/// none is named), each the way its [`OracleRun`] declares.
 pub fn run_oracles(selected: &[String]) -> Result<()> {
     let root = workspace_root();
     let inventory = load(&root)?;
@@ -352,13 +412,11 @@ pub fn run_oracles(selected: &[String]) -> Result<()> {
     let mut failed = Vec::new();
     for oracle in oracles {
         println!("== oracle {}", oracle.name);
-        let status = Command::new(cargo())
-            .current_dir(&root)
-            .args(["nextest", "run", "--run-ignored", "only", "--no-fail-fast"])
-            .args(["--package", &oracle.nextest.package])
-            .args(["--test", &oracle.nextest.test])
+        let status = oracle
+            .run
+            .command(&root)
             .status()
-            .map_err(|err| error(format!("cannot run cargo nextest: {err}")))?;
+            .map_err(|err| error(format!("cannot run oracle {}: {err}", oracle.name)))?;
         if !status.success() {
             failed.push(oracle.name.as_str());
         }
@@ -387,6 +445,7 @@ mod tests {
             name.to_owned(),
             Package {
                 name: name.to_owned(),
+                manifest_path: PathBuf::from(format!("{name}/Cargo.toml")),
                 targets,
             },
         )
@@ -419,7 +478,7 @@ mod tests {
             {"simulation": "pty"}
         ],
         "oracles": [
-            {"name": "o", "nextest": {"package": "grid", "test": "oracle"}, "platforms": ["linux"]}
+            {"name": "o", "run": {"nextest": {"package": "grid", "test": "oracle"}}, "platforms": ["linux"]}
         ],
         "platforms": {"linux": "verified", "macos": "partial", "windows": "planned"}
     }"#;
@@ -449,6 +508,19 @@ mod tests {
             .replace(r#"{"simulation": "pty"}"#, r#"{"simulation": "gone"}"#);
         let problems = check_feature(&workspaces(), &feature(&json));
         assert_eq!(problems.len(), 4, "{problems:?}");
+    }
+
+    #[test]
+    fn pty_conformance_oracle_needs_its_package_and_suite() {
+        let json = FEATURE.replace(
+            r#"{"nextest": {"package": "grid", "test": "oracle"}}"#,
+            r#"{"pty_conformance": "nope"}"#,
+        );
+        let problems = check_feature(&workspaces(), &feature(&json));
+        assert_eq!(
+            problems,
+            [format!("no workspace package {PTY_CONFORMANCE_PACKAGE}")]
+        );
     }
 
     #[test]

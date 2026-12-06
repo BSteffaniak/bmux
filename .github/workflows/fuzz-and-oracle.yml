@@ -13,6 +13,7 @@ on:
       - "tools/xterm-oracle/**"
       - "tools/tmux-oracle/**"
       - "tools/pty-conformance/**"
+      - "tools/oracle-vectors/**"
       - ".github/workflows/fuzz-and-oracle.yml"
       - ".github/workflows/rust-version.yml"
       - "flake.lock"
@@ -68,25 +69,12 @@ jobs:
         with:
           tool: cargo-nextest
 
-      - name: Run differential oracles
-        # Each oracle is declared once, in xtask/spec/feature-inventory-v1.json.
+      - name: Run differential oracles and conformance suites
+        # Each oracle is declared once, in xtask/spec/feature-inventory-v1.json;
+        # esctest2 is fetched at the revision and checksum pinned in
+        # tools/pty-conformance/suites/esctest2.toml.
         run: cargo xtask run-oracles
 
-      - name: Run out-of-tree esctest2 conformance suite
-        shell: bash
-        run: |
-          git clone --depth 1 https://github.com/ThomasDickey/esctest2.git /tmp/esctest2
-          cargo run --manifest-path tools/pty-conformance/Cargo.toml -- \
-            --timeout-secs 60 \
-            --esctest-log /tmp/bmux-esctest.log \
-            --min-pass 55 \
-            -- python3 /tmp/esctest2/esctest/esctest.py \
-               --expected-terminal xterm \
-               --max-vt-level 2 \
-               --timeout 1 \
-               --no-print-logs \
-               --logfile /tmp/bmux-esctest.log \
-               --include='test_(CUP|CUU|CUD|CUF|CUB|CNL|CPL|CHA|VPA|HPA|HPR|HPB|VPR|VPB|CHT|CBT|ED|EL|ECH|IL|DL|ICH|DCH|SU|SD|DECSC|DECSTBM|BS|CR|LF|HT|NEL|RI|IND|REP)_'
 
   fuzz-target-list:
     name: "List cargo-fuzz targets"

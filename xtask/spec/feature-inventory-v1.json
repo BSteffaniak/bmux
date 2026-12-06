@@ -27,9 +27,11 @@
       "oracles": [
         {
           "name": "xterm-recovery",
-          "nextest": {
-            "package": "bmux_terminal_grid",
-            "test": "xterm_recovery_oracle"
+          "run": {
+            "nextest": {
+              "package": "bmux_terminal_grid",
+              "test": "xterm_recovery_oracle"
+            }
           },
           "platforms": [
             "linux"
@@ -37,9 +39,20 @@
         },
         {
           "name": "tmux-vt",
-          "nextest": {
-            "package": "bmux_terminal_grid",
-            "test": "tmux_vt_oracle"
+          "run": {
+            "nextest": {
+              "package": "bmux_terminal_grid",
+              "test": "tmux_vt_oracle"
+            }
+          },
+          "platforms": [
+            "linux"
+          ]
+        },
+        {
+          "name": "esctest2",
+          "run": {
+            "pty_conformance": "esctest2"
           },
           "platforms": [
             "linux"
@@ -198,9 +211,11 @@
       "oracles": [
         {
           "name": "xterm-resync",
-          "nextest": {
-            "package": "bmux_attach_pipeline",
-            "test": "xterm_resync_oracle"
+          "run": {
+            "nextest": {
+              "package": "bmux_attach_pipeline",
+              "test": "xterm_resync_oracle"
+            }
           },
           "platforms": [
             "linux"
