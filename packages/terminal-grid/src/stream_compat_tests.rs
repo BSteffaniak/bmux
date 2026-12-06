@@ -130,7 +130,8 @@ fn representative_grid_and_protocol_outcomes_are_not_only_differential() {
     assert_eq!(
         crate::row_text(&source.grid().viewport_rows()[0], usize::from(WIDTH))
             .trim_end_matches(' '),
-        "─│"
+        // DECSET 1049 keeps the cursor where `main` left it.
+        "    ─│"
     );
     assert!(alternate.protocol.application_keypad);
     assert!(alternate.protocol.bracketed_paste);

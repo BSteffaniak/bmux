@@ -1760,11 +1760,10 @@ impl TerminalGrid {
                 self.save_cursor();
             }
             // 47 retains the existing alternate viewport; 1047/1049 clear it.
+            // The cursor keeps its position on every variant, as in xterm.
             self.mode = GridMode::Alternate;
             if mode != 47 {
                 self.alt_rows = vec![PhysicalRow::new(); self.height];
-                self.cursor.row = 0;
-                self.cursor.col = 0;
             }
         } else {
             if self.mode == GridMode::Main {
