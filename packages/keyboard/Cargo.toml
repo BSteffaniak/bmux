@@ -13,6 +13,13 @@ version     = { workspace = true }
 [dependencies]
 serde = { workspace = true, features = ["derive", "std"], optional = true }
 
+[dev-dependencies]
+bmux_test_support = { workspace = true }
+
+[[test]]
+name              = "fuzz_keyboard_decode"
+required-features = ["csi-u"]
+
 [features]
 csi-u            = []
 default          = ["csi-u"]

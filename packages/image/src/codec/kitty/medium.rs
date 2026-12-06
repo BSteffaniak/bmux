@@ -155,10 +155,12 @@ fn read_shared_memory(
 
 /// Decompress zlib `bytes`, at most `limit` bytes of output.
 fn inflate(bytes: &[u8], limit: usize) -> Result<Vec<u8>, &'static str> {
-    bmux_deflate::decompress(bmux_deflate::Format::Zlib, bytes, limit).map_err(|error| match error {
-        bmux_deflate::InflateError::Limit => "EFBIG: image data too large",
-        _ => "EINVAL: bad zlib data",
-    })
+    bmux_deflate::decompress(bmux_deflate::Format::Zlib, bytes, limit).map_err(
+        |error| match error {
+            bmux_deflate::InflateError::Limit => "EFBIG: image data too large",
+            _ => "EINVAL: bad zlib data",
+        },
+    )
 }
 
 #[cfg(test)]

@@ -366,7 +366,8 @@ pub(crate) fn decode_png_cancellable(
             .decode_into(&mut samples, &mut cancelled)
             .map_err(failed)?;
         // A full-range sixteen-bit sample rounds to the nearest eight-bit one.
-        let narrow = |pair: &[u8]| ((u32::from(u16::from_be_bytes([pair[0], pair[1]])) + 128) / 257) as u8;
+        let narrow =
+            |pair: &[u8]| ((u32::from(u16::from_be_bytes([pair[0], pair[1]])) + 128) / 257) as u8;
         let channels = decoder.layout().color.channels();
         for (from, to) in samples
             .chunks_exact(2 * channels)

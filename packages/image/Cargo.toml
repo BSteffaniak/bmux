@@ -33,6 +33,13 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 
+[dev-dependencies]
+bmux_test_support = { workspace = true }
+
+[[test]]
+name              = "fuzz_image_protocols"
+required-features = ["iterm2", "kitty", "sixel"]
+
 [[bench]]
 harness           = false
 name              = "image_pipeline"

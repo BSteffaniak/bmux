@@ -1,166 +1,218 @@
-//! Deterministic adversarial fuzzer for `bmux_keyboard` CSI-u and legacy
-//! escape decoders, plus `encode -> decode` round-trip checks.
+//! Seeded adversarial input for the CSI-u and legacy key decoders, and
+//! encode -> decode round trips over every key and modifier combination.
+//!
+//! Needs the `csi-u` feature (declared as this target's required feature, so
+//! without it the target is not built rather than passing vacuously). A
+//! failing seed replays with `BMUX_TEST_SEED=<seed>`.
 
-use bmux_keyboard::{KeyCode, KeyStroke, Modifiers, encode, legacy};
-use std::time::{Duration, Instant};
+use bmux_keyboard::{KeyCode, KeyStroke, Modifiers, csi_u, encode, legacy};
+use bmux_test_support::rng::{XorShift64, seeds};
 
-struct XorShift64(u64);
+const DEFAULT_SEEDS: u64 = 64;
+const INPUTS_PER_SEED: usize = 2_000;
 
-impl XorShift64 {
-    const fn new(seed: u64) -> Self {
-        Self(if seed == 0 {
-            0x0123_4567_89ab_cdef
-        } else {
-            seed
-        })
-    }
+/// Keys the round trips cover: every `KeyCode` kind, function keys at both
+/// ends of the SS3 and tilde ranges.
+const KEYS: &[KeyCode] = &[
+    KeyCode::Char('a'),
+    KeyCode::Char('z'),
+    KeyCode::Char('1'),
+    KeyCode::Char('/'),
+    KeyCode::Char('é'),
+    KeyCode::Enter,
+    KeyCode::Tab,
+    KeyCode::Backspace,
+    KeyCode::Escape,
+    KeyCode::Space,
+    KeyCode::Up,
+    KeyCode::Down,
+    KeyCode::Left,
+    KeyCode::Right,
+    KeyCode::Home,
+    KeyCode::End,
+    KeyCode::PageUp,
+    KeyCode::PageDown,
+    KeyCode::Insert,
+    KeyCode::Delete,
+    KeyCode::F(1),
+    KeyCode::F(4),
+    KeyCode::F(5),
+    KeyCode::F(12),
+];
 
-    const fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
+/// Number of modifier flags; combinations are `0..1 << MODIFIER_FLAGS`.
+const MODIFIER_FLAGS: u32 = 6;
 
-    #[allow(clippy::cast_possible_truncation)]
-    const fn next_u32(&mut self) -> u32 {
-        self.next_u64() as u32
-    }
-
-    fn pick<T: Copy>(&mut self, slice: &[T]) -> T {
-        let index = (self.next_u32() as usize) % slice.len();
-        slice[index]
-    }
-
-    fn range(&mut self, lo: usize, hi_exclusive: usize) -> usize {
-        if hi_exclusive <= lo {
-            return lo;
-        }
-        lo + (self.next_u32() as usize) % (hi_exclusive - lo)
+fn modifiers(bits: u32) -> Modifiers {
+    let flag = |index: u32| bits & (1 << index) != 0;
+    Modifiers {
+        shift: flag(0),
+        alt: flag(1),
+        ctrl: flag(2),
+        super_key: flag(3),
+        hyper: flag(4),
+        meta: flag(5),
     }
 }
 
+fn all_strokes() -> impl Iterator<Item = KeyStroke> {
+    KEYS.iter().flat_map(|&key| {
+        (0..1 << MODIFIER_FLAGS).map(move |bits| KeyStroke::with_modifiers(key, modifiers(bits)))
+    })
+}
+
+const CSI_U_PARAM_BYTES: &[u8] = b"0123456789;:u~ABCDFHOPQRS";
+const CSI_U_FINALS: &[u8] = b"u~ABCDFH";
+const HOSTILE_SEQUENCES: &[&[u8]] = &[
+    b"\x1b[999999999999;999999999999u",
+    b"\x1b[55296;5u",
+    b"\x1b[0;0u",
+    b"\x1b[1114112u",
+    b"\x1b[;5u",
+    b"\x1b[97:65;2:1u",
+];
+
 fn generate_key_bytes(rng: &mut XorShift64) -> Vec<u8> {
-    let mut out = Vec::with_capacity(32);
-    match rng.next_u32() % 5 {
+    let mut out = Vec::new();
+    match rng.range(0, 4) {
         0 => {
-            // Structured CSI-u fuzz
             out.extend_from_slice(b"\x1b[");
-            let len = rng.range(1, 20);
-            for _ in 0..len {
-                out.push(rng.pick(b"0123456789;:u~ABCDFHOPQRS"));
+            for _ in 0..rng.range(1, 20) {
+                out.push(*rng.pick(CSI_U_PARAM_BYTES));
             }
-            out.push(rng.pick(b"u~ABCDFH"));
+            out.push(*rng.pick(CSI_U_FINALS));
         }
         1 => {
-            // SS3 / ESC prefix
             out.push(0x1b);
             let len = rng.range(0, 8);
-            for _ in 0..len {
-                #[allow(clippy::cast_possible_truncation)]
-                out.push(rng.next_u32() as u8);
-            }
+            out.extend(rng.bytes(len));
         }
-        2 => {
-            // Huge numeric parameters
-            out.extend_from_slice(b"\x1b[999999999999;999999999999u");
-        }
-        3 => {
-            // Surrogate / invalid unicode codepoints in CSI-u
-            out.extend_from_slice(rng.pick(&[
-                b"\x1b[55296;5u".as_slice(),
-                b"\x1b[0;0u".as_slice(),
-                b"\x1b[1114112u".as_slice(),
-                b"\x1b[;5u".as_slice(),
-                b"\x1b[97:65;2:1u".as_slice(),
-            ]));
-        }
+        2 => out.extend_from_slice(rng.pick(HOSTILE_SEQUENCES)),
         _ => {
             let len = rng.range(0, 24);
-            for _ in 0..len {
-                #[allow(clippy::cast_possible_truncation)]
-                out.push(rng.next_u32() as u8);
-            }
+            out.extend(rng.bytes(len));
         }
     }
     out
 }
 
 #[test]
-fn fuzz_keyboard_decoders_never_panic_and_bound_consumed_len() {
-    let started = Instant::now();
-    let mut rng = XorShift64::new(0xfeed_face_dead_beef);
-
-    for _ in 0..10_000 {
-        let bytes = generate_key_bytes(&mut rng);
-        if let Some(decoded) = legacy::decode_escape(&bytes) {
-            assert!(decoded.consumed <= bytes.len());
-        }
-        if let Some(&first) = bytes.first() {
-            let _ = legacy::decode_single(first);
-        }
-        #[cfg(feature = "csi-u")]
-        if let Some(decoded) = bmux_keyboard::csi_u::decode(&bytes) {
-            assert!(decoded.consumed <= bytes.len());
+fn decoders_never_panic_and_bound_consumed_len() {
+    for seed in seeds(DEFAULT_SEEDS) {
+        let mut rng = XorShift64::new(seed);
+        for _ in 0..INPUTS_PER_SEED {
+            let bytes = generate_key_bytes(&mut rng);
+            if let Some(decoded) = legacy::decode_escape(&bytes) {
+                assert!(
+                    (1..=bytes.len()).contains(&decoded.consumed),
+                    "seed {seed}: legacy consumed {} of {bytes:?}",
+                    decoded.consumed
+                );
+            }
+            if let Some(decoded) = csi_u::decode(&bytes) {
+                assert!(
+                    (1..=bytes.len()).contains(&decoded.consumed),
+                    "seed {seed}: CSI-u consumed {} of {bytes:?}",
+                    decoded.consumed
+                );
+            }
+            if let Some(&first) = bytes.first() {
+                let (_, raw) = legacy::decode_single(first);
+                assert_eq!(raw, [first], "seed {seed}: decode_single echo");
+            }
         }
     }
-
-    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[test]
-fn fuzz_keyboard_encode_decode_stability() {
-    let keys = [
-        KeyCode::Char('a'),
-        KeyCode::Char('Z'),
-        KeyCode::Char('1'),
-        KeyCode::Enter,
-        KeyCode::Tab,
-        KeyCode::Backspace,
-        KeyCode::Escape,
-        KeyCode::Space,
-        KeyCode::Up,
-        KeyCode::Down,
-        KeyCode::Left,
-        KeyCode::Right,
-        KeyCode::Home,
-        KeyCode::End,
-        KeyCode::PageUp,
-        KeyCode::PageDown,
-        KeyCode::Insert,
-        KeyCode::Delete,
-        KeyCode::F(1),
-        KeyCode::F(12),
-    ];
+fn csi_u_encoding_round_trips_every_stroke() {
+    for stroke in all_strokes() {
+        // F13 and up have no CSI-u form; every key here does.
+        let encoded =
+            csi_u::encode(&stroke).unwrap_or_else(|| panic!("{stroke:?} has no CSI-u encoding"));
+        let decoded = csi_u::decode(&encoded)
+            .unwrap_or_else(|| panic!("CSI-u {encoded:?} for {stroke:?} does not decode"));
+        assert_eq!(decoded.stroke, stroke, "CSI-u {encoded:?}");
+        assert_eq!(
+            decoded.kind,
+            csi_u::KeyEventKind::Press,
+            "CSI-u {encoded:?}"
+        );
+        assert_eq!(decoded.consumed, encoded.len(), "CSI-u {encoded:?}");
+    }
+}
 
-    for &key in &keys {
-        for bits in 0..64_u8 {
-            let modifiers = Modifiers {
-                shift: bits & 1 != 0,
-                alt: bits & 2 != 0,
-                ctrl: bits & 4 != 0,
-                super_key: bits & 8 != 0,
-                hyper: bits & 16 != 0,
-                meta: bits & 32 != 0,
+/// Decode what legacy encoding sent for one key press.
+fn decode_legacy(encoded: &[u8]) -> Option<KeyStroke> {
+    match encoded {
+        [0x1b, ..] => legacy::decode_escape(encoded)
+            .filter(|decoded| decoded.consumed == encoded.len())
+            .map(|decoded| decoded.stroke),
+        [byte] => Some(legacy::decode_single(*byte).0),
+        _ => None,
+    }
+}
+
+fn legacy_encode(key: KeyCode, bits: u32) -> Option<Vec<u8>> {
+    encode::encode_key(&KeyStroke::with_modifiers(key, modifiers(bits)), false)
+}
+
+/// Some modifier of the stroke leaves its legacy bytes unchanged.
+fn modifier_changes_nothing(key: KeyCode, bits: u32) -> bool {
+    (0..MODIFIER_FLAGS)
+        .filter(|flag| bits & (1 << flag) != 0)
+        .any(|flag| legacy_encode(key, bits & !(1 << flag)) == legacy_encode(key, bits))
+}
+
+/// The strokes legacy encoding cannot carry through its decoder, and why.
+/// Every stroke a rule matches must really be lost, so a rule the encoder or
+/// decoder outgrows fails instead of hiding a working round trip.
+struct LossyRule {
+    why: &'static str,
+    loses: fn(KeyCode, u32) -> bool,
+}
+
+const LEGACY_LOSSY: &[LossyRule] = &[
+    LossyRule {
+        why: "a modifier that changes no byte is dropped: legacy has no super, \
+         hyper or meta, no modified navigation or function keys, and no \
+         shifted or control form of most non-letter keys",
+        loses: modifier_changes_nothing,
+    },
+    LossyRule {
+        why: "Alt is sent as an ESC prefix, which the legacy decoder leaves to its \
+         caller",
+        loses: |_, bits| modifiers(bits).alt,
+    },
+    LossyRule {
+        why: "non-ASCII characters are sent as UTF-8, which the legacy decoder \
+         (single bytes and escape sequences) does not decode",
+        loses: |key, _| matches!(key, KeyCode::Char(c) if !c.is_ascii()),
+    },
+    LossyRule {
+        why: "a lone ESC starts every escape sequence, so the decoder waits for \
+         more bytes (its callers resolve it with a timeout)",
+        loses: |key, _| key == KeyCode::Escape,
+    },
+];
+
+#[test]
+fn legacy_encoding_round_trips_except_declared_losses() {
+    for &key in KEYS {
+        for bits in 0..1 << MODIFIER_FLAGS {
+            let stroke = KeyStroke::with_modifiers(key, modifiers(bits));
+            // Keys without a legacy form (F5 and up) are sent as CSI-u.
+            let Some(encoded) = legacy_encode(key, bits) else {
+                continue;
             };
-            let stroke = KeyStroke::with_modifiers(key, modifiers);
-
-            if let Some(encoded) = encode::encode_key(&stroke, false) {
-                if encoded.first() == Some(&0x1b) {
-                    let _ = legacy::decode_escape(&encoded);
-                } else if encoded.len() == 1 {
-                    let _ = legacy::decode_single(encoded[0]);
-                }
-            }
-
-            #[cfg(feature = "csi-u")]
-            if let Some(encoded) = bmux_keyboard::csi_u::encode(&stroke) {
-                let decoded = bmux_keyboard::csi_u::decode(&encoded).unwrap_or_else(|| {
-                    panic!("failed to decode encoded CSI-u for {stroke:?}: {encoded:?}")
-                });
-                assert_eq!(decoded.consumed, encoded.len());
+            let decoded = decode_legacy(&encoded);
+            match LEGACY_LOSSY.iter().find(|rule| (rule.loses)(key, bits)) {
+                Some(LossyRule { why, .. }) => assert_ne!(
+                    decoded,
+                    Some(stroke),
+                    "{stroke:?} round-trips through legacy {encoded:?}, yet is declared lossy: {why}"
+                ),
+                None => assert_eq!(decoded, Some(stroke), "legacy {encoded:?}"),
             }
         }
     }
