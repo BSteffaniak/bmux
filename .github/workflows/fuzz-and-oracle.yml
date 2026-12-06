@@ -3,23 +3,19 @@ name: Fuzz & Differential Oracles
 on:
   pull_request:
     paths:
-      - "packages/terminal-grid/**"
-      - "packages/attach_pipeline/**"
-      - "packages/image/**"
-      - "packages/keyboard/**"
-      - "packages/ipc/**"
-      - "packages/codec/**"
-      - "packages/recording-protocol/**"
-      - "packages/snapshot-protocol/**"
-      - "packages/attach-layout-protocol/**"
-      - "packages/attach-image-protocol/**"
+      # Fuzz targets and oracles exercise workspace packages transitively.
+      - "packages/**"
+      - "plugins/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "fuzz/**"
+      - "xtask/**"
       - "tools/xterm-oracle/**"
       - "tools/tmux-oracle/**"
       - "tools/pty-conformance/**"
-      - "fuzz/**"
-      - "xtask/spec/**"
-      - "xtask/src/feature_inventory.rs"
       - ".github/workflows/fuzz-and-oracle.yml"
+      - ".github/workflows/rust-version.yml"
+      - "flake.lock"
   schedule:
     - cron: "31 6 * * *"
   workflow_dispatch:
@@ -29,6 +25,11 @@ on:
         required: false
         default: "60"
 
+env:
+  # cargo-fuzz needs nightly; pinned so a nightly regression cannot fail
+  # unrelated runs. Bump deliberately.
+  FUZZ_TOOLCHAIN: nightly-2026-11-01
+
 permissions:
   contents: read
 
@@ -37,7 +38,7 @@ jobs:
     uses: ./.github/workflows/rust-version.yml
 
   differential-oracles:
-    name: "Differential oracles (@xterm/headless + tmux + inventory)"
+    name: "Differential oracles (@xterm/headless, tmux, esctest2)"
     runs-on: ubuntu-latest
     needs: [rust-version]
     steps:
@@ -62,17 +63,14 @@ jobs:
         working-directory: tools/xterm-oracle
         run: npm ci
 
-      - name: Run @xterm/headless recovery oracle
-        env:
-          BMUX_XTERM_ORACLE: "1"
-        run: |
-          cargo test -p bmux_terminal_grid --test xterm_recovery_oracle -- --nocapture
-          cargo test -p bmux_attach_pipeline --test xterm_resync_oracle -- --nocapture
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
 
-      - name: Run head-to-head tmux VT differential oracle
-        env:
-          BMUX_TMUX_ORACLE: "1"
-        run: cargo test -p bmux_terminal_grid --test tmux_vt_oracle -- --nocapture
+      - name: Run differential oracles
+        # Each oracle is declared once, in xtask/spec/feature-inventory-v1.json.
+        run: cargo xtask run-oracles
 
       - name: Run out-of-tree esctest2 conformance suite
         shell: bash
@@ -90,29 +88,42 @@ jobs:
                --logfile /tmp/bmux-esctest.log \
                --include='test_(CUP|CUU|CUD|CUF|CUB|CNL|CPL|CHA|VPA|HPA|HPR|HPB|VPR|VPB|CHT|CBT|ED|EL|ECH|IL|DL|ICH|DCH|SU|SD|DECSC|DECSTBM|BS|CR|LF|HT|NEL|RI|IND|REP)_'
 
-      - name: Verify feature inventory
-        run: cargo xtask verify-inventory
+  fuzz-target-list:
+    name: "List cargo-fuzz targets"
+    runs-on: ubuntu-latest
+    needs: [rust-version]
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ needs.rust-version.outputs.version }}
+
+      - name: List [[bin]] targets of fuzz/Cargo.toml
+        id: list
+        run: |
+          targets=$(cargo metadata --no-deps --format-version 1 --manifest-path fuzz/Cargo.toml \
+            | jq -c '[.packages[].targets[] | select(.kind | index("bin")) | .name]')
+          echo "targets=${targets}" >> "$GITHUB_OUTPUT"
 
   fuzz-targets:
     name: "cargo-fuzz (${{ matrix.target }})"
     runs-on: ubuntu-latest
+    needs: [fuzz-target-list]
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - ipc_frame_decoder
-          - codec_decoder
-          - recording_protocol_decoder
-          - snapshot_protocol_decoder
-          - attach_protocol_decoder
-          - image_protocol_interceptor
-          - keyboard_protocol_decoder
-          - terminal_grid_stream
+        target: ${{ fromJson(needs.fuzz-target-list.outputs.targets) }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup nightly Rust toolchain
-        uses: dtolnay/rust-toolchain@nightly
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.FUZZ_TOOLCHAIN }}
 
       - name: Install cargo-fuzz
         uses: taiki-e/install-action@v2
@@ -123,9 +134,21 @@ jobs:
         shell: bash
         run: |
           SECONDS_BUDGET="${{ github.event.inputs.fuzz_seconds || (github.event_name == 'schedule' && '120' || '20') }}"
-          CORPUS_DIR="fuzz/corpus/${{ matrix.target }}"
+          TARGET="${{ matrix.target }}"
+          CORPUS_DIR="fuzz/corpus/${TARGET}"
           mkdir -p "${CORPUS_DIR}"
-          cargo +nightly fuzz run --fuzz-dir fuzz "${{ matrix.target }}" "${CORPUS_DIR}" -- -max_total_time="${SECONDS_BUDGET}"
+          # Frozen wire fixtures seed the decoders (read-only extra corpora).
+          EXTRA_CORPORA=()
+          while read -r target dir; do
+            [[ -z "${target}" || "${target}" == \#* || "${target}" != "${TARGET}" ]] && continue
+            if [[ ! -d "${dir}" ]]; then
+              echo "fuzz/fixture-corpora names missing directory ${dir}" >&2
+              exit 1
+            fi
+            EXTRA_CORPORA+=("${dir}")
+          done < fuzz/fixture-corpora
+          cargo "+${FUZZ_TOOLCHAIN}" fuzz run --fuzz-dir fuzz "${TARGET}" "${CORPUS_DIR}" "${EXTRA_CORPORA[@]}" \
+            -- -max_total_time="${SECONDS_BUDGET}"
 
       - name: Upload crash artifacts on failure
         if: failure()
