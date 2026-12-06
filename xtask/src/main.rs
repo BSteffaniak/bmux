@@ -3,6 +3,7 @@ mod artifacts;
 mod bterm;
 mod bterm_run;
 mod build;
+mod feature_inventory;
 mod sim_clock_reads;
 mod sim_coverage;
 
@@ -31,6 +32,12 @@ fn invocation_args(executable: Option<&str>, mut args: Vec<String>) -> Vec<Strin
 fn run(args: Vec<String>) -> Result<()> {
     if args.first().is_some_and(|command| command == "sim") {
         return simulate(&args[1..]);
+    }
+    if args
+        .first()
+        .is_some_and(|command| command == "verify-inventory")
+    {
+        return feature_inventory::verify_inventory();
     }
     let Some(command) = args.first() else {
         return Err(error(

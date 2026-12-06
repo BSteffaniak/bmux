@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "features": [
+    {
+      "name": "Terminal grid VT parser, reflow, and golden traces",
+      "crate": "bmux_terminal_grid",
+      "tests": [
+        "packages/terminal-grid/src/vt_parser_tests.rs",
+        "packages/terminal-grid/tests/fuzz_grid_ansi.rs",
+        "packages/terminal-grid/tests/parser_traces.rs"
+      ],
+      "oracles": [
+        "packages/terminal-grid/tests/xterm_recovery_oracle.rs",
+        "tools/xterm-oracle/recovery-oracle.mjs",
+        "tools/grapheme-oracle/README.md"
+      ],
+      "platforms": {
+        "linux": "verified",
+        "macos": "verified",
+        "windows": "partial"
+      }
+    },
+    {
+      "name": "Terminal image protocols (Kitty, Sixel, iTerm2)",
+      "crate": "bmux_image",
+      "tests": [
+        "packages/image/tests/fuzz_image_protocols.rs"
+      ],
+      "oracles": [
+        "tools/image-oracle/README.md"
+      ],
+      "platforms": {
+        "linux": "verified",
+        "macos": "verified",
+        "windows": "partial"
+      }
+    },
+    {
+      "name": "Keyboard protocol (CSI-u and legacy VT)",
+      "crate": "bmux_keyboard",
+      "tests": [
+        "packages/keyboard/tests/fuzz_keyboard_decode.rs"
+      ],
+      "oracles": [],
+      "platforms": {
+        "linux": "verified",
+        "macos": "verified",
+        "windows": "verified"
+      }
+    },
+    {
+      "name": "IPC framing and wire compatibility",
+      "crate": "bmux_ipc",
+      "tests": [
+        "packages/ipc/tests/wire_fixtures.rs",
+        "fuzz/fuzz_targets/ipc_frame_decoder.rs",
+        "fuzz/fuzz_targets/codec_decoder.rs"
+      ],
+      "oracles": [],
+      "platforms": {
+        "linux": "verified",
+        "macos": "verified",
+        "windows": "verified"
+      }
+    },
+    {
+      "name": "Recording protocol wire framing",
+      "crate": "bmux_recording_protocol",
+      "tests": [
+        "packages/recording-protocol/tests/wire_fixtures.rs",
+        "fuzz/fuzz_targets/recording_protocol_decoder.rs"
+      ],
+      "oracles": [],
+      "platforms": {
+        "linux": "verified",
+        "macos": "verified",
+        "windows": "verified"
+      }
+    },
+    {
+      "name": "Deterministic PTY and pane-runtime simulation",
+      "crate": "bmux_pty",
+      "tests": [
+        "simulation/pty/Cargo.toml",
+        "simulation/pane-runtime/Cargo.toml",
+        "simulation/local-terminal/Cargo.toml"
+      ],
+      "oracles": [],
+      "platforms": {
+        "linux": "verified",
+        "macos": "verified",
+        "windows": "partial"
+      }
+    },
+    {
+      "name": "Plugin schema and version compatibility",
+      "crate": "bmux_plugin_schema",
+      "tests": [
+        "tools/plugin-version-oracle/Cargo.toml"
+      ],
+      "oracles": [],
+      "platforms": {
+        "linux": "verified",
+        "macos": "verified",
+        "windows": "verified"
+      }
+    }
+  ]
+}
