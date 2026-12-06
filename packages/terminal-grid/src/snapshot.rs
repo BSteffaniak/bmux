@@ -608,9 +608,9 @@ mod tests {
         assert_eq!(grid.revision(), revision);
         grid.process(b"\x1b[?1049halt");
         // Alternate admission also charges the main viewport (`ijkl`, `mnop`).
-        // DECSET 1049 keeps the cursor in the last column, so `alt` wraps:
-        // `   a` then `lt`.
-        let needed = "ijklmnop".len() + "   alt".len();
+        // DECSET 1049 keeps the cursor and its pending wrap, so `alt` starts on
+        // the next row.
+        let needed = "ijklmnop".len() + "alt".len();
         assert!(!grid.snapshot_text_fits(0, 2, needed - 1));
         assert!(grid.snapshot_text_fits(0, 2, needed));
     }

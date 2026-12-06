@@ -1770,7 +1770,6 @@ impl TerminalGrid {
                 return;
             }
             self.mode = GridMode::Main;
-            self.pending_wrap = false;
             if mode != 47 {
                 self.alt_rows = vec![PhysicalRow::new(); self.height];
             }
@@ -1778,9 +1777,8 @@ impl TerminalGrid {
                 self.restore_cursor();
             }
         }
-        if enabled || mode != 1049 {
-            self.pending_wrap = false;
-        }
+        // The cursor did not move, so a pending wrap stays pending (1049's exit restores
+        // the saved one with the rest of the cursor).
         self.clamp_cursor();
         self.bump_content_revision();
     }

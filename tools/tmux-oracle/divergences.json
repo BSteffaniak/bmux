@@ -23,6 +23,14 @@
     {
       "id": "BMUX-TMUX-006",
       "summary": "DECRC of a cursor saved while a wrap was pending: bmux restores the pending wrap too, so the next character wraps; tmux restores only the position, so it overwrites the last column."
+    },
+    {
+      "id": "BMUX-TMUX-007",
+      "summary": "A wrap left pending when 1049 switches to the cleared alternate screen marks that screen's blank row as soft-wrapped in bmux (as xterm and xterm.js do); tmux does not, so tmux's joined lines differ while the cells match."
+    },
+    {
+      "id": "BMUX-TMUX-008",
+      "summary": "Leaving 1047 with a wrap pending: bmux keeps the wrap pending (as xterm.js does), so the next character wraps; tmux drops it, so the next character overwrites the last column."
     }
   ]
 }

@@ -137,6 +137,20 @@ rows = 4
 input = 'one\r\ntwo-two\x1b[?1047hX\x1b[?1047lY'
 
 [[scenario]]
+name = "alternate_screen_1049_keeps_pending_wrap"
+cols = 12
+rows = 3
+input = 'abcdefghijkl\x1b[?1049hX'
+divergence = { tmux = "BMUX-TMUX-007" }
+
+[[scenario]]
+name = "alternate_screen_1047_roundtrip_keeps_pending_wrap"
+cols = 12
+rows = 3
+input = 'abcdefghijkl\x1b[?1047h\x1b[?1047lY'
+divergence = { tmux = "BMUX-TMUX-008" }
+
+[[scenario]]
 name = "inverse_then_erase_in_line"
 cols = 12
 rows = 2
