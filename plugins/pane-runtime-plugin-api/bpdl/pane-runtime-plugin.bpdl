@@ -418,6 +418,17 @@ interface pane-runtime-view-size-v1 {
     ) -> result<unit, pane-runtime-execution-v4.terminal-execution-error>;
 }
 
+// A terminal its owner shows to attached clients (content a plugin embeds in
+// its UI) takes their input once the owner shares it: any client attached with
+// write permission may then write to it as to a pane it shows. Only the
+// execution's owner, holding its token, shares or withdraws.
+@capability(PANE_RUNTIME_EXECUTION_V4)
+@access(input)
+interface pane-runtime-shared-input-v1 {
+    command share-input(execution: pane-runtime-execution-v4.terminal-execution-ref, shared: bool)
+        -> result<unit, pane-runtime-execution-v4.terminal-execution-error>;
+}
+
 @capability(PANE_RUNTIME_SPAWN_V1)
 @access(observe)
 interface pane-runtime-spawn-v1 {
@@ -1768,6 +1779,7 @@ interface pane-runtime-output-filters-v1 {
 /// unexported: only its read-only queries are provided.
 world pane-runtime {
     provide pane-runtime-view-size-v1;
+    provide pane-runtime-shared-input-v1;
     provide pane-runtime-pointer-grid-v3;
     provide pane-runtime-live-presentation-v1;
     provide pane-runtime-human-input-v1;

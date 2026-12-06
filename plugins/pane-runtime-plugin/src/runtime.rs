@@ -187,6 +187,8 @@ pub(crate) struct PaneRuntimeHost {
     readiness: Arc<std::sync::OnceLock<crate::readiness::Readiness>>,
     /// This activation's raw input capture barriers.
     private_input: Arc<crate::private_input::PrivateInputState>,
+    /// Panes whose owners share their input with attached writers.
+    shared_input: Arc<Mutex<BTreeSet<Uuid>>>,
     /// This activation's read-only observer connections.
     observers: Arc<Mutex<crate::handlers::attach_commands::ObserverIdentities>>,
     /// This activation's managed-target scope, captured once at activation.
@@ -234,6 +236,7 @@ impl PaneRuntimeHost {
             output_push: Arc::default(),
             readiness: Arc::default(),
             private_input: Arc::default(),
+            shared_input: Arc::default(),
             observers: Arc::default(),
             managed_scope: Arc::default(),
             idle: managed_idle::IdleAuthority::default(),
@@ -443,6 +446,23 @@ impl PaneRuntimeHost {
 
     pub(crate) fn private_input(&self) -> &crate::private_input::PrivateInputState {
         &self.private_input
+    }
+
+    /// Whether `pane`'s owner shares its input with attached writers.
+    pub(crate) fn input_shared(&self, pane: Uuid) -> bool {
+        self.shared_input
+            .lock()
+            .is_ok_and(|shared| shared.contains(&pane))
+    }
+
+    pub(crate) fn share_input(&self, pane: Uuid, shared: bool) {
+        if let Ok(mut panes) = self.shared_input.lock() {
+            if shared {
+                panes.insert(pane);
+            } else {
+                panes.remove(&pane);
+            }
+        }
     }
 
     pub(crate) fn observers(&self) -> &Mutex<crate::handlers::attach_commands::ObserverIdentities> {
@@ -4638,17 +4658,18 @@ $env.config = (
 }
 
 impl PaneInputHandle {
-    fn send_input(&self, data: Vec<u8>) -> std::result::Result<(), SessionRuntimeError> {
+    /// Send `data` with each write's authority checked against `session`.
+    fn send_input_as(
+        &self,
+        data: Vec<u8>,
+        session: SessionId,
+    ) -> std::result::Result<(), SessionRuntimeError> {
         let host = &self.host;
         if self.exited.load(Ordering::SeqCst) {
             return Err(SessionRuntimeError::Closed);
         }
         self.input_tx
-            .send(input_authority::settled_local_command(
-                host,
-                data,
-                self.session_id,
-            )?)
+            .send(input_authority::settled_local_command(host, data, session)?)
             .map_err(|_| SessionRuntimeError::Closed)
     }
 }
@@ -12132,13 +12153,21 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 let scene = m
                     .build_attach_scene_for_client(session_id, client_id)
                     .ok()?;
-                let visible_target = scene.surfaces.iter().any(|surface| {
+                // A pane the client shows, or one its owner shares (embedded content).
+                let shown = scene.surfaces.iter().any(|surface| {
                     surface.visible && surface.accepts_input && surface.pane_id == Some(pane_id)
                 });
-                visible_target.then(|| m.pane_session_for_attach(session_id, pane_id))?
+                let shared = !shown && host.input_shared(pane_id);
+                (shown || shared)
+                    .then(|| m.pane_session_for_attach(session_id, pane_id))?
+                    .map(|owner| (owner, shared))
             })
             .flatten()
             .ok_or(SessionRuntimeError::NotFound)?;
+        let (owner_session_id, shared) = owner_session_id;
+        // Shared input is the client's as a writer of the session it attached
+        // to: that is where each write's authority is checked again.
+        let authority_session_id = if shared { session_id } else { owner_session_id };
         let pane = self
             .pane_input_index
             .read()
@@ -12164,7 +12193,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                     let recording_data = capture
                         .then(|| self.host.pane_input_recording_data(&data))
                         .flatten();
-                    pane.send_input(data)?;
+                    pane.send_input_as(data, authority_session_id)?;
                     if let Some((handle, data)) = recording_data {
                         record_pane_input_raw(&handle, data, owner_session_id, pane_id, client_id);
                     }
@@ -19131,6 +19160,88 @@ exit 7"#
         }
     }
 
+    #[switchy_async::test]
+    async fn pane_direct_input_reaches_a_hidden_pane_only_once_its_owner_shares_it() {
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let host = &host;
+        let attach_session_id = SessionId(crate::ids::new_uuid());
+        let owner_session_id = SessionId(crate::ids::new_uuid());
+        let client_id = ClientId(crate::ids::new_uuid());
+        let attach_pane_id = crate::ids::new_uuid();
+        let owner_pane_id = crate::ids::new_uuid();
+
+        let mut attach_runtime = runtime_with_panes(&[attach_pane_id]);
+        attach_runtime.attached_clients.insert(client_id);
+        // Shown nowhere in the client's scene: content a plugin embeds.
+        let owner_runtime = runtime_with_panes(&[owner_pane_id]);
+
+        let (input_tx, mut input_rx) = mpsc::unbounded_channel();
+        let pane_input_index = Arc::new(RwLock::new(BTreeMap::from([(
+            owner_pane_id,
+            PaneInputHandle {
+                execution_token: None,
+                host: crate::runtime::PaneRuntimeHost::detached(),
+                session_id: owner_session_id,
+                input_tx,
+                exited: Arc::new(AtomicBool::new(false)),
+            },
+        )])));
+        let (pane_exit_tx, _pane_exit_rx) = mpsc::unbounded_channel();
+        let manager = SessionRuntimeManager {
+            host: host.clone(),
+            padding_config: PanePaddingConfig::default(),
+            restored_padding_overrides: BTreeMap::new(),
+            padding_previews: BTreeMap::new(),
+            pending_layout_revisions: BTreeMap::new(),
+            runtimes: BTreeMap::from([
+                (attach_session_id, attach_runtime),
+                (owner_session_id, owner_runtime),
+            ]),
+            pane_input_index,
+            client_write_permissions: Arc::new(RwLock::new(BTreeMap::new())),
+            retained_output_bytes: Arc::new(switchy_thread::sync::atomic::AtomicUsize::new(0)),
+            retained_pin_bytes: Arc::new(AtomicUsize::new(0)),
+            shell: "sh".to_string(),
+            pane_term: "xterm-256color".to_string(),
+            protocol_profile: ProtocolProfile::Bmux,
+            bracketed_paste_supported: true,
+            shell_integration_root: None,
+            pane_exit_tx,
+        };
+        let adapter = adapter_for_manager(manager);
+        // This fixture inserts attached_clients directly rather than using the
+        // attach path, so establish the same authenticated producer membership
+        // before exercising its cross-session routing behavior.
+        assert!(crate::private_input::register_producer(
+            host,
+            owner_pane_id,
+            client_id.0
+        ));
+
+        let write = || {
+            bmux_pane_runtime_state::SessionRuntimeManagerApi::write_input_to_pane(
+                &adapter,
+                attach_session_id,
+                client_id,
+                owner_pane_id,
+                b"click".to_vec(),
+            )
+        };
+        assert!(
+            matches!(write(), Err(SessionRuntimeError::NotFound)),
+            "a pane the client does not show takes no input"
+        );
+        host.share_input(owner_pane_id, true);
+        assert_eq!(write().expect("its owner shared its input"), 5);
+        match input_rx.try_recv() {
+            Ok(PaneRuntimeCommand::Input(bytes)) => assert_eq!(bytes, b"click"),
+            Ok(_) => panic!("expected direct pane input command, got another command"),
+            Err(error) => panic!("expected direct pane input command: {error}"),
+        }
+        host.share_input(owner_pane_id, false);
+        assert!(matches!(write(), Err(SessionRuntimeError::NotFound)));
+    }
+
     /// A selection provider whose only cleared client is `self.0`.
     struct ClearedSelection(ClientId);
 
@@ -24670,7 +24781,7 @@ exit 7"#
         };
 
         assert_eq!(
-            handle.send_input(b"ignored".to_vec()),
+            handle.send_input_as(b"ignored".to_vec(), handle.session_id),
             Err(SessionRuntimeError::Closed)
         );
     }

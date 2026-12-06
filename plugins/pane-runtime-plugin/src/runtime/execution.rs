@@ -1034,6 +1034,18 @@ fn queued_input_authority(
     })
 }
 
+/// Share (or withdraw) the execution's input with attached clients allowed to
+/// write: its owner, holding the execution token, decides.
+pub(crate) fn share_input(
+    host: &crate::runtime::PaneRuntimeHost,
+    reference: &ExecutionRef,
+    shared: bool,
+) -> Result<(), ExecutionError> {
+    with_pane(host, reference, |_| Ok(()))?;
+    host.share_input(reference.pane_id, shared);
+    Ok(())
+}
+
 pub(crate) fn send(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,

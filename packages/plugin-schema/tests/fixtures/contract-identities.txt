@@ -101,6 +101,7 @@ plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-execu
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-presentation-wait-v1 db7f44cb897a3c8c21804ecc7e1b4df20726555eed4da1918d1ce8eb4291bbee
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-presentation-v1 f5598dd9271ded4fb0a04530e64bff56cf788f025901e5519d32b8d72a0fcad2
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-view-size-v1 4b877b0aa3aca7fb3509a7d9c15aa450edbb73ef30af0a6c1865fb96f8f51505
+plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-shared-input-v1 07b5cc775263ee02712393f7ced140ea1ddbe39dfc96e5f6379ca99d8bc99cbb
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-spawn-v1 72c0ee36daf794444df0fc5fdacc7caa1053d74e3819b743e0318eb3e5092b5b
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-spawn-commands-v1 7ecd41b310957e6345808bd4820c97c1eb081c8fceba8a34d5566e7d022a8596
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-readiness-v1 172dbca82298ae4d1e13c82b3197dd2a8bc3a1a6b886d1f7370c51df6522f990

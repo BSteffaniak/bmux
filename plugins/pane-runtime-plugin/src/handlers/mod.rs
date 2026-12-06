@@ -145,6 +145,9 @@ fn route_authorized(
         "pane-runtime-view-size-v1", "resize-alternate" => |req: bmux_pane_runtime_plugin_api::pane_runtime_view_size_v1::client::ResizeAlternateRequest, ctx| {
             Ok::<_, ServiceResponse>(crate::runtime::execution::resize_alternate(host, &req.execution, req.expected_grid_revision, req.cols, req.rows, || execution::authorize(ctx, &req.execution, "pane.resize")))
         },
+        "pane-runtime-shared-input-v1", "share-input" => |req: bmux_pane_runtime_plugin_api::pane_runtime_shared_input_v1::client::ShareInputRequest, ctx| {
+            Ok::<_, ServiceResponse>(execution::authorize(ctx, &req.execution, "pane.direct_input").and_then(|()| crate::runtime::execution::share_input(host, &req.execution, req.shared)))
+        },
         "pane-runtime-presentation-v1", "capabilities" => |_req: (), _ctx| {
             Ok::<_, ServiceResponse>(Ok::<_, bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalExecutionError>(bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::PresentationCapabilities { schema_version: 1, coherent_screen: true, canonical_resize: true }))
         },
