@@ -1,10 +1,21 @@
+//! Terminal key input through the CSI-u and legacy decoders.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let _ = bmux_keyboard::csi_u::decode(data);
-    let _ = bmux_keyboard::legacy::decode_escape(data);
+    if let Some(decoded) = bmux_keyboard::csi_u::decode(data) {
+        assert!((1..=data.len()).contains(&decoded.consumed));
+        // Whatever stroke a sequence decodes to, its own encoding decodes to
+        // the same stroke.
+        if let Some(encoded) = bmux_keyboard::csi_u::encode(&decoded.stroke) {
+            let again = bmux_keyboard::csi_u::decode(&encoded).expect("encoded stroke decodes");
+            assert_eq!(again.stroke, decoded.stroke);
+        }
+    }
+    if let Some(decoded) = bmux_keyboard::legacy::decode_escape(data) {
+        assert!((1..=data.len()).contains(&decoded.consumed));
+    }
     if let Some(&first) = data.first() {
         let _ = bmux_keyboard::legacy::decode_single(first);
     }

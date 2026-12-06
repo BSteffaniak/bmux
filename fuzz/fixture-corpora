@@ -1,0 +1,8 @@
+# Extra seed corpora for fuzz targets: `<target> <directory>` per line, the
+# directory relative to the repository root. These are the frozen wire
+# fixtures, so the seeds follow the wire as fixtures are re-blessed.
+ipc_frame_decoder packages/ipc/tests/wire_fixtures
+recording_protocol_decoder packages/recording-protocol/tests/wire_fixtures
+attach_protocol_decoder packages/attach-layout-protocol/tests/wire_fixtures/scene
+attach_protocol_decoder packages/attach-layout-protocol/tests/wire_fixtures/layout
+attach_protocol_decoder packages/attach-image-protocol/tests/wire_fixtures
