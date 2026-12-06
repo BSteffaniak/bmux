@@ -3,9 +3,13 @@
 //! A bundled activation installs its sink in the host's state, so the host's
 //! producers call it directly. A dynamic one attaches to the bridge the host
 //! offered it ([`bmux_recording_bridge::SINK_SERVICE`]) and feeds every event
-//! the host streams into the same sink, in order, on the blocking pool (the
-//! sink blocks on a full writer queue, which stalls the host's producer
-//! through the bridge's credit, as the bundled queue would).
+//! the host streams into the same sink, in order (the sink blocks on a full
+//! writer queue, which stalls the host's producer through the bridge's
+//! credit, as the bundled queue would).
+//!
+//! The consumer is one job on the blocking pool that parks until the host
+//! pushes ([`Attached::next_blocking`]): host producers may block runtime
+//! workers while they wait for credit, so taking events must never need one.
 //!
 //! The runtimes report what their active recordings keep before a recording
 //! starts ([`InterestReporter`]), so the host forwards the very next event.
@@ -13,11 +17,11 @@
 //! reached the runtimes, which stopping or finalizing a recording does first:
 //! a push the host completed is either taken by the consumer or still queued
 //! on the stream, so once the consumer finds the stream empty after the flush
-//! began, everything pushed before it was fed. Deactivation, which may start
-//! no new work of its own scope, takes the stream back and drains it on its
-//! own operation instead ([`HostCapture::drain`]).
+//! began, everything pushed before it was fed. Deactivation stops the
+//! consumer and drains what is left on its own operation
+//! ([`HostCapture::drain`]).
 use bmux_plugin_sdk::rt;
-use bmux_recording_bridge::{Attached, CaptureFilter, Frame, RemoteBridge};
+use bmux_recording_bridge::{Attached, CaptureFilter, Frame, Next, RemoteBridge};
 use bmux_recording_runtime::RecordingSinkHandle;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,9 +30,6 @@ use std::sync::{Arc, Mutex};
 pub(crate) const MANUAL: usize = 0;
 /// The rolling runtime's interest slot.
 pub(crate) const ROLLING: usize = 1;
-
-/// Events taken from the bridge per pass on the blocking pool.
-const BATCH: usize = 256;
 
 /// The union of the runtimes' interest, as the host applies it.
 struct InterestBoard {
@@ -78,14 +79,24 @@ struct Shared {
     ended: AtomicBool,
     /// Deactivation wants the stream back.
     stopping: AtomicBool,
-    /// Wakes an idle consumer for a flush or a stop.
-    wake: switchy_async::sync::Notify,
+    /// The consumer's thread, unparked for a flush or a stop.
+    consumer: Mutex<Option<std::thread::Thread>>,
     /// Wakes flush waiters.
     progress: switchy_async::sync::Notify,
 }
 
-/// The stream a stopped consumer hands back, with a frame it already took.
-type Returned = Option<(Attached, Option<Result<Frame, String>>)>;
+impl Shared {
+    fn wake_consumer(&self) {
+        if let Ok(consumer) = self.consumer.lock()
+            && let Some(thread) = consumer.as_ref()
+        {
+            thread.unpark();
+        }
+    }
+}
+
+/// The stream a stopped consumer hands back.
+type Returned = Option<Attached>;
 
 /// The activation's attachment to the host bridge.
 pub(crate) struct HostCapture {
@@ -117,7 +128,7 @@ impl HostCapture {
                 drained: AtomicU64::new(0),
                 ended: AtomicBool::new(true),
                 stopping: AtomicBool::new(false),
-                wake: switchy_async::sync::Notify::new(),
+                consumer: Mutex::new(None),
                 progress: switchy_async::sync::Notify::new(),
             }),
             sink: Mutex::new(None),
@@ -143,9 +154,10 @@ impl HostCapture {
         self.shared.ended.store(false, Ordering::Release);
         self.shared.stopping.store(false, Ordering::Release);
         *locked(&self.sink)? = Some(sink.clone());
-        *consumer = Some(rt::spawn_named(
+        let (remote, shared) = (self.remote, Arc::clone(&self.shared));
+        *consumer = Some(rt::spawn_blocking_named(
             "recording-host-capture",
-            consume(attached, sink, self.remote, Arc::clone(&self.shared)),
+            move || consume(attached, &sink, remote, &shared),
         ));
         Ok(())
     }
@@ -157,7 +169,7 @@ impl HostCapture {
             return Ok(());
         }
         let request = self.shared.requested.fetch_add(1, Ordering::AcqRel) + 1;
-        self.shared.wake.notify_one();
+        self.shared.wake_consumer();
         loop {
             let mut notified = std::pin::pin!(self.shared.progress.notified());
             // Registered before checking, so progress cannot slip between.
@@ -172,45 +184,43 @@ impl HostCapture {
         }
     }
 
-    /// Take the stream back from the consumer and feed every event already
-    /// pushed, on the calling operation. The stream stays attached (the host
-    /// keeps forwarding into it) until [`Self::detach`].
+    /// Stop the consumer and feed every event already pushed, on the calling
+    /// operation (deactivation starts no new work of its own scope). The
+    /// stream stays attached until [`Self::detach`].
     pub(crate) async fn drain(&self) -> Result<(), String> {
         let consumer = locked(&self.consumer)?.take();
         let Some(consumer) = consumer else {
             return Ok(());
         };
         self.shared.stopping.store(true, Ordering::Release);
-        self.shared.wake.notify_one();
-        let Ok(Some((mut attached, mut pending))) = consumer.await else {
+        self.shared.wake_consumer();
+        let Ok(Some(mut attached)) = consumer.await else {
             // The host ended the stream: nothing more can arrive.
             return Ok(());
         };
         let sink = locked(&self.sink)?
             .clone()
             .ok_or_else(|| "recording host capture has no sink".to_string())?;
-        loop {
-            let batch = collect(pending.take(), &mut attached);
-            if batch.is_empty() {
-                break;
-            }
-            let sink = sink.clone();
-            let remote = self.remote;
+        let remote = self.remote;
+        let attached =
             bmux_plugin_sdk::author::blocking("recording-host-capture-drain", move || {
-                feed(batch, &sink, remote);
+                while let Some(frame) = attached.try_next() {
+                    feed(frame, &sink, remote);
+                }
+                attached
             })
             .await
             .map_err(|error| error.message)?;
-        }
         *locked(&self.returned)? = Some(attached);
         Ok(())
     }
 
     /// Detach: the host withdraws its forwarding sink.
     pub(crate) fn detach(&self) -> Result<(), String> {
-        if let Some(consumer) = locked(&self.consumer)?.take() {
-            // Dropping the stream (with the task) ends the attachment.
-            consumer.abort();
+        if locked(&self.consumer)?.take().is_some() {
+            // The consumer ends with its stream; dropping that detaches.
+            self.shared.stopping.store(true, Ordering::Release);
+            self.shared.wake_consumer();
         }
         locked(&self.returned)?.take();
         locked(&self.sink)?.take();
@@ -229,89 +239,66 @@ impl Drop for HostCapture {
     }
 }
 
-/// `first` and every further event already queued, up to [`BATCH`].
-fn collect(
-    first: Option<Result<Frame, String>>,
-    attached: &mut Attached,
-) -> Vec<Result<Frame, String>> {
-    let mut batch: Vec<_> = first.into_iter().collect();
-    while batch.len() < BATCH
-        && let Some(frame) = attached.try_next()
-    {
-        batch.push(frame);
-    }
-    batch
-}
-
-/// Feed `batch` to `sink` in order, answering checked events.
-fn feed(batch: Vec<Result<Frame, String>>, sink: &RecordingSinkHandle, remote: RemoteBridge) {
-    for frame in batch {
-        let frame = match frame {
-            Ok(frame) => frame,
-            Err(error) => {
-                switchy_log::warn!(%error, "undecodable host recording event dropped");
-                continue;
-            }
-        };
-        if frame.checked {
-            let result = sink.0.record_checked(frame.kind, frame.payload, frame.meta);
-            if let Err(error) = remote.ack(frame.seq, result) {
-                switchy_log::warn!(%error, seq = frame.seq, "recording acknowledgement not delivered");
-            }
-        } else {
-            sink.0.record(frame.kind, frame.payload, frame.meta);
+/// Feed one event to `sink`, answering a checked one.
+fn feed(frame: Result<Frame, String>, sink: &RecordingSinkHandle, remote: RemoteBridge) {
+    let frame = match frame {
+        Ok(frame) => frame,
+        Err(error) => {
+            switchy_log::warn!(%error, "undecodable host recording event dropped");
+            return;
         }
+    };
+    if frame.checked {
+        let result = sink.0.record_checked(frame.kind, frame.payload, frame.meta);
+        if let Err(error) = remote.ack(frame.seq, result) {
+            switchy_log::warn!(%error, seq = frame.seq, "recording acknowledgement not delivered");
+        }
+    } else {
+        sink.0.record(frame.kind, frame.payload, frame.meta);
     }
 }
 
-/// Feed the attachment's events to `sink`, a batch per blocking pass,
-/// answering flushes whenever it finds the stream empty. Hands the stream
-/// back when deactivation stops it.
-async fn consume(
+/// Feed the attachment's events to `sink` on this blocking-pool thread,
+/// answering flushes whenever the stream is empty, until the host ends the
+/// stream or deactivation stops it (handing the stream back).
+fn consume(
     mut attached: Attached,
-    sink: RecordingSinkHandle,
+    sink: &RecordingSinkHandle,
     remote: RemoteBridge,
-    shared: Arc<Shared>,
+    shared: &Shared,
 ) -> Returned {
-    let mut pending: Option<Result<Frame, String>> = None;
-    loop {
-        if shared.stopping.load(Ordering::Acquire) {
-            return Some((attached, pending));
-        }
-        let first = if let Some(frame) = pending.take() {
-            frame
-        } else {
-            // Read before looking: a flush requested by now follows every
-            // push it waits for, so the stream holds any that were not fed.
-            let requested = shared.requested.load(Ordering::Acquire);
-            if let Some(frame) = attached.try_next() {
-                pending = Some(frame);
-                continue;
-            }
-            // Nothing queued: every push completed before those flushes was fed.
-            shared.drained.store(requested, Ordering::Release);
-            shared.progress.notify_waiters();
-            switchy_async::select! {
-                frame = attached.next() => match frame {
-                    Some(frame) => frame,
-                    None => break,
-                },
-                () = shared.wake.notified() => continue,
-            }
-        };
-        let batch = collect(Some(first), &mut attached);
-        let sink = sink.clone();
-        let pass = rt::spawn_blocking_named("recording-host-capture-pass", move || {
-            feed(batch, &sink, remote);
-        })
-        .await;
-        if let Err(error) = pass {
-            switchy_log::warn!(%error, "recording host capture pass failed");
-            break;
-        }
-        pending = attached.try_next();
+    if let Ok(mut consumer) = shared.consumer.lock() {
+        *consumer = Some(std::thread::current());
     }
-    shared.ended.store(true, Ordering::Release);
-    shared.progress.notify_waiters();
-    None
+    let returned = loop {
+        if shared.stopping.load(Ordering::Acquire) {
+            break Some(attached);
+        }
+        // Read before looking: a flush requested by now follows every push
+        // it waits for, so the stream holds any that were not fed.
+        let requested = shared.requested.load(Ordering::Acquire);
+        if let Some(frame) = attached.try_next() {
+            feed(frame, sink, remote);
+            continue;
+        }
+        // Nothing queued: every push completed before those flushes was fed.
+        shared.drained.store(requested, Ordering::Release);
+        shared.progress.notify_waiters();
+        match attached.next_blocking(|| {
+            shared.stopping.load(Ordering::Acquire)
+                || shared.requested.load(Ordering::Acquire) != requested
+        }) {
+            Next::Frame(frame) => feed(frame, sink, remote),
+            Next::Interrupted => {}
+            Next::Ended => break None,
+        }
+    };
+    if let Ok(mut consumer) = shared.consumer.lock() {
+        consumer.take();
+    }
+    if returned.is_none() {
+        shared.ended.store(true, Ordering::Release);
+        shared.progress.notify_waiters();
+    }
+    returned
 }

@@ -18,13 +18,18 @@
 //! - states its interest (which events its active recordings keep), applied
 //!   before the request returns, so the forwarding sink's `accepts` answers
 //!   locally and a recording started now sees the very next event;
-//! - acknowledges each checked record, which the producer waits for;
-//! - flushes: learns the last event pushed, so it can finish processing it
-//!   before finalizing a capture.
+//! - acknowledges each checked record, which the producer waits for.
 //!
 //! Every request except the attach stream is answered synchronously while
 //! the plugin's open call runs, so the plugin side ([`RemoteBridge`]) needs
 //! no executor for them.
+//!
+//! Producers block on any thread, runtime workers included (the pane
+//! runtime's input handlers record on them). So the plugin takes events off
+//! the runtime: [`Attached::next_blocking`] parks its own thread until the
+//! host pushes, and the host's push wakes it directly. A producer holding
+//! every runtime worker can therefore never starve the consumer that would
+//! return its credit.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic)]
@@ -169,7 +174,6 @@ enum Request {
     Attach,
     Interest { filters: Vec<CaptureFilter> },
     Ack { seq: u64, error: Option<String> },
-    Flush,
 }
 
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
@@ -270,7 +274,6 @@ impl RecordingBridge {
             events,
             filters: RwLock::new(Vec::new()),
             next_seq: Mutex::new(1),
-            pushed: AtomicU64::new(0),
             acks: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
         });
@@ -311,10 +314,6 @@ impl RecordingBridge {
                 let _ = waiter.send(error.map_or(Ok(()), Err));
                 Vec::new()
             }
-            Request::Flush => {
-                let attachment = self.current()?;
-                encode(&attachment.pushed.load(Ordering::Acquire)).ok()?
-            }
         };
         // Answered while the plugin's open call runs: it reads this frame
         // without waiting.
@@ -346,8 +345,6 @@ struct Attachment {
     filters: RwLock<Vec<CaptureFilter>>,
     /// Held across a push: frames reach the stream in sequence order.
     next_seq: Mutex<u64>,
-    /// The last sequence number pushed.
-    pushed: AtomicU64,
     acks: Mutex<HashMap<u64, std::sync::mpsc::SyncSender<Result<(), String>>>>,
     closed: AtomicBool,
 }
@@ -403,7 +400,6 @@ impl Attachment {
             return Err(Self::detached());
         }
         *next = seq + 1;
-        self.pushed.store(seq, Ordering::Release);
         Ok(())
     }
 }
@@ -434,9 +430,11 @@ impl RecordingSink for ForwardSink {
         }
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         self.0.push(kind, payload, meta, Some(sender))?;
-        receiver
-            .recv()
-            .map_err(|_| "recording sink detached before acknowledging".to_string())?
+        receiver.recv().map_err(|_| {
+            "recording sink detached before the recording plugin acknowledged this checked \
+                 record: the plugin deactivated or its event stream closed with it in flight"
+                .to_string()
+        })?
     }
 }
 
@@ -587,14 +585,6 @@ impl RemoteBridge {
         })
         .map(drop)
     }
-
-    /// The last frame the host pushed so far (0 before the first).
-    ///
-    /// # Errors
-    /// Not attached, or the host refused.
-    pub fn flush(&self) -> Result<u64, String> {
-        decode(&self.unary(&Request::Flush)?)
-    }
 }
 
 /// An open attachment's event stream. Dropping it detaches.
@@ -614,15 +604,52 @@ impl Attached {
         }
     }
 
-    /// The next event, woken by the host; `None` once the host ended the
-    /// attachment.
-    pub async fn next(&mut self) -> Option<Result<Frame, String>> {
-        Self::frame(self.0.next().await)
+    /// The next event, parking this thread until the host pushes one (the
+    /// push wakes it directly, with no runtime involved) or until
+    /// `interrupted` holds after an unpark of this thread.
+    pub fn next_blocking(&mut self, interrupted: impl Fn() -> bool) -> Next {
+        let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+        let cx = Context::from_waker(&waker);
+        loop {
+            match self.0.poll_next(&cx) {
+                Poll::Ready(item) => {
+                    return Self::frame(item).map_or(Next::Ended, Next::Frame);
+                }
+                Poll::Pending if interrupted() => return Next::Interrupted,
+                // A wake (or an unpark) before parking leaves its token, so
+                // none is lost; a spurious return polls again.
+                Poll::Pending => std::thread::park(),
+            }
+        }
     }
 
     /// The next event if one is already queued.
     pub fn try_next(&mut self) -> Option<Result<Frame, String>> {
         now(|cx| self.0.poll_next(cx)).and_then(Self::frame)
+    }
+}
+
+/// What [`Attached::next_blocking`] returned.
+#[derive(Debug)]
+pub enum Next {
+    /// An event, in order.
+    Frame(Result<Frame, String>),
+    /// `interrupted` held; nothing was taken.
+    Interrupted,
+    /// The host ended the attachment.
+    Ended,
+}
+
+/// Wakes the thread parked in [`Attached::next_blocking`].
+struct ThreadWaker(std::thread::Thread);
+
+impl std::task::Wake for ThreadWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
     }
 }
 

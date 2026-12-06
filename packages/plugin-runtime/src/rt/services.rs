@@ -213,8 +213,9 @@ impl StreamEvents {
     /// consumer holds no credit: a stalled consumer stalls the producer, as
     /// a full bounded queue does, and nothing is dropped.
     ///
-    /// Never call it from a task of the host runtime that the plugin's
-    /// consumer needs to make progress.
+    /// It may block a host runtime worker, so a consumer that has to make
+    /// progress while every worker is blocked here must take frames off the
+    /// runtime (polling from its own thread, woken by the push itself).
     ///
     /// # Errors
     /// The stream ended ([`StreamRefused::Closed`]) before the frame was

@@ -44,12 +44,12 @@ fn everything(session: Option<switchy_uuid::Uuid>) -> Vec<CaptureFilter> {
     }]
 }
 
-async fn next(attached: &mut Attached) -> Frame {
-    switchy_async::time::timeout(Duration::from_secs(10), attached.next())
-        .await
-        .expect("the host pushes a frame")
-        .expect("the attachment is open")
-        .expect("the frame decodes")
+/// The next event, taken off the runtime as the plugin takes them.
+fn next(attached: &mut Attached) -> Frame {
+    match attached.next_blocking(|| false) {
+        Next::Frame(frame) => frame.expect("the frame decodes"),
+        other => panic!("the attachment ended: {other:?}"),
+    }
 }
 
 /// Pane input carries secrets: only the plugin the host offered the sink
@@ -93,7 +93,7 @@ async fn another_plugin_cannot_bind_the_recording_sink() {
 
 /// Events reach the attached plugin in order, only those its interest keeps;
 /// interest applies before the request returns; checked records wait for the
-/// plugin's acknowledgement; flush names the last event pushed; detaching
+/// plugin's acknowledgement; detaching
 /// withdraws the sink.
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_attached_plugin_receives_what_it_records() {
@@ -102,9 +102,8 @@ async fn an_attached_plugin_receives_what_it_records() {
     host.bind_scope(43, BackgroundTasks::new());
     host.bind_scope_services(43, SINK_SERVICE, bridge.services());
     let remote = RemoteBridge::through(client, 43).unwrap();
-    // Not attached: interest and flush have nothing to apply to.
+    // Not attached: interest has nothing to apply to.
     assert!(remote.interest(everything(None)).is_err());
-    assert!(remote.flush().is_err());
 
     let mut attached = remote.attach().unwrap();
     // One attachment at a time, and no local sink beside it.
@@ -118,7 +117,7 @@ async fn an_attached_plugin_receives_what_it_records() {
     // No interest yet: nothing is copied or pushed.
     assert!(!sink.0.accepts(kind, meta));
     sink.0.record(kind, payload, meta);
-    assert_eq!(remote.flush().unwrap(), 0);
+    assert!(attached.try_next().is_none(), "nothing was pushed");
 
     remote.interest(everything(Some(session))).unwrap();
     assert!(sink.0.accepts(kind, meta));
@@ -130,12 +129,11 @@ async fn an_attached_plugin_receives_what_it_records() {
     }
     sink.0.record(other.0, other.1, other.2);
     for byte in 1..=3_u8 {
-        let frame = next(&mut attached).await;
+        let frame = next(&mut attached);
         assert_eq!(u64::from(byte), frame.seq);
         assert_eq!(frame.payload, RecordingPayload::Bytes { data: vec![byte] });
         assert!(!frame.checked);
     }
-    assert_eq!(remote.flush().unwrap(), 3);
     assert!(
         attached.try_next().is_none(),
         "the other session was not forwarded"
@@ -156,12 +154,12 @@ async fn an_attached_plugin_receives_what_it_records() {
             (accepted, refused)
         })
     };
-    let frame = next(&mut attached).await;
+    let frame = next(&mut attached);
     assert!(frame.checked);
     switchy_async::time::sleep(Duration::from_millis(50)).await;
     assert!(!producer.is_finished(), "unacknowledged");
     remote.ack(frame.seq, Ok(())).unwrap();
-    let frame = next(&mut attached).await;
+    let frame = next(&mut attached);
     remote.ack(frame.seq, Err("no capture".into())).unwrap();
     let (accepted, refused) = producer.join().unwrap();
     assert_eq!(accepted, Ok(()));
@@ -225,7 +223,7 @@ async fn a_stalled_plugin_blocks_the_producer_and_loses_nothing() {
         "the producer waits for credit"
     );
     for index in 0..total {
-        let frame = next(&mut attached).await;
+        let frame = next(&mut attached);
         assert_eq!(frame.seq, index as u64 + 1);
         assert_eq!(
             frame.payload,
@@ -235,7 +233,6 @@ async fn a_stalled_plugin_blocks_the_producer_and_loses_nothing() {
         );
     }
     producer.join().unwrap();
-    assert_eq!(remote.flush().unwrap(), total as u64);
 
     // Fill the window again, then end the attachment under a blocked push.
     let blocked = {
@@ -252,4 +249,50 @@ async fn a_stalled_plugin_blocks_the_producer_and_loses_nothing() {
     drop(attached);
     blocked.join().unwrap();
     host.unbind_scope(44);
+}
+
+/// A producer that blocks the runtime's only worker on a full stream still
+/// gets its credit back: the consumer takes events on its own thread, woken
+/// by the host's push, never on a worker. A consumer polled as a task of the
+/// same runtime would never run here, and the producer would wait forever.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_producer_holding_every_runtime_worker_cannot_starve_the_consumer() {
+    let (host, client) = host();
+    let (bridge, slot) = bridge();
+    host.bind_scope(45, BackgroundTasks::new());
+    host.bind_scope_services(45, SINK_SERVICE, bridge.services());
+    let remote = RemoteBridge::through(client, 45).unwrap();
+    let mut attached = remote.attach().unwrap();
+    remote.interest(everything(None)).unwrap();
+    let sink = slot.current().unwrap();
+    let total = ATTACH_WINDOW as usize * 4;
+    let consumer = std::thread::spawn(move || {
+        let mut taken = 0;
+        while taken < total {
+            match attached.next_blocking(|| false) {
+                Next::Frame(frame) => {
+                    assert_eq!(frame.expect("decodes").seq, taken as u64 + 1);
+                    taken += 1;
+                }
+                other => panic!("the attachment ended early: {other:?}"),
+            }
+        }
+        taken
+    });
+    let (done, finished) = std::sync::mpsc::channel();
+    // Runs on the runtime's only worker and blocks it until every push found
+    // credit, as a pane runtime input handler recording on a worker does.
+    drop(switchy_async::task::spawn(async move {
+        let session = switchy_uuid::Uuid::new_v4();
+        for index in 0..total {
+            let (kind, payload, meta) = output(session, u8::try_from(index % 251).unwrap());
+            sink.0.record(kind, payload, meta);
+        }
+        let _ = done.send(());
+    }));
+    finished
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the producer on the only worker got its credit back");
+    assert_eq!(consumer.join().unwrap(), total);
+    host.unbind_scope(45);
 }
