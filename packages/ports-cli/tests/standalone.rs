@@ -54,9 +54,10 @@ fn serve_body(listener: TcpListener, body: &'static str) {
 }
 
 /// `GET /` for `host` through the gateway on `port`, retried until it
-/// answers `expected` or ten seconds pass; the last response.
+/// answers `expected` or thirty seconds pass (a loaded machine starts the
+/// apps slowly); the last response.
 fn get_until(port: u16, host: &str, expected: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let response = TcpStream::connect(("127.0.0.1", port))
             .and_then(|mut stream| {
@@ -85,13 +86,17 @@ fn apps_started_with_run_or_exposed_are_reached_by_name() {
         free_port()
     ));
     let gateway = free_port();
+    std::fs::create_dir_all(&state).unwrap();
+    let log_path = state.join("serve.log");
     let _serve = Running(
         bmux_ports(&state)
             .args(["serve", "--port", &gateway.to_string()])
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(&log_path).unwrap())
             .spawn()
             .unwrap(),
     );
+    // What `serve` said, for failures.
+    let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
 
     // An app that takes its port from PORT, as dev servers do.
     let _app = Running(
@@ -118,7 +123,7 @@ fn apps_started_with_run_or_exposed_are_reached_by_name() {
         // No python3 here to serve from: the exposed app below still runs.
         eprintln!("skipped the run app: no python3");
     } else {
-        assert!(response.contains(" 200 OK"), "{response}");
+        assert!(response.contains(" 200 OK"), "{response}\nserve: {}", log());
     }
 
     let docs = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -130,7 +135,11 @@ fn apps_started_with_run_or_exposed_are_reached_by_name() {
         .unwrap();
     assert!(exposed.status.success(), "{exposed:?}");
     let response = get_until(gateway, "docs.localhost", "the docs");
-    assert!(response.ends_with("the docs"), "{response}");
+    assert!(
+        response.ends_with("the docs"),
+        "{response}\nserve: {}",
+        log()
+    );
     let listed = bmux_ports(&state).arg("list").output().unwrap();
     assert!(
         String::from_utf8_lossy(&listed.stdout).contains("docs"),
@@ -138,14 +147,18 @@ fn apps_started_with_run_or_exposed_are_reached_by_name() {
     );
 
     let missing = get_until(gateway, "nothing.localhost", "404");
-    assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+    assert!(
+        missing.starts_with("HTTP/1.1 404"),
+        "{missing}\nserve: {}",
+        log()
+    );
     let unexposed = bmux_ports(&state)
         .args(["unexpose", "docs"])
         .output()
         .unwrap();
     assert!(unexposed.status.success(), "{unexposed:?}");
     let gone = get_until(gateway, "docs.localhost", "404");
-    assert!(gone.starts_with("HTTP/1.1 404"), "{gone}");
+    assert!(gone.starts_with("HTTP/1.1 404"), "{gone}\nserve: {}", log());
 
     // The CA `serve` made is where `trust --print` says.
     let trust = bmux_ports(&state)
