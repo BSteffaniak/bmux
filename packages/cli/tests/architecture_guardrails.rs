@@ -1813,10 +1813,9 @@ fn server_does_not_define_snapshot_schema() {
     );
 }
 
-/// Verify that the snapshot plugin + plugin-api crates exist,
-/// export the expected file format + offline utility, and that the
-/// plugin impl registers `SnapshotOrchestratorHandle` into the
-/// plugin state registry so server can dispatch through it.
+/// Verify that the snapshot plugin + plugin-api crates exist, export
+/// the expected file format + offline utility, and that the plugin reads
+/// its participants through its own extension point.
 #[test]
 fn snapshot_plugin_exists() {
     let api_dir =
@@ -1865,11 +1864,14 @@ fn snapshot_plugin_exists() {
         "plugins/snapshot-plugin/src/lib.rs must export a \
          `SnapshotPlugin` type implementing `Plugin`",
     );
+    // Participants are read from the plugin's own extension point, in
+    // either packaging mode; the server never reaches the orchestrator.
     assert!(
-        plugin_lib.contains("register::<SnapshotOrchestratorHandle>"),
-        "plugins/snapshot-plugin/src/lib.rs must register a \
-         `SnapshotOrchestratorHandle` into the plugin state registry \
-         on `activate` so server + other plugins dispatch through it",
+        plugin_lib.contains("owned_extensions::take")
+            && !plugin_lib.contains("register::<SnapshotOrchestratorHandle>"),
+        "plugins/snapshot-plugin/src/lib.rs must read its participants \
+         through its owned extension point port and never register an \
+         orchestrator handle for the server",
     );
 
     let orchestrator_src = include_str!("../../../plugins/snapshot-plugin/src/orchestrator.rs");
@@ -1877,11 +1879,6 @@ fn snapshot_plugin_exists() {
         orchestrator_src.contains("pub struct BmuxSnapshotOrchestrator"),
         "plugins/snapshot-plugin/src/orchestrator.rs must export the \
          concrete `BmuxSnapshotOrchestrator`",
-    );
-    assert!(
-        orchestrator_src.contains("impl SnapshotOrchestrator for BmuxSnapshotOrchestrator"),
-        "plugins/snapshot-plugin/src/orchestrator.rs must implement \
-         `SnapshotOrchestrator` for the concrete orchestrator type",
     );
 
     // CLI bootstrap must register the config before plugin activation.

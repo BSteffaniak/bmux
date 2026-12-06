@@ -27,6 +27,7 @@ pub mod declaration {
 mod cli;
 mod managed_catalog;
 mod orchestrator;
+mod participant;
 mod participants;
 mod portable;
 pub use portable::portable_participant;
@@ -47,8 +48,7 @@ use bmux_snapshot_plugin_api::snapshot_participant_types_v1::{
 };
 use bmux_snapshot_plugin_api::{SnapshotPluginConfig, snapshot_types};
 use bmux_snapshot_runtime::{
-    SnapshotDirtyFlagHandle, SnapshotOrchestratorError, SnapshotOrchestratorHandle,
-    StatefulPluginRegistry,
+    SnapshotDirtyFlagHandle, SnapshotOrchestratorError, StatefulPluginRegistry,
 };
 use declaration::provides::{
     snapshot_changes_v1, snapshot_commands, snapshot_participant_commands_v1,
@@ -269,10 +269,14 @@ impl Plugin for SnapshotPlugin {
                 "snapshot runtime already activated",
             ));
         }
+        // This plugin's own participant point, in either packaging mode.
+        let contributions = bmux_plugin::owned_extensions::take(cx.capabilities());
         if self.bound {
             let runtime = self.runtime.clone();
-            let orchestrator =
-                author::blocking("snapshot-activate", move || activate_bound(&runtime)).await??;
+            let orchestrator = author::blocking("snapshot-activate", move || {
+                activate_bound(&runtime, contributions)
+            })
+            .await??;
             *slot_mut(&self.orchestrator)? = Some(Arc::clone(&orchestrator));
             start_debounce(&orchestrator)?;
             return Ok(());
@@ -288,7 +292,7 @@ impl Plugin for SnapshotPlugin {
         *slot_mut(&self.activated_states)? = Some(Arc::clone(&states));
         let progress = self.runtime.progress.clone();
         let orchestrator = author::blocking("snapshot-activate", move || {
-            build_orchestrator(&states, config, None, progress).map(Arc::new)
+            build_orchestrator(&states, config, None, progress, contributions).map(Arc::new)
         })
         .await??;
         *slot_mut(&self.orchestrator)? = Some(Arc::clone(&orchestrator));
@@ -309,12 +313,11 @@ impl Plugin for SnapshotPlugin {
     }
 }
 
-/// Hold `admission` open while `work` runs on the blocking pool: the
-/// participant restore (or quiesce) window of a host lifecycle step.
-async fn admitted<T: Send + 'static>(
-    name: &str,
+/// Hold `admission` open while `work` runs: the participant restore (or
+/// quiesce) window of a host lifecycle step.
+async fn admitted<T>(
     admission: &Arc<RwLock<bool>>,
-    work: impl FnOnce() -> T + Send + 'static,
+    work: impl std::future::Future<Output = T>,
 ) -> author::Result<T> {
     let set = |open: bool| {
         admission
@@ -323,11 +326,11 @@ async fn admitted<T: Send + 'static>(
             .map_err(|_| author::Error::failed("snapshot participant admission poisoned"))
     };
     set(true)?;
-    let result = author::blocking(name, work).await;
+    let result = work.await;
     // Closing takes the write lock: it drains participant calls admitted in
     // the window before the step reports done.
     set(false)?;
-    result
+    Ok(result)
 }
 
 impl lifecycle::Behavior for SnapshotPlugin {
@@ -339,9 +342,8 @@ impl lifecycle::Behavior for SnapshotPlugin {
             return Ok(());
         };
         let restored = admitted(
-            "snapshot-restore",
             &self.runtime.participant_restore_admitted,
-            move || orchestrator.restore_if_present_blocking(),
+            orchestrator.restore_if_present(),
         )
         .await?;
         match restored {
@@ -372,9 +374,8 @@ impl lifecycle::Behavior for SnapshotPlugin {
             .map_err(author::Error::failed)?;
         let writes_allowed = orchestrator.writes_allowed().unwrap_or(false);
         let finalized = admitted(
-            "snapshot-finalize",
             &self.runtime.participant_quiesce_admitted,
-            move || bmux_snapshot_runtime::SnapshotOrchestrator::finalize(orchestrator.as_ref()),
+            orchestrator.finalize(),
         )
         .await?;
         match finalized {
@@ -392,13 +393,9 @@ impl lifecycle::Behavior for SnapshotPlugin {
 /// Activate under explicit host ports: register the orchestrator handle.
 fn activate_bound(
     runtime: &SnapshotRuntime,
+    contributions: Option<bmux_plugin::owned_extensions::OwnedExtensions>,
 ) -> std::result::Result<Arc<BmuxSnapshotOrchestrator>, PluginCommandError> {
     let registry = &runtime.state;
-    if registry.get::<SnapshotOrchestratorHandle>().is_some() {
-        return Err(PluginCommandError::unavailable(
-            "snapshot authority already registered in this host",
-        ));
-    }
     // Pull the CLI-registered config if present; otherwise activate
     // in disabled mode (orchestrator ops return Ok(None) / Disabled).
     let config: Option<SnapshotPluginConfig> = registry
@@ -415,10 +412,8 @@ fn activate_bound(
         config,
         runtime.managed_target.as_ref(),
         runtime.progress.clone(),
+        contributions,
     )?);
-    let handle = SnapshotOrchestratorHandle::from_shared(Arc::clone(&orchestrator));
-    let handle_entry = Arc::new(RwLock::new(handle));
-    registry.register::<SnapshotOrchestratorHandle>(&handle_entry);
     Ok(orchestrator)
 }
 
@@ -429,6 +424,7 @@ fn build_orchestrator(
     config: Option<SnapshotPluginConfig>,
     managed_target: Option<&(String, String)>,
     progress: bmux_plugin_runtime::shutdown_progress::ShutdownProgress,
+    contributions: Option<bmux_plugin::owned_extensions::OwnedExtensions>,
 ) -> std::result::Result<BmuxSnapshotOrchestrator, PluginCommandError> {
     // Ensure a shared dirty flag exists and is registered so every
     // server mutation site can flip it without needing to look the
@@ -477,6 +473,7 @@ fn build_orchestrator(
     )
     .with_debounce_ms(debounce_ms.map(|ms| if ms == 0 { DEFAULT_DEBOUNCE_MS } else { ms }))
     .with_managed_catalog(managed_catalog)
+    .with_contributions(contributions)
     .with_progress(progress))
 }
 
@@ -506,10 +503,7 @@ impl snapshot_state::v1::SnapshotState for SnapshotPlugin {
             Ok(orchestrator) => orchestrator,
             Err(error) => return Ok(Err(error)),
         };
-        let report = on_blocking_pool("snapshot-status", move || {
-            bmux_snapshot_runtime::SnapshotOrchestrator::status(orchestrator.as_ref())
-        })
-        .await?;
+        let report = on_blocking_pool("snapshot-status", move || orchestrator.status()).await?;
         Ok(Ok(snapshot_types::SnapshotStatusPayload {
             enabled: report.enabled,
             path: report.path,
@@ -529,8 +523,7 @@ impl snapshot_state::v1::SnapshotState for SnapshotPlugin {
             Ok(orchestrator) => orchestrator,
             Err(error) => return Ok(Err(error)),
         };
-        let report =
-            on_blocking_pool("snapshot-dry-run", move || orchestrator.dry_run_blocking()).await?;
+        let report = orchestrator.dry_run().await;
         Ok(report
             .map(|report| snapshot_types::SnapshotDryRunResult {
                 ok: report.ok,
@@ -550,8 +543,7 @@ impl snapshot_commands::v1::SnapshotCommands for SnapshotPlugin {
             Ok(orchestrator) => orchestrator,
             Err(error) => return Ok(Err(error)),
         };
-        let saved =
-            on_blocking_pool("snapshot-save", move || orchestrator.save_now_blocking()).await?;
+        let saved = orchestrator.save_now().await;
         Ok(saved
             .map(|path| snapshot_types::SnapshotSaveResult {
                 path: path.map(|p| p.display().to_string()),
@@ -569,10 +561,7 @@ impl snapshot_commands::v1::SnapshotCommands for SnapshotPlugin {
             Ok(orchestrator) => orchestrator,
             Err(error) => return Ok(Err(error)),
         };
-        let summary = on_blocking_pool("snapshot-restore", move || {
-            orchestrator.restore_apply_blocking()
-        })
-        .await?;
+        let summary = orchestrator.restore_apply().await;
         Ok(summary
             .map(|summary| snapshot_types::SnapshotApplySummary {
                 restored_plugins: summary.restored_plugins as u64,
@@ -750,17 +739,7 @@ fn start_debounce(
             if dirty_flag.take_dirty_after_debounce(debounce_ms).is_none() {
                 continue;
             }
-            let saving = Arc::clone(&orchestrator);
-            let saved = rt::spawn_blocking_named("snapshot-debounce-flush", move || {
-                saving.save_now_blocking()
-            })
-            .await;
-            let failure = match saved {
-                Ok(Ok(_)) => None,
-                Ok(Err(error)) => Some(error.to_string()),
-                Err(error) => Some(error.to_string()),
-            };
-            if let Some(error) = failure {
+            if let Err(error) = orchestrator.save_now().await {
                 dirty_flag.mark_dirty();
                 warn!("snapshot debounce flush failed: {error}");
             }

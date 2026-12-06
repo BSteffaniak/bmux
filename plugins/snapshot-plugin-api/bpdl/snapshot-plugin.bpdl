@@ -97,6 +97,30 @@ interface snapshot-changes-v1 {
     command mark-dirty() -> unit;
 }
 
+/// A plugin whose state the snapshot plugin saves and restores, in either
+/// packaging mode. The snapshot plugin owns this point: it reads every
+/// contribution, saves each listed participant's payload as one section of
+/// the combined snapshot, and restores sections in dependency order, after
+/// validating them. Payloads are versioned by their owner.
+extension-point participant version 1 {
+    data {
+        /// The participant ids this plugin answers for, in order.
+        participants: list<string>,
+    }
+    interface {
+        /// Participants that must be restored before `participant_id`.
+        query restore-dependencies(participant_id: string) -> list<string>;
+        /// Capture `participant_id`'s current state.
+        query snapshot(participant_id: string) -> snapshot-participant-types-v1.participant-snapshot;
+        /// Check a saved payload without applying it.
+        query validate(snapshot: snapshot-participant-types-v1.participant-snapshot) -> unit;
+        /// Replace the participant's state with a saved payload.
+        command restore(snapshot: snapshot-participant-types-v1.participant-snapshot) -> unit;
+        /// Settle state before the final snapshot at host shutdown.
+        command quiesce(participant_id: string) -> unit;
+    }
+}
+
 /// What `bmux.snapshot` provides to and requires from the host and other plugins.
 world snapshot {
     provide snapshot-participant-state-v1;

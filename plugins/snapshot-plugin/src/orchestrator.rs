@@ -1,22 +1,27 @@
-//! Concrete `SnapshotOrchestrator` implementation.
+//! The snapshot orchestrator.
 //!
-//! Iterates the `StatefulPluginRegistry` to build/restore a
-//! `CombinedSnapshotEnvelope`, writes it to the configured path with
-//! an atomic rename-on-write pattern, and maintains a status record
-//! the `status()` method returns.
+//! Saves one section per participant into a `CombinedSnapshotEnvelope`,
+//! written to the configured path with an atomic replace (or into the
+//! managed catalog), restores sections in dependency order, and keeps the
+//! status record `status()` reports. Participants are the contributions to
+//! this plugin's own participant extension point, in either packaging
+//! mode, and the in-process `StatefulPluginRegistry` handles (until every
+//! participant has moved onto the point); see [`crate::participant`].
+//! Participant calls and durable file IO run on the host's blocking pool.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use bmux_plugin_sdk::{StatefulPluginError, StatefulPluginSnapshot};
+use bmux_plugin::owned_extensions::OwnedExtensions;
+use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant_point;
 use bmux_snapshot_runtime::{
-    DryRunReport, RestoreSummary, SnapshotDirtyFlag, SnapshotOrchestrator,
-    SnapshotOrchestratorError, SnapshotOrchestratorResult, SnapshotStatusReport,
-    StatefulPluginRegistry,
+    DryRunReport, RestoreSummary, SnapshotDirtyFlag, SnapshotOrchestratorError,
+    SnapshotOrchestratorResult, SnapshotStatusReport, StatefulPluginRegistry,
 };
 use switchy_log::warn;
 
+use crate::participant::Participant;
 use bmux_snapshot_plugin_api::envelope::{CombinedSnapshotEnvelope, SectionV1};
 
 /// The debounce-flush loop: its stop signal and its task.
@@ -41,22 +46,41 @@ struct Status {
 #[cfg(test)]
 pub(crate) const DEFAULT_SNAPSHOT_FILENAME: &str = "bmux-snapshot-v1.json";
 
-/// The concrete orchestrator implementation. Holds:
+/// Run synchronous work (durable file IO) on the host's blocking pool.
+async fn on_pool<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce() -> SnapshotOrchestratorResult<T> + Send + 'static,
+) -> SnapshotOrchestratorResult<T> {
+    bmux_plugin_sdk::author::blocking(name, work)
+        .await
+        .map_err(|error| SnapshotOrchestratorError::Other(error.message))?
+}
+
+fn participant_error(id: &str, details: String) -> SnapshotOrchestratorError {
+    SnapshotOrchestratorError::Participant {
+        plugin: id.to_owned(),
+        details,
+    }
+}
+
+/// The orchestrator. Holds:
 ///
 /// - `path`: snapshot file path (or `None` when persistence is disabled).
-/// - `dirty_flag`: shared dirty flag the server flips on state mutations.
-/// - `stateful_registry`: append-only registry of participants, populated
-///   by each plugin (and the server's pane-runtime) during activate.
+/// - `dirty_flag`: dirty marks from participants, flushed by the debounce.
+/// - `stateful_registry`: in-process participants, populated by plugins
+///   during activation.
+/// - `contributions`: the port to this plugin's own participant point.
 /// - `status`: interior-mutable status record.
 pub struct BmuxSnapshotOrchestrator {
     path: Option<PathBuf>,
     dirty_flag: Arc<SnapshotDirtyFlag>,
     stateful_registry: Arc<RwLock<StatefulPluginRegistry>>,
-    managed_catalog: Option<crate::managed_catalog::ManagedCatalog>,
+    contributions: Option<OwnedExtensions>,
+    managed_catalog: Option<Arc<crate::managed_catalog::ManagedCatalog>>,
     status: Mutex<Status>,
     // Serializes collection and replacement, not just file IO. Once finalized,
     // no writer may observe host teardown state or reopen persistence.
-    finalized: Mutex<bool>,
+    finalized: switchy_async::sync::Mutex<bool>,
     debounce: Mutex<Option<Debounce>>,
     /// Flush window of the debounce loop; `None` runs no loop.
     debounce_ms: Option<u64>,
@@ -88,7 +112,8 @@ impl BmuxSnapshotOrchestrator {
             path,
             dirty_flag,
             stateful_registry,
-            finalized: Mutex::new(false),
+            contributions: None,
+            finalized: switchy_async::sync::Mutex::new(false),
             debounce: Mutex::new(None),
             debounce_ms: None,
             progress: bmux_plugin_runtime::shutdown_progress::ShutdownProgress::default(),
@@ -97,6 +122,14 @@ impl BmuxSnapshotOrchestrator {
                 ..Status::default()
             }),
         }
+    }
+
+    /// Read participants contributed to this plugin's own participant point
+    /// through `port`.
+    #[must_use]
+    pub(crate) fn with_contributions(mut self, port: Option<OwnedExtensions>) -> Self {
+        self.contributions = port;
+        self
     }
 
     /// Run a debounce-flush loop with this window (`None`: no loop).
@@ -154,25 +187,77 @@ impl BmuxSnapshotOrchestrator {
         if let Some(catalog) = &catalog {
             self.path = Some(catalog.path().to_path_buf());
         }
-        self.managed_catalog = catalog;
+        self.managed_catalog = catalog.map(Arc::new);
         self
     }
 
-    /// Synchronous variant of `save_now()` for the debounce-flush
-    /// background thread. Returns the written path (or `None` if
-    /// persistence is disabled) / a `SnapshotOrchestratorError`.
-    pub(crate) fn save_now_blocking(&self) -> SnapshotOrchestratorResult<Option<PathBuf>> {
-        let finalized = self.finalized.lock().map_err(|_| {
-            SnapshotOrchestratorError::Other("snapshot lifecycle lock poisoned".into())
-        })?;
+    /// Every participant: in-process handles in registration order, then
+    /// contributions by plugin, each in its declared order.
+    ///
+    /// # Errors
+    /// The registry is poisoned, the contributions cannot be read, or one
+    /// participant id is registered twice.
+    async fn participants(&self) -> SnapshotOrchestratorResult<Vec<Participant>> {
+        let mut participants: Vec<Participant> = self
+            .stateful_registry
+            .read()
+            .map_err(|_| {
+                SnapshotOrchestratorError::Other("stateful plugin registry lock poisoned".into())
+            })?
+            .as_slice()
+            .iter()
+            .cloned()
+            .map(Participant::Local)
+            .collect();
+        if let Some(port) = &self.contributions {
+            let contributions = port
+                .contributions::<participant_point::Point>()
+                .await
+                .map_err(|error| {
+                    SnapshotOrchestratorError::Other(format!(
+                        "snapshot participants unavailable: {error}"
+                    ))
+                })?;
+            for contribution in contributions {
+                for id in contribution.data.participants {
+                    participants.push(Participant::Contributed {
+                        port: port.clone(),
+                        plugin_id: contribution.plugin_id.clone(),
+                        id,
+                    });
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        if participants
+            .iter()
+            .any(|participant| !seen.insert(participant.id()))
+        {
+            return Err(SnapshotOrchestratorError::Other(
+                "stateful plugin registry contains duplicate participant IDs".into(),
+            ));
+        }
+        Ok(participants)
+    }
+
+    /// Save now unless finalized. Returns the written path (or `None` if
+    /// persistence is disabled or finalized).
+    ///
+    /// # Errors
+    /// Writes are blocked, a participant failed, or the file could not be
+    /// written; the previous file is kept.
+    pub async fn save_now(&self) -> SnapshotOrchestratorResult<Option<PathBuf>> {
+        let finalized = self.finalized.lock().await;
         if *finalized {
             return Ok(None);
         }
-        self.save_locked()
+        let saved = self.save_locked().await;
+        drop(finalized);
+        saved
     }
 
     // Caller holds the lifecycle lock across collection and atomic replacement.
-    fn save_locked(&self) -> SnapshotOrchestratorResult<Option<PathBuf>> {
+    async fn save_locked(&self) -> SnapshotOrchestratorResult<Option<PathBuf>> {
         let Some(path) = self.path.clone() else {
             return Ok(None);
         };
@@ -181,13 +266,15 @@ impl BmuxSnapshotOrchestrator {
                 "snapshot writes are blocked until startup restore completes successfully".into(),
             ));
         }
-        let sections = self.collect_sections()?;
+        let sections = self.collect_sections().await?;
         let envelope = CombinedSnapshotEnvelope::build(sections)?;
-        if let Some(catalog) = &self.managed_catalog {
-            catalog.save(&envelope)?;
-        } else {
-            write_envelope_atomic(&path, &envelope)?;
-        }
+        let catalog = self.managed_catalog.clone();
+        let target = path.clone();
+        on_pool("snapshot-write", move || match catalog {
+            Some(catalog) => catalog.save(&envelope),
+            None => write_envelope_atomic(&target, &envelope),
+        })
+        .await?;
         if let Err(error) = self.progress.advance("snapshot persisted") {
             warn!(%error, "shutdown progress publication failed");
         }
@@ -248,61 +335,55 @@ impl BmuxSnapshotOrchestrator {
         }
     }
 
-    /// Gather one section per registered participant.
-    fn collect_sections(&self) -> SnapshotOrchestratorResult<Vec<SectionV1>> {
-        let registry = self.stateful_registry.read().map_err(|_| {
-            SnapshotOrchestratorError::Other("stateful plugin registry lock poisoned".into())
-        })?;
-        let mut sections = Vec::with_capacity(registry.len());
-        for handle in registry.as_slice() {
-            let payload = handle.as_dyn().snapshot().map_err(|error| {
-                SnapshotOrchestratorError::Participant {
-                    plugin: handle.as_dyn().id().as_str().to_string(),
-                    details: StatefulErrorDisplay(&error).to_string(),
-                }
-            })?;
+    /// Gather one section per participant.
+    async fn collect_sections(&self) -> SnapshotOrchestratorResult<Vec<SectionV1>> {
+        let participants = self.participants().await?;
+        let mut sections = Vec::with_capacity(participants.len());
+        for participant in &participants {
+            let section = participant
+                .snapshot()
+                .await
+                .map_err(|details| participant_error(&participant.id(), details))?;
             if let Err(error) = self.progress.advance("snapshot participant collected") {
                 warn!(%error, "shutdown progress publication failed");
             }
-            sections.push(SectionV1 {
-                id: payload.id.as_str().to_string(),
-                version: payload.version,
-                bytes: payload.bytes,
-            });
+            sections.push(section);
         }
         Ok(sections)
     }
 
     /// Read + validate the on-disk envelope. Does not apply it.
-    fn read_envelope(&self) -> SnapshotOrchestratorResult<Option<CombinedSnapshotEnvelope>> {
-        let Some(path) = self.path.as_ref() else {
+    async fn read_envelope(&self) -> SnapshotOrchestratorResult<Option<CombinedSnapshotEnvelope>> {
+        let Some(path) = self.path.clone() else {
             return Err(SnapshotOrchestratorError::Disabled);
         };
-        if let Some(catalog) = &self.managed_catalog {
-            return catalog.load();
-        }
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                let envelope: CombinedSnapshotEnvelope = serde_json::from_slice(&bytes)
-                    .map_err(|e| SnapshotOrchestratorError::Codec(e.to_string()))?;
-                envelope.validate()?;
-                Ok(Some(envelope))
+        let catalog = self.managed_catalog.clone();
+        on_pool("snapshot-read", move || {
+            if let Some(catalog) = catalog {
+                return catalog.load();
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(SnapshotOrchestratorError::Io(err.to_string())),
-        }
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let envelope: CombinedSnapshotEnvelope = serde_json::from_slice(&bytes)
+                        .map_err(|e| SnapshotOrchestratorError::Codec(e.to_string()))?;
+                    envelope.validate()?;
+                    Ok(Some(envelope))
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(err) => Err(SnapshotOrchestratorError::Io(err.to_string())),
+            }
+        })
+        .await
     }
 
     /// Apply every section of an envelope to its matching participant
     /// by routing on `section.id`. Sections without a matching
     /// participant are logged + skipped.
-    fn apply_envelope(
+    async fn apply_envelope(
         &self,
         envelope: CombinedSnapshotEnvelope,
     ) -> SnapshotOrchestratorResult<RestoreSummary> {
-        let registry = self.stateful_registry.read().map_err(|_| {
-            SnapshotOrchestratorError::Other("stateful plugin registry lock poisoned".into())
-        })?;
+        let participants = self.participants().await?;
         let section_count = envelope.sections.len();
         let mut sections = envelope
             .sections
@@ -310,22 +391,25 @@ impl BmuxSnapshotOrchestrator {
             .map(|section| (section.id.clone(), section))
             .collect::<BTreeMap<_, _>>();
         let available_section_ids = sections.keys().cloned().collect::<BTreeSet<_>>();
-        let registered = registry
-            .as_slice()
-            .iter()
-            .map(|handle| (handle.as_dyn().id().as_str().to_string(), handle))
-            .collect::<BTreeMap<_, _>>();
         if sections.len() != section_count {
             return Err(SnapshotOrchestratorError::Other(
                 "snapshot envelope contains duplicate section IDs".into(),
             ));
         }
-        if registered.len() != registry.len() {
-            return Err(SnapshotOrchestratorError::Other(
-                "stateful plugin registry contains duplicate participant IDs".into(),
-            ));
+        let registered = participants
+            .iter()
+            .map(|participant| (participant.id(), participant))
+            .collect::<BTreeMap<_, _>>();
+        let mut dependencies = BTreeMap::new();
+        for (id, participant) in &registered {
+            let mut wanted = participant
+                .dependencies()
+                .await
+                .map_err(|details| participant_error(id, details))?;
+            wanted.sort();
+            dependencies.insert(id.clone(), wanted);
         }
-        let restore_order = restore_order(&registered)?;
+        let restore_order = restore_order(&dependencies)?;
         let mut restored_ids = BTreeSet::new();
         let mut failed_ids = BTreeSet::new();
         let mut restored = 0usize;
@@ -341,13 +425,7 @@ impl BmuxSnapshotOrchestrator {
                 continue;
             }
             let participant = registered[&id];
-            let dependencies = participant
-                .as_dyn()
-                .restore_dependencies()
-                .into_iter()
-                .map(|dependency| dependency.as_str().to_string())
-                .collect::<Vec<_>>();
-            let unavailable = dependencies.iter().find(|dependency| {
+            let unavailable = dependencies[&id].iter().find(|dependency| {
                 !registered.contains_key(*dependency)
                     || !available_section_ids.contains(*dependency)
                     || failed_ids.contains(*dependency)
@@ -362,12 +440,7 @@ impl BmuxSnapshotOrchestrator {
             let Some(section) = sections.remove(&id) else {
                 continue;
             };
-            let payload = StatefulPluginSnapshot::new(
-                participant.as_dyn().id(),
-                section.version,
-                section.bytes,
-            );
-            match participant.as_dyn().restore_snapshot(payload) {
+            match participant.restore(section).await {
                 Ok(()) => {
                     restored += 1;
                     restored_ids.insert(id);
@@ -375,11 +448,7 @@ impl BmuxSnapshotOrchestrator {
                 Err(err) => {
                     failed += 1;
                     failed_ids.insert(id.clone());
-                    warn!(
-                        "stateful plugin restore failed for '{}': {}",
-                        id,
-                        StatefulErrorDisplay(&err)
-                    );
+                    warn!("stateful plugin restore failed for '{id}': {err}");
                 }
             }
         }
@@ -393,12 +462,14 @@ impl BmuxSnapshotOrchestrator {
     }
 }
 
+/// Dependencies before dependents; ties in id order. Dependencies on
+/// unregistered participants are ignored here (restore skips the dependent).
 fn restore_order(
-    registered: &BTreeMap<String, &bmux_plugin_sdk::StatefulPluginHandle>,
+    dependencies: &BTreeMap<String, Vec<String>>,
 ) -> SnapshotOrchestratorResult<Vec<String>> {
     fn visit(
         id: &str,
-        registered: &BTreeMap<String, &bmux_plugin_sdk::StatefulPluginHandle>,
+        dependencies: &BTreeMap<String, Vec<String>>,
         visiting: &mut BTreeSet<String>,
         visited: &mut BTreeSet<String>,
         ordered: &mut Vec<String>,
@@ -411,17 +482,10 @@ fn restore_order(
                 "stateful restore dependency cycle includes '{id}'"
             )));
         }
-        if let Some(participant) = registered.get(id) {
-            let mut dependencies = participant
-                .as_dyn()
-                .restore_dependencies()
-                .into_iter()
-                .map(|dependency| dependency.as_str().to_string())
-                .collect::<Vec<_>>();
-            dependencies.sort();
-            for dependency in dependencies {
-                if registered.contains_key(&dependency) {
-                    visit(&dependency, registered, visiting, visited, ordered)?;
+        if let Some(wanted) = dependencies.get(id) {
+            for dependency in wanted {
+                if dependencies.contains_key(dependency) {
+                    visit(dependency, dependencies, visiting, visited, ordered)?;
                 }
             }
         }
@@ -433,22 +497,26 @@ fn restore_order(
 
     let mut visiting = BTreeSet::new();
     let mut visited = BTreeSet::new();
-    let mut ordered = Vec::with_capacity(registered.len());
-    for id in registered.keys() {
-        visit(id, registered, &mut visiting, &mut visited, &mut ordered)?;
+    let mut ordered = Vec::with_capacity(dependencies.len());
+    for id in dependencies.keys() {
+        visit(id, dependencies, &mut visiting, &mut visited, &mut ordered)?;
     }
     Ok(ordered)
 }
 
 impl BmuxSnapshotOrchestrator {
-    pub(crate) fn restore_if_present_blocking(
-        &self,
-    ) -> SnapshotOrchestratorResult<Option<RestoreSummary>> {
+    /// Restore from the on-disk snapshot if one exists, once per instance.
+    /// `Ok(None)` when persistence is disabled or nothing is saved.
+    ///
+    /// # Errors
+    /// File-level failures, or participant failures; either keeps writes
+    /// blocked so partial state cannot replace the source snapshot.
+    pub async fn restore_if_present(&self) -> SnapshotOrchestratorResult<Option<RestoreSummary>> {
         if self.path.is_none() {
             return Ok(None);
         }
         self.begin_restore()?;
-        let envelope = match self.read_envelope() {
+        let envelope = match self.read_envelope().await {
             Ok(Some(envelope)) => envelope,
             Ok(None) => {
                 self.status
@@ -464,7 +532,7 @@ impl BmuxSnapshotOrchestrator {
                 return Err(error);
             }
         };
-        let summary = match self.apply_envelope(envelope) {
+        let summary = match self.apply_envelope(envelope).await {
             Ok(summary) => summary,
             Err(error) => {
                 self.record_restore_error(&error);
@@ -474,38 +542,38 @@ impl BmuxSnapshotOrchestrator {
         self.record_restore_result(summary)?;
         Ok(Some(summary))
     }
-    pub(crate) fn dry_run_blocking(&self) -> SnapshotOrchestratorResult<DryRunReport> {
+
+    /// Decode the saved snapshot and validate each section with its
+    /// participant, without applying anything.
+    ///
+    /// # Errors
+    /// Persistence is disabled, the file is unreadable, or a participant
+    /// rejects its section.
+    pub async fn dry_run(&self) -> SnapshotOrchestratorResult<DryRunReport> {
         if self.path.is_none() {
             return Err(SnapshotOrchestratorError::Disabled);
         }
-        match self.read_envelope()? {
+        let discovery = |catalog: &Option<Arc<crate::managed_catalog::ManagedCatalog>>| {
+            let catalog = catalog.clone();
+            on_pool("snapshot-discovery", move || {
+                catalog.map_or_else(|| Ok(None), |catalog| catalog.discovery().map(Some))
+            })
+        };
+        match self.read_envelope().await? {
             Some(envelope) => {
-                let registry = self.stateful_registry.read().map_err(|_| {
-                    SnapshotOrchestratorError::Other(
-                        "stateful plugin registry lock poisoned".into(),
-                    )
-                })?;
+                let participants = self.participants().await?;
                 let mut validated = 0usize;
                 for section in &envelope.sections {
-                    let Some(participant) = registry
-                        .as_slice()
+                    let Some(participant) = participants
                         .iter()
-                        .find(|handle| handle.as_dyn().id().as_str() == section.id)
+                        .find(|participant| participant.id() == section.id)
                     else {
                         continue;
                     };
-                    let payload = StatefulPluginSnapshot::new(
-                        participant.as_dyn().id(),
-                        section.version,
-                        section.bytes.clone(),
-                    );
                     participant
-                        .as_dyn()
-                        .validate_snapshot(&payload)
-                        .map_err(|error| SnapshotOrchestratorError::Participant {
-                            plugin: section.id.clone(),
-                            details: StatefulErrorDisplay(&error).to_string(),
-                        })?;
+                        .validate(section)
+                        .await
+                        .map_err(|details| participant_error(&section.id, details))?;
                     validated += 1;
                 }
                 let section_count = envelope.sections.len();
@@ -515,34 +583,34 @@ impl BmuxSnapshotOrchestrator {
                     .map(|s| s.id.clone())
                     .collect::<Vec<_>>()
                     .join(", ");
+                let discovered = discovery(&self.managed_catalog).await?;
                 Ok(DryRunReport {
                     ok: true,
                     message: format!(
                         "{section_count} sections, {validated} registered payloads validated: [{ids}]{}",
-                        if let Some(catalog) = &self.managed_catalog {
-                            format!("; {}", catalog.discovery()?)
-                        } else {
-                            String::new()
-                        },
+                        discovered.map_or_else(String::new, |discovery| format!("; {discovery}")),
                     ),
                 })
             }
             None => Ok(DryRunReport {
                 ok: false,
-                message: if let Some(catalog) = &self.managed_catalog {
-                    catalog.discovery()?
-                } else {
-                    "no snapshot file on disk".into()
-                },
+                message: discovery(&self.managed_catalog)
+                    .await?
+                    .unwrap_or_else(|| "no snapshot file on disk".into()),
             }),
         }
     }
-    pub(crate) fn restore_apply_blocking(&self) -> SnapshotOrchestratorResult<RestoreSummary> {
+
+    /// Apply the saved snapshot as a replace of each participant's state.
+    ///
+    /// # Errors
+    /// As [`Self::restore_if_present`]; persistence disabled is an error.
+    pub async fn restore_apply(&self) -> SnapshotOrchestratorResult<RestoreSummary> {
         if self.path.is_none() {
             return Err(SnapshotOrchestratorError::Disabled);
         }
         // Restoration replaces each participant's state rather than merging it.
-        let envelope = match self.read_envelope() {
+        let envelope = match self.read_envelope().await {
             Ok(Some(envelope)) => envelope,
             Ok(None) => return Ok(RestoreSummary::default()),
             Err(error) => {
@@ -550,7 +618,7 @@ impl BmuxSnapshotOrchestrator {
                 return Err(error);
             }
         };
-        let summary = match self.apply_envelope(envelope) {
+        let summary = match self.apply_envelope(envelope).await {
             Ok(summary) => summary,
             Err(error) => {
                 self.record_restore_error(&error);
@@ -560,67 +628,39 @@ impl BmuxSnapshotOrchestrator {
         self.record_restore_result(summary)?;
         Ok(summary)
     }
-}
 
-impl SnapshotOrchestrator for BmuxSnapshotOrchestrator {
-    fn finalize(&self) -> SnapshotOrchestratorResult<Option<PathBuf>> {
-        let mut finalized = self.finalized.lock().map_err(|_| {
-            SnapshotOrchestratorError::Other("snapshot lifecycle lock poisoned".into())
-        })?;
+    /// Save the final state and permanently stop writes. Waits for an
+    /// in-flight save and prevents later ones, even if this save fails.
+    ///
+    /// # Errors
+    /// A participant could not quiesce or the final save failed.
+    pub async fn finalize(&self) -> SnapshotOrchestratorResult<Option<PathBuf>> {
+        let mut finalized = self.finalized.lock().await;
         if *finalized {
             return Ok(None);
         }
         // Seal even on failure: teardown must never replace the last good file.
         *finalized = true;
-        {
-            let registry = self.stateful_registry.read().map_err(|_| {
-                SnapshotOrchestratorError::Other("stateful registry lock poisoned".into())
-            })?;
-            for handle in registry.as_slice() {
-                handle.as_dyn().prepare_final_snapshot().map_err(|error| {
-                    SnapshotOrchestratorError::Participant {
-                        plugin: handle.as_dyn().id().as_str().to_string(),
-                        details: StatefulErrorDisplay(&error).to_string(),
-                    }
-                })?;
-                if let Err(error) = self.progress.advance("snapshot participant prepared") {
-                    warn!(%error, "shutdown progress publication failed");
-                }
+        for participant in &self.participants().await? {
+            participant
+                .quiesce()
+                .await
+                .map_err(|details| participant_error(&participant.id(), details))?;
+            if let Err(error) = self.progress.advance("snapshot participant prepared") {
+                warn!(%error, "shutdown progress publication failed");
             }
         }
-        self.save_locked()
-    }
-    fn restore_if_present(
-        &self,
-    ) -> impl std::future::Future<Output = SnapshotOrchestratorResult<Option<RestoreSummary>>> {
-        std::future::poll_fn(move |_| std::task::Poll::Ready(self.restore_if_present_blocking()))
+        let saved = self.save_locked().await;
+        drop(finalized);
+        saved
     }
 
-    fn save_now(
-        &self,
-    ) -> impl std::future::Future<Output = SnapshotOrchestratorResult<Option<PathBuf>>> {
-        std::future::poll_fn(move |_| std::task::Poll::Ready(self.save_now_blocking()))
-    }
-
-    fn dry_run(
-        &self,
-    ) -> impl std::future::Future<Output = SnapshotOrchestratorResult<DryRunReport>> {
-        std::future::poll_fn(move |_| std::task::Poll::Ready(self.dry_run_blocking()))
-    }
-
-    fn restore_apply(
-        &self,
-    ) -> impl std::future::Future<Output = SnapshotOrchestratorResult<RestoreSummary>> {
-        std::future::poll_fn(move |_| std::task::Poll::Ready(self.restore_apply_blocking()))
-    }
-
-    fn status(&self) -> SnapshotStatusReport {
+    /// The status record, with the saved file's presence (file IO: call it
+    /// on the blocking pool).
+    pub fn status(&self) -> SnapshotStatusReport {
         let enabled = self.path.is_some();
         let path_display = self.path.as_ref().map(|p| p.display().to_string());
-        let managed_observation = self
-            .managed_catalog
-            .as_ref()
-            .map(crate::managed_catalog::ManagedCatalog::load);
+        let managed_observation = self.managed_catalog.as_ref().map(|catalog| catalog.load());
         let snapshot_exists = if let Some(observation) = &managed_observation {
             observation.as_ref().is_ok_and(Option::is_some)
         } else {
@@ -684,17 +724,6 @@ fn epoch_millis_now() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Small wrapper that renders a `StatefulPluginError` without pulling
-/// its full `Display` impl into the warn! format string (we want the
-/// verbose form).
-struct StatefulErrorDisplay<'a>(&'a StatefulPluginError);
-
-impl core::fmt::Display for StatefulErrorDisplay<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{BmuxSnapshotOrchestrator, DEFAULT_SNAPSHOT_FILENAME};
@@ -702,7 +731,7 @@ mod tests {
         PluginEventKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
         StatefulPluginResult, StatefulPluginSnapshot,
     };
-    use bmux_snapshot_runtime::{SnapshotDirtyFlag, SnapshotOrchestrator, StatefulPluginRegistry};
+    use bmux_snapshot_runtime::{SnapshotDirtyFlag, StatefulPluginRegistry};
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex, RwLock};
 
@@ -731,8 +760,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn managed_restore_keeps_shared_durable_layout_authority() {
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn managed_restore_keeps_shared_durable_layout_authority() {
         let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let restored = Arc::new(Mutex::new(Vec::new()));
         let workspace = PluginEventKind::from_static("bmux.workspaces/catalog");
@@ -772,14 +801,14 @@ mod tests {
             .collect();
         let envelope =
             bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope::build(sections).unwrap();
-        let summary = orchestrator.apply_envelope(envelope).unwrap();
+        let summary = orchestrator.apply_envelope(envelope).await.unwrap();
         assert_eq!(summary.restored_plugins, 1);
         assert_eq!(summary.failed_plugins, 0);
         assert_eq!(*restored.lock().unwrap(), vec![runtime.to_string()]);
     }
 
-    #[test]
-    fn shuffled_envelope_restores_dependencies_first() {
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shuffled_envelope_restores_dependencies_first() {
         let restored = Arc::new(Mutex::new(Vec::new()));
         let session_id = PluginEventKind::from_static("test/session-state");
         let pane_id = PluginEventKind::from_static("test/pane-state");
@@ -812,7 +841,7 @@ mod tests {
             },
         ])
         .unwrap();
-        let summary = orchestrator.apply_envelope(envelope).unwrap();
+        let summary = orchestrator.apply_envelope(envelope).await.unwrap();
         assert_eq!(summary.restored_plugins, 2);
         assert_eq!(summary.failed_plugins, 0);
         assert_eq!(
@@ -823,49 +852,23 @@ mod tests {
 
     #[test]
     fn restore_order_honors_dependencies_over_registration_order() {
-        let restored = Arc::new(Mutex::new(Vec::new()));
-        let session_id = PluginEventKind::from_static("test/sessions");
-        let pane_id = PluginEventKind::from_static("test/panes");
-        let session = StatefulPluginHandle::new(OrderedParticipant {
-            id: session_id.clone(),
-            dependencies: Vec::new(),
-            restored: Arc::clone(&restored),
-        });
-        let pane = StatefulPluginHandle::new(OrderedParticipant {
-            id: pane_id.clone(),
-            dependencies: vec![session_id],
-            restored,
-        });
-        let registered = BTreeMap::from([
-            (pane_id.to_string(), &pane),
-            (session.as_dyn().id().to_string(), &session),
+        let dependencies = BTreeMap::from([
+            ("test/panes".to_owned(), vec!["test/sessions".to_owned()]),
+            ("test/sessions".to_owned(), Vec::new()),
         ]);
         assert_eq!(
-            super::restore_order(&registered).unwrap(),
-            vec![session.as_dyn().id().to_string(), pane_id.to_string()]
+            super::restore_order(&dependencies).unwrap(),
+            vec!["test/sessions".to_owned(), "test/panes".to_owned()]
         );
     }
 
     #[test]
     fn restore_order_rejects_dependency_cycles() {
-        let restored = Arc::new(Mutex::new(Vec::new()));
-        let first_id = PluginEventKind::from_static("test/first");
-        let second_id = PluginEventKind::from_static("test/second");
-        let first = StatefulPluginHandle::new(OrderedParticipant {
-            id: first_id.clone(),
-            dependencies: vec![second_id.clone()],
-            restored: Arc::clone(&restored),
-        });
-        let second = StatefulPluginHandle::new(OrderedParticipant {
-            id: second_id.clone(),
-            dependencies: vec![first_id.clone()],
-            restored,
-        });
-        let registered = BTreeMap::from([
-            (first_id.to_string(), &first),
-            (second_id.to_string(), &second),
+        let dependencies = BTreeMap::from([
+            ("test/first".to_owned(), vec!["test/second".to_owned()]),
+            ("test/second".to_owned(), vec!["test/first".to_owned()]),
         ]);
-        assert!(super::restore_order(&registered).is_err());
+        assert!(super::restore_order(&dependencies).is_err());
     }
 
     const TEST_ID: PluginEventKind = PluginEventKind::from_static("bmux.test/snap");
@@ -967,16 +970,16 @@ mod tests {
         let orchestrator =
             BmuxSnapshotOrchestrator::new(Some(path.clone()), Arc::clone(&dirty), registry);
         orchestrator.restore_if_present().await.unwrap();
-        orchestrator.finalize().unwrap();
+        orchestrator.finalize().await.unwrap();
         let saved = std::fs::read(&path).unwrap();
 
         // Teardown mutations must not reach disk, whether a debounced save,
         // explicit save, or duplicate finalization follows them.
         *counter.value.lock().unwrap() = 0;
         dirty.mark_dirty();
-        assert!(orchestrator.save_now_blocking().unwrap().is_none());
         assert!(orchestrator.save_now().await.unwrap().is_none());
-        assert!(orchestrator.finalize().unwrap().is_none());
+        assert!(orchestrator.save_now().await.unwrap().is_none());
+        assert!(orchestrator.finalize().await.unwrap().is_none());
         assert_eq!(std::fs::read(&path).unwrap(), saved);
 
         let (registry, restored) = new_registry_with_counter(0);
@@ -1023,21 +1026,19 @@ mod tests {
         ));
         orchestrator.restore_if_present().await.unwrap();
         let saving = Arc::clone(&orchestrator);
-        let save = std::thread::spawn(move || saving.save_now_blocking());
-        entered_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
+        let save = switchy_async::task::spawn(async move { saving.save_now().await });
+        let entered = switchy_async::task::spawn_blocking(move || {
+            entered_rx.recv_timeout(std::time::Duration::from_secs(5))
+        });
+        entered.await.unwrap().unwrap();
         // Collection holds the same gate that finalization must acquire.
-        assert!(matches!(
-            orchestrator.finalized.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        ));
+        assert!(orchestrator.finalized.try_lock().is_err());
         let finalizing = Arc::clone(&orchestrator);
-        let finalize = std::thread::spawn(move || finalizing.finalize());
+        let finalize = switchy_async::task::spawn(async move { finalizing.finalize().await });
         release_tx.send(()).unwrap();
-        save.join().unwrap().unwrap();
-        finalize.join().unwrap().unwrap();
-        assert!(orchestrator.save_now_blocking().unwrap().is_none());
+        save.await.unwrap().unwrap();
+        finalize.await.unwrap().unwrap();
+        assert!(orchestrator.save_now().await.unwrap().is_none());
     }
 
     #[switchy_async::test]
@@ -1053,9 +1054,9 @@ mod tests {
         orchestrator.restore_if_present().await.unwrap();
         // A directory at the destination makes atomic replacement fail.
         std::fs::create_dir(&path).unwrap();
-        assert!(orchestrator.finalize().is_err());
-        assert!(orchestrator.save_now_blocking().unwrap().is_none());
-        assert!(orchestrator.finalize().unwrap().is_none());
+        assert!(orchestrator.finalize().await.is_err());
+        assert!(orchestrator.save_now().await.unwrap().is_none());
+        assert!(orchestrator.finalize().await.unwrap().is_none());
     }
 
     #[switchy_async::test]
@@ -1104,11 +1105,11 @@ mod tests {
             );
             orchestrator.restore_if_present().await.unwrap();
             std::fs::write(&path, b"last good snapshot").unwrap();
-            assert_eq!(orchestrator.finalize().is_err(), fail);
+            assert_eq!(orchestrator.finalize().await.is_err(), fail);
             if fail {
                 assert_eq!(std::fs::read(&path).unwrap(), b"last good snapshot");
             }
-            assert!(orchestrator.finalize().unwrap().is_none());
+            assert!(orchestrator.finalize().await.unwrap().is_none());
             assert_eq!(frozen.load(std::sync::atomic::Ordering::SeqCst), 2);
         }
     }
@@ -1301,5 +1302,102 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), original_bytes);
         let status = orchestrator.status();
         assert!(status.last_restore_error.is_some());
+    }
+
+    /// A participant contributed by another plugin, through the snapshot
+    /// plugin's own participant point: it holds one counter.
+    struct Contributed(Arc<Mutex<u32>>);
+    impl bmux_plugin::ExtensionInvoker for Contributed {
+        fn invoke(
+            &self,
+            _: &str,
+            payload: Vec<u8>,
+        ) -> bmux_plugin_sdk::definition::PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>>
+        {
+            use bmux_snapshot_plugin_api::extension_points::participant_v1::Request;
+            use bmux_snapshot_plugin_api::snapshot_participant_types_v1::ParticipantSnapshot;
+            let request: Request = bmux_plugin_sdk::decode_service_message(&payload).unwrap();
+            let value = Arc::clone(&self.0);
+            let reply = match request {
+                Request::RestoreDependencies { .. } => {
+                    bmux_plugin_sdk::encode_service_message(&Vec::<String>::new())
+                }
+                Request::Snapshot { participant_id } => {
+                    bmux_plugin_sdk::encode_service_message(&ParticipantSnapshot {
+                        participant_id,
+                        schema_version: 1,
+                        payload: value.lock().unwrap().to_le_bytes().to_vec(),
+                    })
+                }
+                Request::Validate { .. } | Request::Quiesce { .. } => {
+                    bmux_plugin_sdk::encode_service_message(&())
+                }
+                Request::Restore { snapshot } => {
+                    *value.lock().unwrap() =
+                        u32::from_le_bytes(snapshot.payload.as_slice().try_into().unwrap());
+                    bmux_plugin_sdk::encode_service_message(&())
+                }
+            };
+            Box::pin(async move { reply })
+        }
+    }
+
+    fn contributed_port(value: &Arc<Mutex<u32>>) -> bmux_plugin::owned_extensions::OwnedExtensions {
+        let points = Arc::new(bmux_plugin::ExtensionPoints::new());
+        points.adopt_owner("bmux.snapshot");
+        let data = bmux_snapshot_plugin_api::extension_points::participant_v1::Data {
+            participants: vec!["test.contributed/state".into()],
+        };
+        points
+            .contribute(
+                "test.contributor",
+                <bmux_snapshot_plugin_api::extension_points::participant_v1::Point as bmux_plugin_sdk::author::ExtensionPoint>::ID,
+                &bmux_plugin_sdk::encode_service_message(&data).unwrap(),
+                Arc::new(Contributed(Arc::clone(value))),
+            )
+            .unwrap();
+        bmux_plugin::owned_extensions::OwnedExtensions::local(points, "bmux.snapshot".into())
+    }
+
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn contributed_participants_save_and_restore_beside_registered_ones() {
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
+        let contributed = Arc::new(Mutex::new(41));
+        let (registry, counter) = new_registry_with_counter(7);
+        let orchestrator = BmuxSnapshotOrchestrator::new(
+            Some(path.clone()),
+            Arc::new(SnapshotDirtyFlag::new()),
+            Arc::clone(&registry),
+        )
+        .with_contributions(Some(contributed_port(&contributed)));
+        orchestrator.restore_if_present().await.unwrap();
+        orchestrator.save_now().await.unwrap();
+        let saved: bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved
+                .sections
+                .iter()
+                .map(|section| section.id.as_str())
+                .collect::<Vec<_>>(),
+            [TEST_ID.as_str(), "test.contributed/state"]
+        );
+
+        *contributed.lock().unwrap() = 0;
+        *counter.value.lock().unwrap() = 0;
+        let restarted =
+            BmuxSnapshotOrchestrator::new(Some(path), Arc::new(SnapshotDirtyFlag::new()), registry)
+                .with_contributions(Some(contributed_port(&contributed)));
+        let summary = restarted.restore_if_present().await.unwrap().unwrap();
+        assert_eq!((summary.restored_plugins, summary.failed_plugins), (2, 0));
+        assert_eq!(*contributed.lock().unwrap(), 41);
+        assert_eq!(*counter.value.lock().unwrap(), 7);
+        let report = restarted.dry_run().await.unwrap();
+        assert!(
+            report.message.starts_with("2 sections, 2 registered"),
+            "{}",
+            report.message
+        );
     }
 }

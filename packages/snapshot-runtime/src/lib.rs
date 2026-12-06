@@ -22,6 +22,9 @@ use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use bmux_plugin_sdk::StatefulPluginHandle;
 pub use bmux_snapshot_protocol::SnapshotStatusReport;
 
+mod own_participants;
+pub use own_participants::OwnParticipants;
+
 // ── Stateful-plugin registry ─────────────────────────────────────────
 
 /// Append-only registry of `StatefulPluginHandle`s registered by
