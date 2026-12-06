@@ -11,9 +11,6 @@ pub mod declaration {
 }
 
 pub mod authorization;
-#[cfg(test)]
-#[path = "service_tests.rs"]
-mod service_tests;
 
 mod committed_output;
 pub use committed_output::authorize_committed_output;
@@ -28,22 +25,25 @@ mod profiles;
 pub use controller::{DeliveryCounters, IndicatorPort};
 pub use presentation::BroadcastPresentation;
 mod guided;
+mod http;
 mod identity;
 mod inline_ui;
 mod relay;
+mod services;
 mod setup_ui;
 mod start_identity;
 mod startup_ui;
 pub mod terminal;
-use bmux_broadcast_plugin_api::{
-    broadcast_control_v1 as control, broadcast_output_v1 as output, broadcast_turnkey_v1 as turnkey,
-};
+use bmux_broadcast_plugin_api::broadcast_control_v1 as control;
 use bmux_plugin::activation_ports::ActivationPorts;
 use bmux_plugin::prompt::PromptPort;
-use bmux_plugin_sdk::author::{self, Activation, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::definition::ComponentRole;
-use bmux_plugin_sdk::{
-    NativeCommandContext, NativeServiceContext, PluginCommandError, ServiceResponse,
+use bmux_plugin_sdk::rt::{self, io::HostIo};
+use bmux_plugin_sdk::{HostConnectionInfo, NativeCommandContext, PluginCommandError};
+use declaration::provides::{
+    broadcast_control_v1, broadcast_diagnostics_v1, broadcast_output_v1, broadcast_presentation_v1,
+    broadcast_turnkey_v1,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,8 +60,9 @@ impl Default for Registry {
         }
     }
 }
-fn error(code: &'static str) -> ServiceResponse {
-    ServiceResponse::error(code, "broadcast operation rejected")
+/// A rejected operation, named by its closed reason code.
+fn error(code: &'static str) -> author::Error {
+    author::Error::failed(code)
 }
 #[derive(Clone)]
 pub struct BroadcastPlugin {
@@ -77,6 +78,9 @@ pub struct BroadcastPlugin {
     /// controller, and its attachment's presentation companion, not it,
     /// publishes the indicator.
     is_frontend: Arc<AtomicBool>,
+    /// The serving host's directories, bound at activation: proofs, profiles,
+    /// start identities and observers live under them.
+    connection: Arc<Mutex<Option<HostConnectionInfo>>>,
 }
 impl Default for BroadcastPlugin {
     fn default() -> Self {
@@ -107,12 +111,13 @@ impl BroadcastPlugin {
             activation_indicator: None,
             frontend: Arc::new(ActivationPorts::default()),
             is_frontend: Arc::new(AtomicBool::new(false)),
+            connection: Arc::new(Mutex::new(None)),
         }
     }
     fn frontend_only(&self) -> bool {
         self.is_frontend.load(Ordering::Acquire)
     }
-    fn controller(&self) -> Result<Arc<controller::Controller>, ServiceResponse> {
+    fn controller(&self) -> author::Result<Arc<controller::Controller>> {
         let mut registry = self
             .registry
             .lock()
@@ -129,32 +134,46 @@ impl BroadcastPlugin {
         registry.controller = Some(Arc::clone(&next));
         Ok(next)
     }
-    fn authenticated(
-        &self,
-        context: &NativeServiceContext,
-    ) -> Result<switchy_uuid::Uuid, ServiceResponse> {
+    fn enabled(&self) -> author::Result<()> {
+        if self
+            .registry
+            .lock()
+            .map_err(|_| error("controller_unavailable"))?
+            .enabled
+        {
+            Ok(())
+        } else {
+            Err(error("controller_stopped"))
+        }
+    }
+    /// The serving host's directories, bound at activation.
+    fn connection(&self) -> author::Result<HostConnectionInfo> {
+        self.connection
+            .lock()
+            .map_err(|_| error("controller_unavailable"))?
+            .clone()
+            .ok_or_else(|| error("controller_unavailable"))
+    }
+    fn authenticated(&self, cx: &Call) -> author::Result<switchy_uuid::Uuid> {
         self.authorization
             .check(
-                context
-                    .caller_client_id
+                cx.caller_client_id()
                     .ok_or_else(|| error("authentication_required"))?,
             )
             .map_err(error)
     }
-    fn activate_owner(&self) -> Result<(), PluginCommandError> {
-        self.registry
-            .lock()
-            .map_err(|_| PluginCommandError::failed("broadcast activation unavailable"))?
-            .enabled = true;
+    fn activate_owner(&self) {
+        if let Ok(mut registry) = self.registry.lock() {
+            registry.enabled = true;
+        }
         self.indicator.update("stopped", "offline");
-        Ok(())
     }
-    fn deactivate_owner(&self) -> Result<(), PluginCommandError> {
+    async fn deactivate_owner(&self) -> author::Result<()> {
         let controller = {
             let mut registry = self
                 .registry
                 .lock()
-                .map_err(|_| PluginCommandError::failed("broadcast shutdown unavailable"))?;
+                .map_err(|_| author::Error::failed("broadcast shutdown unavailable"))?;
             registry.enabled = false;
             registry.controller.clone()
         };
@@ -162,14 +181,13 @@ impl BroadcastPlugin {
         if let Some(controller) = controller {
             controller
                 .shutdown_checked()
-                .map_err(PluginCommandError::failed)?;
+                .await
+                .map_err(author::Error::failed)?;
         }
-        self.authorization
-            .revoke()
-            .map_err(PluginCommandError::failed)?;
+        self.authorization.revoke().map_err(author::Error::failed)?;
         self.registry
             .lock()
-            .map_err(|_| PluginCommandError::failed("broadcast shutdown unavailable"))?
+            .map_err(|_| author::Error::failed("broadcast shutdown unavailable"))?
             .controller = None;
         self.indicator.update("stopped", "offline");
         self.indicator.remove();
@@ -177,234 +195,237 @@ impl BroadcastPlugin {
     }
 }
 impl Plugin for BroadcastPlugin {
+    fn declare(d: &mut Declarations<Self>) {
+        d.provide::<dyn broadcast_control_v1::v1::BroadcastControlV1>()
+            .provide::<dyn broadcast_output_v1::v1::BroadcastOutputV1>()
+            .provide::<dyn broadcast_turnkey_v1::v1::BroadcastTurnkeyV1>()
+            .provide::<dyn broadcast_presentation_v1::v1::BroadcastPresentationV1>()
+            .provide::<dyn broadcast_diagnostics_v1::v1::BroadcastDiagnosticsV1>()
+            .commands::<dyn declaration::Commands>()
+            // The relay and the doctor connect out; commands reach the local
+            // server over its Unix socket; terminal observers and the deploy
+            // installer are child processes, and observers hand their output
+            // back through a private Unix rendezvous.
+            .host_io(HostIo::TcpConnect)
+            .host_io(HostIo::UnixConnect)
+            .host_io(HostIo::UnixListen)
+            .host_io(HostIo::Process);
+    }
+
     /// A frontend instance (an attachment's kept instance) only binds the
     /// attachment's prompt and action ports.
-    fn activate(
-        &self,
-        cx: &mut Activation,
-    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
+    fn activate(&self, cx: &mut Activation) -> impl Future<Output = author::Result<()>> + Send {
         let bound = if cx.lifecycle().scope.role == ComponentRole::Frontend {
             self.is_frontend.store(true, Ordering::Release);
             self.frontend.activate(cx.lifecycle())
         } else {
+            if let Some(indicator) = &self.activation_indicator {
+                let states = bmux_plugin::activation_state_registry(&cx.native_with_capabilities());
+                indicator.bind(Some(indicator::fact_host(&states)));
+            }
+            if let Ok(mut connection) = self.connection.lock() {
+                *connection = Some(cx.native().connection.clone());
+            }
+            self.activate_owner();
             Ok(())
         };
         std::future::ready(bound)
     }
-    /// The host aborted this activation's tasks before this hook.
-    fn deactivate(
-        &self,
-        cx: &mut Deactivation,
-    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
-        let released = if self.frontend_only() {
-            self.frontend
+
+    /// The host aborted this activation's tasks before this hook: the relay
+    /// worker and terminal observers are gone, and the relay is told the
+    /// publication stopped here.
+    async fn deactivate(&self, cx: &mut Deactivation) -> author::Result<()> {
+        if self.frontend_only() {
+            return self
+                .frontend
                 .close(cx.lifecycle())
-                .and_then(|()| self.frontend.drained(cx.lifecycle()))
-        } else {
-            Ok(())
-        };
-        std::future::ready(released)
+                .and_then(|()| self.frontend.drained(cx.lifecycle()));
+        }
+        self.deactivate_owner().await
     }
-    fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate)
-            .blocking_deactivate(Self::deactivate)
-            .blocking_command("broadcast", Self::run_command)
-            .blocking_command("broadcast-start", Self::run_command)
-            .blocking_command("broadcast-pause", Self::run_command)
-            .blocking_command("broadcast-resume", Self::run_command)
-            .blocking_command("broadcast-stop", Self::run_command)
-            .blocking_command("broadcast-setup", Self::run_command)
-            .blocking_command("broadcast-doctor", Self::run_command)
-            .blocking_services(Self::invoke_service, None);
+}
+
+impl declaration::Commands for BroadcastPlugin {
+    async fn broadcast(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        self.run_command(context).await
+    }
+    async fn broadcast_start(
+        &self,
+        _cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(context).await
+    }
+    async fn broadcast_pause(
+        &self,
+        _cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(context).await
+    }
+    async fn broadcast_resume(
+        &self,
+        _cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(context).await
+    }
+    async fn broadcast_stop(
+        &self,
+        _cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(context).await
+    }
+    async fn broadcast_setup(
+        &self,
+        _cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(context).await
+    }
+    async fn broadcast_doctor(
+        &self,
+        _cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(context).await
     }
 }
 
 impl BroadcastPlugin {
-    fn activate(
-        &self,
-        context: &bmux_plugin_sdk::NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> std::result::Result<(), PluginCommandError> {
-        if self.frontend_only() {
-            return Ok(());
-        }
-        if let Some(indicator) = &self.activation_indicator {
-            let states = bmux_plugin::activation_state_registry(context);
-            indicator.bind(Some(indicator::fact_host(&states)));
-        }
-        self.activate_owner()?;
-        Ok(())
-    }
-    fn deactivate(
-        &self,
-        _context: &bmux_plugin_sdk::NativeLifecycleContext,
-    ) -> std::result::Result<(), PluginCommandError> {
-        if self.frontend_only() {
-            return Ok(());
-        }
-        self.deactivate_owner()?;
-        Ok(())
-    }
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        self.service(context)
-    }
-    fn run_command(&self, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-        // The workflow runs on its own thread or blocking task.
-        let context = context.clone();
+    async fn run_command(&self, context: NativeCommandContext) -> author::Result<i32> {
         if context.invocation_source
             == bmux_plugin_sdk::NativeCommandInvocationSource::AttachKeybinding
         {
             // An attachment runs these commands on its kept frontend instance
             // (`host-instance`), whose activation holds the attachment's
             // prompt port; the workflow's prompts and its failure notice go
-            // through it.
+            // through it, and they outlive the command: the workflow is a
+            // task of that instance.
+            if !rt::runtime_available() {
+                return Err(PluginCommandError::failed(
+                    "broadcast prompts require the attachment's runtime",
+                ));
+            }
             let prompts = self.frontend.ports().ok().map(|(prompts, _)| prompts);
-            let handle = tokio::runtime::Handle::try_current().map_err(|_| {
-                PluginCommandError::failed("broadcast prompts require attach runtime")
-            })?;
-            handle.spawn_blocking(move || {
-                if let Err(error) = run_command(context, prompts.as_ref()) {
-                    report_failure(prompts, &error);
+            drop(rt::spawn_named("broadcast-guided-workflow", async move {
+                if let Err(error) = run_command(context, prompts.as_ref()).await {
+                    report_failure(prompts, &error).await;
                 }
-            });
+            }));
             return Ok(bmux_plugin_sdk::EXIT_OK);
         }
-        std::thread::scope(|scope| {
-            scope
-                .spawn(move || run_command(context, None))
-                .join()
-                .map_err(|_| PluginCommandError::failed("broadcast caller failed"))?
-        })
+        run_command(context, None).await
     }
 }
 /// Show a failed attachment-invoked workflow through the attachment's prompt
 /// port, or log it when the host supplied none.
-fn report_failure(prompts: Option<PromptPort>, error: &PluginCommandError) {
+async fn report_failure(prompts: Option<PromptPort>, error: &PluginCommandError) {
     let text = format!("Broadcast action failed: {error}");
     let Some(prompts) = prompts else {
         switchy_log::warn!(%text, "broadcast failure has no prompt host to report to");
         return;
     };
-    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        runtime.spawn(async move {
-            let _ = prompts
-                .request(
-                    bmux_plugin::prompt::PromptRequest::confirm(text).confirm_labels("OK", "Close"),
-                )
-                .await;
-        });
-    }
+    let _ = prompts
+        .request(bmux_plugin::prompt::PromptRequest::confirm(text).confirm_labels("OK", "Close"))
+        .await;
 }
-impl BroadcastPlugin {
-    fn service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        bmux_plugin_sdk::route_service!(context, {
-            "broadcast-diagnostics-v1", "status" => |_r: (), ctx| { self.authenticated(ctx)?; self.controller()?.diagnostics().map_err(error) },
-            "broadcast-diagnostics-v1", "events" => |r: bmux_broadcast_plugin_api::broadcast_diagnostics_v1::client::EventsRequest, ctx| { self.authenticated(ctx)?; self.controller()?.events(r.last).map_err(error) },
-            "broadcast-presentation-v1", "status" => |_r: (), _ctx| { Ok::<_, ServiceResponse>(self.indicator.status()) },
-            "broadcast-turnkey-v1", "register" => |r: turnkey::client::RegisterRequest, ctx| { let owner = self.authenticated(ctx)?; self.controller()?.register_label(owner, &r.source_id, &r.label).map_err(error) },
-            "broadcast-turnkey-v1", "sources" => |_r: (), ctx| { self.authenticated(ctx)?; self.controller()?.sources().map_err(error) },
-            "broadcast-turnkey-v1", "status" => |_r: (), ctx| { self.authenticated(ctx)?; self.controller()?.turnkey_status().map_err(error) },
-            "broadcast-turnkey-v1", "start-profile" => |r: turnkey::client::StartProfileRequest, ctx| {
-                let owner = self.authenticated(ctx)?;
-                let profile = profiles::selected(std::path::Path::new(&ctx.connection.config_dir), r.profile.as_deref()).map_err(error)?;
-                let relay = relay::Relay::new(&profile.endpoint, &profile.channel, &profile.credential_file).map_err(error)?;
-                let url = guided::viewer_url(&profile.endpoint, &profile.channel).map_err(error)?;
-                self.controller()?.start_owned(owner, &r.source_id, r.profile, relay, url, std::path::Path::new(&ctx.connection.state_dir)).map_err(error)
-            },
-            "broadcast-turnkey-v1", "start-profile-publication" => |r: turnkey::client::StartProfilePublicationRequest, ctx| {
-                self.authenticated(ctx)?;
-                let profile = profiles::selected(std::path::Path::new(&ctx.connection.config_dir), r.profile.as_deref()).map_err(error)?;
-                let relay = relay::Relay::new(&profile.endpoint, &profile.channel, &profile.credential_file).map_err(error)?;
-                let url = guided::viewer_url(&profile.endpoint, &profile.channel).map_err(error)?;
-                self.controller()?.start_profile_publication(&r.source_id, relay, url, std::path::Path::new(&ctx.connection.state_dir)).map_err(error)
-            },
-            "broadcast-turnkey-v1", "stop-owned" => |r: turnkey::client::StopOwnedRequest, ctx| { let owner = self.authenticated(ctx)?; self.controller()?.stop_owned(owner, &r.token).map_err(error) },
-            "broadcast-control-v1", "prepare-local" => |_r: (), ctx| {
-                if ctx.caller_client_id.is_none() { return Err(error("authentication_required")); }
-                if !self.registry.lock().map_err(|_| error("controller_unavailable"))?.enabled { return Err(error("controller_stopped")); }
-                self.authorization.initialize(std::path::Path::new(&ctx.connection.runtime_dir)).map_err(error)?;
-                Ok::<_, ServiceResponse>(true)
-            },
-            "broadcast-control-v1", "authorize" => |r: control::client::AuthorizeRequest, ctx| {
-                let caller = ctx.caller_client_id.ok_or_else(|| error("authentication_required"))?;
-                if !self.registry.lock().map_err(|_| error("controller_unavailable"))?.enabled { return Err(error("controller_stopped")); }
-                self.authorization.authorize(caller, &r.local_proof).map_err(error)
-            },
-            "broadcast-control-v1", "start" => |r: control::client::StartRequest, ctx| {
-                let owner = self.authenticated(ctx)?;
-                let relay = relay::Relay::new(&r.endpoint, &r.channel, std::path::Path::new(&r.credential_file)).map_err(error)?;
-                self.controller()?.control_owned(owner, controller::Control::Start(Box::new(relay), r.source_id)).map_err(error)
-            },
-            "broadcast-control-v1", "pause" => |_r: (), ctx| { let owner = self.authenticated(ctx)?; self.controller()?.control_owned(owner, controller::Control::Pause).map_err(error) },
-            "broadcast-control-v1", "resume" => |_r: (), ctx| { let owner = self.authenticated(ctx)?; self.controller()?.control_owned(owner, controller::Control::Resume).map_err(error) },
-            "broadcast-control-v1", "stop" => |_r: (), ctx| { let owner = self.authenticated(ctx)?; self.controller()?.control_owned(owner, controller::Control::Stop).map_err(error) },
-            "broadcast-control-v1", "start-publication" => |r: control::client::StartPublicationRequest, ctx| {
-                self.authenticated(ctx)?;
-                let relay = relay::Relay::new(&r.endpoint, &r.channel, std::path::Path::new(&r.credential_file)).map_err(error)?;
-                self.controller()?.control_publication(controller::Control::Start(Box::new(relay), r.source_id)).map_err(error)
-            },
-            "broadcast-control-v1", "pause-publication" => |_r: (), ctx| { self.authenticated(ctx)?; self.controller()?.control_publication(controller::Control::Pause).map_err(error) },
-            "broadcast-control-v1", "resume-publication" => |_r: (), ctx| { self.authenticated(ctx)?; self.controller()?.control_publication(controller::Control::Resume).map_err(error) },
-            "broadcast-control-v1", "stop-publication" => |_r: (), ctx| { self.authenticated(ctx)?; self.controller()?.control_publication(controller::Control::Stop).map_err(error) },
-            "broadcast-control-v1", "source-publication" => |r: control::client::SourcePublicationRequest, ctx| { self.authenticated(ctx)?; self.controller()?.control_publication(controller::Control::Source(r.source_id)).map_err(error) },
-            "broadcast-control-v1", "status" => |_r: (), ctx| { self.authenticated(ctx)?; self.controller()?.status().map_err(error) },
-            "broadcast-control-v1", "terminal" => |r: control::client::TerminalRequest, ctx| {
-                let owner = self.authenticated(ctx)?;
-                let target = switchy_uuid::Uuid::parse_str(&r.session_id).map_err(|_| error("invalid_target"))?;
-                let cols = u16::try_from(r.cols).map_err(|_| error("viewport_bound"))?;
-                let rows = u16::try_from(r.rows).map_err(|_| error("viewport_bound"))?;
-                let selection = terminal::RuntimeSelection { executable: r.executable.into(), sha256: r.sha256, version: r.runtime_version, paths: bmux_config::ConfigPaths::new(ctx.connection.config_dir.clone().into(), ctx.connection.runtime_dir.clone().into(), ctx.connection.data_dir.clone().into(), ctx.connection.state_dir.clone().into()) };
-                let controller = self.controller()?;
-                std::thread::scope(|scope| scope.spawn(move || controller.terminal(owner, r.source_id, selection, target, cols, rows)).join().map_err(|_| "executor_unavailable")?).map_err(error)
-            },
-            "broadcast-control-v1", "source" => |r: control::client::SourceRequest, ctx| { let owner = self.authenticated(ctx)?; self.controller()?.control_owned(owner, controller::Control::Source(r.source_id)).map_err(error) },
-            "broadcast-output-v1", "register" => |r: output::client::RegisterRequest, ctx| { let owner = self.authenticated(ctx)?; self.controller()?.source(owner, &r.source_id, true).map_err(error) },
-            "broadcast-output-v1", "poll" => |r: output::client::PollRequest, ctx| { let owner = self.authenticated(ctx)?; self.controller()?.source(owner, &r.source_id, false).map_err(error) },
-            "broadcast-output-v1", "publish" => |r: output::client::PublishRequest, ctx| { let owner = self.authenticated(ctx)?; self.controller()?.publish(owner, &r.source_id, r.refresh, r.frame).map_err(error) },
-            "broadcast-output-v1", "unregister" => |r: output::client::UnregisterRequest, ctx| { let owner = self.authenticated(ctx)?; self.controller()?.unregister(owner, &r.source_id).map_err(error) },
-        })
-    }
+fn command_paths(context: &NativeCommandContext) -> bmux_config::ConfigPaths {
+    bmux_config::ConfigPaths::new(
+        context.connection.config_dir.clone().into(),
+        context.connection.runtime_dir.clone().into(),
+        context.connection.data_dir.clone().into(),
+        context.connection.state_dir.clone().into(),
+    )
 }
-fn run_command(
+async fn run_command(
     mut context: NativeCommandContext,
     prompts: Option<&PromptPort>,
 ) -> Result<i32, PluginCommandError> {
     if let Some(action) = context.command.strip_prefix("broadcast-") {
         context.arguments.insert(0, action.to_owned());
     }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| PluginCommandError::failed("broadcast caller unavailable"))?;
-    runtime.block_on(async {
-        if context.arguments.first().is_some_and(|arg| arg == "deploy") { return deploy::run(&context, &context.arguments[1..]).await; }
-        let guided = guided::Guided::new(&context, prompts);
-        if guided::local(&guided).await? { return Ok(bmux_plugin_sdk::EXIT_OK); }
-        let paths = bmux_config::ConfigPaths::new(context.connection.config_dir.clone().into(), context.connection.runtime_dir.clone().into(), context.connection.data_dir.clone().into(), context.connection.state_dir.clone().into());
-        let mut client = bmux_client::BmuxClient::connect_with_paths_and_timeout(&paths, "broadcast-control", std::time::Duration::from_secs(30)).await.map_err(|_| PluginCommandError::failed("broadcast service unavailable"))?;
-        control::client::prepare_local(&mut client).await.map_err(|_| PluginCommandError::failed("broadcast local authorization unavailable"))?;
-        let proof = authorization::local_proof(&paths.runtime_dir).map_err(|_| PluginCommandError::failed("broadcast local authorization unavailable"))?;
-        control::client::authorize(&mut client, proof).await.map_err(|_| PluginCommandError::failed("broadcast local authorization rejected"))?;
-        if guided::connected(&guided, &mut client).await? { return Ok(bmux_plugin_sdk::EXIT_OK); }
-        let args = &context.arguments;
-        let result = match args.first().map(String::as_str) {
-            Some("start") if args.len() == 5 => control::client::start_publication(&mut client, args[1].clone(), args[2].clone(), args[3].clone(), args[4].clone()).await,
-            Some("pause") if args.len() == 1 => control::client::pause_publication(&mut client).await,
-            Some("resume") if args.len() == 1 => control::client::resume_publication(&mut client).await,
-            Some("stop") if args.len() == 1 => control::client::stop_publication(&mut client).await,
-            Some("status") if args.len() == 1 => control::client::status(&mut client).await,
-            Some("terminal") if args.len() == 8 => {
-                let cols = args[6].parse().map_err(|_| PluginCommandError::failed("invalid columns"))?;
-                let rows = args[7].parse().map_err(|_| PluginCommandError::failed("invalid rows"))?;
-                control::client::terminal(&mut client, args[1].clone(), args[2].clone(), args[3].clone(), args[4].clone(), args[5].clone(), cols, rows).await
-            },
-            Some("source") if args.len() == 2 => control::client::source_publication(&mut client, args[1].clone()).await,
-            _ => return Err(PluginCommandError::failed("usage: broadcast start ENDPOINT CHANNEL CREDENTIAL_FILE SOURCE_UUID | pause | resume | stop | status | source SOURCE_UUID | terminal SOURCE_UUID SESSION_UUID ABSOLUTE_EXECUTABLE SHA256 VERSION COLS ROWS")),
-        };
-        let status = result.map_err(|_| PluginCommandError::failed("broadcast operation rejected"))?;
-        if context.invocation_source.is_cli() { println!("{}", serde_json::to_string(&status).map_err(|_| PluginCommandError::failed("broadcast status unavailable"))?); }
-        Ok(bmux_plugin_sdk::EXIT_OK)
-    })
+    if context.arguments.first().is_some_and(|arg| arg == "deploy") {
+        return deploy::run(&context, &context.arguments[1..]).await;
+    }
+    let guided = guided::Guided::new(&context, prompts);
+    if guided::local(&guided).await? {
+        return Ok(bmux_plugin_sdk::EXIT_OK);
+    }
+    let paths = command_paths(&context);
+    let mut client = bmux_client::BmuxClient::connect_with_paths_and_timeout(
+        &paths,
+        "broadcast-control",
+        std::time::Duration::from_secs(30),
+    )
+    .await
+    .map_err(|_| PluginCommandError::failed("broadcast service unavailable"))?;
+    control::client::prepare_local(&mut client)
+        .await
+        .map_err(|_| PluginCommandError::failed("broadcast local authorization unavailable"))?;
+    let proof = authorization::local_proof(&paths.runtime_dir)
+        .map_err(|_| PluginCommandError::failed("broadcast local authorization unavailable"))?;
+    control::client::authorize(&mut client, proof)
+        .await
+        .map_err(|_| PluginCommandError::failed("broadcast local authorization rejected"))?;
+    if guided::connected(&guided, &mut client).await? {
+        return Ok(bmux_plugin_sdk::EXIT_OK);
+    }
+    let args = &context.arguments;
+    let result = match args.first().map(String::as_str) {
+        Some("start") if args.len() == 5 => {
+            control::client::start_publication(
+                &mut client,
+                args[1].clone(),
+                args[2].clone(),
+                args[3].clone(),
+                args[4].clone(),
+            )
+            .await
+        }
+        Some("pause") if args.len() == 1 => control::client::pause_publication(&mut client).await,
+        Some("resume") if args.len() == 1 => control::client::resume_publication(&mut client).await,
+        Some("stop") if args.len() == 1 => control::client::stop_publication(&mut client).await,
+        Some("status") if args.len() == 1 => control::client::status(&mut client).await,
+        Some("terminal") if args.len() == 8 => {
+            let cols = args[6]
+                .parse()
+                .map_err(|_| PluginCommandError::failed("invalid columns"))?;
+            let rows = args[7]
+                .parse()
+                .map_err(|_| PluginCommandError::failed("invalid rows"))?;
+            control::client::terminal(
+                &mut client,
+                args[1].clone(),
+                args[2].clone(),
+                args[3].clone(),
+                args[4].clone(),
+                args[5].clone(),
+                cols,
+                rows,
+            )
+            .await
+        }
+        Some("source") if args.len() == 2 => {
+            control::client::source_publication(&mut client, args[1].clone()).await
+        }
+        _ => {
+            return Err(PluginCommandError::failed(
+                "usage: broadcast start ENDPOINT CHANNEL CREDENTIAL_FILE SOURCE_UUID | pause | resume | stop | status | source SOURCE_UUID | terminal SOURCE_UUID SESSION_UUID ABSOLUTE_EXECUTABLE SHA256 VERSION COLS ROWS",
+            ));
+        }
+    };
+    let status = result.map_err(|_| PluginCommandError::failed("broadcast operation rejected"))?;
+    if context.invocation_source.is_cli() {
+        println!(
+            "{}",
+            serde_json::to_string(&status)
+                .map_err(|_| PluginCommandError::failed("broadcast status unavailable"))?
+        );
+    }
+    Ok(bmux_plugin_sdk::EXIT_OK)
 }
 // The one definition both bundling and generated dynamic packaging use:
 // fresh default author state per created instance.
@@ -419,6 +440,24 @@ pub fn plugin_definition_with_indicator(
         move |_| Ok(BroadcastPlugin::with_indicator(Arc::clone(&indicator))),
     )
     .expect("embedded broadcast declaration must be valid")
+}
+
+/// Run `future` with the host IO this plugin declares, as its activation
+/// scope grants it (tests are the host).
+#[cfg(test)]
+pub(crate) fn host_io_scope<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    bmux_plugin_runtime::background::BackgroundTasks::new()
+        .with_host_io(
+            [
+                HostIo::TcpConnect,
+                HostIo::UnixConnect,
+                HostIo::UnixListen,
+                HostIo::Process,
+            ]
+            .iter()
+            .collect(),
+        )
+        .scoped(future)
 }
 
 #[cfg(test)]

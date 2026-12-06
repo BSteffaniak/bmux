@@ -1,13 +1,14 @@
 //! Server-process controller. One serialized relay worker; one pending full repair.
 use crate::relay::Relay;
 use bmux_broadcast_plugin_api::{broadcast_control_v1::Status, broadcast_output_v1::SourceState};
+use bmux_plugin_sdk::rt;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use switchy_uuid::Uuid;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 const SOURCE_LEASE: Duration = Duration::from_secs(6);
 const MAX_SOURCES: usize = 32;
@@ -16,7 +17,7 @@ struct Source {
     expires: Instant,
     last: Option<(u64, String, u64)>,
     content: Option<[u8; 32]>,
-    terminal_stop: Option<tokio::sync::watch::Sender<bool>>,
+    terminal_stop: Option<watch::Sender<bool>>,
     observer_seen: Option<Instant>,
     label: String,
 }
@@ -110,7 +111,24 @@ pub enum Control {
 }
 struct Request {
     control: Control,
-    reply: std::sync::mpsc::SyncSender<Status>,
+    reply: oneshot::Sender<Status>,
+}
+/// The relay a worker drives. When the worker is dropped (its activation's
+/// tasks were aborted for teardown) the relay goes back to `slot`, so
+/// deactivation can still tell the relay the publication stopped.
+type RelaySlot = Arc<Mutex<Option<Box<Relay>>>>;
+struct HeldRelay {
+    relay: Option<Box<Relay>>,
+    slot: RelaySlot,
+}
+impl Drop for HeldRelay {
+    fn drop(&mut self) {
+        if let Some(relay) = self.relay.take()
+            && let Ok(mut slot) = self.slot.lock()
+        {
+            *slot = Some(relay);
+        }
+    }
 }
 /// Owner-bound presentation mechanism. No process-global renderer is selected
 /// by the shared definition; both controller and worker use this exact port.
@@ -123,51 +141,54 @@ pub struct Controller {
     indicator: Arc<dyn IndicatorPort>,
     state: Arc<Mutex<State>>,
     commands: mpsc::Sender<Request>,
-    gate: tokio::sync::watch::Sender<u64>,
-    operation: Mutex<()>,
-    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
-    terminals: Mutex<Vec<std::thread::JoinHandle<()>>>,
-    dirty: Arc<tokio::sync::Notify>,
+    gate: watch::Sender<u64>,
+    /// Serializes operations that wait for the worker's reply.
+    operation: tokio::sync::Mutex<()>,
+    worker: Mutex<Option<rt::JoinHandle<()>>>,
+    terminals: Mutex<Vec<rt::JoinHandle<()>>>,
+    dirty: Arc<Notify>,
+    relay: RelaySlot,
 }
 impl Controller {
     #[cfg(test)]
     pub fn new() -> Result<Self, &'static str> {
         Self::with_indicator(Arc::new(crate::indicator::FactIndicator::default()))
     }
+    /// A controller whose relay worker is a plug-rt task in the current
+    /// activation scope: teardown aborts it with the activation.
     pub fn with_indicator(indicator: Arc<dyn IndicatorPort>) -> Result<Self, &'static str> {
         let state = Arc::new(Mutex::new(State::default()));
         let (commands, receiver) = mpsc::channel(8);
-        let worker_state = state.clone();
-        let (gate, worker_gate) = tokio::sync::watch::channel(1);
-        let dirty = Arc::new(tokio::sync::Notify::new());
-        let worker_dirty = dirty.clone();
-        let worker_indicator = Arc::clone(&indicator);
-        let worker = std::thread::Builder::new()
-            .name("bmux-broadcast".into())
-            .spawn(move || {
-                if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    runtime.block_on(worker(
-                        worker_state,
-                        receiver,
-                        worker_gate,
-                        worker_dirty,
-                        worker_indicator,
-                    ));
-                }
-            })
-            .map_err(|_| "executor_unavailable")?;
+        let (gate, worker_gate) = watch::channel(1);
+        let dirty = Arc::new(Notify::new());
+        let relay = RelaySlot::default();
+        let worker = rt::spawn_named(
+            "broadcast-relay-worker",
+            worker(
+                state.clone(),
+                receiver,
+                worker_gate,
+                dirty.clone(),
+                Arc::clone(&indicator),
+                HeldRelay {
+                    relay: None,
+                    slot: relay.clone(),
+                },
+            ),
+        );
+        if worker.is_finished() {
+            return Err("executor_unavailable");
+        }
         Ok(Self {
             indicator,
             state,
             commands,
             gate,
-            operation: Mutex::new(()),
+            operation: tokio::sync::Mutex::new(()),
             worker: Mutex::new(Some(worker)),
             terminals: Mutex::new(Vec::new()),
             dirty,
+            relay,
         })
     }
     pub fn diagnostics(
@@ -237,16 +258,13 @@ impl Controller {
             .map_err(|_| "controller_unavailable")?
             .status())
     }
-    fn control(&self, control: Control) -> Result<Status, &'static str> {
-        let _operation = self
-            .operation
-            .lock()
-            .map_err(|_| "controller_unavailable")?;
-        self.control_locked(control, None)
+    async fn control(&self, control: Control) -> Result<Status, &'static str> {
+        let _operation = self.operation.lock().await;
+        self.control_locked(control, None).await
     }
     /// Explicit publication-wide operator path; service callers must prove local authority.
     /// Scoped integrations must keep using `control_owned` / `stop_owned`.
-    pub fn control_publication(&self, control: Control) -> Result<Status, &'static str> {
+    pub async fn control_publication(&self, control: Control) -> Result<Status, &'static str> {
         if !matches!(
             control,
             Control::Start(_, _)
@@ -257,23 +275,36 @@ impl Controller {
         ) {
             return Err("invalid_publication_control");
         }
-        self.control(control)
+        self.control(control).await
     }
-    pub fn control_owned(&self, owner: Uuid, control: Control) -> Result<Status, &'static str> {
-        let _operation = self
-            .operation
-            .lock()
-            .map_err(|_| "controller_unavailable")?;
-        self.control_locked(control, Some(owner))
+    pub async fn control_owned(
+        &self,
+        owner: Uuid,
+        control: Control,
+    ) -> Result<Status, &'static str> {
+        let _operation = self.operation.lock().await;
+        self.control_locked(control, Some(owner)).await
     }
-    fn control_locked(
+    async fn control_locked(
         &self,
         control: Control,
         owner: Option<Uuid>,
     ) -> Result<Status, &'static str> {
-        let (reply, response) = std::sync::mpsc::sync_channel(1);
-        // Admission and the local gate transition are atomic. A full command queue
-        // rejects the action without changing local state.
+        let response = self.admit(control, owner)?;
+        rt::time::timeout(Duration::from_secs(10), response)
+            .await
+            .map_err(|_| "controller_timeout")?
+            .map_err(|_| "controller_timeout")
+    }
+    /// Admit `control`: the local gate transition and the worker request,
+    /// atomically. A full command queue rejects the action without changing
+    /// local state.
+    fn admit(
+        &self,
+        control: Control,
+        owner: Option<Uuid>,
+    ) -> Result<oneshot::Receiver<Status>, &'static str> {
+        let (reply, response) = oneshot::channel();
         let mut state = self.state.lock().map_err(|_| "controller_unavailable")?;
         if let Some(owner) = owner {
             if state.local != "stopped" && state.selected_owner != Some(owner) {
@@ -379,9 +410,7 @@ impl Controller {
         self.gate.send_replace(state.refresh);
         permit.send(Request { control, reply });
         drop(state);
-        response
-            .recv_timeout(Duration::from_secs(10))
-            .map_err(|_| "controller_timeout")
+        Ok(response)
     }
     pub fn register_label(
         &self,
@@ -447,7 +476,7 @@ impl Controller {
         )
     }
     /// Operator start keeps the producer's ownership and returns no scoped cleanup token.
-    pub fn start_profile_publication(
+    pub async fn start_profile_publication(
         &self,
         id: &str,
         relay: Relay,
@@ -455,10 +484,7 @@ impl Controller {
         state_root: &std::path::Path,
     ) -> Result<bmux_broadcast_plugin_api::broadcast_turnkey_v1::BroadcastStatus, &'static str>
     {
-        let _operation = self
-            .operation
-            .lock()
-            .map_err(|_| "controller_unavailable")?;
+        let _operation = self.operation.lock().await;
         {
             let state = self.state.lock().map_err(|_| "controller_unavailable")?;
             if state.local != "stopped"
@@ -473,7 +499,9 @@ impl Controller {
         // Retain the no-replay fence used by profile starts. Never register or
         // renew someone else's source as part of operator selection.
         crate::start_identity::claim(state_root, id)?;
-        let result = self.control_locked(Control::Start(Box::new(relay), id.into()), None);
+        let result = self
+            .control_locked(Control::Start(Box::new(relay), id.into()), None)
+            .await;
         let mut state = self.state.lock().map_err(|_| "controller_unavailable")?;
         if state.selected.as_deref() != Some(id) || state.local == "stopped" {
             return Err(result.err().unwrap_or("start_not_admitted"));
@@ -482,7 +510,7 @@ impl Controller {
         drop(state);
         self.turnkey_status()
     }
-    pub fn start_owned(
+    pub async fn start_owned(
         &self,
         owner: Uuid,
         id: &str,
@@ -491,10 +519,7 @@ impl Controller {
         url: String,
         state_root: &std::path::Path,
     ) -> Result<bmux_broadcast_plugin_api::broadcast_turnkey_v1::Publication, &'static str> {
-        let _operation = self
-            .operation
-            .lock()
-            .map_err(|_| "controller_unavailable")?;
+        let _operation = self.operation.lock().await;
         {
             let state = self.state.lock().map_err(|_| "controller_unavailable")?;
             if state
@@ -526,7 +551,9 @@ impl Controller {
         }
         crate::start_identity::claim(state_root, id)?;
         // Keep the token even on remote uncertainty: retries return the same admitted start.
-        let result = self.control_locked(Control::Start(Box::new(relay), id.into()), Some(owner));
+        let result = self
+            .control_locked(Control::Start(Box::new(relay), id.into()), Some(owner))
+            .await;
         let mut state = self.state.lock().map_err(|_| "controller_unavailable")?;
         if state.selected.as_deref() != Some(id) || state.local == "stopped" {
             return Err(result.err().unwrap_or("start_not_admitted"));
@@ -542,11 +569,8 @@ impl Controller {
         state.viewer_url = Some(url);
         Ok(owned_publication(&state, &token))
     }
-    pub fn stop_owned(&self, owner: Uuid, token: &str) -> Result<bool, &'static str> {
-        let _operation = self
-            .operation
-            .lock()
-            .map_err(|_| "controller_unavailable")?;
+    pub async fn stop_owned(&self, owner: Uuid, token: &str) -> Result<bool, &'static str> {
+        let _operation = self.operation.lock().await;
         {
             let state = self.state.lock().map_err(|_| "controller_unavailable")?;
             if state.owned.as_ref().is_none_or(|owned| {
@@ -557,7 +581,7 @@ impl Controller {
                 return Ok(false);
             }
         }
-        self.control_locked(Control::Stop, Some(owner))?;
+        self.control_locked(Control::Stop, Some(owner)).await?;
         Ok(true)
     }
     pub fn source(
@@ -675,7 +699,7 @@ impl Controller {
         }
         Ok(true)
     }
-    pub fn terminal(
+    pub async fn terminal(
         self: &Arc<Self>,
         owner: Uuid,
         id: String,
@@ -684,18 +708,14 @@ impl Controller {
         cols: u16,
         rows: u16,
     ) -> Result<Status, &'static str> {
-        let _operation = self
-            .operation
-            .lock()
-            .map_err(|_| "controller_unavailable")?;
+        let _operation = self.operation.lock().await;
+        if !rt::runtime_available() {
+            return Err("executor_unavailable");
+        }
         // Verify the explicit executable before registering any source authority.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| "executor_unavailable")?;
-        runtime.block_on(selection.verify())?;
+        selection.verify().await?;
         self.source(owner, &id, true)?;
-        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let (stop, stopped) = watch::channel(false);
         {
             let mut state = self.state.lock().map_err(|_| "controller_unavailable")?;
             let source = state.sources.get_mut(&id).ok_or("source_not_registered")?;
@@ -709,91 +729,145 @@ impl Controller {
             }
         }
         let controller = self.clone();
-        let handle = std::thread::Builder::new()
-            .name("bmux-broadcast-terminal".into())
-            .spawn(move || {
-                runtime.block_on(async {
-                    let (frames, mut latest) = tokio::sync::watch::channel(None);
-                    let observation =
-                        crate::terminal::observe(selection, target, cols, rows, frames, stopped);
-                    tokio::pin!(observation);
-                    let mut gate = controller.gate.subscribe();
-                    // Lease renewal never creates a frame or re-encodes output.
-                    let mut lease = tokio::time::interval(SOURCE_LEASE / 2);
-                    let mut sent = None;
-                    let observer_error = loop {
-                        tokio::select! {
-                            result = &mut observation => break result.err(),
-                            _ = lease.tick() => {
-                                if controller.source(owner, &id, false).is_err() { break None; }
-                                continue;
-                            },
-                            result = gate.changed() => { if result.is_err() { break None; } },
-                            result = latest.changed() => {
-                                if result.is_err() { break observation.await.err(); }
-                            },
-                        }
-                        let Ok(source) = controller.source(owner, &id, false) else {
-                            break None;
-                        };
-                        if !source.selected {
-                            continue;
-                        }
-                        let bytes: Option<Arc<[u8]>> = latest.borrow().clone();
-                        if let Some(bytes) = bytes {
-                            let identity = (source.refresh, Arc::as_ptr(&bytes));
-                            if sent != Some(identity)
-                                && controller
-                                    .publish(owner, &id, source.refresh, bytes.to_vec())
-                                    .is_ok_and(|accepted| accepted)
-                            {
-                                sent = Some(identity);
-                            }
-                        }
-                    };
-                    let _ = controller.unregister_with_error(owner, &id, observer_error);
-                });
-            })
-            .map_err(|_| "executor_unavailable")?;
+        let handle = rt::spawn_named("broadcast-terminal-observer", async move {
+            let (frames, mut latest) = watch::channel(None);
+            let observation =
+                crate::terminal::observe(selection, target, cols, rows, frames, stopped);
+            switchy_async::pin!(observation);
+            let mut gate = controller.gate.subscribe();
+            // Lease renewal never creates a frame or re-encodes output.
+            let mut lease = rt::time::interval(SOURCE_LEASE / 2);
+            let mut sent = None;
+            let observer_error = loop {
+                switchy_async::select! {
+                    result = &mut observation => break result.err(),
+                    _ = lease.tick() => {
+                        if controller.source(owner, &id, false).is_err() { break None; }
+                        continue;
+                    },
+                    result = gate.changed() => { if result.is_err() { break None; } },
+                    result = latest.changed() => {
+                        if result.is_err() { break observation.await.err(); }
+                    },
+                }
+                let Ok(source) = controller.source(owner, &id, false) else {
+                    break None;
+                };
+                if !source.selected {
+                    continue;
+                }
+                let bytes: Option<Arc<[u8]>> = latest.borrow().clone();
+                if let Some(bytes) = bytes {
+                    // The frame last accepted for this refresh, held so its
+                    // identity cannot be reused by a later frame.
+                    let unsent = !sent.as_ref().is_some_and(|(refresh, last)| {
+                        *refresh == source.refresh && Arc::ptr_eq(last, &bytes)
+                    });
+                    if unsent
+                        && controller
+                            .publish(owner, &id, source.refresh, bytes.to_vec())
+                            .is_ok_and(|accepted| accepted)
+                    {
+                        sent = Some((source.refresh, bytes));
+                    }
+                }
+            };
+            let _ = controller.unregister_with_error(owner, &id, observer_error);
+        });
         let mut terminals = self.terminals.lock().map_err(|_| "executor_unavailable")?;
         terminals.retain(|handle| !handle.is_finished());
         terminals.push(handle);
+        drop(terminals);
         self.status()
     }
 
-    pub fn shutdown_checked(&self) -> Result<(), &'static str> {
-        let worker_present = self
+    /// Stop the publication for teardown: the relay is told it stopped and
+    /// every terminal observer ends.
+    ///
+    /// While the worker runs this is a `Shutdown` control. Once the
+    /// activation's tasks were aborted (deactivation) the worker is gone: the
+    /// observers were dropped with their children, and the relay the worker
+    /// held is told to stop here.
+    pub async fn shutdown_checked(&self) -> Result<(), &'static str> {
+        let worker = self
             .worker
             .lock()
             .map_err(|_| "executor_unavailable")?
-            .is_some();
-        if worker_present {
-            let status = self.control(Control::Shutdown)?;
-            if status.remote != "offline" {
-                return Err("broadcast_cleanup_required");
+            .take();
+        match worker {
+            Some(worker) if !worker.is_finished() => {
+                let status = self.control(Control::Shutdown).await;
+                match status {
+                    Ok(status) if status.remote == "offline" => {}
+                    other => {
+                        // Keep the worker: it retries the unacknowledged stop.
+                        *self.worker.lock().map_err(|_| "executor_unavailable")? = Some(worker);
+                        other?;
+                        return Err("broadcast_cleanup_required");
+                    }
+                }
+                worker.await.map_err(|_| "executor_failed")?;
             }
+            _ => self.stop_released_relay().await?,
         }
-        if let Some(worker) = self
-            .worker
+        let terminals: Vec<_> = self
+            .terminals
             .lock()
             .map_err(|_| "executor_unavailable")?
-            .take()
-        {
-            worker.join().map_err(|_| "executor_failed")?;
-        }
-        let mut terminals = self.terminals.lock().map_err(|_| "executor_unavailable")?;
+            .drain(..)
+            .collect();
         let mut failed = false;
-        for terminal in terminals.drain(..) {
-            failed |= terminal.join().is_err();
+        for terminal in terminals {
+            failed |= terminal.await.is_err_and(|error| error.is_panic());
         }
         if failed {
             return Err("terminal_executor_failed");
         }
         Ok(())
     }
+
+    /// Stop what the aborted worker left: local state and observers, then
+    /// the relay it held, if any.
+    async fn stop_released_relay(&self) -> Result<(), &'static str> {
+        {
+            let mut state = self.state.lock().map_err(|_| "controller_unavailable")?;
+            state.local = "stopped";
+            for source in state.sources.values() {
+                if let Some(stop) = &source.terminal_stop {
+                    stop.send_replace(true);
+                }
+            }
+            state.owned = None;
+            state.viewer_url = None;
+            state.invalidate();
+        }
+        let relay = self
+            .relay
+            .lock()
+            .map_err(|_| "controller_unavailable")?
+            .take();
+        let result = match &relay {
+            Some(relay) => relay.mutation("stop", None).await,
+            None => Ok(()),
+        };
+        let mut state = self.state.lock().map_err(|_| "controller_unavailable")?;
+        if result.is_ok() {
+            state.remote = "offline";
+            state.error = None;
+        } else {
+            state.remote = "stop_unacknowledged";
+            state.error = result.err();
+            drop(state);
+            // Keep the relay, as an unacknowledged stop keeps it.
+            *self.relay.lock().map_err(|_| "controller_unavailable")? = relay;
+            return Err("broadcast_cleanup_required");
+        }
+        self.indicator.update(state.local, state.remote);
+        Ok(())
+    }
     #[cfg(test)]
-    pub fn shutdown(&self) {
-        let _ = self.shutdown_checked();
+    pub async fn shutdown(&self) {
+        let _ = self.shutdown_checked().await;
     }
 
     pub fn publish(
@@ -910,11 +984,12 @@ fn owned_publication(
 async fn worker(
     state: Arc<Mutex<State>>,
     mut commands: mpsc::Receiver<Request>,
-    mut gate: tokio::sync::watch::Receiver<u64>,
-    dirty: Arc<tokio::sync::Notify>,
+    mut gate: watch::Receiver<u64>,
+    dirty: Arc<Notify>,
     indicator: Arc<dyn IndicatorPort>,
+    mut held: HeldRelay,
 ) {
-    let mut relay: Option<Box<Relay>> = None;
+    let relay = &mut held.relay;
     let mut revision = 0_u64;
     let mut heartbeat = Instant::now();
     let mut source_paused = false;
@@ -953,17 +1028,17 @@ async fn worker(
             if relay.is_some() && current.local == "unavailable" && !source_paused {
                 deadline = now;
             }
-            tokio::time::Instant::from_std(deadline)
+            deadline.saturating_duration_since(now)
         };
-        tokio::select! {
+        switchy_async::select! {
             request = commands.recv() => {
                 let Some(request) = request else { break; };
                 let shutdown = matches!(&request.control, Control::Shutdown);
                 let result = match request.control {
-                    Control::Start(mut next, _) => { if let Ok(state) = state.lock() { next.observe(state.observations.clone()); } let result = next.start().await; relay = Some(next); if result.is_ok() { revision = 0; source_paused = false; } result }
-                    Control::Pause => match &relay { Some(relay) => relay.mutation("pause", None).await, None => Err("not_started") },
-                    Control::Stop | Control::Shutdown => match &relay { Some(relay) => relay.mutation("stop", None).await, None => Ok(()) },
-                    Control::Resume | Control::Source(_) => match &relay {
+                    Control::Start(mut next, _) => { if let Ok(state) = state.lock() { next.observe(state.observations.clone()); } let result = next.start().await; *relay = Some(next); if result.is_ok() { revision = 0; source_paused = false; } result }
+                    Control::Pause => match relay.as_deref() { Some(relay) => relay.mutation("pause", None).await, None => Err("not_started") },
+                    Control::Stop | Control::Shutdown => match relay.as_deref() { Some(relay) => relay.mutation("stop", None).await, None => Ok(()) },
+                    Control::Resume | Control::Source(_) => match relay.as_deref() {
                         Some(relay) => {
                             let remain_paused = state.lock().is_ok_and(|state| state.local == "paused");
                             let paused = relay.mutation("pause", None).await;
@@ -983,7 +1058,7 @@ async fn worker(
                         "starting" if result.is_ok() => { state.local = "running"; state.remote = "starting"; source_paused = false; }
                         "starting" => { state.local = "unavailable"; state.remote = "unknown"; }
                         "paused" => state.remote = if result.is_ok() { "paused" } else { "unknown" },
-                        "stopped" => { state.remote = if result.is_ok() { "offline" } else { "stop_unacknowledged" }; if result.is_ok() { relay = None; } }
+                        "stopped" => { state.remote = if result.is_ok() { "offline" } else { "stop_unacknowledged" }; if result.is_ok() { *relay = None; } }
                         _ => {}
                     }
                     let _ = request.reply.send(state.status());
@@ -994,7 +1069,7 @@ async fn worker(
             }
             _ = dirty.notified() => { continue; }
             result = gate.changed() => { if result.is_err() { break; } continue; }
-            _ = tokio::time::sleep_until(deadline) => {
+            () = rt::time::sleep(deadline) => {
                 let (pending, should_pause) = {
                     let Ok(mut state) = state.lock() else { break; };
                     let expired = matches!(state.local, "running" | "recovering") && !state.available();
@@ -1014,13 +1089,13 @@ async fn worker(
                     let Some(next) = pending.relay_revision.or_else(|| revision.checked_add(1)) else { continue; };
                     let lease_guard = async {
                         loop {
-                            tokio::time::sleep(Duration::from_millis(25)).await;
+                            rt::time::sleep(Duration::from_millis(25)).await;
                             let Ok(state) = state.lock() else { return "controller_unavailable"; };
                             if state.refresh != pending.refresh || state.local != "running" { return "upload_invalidated"; }
                             if !state.available() { return "source_expired"; }
                         }
                     };
-                    let result = tokio::select! {
+                    let result = switchy_async::select! {
                         result = remote.mutation("frame", Some((next, &pending.bytes))) => result,
                         _ = gate.changed() => Err("upload_invalidated"),
                         code = lease_guard => Err(code),
@@ -1062,7 +1137,7 @@ async fn worker(
                 if recover {
                     let Some(remote) = relay.as_mut() else { continue; };
                     gate.borrow_and_update();
-                    let result = tokio::select! {
+                    let result = switchy_async::select! {
                         result = remote.start() => result,
                         _ = gate.changed() => Err("upload_invalidated"),
                     };
@@ -1100,8 +1175,8 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn source_ownership_refresh_and_bounds() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn source_ownership_refresh_and_bounds() {
         let controller = Controller::new().unwrap();
         let owner = Uuid::new_v4();
         let id = Uuid::new_v4().to_string();
@@ -1129,6 +1204,6 @@ mod tests {
         );
         assert!(controller.unregister(owner, &id).unwrap());
         assert!(controller.source(owner, &id, false).is_err());
-        controller.shutdown();
+        controller.shutdown().await;
     }
 }

@@ -83,13 +83,14 @@ async fn poll(
     source: &str,
     handle: Option<bmux_tui_runtime::RuntimeHandle<Message>>,
 ) -> Result<(), String> {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = bmux_plugin_sdk::rt::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining =
+            deadline.saturating_duration_since(bmux_plugin_sdk::rt::time::Instant::now());
         if remaining.is_zero() {
             return Err("No first-frame acknowledgement within 15s; use broadcast diagnose --json and broadcast events --last 50 to inspect source progress, transport and ACK failures. Broadcast may continue.".into());
         }
-        let status = tokio::time::timeout(remaining, turnkey::client::status(client))
+        let status = bmux_plugin_sdk::rt::time::timeout(remaining, turnkey::client::status(client))
             .await
             .map_err(|_| "Broadcast status timed out".to_owned())?
             .map_err(|_| "Broadcast status unavailable".to_owned())?;
@@ -121,7 +122,7 @@ async fn poll(
                 )))
                 .await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        bmux_plugin_sdk::rt::time::sleep(std::time::Duration::from_millis(200)).await;
     }
 }
 
@@ -151,9 +152,8 @@ pub(super) async fn wait(
         let _ = handle.send(Message::Finished(result)).await;
         std::future::pending::<()>().await;
     };
-    tokio::pin!(polling);
-    let result =
-        tokio::select! { output = runtime.run() => output, () = &mut polling => unreachable!() };
+    switchy_async::pin!(polling);
+    let result = switchy_async::select! { output = runtime.run() => output, () = &mut polling => unreachable!() };
     input.shutdown().await;
     let mut output = match result {
         Ok(output) => output,

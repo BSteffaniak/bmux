@@ -170,8 +170,11 @@ local `broadcast-local-proof` file, and calls `authorize` with those bytes.
 Grants
 bind the exact caller connection. An authenticated remote UUID cannot trigger
 credential reads, executable launch, or producer registration without proof
-possession. Deactivation revokes grants, cancels publishing and owned observers,
-attempts remote stop, and drains worker threads.
+possession. Deactivation revokes grants, cancels publishing and owned observers
+(the relay worker and observers are plug-rt tasks of the activation), and
+attempts remote stop. The plugin loads bundled or as a dynamic library: its
+relay requests and publisher WebSocket, observer children and rendezvous, and
+timers all run on plug-rt.
 
 Other local audience producers use the generated
 [`bmux_broadcast_plugin_api`](../broadcast-plugin-api/README.md) clients on a

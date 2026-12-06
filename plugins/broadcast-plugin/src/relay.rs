@@ -1,13 +1,12 @@
 //! Fenced publisher transport. Only acknowledged frames become delta bases.
+use crate::http::{Client, Transport, WsConnectError};
+use bmux_plugin_sdk::rt;
 use serde::Deserialize;
 use std::{io::Read, path::Path, sync::Arc, time::Duration};
-use switchy_http::{
-    native::{Client, Transport, WsConnectError},
-    ws::{Message, WebSocket},
-};
+use switchy_http::ws::{Message, WebSocket};
 use switchy_http_wire::{Headers, Scheme, Url};
-use tokio::sync::Mutex;
 use switchy_uuid::Uuid;
+use tokio::sync::Mutex;
 
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 type Socket = WebSocket<Transport>;
@@ -48,7 +47,6 @@ impl Relay {
         let key = credential_key(credential)?;
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client::builder()
-            .redirect_limit(0)
             .timeout(Duration::from_secs(3))
             .connect_timeout(Duration::from_secs(2))
             .build()
@@ -208,11 +206,11 @@ impl Relay {
         let mut failure = None;
         // Bounded drain of transport-only traffic, independent of scene capture.
         for _ in 0..16 {
-            match tokio::time::timeout(Duration::from_millis(1), socket.next()).await {
+            match rt::time::timeout(Duration::from_millis(1), socket.next()).await {
                 Err(_) => break,
                 Ok(Some(Ok(Message::Ping(bytes)))) => {
                     if !matches!(
-                        tokio::time::timeout(
+                        rt::time::timeout(
                             Duration::from_secs(2),
                             socket.send(Message::Pong(bytes))
                         )
@@ -281,7 +279,7 @@ impl Relay {
                 self.fence.lock().await.clone().ok_or("not_started")?,
             )
             .map_err(|_| "not_started")?;
-        tokio::time::timeout(
+        rt::time::timeout(
             Duration::from_secs(3),
             self.ws_client
                 .websocket(&url, protocols, &headers, MAX_FRAME_BYTES, MAX_FRAME_BYTES),
@@ -302,8 +300,8 @@ impl Relay {
                     "ws_upgrade_rejected"
                 }
             }
-            WsConnectError::Handshake(_) => "ws_protocol_error",
-            WsConnectError::Http(_) => "ws_transport_failed",
+            WsConnectError::Handshake => "ws_protocol_error",
+            WsConnectError::Http => "ws_transport_failed",
         })
     }
     async fn publish(
@@ -337,7 +335,7 @@ impl Relay {
         let mut repaired = false;
         let mut sent = false;
         let mut repair_sending = false;
-        let result = tokio::time::timeout(Duration::from_secs(3), async {
+        let result = rt::time::timeout(Duration::from_secs(3), async {
             socket
                 .send(Message::Binary(body))
                 .await
@@ -414,7 +412,7 @@ impl Relay {
         result
     }
 }
-async fn authority(response: switchy_http::native::Response) -> Result<Authority, &'static str> {
+async fn authority(response: crate::http::Response) -> Result<Authority, &'static str> {
     let status = response.status();
     if !(200..300).contains(&status) {
         return Err(if matches!(status, 401 | 403) {
@@ -548,7 +546,7 @@ fn legacy_failure(reason: &'static str) -> &'static str {
         other => other,
     }
 }
-fn http_failure(error: switchy_http::native::Error) -> &'static str {
+fn http_failure(error: crate::http::Error) -> &'static str {
     if error.is_timeout() {
         "http_timeout"
     } else if error.is_connect() {
@@ -568,7 +566,7 @@ fn ws_failure(error: switchy_http::ws::Error) -> &'static str {
 
 /// The publisher WebSocket client: the bundled Mozilla roots, as the WebSocket transport
 /// has always verified against.
-fn ws_client() -> Result<Client, switchy_http::native::Error> {
+fn ws_client() -> Result<Client, crate::http::Error> {
     let provider = rustls::crypto::CryptoProvider::get_default()
         .cloned()
         .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
@@ -577,7 +575,7 @@ fn ws_client() -> Result<Client, switchy_http::native::Error> {
     };
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .map_err(switchy_http::native::Error::Tls)?
+        .map_err(|_| crate::http::Error::Tls)?
         .with_root_certificates(roots)
         .with_no_client_auth();
     Client::builder()
@@ -616,7 +614,7 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut relay = Relay {
             observations: crate::diagnostics::Shared::default(),
-            client: Client::new().unwrap(),
+            client: Client::builder().build().unwrap(),
             ws_client: ws_client().unwrap(),
             base: Url::parse("http://127.0.0.1:1/v1/publisher/").unwrap(),
             key: "unused".into(),
@@ -701,22 +699,21 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(4)).await;
             }
         });
-        let (socket, _) = Client::new()
-            .unwrap()
-            .websocket(
-                &Url::parse(&format!("ws://{address}")).unwrap(),
-                &[],
-                &Headers::new(),
-                MAX_FRAME_BYTES,
-                MAX_FRAME_BYTES,
-            )
-            .await
-            .unwrap();
+        let client = Client::builder().build().unwrap();
+        let (socket, _) = crate::host_io_scope(client.websocket(
+            &Url::parse(&format!("ws://{address}")).unwrap(),
+            &[],
+            &Headers::new(),
+            MAX_FRAME_BYTES,
+            MAX_FRAME_BYTES,
+        ))
+        .await
+        .unwrap();
         let observations = crate::diagnostics::Shared::default();
         observations.lock().unwrap().source(1, false);
         let relay = Relay {
             observations: observations.clone(),
-            client: Client::new().unwrap(),
+            client: Client::builder().build().unwrap(),
             ws_client: ws_client().unwrap(),
             base: Url::parse("http://127.0.0.1:1/").unwrap(),
             key: "PRIVATE-CREDENTIAL".into(),
@@ -873,14 +870,14 @@ mod tests {
                 let _ = stream.read(&mut request).unwrap();
                 write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             });
-            let response = Client::builder()
-                .no_proxy()
-                .build()
-                .unwrap()
-                .get(&format!("http://{address}"))
-                .send()
-                .await
-                .unwrap();
+            let client = Client::builder().no_proxy().build().unwrap();
+            let response = crate::host_io_scope(
+                client
+                    .request_to("GET", Url::parse(&format!("http://{address}")).unwrap())
+                    .send(),
+            )
+            .await
+            .unwrap();
             let error = authority(response).await.err().unwrap();
             assert_eq!(error, reason);
             assert_eq!(legacy_failure(error), legacy);

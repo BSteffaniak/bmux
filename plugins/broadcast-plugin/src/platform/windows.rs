@@ -163,7 +163,17 @@ pub(crate) struct ObserverListener {
     endpoint: PathBuf,
 }
 impl ObserverListener {
+    /// A private named pipe that only the observer child may connect to.
+    ///
+    /// plug-rt serves no named pipes to dynamic plugins (as for the BMUX
+    /// client), so on Windows only the bundled plugin observes terminals.
     pub(crate) fn bind() -> io::Result<Self> {
+        if bmux_plugin_sdk::rt::is_dynamic_build() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "terminal observers on Windows need the bundled broadcast plugin",
+            ));
+        }
         let endpoint = PathBuf::from(format!(
             r"\\.\pipe\bmux-broadcast-{}",
             switchy_uuid::Uuid::new_v4()

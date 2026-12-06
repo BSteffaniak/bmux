@@ -11,8 +11,6 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-# Tokio's runtime (switchy_async's Tokio backend), which this crate's Tokio-based libraries
-# need; it takes precedence over the native runtime in any build that links this crate.
 bmux_broadcast_plugin_api = { workspace = true }
 bmux_client = { workspace = true }
 bmux_config = { workspace = true }
@@ -37,26 +35,31 @@ libc = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-switchy_async = { workspace = true, features = ["tokio"] }
+# Runtime-agnostic select and IO traits; tasks, timers and sockets are plug-rt.
+switchy_async  = { workspace = true, features = ["io", "macros", "util"] }
 switchy_digest = { workspace = true }
-switchy_fs = { workspace = true, features = ["std"] }
-switchy_http = { workspace = true, features = ["json", "net-tokio"] }
+switchy_fs     = { workspace = true, features = ["std"] }
+# Only the WebSocket framing and the platform TLS configuration: requests run on
+# plug-rt sockets (`src/http.rs`), never on the client's own socket backend.
+switchy_http      = { workspace = true, features = ["net-tokio"] }
 switchy_http_wire = { workspace = true }
-switchy_log = { workspace = true }
-switchy_uuid = { workspace = true, features = ["native"] }
-tokio = { workspace = true, features = [
-    "rt-multi-thread",
-    "sync",
-    "time",
-    "net",
-    "io-util",
-    "process",
-] }
+switchy_log       = { workspace = true }
+switchy_rustls    = { workspace = true }
+switchy_uuid      = { workspace = true, features = ["native"] }
+# Runtime-agnostic channels and locks only.
+tokio        = { workspace = true, features = ["sync"] }
 webpki-roots = { workspace = true }
 
 [dev-dependencies]
-bmux_codec          = { workspace = true }
 bmux_plugin_runtime = { workspace = true }
+bmux_plugin_test = { workspace = true }
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "time",
+] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -78,6 +81,8 @@ fail-on-warnings = [
 ]
 
 [target.'cfg(windows)'.dependencies]
+# The observer's private named pipe (bundled builds only).
+tokio = { workspace = true, features = ["net"] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -87,7 +92,3 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Threading",
     "Win32_System_Pipes",
 ] }
-
-[package.metadata.cargo-machete]
-# switchy_async is linked only to select its Tokio backend (see [dependencies]).
-ignored = ["switchy_async"]

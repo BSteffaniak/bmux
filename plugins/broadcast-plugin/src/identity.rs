@@ -1,5 +1,9 @@
 //! Identity of the executable actually running this command, never PATH discovery.
-use std::{io::Read, path::PathBuf, process::Stdio, time::Duration};
+use bmux_plugin_sdk::rt::{
+    self,
+    process::{Command, Stdio},
+};
+use std::{io::Read, path::PathBuf, time::Duration};
 use switchy_digest::Sha256;
 pub(crate) async fn installed(
     explicit: Option<&str>,
@@ -11,23 +15,29 @@ pub(crate) async fn installed(
     if !executable.is_absolute() {
         return Err("absolute_executable_required");
     }
-    let mut file =
-        std::fs::File::open(&executable).map_err(|_| "installed_executable_unavailable")?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0_u8; 65536];
-    loop {
-        let count = file
-            .read(&mut buffer)
-            .map_err(|_| "installed_executable_unavailable")?;
-        if count == 0 {
-            break;
+    // Hashing the whole executable is blocking file work.
+    let hashed = executable.clone();
+    let digest = rt::spawn_blocking_named("broadcast-installed-digest", move || {
+        let mut file =
+            std::fs::File::open(&hashed).map_err(|_| "installed_executable_unavailable")?;
+        let mut hash = Sha256::new();
+        let mut buffer = [0_u8; 65536];
+        loop {
+            let count = file
+                .read(&mut buffer)
+                .map_err(|_| "installed_executable_unavailable")?;
+            if count == 0 {
+                break;
+            }
+            hash.update(&buffer[..count]);
         }
-        hash.update(&buffer[..count]);
-    }
-    let digest = switchy_digest::hex(&hash.finalize());
-    let output = tokio::time::timeout(
+        Ok::<String, &'static str>(switchy_digest::hex(&hash.finalize()))
+    })
+    .await
+    .map_err(|_| "installed_executable_unavailable")??;
+    let output = rt::time::timeout(
         Duration::from_secs(3),
-        tokio::process::Command::new(&executable)
+        Command::new(&executable)
             .arg("--version")
             .stdin(Stdio::null())
             .stderr(Stdio::null())

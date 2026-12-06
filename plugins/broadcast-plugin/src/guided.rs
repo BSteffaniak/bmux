@@ -136,8 +136,7 @@ async fn connectivity(endpoint: &str, channel: &str) -> Result<(), PluginCommand
     let mut url = relay::validate_endpoint(endpoint, channel).map_err(failed)?;
     url.set_path("/health")
         .map_err(|_| failed("invalid endpoint"))?;
-    let client = switchy_http::native::Client::builder()
-        .redirect_limit(0)
+    let client = crate::http::Client::builder()
         .timeout(std::time::Duration::from_secs(3))
         .connect_timeout(std::time::Duration::from_secs(2))
         .build()
@@ -1209,7 +1208,8 @@ mod tests {
                 )
                 .unwrap();
             });
-            let result = connectivity(&format!("http://{address}"), "main").await;
+            let result =
+                crate::host_io_scope(connectivity(&format!("http://{address}"), "main")).await;
             assert_eq!(result.is_ok(), compatible, "{renderer}: {result:?}");
             server.join().unwrap();
         }

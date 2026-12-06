@@ -396,9 +396,8 @@ pub(super) async fn select(
         }
         std::future::pending::<()>().await
     };
-    tokio::pin!(metadata);
-    let result =
-        tokio::select! { output = runtime.run() => output, () = &mut metadata => unreachable!() };
+    switchy_async::pin!(metadata);
+    let result = switchy_async::select! { output = runtime.run() => output, () = &mut metadata => unreachable!() };
     input.shutdown().await;
     let mut output = match result {
         Ok(output) => output,

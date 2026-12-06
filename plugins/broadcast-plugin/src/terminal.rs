@@ -2,13 +2,15 @@
 #[cfg(test)]
 #[path = "terminal_tests.rs"]
 mod tests;
-use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+use bmux_plugin_sdk::rt::{
+    self,
+    process::{Command, Stdio},
+};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
 use switchy_digest::Sha256;
 use switchy_uuid::Uuid;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::watch,
-};
+use tokio::sync::watch;
 
 /// Explicit selected runtime, verified by artifact digest and version before launch.
 /// This adapter preserves all selected ConfigPaths; it never discovers a default runtime.
@@ -23,24 +25,30 @@ impl RuntimeSelection {
         if !self.executable.is_absolute() || self.sha256.len() != 64 {
             return Err("runtime_identity");
         }
-        let mut file = std::fs::File::open(&self.executable).map_err(|_| "runtime_unavailable")?;
-        let mut hash = Sha256::new();
-        let mut buffer = [0_u8; 64 * 1024];
-        loop {
-            let count =
-                std::io::Read::read(&mut file, &mut buffer).map_err(|_| "runtime_unavailable")?;
-            if count == 0 {
-                break;
+        // Hashing a whole runtime executable is blocking file work.
+        let executable = self.executable.clone();
+        let digest = rt::spawn_blocking_named("broadcast-runtime-digest", move || {
+            let mut file = std::fs::File::open(&executable).map_err(|_| "runtime_unavailable")?;
+            let mut hash = Sha256::new();
+            let mut buffer = [0_u8; 64 * 1024];
+            loop {
+                let count = std::io::Read::read(&mut file, &mut buffer)
+                    .map_err(|_| "runtime_unavailable")?;
+                if count == 0 {
+                    break;
+                }
+                hash.update(&buffer[..count]);
             }
-            hash.update(&buffer[..count]);
-        }
-        let digest: String = switchy_digest::hex(&hash.finalize());
+            Ok::<String, &'static str>(switchy_digest::hex(&hash.finalize()))
+        })
+        .await
+        .map_err(|_| "executor_unavailable")??;
         if digest != self.sha256 {
             return Err("runtime_identity");
         }
-        let output = tokio::time::timeout(
+        let output = rt::time::timeout(
             Duration::from_secs(3),
-            tokio::process::Command::new(&self.executable)
+            Command::new(&self.executable)
                 .arg("--version")
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
@@ -85,7 +93,7 @@ pub async fn observe(
     let mut listener = crate::platform::ObserverListener::bind().map_err(|_| "observer_socket")?;
     let socket = listener.endpoint().to_path_buf();
     let result = async {
-        let mut command = tokio::process::Command::new(&selection.executable);
+        let mut command = Command::new(&selection.executable);
         command.env_clear();
         for name in ["HOME", "USER", "SHELL", "LANG", "TERM", "SystemRoot", "WINDIR"] {
             if let Some(value) = std::env::var_os(name) {
@@ -113,8 +121,8 @@ pub async fn observe(
             .spawn()
             .map_err(|_| "observer_launch")?;
         let result = async {
-            let stream = tokio::select! {
-                accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept(child.id().ok_or("observer_exited")?)) => {
+            let stream = switchy_async::select! {
+                accepted = rt::time::timeout(Duration::from_secs(5), listener.accept(child.id().ok_or("observer_exited")?)) => {
                     accepted.map_err(|_| "observer_timeout")?.map_err(|_| "observer_connect")?
                 }
                 status = child.wait() => {
@@ -122,7 +130,7 @@ pub async fn observe(
                 }
                 _ = stop.changed() => return Ok(()),
             };
-            tokio::select! {
+            switchy_async::select! {
                 result = read_output(stream, target, &sender) => result,
                 _ = stop.changed() => Ok(()),
             }
@@ -138,7 +146,7 @@ pub async fn observe(
 }
 
 async fn read_output(
-    mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    mut stream: impl switchy_async::io::AsyncRead + switchy_async::io::AsyncWrite + Unpin,
     target: Uuid,
     sender: &watch::Sender<Option<Arc<[u8]>>>,
 ) -> Result<(), &'static str> {
@@ -147,7 +155,7 @@ async fn read_output(
         .and_then(|value| value.parse::<u8>().ok())
         .filter(|fps| (1..=60).contains(fps))
         .unwrap_or(60);
-    tokio::time::timeout(
+    rt::time::timeout(
         Duration::from_secs(2),
         stream.write_all(&[b'B', b'M', b'A', b'Q', 2, 2, fps, 0]),
     )
@@ -155,7 +163,7 @@ async fn read_output(
     .map_err(|_| "observer_timeout")?
     .map_err(|_| "observer_closed")?;
     let mut header = [0_u8; 38];
-    tokio::time::timeout(Duration::from_secs(2), stream.read_exact(&mut header))
+    rt::time::timeout(Duration::from_secs(2), stream.read_exact(&mut header))
         .await
         .map_err(|_| "observer_timeout")?
         .map_err(|_| "observer_closed")?;
@@ -176,7 +184,7 @@ async fn read_output(
             return Err("frame_bound");
         }
         let mut bytes = vec![0_u8; length];
-        tokio::time::timeout(Duration::from_secs(2), stream.read_exact(&mut bytes))
+        rt::time::timeout(Duration::from_secs(2), stream.read_exact(&mut bytes))
             .await
             .map_err(|_| "observer_timeout")?
             .map_err(|_| "observer_closed")?;

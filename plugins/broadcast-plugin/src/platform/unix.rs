@@ -114,7 +114,7 @@ pub(crate) fn publish(source: &Path, target: &Path) -> io::Result<()> {
 }
 
 pub(crate) struct ObserverListener {
-    listener: tokio::net::UnixListener,
+    listener: bmux_plugin_sdk::rt::net::UnixListener,
     _directory: switchy_fs::standard::temp_dir::TempDir,
     endpoint: PathBuf,
 }
@@ -126,7 +126,7 @@ impl ObserverListener {
             .tempdir_in("/tmp")?;
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
         let endpoint = directory.path().join("out.sock");
-        let listener = tokio::net::UnixListener::bind(&endpoint)?;
+        let listener = bmux_plugin_sdk::rt::net::UnixListener::bind(&endpoint)?;
         Ok(Self {
             listener,
             _directory: directory,
@@ -136,7 +136,10 @@ impl ObserverListener {
     pub(crate) fn endpoint(&self) -> &Path {
         &self.endpoint
     }
-    pub(crate) async fn accept(&mut self, _child: u32) -> io::Result<tokio::net::UnixStream> {
+    pub(crate) async fn accept(
+        &mut self,
+        _child: u32,
+    ) -> io::Result<bmux_plugin_sdk::rt::net::UnixStream> {
         self.listener.accept().await.map(|(stream, _)| stream)
     }
 }
@@ -167,7 +170,9 @@ mod tests {
 
     #[tokio::test]
     async fn rendezvous_is_short_private_and_owned_cleanup_removes_it() {
-        let listener = ObserverListener::bind().unwrap();
+        let listener = crate::host_io_scope(async { ObserverListener::bind() })
+            .await
+            .unwrap();
         let endpoint = listener.endpoint().to_path_buf();
         let parent = endpoint.parent().unwrap().to_path_buf();
         assert!(endpoint.as_os_str().as_encoded_bytes().len() < 104);

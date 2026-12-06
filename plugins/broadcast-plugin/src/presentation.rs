@@ -1,10 +1,11 @@
 //! Attach-process mirror. Polling is asynchronous and never runs in rendering.
 use bmux_broadcast_plugin_api::broadcast_presentation_v1 as presentation;
 use bmux_config::ConfigPaths;
+use bmux_plugin_sdk::rt;
 use std::time::Duration;
 /// Owned by the invoking attach runtime; dropping removes the local indicator.
 pub struct BroadcastPresentation {
-    task: tokio::task::JoinHandle<()>,
+    task: rt::JoinHandle<()>,
     indicator: std::sync::Arc<crate::indicator::FactIndicator>,
 }
 impl BroadcastPresentation {
@@ -18,22 +19,24 @@ impl BroadcastPresentation {
         paths: ConfigPaths,
         states: std::sync::Arc<bmux_plugin::PluginStateRegistry>,
     ) -> Result<Self, String> {
-        let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|_| "broadcast mirror needs runtime".to_owned())?;
+        if !rt::runtime_available() {
+            return Err("broadcast mirror needs runtime".to_owned());
+        }
         let indicator = std::sync::Arc::new(crate::indicator::FactIndicator::bound(
             crate::indicator::fact_host(&states),
         ));
         let task_indicator = std::sync::Arc::clone(&indicator);
-        let task = runtime.spawn(async move {
+        let task = rt::spawn_named("broadcast-indicator-mirror", async move {
             let indicator = task_indicator;
             let mut client = None;
             let mut mirror = crate::mirror::Mirror::default();
-            let mut tick = tokio::time::interval(Duration::from_millis(250));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut tick = rt::time::interval(Duration::from_millis(250));
             loop {
                 tick.tick().await;
+                // A late poll skips the ticks it missed.
+                tick.reset();
                 if client.is_none() {
-                    match tokio::time::timeout(
+                    match rt::time::timeout(
                         Duration::from_secs(1),
                         bmux_client::BmuxClient::connect_with_paths(&paths, "broadcast-indicator"),
                     )
@@ -56,7 +59,7 @@ impl BroadcastPresentation {
                 let Some(connection) = client.as_mut() else {
                     continue;
                 };
-                match tokio::time::timeout(
+                match rt::time::timeout(
                     Duration::from_secs(1),
                     presentation::client::status(connection),
                 )

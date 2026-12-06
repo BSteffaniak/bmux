@@ -229,6 +229,13 @@ impl TestHost {
         self.extensions.set::<E>().map_err(Into::into)
     }
 
+    /// The host's directories (configuration, runtime, state), as every
+    /// activation and command in this host receives them.
+    #[must_use]
+    pub fn connection(&self) -> bmux_plugin_sdk::HostConnectionInfo {
+        self.routes.connection()
+    }
+
     /// The packaging mode of this host's plugins.
     #[must_use]
     pub const fn mode(&self) -> Mode {

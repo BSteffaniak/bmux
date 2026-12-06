@@ -659,6 +659,10 @@ component roles from the same package.
   `rt::quic` (the runtime's `quic` feature: the host owns and drives each
   endpoint, as for the connections plugin); until then it stays
   `bundled_only`.
+- plug-rt serves no named pipes to dynamic plugins. On Windows a dynamic
+  broadcast plugin therefore refuses terminal observers (their output
+  rendezvous is a private named pipe that admits only the observer child),
+  as the BMUX client refuses named-pipe endpoints inside a dylib.
 - `block_in_place` and private executors have no plug-rt equivalent by
   design: synchronous work goes to `rt::spawn_blocking` (or
   `HostAsyncHandle::run_blocking`), and bodies awaiting it become async.

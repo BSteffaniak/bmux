@@ -4669,7 +4669,6 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_broadcast_plugin_api",
  "bmux_client",
- "bmux_codec",
  "bmux_config",
  "bmux_keyboard",
  "bmux_pane_runtime_plugin_api",
@@ -4677,6 +4676,7 @@ dependencies = [
  "bmux_plugin_runtime",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_plugin_test",
  "bmux_presentation_state",
  "bmux_sessions_plugin_api",
  "bmux_terminal",
@@ -4695,6 +4695,7 @@ dependencies = [
  "switchy_http",
  "switchy_http_wire",
  "switchy_log",
+ "switchy_rustls",
  "switchy_uuid",
  "tokio",
  "webpki-roots",

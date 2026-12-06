@@ -77,10 +77,10 @@ async fn observer_child_exit_is_reported_without_waiting_for_socket_timeout() {
     };
     let (frames, _) = watch::channel(None);
     let (_stop, stopped) = watch::channel(false);
-    let result = tokio::time::timeout(
+    let result = crate::host_io_scope(tokio::time::timeout(
         Duration::from_secs(3),
         observe(selection, Uuid::new_v4(), 80, 24, frames, stopped),
-    )
+    ))
     .await
     .unwrap();
     assert_eq!(result, Err("observer_exited"));

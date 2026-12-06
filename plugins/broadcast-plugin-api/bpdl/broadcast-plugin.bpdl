@@ -124,7 +124,6 @@ component {
     roles backend frontend;
     execution native-fast;
     native-abi "1.1";
-    bundled-only "uses a private executor, host sockets, child processes, Tokio tasks and timers directly instead of plug-rt";
 }
 
 cli-command broadcast "Control selected live output without affecting local presentation" {

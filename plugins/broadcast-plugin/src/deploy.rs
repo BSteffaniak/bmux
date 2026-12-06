@@ -1,5 +1,5 @@
 //! Explicit, plugin-owned deployment entry point; no startup/cloud side effects.
-use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
+use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError, rt};
 use std::path::{Path, PathBuf};
 use switchy_digest::Sha256;
 
@@ -172,16 +172,16 @@ pub(crate) async fn run(
     let python = python
         .canonicalize()
         .map_err(|_| PluginCommandError::failed("Python interpreter path unavailable"))?;
-    let mut probe = tokio::process::Command::new(&python);
+    let mut probe = rt::process::Command::new(&python);
     probe
         .arg("-I")
         .arg("-c")
         .arg("import sys; sys.exit(0 if sys.version_info >= (3,12) else 2)")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdin(rt::process::Stdio::null())
+        .stdout(rt::process::Stdio::null())
+        .stderr(rt::process::Stdio::null())
         .kill_on_drop(true);
-    let checked = tokio::time::timeout(std::time::Duration::from_secs(5), probe.status())
+    let checked = rt::time::timeout(std::time::Duration::from_secs(5), probe.status())
         .await
         .map_err(|_| PluginCommandError::failed("Python version probe timed out"))?
         .map_err(|_| PluginCommandError::failed("Python version probe unavailable"))?;
@@ -193,7 +193,7 @@ pub(crate) async fn run(
     let executable = std::env::current_exe()
         .map_err(|_| PluginCommandError::failed("selected executable identity unavailable"))?;
     let default_candidate = installed_candidate(&executable)?;
-    let status = tokio::process::Command::new(python)
+    let status = rt::process::Command::new(python)
         .arg("-I")
         .arg(script)
         .arg("--state-dir")
@@ -201,9 +201,9 @@ pub(crate) async fn run(
         .arg("--default-artifact")
         .arg(default_candidate)
         .args(forwarded)
-        .stdin(std::process::Stdio::inherit())
-        .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::inherit())
+        .stdin(rt::process::Stdio::inherit())
+        .stdout(rt::process::Stdio::inherit())
+        .stderr(rt::process::Stdio::inherit())
         .status()
         .await
         .map_err(|_| {

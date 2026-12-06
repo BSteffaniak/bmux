@@ -215,17 +215,13 @@ impl Drop for TestRelay {
         }
     }
 }
-#[test]
-fn websocket_repair_and_acknowledged_delta_baseline() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_repair_and_acknowledged_delta_baseline() {
     let mut server = TestRelay::new(true);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let mut relay = server.relay.take().unwrap();
     let observations = crate::diagnostics::Shared::default();
     relay.observe(observations.clone());
-    runtime.block_on(async {
+    crate::host_io_scope(async {
         relay.start().await.unwrap();
         server.event("start");
         let first = super::lifecycle_tests::frame("scene", 1);
@@ -257,5 +253,6 @@ fn websocket_repair_and_acknowledged_delta_baseline() {
         assert_eq!(snapshot.acknowledgements, 3);
         assert_eq!(snapshot.progress, "idle");
         assert!(snapshot.current_failure.is_none());
-    });
+    })
+    .await;
 }

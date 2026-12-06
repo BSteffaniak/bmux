@@ -76,12 +76,9 @@ const RUNTIME_CONSTRUCTION: [&str; 3] = [
 ];
 
 /// Remaining legacy executors built by synchronous command and service bridges in
-/// bundled-only plugins, with their exact counts. This list may only shrink:
-/// porting a command to an async entry on plug-rt removes its entry.
-const LEGACY_SYNC_COMMAND_EXECUTORS: [(&str, usize); 2] = [
-    ("plugins/broadcast-plugin/src/controller.rs", 2),
-    ("plugins/broadcast-plugin/src/lib.rs", 1),
-];
+/// bundled-only plugins, with their exact counts. Every command now runs as an
+/// async entry on plug-rt, so none remain; this list may never grow again.
+const LEGACY_SYNC_COMMAND_EXECUTORS: [(&str, usize); 0] = [];
 
 /// Runtimes that are not command or service executors: the pane runtime simulation's own
 /// (built under the simulator, where it is the simulated run's runtime). Already present when
