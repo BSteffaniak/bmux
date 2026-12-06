@@ -20,6 +20,7 @@ pub use scope::{
 };
 pub mod shutdown;
 pub mod shutdown_progress;
+pub mod startup;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

@@ -23,6 +23,8 @@
 //! - each plugin owns the extension points under its id and reads them
 //!   through its activation's port (`bmux_plugin::owned_extensions`), as in
 //!   a server (load an owner before the plugins contributing to its points);
+//! - [`TestHost::start`] runs the plugins' host lifecycle startup steps and
+//!   [`TestHost::shutdown`] their shutdown steps, as a server does.
 //!
 //! ```ignore
 //! #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
@@ -127,6 +129,8 @@ pub struct TestHost {
     settings: std::collections::BTreeMap<String, bmux_toml::Value>,
     /// This host's installation data directory, removed with the host.
     data_dir: std::path::PathBuf,
+    /// The plugins' shutdown steps, registered by [`TestHost::start`].
+    shutdown_steps: Option<bmux_plugin_runtime::shutdown::ShutdownRegistry>,
 }
 
 impl Drop for TestHost {
@@ -171,11 +175,16 @@ fn lifecycle(
 }
 
 impl TestHost {
-    /// An empty host in `mode`.
+    /// An empty host in `mode`, declaring the host lifecycle point.
+    ///
+    /// # Panics
+    /// Never in practice: a fresh host declares the point once.
     #[must_use]
     pub fn new(mode: Mode) -> Self {
         let data_dir = fresh_data_dir();
         let extensions = Arc::new(ExtensionPoints::new());
+        bmux_plugin::host_lifecycle::declare(&extensions)
+            .expect("a fresh host declares the lifecycle point once");
         Self {
             mode,
             runtime: PluginRuntimeScopeId::new(),
@@ -186,6 +195,7 @@ impl TestHost {
             states: None,
             settings: std::collections::BTreeMap::new(),
             data_dir,
+            shutdown_steps: None,
         }
     }
 
@@ -591,12 +601,43 @@ impl TestHost {
         }
     }
 
-    /// Deactivate and destroy every plugin in reverse load order, draining
+    /// Start the host as a server does once its plugins are active: run
+    /// every plugin's host lifecycle startup step (`bmux.host.lifecycle/v1`)
+    /// and register its shutdown step, which [`TestHost::shutdown`] runs
+    /// before deactivating plugins.
+    ///
+    /// # Errors
+    /// Already started, or a startup step failed (named with its plugin).
+    pub async fn start(mut self) -> Result<Self> {
+        if self.shutdown_steps.is_some() {
+            return Err(fail("the test host already started"));
+        }
+        let startup = bmux_plugin_runtime::startup::StartupRegistry::default();
+        let shutdown = bmux_plugin_runtime::shutdown::ShutdownRegistry::default();
+        bmux_plugin::host_lifecycle::register(&self.extensions, &startup, &shutdown)?;
+        self.shutdown_steps = Some(shutdown);
+        let failures = startup.run().await;
+        if failures.is_empty() {
+            Ok(self)
+        } else {
+            Err(fail(format!("startup failed: {}", failures.join("; "))))
+        }
+    }
+
+    /// Run the plugins' shutdown steps (after [`TestHost::start`]), then
+    /// deactivate and destroy every plugin in reverse load order, draining
     /// the tasks their activations own.
     ///
     /// # Errors
-    /// Teardown failed or left activation-owned work behind.
+    /// A shutdown step failed, or teardown failed or left activation-owned
+    /// work behind.
     pub async fn shutdown(mut self) -> Result<()> {
+        if let Some(steps) = self.shutdown_steps.take() {
+            steps
+                .run()
+                .await
+                .map_err(|error| fail(format!("shutdown steps failed: {error}")))?;
+        }
         while let Some(plugin) = self.plugins.pop() {
             self.extensions.withdraw(&plugin.id);
             let execution = &plugin.execution;

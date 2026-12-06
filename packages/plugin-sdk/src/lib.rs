@@ -101,6 +101,20 @@ pub mod cli_bridge {
     include!(concat!(env!("OUT_DIR"), "/cli_bridge.rs"));
 }
 
+/// Generated host lifecycle contract: the `bmux.host.lifecycle/v1`
+/// extension point whose contributions run at host startup and shutdown.
+// Generated code: an extension point without services leaves the generated
+// contract helpers trivial, and its unit-returning behaviors bind `()`.
+#[allow(
+    unused_variables,
+    clippy::derive_partial_eq_without_eq,
+    clippy::let_unit_value,
+    clippy::missing_const_for_fn
+)]
+pub mod host_lifecycle {
+    include!(concat!(env!("OUT_DIR"), "/host_lifecycle.rs"));
+}
+
 pub mod service_contract;
 mod stateful_plugin;
 pub mod typed_dispatch;

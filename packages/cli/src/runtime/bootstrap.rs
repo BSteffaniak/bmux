@@ -650,7 +650,7 @@ async fn run_server_start_inner(
         ),
     );
     #[cfg(feature = "bundled-plugin-snapshot")]
-    let snapshot_runtime = {
+    {
         register_snapshot_plugin_config(&server.plugin_state_registry(), &config, &paths);
         let managed = match (
             std::env::var("BMUX_MANAGED_TARGET_ID"),
@@ -667,16 +667,11 @@ async fn run_server_start_inner(
             managed,
         )
         .map_err(|error| bmux_error::Error::msg(error.message))?;
-        *runtime
-            .participant_restore_admitted
-            .write()
-            .map_err(|_| bmux_error::err!("snapshot startup admission poisoned"))? = true;
         provider_definitions.insert(
             "bmux.snapshot".to_string(),
-            bmux_snapshot_plugin::plugin_definition_with_runtime(runtime.clone()),
+            bmux_snapshot_plugin::plugin_definition_with_runtime(runtime),
         );
-        runtime
-    };
+    }
     switchy_log::info!("server.startup.plugins.load.begin");
     let loaded_plugins = std::sync::Arc::new(load_enabled_plugins(
         &config,
@@ -711,6 +706,8 @@ async fn run_server_start_inner(
     // Plugins own the extension points under their ids; each reads its own
     // (a snapshot owner its participants) in either packaging mode.
     let extension_points = std::sync::Arc::new(bmux_plugin::ExtensionPoints::new());
+    // Plugins' startup and shutdown steps, run by the server's registries.
+    bmux_plugin::host_lifecycle::declare(&extension_points)?;
     for plugin in loaded_plugins.iter() {
         plugin.bind_owned_extensions(&extension_points);
         plugin.bind_lifecycle_authority(server.host_service_context())?;
@@ -745,6 +742,20 @@ async fn run_server_start_inner(
                     plugin.declaration.id.as_str()
                 )
             })?;
+    }
+    {
+        let states = server.plugin_state_registry();
+        let startup = states
+            .get_or_insert_with(bmux_plugin_runtime::startup::StartupRegistry::default)
+            .read()
+            .map_err(|_| bmux_error::err!("startup registry poisoned"))?
+            .clone();
+        let shutdown = states
+            .get_or_insert_with(bmux_plugin_runtime::shutdown::ShutdownRegistry::default)
+            .read()
+            .map_err(|_| bmux_error::err!("shutdown registry poisoned"))?
+            .clone();
+        bmux_plugin::host_lifecycle::register(&extension_points, &startup, &shutdown)?;
     }
     super::dispatch::startup_future_marker("plugins.after_activate", 0);
     dispatch_loaded_plugin_event(&loaded_plugins, &plugin_system_event("server_starting"))?;
@@ -931,23 +942,6 @@ async fn run_server_start_inner(
     let (server_ready_tx, server_ready_rx) = switchy_async::sync::oneshot::channel();
     let managed_idle = async {
         let ready = matches!(server_ready_rx.await, Ok(Ok(())));
-        #[cfg(feature = "bundled-plugin-snapshot")]
-        {
-            let admission_closed = snapshot_runtime
-                .participant_restore_admitted
-                .write()
-                .is_ok_and(|mut admission| {
-                    *admission = false;
-                    true
-                });
-            if !admission_closed {
-                switchy_log::error!(
-                    "snapshot startup admission poisoned; restore remains fail-closed"
-                );
-                server.request_shutdown();
-                return std::future::pending::<()>().await;
-            }
-        }
         if !ready {
             return std::future::pending::<()>().await;
         }
@@ -1024,17 +1018,6 @@ async fn run_server_start_inner(
     // which can take time. A pinned reference would keep the future alive.
     drop(managed_idle_context);
     drop(server_loop);
-    #[cfg(feature = "bundled-plugin-snapshot")]
-    {
-        *snapshot_runtime
-            .participant_restore_admitted
-            .write()
-            .map_err(|_| bmux_error::err!("snapshot startup admission poisoned"))? = false;
-        *snapshot_runtime
-            .participant_quiesce_admitted
-            .write()
-            .map_err(|_| bmux_error::err!("snapshot shutdown admission poisoned"))? = true;
-    }
     if let Err(error) =
         dispatch_loaded_plugin_event(&loaded_plugins, &plugin_system_event("server_stopping"))
     {
@@ -1048,13 +1031,6 @@ async fn run_server_start_inner(
         &server.plugin_state_registry(),
     ))
     .await;
-    #[cfg(feature = "bundled-plugin-snapshot")]
-    {
-        *snapshot_runtime
-            .participant_quiesce_admitted
-            .write()
-            .map_err(|_| bmux_error::err!("snapshot shutdown admission poisoned"))? = false;
-    }
     let result = match (run_result, shutdown_result) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),

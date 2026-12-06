@@ -2611,24 +2611,17 @@ impl BmuxServer {
         // plugin state registry, without depending on `packages/server`.
         register_wire_event_sink(&self.state);
 
-        // Now that every stateful participant is registered (clients
-        // + contexts + sessions + pane-runtime via plugin activate
-        // callbacks), ask the snapshot plugin
-        // to restore the previous session's state if a snapshot file
-        // exists on disk.
-        let restore_handle = snapshot_orchestrator_handle(&self.state.plugin_states);
-        match restore_handle.as_dyn().restore_if_present_boxed().await {
-            Ok(Some(summary)) => {
-                info!(
-                    "bmux snapshot restored: {} plugins ok, {} failed",
-                    summary.restored_plugins, summary.failed_plugins
-                );
-            }
-            Ok(None) => {}
-            Err(error) => {
-                warn!(
-                    "bmux snapshot restore failed; persisted snapshot writes remain blocked: {error}"
-                );
+        // Every plugin is active: run the startup steps their owners
+        // registered (a restore from saved state, for example) before
+        // reporting ready. A failed step degrades; it never stops the host.
+        let startup = self
+            .state
+            .plugin_states
+            .get::<bmux_plugin_runtime::startup::StartupRegistry>()
+            .and_then(|entry| entry.read().ok().map(|registry| registry.clone()));
+        if let Some(startup) = startup {
+            for failure in startup.run().await {
+                warn!("startup step failed: {failure}");
             }
         }
 

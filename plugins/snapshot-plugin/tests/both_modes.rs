@@ -2,10 +2,10 @@
 //! `TestHost`: the durable save, the dry run and the restore of a real
 //! snapshot file.
 //!
-//! The test host binds no host state registry, so the plugin hosts itself (as
-//! a dynamic library always does): its settings name the snapshot file, it
-//! restores that file at activation before any write, and it saves the final
-//! snapshot at deactivation. Its participants are the ones its activation's
+//! The test host binds no host state registry, so the plugin's settings name
+//! the snapshot file. As in a server, the plugin restores that file in its
+//! host lifecycle startup step, before any write, and saves the final
+//! snapshot in its shutdown step. Its participants are the ones its activation's
 //! registry holds, none here, so a section no participant owns is skipped.
 
 use std::path::{Path, PathBuf};
@@ -47,10 +47,13 @@ fn settings(path: &Path) -> bmux_toml::Value {
     .unwrap()
 }
 
+/// A started host: the plugin restored `path` in its startup step.
 async fn host(mode: Mode, path: &Path) -> author::Result<TestHost> {
     TestHost::new(mode)
         .settings(PLUGIN, settings(path))
         .load(bmux_snapshot_plugin::plugin_crate())
+        .await?
+        .start()
         .await
 }
 
@@ -68,7 +71,7 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
     let state = host.remote::<snapshot_state::v1::Client>();
     let commands = host.remote::<snapshot_commands::v1::Client>();
 
-    // Nothing on disk yet: activation's restore found no file and opened writes.
+    // Nothing on disk yet: the startup restore found no file and opened writes.
     let status = state.status().await?.map_err(|_| failed(mode, "status"))?;
     assert!(
         status.enabled && !status.snapshot_exists,
@@ -151,12 +154,12 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
         .map_err(|_| failed(mode, "restore"))?;
     assert_eq!((applied.restored_plugins, applied.failed_plugins), (0, 0));
 
-    // Deactivation saves the final snapshot of what this host owns.
+    // The shutdown step saves the final snapshot of what this host owns.
     host.shutdown().await?;
     assert!(read_envelope(&path).sections.is_empty());
     let closed = std::fs::read(&path).unwrap();
 
-    // A new activation restores that file before it writes again.
+    // A restarted host restores that file before it writes again.
     let host = self::host(mode, &path).await?;
     let state = host.remote::<snapshot_state::v1::Client>();
     let status = state.status().await?.map_err(|_| failed(mode, "status"))?;
@@ -198,6 +201,8 @@ async fn unreadable_snapshot_is_never_replaced(mode: Mode) -> author::Result<()>
 async fn persists_nothing_without_a_snapshot_path(mode: Mode) -> author::Result<()> {
     let host = TestHost::new(mode)
         .load(bmux_snapshot_plugin::plugin_crate())
+        .await?
+        .start()
         .await?;
     let state = host.remote::<snapshot_state::v1::Client>();
     let status = state.status().await?.map_err(|_| failed(mode, "status"))?;

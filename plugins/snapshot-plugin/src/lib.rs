@@ -38,6 +38,8 @@ use std::sync::{Arc, RwLock};
 
 use bmux_plugin_sdk::ComponentRole;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::host_lifecycle::extension_points::lifecycle_v1 as lifecycle;
+use bmux_plugin_sdk::host_lifecycle::host_lifecycle_types::ShutdownPhase;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt;
 use bmux_snapshot_plugin_api::snapshot_participant_types_v1::{
@@ -248,7 +250,13 @@ impl Plugin for SnapshotPlugin {
             .provide::<dyn snapshot_commands::v1::SnapshotCommands>()
             .provide::<dyn snapshot_participant_state_v1::v1::SnapshotParticipantStateV1>()
             .provide::<dyn snapshot_participant_commands_v1::v1::SnapshotParticipantCommandsV1>()
-            .commands::<dyn declaration::Commands>();
+            .commands::<dyn declaration::Commands>()
+            // The host restores before it reports ready and saves the final
+            // snapshot before releasing resources, in either packaging mode.
+            .extend::<lifecycle::Point>(lifecycle::Data {
+                startup: true,
+                shutdown: Some(ShutdownPhase::Persist),
+            });
     }
 
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
@@ -279,13 +287,7 @@ impl Plugin for SnapshotPlugin {
         *slot_mut(&self.activated_states)? = Some(Arc::clone(&states));
         let progress = self.runtime.progress.clone();
         let orchestrator = author::blocking("snapshot-activate", move || {
-            let orchestrator = Arc::new(build_orchestrator(&states, config, None, progress)?);
-            // No host drives startup restore here: restore before the first
-            // write, so a write never replaces a snapshot it has not read.
-            if let Err(error) = orchestrator.restore_if_present_blocking() {
-                warn!(%error, "snapshot startup restore failed; writes stay blocked");
-            }
-            Ok::<_, PluginCommandError>(orchestrator)
+            build_orchestrator(&states, config, None, progress).map(Arc::new)
         })
         .await??;
         *slot_mut(&self.orchestrator)? = Some(Arc::clone(&orchestrator));
@@ -294,24 +296,87 @@ impl Plugin for SnapshotPlugin {
     }
 
     async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
+        // The final snapshot was saved by the host's shutdown step;
+        // deactivation does not discard retained snapshot/recovery authority.
+        if let Some(orchestrator) = self.orchestrator() {
+            orchestrator
+                .stop_debounce()
+                .await
+                .map_err(author::Error::failed)?;
+        }
+        Ok(())
+    }
+}
+
+/// Hold `admission` open while `work` runs on the blocking pool: the
+/// participant restore (or quiesce) window of a host lifecycle step.
+async fn admitted<T: Send + 'static>(
+    name: &str,
+    admission: &Arc<RwLock<bool>>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> author::Result<T> {
+    let set = |open: bool| {
+        admission
+            .write()
+            .map(|mut admitted| *admitted = open)
+            .map_err(|_| author::Error::failed("snapshot participant admission poisoned"))
+    };
+    set(true)?;
+    let result = author::blocking(name, work).await;
+    // Closing takes the write lock: it drains participant calls admitted in
+    // the window before the step reports done.
+    set(false)?;
+    result
+}
+
+impl lifecycle::Behavior for SnapshotPlugin {
+    /// Restore the saved snapshot before the host reports ready. A failed
+    /// restore keeps snapshot writes blocked, so no write can replace the
+    /// source snapshot; the host keeps running.
+    async fn startup(&self, _cx: &Call) -> author::Result<()> {
         let Some(orchestrator) = self.orchestrator() else {
             return Ok(());
         };
+        let restored = admitted(
+            "snapshot-restore",
+            &self.runtime.participant_restore_admitted,
+            move || orchestrator.restore_if_present_blocking(),
+        )
+        .await?;
+        match restored {
+            Ok(Some(summary)) => switchy_log::info!(
+                "bmux snapshot restored: {} plugins ok, {} failed",
+                summary.restored_plugins,
+                summary.failed_plugins
+            ),
+            Ok(None) => {}
+            Err(error) => warn!(
+                "bmux snapshot restore failed; persisted snapshot writes remain blocked: {error}"
+            ),
+        }
+        Ok(())
+    }
+
+    /// Save the final snapshot and seal writes, in the persist phase.
+    async fn shutdown(&self, _cx: &Call, phase: ShutdownPhase) -> author::Result<()> {
+        let Some(orchestrator) = self.orchestrator() else {
+            return Ok(());
+        };
+        if phase != ShutdownPhase::Persist {
+            return Ok(());
+        }
         orchestrator
             .stop_debounce()
             .await
             .map_err(author::Error::failed)?;
-        if self.bound {
-            // Deactivation does not discard retained snapshot/recovery
-            // authority; the host's shutdown participant saves the final one.
-            return Ok(());
-        }
         let writes_allowed = orchestrator.writes_allowed().unwrap_or(false);
-        let result = author::blocking("snapshot-finalize", move || {
-            bmux_snapshot_runtime::SnapshotOrchestrator::finalize(orchestrator.as_ref())
-        })
+        let finalized = admitted(
+            "snapshot-finalize",
+            &self.runtime.participant_quiesce_admitted,
+            move || bmux_snapshot_runtime::SnapshotOrchestrator::finalize(orchestrator.as_ref()),
+        )
         .await?;
-        match result {
+        match finalized {
             Ok(_) => Ok(()),
             // A failed startup restore blocked writes to keep the source file.
             Err(error) if !writes_allowed => {
@@ -323,8 +388,7 @@ impl Plugin for SnapshotPlugin {
     }
 }
 
-/// Activate under explicit host ports: register the orchestrator handle and
-/// the shutdown participant the host drives.
+/// Activate under explicit host ports: register the orchestrator handle.
 fn activate_bound(
     runtime: &SnapshotRuntime,
 ) -> std::result::Result<Arc<BmuxSnapshotOrchestrator>, PluginCommandError> {
@@ -354,14 +418,6 @@ fn activate_bound(
     let handle = SnapshotOrchestratorHandle::from_shared(Arc::clone(&orchestrator));
     let handle_entry = Arc::new(RwLock::new(handle));
     registry.register::<SnapshotOrchestratorHandle>(&handle_entry);
-
-    let lifecycle =
-        registry.get_or_insert_with(bmux_plugin_runtime::shutdown::ShutdownRegistry::default);
-    lifecycle
-        .read()
-        .map_err(|_| PluginCommandError::failed("shutdown registry poisoned"))?
-        .register(Arc::new(SnapshotShutdown(Arc::clone(&orchestrator))))
-        .map_err(PluginCommandError::failed)?;
     Ok(orchestrator)
 }
 
@@ -646,34 +702,6 @@ impl declaration::Commands for SnapshotPlugin {
 
     async fn restore(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         cli::run(self.client_preflight, cx, &context).await
-    }
-}
-
-struct SnapshotShutdown(Arc<BmuxSnapshotOrchestrator>);
-impl bmux_plugin_runtime::shutdown::ShutdownParticipant for SnapshotShutdown {
-    fn id(&self) -> &'static str {
-        "bmux.snapshot"
-    }
-    fn phase(&self) -> bmux_plugin_runtime::shutdown::ShutdownPhase {
-        bmux_plugin_runtime::shutdown::ShutdownPhase::Persist
-    }
-    fn shutdown(
-        &self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'static>>
-    {
-        let orchestrator = Arc::clone(&self.0);
-        Box::pin(async move {
-            orchestrator.stop_debounce().await?;
-            // Awaited by the host's shutdown, not admitted into the
-            // activation's scope: it runs even while that scope closes.
-            rt::spawn_blocking_for_operation("snapshot-finalize", move || {
-                bmux_snapshot_runtime::SnapshotOrchestrator::finalize(orchestrator.as_ref())
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            .map_err(|error| error.to_string())?
-        })
     }
 }
 

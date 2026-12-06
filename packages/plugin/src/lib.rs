@@ -35,6 +35,7 @@ mod event_bus;
 mod extension_points;
 pub mod filesystem;
 mod host_builtins;
+pub mod host_lifecycle;
 mod host_runtime;
 pub mod layout;
 mod loader;
