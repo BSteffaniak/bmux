@@ -1252,6 +1252,9 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
                             .set_mouse_tracking_mode(MouseProtocolMode::Press, enabled),
                         25 => self.grid.set_cursor_visible(enabled),
                         47 | 1047 | 1049 => self.grid.set_alternate_mode(value, enabled),
+                        // xterm: save the cursor as DECSC does, restore it as DECRC does.
+                        1048 if enabled => self.grid.save_cursor(),
+                        1048 => self.grid.restore_cursor(),
                         1000 => self
                             .grid
                             .set_mouse_tracking_mode(MouseProtocolMode::PressRelease, enabled),

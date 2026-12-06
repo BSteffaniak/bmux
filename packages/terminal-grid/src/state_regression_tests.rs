@@ -157,3 +157,13 @@ fn decaln_fills_the_screen_with_e_resets_margins_and_homes_the_cursor() {
     let fill = grid.grid().viewport_rows()[0].cells()[0].style();
     assert_eq!(grid.grid().palette().get(fill), crate::Style::default());
 }
+
+#[test]
+fn mode_1048_saves_and_restores_the_cursor_like_decsc() {
+    let mut grid = stream(12, 6);
+    grid.process(b"\x1b[2;3H\x1b[1m\x1b[?1048h\x1b[5;5H\x1b[22;4m\x1b[?1048l");
+    let restored = grid.snapshot(0, 6);
+    assert_eq!((restored.cursor.row, restored.cursor.col), (1, 2));
+    assert!(restored.current_style.bold);
+    assert!(!restored.current_style.underline);
+}
