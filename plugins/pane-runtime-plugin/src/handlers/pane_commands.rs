@@ -1230,6 +1230,8 @@ pub fn kill_session_runtime(
     let _removed_contexts = context_handle.0.remove_contexts_for_session(session_id);
     follow_handle.0.clear_selections_for_session(session_id);
 
+    // Read before the panes leave the manager with the runtime.
+    let endings = crate::runtime::execution::endings(host, session_id);
     let Some(removed_runtime) = runtime_handle.0.remove_runtime(session_id) else {
         return Err(failed_session(format!(
             "failed stopping session runtime: session {} not found",
@@ -1239,6 +1241,9 @@ pub fn kill_session_runtime(
 
     let had_attached_clients = !removed_runtime.attached_clients.is_empty();
     runtime_handle.0.shutdown_removed_runtime(removed_runtime);
+    for ending in &endings {
+        crate::runtime::reservations::settle_ended(host, ending);
+    }
     attach_token_handle.0.remove_for_session(session_id);
 
     if had_attached_clients {

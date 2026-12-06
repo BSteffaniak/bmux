@@ -143,6 +143,41 @@ fn shared_shell_callback_images() -> &'static Path {
     })
 }
 
+/// Whether the durable execution domain `domain` holds anything a later server would
+/// have to recover. Launches that ended (`exited`) or were retired are history, not
+/// recovery state, and so are their capture and receipt files (named by the launch's
+/// execution token); everything else counts.
+fn unresolved_executions(domain: &Path) -> std::io::Result<bool> {
+    let entries = match std::fs::read_dir(domain) {
+        Ok(entries) => entries.collect::<std::io::Result<Vec<_>>>()?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let mut resolved_tokens = Vec::new();
+    let mut others = Vec::new();
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("launch-") && name.ends_with(".json") {
+            let record: serde_json::Value = serde_json::from_slice(&std::fs::read(entry.path())?)?;
+            let receipt = &record["receipt"];
+            match (
+                receipt["phase"].as_str(),
+                receipt["reservation"]["execution"]["execution_token"].as_str(),
+            ) {
+                (Some("exited" | "retired"), Some(token)) => resolved_tokens.push(token.to_owned()),
+                _ => return Ok(true),
+            }
+        } else {
+            others.push(name);
+        }
+    }
+    Ok(!others.iter().all(|name| {
+        resolved_tokens
+            .iter()
+            .any(|token| name.contains(token.as_str()))
+    }))
+}
+
 #[derive(Debug)]
 pub struct ServerEnv {
     root: TempDirGuard,
@@ -354,14 +389,8 @@ impl ServerEnv {
                 "matching successful shutdown receipt missing",
             ));
         }
-        match std::fs::read_dir(self.state_dir.join("pane-executions-v4")) {
-            Ok(mut entries) => {
-                if entries.next().is_some() {
-                    return Err(std::io::Error::other("execution recovery records remain"));
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        if unresolved_executions(&self.state_dir.join("pane-executions-v4"))? {
+            return Err(std::io::Error::other("execution recovery records remain"));
         }
         let fence = std::fs::OpenOptions::new()
             .read(true)

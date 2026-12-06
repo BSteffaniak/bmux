@@ -518,54 +518,122 @@ pub(crate) fn status(
     reference: &ExecutionRef,
 ) -> Result<ExecutionStatus, ExecutionError> {
     with_pane(host, reference, |pane| {
-        let outcome = pane.execution.outcome.lock().map_err(failed)?;
-        let error = outcome
-            .2
-            .clone()
-            .or_else(|| pane.execution.capture_failure());
-        switchy_log::debug!(
-            exit_code = ?outcome.0,
-            signal = ?outcome.1,
-            exited = pane.exited.load(Ordering::SeqCst),
-            output_drained = pane.execution.output_drained.load(Ordering::SeqCst),
-            output_watermark = pane.execution.output_watermark.load(Ordering::SeqCst),
-            "execution status snapshot"
-        );
-        Ok(ExecutionStatus {
-            lifecycle: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalLifecycle::ConventionalTerminalSession,
-            session_end: if pane.execution.terminal_session_ended.load(Ordering::SeqCst) {
-                bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalSessionEnd::Ended
-            } else if error.is_some() {
-                bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalSessionEnd::RecoveryRequired
-            } else if pane.exited.load(Ordering::SeqCst) {
-                bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalSessionEnd::Draining
-            } else { bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalSessionEnd::Active },
-            terminal_session_ended: pane.execution.terminal_session_ended.load(Ordering::SeqCst),
-            capture_integrity: if pane.execution.capture_failure().is_some() {
-                bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity::Incomplete
-            } else if pane.execution.durable_capture_complete() && pane.execution.output_drained.load(Ordering::SeqCst) {
-                bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity::Complete
-            } else if outcome.2.is_some() { bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity::Incomplete
-            } else { bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity::Capturing },
-            cleanup_complete: pane.execution.cleanup_complete(matches!(
-                &*pane.cleanup.borrow(),
-                Some(Ok(()))
-            )),
-            execution: reference.clone(),
-            phase: if error.is_some() {
-                ExecutionPhase::Failed
-            } else if pane.exited.load(Ordering::SeqCst) {
-                ExecutionPhase::Exited
-            } else {
-                ExecutionPhase::Running
-            },
-            exit_code: if outcome.1.is_none() { outcome.0 } else { None },
-            signal: outcome.1.clone(),
-            error,
-            output_drained: pane.execution.output_drained.load(Ordering::SeqCst) && pane.execution.durable_capture_complete(),
-            output_watermark: pane.execution.durable_watermark(),
-        })
+        status_of(
+            reference,
+            &pane.execution,
+            pane.exited.load(Ordering::SeqCst),
+            matches!(&*pane.cleanup.borrow(), Some(Ok(()))),
+        )
     })
+}
+
+/// The status of `reference`, whose pane's execution state is `execution`.
+fn status_of(
+    reference: &ExecutionRef,
+    execution: &ExecutionCapture,
+    exited: bool,
+    cleanup_acknowledged: bool,
+) -> Result<ExecutionStatus, ExecutionError> {
+    let outcome = execution.outcome.lock().map_err(failed)?;
+    let error = outcome
+        .2
+        .clone()
+        .or_else(|| execution.capture_failure());
+    switchy_log::debug!(
+        exit_code = ?outcome.0,
+        signal = ?outcome.1,
+        exited,
+        output_drained = execution.output_drained.load(Ordering::SeqCst),
+        output_watermark = execution.output_watermark.load(Ordering::SeqCst),
+        "execution status snapshot"
+    );
+    Ok(ExecutionStatus {
+        lifecycle: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalLifecycle::ConventionalTerminalSession,
+        session_end: if execution.terminal_session_ended.load(Ordering::SeqCst) {
+            bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalSessionEnd::Ended
+        } else if error.is_some() {
+            bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalSessionEnd::RecoveryRequired
+        } else if exited {
+            bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalSessionEnd::Draining
+        } else { bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalSessionEnd::Active },
+        terminal_session_ended: execution.terminal_session_ended.load(Ordering::SeqCst),
+        capture_integrity: if execution.capture_failure().is_some() {
+            bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity::Incomplete
+        } else if execution.durable_capture_complete() && execution.output_drained.load(Ordering::SeqCst) {
+            bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity::Complete
+        } else if outcome.2.is_some() { bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity::Incomplete
+        } else { bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity::Capturing },
+        cleanup_complete: execution.cleanup_complete(cleanup_acknowledged),
+        execution: reference.clone(),
+        phase: if error.is_some() {
+            ExecutionPhase::Failed
+        } else if exited {
+            ExecutionPhase::Exited
+        } else {
+            ExecutionPhase::Running
+        },
+        exit_code: if outcome.1.is_none() { outcome.0 } else { None },
+        signal: outcome.1.clone(),
+        error,
+        output_drained: execution.output_drained.load(Ordering::SeqCst) && execution.durable_capture_complete(),
+        output_watermark: execution.durable_watermark(),
+    })
+}
+
+/// A pane's execution, kept to read its final status once the pane has been shut
+/// down and is no longer in the manager.
+pub(crate) struct Ending {
+    reference: ExecutionRef,
+    execution: Arc<ExecutionCapture>,
+    exited: Arc<AtomicBool>,
+    cleanup: switchy_async::sync::watch::Receiver<Option<Result<(), String>>>,
+}
+
+impl Ending {
+    pub(crate) const fn reference(&self) -> &ExecutionRef {
+        &self.reference
+    }
+
+    /// The execution's status now.
+    pub(crate) fn status(&self) -> Result<ExecutionStatus, ExecutionError> {
+        status_of(
+            &self.reference,
+            &self.execution,
+            self.exited.load(Ordering::SeqCst),
+            matches!(&*self.cleanup.borrow(), Some(Ok(()))),
+        )
+    }
+}
+
+/// The executions of session `session_id`'s panes, to settle their durable launch
+/// records after the session is shut down.
+pub(crate) fn endings(host: &crate::runtime::PaneRuntimeHost, session_id: SessionId) -> Vec<Ending> {
+    let Some(handle) = host.spawn_runtime_handle() else {
+        return Vec::new();
+    };
+    let Ok(manager) = handle.0.lock() else {
+        return Vec::new();
+    };
+    let Some(runtime) = manager.runtimes.get(&session_id) else {
+        return Vec::new();
+    };
+    runtime
+        .panes
+        .iter()
+        .filter_map(|(pane_id, pane)| {
+            let token = pane.resurrection_state.lock().ok()?.observation_execution;
+            Some(Ending {
+                reference: ExecutionRef {
+                    session_id: session_id.0,
+                    pane_id: *pane_id,
+                    execution_token: token,
+                },
+                execution: Arc::clone(&pane.execution),
+                exited: Arc::clone(&pane.exited),
+                cleanup: pane.cleanup.clone(),
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn screen(

@@ -805,6 +805,72 @@ mod tests {
     }
 
     #[test]
+    fn a_killed_sessions_end_settles_only_its_unsettled_launch() {
+        use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
+            TerminalCaptureIntegrity, TerminalExecutionPhase, TerminalExecutionStatus,
+            TerminalLifecycle, TerminalSessionEnd,
+        };
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let store = ReservationStore::open(root.path()).unwrap();
+        let reservation = store
+            .reserve(
+                crate::ids::new_uuid(),
+                ProgramOptions {
+                    program: "cat".into(),
+                    args: vec![],
+                    cwd: None,
+                    env: std::collections::BTreeMap::new(),
+                    cols: 80,
+                    rows: 24,
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        let reference = reservation.execution.clone();
+        let mut stored = store.read(reservation.launch_mutation_id).unwrap();
+        stored.receipt.phase = LaunchPhase::Running;
+        stored.receipt.revision += 1;
+        store.commit(&stored).unwrap();
+        let ended = TerminalExecutionStatus {
+            execution: reference.clone(),
+            phase: TerminalExecutionPhase::Exited,
+            lifecycle: TerminalLifecycle::ConventionalTerminalSession,
+            session_end: TerminalSessionEnd::Ended,
+            terminal_session_ended: true,
+            capture_integrity: TerminalCaptureIntegrity::Complete,
+            exit_code: None,
+            signal: Some("SIGKILL".into()),
+            output_drained: true,
+            output_watermark: 0,
+            cleanup_complete: true,
+            error: None,
+        };
+        // Another execution's end, or none recorded at all, changes nothing.
+        let mut stranger = reference.clone();
+        stranger.execution_token = crate::ids::new_uuid();
+        settle_in(&store, &stranger, ended.clone()).unwrap();
+        let unchanged = store.read(reservation.launch_mutation_id).unwrap().receipt;
+        assert!(matches!(unchanged.phase, LaunchPhase::Running));
+
+        settle_in(&store, &reference, ended.clone()).unwrap();
+        let settled = store.read(reservation.launch_mutation_id).unwrap().receipt;
+        assert!(matches!(settled.phase, LaunchPhase::Exited));
+        assert_eq!(settled.exit_signal.as_deref(), Some("SIGKILL"));
+        assert!(settled.cleanup_complete);
+        assert_eq!(settled.revision, unchanged.revision + 1);
+
+        // A settled launch is history: a later end never rewrites it.
+        let mut later = ended;
+        later.signal = Some("SIGTERM".into());
+        settle_in(&store, &reference, later).unwrap();
+        let kept = store.read(reservation.launch_mutation_id).unwrap().receipt;
+        assert_eq!(
+            serde_json::to_vec(&kept).unwrap(),
+            serde_json::to_vec(&settled).unwrap()
+        );
+    }
+
+    #[test]
     fn keyed_admission_preserves_identity_rejects_conflict_and_corruption() {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = ReservationStore::open(root.path()).unwrap();
@@ -878,6 +944,63 @@ fn find(
         reason: "execution has no durable admission".into(),
     })
 }
+/// Record the live `status` of `stored`'s execution in its launch receipt, committing a
+/// new revision when anything changed.
+fn record_status(
+    store: &ReservationStore,
+    stored: &mut StoredReservation,
+    status: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalExecutionStatus,
+) -> Result<(), RecoveryError> {
+    let previous = serde_json::to_vec(&stored.receipt).map_err(failed)?;
+    stored.receipt.exit_code = status.exit_code;
+    stored.receipt.exit_signal = status.signal;
+    stored.receipt.cleanup_complete = status.cleanup_complete;
+    stored.receipt.error = status.error;
+    if status.terminal_session_ended {
+        stored.receipt.phase = LaunchPhase::Exited;
+    }
+    if serde_json::to_vec(&stored.receipt).map_err(failed)? != previous {
+        stored.receipt.revision += 1;
+        store.commit(stored)?;
+    }
+    Ok(())
+}
+
+/// Record how the durable launch of `ending` ended, once its session was killed and its
+/// pane shut down. The pane leaves the manager with the session, so no later
+/// reconciliation could observe the exit: without this the receipt would stay
+/// running until the next server retired it as orphaned, its exit status lost.
+/// Executions without a durable launch, and launches already settled, are left alone.
+pub(crate) fn settle_ended(host: &crate::runtime::PaneRuntimeHost, ending: &super::execution::Ending) {
+    let Ok(status) = ending.status() else {
+        return;
+    };
+    match with_store(host, |store| settle_in(store, ending.reference(), status)) {
+        Ok(()) | Err(RecoveryError::Unavailable { .. }) => {}
+        Err(error) => switchy_log::warn!(?error, "could not record a killed session's execution end"),
+    }
+}
+
+/// [`settle_ended`] on `store`.
+fn settle_in(
+    store: &ReservationStore,
+    reference: &ExecutionRef,
+    status: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalExecutionStatus,
+) -> Result<(), RecoveryError> {
+    let mut stored = match find(store, reference) {
+        Ok(stored) => stored,
+        Err(RecoveryError::NotFound { .. }) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !matches!(
+        stored.receipt.phase,
+        LaunchPhase::Launching | LaunchPhase::Running | LaunchPhase::Uncertain
+    ) {
+        return Ok(());
+    }
+    record_status(store, &mut stored, status)
+}
+
 pub(crate) fn reconcile(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
@@ -912,20 +1035,9 @@ pub(crate) fn reconcile(
             LaunchPhase::Launching | LaunchPhase::Uncertain
         );
         if let Ok(status) = current {
-            let previous = serde_json::to_vec(&stored.receipt).map_err(failed)?;
             ended = status.terminal_session_ended;
-            stored.receipt.exit_code = status.exit_code;
-            stored.receipt.exit_signal = status.signal;
-            stored.receipt.cleanup_complete = status.cleanup_complete;
-            stored.receipt.error = status.error;
-            if ended {
-                stored.receipt.phase = LaunchPhase::Exited;
-            }
+            record_status(store, &mut stored, status)?;
             recovery = stored.receipt.error.is_some();
-            if serde_json::to_vec(&stored.receipt).map_err(failed)? != previous {
-                stored.receipt.revision += 1;
-                store.commit(&stored)?;
-            }
         } else if !matches!(
             stored.receipt.phase,
             LaunchPhase::Reserved | LaunchPhase::Retired | LaunchPhase::Exited
