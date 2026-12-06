@@ -70,6 +70,23 @@ fn run_adapter(name: &str) {
     assert!(problems.is_empty(), "{}", problems.join("\n\n"));
 }
 
+/// Runs every case, spread over the available cores (cases are independent), keeping the
+/// results in case order so reports and blessed files do not depend on scheduling.
+fn run_cases(cases: &[model::Case]) -> Vec<Result<runner::CaseRun, String>> {
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let per_worker = cases.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = cases
+            .chunks(per_worker)
+            .map(|chunk| scope.spawn(move || chunk.iter().map(runner::run).collect::<Vec<_>>()))
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("a conformance case panicked"))
+            .collect()
+    })
+}
+
 /// What running a corpus found wrong.
 #[derive(Default)]
 struct Problems {
@@ -110,8 +127,8 @@ fn run_corpus(corpus: &Corpus, adapter: &Adapter) -> Result<(), String> {
         failures: BTreeMap::new(),
     };
     let (mut passed, mut expected_failures, mut failed) = (0, 0, 0);
-    for case in &cases {
-        let run = runner::run(case).map_err(|err| format!("{} {}: {err}", corpus.name, case.id))?;
+    for (case, run) in cases.iter().zip(run_cases(&cases)) {
+        let run = run.map_err(|err| format!("{} {}: {err}", corpus.name, case.id))?;
         for (label, result) in run.results {
             let reason = listed.take(&case.id, &label);
             let id = format!("{} {label}", case.id);

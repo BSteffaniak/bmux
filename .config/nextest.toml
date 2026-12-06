@@ -31,6 +31,7 @@ priority = 100
 filter = """
 (package(bmux_cli) & kind(test)) | binary(configuration_cli)
 | (package(bmux_terminal_grid) & test(printing_ascii_runs_matches_printing_each_character))
+| (package(bmux_terminal_grid) & binary(conformance) & test(alacritty))
 """
 priority = 50
 
