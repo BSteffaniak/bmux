@@ -4260,7 +4260,22 @@ impl TerminalGrid {
         {
             col = col.saturating_sub(1);
         }
-        let Some(cell) = self.active_row_mut(row).cell_mut(col) else {
+        let width = self.width;
+        let target = self.active_row_mut(row);
+        if col < width && col >= target.cells().len() {
+            // Rows do not store trailing blanks, but a mark after one joins it as it would a
+            // stored space (xterm).
+            let mut text = String::from(' ');
+            text.push(ch);
+            if bmux_unicode_segmentation::graphemes(&text).count() != 1
+                || bmux_cell_geometry::grapheme_width(&text) != 1
+            {
+                return false;
+            }
+            target.set_cell(col, Cell::new(text, StyleId::DEFAULT, 1));
+            return true;
+        }
+        let Some(cell) = target.cell_mut(col) else {
             return false;
         };
         let old_width = usize::from(cell.width());

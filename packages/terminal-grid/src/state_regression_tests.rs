@@ -189,3 +189,12 @@ fn widening_with_a_pending_wrap_prints_after_the_last_character() {
         assert_eq!(row(&grid, 0), "abcde ", "{setup:?}");
     }
 }
+
+#[test]
+fn a_combining_mark_after_a_space_joins_the_space() {
+    let mut grid = stream(8, 1);
+    grid.process("( \u{361}\u{b0} \u{35c}\u{296})".as_bytes());
+    let rows = grid.grid().viewport_rows();
+    let texts: Vec<&str> = rows[0].cells().iter().map(crate::Cell::text).collect();
+    assert_eq!(texts, ["(", " \u{361}", "\u{b0}", " \u{35c}", "\u{296}", ")"]);
+}
