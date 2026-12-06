@@ -1,0 +1,30 @@
+# State while the alternate screen is active.
+size 8x3
+scrollback 5
+feed primary
+feed \e[?1049h
+feed alt-only
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 8x3 screen=alternate
+  cursor row=0 col=7 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=true synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 3
+  0 |alt-only|
+    0 "a" w1 attr=- fg=default bg=default
+    1 "l" w1 attr=- fg=default bg=default
+    2 "t" w1 attr=- fg=default bg=default
+    3 "-" w1 attr=- fg=default bg=default
+    4 "o" w1 attr=- fg=default bg=default
+    5 "n" w1 attr=- fg=default bg=default
+    6 "l" w1 attr=- fg=default bg=default
+    7 "y" w1 attr=- fg=default bg=default
+  1 |        |
+  2 |        |
+history 0

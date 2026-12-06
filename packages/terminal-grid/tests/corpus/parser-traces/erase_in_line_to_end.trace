@@ -1,0 +1,21 @@
+# EL 0 clears from the cursor to the end of the row.
+size 6x1
+scrollback 2
+feed ABCDEF\e[1;3HX\e[K
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 6x1 screen=main
+  cursor row=0 col=3 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 1
+  0 |ABX   |
+    0 "A" w1 attr=- fg=default bg=default
+    1 "B" w1 attr=- fg=default bg=default
+    2 "X" w1 attr=- fg=default bg=default
+history 0

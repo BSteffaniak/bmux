@@ -1,0 +1,20 @@
+# ED 2 clears the screen.
+size 6x3
+scrollback 2
+feed AAA\r\nBBB\r\nCCC\e[2J
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 6x3 screen=main
+  cursor row=2 col=3 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 3
+  0 |      |
+  1 |      |
+  2 |      |
+history 0

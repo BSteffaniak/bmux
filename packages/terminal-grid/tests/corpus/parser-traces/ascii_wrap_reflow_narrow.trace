@@ -1,0 +1,35 @@
+# A long line reflows onto more rows when the terminal narrows.
+size 10x6
+scrollback 10
+feed PANE1-ABCDE
+resize 4x6
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 4x6 screen=main
+  cursor row=2 col=3 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 6
+  0 |PANE| wrapped
+    0 "P" w1 attr=- fg=default bg=default
+    1 "A" w1 attr=- fg=default bg=default
+    2 "N" w1 attr=- fg=default bg=default
+    3 "E" w1 attr=- fg=default bg=default
+  1 |1-AB| wrapped
+    0 "1" w1 attr=- fg=default bg=default
+    1 "-" w1 attr=- fg=default bg=default
+    2 "A" w1 attr=- fg=default bg=default
+    3 "B" w1 attr=- fg=default bg=default
+  2 |CDE |
+    0 "C" w1 attr=- fg=default bg=default
+    1 "D" w1 attr=- fg=default bg=default
+    2 "E" w1 attr=- fg=default bg=default
+  3 |    |
+  4 |    |
+  5 |    |
+history 0

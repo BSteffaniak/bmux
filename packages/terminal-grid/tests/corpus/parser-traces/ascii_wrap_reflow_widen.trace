@@ -1,0 +1,45 @@
+# A soft-wrapped line rejoins when the terminal widens.
+size 5x16
+scrollback 10
+feed PANE1-ABCDE
+resize 12x16
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 12x16 screen=main
+  cursor row=0 col=11 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 16
+  0 |PANE1-ABCDE |
+    0 "P" w1 attr=- fg=default bg=default
+    1 "A" w1 attr=- fg=default bg=default
+    2 "N" w1 attr=- fg=default bg=default
+    3 "E" w1 attr=- fg=default bg=default
+    4 "1" w1 attr=- fg=default bg=default
+    5 "-" w1 attr=- fg=default bg=default
+    6 "A" w1 attr=- fg=default bg=default
+    7 "B" w1 attr=- fg=default bg=default
+    8 "C" w1 attr=- fg=default bg=default
+    9 "D" w1 attr=- fg=default bg=default
+    10 "E" w1 attr=- fg=default bg=default
+  1 |            |
+  2 |            |
+  3 |            |
+  4 |            |
+  5 |            |
+  6 |            |
+  7 |            |
+  8 |            |
+  9 |            |
+  10 |            |
+  11 |            |
+  12 |            |
+  13 |            |
+  14 |            |
+  15 |            |
+history 0

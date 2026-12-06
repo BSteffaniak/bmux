@@ -1,0 +1,21 @@
+# HT, BS and CR.
+size 12x1
+scrollback 2
+feed a\tb\x08c\rZZ
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 12x1 screen=main
+  cursor row=0 col=2 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 1
+  0 |ZZ      c   |
+    0 "Z" w1 attr=- fg=default bg=default
+    1 "Z" w1 attr=- fg=default bg=default
+    8 "c" w1 attr=- fg=default bg=default
+history 0

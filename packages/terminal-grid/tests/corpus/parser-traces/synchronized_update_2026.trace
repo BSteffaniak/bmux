@@ -1,0 +1,23 @@
+# A complete synchronized update (mode 2026).
+size 8x2
+scrollback 2
+feed \e[?2026hSYNC\e[?2026l
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 8x2 screen=main
+  cursor row=0 col=4 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=1
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=1
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 2
+  0 |SYNC    |
+    0 "S" w1 attr=- fg=default bg=default
+    1 "Y" w1 attr=- fg=default bg=default
+    2 "N" w1 attr=- fg=default bg=default
+    3 "C" w1 attr=- fg=default bg=default
+  1 |        |
+history 0

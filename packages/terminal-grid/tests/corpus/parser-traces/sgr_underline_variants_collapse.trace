@@ -1,0 +1,28 @@
+# Coloured (58) and curly (4:3) underlines: the grid keeps underline as one flag, so both render as plain underline.
+size 20x1
+scrollback 5
+feed \e[4;58;2;200;30;40munder\e[0m \e[4:3mcurly\e[0m
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 20x1 screen=main
+  cursor row=0 col=11 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 1
+  0 |under curly         |
+    0 "u" w1 attr=U fg=default bg=default
+    1 "n" w1 attr=U fg=default bg=default
+    2 "d" w1 attr=U fg=default bg=default
+    3 "e" w1 attr=U fg=default bg=default
+    4 "r" w1 attr=U fg=default bg=default
+    6 "c" w1 attr=U fg=default bg=default
+    7 "u" w1 attr=U fg=default bg=default
+    8 "r" w1 attr=U fg=default bg=default
+    9 "l" w1 attr=U fg=default bg=default
+    10 "y" w1 attr=U fg=default bg=default
+history 0

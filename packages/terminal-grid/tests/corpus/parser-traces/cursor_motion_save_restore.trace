@@ -1,0 +1,27 @@
+# CUP, DECSC and DECRC.
+size 10x4
+scrollback 5
+feed abc\e[3;5HXY\e7\e[1;1HQ\e8Z
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 10x4 screen=main
+  cursor row=2 col=7 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 4
+  0 |Qbc       |
+    0 "Q" w1 attr=- fg=default bg=default
+    1 "b" w1 attr=- fg=default bg=default
+    2 "c" w1 attr=- fg=default bg=default
+  1 |          |
+  2 |    XYZ   |
+    4 "X" w1 attr=- fg=default bg=default
+    5 "Y" w1 attr=- fg=default bg=default
+    6 "Z" w1 attr=- fg=default bg=default
+  3 |          |
+history 0

@@ -1,0 +1,25 @@
+# OSC 8 hyperlink open and close reach the stream's observer; the grid does not attach links to cells.
+size 12x1
+scrollback 5
+feed \e]8;id=42;https://example.invalid/\e\\link\e]8;;\e\\.
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 12x1 screen=main
+  cursor row=0 col=5 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 2
+  8;id=42;https://example.invalid/
+  8;;
+screen 1
+  0 |link.       |
+    0 "l" w1 attr=- fg=default bg=default
+    1 "i" w1 attr=- fg=default bg=default
+    2 "n" w1 attr=- fg=default bg=default
+    3 "k" w1 attr=- fg=default bg=default
+    4 "." w1 attr=- fg=default bg=default
+history 0

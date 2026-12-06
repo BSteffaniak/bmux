@@ -1,0 +1,28 @@
+# Narrowing reflows content into scrollback and keeps the cursor on its character.
+size 10x4
+scrollback 10
+feed abcdef\e[1;3H
+resize 5x4
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 5x4 screen=main
+  cursor row=0 col=2 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 4
+  0 |abcde| wrapped
+    0 "a" w1 attr=- fg=default bg=default
+    1 "b" w1 attr=- fg=default bg=default
+    2 "c" w1 attr=- fg=default bg=default
+    3 "d" w1 attr=- fg=default bg=default
+    4 "e" w1 attr=- fg=default bg=default
+  1 |f    |
+    0 "f" w1 attr=- fg=default bg=default
+  2 |     |
+  3 |     |
+history 0

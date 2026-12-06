@@ -1,0 +1,23 @@
+# A wide character at the last column wraps to the next row.
+size 3x2
+scrollback 2
+feed a日X
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 3x2 screen=main
+  cursor row=1 col=1 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 2
+  0 |a日| wrapped
+    0 "a" w1 attr=- fg=default bg=default
+    1 "日" w2 attr=- fg=default bg=default
+    2 spacer attr=- fg=default bg=default
+  1 |X  |
+    0 "X" w1 attr=- fg=default bg=default
+history 0

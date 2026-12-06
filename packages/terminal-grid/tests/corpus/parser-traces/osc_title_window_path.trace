@@ -1,0 +1,25 @@
+# OSC 0/2 titles and OSC 7 working directory reach the stream's observer; the grid keeps none of them.
+size 12x1
+scrollback 5
+feed \e]0;outer-title\ahi
+feed \e]2;just-window\e\\
+feed \e]7;file:///tmp/x\e\\
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 12x1 screen=main
+  cursor row=0 col=2 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 3
+  0;outer-title
+  2;just-window
+  7;file:///tmp/x
+screen 1
+  0 |hi          |
+    0 "h" w1 attr=- fg=default bg=default
+    1 "i" w1 attr=- fg=default bg=default
+history 0

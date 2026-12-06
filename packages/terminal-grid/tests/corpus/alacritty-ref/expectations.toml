@@ -1,0 +1,60 @@
+# Checks of this corpus that bmux fails, each naming its reason. The conformance runner fails
+# on an unlisted failure and on a listed check that passes. `BMUX_BLESS=1` rewrites the
+# failures from the results, keeping reasons; name one for each new entry.
+
+[reasons]
+decaln-homes-cursor = "DECALN: Alacritty fills the screen but leaves the cursor; bmux also homes the cursor and resets the margins (VT510, xterm), so later output lands elsewhere"
+deccolm-ignored = "DECCOLM (mode 3): Alacritty clears the screen and homes the cursor without resizing; bmux ignores the mode, as xterm does unless 132-column switching is allowed"
+el-at-pending-wrap = "EL 0 with a pending wrap: Alacritty erases nothing; bmux erases from the cursor on the last column, as xterm and the VT100 do"
+pinned-partial-utf8 = "vt_parser's pinned partial-UTF-8 contract (complete_saved_utf8): completing a character saved from the previous chunk consumes the valid bytes after it unprinted, so 3-byte chunks drop the space before a combining mark"
+shared-decsc-save = "xterm and Alacritty keep a DECSC save per screen; bmux shares one with mode 1049's save, so DECRC in the alternate screen restores the 1049 position and character set"
+
+[failures.decaln_reset]
+"screen 1" = "decaln-homes-cursor"
+"screen 4" = "decaln-homes-cursor"
+
+[failures.deccolm_reset]
+"screen 0" = "deccolm-ignored"
+"screen 1" = "deccolm-ignored"
+"screen 10" = "deccolm-ignored"
+"screen 11" = "deccolm-ignored"
+"screen 12" = "deccolm-ignored"
+"screen 13" = "deccolm-ignored"
+"screen 14" = "deccolm-ignored"
+"screen 15" = "deccolm-ignored"
+"screen 16" = "deccolm-ignored"
+"screen 17" = "deccolm-ignored"
+"screen 18" = "deccolm-ignored"
+"screen 19" = "deccolm-ignored"
+"screen 2" = "deccolm-ignored"
+"screen 20" = "deccolm-ignored"
+"screen 21" = "deccolm-ignored"
+"screen 22" = "deccolm-ignored"
+"screen 23" = "deccolm-ignored"
+"screen 24" = "deccolm-ignored"
+"screen 25" = "deccolm-ignored"
+"screen 26" = "deccolm-ignored"
+"screen 27" = "deccolm-ignored"
+"screen 29" = "deccolm-ignored"
+"screen 3" = "deccolm-ignored"
+"screen 4" = "deccolm-ignored"
+"screen 5" = "deccolm-ignored"
+"screen 6" = "deccolm-ignored"
+"screen 7" = "deccolm-ignored"
+"screen 8" = "deccolm-ignored"
+"screen 9" = "deccolm-ignored"
+
+[failures.erase_in_line]
+"screen 1" = "el-at-pending-wrap"
+
+[failures.saved_cursor_alt]
+"screen 0" = "shared-decsc-save"
+"screen 1" = "shared-decsc-save"
+"screen 10" = "shared-decsc-save"
+"screen 11" = "shared-decsc-save"
+"screen 12" = "shared-decsc-save"
+"screen 2" = "shared-decsc-save"
+"screen 9" = "shared-decsc-save"
+
+[failures.zerowidth]
+"invariant: 3-byte chunks" = "pinned-partial-utf8"

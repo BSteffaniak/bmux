@@ -1,0 +1,19 @@
+# An empty chunk changes nothing.
+size 4x2
+scrollback 2
+feed
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 4x2 screen=main
+  cursor row=0 col=0 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 2
+  0 |    |
+  1 |    |
+history 0

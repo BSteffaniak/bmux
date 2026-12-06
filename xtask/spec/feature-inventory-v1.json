@@ -17,25 +17,7 @@
         {
           "nextest": {
             "package": "bmux_terminal_grid",
-            "test": "parser_traces"
-          }
-        },
-        {
-          "nextest": {
-            "package": "bmux_terminal_grid",
-            "test": "libvterm_corpus"
-          }
-        },
-        {
-          "nextest": {
-            "package": "bmux_terminal_grid",
-            "test": "alacritty_ref_corpus"
-          }
-        },
-        {
-          "nextest": {
-            "package": "bmux_terminal_grid",
-            "test": "utf8_stress_corpus"
+            "test": "conformance"
           }
         },
         {

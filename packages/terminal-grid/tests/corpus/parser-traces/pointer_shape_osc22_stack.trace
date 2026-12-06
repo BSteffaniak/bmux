@@ -1,0 +1,21 @@
+# OSC 22 pushes two pointer shapes and pops one.
+size 8x1
+scrollback 2
+feed \e]22;>pointer\e\\\e]22;>text\e\\\e]22;<\e\\
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 8x1 screen=main
+  cursor row=0 col=0 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=1:pointer alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=1:pointer alternate=0:-
+osc 3
+  22;>pointer
+  22;>text
+  22;<
+screen 1
+  0 |        |
+history 0

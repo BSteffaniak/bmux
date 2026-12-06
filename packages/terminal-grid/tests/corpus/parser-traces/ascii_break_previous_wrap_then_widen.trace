@@ -1,0 +1,28 @@
+# Writing into a wrapped continuation row keeps the wrap; widening rejoins the line.
+size 3x4
+scrollback 10
+feed abcdef\e[2;1HXYZ
+resize 6x4
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 6x4 screen=main
+  cursor row=0 col=5 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 4
+  0 |abcXYZ|
+    0 "a" w1 attr=- fg=default bg=default
+    1 "b" w1 attr=- fg=default bg=default
+    2 "c" w1 attr=- fg=default bg=default
+    3 "X" w1 attr=- fg=default bg=default
+    4 "Y" w1 attr=- fg=default bg=default
+    5 "Z" w1 attr=- fg=default bg=default
+  1 |      |
+  2 |      |
+  3 |      |
+history 0

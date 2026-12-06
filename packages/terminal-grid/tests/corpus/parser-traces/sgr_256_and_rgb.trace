@@ -1,0 +1,28 @@
+# SGR 38;5 (256-colour) and 38;2 (RGB) foregrounds.
+size 30x2
+scrollback 10
+feed \e[38;5;208morange\e[0m \e[38;2;10;20;30mrgb\e[0m
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 30x2 screen=main
+  cursor row=0 col=10 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 2
+  0 |orange rgb                    |
+    0 "o" w1 attr=- fg=idx(208) bg=default
+    1 "r" w1 attr=- fg=idx(208) bg=default
+    2 "a" w1 attr=- fg=idx(208) bg=default
+    3 "n" w1 attr=- fg=idx(208) bg=default
+    4 "g" w1 attr=- fg=idx(208) bg=default
+    5 "e" w1 attr=- fg=idx(208) bg=default
+    7 "r" w1 attr=- fg=rgb(10,20,30) bg=default
+    8 "g" w1 attr=- fg=rgb(10,20,30) bg=default
+    9 "b" w1 attr=- fg=rgb(10,20,30) bg=default
+  1 |                              |
+history 0

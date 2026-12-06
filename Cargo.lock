@@ -6826,8 +6826,10 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_codec",
+ "bmux_deflate",
  "bmux_terminal_protocol",
  "bmux_test_support",
+ "bmux_toml",
  "bmux_tui",
  "bmux_unicode_segmentation",
  "memchr",

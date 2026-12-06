@@ -1,0 +1,30 @@
+# Scrollback keeps only its configured number of rows.
+size 4x2
+scrollback 3
+feed L1\r\nL2\r\nL3\r\nL4\r\nL5\r\nL6\r\n
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 4x2 screen=main
+  cursor row=1 col=0 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 2
+  0 |L6  |
+    0 "L" w1 attr=- fg=default bg=default
+    1 "6" w1 attr=- fg=default bg=default
+  1 |    |
+history 3
+  0 |L3  |
+    0 "L" w1 attr=- fg=default bg=default
+    1 "3" w1 attr=- fg=default bg=default
+  1 |L4  |
+    0 "L" w1 attr=- fg=default bg=default
+    1 "4" w1 attr=- fg=default bg=default
+  2 |L5  |
+    0 "L" w1 attr=- fg=default bg=default
+    1 "5" w1 attr=- fg=default bg=default

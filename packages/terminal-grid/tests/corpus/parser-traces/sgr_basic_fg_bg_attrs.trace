@@ -1,0 +1,34 @@
+# SGR bold, indexed foreground and background, and SGR 0 reset.
+size 30x2
+scrollback 10
+feed \e[1;31mBOLD-RED\e[0m \e[44mblue-bg\e[0m
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 30x2 screen=main
+  cursor row=0 col=16 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 2
+  0 |BOLD-RED blue-bg              |
+    0 "B" w1 attr=B fg=idx(1) bg=default
+    1 "O" w1 attr=B fg=idx(1) bg=default
+    2 "L" w1 attr=B fg=idx(1) bg=default
+    3 "D" w1 attr=B fg=idx(1) bg=default
+    4 "-" w1 attr=B fg=idx(1) bg=default
+    5 "R" w1 attr=B fg=idx(1) bg=default
+    6 "E" w1 attr=B fg=idx(1) bg=default
+    7 "D" w1 attr=B fg=idx(1) bg=default
+    9 "b" w1 attr=- fg=default bg=idx(4)
+    10 "l" w1 attr=- fg=default bg=idx(4)
+    11 "u" w1 attr=- fg=default bg=idx(4)
+    12 "e" w1 attr=- fg=default bg=idx(4)
+    13 "-" w1 attr=- fg=default bg=idx(4)
+    14 "b" w1 attr=- fg=default bg=idx(4)
+    15 "g" w1 attr=- fg=default bg=idx(4)
+  1 |                              |
+history 0

@@ -1,0 +1,18 @@
+# DECTCEM hides the cursor.
+size 6x1
+scrollback 2
+feed \e[?25l
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 6x1 screen=main
+  cursor row=0 col=0 visible=false
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 1
+  0 |      |
+history 0

@@ -1,0 +1,28 @@
+# Reflow moves a wide character that no longer fits to the next row.
+size 10x4
+scrollback 10
+feed abc表d
+resize 4x4
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 4x4 screen=main
+  cursor row=1 col=2 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=None/Default app-cursor=false app-keypad=false bracketed-paste=false pointer-stack main=0:- alternate=0:-
+osc 0
+screen 4
+  0 |abc | wrapped
+    0 "a" w1 attr=- fg=default bg=default
+    1 "b" w1 attr=- fg=default bg=default
+    2 "c" w1 attr=- fg=default bg=default
+  1 |表d |
+    0 "表" w2 attr=- fg=default bg=default
+    1 spacer attr=- fg=default bg=default
+    2 "d" w1 attr=- fg=default bg=default
+  2 |    |
+  3 |    |
+history 0

@@ -1,0 +1,19 @@
+# Mouse tracking and encoding, bracketed paste, application cursor and keypad modes, in grid and tracker.
+size 8x2
+scrollback 2
+feed \e[?1002;1006;2004;1h\e=
+=== rendered (BMUX_BLESS=1 regenerates) ===
+state
+  size 8x2 screen=main
+  cursor row=0 col=0 visible=true
+  inside-sequence=false
+  synchronized-update open=false ended=0
+  mouse=ButtonMotion/Sgr app-cursor=true app-keypad=true bracketed-paste=true pointer-stack main=0:- alternate=0:-
+tracker
+  alternate-screen=false synchronized-update open=false ended=0
+  mouse=ButtonMotion/Sgr app-cursor=true app-keypad=true bracketed-paste=true pointer-stack main=0:- alternate=0:-
+osc 0
+screen 2
+  0 |        |
+  1 |        |
+history 0
