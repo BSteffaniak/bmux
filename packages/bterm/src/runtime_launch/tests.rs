@@ -108,13 +108,20 @@ pub(super) struct Root(pub(super) PathBuf);
 
 impl Root {
     pub(super) fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "bterm-launch-{}-{}",
-            std::process::id(),
-            NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root).unwrap();
-        Self(root)
+        // A directory a run with the same (reused) process id left behind is
+        // skipped: every root is created new.
+        loop {
+            let root = std::env::temp_dir().join(format!(
+                "bterm-launch-{}-{}",
+                std::process::id(),
+                NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&root) {
+                Ok(()) => return Self(root),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("create {}: {error}", root.display()),
+            }
+        }
     }
 
     fn spec(&self) -> RuntimeLaunchSpec {
@@ -619,7 +626,8 @@ async fn concurrent_launchers_spawn_once_and_companion_outlives_result() {
             RuntimeProbe::Absent
         })
     };
-    let (left, right) = switchy_async::join!(ensure_runtime(&spec, probe), ensure_runtime(&spec, probe));
+    let (left, right) =
+        switchy_async::join!(ensure_runtime(&spec, probe), ensure_runtime(&spec, probe));
     let left = left.unwrap();
     let right = right.unwrap();
     assert!(matches!(
@@ -701,7 +709,9 @@ async fn timeout_keeps_startup_owned_until_child_exits_without_killing_it() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("timed out"));
-    assert!(root.0.join("launched").exists());
+    // The child was started and keeps running past the deadline (on a loaded
+    // machine it may not have reached its first command yet).
+    await_file(&root, "launched").await;
     let lock = OpenOptions::new()
         .write(true)
         .open(&spec.ownership_file)
