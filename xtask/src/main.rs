@@ -33,15 +33,16 @@ fn run(args: Vec<String>) -> Result<()> {
     if args.first().is_some_and(|command| command == "sim") {
         return simulate(&args[1..]);
     }
-    if args
-        .first()
-        .is_some_and(|command| command == "verify-inventory")
-    {
-        return feature_inventory::verify_inventory();
+    match args.first().map(String::as_str) {
+        Some("verify-inventory") if args.len() == 1 => {
+            return feature_inventory::verify_inventory();
+        }
+        Some("run-oracles") => return feature_inventory::run_oracles(&args[1..]),
+        _ => {}
     }
     let Some(command) = args.first() else {
         return Err(error(
-            "usage: cargo xtask sim NAME [ARGS] | build [--target TARGET] [--profile PROFILE] [--features FEATURES] [--all-features] [--no-default-features] | stage --target TARGET --artifact-dir DIR --destination DIR | nfpm --target TARGET --config FILE --destination FILE | bterm {build,run} [--profile PROFILE] | bterm {stage,verify} --target TARGET | install SOURCE DESTINATION [--binary-name NAME | --activate-version VERSION]",
+            "usage: cargo xtask sim NAME [ARGS] | verify-inventory | run-oracles [ORACLE...] | build [--target TARGET] [--profile PROFILE] [--features FEATURES] [--all-features] [--no-default-features] | stage --target TARGET --artifact-dir DIR --destination DIR | nfpm --target TARGET --config FILE --destination FILE | bterm {build,run} [--profile PROFILE] | bterm {stage,verify} --target TARGET | install SOURCE DESTINATION [--binary-name NAME | --activate-version VERSION]",
         ));
     };
     let mut positional = Vec::new();

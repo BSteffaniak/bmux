@@ -5,25 +5,68 @@
       "name": "Terminal grid VT parser, reflow, and golden traces",
       "crate": "bmux_terminal_grid",
       "tests": [
-        "packages/terminal-grid/src/vt_parser_tests.rs",
-        "packages/terminal-grid/tests/fuzz_grid_ansi.rs",
-        "packages/terminal-grid/tests/parser_traces.rs",
-        "packages/terminal-grid/tests/libvterm_corpus.rs",
-        "packages/terminal-grid/tests/alacritty_ref_corpus.rs",
-        "packages/terminal-grid/tests/utf8_stress_corpus.rs",
-        "fuzz/fuzz_targets/terminal_grid_stream.rs"
+        {
+          "unit": "bmux_terminal_grid"
+        },
+        {
+          "nextest": {
+            "package": "bmux_terminal_grid",
+            "test": "fuzz_grid_ansi"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_terminal_grid",
+            "test": "parser_traces"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_terminal_grid",
+            "test": "libvterm_corpus"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_terminal_grid",
+            "test": "alacritty_ref_corpus"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_terminal_grid",
+            "test": "utf8_stress_corpus"
+          }
+        },
+        {
+          "fuzz": "terminal_grid_stream"
+        }
       ],
       "oracles": [
-        "packages/terminal-grid/tests/xterm_recovery_oracle.rs",
-        "tools/xterm-oracle/recovery-oracle.mjs",
-        "packages/terminal-grid/tests/tmux_vt_oracle.rs",
-        "tools/tmux-oracle/divergences.json",
-        "tools/pty-conformance/Cargo.toml",
-        "tools/grapheme-oracle/README.md"
+        {
+          "name": "xterm-recovery",
+          "nextest": {
+            "package": "bmux_terminal_grid",
+            "test": "xterm_recovery_oracle"
+          },
+          "platforms": [
+            "linux"
+          ]
+        },
+        {
+          "name": "tmux-vt",
+          "nextest": {
+            "package": "bmux_terminal_grid",
+            "test": "tmux_vt_oracle"
+          },
+          "platforms": [
+            "linux"
+          ]
+        }
       ],
       "platforms": {
         "linux": "verified",
-        "macos": "verified",
+        "macos": "partial",
         "windows": "partial"
       }
     },
@@ -31,12 +74,50 @@
       "name": "Terminal image protocols (Kitty, Sixel, iTerm2)",
       "crate": "bmux_image",
       "tests": [
-        "packages/image/tests/fuzz_image_protocols.rs",
-        "fuzz/fuzz_targets/image_protocol_interceptor.rs"
+        {
+          "unit": "bmux_image"
+        },
+        {
+          "nextest": {
+            "package": "bmux_image",
+            "test": "fuzz_image_protocols"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_image",
+            "test": "integration"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_image",
+            "test": "kitty_lifecycle"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_image",
+            "test": "sixel_encoder_regression"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_image",
+            "test": "transport_encoding_regression"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_image",
+            "test": "image_work_regression"
+          }
+        },
+        {
+          "fuzz": "image_protocol_interceptor"
+        }
       ],
-      "oracles": [
-        "tools/image-oracle/README.md"
-      ],
+      "oracles": [],
       "platforms": {
         "linux": "verified",
         "macos": "verified",
@@ -47,8 +128,18 @@
       "name": "Keyboard protocol (CSI-u and legacy VT)",
       "crate": "bmux_keyboard",
       "tests": [
-        "packages/keyboard/tests/fuzz_keyboard_decode.rs",
-        "fuzz/fuzz_targets/keyboard_protocol_decoder.rs"
+        {
+          "unit": "bmux_keyboard"
+        },
+        {
+          "nextest": {
+            "package": "bmux_keyboard",
+            "test": "fuzz_keyboard_decode"
+          }
+        },
+        {
+          "fuzz": "keyboard_protocol_decoder"
+        }
       ],
       "oracles": [],
       "platforms": {
@@ -61,9 +152,24 @@
       "name": "IPC framing and wire compatibility",
       "crate": "bmux_ipc",
       "tests": [
-        "packages/ipc/tests/wire_fixtures.rs",
-        "fuzz/fuzz_targets/ipc_frame_decoder.rs",
-        "fuzz/fuzz_targets/codec_decoder.rs"
+        {
+          "unit": "bmux_ipc"
+        },
+        {
+          "nextest": {
+            "package": "bmux_ipc",
+            "test": "wire_fixtures"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_ipc",
+            "test": "untrusted_frames"
+          }
+        },
+        {
+          "fuzz": "ipc_frame_decoder"
+        }
       ],
       "oracles": [],
       "platforms": {
@@ -76,9 +182,21 @@
       "name": "Attach layout and image transport protocols",
       "crate": "bmux_attach_layout_protocol",
       "tests": [
-        "packages/attach-layout-protocol/tests/wire_fixtures.rs",
-        "packages/attach-image-protocol/tests/wire_fixtures.rs",
-        "fuzz/fuzz_targets/attach_protocol_decoder.rs"
+        {
+          "nextest": {
+            "package": "bmux_attach_layout_protocol",
+            "test": "wire_fixtures"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_attach_image_protocol",
+            "test": "wire_fixtures"
+          }
+        },
+        {
+          "fuzz": "attach_protocol_decoder"
+        }
       ],
       "oracles": [],
       "platforms": {
@@ -91,14 +209,25 @@
       "name": "Attach rendering pipeline and retained compositor",
       "crate": "bmux_attach_pipeline",
       "tests": [
-        "packages/attach_pipeline/src/lib.rs"
+        {
+          "unit": "bmux_attach_pipeline"
+        }
       ],
       "oracles": [
-        "packages/attach_pipeline/tests/xterm_resync_oracle.rs"
+        {
+          "name": "xterm-resync",
+          "nextest": {
+            "package": "bmux_attach_pipeline",
+            "test": "xterm_resync_oracle"
+          },
+          "platforms": [
+            "linux"
+          ]
+        }
       ],
       "platforms": {
         "linux": "verified",
-        "macos": "verified",
+        "macos": "partial",
         "windows": "partial"
       }
     },
@@ -106,21 +235,15 @@
       "name": "Recording protocol wire framing",
       "crate": "bmux_recording_protocol",
       "tests": [
-        "packages/recording-protocol/tests/wire_fixtures.rs",
-        "fuzz/fuzz_targets/recording_protocol_decoder.rs"
-      ],
-      "oracles": [],
-      "platforms": {
-        "linux": "verified",
-        "macos": "verified",
-        "windows": "verified"
-      }
-    },
-    {
-      "name": "Snapshot protocol wire decoding",
-      "crate": "bmux_snapshot_protocol",
-      "tests": [
-        "fuzz/fuzz_targets/snapshot_protocol_decoder.rs"
+        {
+          "nextest": {
+            "package": "bmux_recording_protocol",
+            "test": "wire_fixtures"
+          }
+        },
+        {
+          "fuzz": "recording_protocol_decoder"
+        }
       ],
       "oracles": [],
       "platforms": {
@@ -133,11 +256,27 @@
       "name": "Deterministic PTY, pane-runtime, and consensus simulation",
       "crate": "bmux_pty",
       "tests": [
-        "simulation/pty/Cargo.toml",
-        "simulation/pane-runtime/Cargo.toml",
-        "simulation/local-terminal/Cargo.toml",
-        "simulation/consensus/Cargo.toml",
-        "simulation/consensus-cluster/Cargo.toml"
+        {
+          "nextest": {
+            "package": "bmux_pty",
+            "test": "conformance"
+          }
+        },
+        {
+          "simulation": "pty"
+        },
+        {
+          "simulation": "pane-runtime"
+        },
+        {
+          "simulation": "local-terminal"
+        },
+        {
+          "simulation": "consensus"
+        },
+        {
+          "simulation": "consensus-cluster"
+        }
       ],
       "oracles": [],
       "platforms": {
@@ -150,11 +289,32 @@
       "name": "Plugin schema (BPDL) and version compatibility",
       "crate": "bmux_plugin_schema",
       "tests": [
-        "packages/plugin-schema/Cargo.toml"
+        {
+          "nextest": {
+            "package": "bmux_plugin_schema",
+            "test": "architecture"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_plugin_schema",
+            "test": "language"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_plugin_schema",
+            "test": "repo_contracts"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_plugin",
+            "test": "dependency_version_fixture"
+          }
+        }
       ],
-      "oracles": [
-        "tools/plugin-version-oracle/Cargo.toml"
-      ],
+      "oracles": [],
       "platforms": {
         "linux": "verified",
         "macos": "verified",
@@ -165,9 +325,84 @@
       "name": "Reusable TUI framework and components",
       "crate": "bmux_tui",
       "tests": [
-        "packages/tui/Cargo.toml",
-        "packages/tui-components/Cargo.toml",
-        "packages/tui-runtime/Cargo.toml"
+        {
+          "unit": "bmux_tui"
+        },
+        {
+          "unit": "bmux_tui_runtime"
+        },
+        {
+          "nextest": {
+            "package": "bmux_tui",
+            "test": "column_flex"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_tui",
+            "test": "composition"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_tui",
+            "test": "embedded_surface"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_tui",
+            "test": "inline"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_tui",
+            "test": "multiline_text"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_tui",
+            "test": "presentation_clock"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_tui",
+            "test": "scroll_region"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_tui",
+            "test": "streaming_output"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_tui",
+            "test": "text_projection_window"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_tui_components",
+            "test": "golden"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_tui_components",
+            "test": "theme_surfaces"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_tui_components",
+            "test": "virtual_list_motion"
+          }
+        }
       ],
       "oracles": [],
       "platforms": {
@@ -180,9 +415,51 @@
       "name": "Native desktop terminal (bterm)",
       "crate": "bterm",
       "tests": [
-        "packages/bterm/Cargo.toml",
-        "packages/bterm-native-renderer/Cargo.toml",
-        "packages/bterm-native-platform/Cargo.toml"
+        {
+          "unit": "bterm"
+        },
+        {
+          "unit": "bterm_native_renderer"
+        },
+        {
+          "unit": "bterm_native_platform"
+        },
+        {
+          "nextest": {
+            "package": "bterm",
+            "test": "configuration_cli"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bterm",
+            "test": "desktop_launch"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bterm",
+            "test": "managed_companion_acceptance"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bterm",
+            "test": "managed_startup_subprocess"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bterm",
+            "test": "pane_zoom_acceptance"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bterm",
+            "test": "zoom_acceptance"
+          }
+        }
       ],
       "oracles": [],
       "platforms": {
@@ -195,9 +472,48 @@
       "name": "WASM web renderer and live relay",
       "crate": "bmux_web_renderer",
       "tests": [
-        "packages/web-renderer/Cargo.toml",
-        "packages/web-host/Cargo.toml",
-        "packages/live-relay/Cargo.toml"
+        {
+          "nextest": {
+            "package": "bmux_web_renderer",
+            "test": "bootstrap"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_web_renderer",
+            "test": "contract"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_web_renderer",
+            "test": "local"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_web_renderer",
+            "test": "local_modal"
+          }
+        },
+        {
+          "nextest": {
+            "package": "bmux_web_renderer",
+            "test": "wire"
+          }
+        },
+        {
+          "unit": "bmux_web_host"
+        },
+        {
+          "nextest": {
+            "package": "bmux-live-relay",
+            "test": "relay"
+          }
+        },
+        {
+          "fuzz": "web_frame_decoder"
+        }
       ],
       "oracles": [],
       "platforms": {
@@ -210,8 +526,15 @@
       "name": "Portable terminal benchmark suite",
       "crate": "bmux_bench",
       "tests": [
-        "packages/bench/Cargo.toml",
-        "packages/bench-cli/Cargo.toml"
+        {
+          "nextest": {
+            "package": "bmux_bench",
+            "test": "allocations"
+          }
+        },
+        {
+          "unit": "bmux_bench_cli"
+        }
       ],
       "oracles": [],
       "platforms": {
