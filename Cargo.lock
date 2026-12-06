@@ -6332,6 +6332,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_pty_conformance"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_pty",
+ "bmux_terminal_grid",
+ "bmux_terminal_protocol",
+ "bmux_toml",
+ "clap",
+ "serde",
+ "switchy_digest",
+]
+
+[[package]]
 name = "bmux_raster"
 version = "0.0.1-alpha.4"
 dependencies = [

@@ -1,19 +1,40 @@
-[workspace]
-members = ["."]
-resolver = "2"
-
-[workspace.dependencies]
-bmux_pty = { path = "../../packages/pty" }
-bmux_terminal_grid = { path = "../../packages/terminal-grid" }
-
 [package]
+authors     = { workspace = true }
+categories  = ["development-tools::testing"]
+description = "Runs external terminal conformance suites (esctest2) against bmux's terminal grid and query replies"
+edition     = { workspace = true }
+keywords    = ["bmux", "conformance", "terminal", "testing"]
+license     = { workspace = true }
+name        = "bmux_pty_conformance"
+publish     = false
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[[bin]]
 name = "bmux-pty-conformance"
-version = "0.0.0"
-edition = "2024"
-publish = false
-license = "MPL-2.0"
-description = "Generic headless PTY conformance harness for running external terminal test suites (e.g., esctest2) against bmux_terminal_grid."
+path = "src/main.rs"
 
 [dependencies]
-bmux_pty = { workspace = true }
-bmux_terminal_grid = { workspace = true }
+bmux_pty               = { workspace = true, features = ["native"] }
+bmux_terminal_grid     = { workspace = true }
+bmux_terminal_protocol = { workspace = true }
+bmux_toml              = { workspace = true }
+clap = { workspace = true, features = [
+    "derive",
+    "std",
+    "help",
+    "usage",
+    "error-context",
+] }
+serde          = { workspace = true, features = ["derive"] }
+switchy_digest = { workspace = true }
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_pty/fail-on-warnings",
+    "bmux_terminal_grid/fail-on-warnings",
+    "bmux_terminal_protocol/fail-on-warnings",
+    "bmux_toml/fail-on-warnings",
+]

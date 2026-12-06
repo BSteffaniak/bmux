@@ -106,6 +106,7 @@ members = [
     "packages/terminal_protocol",
     "packages/pty",
     "packages/terminal-grid",
+    "tools/pty-conformance",
     "packages/keyboard",
     "packages/local-terminal",
     "packages/terminal",

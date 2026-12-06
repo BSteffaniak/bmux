@@ -1,0 +1,27 @@
+# esctest2 (GPLv2): fetched at run time, never vendored. Changing `revision` needs the new
+# tarball's `sha256`, then a bless.
+
+# GitHub's tarball of `revision` (`<repository>/archive/<revision>.tar.gz`) and its checksum.
+repository = "https://github.com/ThomasDickey/esctest2"
+revision   = "82893b9fcf97cedc5c856d70dc2fbfde8a3bc6bb"
+sha256     = "b067a5e4feb3c23d75b14a159462d5aefcd649343a6be66481acdc26032f0478"
+
+log_format = "esctest"
+# The terminal the suite is told it runs on; bmux answers as its profile for this TERM.
+term = "xterm-256color"
+cols = 80
+rows = 25
+# Hang guard for the whole run, not a pacing delay.
+timeout_secs = 600
+
+# `{source}` is the unpacked archive, `{log}` the log file the results are read from.
+command = [
+    "python3",
+    "{source}/esctest/esctest.py",
+    "--expected-terminal=xterm",
+    "--max-vt-level=2",
+    "--timeout=1",
+    "--no-print-logs",
+    "--logfile={log}",
+    "--include=test_(CUP|CUU|CUD|CUF|CUB|CNL|CPL|CHA|VPA|HPA|HPR|HPB|VPR|VPB|CHT|CBT|ED|EL|ECH|IL|DL|ICH|DCH|SU|SD|DECSC|DECSTBM|BS|CR|LF|HT|NEL|RI|IND|REP)_",
+]
