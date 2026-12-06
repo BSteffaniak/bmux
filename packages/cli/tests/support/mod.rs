@@ -25,6 +25,19 @@ pub const REQUEST_DEADLINE: Duration = HANG_GUARD;
 const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(180);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+/// `PATH` for a test's server and its panes: the conventional system
+/// directories first, then the caller's `PATH`, so a system without them
+/// (NixOS) still finds `sh`, `cat` and the like.
+#[must_use]
+pub fn system_path() -> std::ffi::OsString {
+    let mut path = std::ffi::OsString::from("/usr/bin:/bin:/usr/sbin:/sbin");
+    if let Some(caller) = std::env::var_os("PATH").filter(|caller| !caller.is_empty()) {
+        path.push(":");
+        path.push(caller);
+    }
+    path
+}
+
 #[must_use]
 pub fn bmux_binary() -> PathBuf {
     stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux"))
@@ -498,6 +511,31 @@ impl ServerEnv {
             std::fs::read_to_string(&self.server_stdout).unwrap_or_default(),
             std::fs::read_to_string(&self.server_stderr).unwrap_or_default()
         )
+    }
+
+    /// The server's output and every log file it wrote under `log_dir`:
+    /// informational lines reach only the log files.
+    pub fn server_output_and_logs(&self) -> String {
+        fn collect(dir: &Path, out: &mut String) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut paths = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .collect::<Vec<_>>();
+            paths.sort();
+            for path in paths {
+                if path.is_dir() {
+                    collect(&path, out);
+                } else if let Ok(text) = std::fs::read_to_string(&path) {
+                    out.push_str(&text);
+                }
+            }
+        }
+        let mut output = self.server_output();
+        collect(&self.log_dir, &mut output);
+        output
     }
 
     fn wait_until_ready(&mut self, timeout: Duration) {

@@ -216,7 +216,8 @@ mod tests {
     /// A watched process's exit is told without anyone looking.
     #[test]
     fn a_watched_exit_is_told() {
-        let (mut child, told) = watched(std::process::Command::new("/bin/sleep").arg("30"));
+        // `sleep` from PATH: not every system has `/bin/sleep` (NixOS).
+        let (mut child, told) = watched(std::process::Command::new("sleep").arg("30"));
         assert!(told.recv_timeout(Duration::from_millis(200)).is_err());
         child.kill().unwrap();
         told.recv_timeout(Duration::from_secs(10))
@@ -234,7 +235,7 @@ mod tests {
         use std::io::Write as _;
         let (mut child, told) = watched(
             std::process::Command::new("/bin/sh")
-                .args(["-c", "read line; exec /bin/sleep 30"])
+                .args(["-c", "read line; exec sleep 30"])
                 .stdin(std::process::Stdio::piped()),
         );
         child.stdin.take().unwrap().write_all(b"go\n").unwrap();

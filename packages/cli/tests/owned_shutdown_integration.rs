@@ -34,7 +34,8 @@ async fn one_stop_completes_all_runtimes_and_publishes_matching_receipt() {
     assert_eq!(receipt["pid"], pid);
     assert!(receipt["started_at_epoch_ms"].as_u64().unwrap() > 0);
     assert!(receipt["error"].is_null(), "cleanup failed: {receipt}");
-    let logs = server.server_output();
+    // `shutdown completed` is informational: it reaches the log files only.
+    let logs = server.server_output_and_logs();
     assert!(logs.contains("shutdown completed"), "{logs}");
     server.start();
     server.stop();

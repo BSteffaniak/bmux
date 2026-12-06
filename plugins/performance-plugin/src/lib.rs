@@ -1554,8 +1554,10 @@ mod tests {
     #[cfg(unix)]
     impl Drop for ChildGuard {
         fn drop(&mut self) {
-            let _ = std::process::Command::new("/bin/kill")
-                .args(["-KILL", "--", &format!("-{}", self.0.id())])
+            // The shell's built-in `kill`: not every system has `/bin/kill`
+            // (NixOS), and a missing one would leak the group silently.
+            let _ = std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("kill -KILL -- -{}", self.0.id())])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

@@ -9,6 +9,10 @@
 //! host objects behind plug-rt and its session streams reach the server
 //! through the host's stream admission service.
 
+// `contract()` drives pairing, a session stream and revocation in one async
+// body; laying out its future nests deeper than the default limit of 128.
+#![recursion_limit = "256"]
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

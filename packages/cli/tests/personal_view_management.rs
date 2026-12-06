@@ -155,7 +155,7 @@ fn isolated_command(env: &support::ServerEnv, args: &[&str]) -> Command {
                 .map(|cache| ("BMUX_EXECUTABLE_DIGEST_CACHE", cache)),
         )
         .current_dir(env.root())
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("PATH", support::system_path())
         .env("HOME", env.root().join("home"))
         .env("TMPDIR", env.root().join("tmp"))
         .env("XDG_CONFIG_HOME", &env.config_dir)
