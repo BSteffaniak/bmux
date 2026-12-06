@@ -1,0 +1,27 @@
+# bmux_terminal_grid parser trace
+# regenerate with: BMUX_REGEN_PARSER_TRACES=1 cargo test -p bmux_terminal_grid --test parser_traces
+fixture: osc_hyperlink_run
+feeds: 1
+size: cols=12 rows=1 history=5
+resize_after: none
+input_length: 48
+input_hex: 1b 5d 38 3b 69 64 3d 34 32 3b 68 74 74 70 73 3a 2f 2f 65 78 61 6d 70 6c 65 2e 69 6e 76 61 6c 69 64 2f 1b 5c 6c 69 6e 6b 1b 5d 38 3b 3b 1b 5c 2e
+between_sequences: true
+mode: main
+cursor: col=5 row=0 visible=true
+size_runtime: cols=12 rows=1
+protocol: mouse=None/Default app_cursor=false app_keypad=false bracketed_paste=false sync_active=false sync_ended=0
+history_rows: 0 total_main_rows: 1
+--- visible_lines ---
+[v=0] flags=- cells=5
+  c  0 . text="l" w=1 attr=- fg=default bg=default
+  c  1 . text="i" w=1 attr=- fg=default bg=default
+  c  2 . text="n" w=1 attr=- fg=default bg=default
+  c  3 . text="k" w=1 attr=- fg=default bg=default
+  c  4 . text="." w=1 attr=- fg=default bg=default
+--- history_lines ---
+(none)
+--- visible_text ---
+| link.       
+--- content_text ---
+| link.

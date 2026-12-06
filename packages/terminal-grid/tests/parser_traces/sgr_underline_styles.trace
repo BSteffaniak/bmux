@@ -1,0 +1,32 @@
+# bmux_terminal_grid parser trace
+# regenerate with: BMUX_REGEN_PARSER_TRACES=1 cargo test -p bmux_terminal_grid --test parser_traces
+fixture: sgr_underline_styles
+feeds: 1
+size: cols=20 rows=1 history=5
+resize_after: none
+input_length: 44
+input_hex: 1b 5b 34 3b 35 38 3b 32 3b 32 30 30 3b 33 30 3b 34 30 6d 75 6e 64 65 72 1b 5b 30 6d 20 1b 5b 34 3a 33 6d 63 75 72 6c 79 1b 5b 30 6d
+between_sequences: true
+mode: main
+cursor: col=11 row=0 visible=true
+size_runtime: cols=20 rows=1
+protocol: mouse=None/Default app_cursor=false app_keypad=false bracketed_paste=false sync_active=false sync_ended=0
+history_rows: 0 total_main_rows: 1
+--- visible_lines ---
+[v=0] flags=- cells=11
+  c  0 . text="u" w=1 attr=U fg=default bg=default
+  c  1 . text="n" w=1 attr=U fg=default bg=default
+  c  2 . text="d" w=1 attr=U fg=default bg=default
+  c  3 . text="e" w=1 attr=U fg=default bg=default
+  c  4 . text="r" w=1 attr=U fg=default bg=default
+  c  6 . text="c" w=1 attr=U fg=default bg=default
+  c  7 . text="u" w=1 attr=U fg=default bg=default
+  c  8 . text="r" w=1 attr=U fg=default bg=default
+  c  9 . text="l" w=1 attr=U fg=default bg=default
+  c 10 . text="y" w=1 attr=U fg=default bg=default
+--- history_lines ---
+(none)
+--- visible_text ---
+| under curly         
+--- content_text ---
+| under curly

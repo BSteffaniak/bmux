@@ -1,0 +1,34 @@
+# bmux_terminal_grid parser trace
+# regenerate with: BMUX_REGEN_PARSER_TRACES=1 cargo test -p bmux_terminal_grid --test parser_traces
+fixture: sgr_256_and_rgb
+feeds: 1
+size: cols=30 rows=2 history=10
+resize_after: none
+input_length: 45
+input_hex: 1b 5b 33 38 3b 35 3b 32 30 38 6d 6f 72 61 6e 67 65 1b 5b 30 6d 20 1b 5b 33 38 3b 32 3b 31 30 3b 32 30 3b 33 30 6d 72 67 62 1b 5b 30 6d
+between_sequences: true
+mode: main
+cursor: col=10 row=0 visible=true
+size_runtime: cols=30 rows=2
+protocol: mouse=None/Default app_cursor=false app_keypad=false bracketed_paste=false sync_active=false sync_ended=0
+history_rows: 0 total_main_rows: 2
+--- visible_lines ---
+[v=0] flags=- cells=10
+  c  0 . text="o" w=1 attr=- fg=idx(208) bg=default
+  c  1 . text="r" w=1 attr=- fg=idx(208) bg=default
+  c  2 . text="a" w=1 attr=- fg=idx(208) bg=default
+  c  3 . text="n" w=1 attr=- fg=idx(208) bg=default
+  c  4 . text="g" w=1 attr=- fg=idx(208) bg=default
+  c  5 . text="e" w=1 attr=- fg=idx(208) bg=default
+  c  7 . text="r" w=1 attr=- fg=rgb(10,20,30) bg=default
+  c  8 . text="g" w=1 attr=- fg=rgb(10,20,30) bg=default
+  c  9 . text="b" w=1 attr=- fg=rgb(10,20,30) bg=default
+[v=1] flags=- cells=0
+  (blank)
+--- history_lines ---
+(none)
+--- visible_text ---
+| orange rgb                    
+|                               
+--- content_text ---
+| orange rgb

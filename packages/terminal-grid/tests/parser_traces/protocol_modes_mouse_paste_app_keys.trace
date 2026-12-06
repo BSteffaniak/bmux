@@ -1,0 +1,25 @@
+# bmux_terminal_grid parser trace
+# regenerate with: BMUX_REGEN_PARSER_TRACES=1 cargo test -p bmux_terminal_grid --test parser_traces
+fixture: protocol_modes_mouse_paste_app_keys
+feeds: 1
+size: cols=8 rows=2 history=2
+resize_after: none
+input_length: 22
+input_hex: 1b 5b 3f 31 30 30 32 3b 31 30 30 36 3b 32 30 30 34 3b 31 68 1b 3d
+between_sequences: true
+mode: main
+cursor: col=0 row=0 visible=true
+size_runtime: cols=8 rows=2
+protocol: mouse=ButtonMotion/Sgr app_cursor=true app_keypad=true bracketed_paste=true sync_active=false sync_ended=0
+history_rows: 0 total_main_rows: 2
+--- visible_lines ---
+[v=0] flags=- cells=0
+  (blank)
+[v=1] flags=- cells=0
+  (blank)
+--- history_lines ---
+(none)
+--- visible_text ---
+|         
+|         
+--- content_text ---

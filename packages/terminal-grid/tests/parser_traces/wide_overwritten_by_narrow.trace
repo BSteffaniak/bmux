@@ -1,0 +1,23 @@
+# bmux_terminal_grid parser trace
+# regenerate with: BMUX_REGEN_PARSER_TRACES=1 cargo test -p bmux_terminal_grid --test parser_traces
+fixture: wide_overwritten_by_narrow
+feeds: 1
+size: cols=4 rows=1 history=2
+resize_after: none
+input_length: 10
+input_hex: e6 97 a5 1b 5b 31 3b 31 48 58
+between_sequences: true
+mode: main
+cursor: col=1 row=0 visible=true
+size_runtime: cols=4 rows=1
+protocol: mouse=None/Default app_cursor=false app_keypad=false bracketed_paste=false sync_active=false sync_ended=0
+history_rows: 0 total_main_rows: 1
+--- visible_lines ---
+[v=0] flags=- cells=1
+  c  0 . text="X" w=1 attr=- fg=default bg=default
+--- history_lines ---
+(none)
+--- visible_text ---
+| X   
+--- content_text ---
+| X

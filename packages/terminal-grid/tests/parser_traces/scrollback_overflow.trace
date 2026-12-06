@@ -1,0 +1,38 @@
+# bmux_terminal_grid parser trace
+# regenerate with: BMUX_REGEN_PARSER_TRACES=1 cargo test -p bmux_terminal_grid --test parser_traces
+fixture: scrollback_overflow
+feeds: 1
+size: cols=4 rows=2 history=3
+resize_after: none
+input_length: 24
+input_hex: 4c 31 0d 0a 4c 32 0d 0a 4c 33 0d 0a 4c 34 0d 0a 4c 35 0d 0a 4c 36 0d 0a
+between_sequences: true
+mode: main
+cursor: col=0 row=1 visible=true
+size_runtime: cols=4 rows=2
+protocol: mouse=None/Default app_cursor=false app_keypad=false bracketed_paste=false sync_active=false sync_ended=0
+history_rows: 3 total_main_rows: 5
+--- visible_lines ---
+[v=0] flags=- cells=2
+  c  0 . text="L" w=1 attr=- fg=default bg=default
+  c  1 . text="6" w=1 attr=- fg=default bg=default
+[v=1] flags=- cells=0
+  (blank)
+--- history_lines ---
+[h=0] flags=- cells=2
+  c  0 . text="L" w=1 attr=- fg=default bg=default
+  c  1 . text="3" w=1 attr=- fg=default bg=default
+[h=1] flags=- cells=2
+  c  0 . text="L" w=1 attr=- fg=default bg=default
+  c  1 . text="4" w=1 attr=- fg=default bg=default
+[h=2] flags=- cells=2
+  c  0 . text="L" w=1 attr=- fg=default bg=default
+  c  1 . text="5" w=1 attr=- fg=default bg=default
+--- visible_text ---
+| L6  
+|     
+--- content_text ---
+| L3
+| L4
+| L5
+| L6
