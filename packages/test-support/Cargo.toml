@@ -1,0 +1,17 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools::testing"]
+description = "Shared helpers for bmux conformance, fuzz, oracle and wire-fixture tests"
+edition     = { workspace = true }
+keywords    = ["bmux", "testing"]
+license     = { workspace = true }
+name        = "bmux_test_support"
+publish     = false
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+
+[features]
+default          = []
+fail-on-warnings = []
