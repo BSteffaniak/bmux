@@ -509,6 +509,33 @@ fn replay_state_prefix_next_byte_matrix_preserves_continuation() {
 }
 
 #[test]
+fn split_osc_keeps_a_selector_that_rules_out_pointer_shapes() {
+    // Each prefix already rules out OSC 22; what follows must not make it one after hydration.
+    for prefix in [b"\x1b]9".as_slice(), b"\x1b];", b"\x1b]2;", b"\x1b]23"] {
+        let mut live = stream();
+        live.process(prefix);
+        let snapshot = wire_snapshot(&capture(&live));
+        let mut hydrated =
+            TerminalGridStream::from_snapshot(&snapshot, GridLimits::default()).unwrap();
+        let mut tracker = TerminalProtocolTracker::new();
+        let _ = tracker.process(prefix);
+        let mut restored = restored_protocol(&snapshot);
+        for suffix in [b"2".as_slice(), b"2;pointer\x1b\\", b"\x1b]22;text\x1b\\"] {
+            live.process(suffix);
+            hydrated.process(suffix);
+            assert_eq!(restored.process(suffix), tracker.process(suffix));
+            assert_eq!(
+                semantic(capture(&hydrated)),
+                semantic(capture(&live)),
+                "prefix {prefix:02x?}, suffix {suffix:02x?}"
+            );
+            assert_protocol(&live, &tracker);
+            assert_protocol(&hydrated, &restored);
+        }
+    }
+}
+
+#[test]
 fn snapshot_restore_must_not_reexecute_csi_embedded_linefeed() {
     // Verified baseline defect: ESC [ LF | 31mR. The live parser has
     // already executed LF; the old heuristic retained ESC [ LF. Canonical

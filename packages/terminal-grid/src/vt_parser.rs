@@ -6,6 +6,10 @@
 //! Storage is fixed-size. Legacy string families retain their truncation
 //! behavior; OSC 22 overflow is rejected wholesale, including after hydration.
 
+/// The selector a replay prefix gives an OSC whose own selector rules out OSC 22: any byte
+/// that neither begins "22" nor ends a selector does, and the OSC stays one no performer acts on.
+const NON_POINTER_OSC_SELECTOR: u8 = b'-';
+
 #[derive(Debug)]
 pub(crate) struct Params {
     values: [u16; 32],
@@ -564,7 +568,8 @@ impl<const N: usize> Parser<N> {
     /// Feed this to a fresh decoder with a no-op performer. Completed callbacks
     /// must not be replayed into an application. OSC 22 payloads are retained
     /// so a split request has identical semantics after hydration; other string
-    /// payloads remain omitted. Numeric groups and ignore flags are retained.
+    /// payloads remain omitted, though an OSC that can no longer become OSC 22
+    /// says so. Numeric groups and ignore flags are retained.
     /// Storage remains bounded by the OSC capacity plus fixed header overhead.
     ///
     /// Replaces caller-owned storage, retaining its capacity for reuse. Normal
@@ -646,20 +651,22 @@ impl<const N: usize> Parser<N> {
         // Retain even the first '2': a snapshot can split the selector.
         let pointer_prefix = self.osc_args == 0
             && (self.osc_len == 0 || b"22".starts_with(&self.osc[..self.osc_len]));
-        if self.is_pointer_osc() || pointer_prefix {
-            if self.osc_overflow {
-                // Recreate discard state, never a valid retained prefix.
-                prefix.extend_from_slice(b"22;");
-                prefix.resize(prefix.len() + N + 1, b'x');
-            } else {
-                let mut start = 0;
-                for end in &self.osc_ends[..self.osc_args] {
-                    prefix.extend_from_slice(&self.osc[start..*end]);
-                    prefix.push(b';');
-                    start = *end;
-                }
-                prefix.extend_from_slice(&self.osc[start..self.osc_len]);
+        if !self.is_pointer_osc() && !pointer_prefix {
+            // Its selector already rules out OSC 22: a bare introducer would let the bytes
+            // after the prefix choose another selector than they do here.
+            prefix.push(NON_POINTER_OSC_SELECTOR);
+        } else if self.osc_overflow {
+            // Recreate discard state, never a valid retained prefix.
+            prefix.extend_from_slice(b"22;");
+            prefix.resize(prefix.len() + N + 1, b'x');
+        } else {
+            let mut start = 0;
+            for end in &self.osc_ends[..self.osc_args] {
+                prefix.extend_from_slice(&self.osc[start..*end]);
+                prefix.push(b';');
+                start = *end;
             }
+            prefix.extend_from_slice(&self.osc[start..self.osc_len]);
         }
         if self.state == State::OscEscape {
             prefix.push(0x1b);
