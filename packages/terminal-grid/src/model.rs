@@ -1,4 +1,4 @@
-use crate::reflow::{project_logical_line, projected_logical_line_row_count};
+use crate::reflow::{NarrowWide, project_logical_line, projected_logical_line_row_count};
 mod content;
 mod frame;
 
@@ -688,10 +688,12 @@ impl PhysicalRow {
         col: usize,
         cell: &Cell,
         width: usize,
+        narrow: NarrowWide,
     ) -> Option<()> {
         // A two-column glyph cannot be represented on a one-column projection.
-        // Clip its glyph rather than publishing a dangling wide leader.
-        if cell.width == 2 && col + 1 >= width {
+        // Clip its glyph rather than publishing a dangling wide leader, unless
+        // the projection is a snapshot that must keep it.
+        if cell.width == 2 && col + 1 >= width && narrow == NarrowWide::Clip {
             return Some(());
         }
         self.mark_changed();
@@ -1467,24 +1469,13 @@ impl TerminalGrid {
             GridMode::Main => snapshot.rows.as_slice(),
             GridMode::Alternate => snapshot.main_rows.as_deref().unwrap_or_default(),
         };
-        let rows = main_snapshot_rows
-            .iter()
-            .map(|row| row_from_snapshot(row, width))
-            .collect::<Vec<_>>();
-        let mut main_history = VecDeque::new();
-        let mut pending_history_cells = Vec::new();
-        let mut main_rows = VecDeque::new();
-        let viewport_start = rows.len().saturating_sub(height);
-        hydrate_logical_history(
-            &rows[..viewport_start],
-            width,
-            &mut main_history,
-            &mut pending_history_cells,
-        );
-        main_rows.extend(rows.into_iter().skip(viewport_start));
-        while main_rows.len() < height {
-            main_rows.push_front(PhysicalRow::new());
-        }
+        // Bounded by the rows this grid retains, however many the snapshot claims.
+        let most_blanks = width.saturating_mul(limits.scrollback_rows.saturating_add(height));
+        let open_blanks = snapshot.open_history_blanks.map(|blanks| {
+            usize::try_from(blanks).map_or(most_blanks, |blanks| blanks.min(most_blanks))
+        });
+        let (main_history, pending_history_cells, main_rows) =
+            hydrate_main_screen(main_snapshot_rows, width, height, open_blanks);
         let mut alt_rows = vec![PhysicalRow::new(); height];
         if mode == GridMode::Alternate {
             for (target, row) in alt_rows.iter_mut().zip(&snapshot.rows) {
@@ -1508,7 +1499,10 @@ impl TerminalGrid {
             // Collection is the caller's runtime choice, not snapshotted state.
             evicted_text: None,
             interned_style: None,
-            synchronized: SynchronizedUpdates::default(),
+            synchronized: SynchronizedUpdates {
+                open: snapshot.synchronized_update,
+                ..SynchronizedUpdates::default()
+            },
             main_history,
             main_history_projected_rows: OnceLock::from(main_history_projected_rows),
             pending_history_cells,
@@ -1740,6 +1734,17 @@ impl TerminalGrid {
             self.alt_rows = vec![PhysicalRow::new(); self.height];
         }
         self.bump_content_revision();
+    }
+
+    /// Blank cells ending the unfinished history line, which its projected rows leave out.
+    pub(crate) fn open_history_blanks(&self) -> u32 {
+        let blanks = self
+            .pending_history_cells
+            .iter()
+            .rev()
+            .take_while(|cell| cell.is_discardable_blank())
+            .count();
+        u32::try_from(blanks).unwrap_or(u32::MAX)
     }
 
     pub(crate) fn retained_alt_rows(&self) -> &[PhysicalRow] {
@@ -3715,6 +3720,30 @@ impl TerminalGrid {
         main: bool,
         remaining: &mut usize,
     ) -> Option<Vec<PhysicalRow>> {
+        self.try_project_rows_charged(offset, rows, main, NarrowWide::Clip, remaining)
+    }
+
+    /// [`Self::try_display_rows_charged`] for a snapshot, whose history keeps the glyphs a
+    /// one-column screen cannot show, so it hydrates whole.
+    pub(crate) fn try_snapshot_rows_charged(
+        &self,
+        offset: usize,
+        rows: usize,
+        main: bool,
+        remaining: &mut usize,
+    ) -> Option<Vec<PhysicalRow>> {
+        self.try_project_rows_charged(offset, rows, main, NarrowWide::Keep, remaining)
+    }
+
+    /// [`Self::try_display_rows_charged`], projecting history with `narrow`.
+    fn try_project_rows_charged(
+        &self,
+        offset: usize,
+        rows: usize,
+        main: bool,
+        narrow: NarrowWide,
+        remaining: &mut usize,
+    ) -> Option<Vec<PhysicalRow>> {
         let mut selected = Vec::new();
         if !main && self.mode == GridMode::Alternate {
             let end = self.alt_rows.len().saturating_sub(offset);
@@ -3775,8 +3804,13 @@ impl TerminalGrid {
                 )?)?;
             let mut text_budget = remaining.checked_sub(metadata)?;
             crate::reflow::admit_logical_text(cells, self.width, start..end, &mut text_budget)?;
-            let projected =
-                crate::reflow::try_project_logical_line_window(cells, self.width, start..end)?;
+            let projected = crate::reflow::try_project_logical_line_window_with(
+                cells,
+                self.width,
+                start..end,
+                false,
+                narrow,
+            )?;
             let deque_bytes = projected
                 .capacity()
                 .checked_mul(std::mem::size_of::<PhysicalRow>())?;
@@ -4728,6 +4762,35 @@ fn row_from_snapshot(snapshot: &RowSnapshot, width: usize) -> PhysicalRow {
     row
 }
 
+/// The main screen's history, unfinished history line and rows from its snapshot rows; the
+/// unfinished line ends with `open_blanks`, when the snapshot says how many.
+fn hydrate_main_screen(
+    snapshot_rows: &[RowSnapshot],
+    width: usize,
+    height: usize,
+    open_blanks: Option<usize>,
+) -> (VecDeque<LogicalLine>, Vec<Cell>, VecDeque<PhysicalRow>) {
+    let rows = snapshot_rows
+        .iter()
+        .map(|row| row_from_snapshot(row, width))
+        .collect::<Vec<_>>();
+    let mut history = VecDeque::new();
+    let mut pending = Vec::new();
+    let viewport_start = rows.len().saturating_sub(height);
+    hydrate_logical_history(&rows[..viewport_start], width, &mut history, &mut pending);
+    if let Some(blanks) = open_blanks {
+        restore_open_history_blanks(&mut pending, blanks);
+    }
+    let mut main_rows = rows
+        .into_iter()
+        .skip(viewport_start)
+        .collect::<VecDeque<_>>();
+    while main_rows.len() < height {
+        main_rows.push_front(PhysicalRow::new());
+    }
+    (history, pending, main_rows)
+}
+
 fn hydrate_logical_history(
     rows: &[PhysicalRow],
     width: usize,
@@ -4742,6 +4805,22 @@ fn hydrate_logical_history(
             ))));
         }
     }
+}
+
+/// End the unfinished history line hydrated from padded rows with the blanks the live one
+/// ended with instead.
+fn restore_open_history_blanks(pending: &mut Vec<Cell>, blanks: usize) {
+    if pending.is_empty() {
+        return;
+    }
+    let kept = pending.len()
+        - pending
+            .iter()
+            .rev()
+            .take_while(|cell| cell.is_discardable_blank())
+            .count();
+    pending.truncate(kept);
+    pending.extend(std::iter::repeat_n(Cell::blank(StyleId::DEFAULT), blanks));
 }
 
 fn captured_line_position(

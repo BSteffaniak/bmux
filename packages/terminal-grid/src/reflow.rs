@@ -206,6 +206,26 @@ pub(crate) fn try_project_logical_line_window_retained(
     range: std::ops::Range<usize>,
     retain: bool,
 ) -> Option<VecDeque<PhysicalRow>> {
+    try_project_logical_line_window_with(cells, width, range, retain, NarrowWide::Clip)
+}
+
+/// What projecting onto one column does with a two-column glyph, which cannot fit there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NarrowWide {
+    /// Leave the row blank where it was, as a screen that narrow shows it.
+    Clip,
+    /// Keep it, overhanging the row: a snapshot carries it so hydration rebuilds the
+    /// width-independent logical line rather than one without it.
+    Keep,
+}
+
+pub(crate) fn try_project_logical_line_window_with(
+    cells: &[Cell],
+    width: usize,
+    range: std::ops::Range<usize>,
+    retain: bool,
+    narrow: NarrowWide,
+) -> Option<VecDeque<PhysicalRow>> {
     #[cfg(test)]
     PROJECTED_LOGICAL_LINES.set(PROJECTED_LOGICAL_LINES.get() + 1);
 
@@ -219,7 +239,7 @@ pub(crate) fn try_project_logical_line_window_retained(
             .saturating_sub(range.start),
     )
     .ok()?;
-    push_reflowed_logical_line(&mut rows, cells, width, range, retain)?;
+    push_reflowed_logical_line(&mut rows, cells, width, range, retain, narrow)?;
 
     #[cfg(test)]
     PROJECTED_PHYSICAL_ROWS.set(PROJECTED_PHYSICAL_ROWS.get() + rows.len());
@@ -268,6 +288,7 @@ fn push_reflowed_logical_line(
     width: usize,
     range: std::ops::Range<usize>,
     retain: bool,
+    narrow: NarrowWide,
 ) -> Option<()> {
     let width = width.max(1);
     if range.is_empty() {
@@ -285,7 +306,8 @@ fn push_reflowed_logical_line(
             let mut row = PhysicalRow::new();
             let mut col = 0;
             for cell in &cells[selected] {
-                row.try_set_projected_cell(col, cell, width).ok_or(true)?;
+                row.try_set_projected_cell(col, cell, width, narrow)
+                    .ok_or(true)?;
                 col = (col + usize::from(cell.width()).max(1)).min(width);
             }
             row.set_wrapped(wrapped);

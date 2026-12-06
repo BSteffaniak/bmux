@@ -541,8 +541,13 @@ impl TerminalGrid {
                 let gap = (x - columns.start).saturating_sub(row.cells().len());
                 budget.charge(0, gap.saturating_mul(std::mem::size_of::<Cell>() + 1))?;
                 charge_projected_cell(&mut budget.bytes, cell)?;
-                row.try_set_projected_cell(x - columns.start, cell, width)
-                    .ok_or(HistorySliceError::BudgetExhausted)?;
+                row.try_set_projected_cell(
+                    x - columns.start,
+                    cell,
+                    width,
+                    crate::reflow::NarrowWide::Clip,
+                )
+                .ok_or(HistorySliceError::BudgetExhausted)?;
             }
             output.push(row);
         }

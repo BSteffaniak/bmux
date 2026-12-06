@@ -87,6 +87,8 @@ impl Default for TerminalStateSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// Independently saved terminal flags, not mutually exclusive states.
+#[allow(clippy::struct_excessive_bools)]
 pub struct GridSnapshot {
     #[serde(default)]
     pub terminal_state: TerminalStateSnapshot,
@@ -107,6 +109,12 @@ pub struct GridSnapshot {
     /// Absent in legacy payloads, which only supplied a retained-row count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_scrolled_rows: Option<u64>,
+    /// Blank cells ending the unfinished history line above the screen. Its rows leave them
+    /// out, as they leave out any line's trailing blanks, but this line goes on on screen, so
+    /// they are inside it. Absent in legacy snapshots, which hydrate the line from its rows,
+    /// padded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_history_blanks: Option<u32>,
     pub cursor: CursorSnapshot,
     #[serde(default)]
     pub saved_cursor: CursorSnapshot,
@@ -126,6 +134,10 @@ pub struct GridSnapshot {
     pub scroll_region: Option<ScrollRegionSnapshot>,
     #[serde(default)]
     pub protocol: ProtocolState,
+    /// A synchronized update (DEC mode 2026) the program opened and has not finished. Legacy
+    /// snapshots never carried it and restore with none open.
+    #[serde(default)]
+    pub synchronized_update: bool,
     #[serde(default)]
     pub pending_bytes: Vec<u8>,
     pub styles: Vec<Style>,
@@ -229,7 +241,8 @@ impl GridSnapshot {
         }
         let scrollback_rows = u32::try_from(grid.scrollback_rows_hint()).unwrap_or(u32::MAX);
         let mut remaining = budget.checked_sub(std::mem::size_of::<Self>())?;
-        let projected_rows = grid.try_display_rows_charged(
+        // History keeps glyphs a one-column screen cannot show, so it hydrates whole.
+        let projected_rows = grid.try_snapshot_rows_charged(
             scrollback_offset,
             requested_rows,
             false,
@@ -237,7 +250,8 @@ impl GridSnapshot {
         )?;
         let selected_rows = try_snapshot_rows(&projected_rows, &mut remaining)?;
         let main_rows = if grid.mode() == GridMode::Alternate {
-            let backing = grid.try_display_rows_charged(0, requested_rows, true, &mut remaining)?;
+            let backing =
+                grid.try_snapshot_rows_charged(0, requested_rows, true, &mut remaining)?;
             let backing_bytes = physical_storage_bytes(&backing)?;
             let rows = try_snapshot_rows(&backing, &mut remaining)?;
             drop(backing);
@@ -285,6 +299,7 @@ impl GridSnapshot {
                 grid.history_truncated() || grid.max_scrollback_offset() > scrollback_rows as usize,
             ),
             total_scrolled_rows: Some(grid.total_scrolled_rows()),
+            open_history_blanks: Some(grid.open_history_blanks()),
             cursor,
             saved_cursor: cursor_snapshot(grid.saved_cursor()),
             saved_pending_wrap: grid.saved_pending_wrap(),
@@ -300,6 +315,7 @@ impl GridSnapshot {
                     bottom: u16::try_from(bottom).unwrap_or(u16::MAX),
                 }),
             protocol: grid.protocol_state(),
+            synchronized_update: grid.synchronized_update(),
             pending_bytes: Vec::new(),
             styles,
             rows: selected_rows,
@@ -379,6 +395,9 @@ fn row_snapshot(row: &PhysicalRow, remaining: &mut usize) -> Option<RowSnapshot>
     let mut current_start = 0_usize;
     let mut current_style = None::<StyleId>;
     let mut current_text = String::new();
+    // Where the run's last cell begins in `current_text`.
+    let mut last_cell_start = 0_usize;
+    let mut joined = String::new();
 
     for (index, cell) in cells.iter().take(effective_len).enumerate() {
         if cell.is_wide_continuation() {
@@ -387,14 +406,18 @@ fn row_snapshot(row: &PhysicalRow, remaining: &mut usize) -> Option<RowSnapshot>
         if cell.is_discardable_blank() && current_text.is_empty() {
             continue;
         }
-        if current_style == Some(cell.style()) {
+        if current_style == Some(cell.style())
+            && !joins_previous_cell(&current_text[last_cell_start..], cell.text(), &mut joined)
+        {
             reserve_snapshot_text(&mut current_text, cell.text().len(), remaining)?;
+            last_cell_start = current_text.len();
             current_text.push_str(cell.text());
             continue;
         }
         flush_run(&mut runs, current_start, current_style, &mut current_text);
         current_start = index;
         current_style = Some(cell.style());
+        last_cell_start = 0;
         reserve_snapshot_text(&mut current_text, cell.text().len(), remaining)?;
         current_text.push_str(cell.text());
     }
@@ -404,6 +427,27 @@ fn row_snapshot(row: &PhysicalRow, remaining: &mut usize) -> Option<RowSnapshot>
         wrapped: row.wrapped(),
         runs,
     })
+}
+
+/// Whether hydration, which splits a run's text into grapheme clusters and gives each its own
+/// cell, would merge `next` into the cell before it. Cells hold what printing made of the
+/// output, which need not be whole clusters: a zero-width joiner, emoji modifier or regional
+/// indicator printed after a cursor move or across a wrap starts a cell of its own. Such a cell
+/// starts a new run, which hydration segments separately. `scratch` is reused storage.
+fn joins_previous_cell(previous: &str, next: &str, scratch: &mut String) -> bool {
+    let (Some(&last), Some(&first)) = (previous.as_bytes().last(), next.as_bytes().first()) else {
+        return false;
+    };
+    // Printable ASCII neither extends a cluster nor is extended by one (cells hold no controls).
+    if last.is_ascii() && first.is_ascii() {
+        return false;
+    }
+    scratch.clear();
+    scratch.push_str(previous);
+    scratch.push_str(next);
+    bmux_unicode_segmentation::graphemes(scratch)
+        .next()
+        .is_none_or(|cluster| cluster.len() != previous.len())
 }
 
 fn flush_run(
@@ -790,6 +834,98 @@ mod tests {
         assert_eq!(snapshot.rows[0].runs.len(), 1);
         assert_eq!(snapshot.rows[0].runs[0].start_col, 2);
         assert_eq!(snapshot.rows[0].runs[0].text, "bar");
+    }
+
+    /// Hydrate `grid`'s whole snapshot, which must capture as that same snapshot.
+    fn hydrate_exactly(grid: &TerminalGrid, limits: GridLimits) -> TerminalGrid {
+        let snapshot = grid.snapshot(0, grid.main_row_count());
+        let hydrated = TerminalGrid::from_snapshot(&snapshot, limits).unwrap();
+        assert_eq!(hydrated.snapshot(0, hydrated.main_row_count()), snapshot);
+        hydrated
+    }
+
+    #[test]
+    fn cells_that_are_not_whole_clusters_keep_their_columns() {
+        // A joiner ends one cell, before a cell an earlier write left: segmenting the row's
+        // text whole would join both into one two-column cluster.
+        let mut grid = TerminalGrid::new(12, 1, GridLimits::default()).unwrap();
+        grid.process("      \u{1f468}h\x1b[Habcd\u{1f468}\u{200d}".as_bytes());
+        let mut hydrated = hydrate_exactly(&grid, GridLimits::default());
+        assert_eq!(hydrated.viewport_rows(), grid.viewport_rows());
+        grid.process(b"\x1b[9Gz");
+        hydrated.process(b"\x1b[9Gz");
+        assert_eq!(hydrated.snapshot(0, 1), grid.snapshot(0, 1));
+    }
+
+    #[test]
+    fn one_column_history_keeps_wide_glyphs() {
+        const LIMITS: GridLimits = GridLimits {
+            scrollback_rows: 100,
+        };
+        // One column cannot show the wide glyph, but history is logical: it shows again wider.
+        let mut grid = TerminalGrid::new(4, 1, LIMITS).unwrap();
+        grid.process("a\u{30c8}\n".as_bytes());
+        grid.resize(1, 3).unwrap();
+        let mut hydrated = hydrate_exactly(&grid, LIMITS);
+        for (width, height) in [(1, 3), (4, 3)] {
+            grid.resize(width, height).unwrap();
+            hydrated.resize(width, height).unwrap();
+            assert_eq!(
+                hydrated.snapshot(0, hydrated.main_row_count()),
+                grid.snapshot(0, grid.main_row_count()),
+                "at {width}x{height}"
+            );
+        }
+    }
+
+    #[test]
+    fn unfinished_history_line_keeps_its_trailing_blanks() {
+        const LIMITS: GridLimits = GridLimits {
+            scrollback_rows: 100,
+        };
+        // A blank row scrolls off inside a line that goes on: no row shows its blanks.
+        let mut grid = TerminalGrid::new(2, 1, LIMITS).unwrap();
+        grid.process(b"ab  c");
+        let mut hydrated = hydrate_exactly(&grid, LIMITS);
+        grid.process(b"d\r\n");
+        hydrated.process(b"d\r\n");
+        assert_eq!(
+            hydrated.snapshot(0, hydrated.main_row_count()),
+            grid.snapshot(0, grid.main_row_count())
+        );
+
+        // Snapshots from before the blanks were carried still hydrate.
+        let mut grid = TerminalGrid::new(2, 1, LIMITS).unwrap();
+        grid.process(b"ab  c");
+        let mut legacy = grid.snapshot(0, grid.main_row_count());
+        legacy.open_history_blanks = None;
+        let wire = serde_json::to_value(&legacy).unwrap();
+        assert!(wire.get("open_history_blanks").is_none());
+        let legacy: crate::GridSnapshot = serde_json::from_value(wire).unwrap();
+        TerminalGrid::from_snapshot(&legacy, LIMITS).unwrap();
+    }
+
+    #[test]
+    fn open_synchronized_update_survives_hydration() {
+        let mut grid = TerminalGrid::new(8, 2, GridLimits::default()).unwrap();
+        grid.process(b"\x1b[?2026hframe");
+        let mut hydrated = hydrate_exactly(&grid, GridLimits::default());
+        assert!(hydrated.synchronized_update());
+        grid.process(b"\x1b[?2026l");
+        hydrated.process(b"\x1b[?2026l");
+        assert!(!hydrated.synchronized_update());
+        assert_eq!(hydrated.snapshot(0, 2), grid.snapshot(0, 2));
+
+        // Snapshots from before it was carried restore with none open.
+        grid.process(b"\x1b[?2026h");
+        let mut wire = serde_json::to_value(grid.snapshot(0, 2)).unwrap();
+        wire.as_object_mut().unwrap().remove("synchronized_update");
+        let legacy: crate::GridSnapshot = serde_json::from_value(wire).unwrap();
+        assert!(
+            !TerminalGrid::from_snapshot(&legacy, GridLimits::default())
+                .unwrap()
+                .synchronized_update()
+        );
     }
 
     #[test]
