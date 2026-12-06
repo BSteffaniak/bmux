@@ -8,6 +8,7 @@
 pub mod delegation;
 pub mod forward;
 pub mod manager;
+pub mod share;
 pub mod tunnel;
 
 use crate::relay::RelayPolicy;

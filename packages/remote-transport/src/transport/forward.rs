@@ -198,6 +198,28 @@ pub async fn serve(
     streams: Arc<switchy_async::sync::Semaphore>,
 ) {
     let device = Arc::new(device);
+    let resolve: Resolve = Arc::new(move |target: String| {
+        let (device, resolver) = (Arc::clone(&device), Arc::clone(&resolver));
+        Box::pin(async move { resolver.resolve(&device, &target).await })
+    });
+    serve_requests(connection, resolve, streams).await;
+}
+
+/// What a request's target means, decided by whoever serves the requests: a
+/// paired device's [`Resolver`] for [`serve`], a host's shares for
+/// [`super::share`].
+pub type Resolve = Arc<dyn Fn(String) -> Resolution<'static> + Send + Sync>;
+
+/// Serve the forward requests the peer opens on `connection` until it closes.
+///
+/// Each is resolved by `resolve`: [`serve`] without a device, for streams
+/// whose target names something other than a device's reach (a share,
+/// opened by a relay).
+pub async fn serve_requests(
+    connection: quic::Connection,
+    resolve: Resolve,
+    streams: Arc<switchy_async::sync::Semaphore>,
+) {
     let mut tasks = Vec::new();
     while let Ok((mut send, recv)) = connection.accept_bi().await {
         // Forget streams that ended, so a long connection holds no handles.
@@ -209,10 +231,9 @@ pub async fn serve(
             }));
             continue;
         };
-        let device = Arc::clone(&device);
-        let resolver = Arc::clone(&resolver);
+        let resolve = Arc::clone(&resolve);
         tasks.push(rt::spawn_named("remote-forward-stream", async move {
-            if let Err(error) = serve_stream(send, recv, &device, resolver.as_ref()).await {
+            if let Err(error) = serve_stream(send, recv, &resolve).await {
                 switchy_log::debug!(error = %format!("{error:#}"), "remote.forward.stream_ended");
             }
             drop(permit);
@@ -228,8 +249,7 @@ pub async fn serve(
 async fn serve_stream(
     mut send: quic::SendStream,
     mut recv: quic::RecvStream,
-    device: &Device,
-    resolver: &dyn Resolver,
+    resolve: &Resolve,
 ) -> Result<()> {
     let target = rt::time::timeout(REQUEST_TIMEOUT, read_request(&mut recv))
         .await
@@ -242,7 +262,7 @@ async fn serve_stream(
             return Err(error);
         }
     };
-    let address = match resolver.resolve(device, &target).await {
+    let address = match resolve(target).await {
         Ok(Target::Tcp(address)) => address,
         Ok(Target::Udp(address)) => return serve_datagrams(send, address).await,
         Err(refusal) => return refuse(&mut send, &refusal).await,
