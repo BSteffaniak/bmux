@@ -36,6 +36,9 @@ mod state_regression_tests;
 mod rendition_regression_tests;
 
 #[cfg(test)]
+mod ecma48_regression_tests;
+
+#[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
 mod stream_compat_tests;
