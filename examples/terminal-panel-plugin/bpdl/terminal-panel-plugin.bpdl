@@ -23,6 +23,8 @@ world panel {
     provide terminal-panel;
     // A terminal of its own: a program session, outside any layout.
     require pane.pane-runtime-execution-v4;
+    // Shared, it takes the keys and clicks of whoever focuses it in the panel.
+    require pane.pane-runtime-shared-input-v1;
     require plugin bmux.pane_runtime ">=0.0.1-alpha.0";
     // Retained state forwarded to every attach client, which draws it.
     publish "example.terminal_panel/presentation" state forward;

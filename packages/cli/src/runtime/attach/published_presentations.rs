@@ -12,11 +12,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use bmux_plugin::layout::{PluginLayoutPublishError, PluginLayoutSnapshot};
+use bmux_plugin::layout::{PluginLayoutId, PluginLayoutPublishError, PluginLayoutSnapshot};
 use bmux_plugin::surface::{PluginSurfaceSnapshot, PublishedPresentation, presentation_event_kind};
 use bmux_plugin::{
     AttachInputEndpoint, AttachInputEvent, AttachInputResult, AttachInputServiceInvocation,
-    AttachPresentationResources, PluginEventKind,
+    AttachPresentationResources, ExtensionRect, PluginEventKind,
 };
 
 pub type Endpoints = Arc<Mutex<BTreeMap<String, BTreeSet<AttachInputEndpoint>>>>;
@@ -27,6 +27,8 @@ pub struct Registries {
     pub layouts: Arc<bmux_plugin::layout::PluginLayoutRegistry>,
     pub surfaces: Arc<bmux_plugin::surface::PluginSurfaceRegistry>,
     pub input: Arc<bmux_plugin::AttachPresentationInputRegistry>,
+    pub allocations: Arc<bmux_plugin::layout::AllocationRegistry>,
+    pub feedback: Arc<std::sync::RwLock<AllocationFeedback>>,
 }
 
 impl Registries {
@@ -36,7 +38,136 @@ impl Registries {
             layouts: resources.layouts.clone(),
             surfaces: resources.surfaces.clone(),
             input: resources.input.clone(),
+            allocations: resources.allocations.clone(),
+            feedback: allocation_feedback(resources),
         }
+    }
+}
+
+/// The space the host allocates published UIs' layouts, sent to each as an
+/// `allocation` input event at the endpoint its presentation declares: a UI
+/// outside the attach client cannot read the host's allocations.
+#[derive(Default)]
+pub struct AllocationFeedback {
+    endpoints: BTreeMap<String, AttachInputEndpoint>,
+    layouts: BTreeMap<String, Vec<PluginLayoutId>>,
+    sent: BTreeMap<PluginLayoutId, ExtensionRect>,
+    pending: Vec<AttachInputServiceInvocation>,
+    /// Wakes the attach loop to send what is pending.
+    wake: Arc<switchy_async::sync::Notify>,
+}
+
+impl AllocationFeedback {
+    /// What waits to be sent, taken.
+    pub fn take(&mut self) -> Vec<AttachInputServiceInvocation> {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// What the attach loop waits on to send.
+    #[must_use]
+    pub fn wake(&self) -> Arc<switchy_async::sync::Notify> {
+        self.wake.clone()
+    }
+
+    fn allocated(&mut self, owner: &str, layout: &PluginLayoutId, rect: ExtensionRect) {
+        if self.sent.get(layout) == Some(&rect) {
+            return;
+        }
+        let Some(endpoint) = self.endpoints.get(owner) else {
+            return;
+        };
+        let event = AttachInputEvent {
+            event_kind: "allocation".to_owned(),
+            phase: "set".to_owned(),
+            allocation: Some(rect),
+            ..AttachInputEvent::default()
+        };
+        let Ok(payload) = bmux_plugin_sdk::encode_service_message(&event) else {
+            return;
+        };
+        self.sent.insert(layout.clone(), rect);
+        self.pending.push(AttachInputServiceInvocation {
+            endpoint: endpoint.clone(),
+            response_endpoint: None,
+            payload,
+        });
+        self.wake.notify_one();
+    }
+}
+
+/// This attach runtime's allocation feedback, shared by its companions.
+#[must_use]
+pub fn allocation_feedback(
+    resources: &AttachPresentationResources,
+) -> Arc<std::sync::RwLock<AllocationFeedback>> {
+    resources
+        .states
+        .get_or_insert_with(AllocationFeedback::default)
+}
+
+/// Stop sending `owners` their allocations.
+pub fn forget_allocations(owners: &[String], resources: &Registries) {
+    let Ok(mut feedback) = resources.feedback.write() else {
+        return;
+    };
+    for owner in owners {
+        feedback.endpoints.remove(owner);
+        for id in feedback.layouts.remove(owner).into_iter().flatten() {
+            feedback.sent.remove(&id);
+            resources.allocations.remove(&id);
+        }
+    }
+}
+
+/// Send `owner`'s allocations of `layouts` to `endpoint` (none: send none).
+/// A new snapshot (`fresh`) may be a restarted plugin: it is sent its
+/// allocations again.
+fn follow_allocations(
+    owner: &str,
+    layouts: &[bmux_plugin::layout::PluginLayoutRequest],
+    endpoint: Option<AttachInputEndpoint>,
+    fresh: bool,
+    resources: &Registries,
+) {
+    let ids = layouts
+        .iter()
+        .map(|request| request.id.clone())
+        .filter(|id| id.owner_plugin_id == owner)
+        .collect::<Vec<_>>();
+    let Ok(mut feedback) = resources.feedback.write() else {
+        return;
+    };
+    let previous = feedback.layouts.insert(owner.to_owned(), ids.clone());
+    for id in previous.into_iter().flatten() {
+        if !ids.contains(&id) || fresh {
+            feedback.sent.remove(&id);
+        }
+        if !ids.contains(&id) {
+            resources.allocations.remove(&id);
+        }
+    }
+    match endpoint {
+        Some(endpoint) => {
+            feedback.endpoints.insert(owner.to_owned(), endpoint);
+        }
+        None if fresh => {
+            feedback.endpoints.remove(owner);
+        }
+        None => {}
+    }
+    drop(feedback);
+    for id in ids {
+        let feedback = resources.feedback.clone();
+        let owner = owner.to_owned();
+        let layout = id.clone();
+        resources.allocations.register(
+            id,
+            Arc::new(move |rect| {
+                if let Ok(mut feedback) = feedback.write() {
+                    feedback.allocated(&owner, &layout, rect);
+                }
+            }),
+        );
     }
 }
 
@@ -105,6 +236,7 @@ impl Drop for PublishedPresentations {
             self.registries.layouts.remove_owner(owner);
             self.registries.surfaces.remove_owner(owner);
         }
+        forget_allocations(&self.owners, &self.registries);
         if let Ok(endpoints) = self.endpoints.lock() {
             for endpoint in endpoints.values().flatten() {
                 self.registries.input.remove(endpoint);
@@ -124,6 +256,13 @@ pub fn apply(
     endpoints: &Endpoints,
 ) -> Result<(), String> {
     let revision = presentation.revision.max(1);
+    follow_allocations(
+        owner,
+        &presentation.layouts,
+        presentation.input.clone(),
+        true,
+        resources,
+    );
     let layouts = PluginLayoutSnapshot {
         revision,
         requests: presentation.layouts,
@@ -164,6 +303,7 @@ pub fn apply_changes(
     endpoints: &Endpoints,
 ) -> Result<(), String> {
     if let Some(requests) = layouts {
+        follow_allocations(owner, &requests, None, false, resources);
         let revision = resources
             .layouts
             .owner_revision(owner)
@@ -273,6 +413,7 @@ mod tests {
                         .endpoint(endpoint()),
                 ),
             ],
+            input: None,
         }
     }
 
@@ -293,6 +434,7 @@ mod tests {
             hovered_pane: None,
             screen_col: None,
             screen_row: None,
+            allocation: None,
         }
     }
 
@@ -364,5 +506,43 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_published_ui_is_sent_the_space_its_layout_is_given_once_per_change() {
+        let resources = AttachPresentationResources::isolated(64);
+        let registries = Registries::of(&resources);
+        let layout = PluginLayoutId::new(OWNER, "panel");
+        let mut published = presentation(1, "x");
+        published.input = Some(endpoint());
+        apply(OWNER, published, &registries, &Endpoints::default()).unwrap();
+        let rect = ExtensionRect::new(70, 0, 10, 24);
+        resources.allocations.notify(&layout, rect);
+        resources.allocations.notify(&layout, rect);
+        let sent = registries.feedback.write().unwrap().take();
+        assert_eq!(sent.len(), 1, "an unchanged allocation is sent once");
+        assert_eq!(sent[0].endpoint, endpoint());
+        let event: AttachInputEvent =
+            bmux_plugin_sdk::decode_service_message(&sent[0].payload).unwrap();
+        assert_eq!(event.event_kind, "allocation");
+        assert_eq!(event.allocation, Some(rect));
+        // A new snapshot may be a restarted plugin: it is told again.
+        let mut again = presentation(1, "x");
+        again.input = Some(endpoint());
+        apply(OWNER, again, &registries, &Endpoints::default()).unwrap();
+        resources.allocations.notify(&layout, rect);
+        assert_eq!(registries.feedback.write().unwrap().take().len(), 1);
+        // A presentation that declares no input is sent nothing.
+        apply(
+            OWNER,
+            presentation(2, "x"),
+            &registries,
+            &Endpoints::default(),
+        )
+        .unwrap();
+        resources
+            .allocations
+            .notify(&layout, ExtensionRect::new(60, 0, 20, 24));
+        assert_eq!(registries.feedback.write().unwrap().take().len(), 0);
     }
 }

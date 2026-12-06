@@ -579,6 +579,11 @@ pub struct PublishedPresentation {
     pub layouts: Vec<crate::layout::PluginLayoutRequest>,
     #[serde(default)]
     pub surfaces: Vec<PluginSurface>,
+    /// Where the UI takes input that names no region: attach clients send it
+    /// the space they allocate its layouts (an `allocation` event), since a
+    /// UI outside the attach client cannot read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<crate::AttachInputEndpoint>,
 }
 
 /// The retained id of `owner`'s surface `local`: a name-based (version 8) UUID of
@@ -2000,6 +2005,14 @@ mod tests {
             panic!("a snapshot first");
         };
         assert_eq!(presentation.layouts.len(), 1);
+        assert_eq!(
+            presentation
+                .input
+                .as_ref()
+                .map(|input| input.operation.as_str()),
+            Some("handle-input"),
+            "the host sends allocations where input goes"
+        );
         let registry = PluginSurfaceRegistry::new(8);
         registry
             .publish_advancing(
@@ -2049,6 +2062,7 @@ mod tests {
                     revision: 1,
                     layouts: Vec::new(),
                     surfaces: vec![surface],
+                    input: None,
                 }),
             },
             PresentationFrame {
@@ -2333,6 +2347,7 @@ mod tests {
             item: crate::RenderLayerItem::Embed(crate::ContentEmbed {
                 rect: ExtensionRect::new(0, 1, 10, 4),
                 content: Uuid::from_u128(9),
+                interactive: false,
             }),
         };
         let in_pane = PluginSurface::pane(

@@ -546,6 +546,7 @@ impl Bench {
                 );
                 surface
             }],
+            input: None,
         };
         let sent =
             serde_json::to_vec(&serde_json::to_value(&presentation).expect("encode presentation"))

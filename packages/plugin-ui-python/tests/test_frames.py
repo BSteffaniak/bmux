@@ -58,6 +58,70 @@ class FrameTests(unittest.TestCase):
         self.assertIsNone(patch["interactive_regions"])
 
 
+class Panel:
+    """A terminal under a list the keyboard moves through."""
+
+    def __init__(self) -> None:
+        self.selected = 0
+        self.terminal: list[tuple[int, int]] = []
+
+    def view(self):
+        return column(
+            [
+                text(f" row {self.selected} ", on_key=self.key, on_scroll=lambda delta: ("scroll", delta)),
+                embed(uuid.UUID(int=9), 18, 2, interactive=True),
+            ]
+        )
+
+    def key(self, key: str):
+        return ("down",) if key == "down" else None
+
+    def update(self, msg) -> None:
+        if msg[0] == "down":
+            self.selected += 1
+        elif msg[0] == "scroll":
+            self.selected += msg[1]
+        elif msg[0] == "resized":
+            self.terminal.append(msg[1:])
+
+    def embed_resized(self, pane, width, height):
+        return ("resized", width, height)
+
+
+class InputTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.app = Panel()
+        self.ui = StreamedUi(self.app, "example.python-ui", "main", split("right", 20), epoch=7)
+        self.snapshot = decode(self.ui.snapshot())
+
+    def test_the_snapshot_declares_where_the_host_sends_allocations(self) -> None:
+        body = self.snapshot["body"]
+        self.assertEqual(body.value["input"]["operation"], "handle-input")
+
+    def test_keys_reach_the_focusable_element_and_scroll_steps_it(self) -> None:
+        region = self.snapshot["body"].value["surfaces"][0]["interactive_regions"][0]
+        self.assertTrue(region["focusable"])
+        result, frame = self.ui.input(
+            {"event_kind": "key", "phase": "press", "key": "down", "target": {"region": "/0"}}
+        )
+        self.assertTrue(result["consumed"])
+        self.assertIsNotNone(frame)
+        self.assertEqual(self.app.selected, 1)
+        self.ui.input(
+            {"event_kind": "pointer", "phase": "wheel", "wheel_delta": 2, "target": {"region": "/0"}}
+        )
+        self.assertEqual(self.app.selected, 3)
+
+    def test_an_allocation_redraws_at_its_size_and_embeds_report_theirs(self) -> None:
+        self.assertEqual(self.app.terminal, [(18, 2)], "the embed was first laid out")
+        result, frame = self.ui.input(
+            {"event_kind": "allocation", "phase": "set", "allocation": {"x": 60, "y": 0, "w": 30, "h": 24}}
+        )
+        self.assertTrue(result["consumed"])
+        self.assertEqual(self.ui.size, (30, 24))
+        self.assertIsNotNone(frame, "the clickable row widens to the allocation")
+
+
 class CodecTests(unittest.TestCase):
     def test_values_round_trip(self) -> None:
         value = {

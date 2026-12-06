@@ -2196,6 +2196,7 @@ mod tests {
             hovered_pane: None,
             screen_col: None,
             screen_row: None,
+            allocation: None,
         };
         let revision = resources.surfaces.owner_revision(OWNER);
         for phase in ["up", "leave", "wheel"] {
@@ -2395,6 +2396,7 @@ mod tests {
             hovered_pane: None,
             screen_col: None,
             screen_row: None,
+            allocation: None,
         };
         for resources in [&first_resources, &second_resources, &first_resources] {
             resources.input.committed(
@@ -2973,6 +2975,7 @@ width = 60
             hovered_pane: None,
             screen_col: None,
             screen_row: None,
+            allocation: None,
         };
         let opened = fixture
             .resources

@@ -41,9 +41,9 @@ impl<A: PluginUi> PublishedUi<A> {
         self.runtime.app()
     }
 
-    /// Draw the UI `width` by `height` cells. Out of the attach client no
-    /// allocation is reported: without a size the UI draws at the size it
-    /// needs, and the host clips it to the space it allocates.
+    /// Draw the UI `width` by `height` cells. Attach clients report the space
+    /// they allocate as an input event ([`Self::input`] applies it); until one
+    /// does, the UI draws at the size it needs and the host clips it.
     pub fn resize(&mut self, width: u16, height: u16) -> Option<PublishedPresentation> {
         let changed = !self.runtime.resize(width, height).is_empty();
         self.publish_if(changed)
@@ -104,6 +104,7 @@ impl<A: PluginUi> PublishedUi<A> {
                     surface
                 })
                 .collect(),
+            input: Some(self.runtime.endpoint()),
         }
     }
 }

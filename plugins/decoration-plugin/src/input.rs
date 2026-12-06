@@ -182,6 +182,7 @@ pub(super) fn event_from_wire(value: wire::InputEvent) -> bmux_plugin::AttachInp
         hovered_pane: value.hovered_pane.as_ref().map(pane_from_wire),
         screen_col: None,
         screen_row: None,
+        allocation: None,
     }
 }
 
@@ -294,6 +295,7 @@ mod tests {
             hovered_pane: None,
             screen_col: None,
             screen_row: None,
+            allocation: None,
         }
     }
 

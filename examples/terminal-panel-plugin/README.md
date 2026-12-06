@@ -11,7 +11,10 @@ terminal's content: an item `{ "Embed": { "rect": ..., "content": PANE_ID } }`.
 Attach clients compose embedded content as they compose panes, so the terminal
 shows with its colors, cursor and graphics as its output arrives, and the
 plugin publishes nothing more. The content keeps its own size: the plugin
-starts the terminal at the size of the cells it embeds it in.
+starts the terminal at the size of the cells it embeds it in. The embed is
+interactive and the plugin shares the terminal's input
+(`pane-runtime-shared-input-v1`), so a click on it focuses it and keys, paste and
+the pointer reach the program.
 
 `bmux_plugin_ui` plugins embed with `Element::embed(content)`; Python ones with
 `bmux_ui.embed(content, width, height)`. See `docs/plugin-ui.md`.

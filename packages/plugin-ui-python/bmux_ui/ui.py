@@ -85,37 +85,83 @@ class Element:
     style: Style = field(default_factory=Style)
     children: list[Element] = field(default_factory=list)
     on_click: Any = None
+    # ``on_key(key) -> msg | None``: the element takes keyboard focus on a
+    # click and gets the keys pressed while it has it.
+    on_key: Callable[[str], Any] | None = None
+    # ``on_scroll(delta) -> msg | None``: wheel steps over the element.
+    on_scroll: Callable[[int], Any] | None = None
     key: str | None = None
     width: int | None = None
     height: int | None = None
-    content: uuid.UUID | None = None
+    pane: uuid.UUID | None = None
+    interactive: bool = False
 
 
-def text(content: str, style: Style | None = None, *, on_click: Any = None, key: str | None = None) -> Element:
+Handlers = dict  # on_click, on_key and on_scroll, as given
+
+
+def text(
+    content: str,
+    style: Style | None = None,
+    *,
+    on_click: Any = None,
+    on_key: Callable[[str], Any] | None = None,
+    on_scroll: Callable[[int], Any] | None = None,
+    key: str | None = None,
+) -> Element:
     """One line of text; with ``on_click``, clicking it sends that message."""
-    return Element("text", content, style or Style(), on_click=on_click, key=key)
+    return Element(
+        "text", content, style or Style(), on_click=on_click, on_key=on_key, on_scroll=on_scroll, key=key
+    )
 
 
-def row(children: list[Element], *, on_click: Any = None, key: str | None = None) -> Element:
+def row(
+    children: list[Element],
+    *,
+    on_click: Any = None,
+    on_key: Callable[[str], Any] | None = None,
+    on_scroll: Callable[[int], Any] | None = None,
+    key: str | None = None,
+) -> Element:
     """Children left to right."""
-    return Element("row", children=children, on_click=on_click, key=key)
+    return Element(
+        "row", children=children, on_click=on_click, on_key=on_key, on_scroll=on_scroll, key=key
+    )
 
 
-def column(children: list[Element], *, on_click: Any = None, key: str | None = None) -> Element:
+def column(
+    children: list[Element],
+    *,
+    on_click: Any = None,
+    on_key: Callable[[str], Any] | None = None,
+    on_scroll: Callable[[int], Any] | None = None,
+    key: str | None = None,
+) -> Element:
     """Children top to bottom."""
-    return Element("column", children=children, on_click=on_click, key=key)
+    return Element(
+        "column", children=children, on_click=on_click, on_key=on_key, on_scroll=on_scroll, key=key
+    )
 
 
 def spacer(width: int) -> Element:
     return Element("text", " " * width)
 
 
-def embed(content: uuid.UUID | str, width: int, height: int, *, key: str | None = None) -> Element:
+def embed(
+    content: uuid.UUID | str,
+    width: int,
+    height: int,
+    *,
+    interactive: bool = False,
+    key: str | None = None,
+) -> Element:
     """Live terminal content (a pane's, by its id) shown in `width` x
     `height` cells: the host composes it as it composes panes. The content
-    keeps its own size, so whoever runs it sizes it to the element."""
-    content = content if isinstance(content, uuid.UUID) else uuid.UUID(content)
-    return Element("embed", key=key, width=width, height=height, content=content)
+    keeps its own size, so whoever runs it sizes it to the element. With
+    ``interactive``, a click focuses it and keys reach it (its owner must share
+    its input)."""
+    pane = content if isinstance(content, uuid.UUID) else uuid.UUID(content)
+    return Element("embed", key=key, width=width, height=height, pane=pane, interactive=interactive)
 
 
 def text_width(value: str) -> int:
@@ -138,18 +184,28 @@ class Painted:
     """Items keyed by element path (in paint order) and clickable regions."""
 
     items: list[tuple[str, Variant]] = field(default_factory=list)
-    regions: list[tuple[str, tuple[int, int, int, int], Any]] = field(default_factory=list)
+    regions: list[tuple[str, tuple[int, int, int, int], Handlers]] = field(default_factory=list)
 
 
 def _paint(element: Element, x: int, y: int, width: int, path: str, out: Painted) -> None:
     w, h = _size(element)
-    if element.on_click is not None:
-        out.regions.append((path, (x, y, max(width, w), h), element.on_click))
+    handlers = {
+        name: handler
+        for name, handler in (
+            ("click", element.on_click),
+            ("key", element.on_key),
+            ("scroll", element.on_scroll),
+        )
+        if handler is not None
+    }
+    if handlers:
+        out.regions.append((path, (x, y, max(width, w), h), handlers))
     if element.kind == "embed":
         rect = {"x": U16(x), "y": U16(y), "w": U16(w), "h": U16(h)}
-        out.items.append(
-            (f"{path}#embed", Variant("Embed", {"rect": rect, "content": Uuid(element.content.bytes)}))
-        )
+        fields = {"rect": rect, "content": Uuid(element.pane.bytes)}
+        if element.interactive:
+            fields["interactive"] = True
+        out.items.append((f"{path}#embed", Variant("Embed", fields)))
         return
     if element.kind == "text":
         if element.content:
@@ -204,7 +260,11 @@ class StreamedUi:
         self.sequence = 0
         self.items: dict[str, dict] = {}
         self.regions: list = []
-        self.handlers: dict[str, Any] = {}
+        self.handlers: dict[str, Handlers] = {}
+        # The space the host allocated, once it says (``allocation`` events).
+        self.size: tuple[int, int] | None = None
+        # Each embedded pane's size as last laid out.
+        self.embed_sizes: dict[uuid.UUID, tuple[int, int]] = {}
         self.endpoint = {
             "capability": f"{plugin_id}.input",
             "interface_id": "presentation-input",
@@ -231,8 +291,27 @@ class StreamedUi:
 
     def _render(self) -> tuple[dict[str, dict], list]:
         painted = Painted()
-        width, _ = _size(view := self.app.view())
-        _paint(view, 0, 0, max(width, self.layout["cells"]), "", painted)
+        natural, _ = _size(view := self.app.view())
+        width = self.size[0] if self.size else max(natural, self.layout["cells"])
+        _paint(view, 0, 0, width, "", painted)
+        # Embedded panes laid out at a new size: the app resizes what shows them.
+        sizes = {
+            uuid.UUID(bytes=item.value["content"].raw): (
+                int(item.value["rect"]["w"]),
+                int(item.value["rect"]["h"]),
+            )
+            for _, item in painted.items
+            if item.name == "Embed"
+        }
+        resized = [(pane, size) for pane, size in sizes.items() if self.embed_sizes.get(pane) != size]
+        self.embed_sizes = sizes
+        on_resize = getattr(self.app, "embed_resized", None)
+        messages = [on_resize(pane, *size) for pane, size in resized] if on_resize else []
+        messages = [msg for msg in messages if msg is not None]
+        if messages:
+            for msg in messages:
+                self.app.update(msg)
+            return self._render()
         items = {
             f"{order:06}{key}": {
                 "key": f"{order:06}{key}",
@@ -241,17 +320,17 @@ class StreamedUi:
             }
             for order, (key, item) in enumerate(painted.items)
         }
-        self.handlers = {path or "/": msg for path, _, msg in painted.regions}
+        self.handlers = {path or "/": handlers for path, _, handlers in painted.regions}
         regions = [
             {
                 "local_id": path or "/",
                 "rect": {"x": U16(x), "y": U16(y), "w": U16(w), "h": U16(h)},
-                "focusable": False,
-                "cursor": Variant("Pointer"),
+                "focusable": "key" in handlers,
+                "cursor": Variant("Pointer" if "click" in handlers else "Default"),
                 "endpoint": Some(self.endpoint),
                 "key": None,
             }
-            for path, (x, y, w, h), _ in painted.regions
+            for path, (x, y, w, h), handlers in painted.regions
         ]
         return items, regions
 
@@ -281,7 +360,13 @@ class StreamedUi:
         return self._frame(
             Variant(
                 "Snapshot",
-                {"revision": revision, "layouts": self._layouts(), "surfaces": [surface]},
+                {
+                    "revision": revision,
+                    "layouts": self._layouts(),
+                    "surfaces": [surface],
+                    # Where the host sends the space it allocates.
+                    "input": Some(self.endpoint),
+                },
             )
         )
 
@@ -314,9 +399,28 @@ class StreamedUi:
         answer with, and the frame to publish when the UI changed."""
         target = event.get("target") or {}
         region = target.get("region") if isinstance(target, dict) else None
+        handlers = self.handlers.get(region, {})
+        kind, phase = event.get("event_kind"), event.get("phase")
+        allocation = event.get("allocation")
         msg = None
-        if event.get("event_kind") == "pointer" and event.get("phase") == "down":
-            msg = self.handlers.get(region)
+        if allocation:
+            # The host gave the UI this space: draw at it.
+            self.size = (allocation["w"], allocation["h"])
+            result = {
+                "consumed": True,
+                "capture_pointer": False,
+                "capture_keyboard": [],
+                "release_capture": False,
+                "dirty": False,
+            }
+            return result, self.changes()
+        if kind == "pointer" and phase == "down":
+            msg = handlers.get("click")
+        elif kind == "pointer" and phase == "wheel" and "scroll" in handlers:
+            msg = handlers["scroll"](event.get("wheel_delta", 0))
+        elif kind == "key" and phase in ("press", "repeat") and event.get("key"):
+            on_key = handlers.get("key") or getattr(self.app, "key", None)
+            msg = on_key(event["key"]) if on_key else None
         result = {
             "consumed": msg is not None,
             "capture_pointer": False,

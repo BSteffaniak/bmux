@@ -162,6 +162,21 @@ pub trait PluginUi {
         true
     }
 
+    /// Content the view embeds ([`Element::embed`]) was laid out at a new
+    /// size, `width` by `height` cells (or first shown): return a message that
+    /// resizes the terminal showing it, which keeps its own size.
+    ///
+    /// [`Element::embed`]: crate::Element::embed
+    fn embed_resized(
+        &self,
+        content: switchy_uuid::Uuid,
+        width: u16,
+        height: u16,
+    ) -> Option<Self::Msg> {
+        let _ = (content, width, height);
+        None
+    }
+
     /// The UI lost the keyboard (a click elsewhere, focus moved to a pane).
     fn focus_lost(&self) -> Option<Self::Msg> {
         None
@@ -278,6 +293,8 @@ pub struct UiRuntime<A: PluginUi> {
     modal_regions: std::collections::BTreeSet<String>,
     /// The host refused the text selection: publish without it.
     selection_dropped: bool,
+    /// Each embedded content's size as last laid out.
+    embed_sizes: BTreeMap<switchy_uuid::Uuid, (u16, u16)>,
 }
 
 impl<A: PluginUi> UiRuntime<A> {
@@ -296,12 +313,19 @@ impl<A: PluginUi> UiRuntime<A> {
             pressed: None,
             modal_regions: std::collections::BTreeSet::new(),
             selection_dropped: false,
+            embed_sizes: BTreeMap::new(),
         }
     }
 
     #[must_use]
     pub const fn app(&self) -> &A {
         &self.app
+    }
+
+    /// The endpoint input on this UI arrives at.
+    #[must_use]
+    pub fn endpoint(&self) -> AttachInputEndpoint {
+        self.mount.endpoint()
     }
 
     /// The app, taking the runtime apart.
@@ -489,7 +513,37 @@ impl<A: PluginUi> UiRuntime<A> {
         {
             self.focused = None;
         }
-        self.diff(next)
+        let resized = self.embeds_resized(&next);
+        let mut publication = self.diff(next);
+        // What the app makes of new sizes is published after the change that
+        // laid them out.
+        for msg in resized {
+            publication.changes.extend(self.send(msg).changes);
+        }
+        publication
+    }
+
+    /// The app's messages for embeds `next` lays out at new sizes.
+    fn embeds_resized(&mut self, next: &BTreeMap<String, Published>) -> Vec<A::Msg> {
+        let sizes = next
+            .values()
+            .flat_map(|published| published.items.values())
+            .filter_map(|item| match item {
+                RenderLayerItem::Embed(embed) => {
+                    Some((embed.content, (embed.rect.w, embed.rect.h)))
+                }
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+        let resized = sizes
+            .iter()
+            .filter(|(content, size)| self.embed_sizes.get(*content) != Some(*size))
+            .filter_map(|(content, (width, height))| {
+                self.app.embed_resized(*content, *width, *height)
+            })
+            .collect::<Vec<_>>();
+        self.embed_sizes = sizes;
+        resized
     }
 
     /// Every surface as last published, whole: for transports that carry
@@ -647,6 +701,14 @@ impl<A: PluginUi> UiRuntime<A> {
         &mut self,
         event: &AttachInputEvent,
     ) -> (AttachInputResult, PluginSurfacePublication) {
+        // A host outside this process reports the space it gave the UI.
+        if let Some(rect) = event.allocation {
+            let consumed = AttachInputResult {
+                consumed: true,
+                ..AttachInputResult::default()
+            };
+            return (consumed, self.allocate(rect));
+        }
         let region = event
             .target
             .as_ref()

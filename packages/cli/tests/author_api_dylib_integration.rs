@@ -468,7 +468,7 @@ fn a_dylib_plugin_presentation_reaches_streaming_clients() {
         .enable_all()
         .build()
         .expect("test runtime");
-    let published = runtime.block_on(async {
+    let (published, clicked) = runtime.block_on(async {
         let client = bmux_client::BmuxClient::connect_with_paths_and_timeout(
             &paths,
             "presentation-test",
@@ -480,28 +480,68 @@ fn a_dylib_plugin_presentation_reaches_streaming_clients() {
             bmux_client::StreamingBmuxClient::from_client(client).expect("streaming client");
         client.enable_event_push().await.expect("enable event push");
         let kind = bmux_plugin::surface::presentation_event_kind("example.presentation");
-        loop {
-            let event = switchy_async::time::timeout(
-                Duration::from_secs(10),
-                client.event_receiver().recv(),
-            )
-            .await
-            .expect("the retained presentation is replayed")
-            .expect("event stream open");
-            if let bmux_client::ServerEvent::PluginBusEvent {
-                kind: event_kind,
-                payload,
-            } = event
-                && event_kind == kind
-            {
-                break serde_json::from_slice::<bmux_plugin::surface::PublishedPresentation>(
-                    &payload,
+        async fn next_presentation(
+            client: &mut bmux_client::StreamingBmuxClient,
+            kind: &str,
+        ) -> bmux_plugin::surface::PublishedPresentation {
+            loop {
+                let event = switchy_async::time::timeout(
+                    Duration::from_secs(10),
+                    client.event_receiver().recv(),
                 )
-                .expect("a published presentation");
+                .await
+                .expect("the presentation arrives")
+                .expect("event stream open");
+                if let bmux_client::ServerEvent::PluginBusEvent {
+                    kind: event_kind,
+                    payload,
+                } = event
+                    && event_kind == kind
+                {
+                    break serde_json::from_slice(&payload).expect("a published presentation");
+                }
             }
         }
+        let published = next_presentation(&mut client, &kind).await;
+        // A click on the button, forwarded as the host does.
+        let endpoint = published.input.clone().expect("the panel takes input");
+        let event = bmux_plugin::AttachInputEvent {
+            event_kind: "pointer".into(),
+            phase: "down".into(),
+            button: Some("left".into()),
+            target: Some(bmux_plugin::AttachInputTarget {
+                surface: "panel".into(),
+                region: "button".into(),
+                revision: 0,
+                key: None,
+            }),
+            ..bmux_plugin::AttachInputEvent::default()
+        };
+        let answer = client
+            .invoke_service_raw(
+                endpoint.capability,
+                bmux_ipc::InvokeServiceKind::Command,
+                endpoint.interface_id,
+                endpoint.operation,
+                bmux_plugin_sdk::encode_service_message(&event).expect("encode event"),
+            )
+            .await
+            .expect("the plugin takes the click");
+        let result: bmux_plugin::AttachInputResult =
+            bmux_plugin_sdk::decode_service_message(&answer).expect("an input result");
+        assert!(result.consumed);
+        (published, next_presentation(&mut client, &kind).await)
     });
-
+    let shows = |presentation: &bmux_plugin::surface::PublishedPresentation, text: &str| {
+        presentation.surfaces[0].items.iter().any(|item| {
+            matches!(&item.item, bmux_plugin::RenderLayerItem::Op(bmux_plugin::RenderOp::TextRun {
+                text: shown, ..
+            }) if shown == text)
+        })
+    };
+    assert!(shows(&published, " clicked 0 "));
+    assert!(shows(&clicked, " clicked 1 "), "the click is counted");
+    assert!(clicked.revision > published.revision);
     let layouts = bmux_plugin::layout::PluginLayoutRegistry::new(8);
     layouts
         .publish(
@@ -532,7 +572,12 @@ fn a_dylib_plugin_presentation_reaches_streaming_clients() {
         resolved.allocations[0].rect,
         bmux_plugin::ExtensionRect::new(62, 0, 18, 24)
     );
-    assert_eq!(published.surfaces[0].ops.len(), 2);
+    assert!(
+        published.surfaces[0]
+            .interactive_regions
+            .iter()
+            .any(|region| region.local_id == "button")
+    );
 }
 
 /// A dylib plugin's command runs a terminal of its own (a program session) and

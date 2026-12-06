@@ -98,9 +98,11 @@ publish on your `<plugin id>/presentation` state channel, as JSON. Input on its
 regions arrives as an invocation of the region's endpoint carrying the
 `AttachInputEvent`; pass it to `PublishedUi::input` and publish what it
 returns. That channel keeps only the latest value, so every publication is the
-whole UI; attach clients compare it and repaint only what changed. Nothing
-reports the allocation back: call `PublishedUi::resize` when you know your
-size, or the UI draws at the size it needs and the host clips it.
+whole UI; attach clients compare it and repaint only what changed. The
+presentation names the UI's input endpoint, and attach clients send it the
+space they allocate its layout as an `allocation` input event, which
+`PublishedUi::input` applies: the UI is drawn at the size it is given.
+`examples/presentation-plugin` is a step-by-step tutorial of the whole loop.
 
 ### Streaming from outside the attach client
 
@@ -119,6 +121,9 @@ event: answer it with `snapshot()`. Process plugins run long with
 written in Python: `view()` and `update(msg)`, elements with `on_click`,
 `run(app, layout=split("right", 22))`, published as a presentation stream;
 `embed(content, width, height)` shows a terminal.
+Elements take `on_click`, `on_key` (a focusable element's keys) and
+`on_scroll`; an app's `embed_resized(pane, width, height)` hears its embeds'
+sizes, and the UI is drawn at the space attach clients allocate it.
 `examples/process-plugin-python-ui` is a complete plugin.
 
 ## Elements and layout
@@ -230,12 +235,16 @@ Element::column(vec![
 - The content keeps its own size. A terminal the plugin runs itself is a
   program session (`pane-runtime-execution-v4/new-program-session`, a terminal
   outside any layout): start it at the size of the cells it is shown in, and
-  resize it (`pane-runtime-execution-v4/resize`) when they change
-  (`PluginUi::resized`).
+  resize it (`pane-runtime-execution-v4/resize`) when they change:
+  `PluginUi::embed_resized` returns a message whenever an embed is laid out at
+  a new size.
 - Content the layout already shows is not shown again: its size belongs to
   the layout.
-- An embed is opaque and takes no input yet: what lands on it reaches neither
-  the terminal nor the UI under it.
+- `.interactive()` makes an embed take input: a click focuses it and keys,
+  paste and the pointer then reach its program as they reach a focused pane.
+  Its owner opts the terminal in (`pane-runtime-shared-input-v1/share-input`
+  with its execution token); then any client attached with write permission
+  may type into it. Otherwise an embed takes no input.
 
 `examples/terminal-panel-plugin` runs `top` in a panel this way.
 

@@ -7307,6 +7307,7 @@ mod tests {
             hovered_pane: None,
             screen_col: None,
             screen_row: None,
+            allocation: None,
         };
         assert!(resources.input.invoke(&endpoint, &event).unwrap().consumed);
         let revision = resources

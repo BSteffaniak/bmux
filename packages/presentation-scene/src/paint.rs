@@ -821,6 +821,11 @@ pub enum RenderLayerItem {
 pub struct ContentEmbed {
     pub rect: ExtensionRect,
     pub content: switchy_uuid::Uuid,
+    /// The content takes input: a click focuses it and keys, paste and the
+    /// pointer then reach it as they reach a pane. Its owner must share its
+    /// input (`pane-runtime-shared-input-v1`) for the host to deliver it.
+    #[serde(default)]
+    pub interactive: bool,
 }
 
 /// Retained declarative scene item for renderer-owned diffing: a keyed, z-ordered

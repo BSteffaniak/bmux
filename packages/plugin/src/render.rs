@@ -236,6 +236,11 @@ pub struct AttachInputEvent {
     /// host, so producers need not time clicks. Zero for other events.
     #[serde(default)]
     pub click_count: u8,
+    /// For an `allocation` event: the cells the host gave the UI's layout,
+    /// for a UI outside the attach client (which cannot read the host's
+    /// allocations) to draw at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allocation: Option<ExtensionRect>,
 }
 
 /// An input event, typed: what [`AttachInputEvent::input`] reads from its wire

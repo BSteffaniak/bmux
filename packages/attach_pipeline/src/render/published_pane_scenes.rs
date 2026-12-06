@@ -258,7 +258,7 @@ impl AttachRenderExtension for PublishedPaneScenes {
                         }
                         RenderLayerItem::Embed(embed) => RenderLayerItem::Embed(ContentEmbed {
                             rect: translate_rect(embed.rect, surface_rect.x, surface_rect.y),
-                            content: embed.content,
+                            ..*embed
                         }),
                     },
                 };

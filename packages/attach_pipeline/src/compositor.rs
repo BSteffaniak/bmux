@@ -372,6 +372,8 @@ pub struct PlacedEmbed {
     pub rect: DamageRect,
     pub layer: i16,
     pub z: i32,
+    /// The content takes input as a pane does.
+    pub interactive: bool,
 }
 
 /// Where the embeds of `surfaces` show, given each surface's resolved rect
@@ -423,6 +425,7 @@ pub fn place_embeds<S: std::borrow::Borrow<PluginSurface>>(
                 rect,
                 layer: surface.layer,
                 z: surface.z.saturating_add(1),
+                interactive: embed.interactive,
             });
         }
     }
@@ -474,7 +477,7 @@ pub fn inject_embeds(scene: &mut AttachScene, embeds: &[PlacedEmbed]) {
                 interactive_regions: Vec::new(),
                 opaque: true,
                 visible: true,
-                accepts_input: false,
+                accepts_input: embed.interactive,
                 cursor_owner: false,
                 pane_id: Some(embed.content),
             });
@@ -4819,6 +4822,7 @@ mod tests {
                 item: bmux_plugin::RenderLayerItem::Embed(bmux_plugin::ContentEmbed {
                     rect: *rect,
                     content: *content,
+                    interactive: false,
                 }),
             })
             .collect();
@@ -4901,6 +4905,7 @@ mod tests {
             rect: DamageRect::new(50, 1, 10, 5),
             layer: 0,
             z: 1,
+            interactive: false,
         };
         inject_embeds(
             &mut scene,

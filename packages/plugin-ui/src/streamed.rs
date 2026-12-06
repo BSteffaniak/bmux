@@ -71,6 +71,7 @@ impl<A: PluginUi> StreamedUi<A> {
             revision,
             layouts,
             surfaces,
+            input: Some(self.runtime.endpoint()),
         }))
     }
 
@@ -88,8 +89,9 @@ impl<A: PluginUi> StreamedUi<A> {
         (result, self.changes(publication))
     }
 
-    /// Draw the UI `width` by `height` cells (no allocation is reported out of
-    /// the attach client): the frame to publish when that changed it.
+    /// Draw the UI `width` by `height` cells: the frame to publish when that
+    /// changed it. Attach clients report their allocation as an input event,
+    /// which [`Self::input`] applies.
     pub fn resize(&mut self, width: u16, height: u16) -> Option<Vec<u8>> {
         let publication = self.runtime.resize(width, height);
         self.changes(publication)

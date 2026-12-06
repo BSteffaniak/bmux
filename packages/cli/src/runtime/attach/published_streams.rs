@@ -153,6 +153,7 @@ impl Drop for PublishedStreams {
             self.registries.layouts.remove_owner(owner);
             self.registries.surfaces.remove_owner(owner);
         }
+        super::published_presentations::forget_allocations(&self.owners, &self.registries);
         if let Ok(endpoints) = self.endpoints.lock() {
             for endpoint in endpoints.values().flatten() {
                 self.registries.input.remove(endpoint);

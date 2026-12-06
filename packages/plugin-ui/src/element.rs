@@ -323,7 +323,10 @@ enum Kind<Msg> {
     Stack(Vec<Element<Msg>>),
     Canvas(Vec<RenderOp>),
     /// Live content the host composes in the element's cells.
-    Embed(switchy_uuid::Uuid),
+    Embed {
+        content: switchy_uuid::Uuid,
+        interactive: bool,
+    },
     Lazy {
         deps: u64,
         build: Box<dyn FnOnce() -> Element<Msg> + Send>,
@@ -433,7 +436,22 @@ impl<Msg> Element<Msg> {
     /// not shown again.
     #[must_use]
     pub fn embed(content: switchy_uuid::Uuid) -> Self {
-        Self::of(Kind::Embed(content))
+        Self::of(Kind::Embed {
+            content,
+            interactive: false,
+        })
+    }
+
+    /// An embed that takes input: a click focuses it, and keys, paste and the
+    /// pointer then reach the content as they reach a pane. Its owner must
+    /// share the content's input (`pane-runtime-shared-input-v1`). Has no
+    /// effect on other elements.
+    #[must_use]
+    pub const fn interactive(mut self) -> Self {
+        if let Kind::Embed { interactive, .. } = &mut self.kind {
+            *interactive = true;
+        }
+        self
     }
 
     /// A subtree rebuilt only when `deps` change: while they are the same, the
@@ -880,7 +898,7 @@ impl<Msg: Clone> Element<Msg> {
             Kind::Empty
             | Kind::Text(_)
             | Kind::Canvas(_)
-            | Kind::Embed(_)
+            | Kind::Embed { .. }
             | Kind::Live(_)
             | Kind::Virtual { .. } => {}
         }
@@ -893,9 +911,11 @@ impl<Msg: Clone> Element<Msg> {
 
     fn natural(&self, cache: &LazyCache<Msg>, path: &str) -> (u16, u16) {
         let content = match &self.kind {
-            Kind::Empty | Kind::Canvas(_) | Kind::Embed(_) | Kind::Live(_) | Kind::Layer { .. } => {
-                (0, 0)
-            }
+            Kind::Empty
+            | Kind::Canvas(_)
+            | Kind::Embed { .. }
+            | Kind::Live(_)
+            | Kind::Layer { .. } => (0, 0),
             Kind::Virtual {
                 count, row_height, ..
             } => (
@@ -999,11 +1019,15 @@ impl<Msg: Clone> Element<Msg> {
         match self.kind {
             Kind::Empty => {}
             Kind::Text(spans) => paint_text(&spans, inner, path, out),
-            Kind::Embed(content) => out.items.push((
+            Kind::Embed {
+                content,
+                interactive,
+            } => out.items.push((
                 format!("{path}#embed"),
                 RenderLayerItem::Embed(ContentEmbed {
                     rect: inner,
                     content,
+                    interactive,
                 }),
             )),
             Kind::Canvas(ops) => {
@@ -1180,7 +1204,7 @@ impl<Msg: Clone> Element<Msg> {
             Kind::Empty
             | Kind::Text(_)
             | Kind::Canvas(_)
-            | Kind::Embed(_)
+            | Kind::Embed { .. }
             | Kind::Live(_)
             | Kind::Lazy { .. }
             | Kind::Virtual { .. } => return,

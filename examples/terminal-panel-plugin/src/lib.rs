@@ -20,6 +20,7 @@ pub mod declaration {
 }
 
 use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4 as execution;
+use bmux_pane_runtime_plugin_api::pane_runtime_shared_input_v1 as shared_input;
 use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use declaration::commands::OPEN;
@@ -68,6 +69,7 @@ pub fn presentation(title: &str, content: &str) -> serde_json::Value {
                     "item": { "Embed": {
                         "rect": { "x": 0, "y": 1, "w": COLUMNS, "h": ROWS },
                         "content": content,
+                        "interactive": true,
                     } },
                 },
             ],
@@ -114,6 +116,11 @@ async fn open(cx: &Call, args: declaration::commands::OpenArgs) -> author::Resul
         )
         .await?
         .map_err(|error| author::Error::unavailable(format!("{OPERATION}: {error:?}")))?;
+    // Clients that show the panel may type into the terminal.
+    shared_input::v1::Client::remote(host.clone())
+        .share_input(terminal.clone(), true)
+        .await?
+        .map_err(|error| author::Error::unavailable(format!("share-input: {error:?}")))?;
     terminal_panel::v1::Client::remote(host.clone())
         .show(program.clone(), terminal.pane_id)
         .await?;

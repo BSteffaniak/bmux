@@ -805,6 +805,7 @@ fn an_embed_publishes_where_it_is_laid_out_and_moves_by_patch() {
         [bmux_plugin::ContentEmbed {
             rect: ExtensionRect::new(0, 1, 20, 4),
             content,
+            interactive: false,
         }]
     );
     let publication = ui.send(());
@@ -814,4 +815,89 @@ fn an_embed_publishes_where_it_is_laid_out_and_moves_by_patch() {
     assert_eq!(patch.items.len(), 1, "only the embed changed: {patch:?}");
     registry.apply(OWNER, publication).unwrap();
     assert_eq!(embeds()[0].rect, ExtensionRect::new(0, 1, 20, 3));
+}
+
+/// A terminal panel that resizes its terminal with its embed.
+struct Resizing {
+    content: switchy_uuid::Uuid,
+    rows: u16,
+    terminal: Vec<(u16, u16)>,
+}
+
+#[derive(Clone)]
+enum ResizingMsg {
+    Shrink,
+    Resized(u16, u16),
+}
+
+impl PluginUi for Resizing {
+    type Msg = ResizingMsg;
+
+    fn view(&self, cx: &ViewCx) -> Element<ResizingMsg> {
+        Element::column(vec![
+            Element::text(" logs", RenderStyle::new()),
+            Element::embed(self.content).height(Length::Cells(self.rows)),
+        ])
+        .width(Length::Cells(cx.width))
+    }
+
+    fn update(&mut self, msg: ResizingMsg, fx: &mut Effects) {
+        match msg {
+            ResizingMsg::Shrink => self.rows -= 1,
+            ResizingMsg::Resized(width, height) => {
+                self.terminal.push((width, height));
+                fx.unchanged();
+            }
+        }
+    }
+
+    fn embed_resized(
+        &self,
+        content: switchy_uuid::Uuid,
+        width: u16,
+        height: u16,
+    ) -> Option<ResizingMsg> {
+        (content == self.content).then_some(ResizingMsg::Resized(width, height))
+    }
+}
+
+#[test]
+fn an_embed_laid_out_at_a_new_size_tells_the_app() {
+    let mut ui = UiRuntime::new(
+        Resizing {
+            content: switchy_uuid::Uuid::from_u128(7),
+            rows: 4,
+            terminal: Vec::new(),
+        },
+        Mount::new(
+            OWNER,
+            "terminal",
+            PluginSurfaceTarget::Explicit(ExtensionRect::new(0, 0, 20, 6)),
+        ),
+    );
+    let _ = ui.resize(20, 6);
+    assert_eq!(ui.app().terminal, [(20, 4)], "first shown");
+    let _ = ui.send(ResizingMsg::Shrink);
+    assert_eq!(ui.app().terminal, [(20, 4), (20, 3)]);
+    assert!(ui.render().is_empty());
+    assert_eq!(ui.app().terminal.len(), 2, "an unchanged size says nothing");
+}
+
+#[test]
+fn an_allocation_event_draws_the_ui_at_the_space_it_was_given() {
+    let (mut ui, _, _) = runtime();
+    let _ = ui.resize(20, 6);
+    let event = AttachInputEvent {
+        event_kind: "allocation".to_owned(),
+        phase: "set".to_owned(),
+        allocation: Some(ExtensionRect::new(60, 0, 30, 6)),
+        ..AttachInputEvent::default()
+    };
+    let (result, publication) = ui.input(&event);
+    assert!(result.consumed);
+    assert!(!publication.is_empty(), "the wider rows are published");
+    assert!(
+        ui.input(&event).1.is_empty(),
+        "the same space changes nothing"
+    );
 }

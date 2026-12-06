@@ -1,5 +1,18 @@
-//! Draws attach UI by publishing a presentation; works the same bundled or
-//! packaged as a dynamic library, because only retained JSON crosses over.
+//! Draws attach UI from outside the attach client, and takes its input.
+//!
+//! A step-by-step tutorial in three parts:
+//!
+//! 1. **The UI** ([`Counter`]) is a `bmux_plugin_ui` [`PluginUi`]: a `view` of
+//!    its state and an `update` for its messages, as an in-process UI writes.
+//! 2. **Publishing.** [`PublishedUi`] runs it and hands over the whole
+//!    presentation to publish as retained state on
+//!    `example.presentation/presentation` (declared `publish ... state forward`
+//!    in the BPDL world). The server forwards it to every attach client, which
+//!    draws it, including clients that attach later.
+//! 3. **Input.** A click on the button invokes `presentation-input/handle-input`
+//!    with the `AttachInputEvent`; so does the space an attach client allocates
+//!    the panel. [`PublishedUi::input`] runs it through the UI; the plugin
+//!    publishes what changed and answers with the `AttachInputResult`.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 
 /// Plugin declaration generated from the BPDL package.
@@ -10,72 +23,161 @@ pub mod declaration {
     }
 }
 
+use std::sync::Mutex;
+
+use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest};
+use bmux_plugin::surface::{PluginSurfaceTarget, PublishedPresentation};
+use bmux_plugin::{AttachInputEndpoint, AttachInputEvent, AttachInputResult, RenderStyle};
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use bmux_plugin_sdk::{NativeServiceContext, PluginHostServices, ServiceResponse};
+use bmux_plugin_ui::{Effects, Element, Length, Mount, PluginUi, PublishedUi, ViewCx};
 use declaration::commands::PRESENTATION;
+
+const OWNER: &str = "example.presentation";
 
 /// The retained state kind attach clients draw this plugin's presentation from.
 pub const PRESENTATION_KIND: &str = "example.presentation/presentation";
 
-/// A right-hand panel, split off the attach viewport, with a title and one
-/// button region. Only the fields the presentation uses are stated.
+/// Step 1: the UI. A title and a button counting its clicks.
+#[derive(Default)]
+pub struct Counter {
+    clicks: u32,
+}
+
+#[derive(Clone)]
+pub enum Msg {
+    Click,
+}
+
+impl PluginUi for Counter {
+    type Msg = Msg;
+
+    fn view(&self, cx: &ViewCx) -> Element<Msg> {
+        Element::column(vec![
+            Element::text(" from a plugin", RenderStyle::new().bold()),
+            Element::text(
+                format!(" clicked {} ", self.clicks),
+                RenderStyle::new().reverse(),
+            )
+            .id("button")
+            .on_click(Msg::Click)
+            .tooltip("count one more"),
+        ])
+        // The space the attach client allocated (or the layout's width
+        // until it says).
+        .width(Length::Cells(cx.width.max(18)))
+    }
+
+    fn update(&mut self, msg: Msg, _fx: &mut Effects) {
+        match msg {
+            Msg::Click => self.clicks += 1,
+        }
+    }
+}
+
+/// Step 2: the UI, published. Input reaches `presentation-input/handle-input`.
 #[must_use]
-pub fn presentation() -> serde_json::Value {
-    let owner = "example.presentation";
-    let layout = serde_json::json!({ "owner_plugin_id": owner, "local_id": "panel" });
-    serde_json::json!({
-        "revision": 1,
-        "layouts": [{
-            "id": layout,
-            "order": 0,
-            "operation": { "Split": { "edge": "Right", "extent": { "Cells": 18 } } },
-        }],
-        "surfaces": [{
-            "id": {
-                "owner_plugin_id": owner,
-                "local_id": "panel",
-                "retained_id": "6578616d-706c-652e-7072-6573656e7401",
+pub fn published_ui() -> PublishedUi<Counter> {
+    let layout = PluginLayoutId::new(OWNER, "panel");
+    PublishedUi::new(
+        Counter::default(),
+        Mount::new(OWNER, "panel", PluginSurfaceTarget::Layout(layout.clone())).input(
+            AttachInputEndpoint {
+                capability: "example.presentation.input".to_owned(),
+                interface_id: "presentation-input".to_owned(),
+                operation: "handle-input".to_owned(),
             },
-            "revision": 1,
-            "target": { "Layout": layout },
-            "opaque": true,
-            "ops": [
-                { "Border": {
-                    "rect": { "x": 0, "y": 0, "w": 18, "h": 3 },
-                    "glyphs": {
-                        "top_left": "╭", "top_right": "╮",
-                        "bottom_left": "╰", "bottom_right": "╯",
-                        "horizontal": "─", "vertical": "│",
-                    },
-                    "style": {},
-                } },
-                { "TextRun": { "x": 1, "y": 1, "text": "from a plugin", "style": { "bold": true } } },
-            ],
-        }],
-    })
+        ),
+        Some(PluginLayoutRequest::split(
+            layout,
+            0,
+            LayoutEdge::Right,
+            LayoutExtent::Cells(18),
+        )),
+    )
+}
+
+/// The presentation as first published.
+#[must_use]
+pub fn presentation() -> PublishedPresentation {
+    published_ui().presentation()
 }
 
 #[derive(Default)]
-pub struct PresentationExample;
+pub struct PresentationExample {
+    ui: Mutex<Option<PublishedUi<Counter>>>,
+    host: std::sync::OnceLock<PluginHostServices>,
+}
+
+impl PresentationExample {
+    fn publish(&self, presentation: &PublishedPresentation) -> author::Result<()> {
+        let Some(host) = self.host.get() else {
+            return Ok(());
+        };
+        let json = serde_json::to_vec(presentation)
+            .map_err(|error| author::Error::unavailable(error.to_string()))?;
+        host.publish_event(PRESENTATION_KIND, &json)?;
+        Ok(())
+    }
+
+    /// Step 3: input, run through the UI; what changed is published.
+    fn input(&self, event: &AttachInputEvent) -> AttachInputResult {
+        let Ok(mut ui) = self.ui.lock() else {
+            return AttachInputResult::default();
+        };
+        let Some(ui) = ui.as_mut() else {
+            return AttachInputResult::default();
+        };
+        let (result, presentation) = ui.input(event);
+        if let Some(presentation) = presentation
+            && let Err(error) = self.publish(&presentation)
+        {
+            eprintln!("presentation: not published: {}", error.message);
+        }
+        result
+    }
+
+    async fn serve(
+        &self,
+        _cx: &Call,
+        context: NativeServiceContext,
+    ) -> author::Result<ServiceResponse> {
+        Ok(bmux_plugin_sdk::route_service!(context, {
+            "presentation-input", "handle-input" => |event: AttachInputEvent, _ctx| {
+                Ok::<AttachInputResult, ServiceResponse>(self.input(&event))
+            },
+        }))
+    }
+}
 
 async fn print_presentation(
     _cx: &Call,
     _args: declaration::commands::PresentationArgs,
 ) -> author::Result<()> {
-    println!("{}", presentation());
+    println!(
+        "{}",
+        serde_json::to_string(&presentation()).unwrap_or_default()
+    );
     Ok(())
 }
 
 impl Plugin for PresentationExample {
     fn declare(d: &mut Declarations<Self>) {
-        d.command(PRESENTATION, print_presentation);
+        d.command(PRESENTATION, print_presentation)
+            .native_services(Self::serve);
     }
 
     /// Publish the presentation once; attach clients keep drawing the retained
-    /// value, including clients that attach later.
+    /// value, including clients that attach later, and input updates it.
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
         let host = cx.host()?;
         host.register_event_channel(PRESENTATION_KIND, true)?;
-        host.publish_event(PRESENTATION_KIND, presentation().to_string().as_bytes())?;
+        let _ = self.host.set(host);
+        let mut ui = published_ui();
+        self.publish(&ui.presentation())?;
+        if let Ok(mut held) = self.ui.lock() {
+            *held = Some(ui);
+        }
         eprintln!("presentation: published");
         Ok(())
     }

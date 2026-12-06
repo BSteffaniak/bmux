@@ -5161,6 +5161,7 @@ mod tests {
                 hovered_pane: None,
                 screen_col: Some(col),
                 screen_row: Some(3),
+                allocation: None,
             };
             self.input.dispatch(&input_endpoint(), &event)
         }
@@ -5683,6 +5684,7 @@ mod tests {
                 hovered_pane: None,
                 screen_col: None,
                 screen_row: None,
+                allocation: None,
             };
         for event in [
             event("pointer", "down", Some("left"), None),

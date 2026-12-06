@@ -412,6 +412,7 @@ mod tests {
             hovered_pane: None,
             screen_col: None,
             screen_row: None,
+            allocation: None,
         }
     }
 
@@ -525,6 +526,7 @@ mod tests {
             hovered_pane: None,
             screen_col: None,
             screen_row: None,
+            allocation: None,
         };
         assert!(registry.invoke(&endpoint, &event).unwrap().consumed);
     }

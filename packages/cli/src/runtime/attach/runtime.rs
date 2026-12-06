@@ -6813,6 +6813,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         &presentation_resources,
         &view_state.stream_resyncs,
     );
+    // Allocations of published UIs' layouts, sent to those UIs.
+    let allocation_feedback =
+        super::published_presentations::allocation_feedback(&presentation_resources);
+    let allocation_wake = allocation_feedback
+        .read()
+        .map(|feedback| feedback.wake())
+        .unwrap_or_default();
     for companion in presentation_plugins.companions {
         let id = companion.id().to_owned();
         match companion.start_with_resources(&presentation_resources) {
@@ -7481,6 +7488,16 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         .mark_pane_dirty(pane_id, AttachDirtySource::PaneOutput);
                 }
             }
+            // Published UIs are told the space their layouts were given.
+            () = allocation_wake.notified() => {
+                let pending = allocation_feedback
+                    .write()
+                    .map(|mut feedback| feedback.take())
+                    .unwrap_or_default();
+                for invocation in pending {
+                    execute_surface_action(&mut client, &mut view_state, true, &invocation).await;
+                }
+            }
             // Alerts plugins posted: shown on this terminal, bursts limited.
             () = alert_wake.notified() => {
                 let posted = attach_alerts
@@ -7930,6 +7947,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 DamageRect::new(0, 0, geometry.cols, geometry.rows),
             );
             bmux_attach_pipeline::inject_embeds(&mut layout_state.scene, &view_state.embeds);
+            apply_embed_focus(&mut view_state, &mut layout_state);
             if view_state.cached_layout_state.as_ref() != Some(&layout_state) {
                 frame_needs_render = true;
                 match previous_layout.as_ref() {
@@ -15651,6 +15669,7 @@ async fn hydrate_embedded_content(
         return Ok(());
     };
     bmux_attach_pipeline::inject_embeds(&mut layout.scene, &view_state.embeds);
+    apply_embed_focus(view_state, &mut layout);
     let missing = visible_scene_pane_ids(&layout.scene)
         .into_iter()
         .filter(|pane_id| !view_state.pane_buffers.contains_key(pane_id))
@@ -17716,6 +17735,7 @@ async fn invoke_plugin_surface_pointer_event(
     };
     let input = AttachInputEvent {
         click_count,
+        allocation: None,
         target: event
             .hit
             .region_id
@@ -17977,6 +17997,7 @@ fn dispatch_presentation_escape(view_state: &mut AttachViewState, key_name: &str
             hovered_pane: None,
             screen_col: None,
             screen_row: None,
+            allocation: None,
         };
         if let Some(result) = view_state.presentation_input.shortcut(&input) {
             if result.dirty {
@@ -18045,6 +18066,7 @@ async fn try_handle_plugin_surface_key(
         hovered_pane: None,
         screen_col: None,
         screen_row: None,
+        allocation: None,
     };
     let result = match view_state.presentation_input.dispatch(&endpoint, &input) {
         bmux_plugin::AttachPresentationInputDispatch::Handled(result) => result,
@@ -18539,6 +18561,7 @@ async fn try_handle_captured_attach_input_hook_mouse(
         ),
         screen_col: None,
         screen_row: None,
+        allocation: None,
     };
     let result = match invoke_attach_input_hook(
         client,
@@ -18601,6 +18624,7 @@ async fn try_handle_uncaptured_attach_input_hook_mouse(
             hovered_pane: hovered.clone(),
             screen_col: None,
             screen_row: None,
+            allocation: None,
         };
         let result =
             invoke_attach_input_hook(client, &view_state.presentation_extensions, &hook, event)
@@ -18671,6 +18695,7 @@ async fn try_handle_attach_input_hook_key(
             hovered_pane: None,
             screen_col: None,
             screen_row: None,
+            allocation: None,
         };
         let result =
             invoke_attach_input_hook(client, &view_state.presentation_extensions, &hook, event)
@@ -20405,12 +20430,70 @@ fn attach_scene_pane_is_floating(view_state: &AttachViewState, pane_id: Uuid) ->
         })
 }
 
+/// Show the focused interactive embed, if it is still shown, as `layout`'s
+/// focused pane; otherwise it loses focus.
+fn apply_embed_focus(view_state: &mut AttachViewState, layout: &mut AttachLayoutState) {
+    let Some(content) = view_state.embed_focus else {
+        return;
+    };
+    let shown = layout.scene.surfaces.iter().any(|surface| {
+        surface.visible && surface.accepts_input && surface.pane_id == Some(content)
+    }) && view_state
+        .embeds
+        .iter()
+        .any(|embed| embed.interactive && embed.content == content);
+    if shown {
+        layout.focused_pane_id = content;
+        layout.scene.focus =
+            bmux_attach_layout_protocol::AttachFocusTarget::Pane { pane_id: content };
+        // The terminal cursor is the focused embed's.
+        for surface in &mut layout.scene.surfaces {
+            surface.cursor_owner = surface.accepts_input && surface.pane_id == Some(content);
+        }
+    } else {
+        view_state.embed_focus = None;
+    }
+}
+
+/// Focus interactive embedded content: locally, since its pane belongs to no
+/// layout the server focuses in.
+fn focus_attach_embed(view_state: &mut AttachViewState, content: Uuid) {
+    let previous_focus = focused_attach_pane_id(view_state);
+    view_state.embed_focus = Some(content);
+    view_state.mouse.last_focused_pane_id = Some(content);
+    let Some(mut layout_state) = view_state.cached_layout_state.take() else {
+        return;
+    };
+    apply_embed_focus(view_state, &mut layout_state);
+    for pane in previous_focus.into_iter().chain(std::iter::once(content)) {
+        mark_pane_surface_dirty(
+            &mut view_state.dirty,
+            &layout_state,
+            pane,
+            AttachDirtySource::FocusChanged,
+        );
+    }
+    view_state.cached_layout_state = Some(layout_state);
+}
+
 pub async fn focus_attach_pane(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
     pane_id: Uuid,
 ) -> std::result::Result<(), ClientError> {
-    if view_state.mouse.last_focused_pane_id == Some(pane_id) {
+    if view_state
+        .embeds
+        .iter()
+        .any(|embed| embed.interactive && embed.content == pane_id)
+    {
+        if view_state.embed_focus != Some(pane_id) {
+            focus_attach_embed(view_state, pane_id);
+        }
+        return Ok(());
+    }
+    // Leaving an embed: the layout's own focus returns with the next refresh.
+    let left_embed = view_state.embed_focus.take().is_some();
+    if !left_embed && view_state.mouse.last_focused_pane_id == Some(pane_id) {
         return Ok(());
     }
 
@@ -21717,6 +21800,7 @@ mod tests {
                 hovered_pane: None,
                 screen_col: None,
                 screen_row: None,
+                allocation: None,
             };
             let viewport = DamageRect::new(0, 0, 80, 24);
             let surfaces = super::retained_plugin_surfaces(&state, viewport);
@@ -22285,6 +22369,57 @@ mod tests {
         assert_eq!(shown.surfaces.len(), layout.scene.surfaces.len());
     }
 
+    #[test]
+    fn an_interactive_embed_takes_focus_locally_until_it_is_gone() {
+        let session = Uuid::new_v4();
+        let pane = Uuid::new_v4();
+        let embedded = Uuid::new_v4();
+        let mut state = AttachViewState::with_private_presentation(AttachOpenInfo {
+            session_id: session,
+            context_id: None,
+            can_write: true,
+        });
+        let mut layout = retry_test_layout(&mut state, pane, session);
+        let placed = |interactive| bmux_attach_pipeline::PlacedEmbed {
+            id: Uuid::from_u128(9),
+            content: embedded,
+            rect: DamageRect::new(60, 2, 20, 5),
+            layer: 0,
+            z: 1,
+            interactive,
+        };
+        state.embeds = vec![placed(true)];
+        bmux_attach_pipeline::inject_embeds(&mut layout.scene, &state.embeds);
+        assert!(layout.scene.surfaces[1].accepts_input);
+        state.cached_layout_state = Some(layout.clone());
+        focus_attach_embed(&mut state, embedded);
+        let focused = state.cached_layout_state.as_ref().unwrap();
+        assert_eq!(focused.focused_pane_id, embedded);
+        assert_eq!(
+            focused.scene.focus,
+            bmux_attach_layout_protocol::AttachFocusTarget::Pane { pane_id: embedded }
+        );
+        assert_eq!(focused_attach_pane_id(&state), Some(embedded));
+        assert!(
+            focused
+                .scene
+                .surfaces
+                .iter()
+                .all(|surface| surface.cursor_owner == (surface.pane_id == Some(embedded))),
+            "the embed owns the terminal cursor"
+        );
+        // A refreshed layout keeps it focused while it is shown...
+        let mut refreshed = layout.clone();
+        apply_embed_focus(&mut state, &mut refreshed);
+        assert_eq!(refreshed.focused_pane_id, embedded);
+        // ...and returns to the layout's focus once it is no longer interactive.
+        state.embeds = vec![placed(false)];
+        let mut refreshed = layout;
+        apply_embed_focus(&mut state, &mut refreshed);
+        assert_eq!(refreshed.focused_pane_id, pane);
+        assert_eq!(state.embed_focus, None);
+    }
+
     fn embedding_panel(label: &str, embedded: Uuid) -> bmux_plugin::surface::PluginSurface {
         use bmux_plugin::surface::{PluginSurface, PluginSurfaceId};
         PluginSurface {
@@ -22296,6 +22431,7 @@ mod tests {
                     item: bmux_plugin::RenderLayerItem::Embed(bmux_plugin::ContentEmbed {
                         rect: ExtensionRect::new(0, 2, 20, 5),
                         content: embedded,
+                        interactive: false,
                     }),
                 },
             ],
@@ -26907,6 +27043,7 @@ mod tests {
             hovered_pane: None,
             screen_col: None,
             screen_row: None,
+            allocation: None,
         };
         assert!(
             matches!(invoke_remote_input(&mut client, &registry, &LocalCodec.endpoint(), &event).await,
@@ -26938,6 +27075,7 @@ mod tests {
             hovered_pane: None,
             screen_col: None,
             screen_row: None,
+            allocation: None,
         };
         assert!(matches!(
             invoke_remote_input(
