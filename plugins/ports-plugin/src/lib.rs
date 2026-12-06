@@ -29,6 +29,15 @@
 //! prefer_https = false  # show https URLs (once `bmux ports trust` ran)
 //! ```
 //!
+//! ```toml
+//! [lan]
+//! enabled = false       # serve apps shared with `network` to other machines
+//! ```
+//!
+//! With the network served, an app exposed with `--sharing network` is
+//! `http://<app>-<host>.local:<port>/` for devices on the same network (see
+//! [`lan`]).
+//!
 //! HTTPS certificates come from a CA kept in `<state_dir>/ports/ca` (see
 //! [`bmux_ports_tls`]); `bmux ports trust` makes this machine's browsers
 //! trust it.
@@ -59,6 +68,7 @@ pub mod declaration {
 mod apps;
 mod cli;
 mod gateway;
+mod lan;
 mod registry;
 mod scan;
 mod trust;
@@ -87,6 +97,15 @@ use bmux_ports_plugin_api::ports_types;
 #[serde(default, deny_unknown_fields)]
 struct Settings {
     gateway: GatewaySettings,
+    lan: LanSettings,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct LanSettings {
+    /// Serve apps shared with the network to other machines, and announce
+    /// their `.local` names.
+    enabled: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -140,6 +159,8 @@ pub struct PortsPlugin {
     store: RwLock<Option<Store>>,
     /// The server instance's `ports-apps` publisher, kept alive with it.
     apps: RwLock<Option<Arc<apps::Publisher>>>,
+    /// The server instance's mDNS registrations, when the network is served.
+    announcer: RwLock<Option<Arc<lan::Announcer>>>,
 }
 
 impl PortsPlugin {
@@ -155,6 +176,54 @@ impl PortsPlugin {
         {
             switchy_log::warn!(error = %error, "ports.store.save_failed");
         }
+    }
+
+    /// The gateway's HTTPS, from the CA in `state_dir`, when it is enabled
+    /// and the CA is usable.
+    fn https(settings: &GatewaySettings, state_dir: &str) -> Option<gateway::Https> {
+        if !settings.https {
+            return None;
+        }
+        let directory = bmux_ports_tls::authority_dir(std::path::Path::new(state_dir));
+        let config = bmux_ports_tls::Authority::load_or_create(&directory)
+            .and_then(|authority| Arc::new(authority).server_config())
+            .map_err(|error| {
+                switchy_log::warn!(error = %error, "ports.gateway.https_unavailable");
+            })
+            .ok()?;
+        Some(gateway::Https {
+            config,
+            preferred: settings.prefer_https,
+        })
+    }
+
+    /// The network router, with its names announced, when the network is
+    /// served and this machine has a name.
+    fn lan(&self, settings: &Settings) -> Option<lan::Lan> {
+        if !settings.lan.enabled {
+            return None;
+        }
+        let host = gateway::this_host()?;
+        let announcer = lan::Announcer::new(
+            Arc::clone(&self.registry),
+            host.clone(),
+            settings.gateway.port,
+        );
+        let weak = Arc::downgrade(&announcer);
+        self.registry.on_change(Arc::new(move || {
+            if let Some(announcer) = weak.upgrade() {
+                announcer.update();
+            }
+        }));
+        announcer.update();
+        *self
+            .announcer
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(announcer);
+        Some(lan::Lan {
+            registry: Arc::clone(&self.registry),
+            host,
+        })
     }
 
     /// An endpoint as the contract describes it.
@@ -190,6 +259,7 @@ const fn wire_sharing(sharing: Sharing) -> ports_types::Sharing {
         Sharing::Local => ports_types::Sharing::Local,
         Sharing::FullDevices => ports_types::Sharing::FullDevices,
         Sharing::AllDevices => ports_types::Sharing::AllDevices,
+        Sharing::Network => ports_types::Sharing::Network,
     }
 }
 
@@ -198,6 +268,7 @@ const fn model_sharing(sharing: ports_types::Sharing) -> Sharing {
         ports_types::Sharing::Local => Sharing::Local,
         ports_types::Sharing::FullDevices => Sharing::FullDevices,
         ports_types::Sharing::AllDevices => Sharing::AllDevices,
+        ports_types::Sharing::Network => Sharing::Network,
     }
 }
 
@@ -212,7 +283,8 @@ impl Plugin for PortsPlugin {
             .subscribe::<pane_runtime_events::v1::Client>()
             .commands::<dyn declaration::Commands>()
             .host_io(HostIo::TcpListen)
-            .host_io(HostIo::TcpConnect);
+            .host_io(HostIo::TcpConnect)
+            .host_io(HostIo::Process);
     }
 
     fn activate(&self, cx: &mut Activation) -> impl Future<Output = author::Result<()>> + Send {
@@ -285,25 +357,11 @@ impl Plugin for PortsPlugin {
                     tunnels: cx.service::<forward_tunnels::v1::Client>()?,
                     this_host: gateway::this_host(),
                 };
-                let https = settings
-                    .gateway
-                    .https
-                    .then(|| {
-                        let directory = bmux_ports_tls::authority_dir(std::path::Path::new(
-                            &cx.lifecycle().native.connection.state_dir,
-                        ));
-                        bmux_ports_tls::Authority::load_or_create(&directory)
-                            .and_then(|authority| Arc::new(authority).server_config())
-                            .map_err(|error| {
-                                switchy_log::warn!(error = %error, "ports.gateway.https_unavailable");
-                            })
-                            .ok()
-                    })
-                    .flatten()
-                    .map(|config| gateway::Https {
-                        config,
-                        preferred: settings.gateway.prefer_https,
-                    });
+                let https = Self::https(
+                    &settings.gateway,
+                    &cx.lifecycle().native.connection.state_dir,
+                );
+                let lan = self.lan(&settings);
                 cx.spawn(
                     "ports-gateway",
                     gateway::run(
@@ -311,6 +369,7 @@ impl Plugin for PortsPlugin {
                         router,
                         Arc::clone(&self.gateway),
                         https,
+                        lan,
                     ),
                 )?;
             }

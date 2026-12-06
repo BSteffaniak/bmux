@@ -1,7 +1,8 @@
-//! Which paired devices may reach an endpoint.
+//! Which paired devices, and which networks, may reach an endpoint.
 //!
 //! The machine an app runs on always reaches it. Other devices reach it only
-//! when its [`Sharing`] covers their role, so sharing is decided per endpoint
+//! when its [`Sharing`] covers their role (or, for [`Sharing::Network`], when
+//! they are on a network this machine is on and its LAN gateway is enabled), so sharing is decided per endpoint
 //! and per device, never per connection: revoking or demoting a device takes
 //! effect on its next stream.
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,10 @@ pub enum Sharing {
     FullDevices,
     /// Every paired device, view-only ones included.
     AllDevices,
+    /// Anyone on a network this machine is on, through the LAN gateway when
+    /// it is enabled, and every paired device: for showing an app to a phone
+    /// or a colleague's laptop that doesn't run bmux.
+    Network,
 }
 
 impl Sharing {
@@ -37,7 +42,7 @@ impl Sharing {
         match self {
             Self::Local => false,
             Self::FullDevices => matches!(role, DeviceRole::Full),
-            Self::AllDevices => true,
+            Self::AllDevices | Self::Network => true,
         }
     }
 }
@@ -54,6 +59,7 @@ mod tests {
         assert!(!Sharing::FullDevices.admits(DeviceRole::ViewOnly));
         assert!(Sharing::AllDevices.admits(DeviceRole::Full));
         assert!(Sharing::AllDevices.admits(DeviceRole::ViewOnly));
+        assert!(Sharing::Network.admits(DeviceRole::ViewOnly));
         assert_eq!(Sharing::default(), Sharing::FullDevices);
     }
 }

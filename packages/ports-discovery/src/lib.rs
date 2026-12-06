@@ -335,6 +335,30 @@ impl Snapshot {
     }
 }
 
+/// This machine's addresses on the networks it is on: IPv4 addresses of its
+/// interfaces that aren't loopback or link-local, private ones first. What
+/// other devices on a LAN reach it at.
+#[must_use]
+pub fn lan_addresses() -> Vec<std::net::Ipv4Addr> {
+    let Ok(networks) = sysinfo::Networks::new_with_refreshed_list() else {
+        return Vec::new();
+    };
+    let mut addresses: Vec<std::net::Ipv4Addr> = networks
+        .values()
+        .flat_map(sysinfo::NetworkData::ip_networks)
+        .filter_map(|network| match network.addr {
+            std::net::IpAddr::V4(address) => Some(address),
+            std::net::IpAddr::V6(_) => None,
+        })
+        .filter(|address| {
+            !address.is_loopback() && !address.is_link_local() && !address.is_unspecified()
+        })
+        .collect();
+    addresses.sort_by_key(|address| (!address.is_private(), *address));
+    addresses.dedup();
+    addresses
+}
+
 /// This machine's host name, as the operating system reports it.
 #[must_use]
 pub fn host_name() -> Option<String> {

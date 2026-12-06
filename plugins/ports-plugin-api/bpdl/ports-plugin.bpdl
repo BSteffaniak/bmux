@@ -21,6 +21,9 @@ interface ports-types {
         @default full-devices,
         // Every paired device, view-only ones included.
         all-devices,
+        // Anyone on this machine's networks (through the LAN gateway, when
+        // enabled) and every paired device.
+        network,
     }
 
     enum app-protocol {
@@ -141,7 +144,7 @@ cli-command expose "Name a port on this machine so it is reachable by name" {
     execution caller-process;
     positional 0 port: integer required value-name "PORT" summary "The port an app listens on";
     option name: string short "n" required value-name "NAME" summary "The app's name";
-    option sharing: choice values("local", "full-devices", "all-devices")
+    option sharing: choice values("local", "full-devices", "all-devices", "network")
         summary "Who besides this machine may reach it (default: full-devices)";
 }
 

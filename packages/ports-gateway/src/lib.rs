@@ -73,6 +73,19 @@ pub trait Router: Send + Sync {
     /// Every app currently reachable, for the index and not-found pages.
     /// Asked only for those pages, so a router may look before answering.
     fn apps(&self) -> Listing<'_>;
+
+    /// The route a request's `Host` names, or `None` for the index page:
+    /// [`Route::parse`] unless the router names apps otherwise (on a
+    /// network, say).
+    fn route(&self, host: &str) -> Option<Route> {
+        Route::parse(host)
+    }
+
+    /// The host name that reaches `route` through this router, for pages:
+    /// [`Route::host_name`] unless the router names apps otherwise.
+    fn host_name(&self, route: &Route) -> String {
+        route.host_name()
+    }
 }
 
 /// The gateway's own address, for links on its pages.
@@ -114,7 +127,7 @@ pub async fn serve<C: Stream>(
             "malformed request head",
         ));
     };
-    let Some(route) = host.as_deref().and_then(Route::parse) else {
+    let Some(route) = host.as_deref().and_then(|host| router.route(host)) else {
         return index(&mut client, router, listening).await;
     };
     let mut upstream = match router.connect(&route).await {
@@ -122,7 +135,7 @@ pub async fn serve<C: Stream>(
         Err(Unreachable::NotFound) => {
             let body = format!(
                 "<p>No app is called <b>{}</b>.</p>{}",
-                escape(&route.host_name()),
+                escape(&router.host_name(&route)),
                 app_list(router, listening).await
             );
             return respond(&mut client, 404, "No such app", &body).await;
@@ -130,14 +143,14 @@ pub async fn serve<C: Stream>(
         Err(Unreachable::Forbidden) => {
             let body = format!(
                 "<p>This device may not reach <b>{}</b>.</p>",
-                escape(&route.host_name())
+                escape(&router.host_name(&route))
             );
             return respond(&mut client, 403, "Not shared with this device", &body).await;
         }
         Err(Unreachable::Unavailable(reason)) => {
             let body = format!(
                 "<p><b>{}</b> could not be reached: {}</p>",
-                escape(&route.host_name()),
+                escape(&router.host_name(&route)),
                 escape(&reason)
             );
             return respond(&mut client, 502, "App unreachable", &body).await;
@@ -240,10 +253,20 @@ async fn app_list(router: &dyn Router, listening: Listening) -> String {
     if apps.is_empty() {
         return "<p><i>None yet. Start a server in a bmux pane, or name a port with <code>bmux ports expose</code>.</i></p>".to_owned();
     }
-    apps.sort_by_key(Route::host_name);
+    apps.sort_by_key(|route| router.host_name(route));
     let mut list = String::from("<ul>");
     for route in &apps {
-        let url = escape(&route.url(listening.secure, listening.port));
+        let (scheme, default) = if listening.secure {
+            ("https", 443)
+        } else {
+            ("http", 80)
+        };
+        let name = router.host_name(route);
+        let url = escape(&if listening.port == default {
+            format!("{scheme}://{name}/")
+        } else {
+            format!("{scheme}://{name}:{}/", listening.port)
+        });
         let _ = write!(list, "<li><a href=\"{url}\">{url}</a></li>");
     }
     list.push_str("</ul>");

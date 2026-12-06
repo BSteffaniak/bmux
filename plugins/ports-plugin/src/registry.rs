@@ -66,28 +66,29 @@ struct Inner {
 pub struct Registry {
     inner: RwLock<Inner>,
     /// Told after every change, with no lock held.
-    changed: RwLock<Option<Listener>>,
+    changed: RwLock<Vec<Listener>>,
 }
 
 /// What [`Registry::on_change`] calls.
 pub type Listener = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 impl Registry {
-    /// Call `listener` after every change from now on.
+    /// Call `listener` after every change from now on, after the listeners
+    /// added before it.
     pub fn on_change(&self, listener: Listener) {
-        *self
-            .changed
+        self.changed
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(listener);
     }
 
     fn notify(&self) {
-        let listener = self
+        let listeners = self
             .changed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if let Some(listener) = listener {
+        for listener in listeners {
             listener();
         }
     }

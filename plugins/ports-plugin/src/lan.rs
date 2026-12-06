@@ -1,0 +1,233 @@
+//! Apps on the networks this machine is on, for devices that don't run bmux.
+//!
+//! With `[lan] enabled = true` the gateway listens on every interface, not
+//! only loopback, and a connection from another machine is routed by [`Lan`]:
+//! it reaches only apps shared with [`Sharing::Network`], by the name
+//! `<app>-<host>.local`, over plain HTTP (the local CA vouches for
+//! `localhost` names only, and other devices don't trust it anyway).
+//! Connections from this machine keep the full local router.
+//!
+//! [`Announcer`] makes those names resolve on the network: for each shared
+//! app it keeps one registration with the system's mDNS responder, through
+//! its own tool (`dns-sd -P` with Bonjour on macOS, `avahi-publish` with
+//! Avahi on Linux), which publishes the name at this machine's LAN address
+//! (and, with Bonjour, an `_http._tcp` service a browser can find). A
+//! registration ends when its app stops being shared or stops running, and
+//! all of them when the plugin stops.
+use crate::registry::Registry;
+use bmux_plugin_sdk::rt;
+use bmux_ports_gateway::{Connecting, Listing, Router, Unreachable, Upstream};
+use bmux_ports_model::{Endpoint, Label, Route, Sharing};
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::sync::{Arc, Mutex};
+
+/// The network name of `app` on the machine named `host`.
+pub fn lan_name(app: &Label, host: &Label) -> String {
+    format!("{app}-{host}.local")
+}
+
+/// The apps shared with the network, by name.
+fn shared(registry: &Registry) -> Vec<Endpoint> {
+    registry
+        .endpoints()
+        .into_iter()
+        .filter(|endpoint| endpoint.sharing == Sharing::Network)
+        .collect()
+}
+
+/// Routes connections from other machines: only apps shared with the
+/// network, named `<app>-<host>.local`.
+pub struct Lan {
+    pub registry: Arc<Registry>,
+    pub host: Label,
+}
+
+impl Lan {
+    /// The app a network name names: `<app>-<host>.local`, any case, with or
+    /// without a port or a trailing dot.
+    fn app(&self, authority: &str) -> Option<Label> {
+        let name = authority
+            .rsplit_once(':')
+            .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(authority, |(name, _)| name);
+        let name = name.trim_end_matches('.').to_ascii_lowercase();
+        let app = name
+            .strip_suffix(".local")?
+            .strip_suffix(&format!("-{}", self.host))?;
+        Label::new(app).ok()
+    }
+}
+
+impl Router for Lan {
+    fn connect<'a>(&'a self, route: &'a Route) -> Connecting<'a> {
+        Box::pin(async move {
+            // Not shared with the network is not there, as far as another
+            // machine can tell.
+            let endpoint = shared(&self.registry)
+                .into_iter()
+                .find(|endpoint| endpoint.name == route.app)
+                .ok_or(Unreachable::NotFound)?;
+            let stream = rt::net::TcpStream::connect(endpoint.connect_address())
+                .await
+                .map_err(|error| {
+                    Unreachable::Unavailable(format!("not accepting connections ({error})"))
+                })?;
+            Ok(Box::new(stream) as Upstream)
+        })
+    }
+
+    fn apps(&self) -> Listing<'_> {
+        Box::pin(async move {
+            shared(&self.registry)
+                .into_iter()
+                .map(|endpoint| Route {
+                    app: endpoint.name,
+                    host: None,
+                })
+                .collect()
+        })
+    }
+
+    fn route(&self, host: &str) -> Option<Route> {
+        self.app(host).map(|app| Route { app, host: None })
+    }
+
+    fn host_name(&self, route: &Route) -> String {
+        lan_name(&route.app, &self.host)
+    }
+}
+
+/// One app's registration with the mDNS responder.
+struct Registration {
+    address: Ipv4Addr,
+    child: rt::process::Child,
+}
+
+/// Keeps one mDNS registration per app shared with the network.
+pub struct Announcer {
+    registry: Arc<Registry>,
+    host: Label,
+    port: u16,
+    registrations: Mutex<BTreeMap<Label, Registration>>,
+    /// Whether a failure to start the responder's tool was logged already.
+    warned: std::sync::atomic::AtomicBool,
+}
+
+impl Announcer {
+    pub fn new(registry: Arc<Registry>, host: Label, port: u16) -> Arc<Self> {
+        Arc::new(Self {
+            registry,
+            host,
+            port,
+            registrations: Mutex::default(),
+            warned: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// The command registering `app` at `address`, on systems with a tool.
+    fn command(&self, app: &Label, address: Ipv4Addr) -> Option<rt::process::Command> {
+        let name = lan_name(app, &self.host);
+        let mut command;
+        if cfg!(target_os = "macos") {
+            command = rt::process::Command::new("dns-sd");
+            command.args([
+                "-P".to_owned(),
+                format!("{app} on {}", self.host),
+                "_http._tcp".to_owned(),
+                "local".to_owned(),
+                self.port.to_string(),
+                name,
+                address.to_string(),
+            ]);
+        } else if cfg!(target_os = "linux") {
+            command = rt::process::Command::new("avahi-publish");
+            command.args(["-a".to_owned(), "-R".to_owned(), name, address.to_string()]);
+        } else {
+            return None;
+        }
+        command
+            .stdin(rt::process::Stdio::null())
+            .stdout(rt::process::Stdio::null())
+            .stderr(rt::process::Stdio::null())
+            .kill_on_drop(true);
+        Some(command)
+    }
+
+    /// Bring the registrations in line with the apps shared now, at this
+    /// machine's LAN address now.
+    pub fn update(&self) {
+        let address = bmux_ports_discovery::lan_addresses().first().copied();
+        let wanted: Vec<Label> = shared(&self.registry)
+            .into_iter()
+            .map(|endpoint| endpoint.name)
+            .collect();
+        let mut registrations = self
+            .registrations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Gone, or registered at an address this machine no longer has.
+        registrations.retain(|app, registration| {
+            let keep = wanted.contains(app)
+                && Some(registration.address) == address
+                && registration
+                    .child
+                    .try_wait()
+                    .is_ok_and(|exited| exited.is_none());
+            if !keep {
+                let _ = registration.child.start_kill();
+            }
+            keep
+        });
+        let Some(address) = address else {
+            return;
+        };
+        for app in wanted {
+            if registrations.contains_key(&app) {
+                continue;
+            }
+            let Some(mut command) = self.command(&app, address) else {
+                return;
+            };
+            match command.spawn() {
+                Ok(child) => {
+                    switchy_log::info!(app = %app, name = %lan_name(&app, &self.host), "ports.lan.announced");
+                    registrations.insert(app, Registration { address, child });
+                }
+                Err(error) => {
+                    if !self.warned.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        switchy_log::warn!(
+                            error = %error,
+                            "ports.lan.announce_failed: install Bonjour (macOS) or Avahi (Linux) for .local names"
+                        );
+                    }
+                    return;
+                }
+            }
+        }
+        drop(registrations);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_names_name_this_hosts_apps_only() {
+        let lan = Lan {
+            registry: Arc::default(),
+            host: Label::new("desk").unwrap(),
+        };
+        assert_eq!(lan.app("api-desk.local").unwrap().as_str(), "api");
+        assert_eq!(lan.app("API-Desk.local.:1355").unwrap().as_str(), "api");
+        assert_eq!(lan.app("my-app-desk.local").unwrap().as_str(), "my-app");
+        assert!(lan.app("api-laptop.local").is_none());
+        assert!(lan.app("api-desk.localhost").is_none());
+        assert!(lan.app("desk.local").is_none());
+        assert_eq!(
+            lan_name(&Label::new("api").unwrap(), &Label::new("desk").unwrap()),
+            "api-desk.local"
+        );
+    }
+}

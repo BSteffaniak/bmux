@@ -44,6 +44,7 @@ const fn sharing_text(sharing: Sharing) -> &'static str {
         Sharing::Local => "local",
         Sharing::FullDevices => "full-devices",
         Sharing::AllDevices => "all-devices",
+        Sharing::Network => "network",
     }
 }
 
@@ -113,9 +114,10 @@ pub async fn expose(cx: &Call, context: &NativeCommandContext) -> author::Result
         Some("local") => Some(Sharing::Local),
         Some("full-devices") => Some(Sharing::FullDevices),
         Some("all-devices") => Some(Sharing::AllDevices),
+        Some("network") => Some(Sharing::Network),
         Some(other) => {
             return Err(author::Error::failed(format!(
-                "--sharing is local, full-devices or all-devices, not {other:?}"
+                "--sharing is local, full-devices, all-devices or network, not {other:?}"
             )));
         }
     };
