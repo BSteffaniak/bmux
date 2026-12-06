@@ -2109,12 +2109,6 @@ impl TerminalGrid {
             self.cursor.col = 0;
             self.linefeed();
         }
-        if self.autowrap && self.cursor.col + char_width > self.width {
-            self.mark_current_row_wrapped();
-            self.cursor.col = 0;
-            self.linefeed();
-        }
-
         let style = match self.interned_style {
             Some((style, id)) if style == self.current_style => id,
             _ => {
@@ -2123,6 +2117,15 @@ impl TerminalGrid {
                 id
             }
         };
+        if self.autowrap && self.cursor.col + char_width > self.width {
+            let row = self.cursor_absolute_row();
+            let col = self.cursor.col;
+            let width = self.width;
+            self.active_row_mut(row).clear_range(col, width, style);
+            self.mark_current_row_wrapped();
+            self.cursor.col = 0;
+            self.linefeed();
+        }
         let row = self.cursor_absolute_row();
         let col = self.cursor.col;
         if char_width > self.width - col {
@@ -2282,6 +2285,8 @@ impl TerminalGrid {
             return;
         }
         self.scroll_region_down(self.cursor.row, bottom, count.max(1));
+        self.cursor.col = 0;
+        self.pending_wrap = false;
         self.bump_content_revision();
     }
 
@@ -2291,6 +2296,8 @@ impl TerminalGrid {
             return;
         }
         self.scroll_region_up(self.cursor.row, bottom, count.max(1));
+        self.cursor.col = 0;
+        self.pending_wrap = false;
         self.bump_content_revision();
     }
 

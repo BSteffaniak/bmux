@@ -71,30 +71,16 @@ impl Style {
     /// it to paint a region by setting a background and then erasing (`EL`,
     /// `ED`, `ECH`) or scrolling, instead of writing spaces across every column.
     ///
-    /// `bg` is the erase color and is always preserved. `fg` is preserved only
-    /// alongside `inverse`, because inverse video makes the foreground the
-    /// effective background. Glyph-only attributes (`bold`, `italic`,
-    /// `underline`, `dim`, `strike`) must not persist into erased cells, since
-    /// they would otherwise decorate the blank spaces.
+    /// `bg` is the erase color and is always preserved. SGR attributes
+    /// (`bold`, `italic`, `underline`, `inverse`, `dim`, `strike`, `hidden`)
+    /// and `fg` are not carried into erased cells, matching xterm/VT BCE
+    /// semantics.
     ///
     /// When the active style contributes no background, this returns
     /// [`Style::default`] so erased cells stay default-styled and remain
     /// discardable trailing blanks.
     #[must_use]
     pub const fn erase_fill(self) -> Self {
-        if self.inverse {
-            return Self {
-                fg: self.fg,
-                bg: self.bg,
-                inverse: true,
-                bold: false,
-                italic: false,
-                underline: false,
-                dim: false,
-                strike: false,
-                hidden: false,
-            };
-        }
         Self {
             fg: None,
             bg: self.bg,
