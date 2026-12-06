@@ -1,0 +1,239 @@
+# Screen scenarios shared by the tmux oracle
+# (packages/terminal-grid/tests/tmux_vt_oracle.rs) and the xterm.js recovery
+# oracle (packages/terminal-grid/tests/xterm_recovery_oracle.rs).
+#
+# Each scenario feeds `input`, then resizes to `resize` if set, then feeds
+# `tail`. Bytes are TOML literal strings with `\xHH`, `\r`, `\n`, `\t` and `\\`
+# escapes; other text is UTF-8. `chunk` feeds bmux the input in pieces of that
+# many bytes. A scenario that a backend is expected to diverge on names the
+# backend's ledger entry (tools/<backend>-oracle/divergences.json) under
+# `divergence`, e.g. `divergence = { tmux = "BMUX-TMUX-001" }`.
+
+[[scenario]]
+name = "plain_text_and_cursor_tail"
+cols = 20
+rows = 4
+input = 'hello\r\nworld'
+tail = '! next'
+
+[[scenario]]
+name = "ascii_wrap"
+cols = 6
+rows = 3
+input = 'abcdefghij'
+
+[[scenario]]
+name = "sgr_colors_and_attrs"
+cols = 30
+rows = 3
+input = '\x1b[1;31mRED\x1b[0m \x1b[38;5;208mORANGE\x1b[0m \x1b[38;2;10;20;30;48;2;200;210;220mRGB\x1b[0m'
+tail = '\r\n\x1b[4;7mTAIL\x1b[0m'
+
+[[scenario]]
+name = "wide_cjk_and_overwrite"
+cols = 12
+rows = 3
+input = '日本語abc\r\n表X'
+tail = '\x1b[1;1HZ'
+
+[[scenario]]
+name = "wide_cjk_and_narrow_overwrite"
+cols = 10
+rows = 2
+input = '日本語!\x1b[1;1HX'
+
+[[scenario]]
+name = "cursor_position_and_erase"
+cols = 16
+rows = 4
+input = '0123456789\r\nabcdefghij\x1b[2;5H'
+tail = 'XYZ\x1b[K'
+
+[[scenario]]
+name = "erase_in_line_and_display"
+cols = 10
+rows = 3
+input = '0123456789\r\nABCDEF\x1b[2;4HX\x1b[K'
+
+[[scenario]]
+name = "cursor_motion_cup_and_save_restore"
+cols = 12
+rows = 4
+input = 'abc\x1b[3;5HXY\x1b7\x1b[1;1HQ\x1b8Z'
+
+[[scenario]]
+name = "scroll_region_decstbm"
+cols = 8
+rows = 5
+input = '\x1b[2;4r\x1b[2;1HA\r\nB\r\nC\r\nD\r\nE'
+
+[[scenario]]
+name = "scroll_and_repaint"
+cols = 10
+rows = 3
+input = 'L1\r\nL2\r\nL3\r\nL4\r\nL5'
+tail = '-end'
+
+[[scenario]]
+name = "soft_wrap_in_chunks"
+cols = 6
+rows = 3
+input = 'line1\r\nabcdefghij\r\nline3\r\nline4\r\nlast'
+tail = '!'
+chunk = 3
+
+[[scenario]]
+name = "fragmented_1byte_sgr_and_utf8"
+cols = 16
+rows = 3
+input = '\x1b[32mgreen 日本\x1b[0m'
+tail = ' done'
+chunk = 1
+
+[[scenario]]
+name = "dec_interactive_modes_mouse_paste_app_keys"
+cols = 16
+rows = 3
+input = '\x1b[?1002;1006;2004;1h\x1b=ready'
+tail = '!'
+
+[[scenario]]
+name = "dec_modes_mouse_any_motion_and_reset"
+cols = 16
+rows = 3
+input = '\x1b[?1003;2004hhi\x1b[?2004l'
+tail = ' ok'
+
+[[scenario]]
+name = "hidden_cursor"
+cols = 12
+rows = 3
+input = 'shown\x1b[?25l'
+tail = '!'
+
+[[scenario]]
+name = "alternate_screen_roundtrip"
+cols = 12
+rows = 3
+input = 'main-1\r\nmain-2\x1b[?1049hALT-ONLY\x1b[?1049l'
+
+[[scenario]]
+name = "alternate_screen_active"
+cols = 12
+rows = 3
+input = 'hidden\x1b[?1049hALT-A\r\nALT-B'
+tail = '!'
+
+[[scenario]]
+name = "alternate_screen_1049_keeps_cursor"
+cols = 12
+rows = 4
+input = 'one\r\ntwo-two\x1b[?1049hX'
+
+[[scenario]]
+name = "alternate_screen_1047_keeps_cursor"
+cols = 12
+rows = 4
+input = 'one\r\ntwo-two\x1b[?1047hX\x1b[?1047lY'
+
+[[scenario]]
+name = "inverse_then_erase_in_line"
+cols = 12
+rows = 2
+input = 'abcdefghijkl\x1b[1;4H\x1b[7;31;44m\x1b[K'
+
+[[scenario]]
+name = "insert_line_at_column_5"
+cols = 10
+rows = 4
+input = 'one\r\ntwo\r\nthree\x1b[2;5H\x1b[L'
+tail = 'X'
+divergence = { tmux = "BMUX-TMUX-001" }
+
+[[scenario]]
+name = "delete_line_at_column_5"
+cols = 10
+rows = 4
+input = 'one\r\ntwo\r\nthree\x1b[2;5H\x1b[M'
+tail = 'X'
+divergence = { tmux = "BMUX-TMUX-001" }
+
+[[scenario]]
+name = "wide_char_at_margin_with_bg"
+cols = 5
+rows = 3
+input = 'abcde\x1b[1;5H\x1b[44m表\x1b[0m'
+tail = '!'
+divergence = { tmux = "BMUX-TMUX-002" }
+
+[[scenario]]
+name = "cht_and_cbt_tab_motion"
+cols = 30
+rows = 2
+input = 'A\x1b[2IB\x1b[ZC\x1b[3g\x1b[1;5H\x1bH\x1b[1;12H\x1bH\x1b[2;1H\x1b[2ID\x1b[ZE'
+divergence = { tmux = "BMUX-TMUX-003" }
+
+[[scenario]]
+name = "erase_in_line_while_wrap_pending"
+cols = 10
+rows = 3
+input = 'abcdefghij\x1b[Kb'
+divergence = { tmux = "BMUX-TMUX-005", xterm = "BMUX-XTERM-006" }
+
+[[scenario]]
+name = "erase_characters_while_wrap_pending"
+cols = 10
+rows = 3
+input = '\x1b[1;10H \x1b[2Xa'
+divergence = { xterm = "BMUX-XTERM-007" }
+
+[[scenario]]
+name = "insert_characters_while_wrap_pending"
+cols = 10
+rows = 3
+input = '\x1b[1;10H \x1b[1@a'
+divergence = { xterm = "BMUX-XTERM-007" }
+
+[[scenario]]
+name = "delete_characters_while_wrap_pending"
+cols = 10
+rows = 3
+input = '\x1b[1;10H \x1b[2Pa'
+divergence = { xterm = "BMUX-XTERM-007" }
+
+[[scenario]]
+name = "ends_with_wrap_pending"
+cols = 10
+rows = 3
+input = 'abc\x1b[1;10Hz'
+divergence = { xterm = "BMUX-XTERM-009" }
+
+[[scenario]]
+name = "cursor_saved_while_wrap_pending"
+cols = 10
+rows = 3
+input = '\x1b[1;8HXYZ\x1b7\x1b[3;1Hs\x1b8XYZ'
+divergence = { tmux = "BMUX-TMUX-006", xterm = "BMUX-XTERM-008" }
+
+[[scenario]]
+name = "resize_reflow_widen"
+cols = 5
+rows = 4
+input = 'PANE1-ABCDE'
+resize = { cols = 12, rows = 4 }
+divergence = { xterm = "BMUX-XTERM-001" }
+
+[[scenario]]
+name = "resize_reflow_widen_cursor_below"
+cols = 5
+rows = 4
+input = 'PANE1-ABCDE\r\nnext'
+resize = { cols = 12, rows = 4 }
+tail = '!'
+
+[[scenario]]
+name = "cursor_down_stops_at_scroll_region_bottom"
+cols = 8
+rows = 6
+input = '\x1b[2;4r\x1b[3;3H\x1b[9BX\x1b[9AY'
+divergence = { tmux = "BMUX-TMUX-004", xterm = "BMUX-XTERM-002" }

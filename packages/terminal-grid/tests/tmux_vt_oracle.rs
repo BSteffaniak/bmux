@@ -1,285 +1,353 @@
 //! Head-to-head VT/screen differential oracle comparing `bmux_terminal_grid`
-//! against a real isolated `tmux` server.
+//! against a real, isolated `tmux` server.
 //!
-//! Opt-in locally via `BMUX_TMUX_ORACLE=1` (always enabled in CI on Linux).
+//! Every scenario in `tools/oracle-vectors/screen.toml` is printed into a
+//! detached tmux pane and fed to a `TerminalGridStream`. The oracle compares
+//! the visible text (`capture-pane -p`), wrapped lines joined
+//! (`capture-pane -J`), every cell's text and attributes (`capture-pane -e -N`,
+//! decoded by a fresh grid), and the cursor, alternate screen and modes tmux
+//! reports through format variables.
+//!
+//! Synchronisation uses `tmux wait-for` channels the pane signals after each
+//! `printf`, and polls tmux's own pane size after a resize. [`HANG_GUARD`]
+//! only turns a hang into a failure; it never decides when state is ready.
 
 #![cfg(unix)]
 
-use bmux_terminal_grid::{GridLimits, GridMode, TerminalGridStream, visible_text};
-use std::env;
-use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
-use std::thread;
-use std::time::Duration;
+use bmux_terminal_grid::{
+    GridLimits, GridSnapshot, MouseProtocolMode, Style, TerminalGridStream, row_text, visible_text,
+};
+use bmux_test_support::oracle::{Backend, Scenario, Size, Verdicts, load_scenarios};
+use std::fmt::Write as _;
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-struct TmuxScenario {
-    name: &'static str,
-    cols: u16,
-    rows: u16,
-    /// Shell `printf` format payload fed to the tmux pane PTY, paired with the
-    /// exact raw bytes fed to `TerminalGridStream`.
-    bytes: &'static [u8],
-    resize_after: Option<(u16, u16)>,
-    check_cursor: bool,
-}
+/// How long any single tmux wait may take before the test fails as hung.
+const HANG_GUARD: Duration = Duration::from_secs(30);
 
-const SCENARIOS: &[TmuxScenario] = &[
-    TmuxScenario {
-        name: "ascii_wrap",
-        cols: 6,
-        rows: 3,
-        bytes: b"abcdefghij",
-        resize_after: None,
-        check_cursor: true,
-    },
-    TmuxScenario {
-        name: "cursor_motion_cup_and_save_restore",
-        cols: 12,
-        rows: 4,
-        bytes: b"abc\x1b[3;5HXY\x1b7\x1b[1;1HQ\x1b8Z",
-        resize_after: None,
-        check_cursor: true,
-    },
-    TmuxScenario {
-        name: "scroll_region_decstbm",
-        cols: 8,
-        rows: 5,
-        bytes: b"\x1b[2;4r\x1b[2;1HA\r\nB\r\nC\r\nD\r\nE",
-        resize_after: None,
-        check_cursor: true,
-    },
-    TmuxScenario {
-        name: "erase_in_line_and_display",
-        cols: 10,
-        rows: 3,
-        bytes: b"0123456789\r\nABCDEF\x1b[2;4HX\x1b[K",
-        resize_after: None,
-        check_cursor: true,
-    },
-    TmuxScenario {
-        name: "wide_cjk_and_narrow_overwrite",
-        cols: 10,
-        rows: 2,
-        bytes: "日本語!\x1b[1;1HX".as_bytes(),
-        resize_after: None,
-        check_cursor: true,
-    },
-    TmuxScenario {
-        name: "alternate_screen_roundtrip",
-        cols: 12,
-        rows: 3,
-        bytes: b"main-1\r\nmain-2\x1b[?1049h\x1b[HALT-ONLY\x1b[?1049l",
-        resize_after: None,
-        check_cursor: true,
-    },
-    TmuxScenario {
-        name: "alternate_screen_active",
-        cols: 12,
-        rows: 3,
-        bytes: b"hidden\x1b[?1049h\x1b[HALT-A\r\nALT-B",
-        resize_after: None,
-        check_cursor: true,
-    },
-    TmuxScenario {
-        name: "resize_reflow_widen",
-        cols: 5,
-        rows: 4,
-        bytes: b"PANE1-ABCDE",
-        resize_after: Some((12, 4)),
-        check_cursor: false,
-    },
+/// A tmux format variable compared against bmux, with bmux's value for it.
+type StateField = (&'static str, fn(&GridSnapshot) -> String);
+
+/// The pane state compared, declared once: the tmux format variable and how
+/// bmux's snapshot spells the same thing.
+const STATE_FIELDS: &[StateField] = &[
+    // tmux puts a cursor with a wrap pending one column past the last.
+    ("cursor_x", |s| {
+        (s.cursor.col + u16::from(s.pending_wrap)).to_string()
+    }),
+    ("cursor_y", |s| s.cursor.row.to_string()),
+    ("cursor_flag", |s| flag(s.cursor.visible)),
+    ("alternate_on", |s| flag(s.mode == "alternate")),
+    ("insert_flag", |s| flag(s.terminal_state.insert_mode)),
+    ("origin_flag", |s| flag(s.terminal_state.origin_mode)),
+    ("wrap_flag", |s| flag(s.autowrap)),
+    ("keypad_cursor_flag", |s| {
+        flag(s.protocol.application_cursor)
+    }),
+    ("keypad_flag", |s| flag(s.protocol.application_keypad)),
+    ("mouse_standard_flag", |s| {
+        flag(s.protocol.mouse_press_release)
+    }),
+    ("mouse_button_flag", |s| {
+        flag(s.protocol.mouse_button_motion)
+    }),
+    ("mouse_any_flag", |s| {
+        flag(s.protocol.mouse_mode() != MouseProtocolMode::None)
+    }),
+    ("mouse_all_flag", |s| flag(s.protocol.mouse_any_motion)),
+    ("mouse_sgr_flag", |s| flag(s.protocol.mouse_sgr)),
+    ("mouse_utf8_flag", |s| flag(s.protocol.mouse_utf8)),
 ];
 
-struct TmuxServerGuard {
+fn flag(on: bool) -> String {
+    if on { "1" } else { "0" }.to_owned()
+}
+
+struct TmuxServer {
     socket: String,
 }
 
-impl Drop for TmuxServerGuard {
-    fn drop(&mut self) {
+impl TmuxServer {
+    fn start() -> Self {
+        let socket = format!("bmux-vt-oracle-{}", std::process::id());
+        // Kill a leftover server from a reused pid; failure means none ran.
         let _ = Command::new("tmux")
-            .args(["-L", &self.socket, "kill-server"])
+            .args(["-L", &socket, "kill-server"])
             .output();
+        Self { socket }
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new("tmux");
+        command.args(["-f", "/dev/null", "-L", &self.socket]);
+        command
+    }
+
+    /// Runs a tmux command, failing the test if it fails or hangs.
+    fn run(&self, args: &[&str]) -> String {
+        let mut command = self.command();
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = guarded(command, &args.join(" "));
+        assert!(
+            output.status.success(),
+            "tmux {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("tmux prints UTF-8")
     }
 }
 
-fn octal_escape(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 4);
-    for &b in bytes {
-        out.push('\\');
-        out.push_str(&format!("{b:03o}"));
+impl Drop for TmuxServer {
+    fn drop(&mut self) {
+        let _ = self.command().arg("kill-server").output();
     }
+}
+
+/// Runs `command` to completion, failing after [`HANG_GUARD`].
+fn guarded(mut command: Command, what: &str) -> Output {
+    let child = command
+        .spawn()
+        .unwrap_or_else(|error| panic!("spawn tmux (is it installed?): {error}"));
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(child.wait_with_output());
+    });
+    receiver
+        .recv_timeout(HANG_GUARD)
+        .unwrap_or_else(|_| panic!("tmux {what} hung"))
+        .unwrap_or_else(|error| panic!("tmux {what}: {error}"))
+}
+
+fn printf_octal(bytes: &[u8]) -> String {
+    let mut out = String::from("printf '");
+    for byte in bytes {
+        let _ = write!(out, "\\{byte:03o}");
+    }
+    out.push('\'');
     out
 }
 
-fn normalize_lines(text: &str) -> Vec<String> {
-    let mut lines: Vec<String> = text.lines().map(|l| l.trim_end().to_owned()).collect();
+fn trimmed_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut lines: Vec<String> = lines
+        .into_iter()
+        .map(|line| line.trim_end().to_owned())
+        .collect();
     while lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
     lines
 }
 
-fn run_tmux_scenario(socket: &str, scenario: &TmuxScenario) -> (Vec<String>, usize, usize, bool) {
-    let session = format!("s-{}", scenario.name);
-    let escaped = octal_escape(scenario.bytes);
-    let shell_cmd = format!("printf '{escaped}'; sleep 10");
-
-    let status = Command::new("tmux")
-        .args([
-            "-f",
-            "/dev/null",
-            "-L",
-            socket,
-            "new-session",
-            "-d",
-            "-s",
-            &session,
-            "-x",
-            &scenario.cols.to_string(),
-            "-y",
-            &scenario.rows.to_string(),
-            "sh",
-            "-c",
-            &shell_cmd,
-        ])
-        .status()
-        .expect("spawn tmux new-session");
-    assert!(
-        status.success(),
-        "tmux new-session failed for {}",
-        scenario.name
-    );
-
-    // Wait briefly for printf to flush into tmux's pane screen.
-    thread::sleep(Duration::from_millis(80));
-
-    if let Some((new_w, new_h)) = scenario.resize_after {
-        let resize_status = Command::new("tmux")
-            .args([
-                "-L",
-                socket,
-                "resize-window",
-                "-t",
-                &session,
-                "-x",
-                &new_w.to_string(),
-                "-y",
-                &new_h.to_string(),
-            ])
-            .status()
-            .expect("spawn tmux resize-window");
-        assert!(
-            resize_status.success(),
-            "tmux resize-window failed for {}",
-            scenario.name
-        );
-        thread::sleep(Duration::from_millis(50));
-    }
-
-    let capture = Command::new("tmux")
-        .args(["-L", socket, "capture-pane", "-p", "-t", &session])
-        .output()
-        .expect("spawn tmux capture-pane");
-    assert!(capture.status.success(), "tmux capture-pane failed");
-    let captured_text = String::from_utf8_lossy(&capture.stdout);
-
-    let meta = Command::new("tmux")
-        .args([
-            "-L",
-            socket,
-            "display-message",
-            "-p",
-            "-t",
-            &session,
-            "#{cursor_x} #{cursor_y} #{alternate_on}",
-        ])
-        .output()
-        .expect("spawn tmux display-message");
-    assert!(meta.status.success(), "tmux display-message failed");
-    let meta_str = String::from_utf8_lossy(&meta.stdout);
-    let parts: Vec<&str> = meta_str.split_whitespace().collect();
-    assert_eq!(parts.len(), 3, "unexpected tmux meta output: {meta_str:?}");
-    let cx: usize = parts[0].parse().expect("parse cursor_x");
-    let cy: usize = parts[1].parse().expect("parse cursor_y");
-    let alt = parts[2] == "1";
-
-    let _ = Command::new("tmux")
-        .args(["-L", socket, "kill-session", "-t", &session])
-        .status();
-
-    (normalize_lines(&captured_text), cx, cy, alt)
+/// What one side shows, in comparable form.
+#[derive(Debug)]
+struct Screen {
+    text: Vec<String>,
+    joined: Vec<String>,
+    cells: Vec<Vec<(String, Style)>>,
+    state: Vec<String>,
 }
 
-#[test]
-fn tmux_divergence_ledger_is_valid_json() {
-    let ledger_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("tools")
-        .join("tmux-oracle")
-        .join("divergences.json");
-    let raw = fs::read_to_string(&ledger_path).expect("read tmux divergences.json");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&raw).expect("parse tmux divergences.json");
-    assert_eq!(parsed["version"], 1);
-    assert!(
-        parsed["divergences"]
-            .as_array()
-            .is_some_and(|arr| !arr.is_empty()),
-        "divergence ledger must list documented divergences"
-    );
+fn cells_of(stream: &TerminalGridStream) -> Vec<Vec<(String, Style)>> {
+    let grid = stream.grid();
+    grid.viewport_rows()
+        .iter()
+        .map(|row| {
+            (0..grid.width())
+                .map(|col| {
+                    row.cells().get(col).map_or_else(
+                        || (" ".to_owned(), Style::default()),
+                        |cell| {
+                            let text = if cell.text().is_empty() && !cell.is_wide_continuation() {
+                                " "
+                            } else {
+                                cell.text()
+                            };
+                            (text.to_owned(), grid.palette().get(cell.style()))
+                        },
+                    )
+                })
+                .collect()
+        })
+        .collect()
 }
 
-#[test]
-fn tmux_vt_differential_oracle_matches_bmux_terminal_grid() {
-    if !env::var("BMUX_TMUX_ORACLE").is_ok_and(|v| v == "1") {
-        return;
-    }
-
-    let socket = format!("bmux-vt-oracle-{}", std::process::id());
-    let _guard = TmuxServerGuard {
-        socket: socket.clone(),
-    };
-
-    for scenario in SCENARIOS {
-        let (tmux_lines, tmux_cx, tmux_cy, tmux_alt) = run_tmux_scenario(&socket, scenario);
-
-        let mut stream = TerminalGridStream::new(
-            scenario.cols,
-            scenario.rows,
-            GridLimits {
-                scrollback_rows: 100,
-            },
-        )
+fn bmux_screen(scenario: &Scenario) -> Screen {
+    let mut stream = TerminalGridStream::new(scenario.cols, scenario.rows, GridLimits::default())
         .expect("valid scenario dimensions");
-        stream.process(scenario.bytes);
-        if let Some((new_w, new_h)) = scenario.resize_after {
-            stream.resize(new_w, new_h).expect("valid resize");
+    for chunk in scenario.input_chunks() {
+        stream.process(chunk);
+    }
+    if let Some(size) = scenario.resize {
+        stream.resize(size.cols, size.rows).expect("valid resize");
+    }
+    stream.process(&scenario.tail.0);
+
+    let grid = stream.grid();
+    let width = grid.width();
+    let mut joined = Vec::new();
+    let mut line = String::new();
+    for row in grid.viewport_rows() {
+        line.push_str(&row_text(&row, width));
+        if !row.wrapped() {
+            joined.push(std::mem::take(&mut line));
         }
+    }
+    joined.push(line);
+    let snapshot = stream.snapshot(0, grid.height());
+    Screen {
+        text: trimmed_lines(visible_text(grid, 0, grid.height()).lines()),
+        joined: trimmed_lines(joined.iter().map(String::as_str)),
+        cells: cells_of(&stream),
+        state: STATE_FIELDS
+            .iter()
+            .map(|(_, value)| value(&snapshot))
+            .collect(),
+    }
+}
 
-        let grid = stream.grid_mut();
-        let bmux_lines = normalize_lines(&visible_text(grid, 0, grid.height()));
-        let bmux_cursor = grid.cursor();
-        let bmux_alt = grid.mode() == GridMode::Alternate;
+/// Decodes `capture-pane -e -N` output by replaying each line at its row.
+fn decode_styled(size: Size, captured: &str) -> Vec<Vec<(String, Style)>> {
+    let mut stream = TerminalGridStream::new(size.cols, size.rows, GridLimits::default())
+        .expect("valid capture dimensions");
+    for (row, line) in captured.lines().enumerate() {
+        stream.process(format!("\x1b[0m\x1b[{};1H{line}", row + 1).as_bytes());
+    }
+    cells_of(&stream)
+}
 
-        assert_eq!(
-            bmux_lines, tmux_lines,
-            "scenario '{}': visible lines diverged from tmux",
-            scenario.name
-        );
-        assert_eq!(
-            bmux_alt, tmux_alt,
-            "scenario '{}': alternate_on diverged from tmux",
-            scenario.name
-        );
-        if scenario.check_cursor {
-            assert_eq!(
-                (bmux_cursor.col, bmux_cursor.row),
-                (tmux_cx, tmux_cy),
-                "scenario '{}': cursor diverged from tmux",
-                scenario.name
+fn tmux_screen(server: &TmuxServer, scenario: &Scenario) -> Screen {
+    let session = scenario.name.as_str();
+    let channel = |step: &str| format!("{session}-{step}");
+    let pane_script = format!(
+        "{}; tmux wait-for -S {}; tmux wait-for {}; {}; tmux wait-for -S {}; exec cat",
+        printf_octal(&scenario.input.0),
+        channel("input"),
+        channel("go"),
+        printf_octal(&scenario.tail.0),
+        channel("tail"),
+    );
+    server.run(&[
+        "new-session",
+        "-d",
+        "-s",
+        session,
+        "-x",
+        &scenario.cols.to_string(),
+        "-y",
+        &scenario.rows.to_string(),
+        "sh",
+        "-c",
+        &pane_script,
+    ]);
+    server.run(&["wait-for", &channel("input")]);
+    let size = scenario.final_size();
+    if let Some(size) = scenario.resize {
+        server.run(&[
+            "resize-window",
+            "-t",
+            session,
+            "-x",
+            &size.cols.to_string(),
+            "-y",
+            &size.rows.to_string(),
+        ]);
+        let wanted = format!("{} {}", size.cols, size.rows);
+        let started = Instant::now();
+        while server
+            .run(&[
+                "display-message",
+                "-p",
+                "-t",
+                session,
+                "#{pane_width} #{pane_height}",
+            ])
+            .trim()
+            != wanted
+        {
+            assert!(
+                started.elapsed() < HANG_GUARD,
+                "{session}: tmux never reached {wanted}"
             );
         }
     }
+    server.run(&["wait-for", "-S", &channel("go")]);
+    server.run(&["wait-for", &channel("tail")]);
+
+    let capture = |flags: &[&str]| {
+        let mut args = vec!["capture-pane", "-p", "-t", session];
+        args.extend_from_slice(flags);
+        server.run(&args)
+    };
+    let text = capture(&[]);
+    let joined = capture(&["-J"]);
+    let styled = capture(&["-e", "-N"]);
+    let format = STATE_FIELDS
+        .iter()
+        .map(|(name, _)| format!("#{{{name}}}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let state = server.run(&["display-message", "-p", "-t", session, &format]);
+    server.run(&["kill-session", "-t", session]);
+
+    Screen {
+        text: trimmed_lines(text.lines()),
+        joined: trimmed_lines(joined.lines()),
+        cells: decode_styled(size, &styled),
+        state: state.split_whitespace().map(str::to_owned).collect(),
+    }
+}
+
+fn describe(bmux: &Screen, tmux: &Screen) -> Option<String> {
+    let mut out = String::new();
+    if bmux.text != tmux.text {
+        let _ = writeln!(out, "text: bmux={:?} tmux={:?}", bmux.text, tmux.text);
+    }
+    if bmux.joined != tmux.joined {
+        let _ = writeln!(
+            out,
+            "joined lines: bmux={:?} tmux={:?}",
+            bmux.joined, tmux.joined
+        );
+    }
+    for (row, (ours, theirs)) in bmux.cells.iter().zip(&tmux.cells).enumerate() {
+        if let Some(col) = ours.iter().zip(theirs).position(|(a, b)| a != b) {
+            let _ = writeln!(
+                out,
+                "row {row} col {col}: bmux={:?} tmux={:?}",
+                ours[col], theirs[col]
+            );
+        }
+    }
+    for (((name, _), ours), theirs) in STATE_FIELDS.iter().zip(&bmux.state).zip(&tmux.state) {
+        if ours != theirs {
+            let _ = writeln!(out, "{name}: bmux={ours} tmux={theirs}");
+        }
+    }
+    if bmux.state.len() != tmux.state.len() {
+        let _ = writeln!(out, "tmux state: {:?}", tmux.state);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+#[test]
+#[ignore = "needs tmux on PATH; run with --run-ignored only"]
+fn tmux_vt_differential_oracle_matches_bmux_terminal_grid() {
+    let server = TmuxServer::start();
+    let mut verdicts = Verdicts::new(Backend::Tmux);
+    for scenario in load_scenarios::<Scenario>("screen.toml") {
+        let tmux = tmux_screen(&server, &scenario);
+        let bmux = bmux_screen(&scenario);
+        verdicts.record(
+            &scenario.name,
+            scenario.expected_divergence(Backend::Tmux),
+            describe(&bmux, &tmux),
+        );
+    }
+    verdicts.finish();
 }

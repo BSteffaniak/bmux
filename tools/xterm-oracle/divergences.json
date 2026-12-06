@@ -1,0 +1,40 @@
+{
+  "divergences": [
+    {
+      "id": "BMUX-XTERM-001",
+      "summary": "On a resize, xterm.js does not reflow the wrapped line holding the cursor (its reflowCursorLine option defaults to off); bmux and tmux reflow it."
+    },
+    {
+      "id": "BMUX-XTERM-002",
+      "summary": "bmux bug, not a choice: CUU/CUD (and VPR/VPB) inside the scroll region cross its margins unless origin mode is on, because TerminalGrid::move_cursor_relative clamps to the whole screen; xterm stops at the margin. Remove this entry when that is fixed."
+    },
+    {
+      "id": "BMUX-XTERM-003",
+      "summary": "SD (CSI T) with a background colour set: bmux fills the inserted lines with that background (BCE, as xterm and tmux do); xterm.js 6.0 fills them with the default background, though it applies BCE to SU."
+    },
+    {
+      "id": "BMUX-XTERM-004",
+      "summary": "The attach pipeline paints a pane into the host's current screen and never switches the host to the alternate buffer, so the host buffer type differs from a terminal fed the pane's DECSET 1049 directly."
+    },
+    {
+      "id": "BMUX-XTERM-005",
+      "summary": "DECRC after the screen scrolled: xterm.js saves the cursor's buffer line (ybase + y), so it restores to the row the saved line moved to; bmux, xterm and tmux restore the saved screen row."
+    },
+    {
+      "id": "BMUX-XTERM-006",
+      "summary": "EL while a wrap is pending (after printing in the last column): bmux erases from the cursor's column, the last one, as a VT100 does; xterm.js keeps that cell, treating the cursor as past the margin."
+    },
+    {
+      "id": "BMUX-XTERM-007",
+      "summary": "ECH, ICH or DCH while a wrap is pending: xterm.js ends the pending wrap, so the next character overwrites the last column; bmux keeps it, so the next character wraps."
+    },
+    {
+      "id": "BMUX-XTERM-008",
+      "summary": "DECRC of a cursor saved while a wrap was pending: bmux restores the pending wrap too, so the next character wraps; xterm.js restores only the position, so it overwrites the last column."
+    },
+    {
+      "id": "BMUX-XTERM-009",
+      "summary": "A screen left with a wrap pending (the last print filled the last column): bmux's repaint and attach presenters place the host cursor on that column with a CUP, which cannot express a pending wrap, so xterm.js reports the cursor in the last column instead of past it."
+    }
+  ]
+}

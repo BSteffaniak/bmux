@@ -4606,7 +4606,9 @@ dependencies = [
  "bmux_terminal",
  "bmux_terminal_grid",
  "bmux_terminal_protocol",
+ "bmux_test_support",
  "bmux_tui",
+ "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_log",
@@ -6851,6 +6853,9 @@ name = "bmux_test_support"
 version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_test_tmp",
+ "bmux_toml",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,195 @@
+# Attach scenarios for packages/attach_pipeline/tests/xterm_resync_oracle.rs.
+#
+# The pane receives `initial`, then `gap` arrives as a stream gap the client
+# must resync from, then `tail` arrives as an incremental frame. Bytes use the
+# escapes described in screen.toml; `divergence = { xterm = "<id>" }` names an
+# entry of tools/xterm-oracle/divergences.json.
+
+[[scenario]]
+name = "plain_text_incremental_and_resync"
+cols = 24
+rows = 4
+initial = 'hello world\r\nsecond line'
+gap = '\r\nthird line after gap'
+tail = '\x1b[1;7HBMUX!'
+
+[[scenario]]
+name = "sgr_256_rgb_attrs_across_desync"
+cols = 32
+rows = 4
+initial = '\x1b[1;31mRED\x1b[0m \x1b[38;5;208mORANGE\x1b[0m'
+gap = '\r\n\x1b[38;2;12;34;56;48;2;200;210;220mRGB-GAP\x1b[0m'
+tail = '\r\n\x1b[2;3;4;7;9mALL-ATTRS\x1b[0m'
+
+[[scenario]]
+name = "bce_background_color_erase_el_ed_ech"
+cols = 16
+rows = 4
+initial = '0123456789abcdef\r\nABCDEFGHIJKLMNOP\r\nzzzzzzzzzzzzzzzz'
+gap = '\x1b[44m\x1b[2;5H\x1b[4X\x1b[1;10H\x1b[K'
+tail = '\x1b[42m\x1b[3;3H\x1b[0J\x1b[0m'
+
+[[scenario]]
+name = "inverse_then_erase_in_line"
+cols = 16
+rows = 3
+initial = 'abcdefghijklmnop'
+gap = '\x1b[1;4H\x1b[7;31;44m\x1b[K'
+tail = 'Z\x1b[0m'
+
+[[scenario]]
+# Overwrites the left half of 日 in column 1 and the right half of 漢 in column 4.
+name = "wide_cjk_overwrite_left_and_right_halves"
+cols = 12
+rows = 3
+initial = '日本語abc\r\n表漢字X'
+gap = '\x1b[1;1HZ\x1b[2;4H!'
+tail = '\x1b[2;6H\x1b[K'
+
+[[scenario]]
+name = "wide_cjk_at_right_margin_wrap"
+cols = 5
+rows = 3
+initial = 'abcd表'
+gap = 'XY漢Z'
+tail = '\r\nend'
+
+[[scenario]]
+name = "wide_char_at_margin_with_bg"
+cols = 5
+rows = 3
+initial = 'abcde'
+gap = '\x1b[1;5H\x1b[44m表\x1b[0m'
+tail = '!'
+
+[[scenario]]
+name = "scroll_region_decstbm_su_sd_il_dl"
+cols = 12
+rows = 6
+initial = 'TOP\r\nR2\r\nR3\r\nR4\r\nR5\r\nBOT\x1b[2;5r'
+gap = '\x1b[2;1H\x1b[2S\x1b[3;1H\x1b[1LNEW'
+tail = '\x1b[4;1H\x1b[1M\x1b[1T\x1b[r\x1b[6;5H!'
+
+[[scenario]]
+name = "insert_line_at_column_5"
+cols = 10
+rows = 4
+initial = 'one\r\ntwo\r\nthree'
+gap = '\x1b[2;5H\x1b[L'
+tail = 'X'
+
+[[scenario]]
+name = "ich_dch_ech_mid_line_edits"
+cols = 14
+rows = 3
+initial = '0123456789\r\nabcdefghij'
+gap = '\x1b[1;4H\x1b[2@XY\x1b[2;3H\x1b[3P'
+tail = '\x1b[1;8H\x1b[2X!'
+
+[[scenario]]
+name = "scroll_and_full_screen_clear"
+cols = 14
+rows = 3
+initial = 'L1\r\nL2\r\nL3\r\nL4'
+gap = '\r\nL5\r\nL6'
+tail = '\x1b[2J\x1b[HFRESH'
+
+[[scenario]]
+name = "alternate_screen_resync_active"
+cols = 16
+rows = 3
+initial = 'main-before'
+gap = '\x1b[?1049hALT-GAP\r\nROW2'
+tail = '!'
+divergence = { xterm = "BMUX-XTERM-004" }
+
+[[scenario]]
+name = "alternate_screen_enter_and_exit_roundtrip"
+cols = 16
+rows = 3
+initial = 'main-1\r\nmain-2\x1b[?1049hALT-TMP'
+gap = '\r\nALT-2\x1b[?1049l'
+tail = '-AFTER'
+
+[[scenario]]
+name = "fragmented_csi_and_utf8_across_desync"
+cols = 20
+rows = 3
+initial = 'pre \x1b[38;2;255;128'
+gap = ';0mORANGE \xe6\x97'
+tail = '\xa5\x1b[0m end'
+
+[[scenario]]
+name = "synchronized_update_dec_2026_across_gap"
+cols = 16
+rows = 3
+initial = 'before\x1b[?2026h\r\nmid1'
+gap = '-mid2\x1b[?2026l'
+tail = '\r\nafter'
+
+[[scenario]]
+name = "cursor_save_restore_and_tabs"
+cols = 20
+rows = 4
+initial = 'A\tB\x1b7\x1b[3;4Hmid'
+gap = '\x1b8C\x1b[s\x1b[4;1Hbot'
+tail = '\x1b[uD'
+
+[[scenario]]
+name = "cht_and_cbt_tab_motion"
+cols = 30
+rows = 2
+initial = 'A\x1b[2IB'
+gap = '\x1b[ZC\x1b[3g\x1b[1;5H\x1bH\x1b[1;12H\x1bH'
+tail = '\x1b[2;1H\x1b[2ID\x1b[ZE'
+
+[[scenario]]
+name = "hidden_and_inverse_sgr_attributes"
+cols = 20
+rows = 2
+initial = '\x1b[8msecret\x1b[28m visible'
+gap = '\r\n\x1b[7;33minv\x1b[27m normal'
+tail = '\x1b[0m!'
+
+[[scenario]]
+name = "hidden_cursor"
+cols = 12
+rows = 3
+initial = 'shown'
+gap = '\x1b[?25l'
+tail = '!'
+
+[[scenario]]
+name = "sd_with_background_colour"
+cols = 10
+rows = 3
+initial = 'one\r\ntwo\r\nthree'
+gap = '\x1b[44m\x1b[1T'
+tail = '\x1b[0m!'
+divergence = { xterm = "BMUX-XTERM-003" }
+
+[[scenario]]
+name = "cursor_restore_without_save"
+cols = 12
+rows = 3
+initial = 'abc\x1b[2;5H'
+gap = '\x1b8X'
+tail = '\x1b7\x1b[3;1HY\x1b8Z'
+
+[[scenario]]
+name = "cursor_restore_after_scroll"
+cols = 10
+rows = 3
+initial = 'one\x1b[2;3H\x1b7\x1b[3;1H'
+gap = 'two\r\nthree'
+tail = '\x1b8X'
+divergence = { xterm = "BMUX-XTERM-005" }
+
+[[scenario]]
+name = "ends_with_wrap_pending"
+cols = 10
+rows = 3
+initial = 'abc'
+gap = '\r\nline two'
+tail = '\x1b[1;10Hz'
+divergence = { xterm = "BMUX-XTERM-009" }

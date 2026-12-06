@@ -1,19 +1,28 @@
 # xterm-oracle
 
-Differential terminal recovery oracle backed by `@xterm/headless`.
+Differential oracle backed by `@xterm/headless`. For each vector it feeds the
+original bytes into one xterm.js terminal and bmux's recovery output into
+another, feeds both the same tail, and compares cells, styles, cursor position
+and visibility, the active buffer and the modes xterm.js exposes (including
+mouse encoding). A recovery path that does not carry some of that state says
+so per vector (`unrestored`).
 
-Verifies that replaying a `bmux_terminal_grid` keyframe
-(`full_screen_repaint_bytes` +
-cursor/mode restoration) followed by a live `tail` byte stream lands on the
-exact same
-cell, style, color, and cursor state as feeding `initial + tail` directly to
-xterm.js.
+The Rust side is `bmux_test_support::xterm_oracle`; the tests using it are:
+
+- `packages/terminal-grid/tests/xterm_recovery_oracle.rs`: viewport repaint and
+  snapshot hydration, over `tools/oracle-vectors/screen.toml`;
+- `packages/attach_pipeline/tests/xterm_resync_oracle.rs`: the attach
+  presenter and desync/resync pipeline, over
+  `tools/oracle-vectors/attach-resync.toml` and seeded random streams.
+
+Expected differences are listed in `divergences.json` and referenced by
+scenario (`divergence = { xterm = "<id>" }`); an entry that stops reproducing
+fails the run.
 
 ## Usage
 
 ```bash
-cd tools/xterm-oracle
-npm ci
-cd ../..
-BMUX_XTERM_ORACLE=1 cargo test -p bmux_terminal_grid --test xterm_recovery_oracle
+(cd tools/xterm-oracle && npm ci)
+cargo nextest run -p bmux_terminal_grid -p bmux_attach_pipeline --run-ignored only \
+  -E 'binary(xterm_recovery_oracle) | binary(xterm_resync_oracle)' --no-capture
 ```

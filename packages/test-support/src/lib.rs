@@ -5,5 +5,7 @@
 //! This crate is a dev-dependency only; nothing in it ships in a product binary.
 
 pub mod bless;
+pub mod oracle;
 pub mod rng;
 pub mod wire_fixture;
+pub mod xterm_oracle;

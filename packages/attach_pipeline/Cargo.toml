@@ -36,6 +36,8 @@ switchy_uuid       = { workspace = true }
 bmux_bench                      = { workspace = true }
 bmux_decoration_plugin_renderer = { workspace = true }
 bmux_scene_protocol             = { workspace = true }
+bmux_test_support               = { workspace = true }
+serde                           = { workspace = true, features = ["derive"] }
 serde_json                      = { workspace = true }
 
 [features]

@@ -1,3 +1,13 @@
+// Differential oracle: for each vector, feeds `initial` (then `resize`, then
+// `tail`) into one @xterm/headless terminal as the reference, and bmux's
+// recovery output `keyframe` (then `tail`) into another terminal already at the
+// final size, then compares the two terminals' viewport state.
+//
+// Input (stdin): { "vectors": [OracleVector] } as serialized by
+// bmux_test_support::xterm_oracle. Output (stdout): { "results": [{ "name",
+// "mismatch": null | string }] }. Deciding which mismatches are expected is the
+// caller's job, so this exits non-zero only when it could not run.
+
 import xtermHeadless from '@xterm/headless';
 
 const { Terminal } = xtermHeadless;
@@ -15,10 +25,6 @@ function write(terminal, bytes) {
   });
 }
 
-function optional(cell, method) {
-  return typeof cell[method] === 'function' ? cell[method]() : null;
-}
-
 function normalizeColorMode(mode) {
   // xterm.js uses 0x01000000 for 16-color SGR (30..37/90..97) and 0x02000000
   // for 256-color SGR (38;5;N). Both index the same 256-entry palette.
@@ -28,132 +34,137 @@ function normalizeColorMode(mode) {
   return mode;
 }
 
+// State xterm.js keeps only on its internal services. The package version is
+// pinned, so a missing field is a broken oracle, not an optional feature.
+function internal(terminal) {
+  const core = terminal._core;
+  const cursorHidden = core?.coreService?.isCursorHidden;
+  const mouseEncoding = core?.coreMouseService?.activeEncoding;
+  if (typeof cursorHidden !== 'boolean' || typeof mouseEncoding !== 'string') {
+    throw new Error('@xterm/headless no longer exposes cursor visibility or mouse encoding');
+  }
+  return { cursorHidden, mouseEncoding };
+}
+
 function captureModes(terminal) {
   const m = terminal.modes;
   return {
-    applicationCursorKeysMode: Boolean(m.applicationCursorKeysMode),
-    applicationKeypadMode: Boolean(m.applicationKeypadMode),
-    bracketedPasteMode: Boolean(m.bracketedPasteMode),
-    mouseTrackingMode: m.mouseTrackingMode ?? 'none',
-    wraparoundMode: Boolean(m.wraparoundMode),
+    applicationCursorKeysMode: m.applicationCursorKeysMode,
+    applicationKeypadMode: m.applicationKeypadMode,
+    bracketedPasteMode: m.bracketedPasteMode,
+    insertMode: m.insertMode,
+    mouseTrackingMode: m.mouseTrackingMode,
+    mouseEncoding: internal(terminal).mouseEncoding,
+    originMode: m.originMode,
+    reverseWraparoundMode: m.reverseWraparoundMode,
+    sendFocusMode: m.sendFocusMode,
+    wraparoundMode: m.wraparoundMode,
   };
 }
 
-function capture(terminal, viewportOnly, checkModes, ignoreBufferType) {
+function captureCell(cell) {
+  const width = cell.getWidth();
+  const chars = cell.getChars();
+  return {
+    chars: chars === '' && width === 1 ? ' ' : chars,
+    width,
+    bold: cell.isBold(),
+    dim: cell.isDim(),
+    italic: cell.isItalic(),
+    underline: cell.isUnderline(),
+    inverse: cell.isInverse(),
+    invisible: cell.isInvisible(),
+    strike: cell.isStrikethrough(),
+    fgMode: normalizeColorMode(cell.getFgColorMode()),
+    fg: cell.getFgColor(),
+    bgMode: normalizeColorMode(cell.getBgColorMode()),
+    bg: cell.getBgColor(),
+  };
+}
+
+// The viewport, the cursor, and every part the vector does not list as
+// unrestored by the recovery path under test.
+function capture(terminal, unrestored) {
   const buffer = terminal.buffer.active;
-  const startRow = viewportOnly ? buffer.baseY : 0;
-  const endRow = viewportOnly ? buffer.baseY + terminal.rows : buffer.length;
   const lines = [];
-  for (let row = startRow; row < endRow; row += 1) {
+  for (let row = buffer.baseY; row < buffer.baseY + terminal.rows; row += 1) {
     const line = buffer.getLine(row);
-    if (!line) {
-      lines.push(null);
-      continue;
-    }
     const cells = [];
     for (let col = 0; col < terminal.cols; col += 1) {
-      const cell = line.getCell(col);
-      const width = cell?.getWidth();
-      const chars = cell?.getChars();
-      cells.push(cell ? {
-        chars: chars === '' && width === 1 ? ' ' : chars,
-        width,
-        bold: optional(cell, 'isBold'),
-        dim: optional(cell, 'isDim'),
-        italic: optional(cell, 'isItalic'),
-        underline: optional(cell, 'isUnderline'),
-        inverse: optional(cell, 'isInverse'),
-        invisible: optional(cell, 'isInvisible'),
-        strike: optional(cell, 'isStrikethrough'),
-        fgMode: normalizeColorMode(optional(cell, 'getFgColorMode')),
-        fg: optional(cell, 'getFgColor'),
-        bgMode: normalizeColorMode(optional(cell, 'getBgColorMode')),
-        bg: optional(cell, 'getBgColor'),
-      } : null);
+      cells.push(captureCell(line.getCell(col)));
     }
-    lines.push({
-      wrapped: viewportOnly ? null : line.isWrapped,
-      text: line.translateToString(true).trimEnd(),
-      cells,
-    });
+    lines.push({ text: line.translateToString(true).trimEnd(), cells });
   }
-  return {
+  const state = {
     cols: terminal.cols,
     rows: terminal.rows,
-    type: ignoreBufferType ? null : buffer.type,
     cursorX: buffer.cursorX,
     cursorY: buffer.cursorY,
-    baseY: viewportOnly ? null : buffer.baseY,
-    length: viewportOnly ? null : buffer.length,
-    modes: checkModes ? captureModes(terminal) : null,
+    cursorHidden: internal(terminal).cursorHidden,
     lines,
   };
-}
-
-async function run(bytes, tail, vector) {
-  const terminal = new Terminal({
-    cols: vector.cols,
-    rows: vector.rows,
-    scrollback: vector.scrollback ?? 0,
-    allowProposedApi: true,
-  });
-  await write(terminal, bytes);
-  await write(terminal, tail);
-  const state = capture(
-    terminal,
-    Boolean(vector.viewportOnly),
-    Boolean(vector.checkModes),
-    Boolean(vector.ignoreBufferType),
-  );
-  terminal.dispose();
+  if (!unrestored.includes('bufferType')) {
+    state.bufferType = buffer.type;
+  }
+  if (!unrestored.includes('modes')) {
+    state.modes = captureModes(terminal);
+  }
   return state;
 }
 
-let failures = 0;
-
-for (const vector of input.vectors) {
-  const expected = await run(vector.initial, vector.tail, vector);
-  const actual = await run(
-    [...(vector.actualPrefix ?? []), ...vector.keyframe],
-    vector.tail,
-    vector,
-  );
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-    failures += 1;
-    process.stderr.write(`${vector.name}: xterm.js state mismatch\n`);
-    process.stderr.write(`input=${JSON.stringify(Buffer.from(vector.initial).toString('latin1'))}\n`);
-    const summarize = (state) => ({
-      type: state.type,
-      cursorX: state.cursorX,
-      cursorY: state.cursorY,
-      baseY: state.baseY,
-      length: state.length,
-      modes: state.modes,
-      lines: state.lines.map((line) => line && ({
-        wrapped: line.wrapped,
-        text: line.text,
-      })),
-    });
-    process.stderr.write(`expected=${JSON.stringify(summarize(expected))}\n`);
-    process.stderr.write(`actual=${JSON.stringify(summarize(actual))}\n`);
-    for (let r = 0; r < expected.lines.length; r += 1) {
-      const eCells = expected.lines[r]?.cells ?? [];
-      const aCells = actual.lines[r]?.cells ?? [];
-      for (let c = 0; c < Math.max(eCells.length, aCells.length); c += 1) {
-        if (JSON.stringify(eCells[c]) !== JSON.stringify(aCells[c])) {
-          process.stderr.write(
-            `firstCellDiff row=${r} col=${c} expected=${JSON.stringify(eCells[c])} actual=${JSON.stringify(aCells[c])}\n`,
-          );
-          break;
-        }
-      }
+function describeMismatch(expected, actual) {
+  const parts = [];
+  for (const key of Object.keys(expected)) {
+    if (key !== 'lines' && JSON.stringify(expected[key]) !== JSON.stringify(actual[key])) {
+      parts.push(`${key}: expected=${JSON.stringify(expected[key])} actual=${JSON.stringify(actual[key])}`);
     }
   }
+  expected.lines.forEach((e, r) => {
+    const a = actual.lines[r];
+    if (e.text !== a.text) {
+      parts.push(`row ${r} text: expected=${JSON.stringify(e.text)} actual=${JSON.stringify(a.text)}`);
+    }
+    const c = e.cells.findIndex((cell, col) => JSON.stringify(cell) !== JSON.stringify(a.cells[col]));
+    if (c >= 0) {
+      parts.push(`row ${r} col ${c}: expected=${JSON.stringify(e.cells[c])} actual=${JSON.stringify(a.cells[c])}`);
+    }
+  });
+  return parts.join('\n');
 }
 
-if (failures > 0) {
-  process.stderr.write(`xterm-recovery-oracle=FAIL failures=${failures}/${input.vectors.length}\n`);
-  process.exit(1);
+function terminal(cols, rows, scrollback) {
+  return new Terminal({ cols, rows, scrollback, allowProposedApi: true });
 }
 
-process.stdout.write(`xterm-recovery-oracle=ok vectors=${input.vectors.length}\n`);
+async function finish(term, vector) {
+  await write(term, vector.tail);
+  const state = capture(term, vector.unrestored);
+  term.dispose();
+  return state;
+}
+
+async function reference(vector) {
+  const term = terminal(vector.cols, vector.rows, vector.scrollback);
+  await write(term, vector.initial);
+  if (vector.resize) {
+    term.resize(vector.resize[0], vector.resize[1]);
+  }
+  return finish(term, vector);
+}
+
+async function recovered(vector) {
+  const [cols, rows] = vector.resize ?? [vector.cols, vector.rows];
+  const term = terminal(cols, rows, vector.scrollback);
+  await write(term, vector.keyframe);
+  return finish(term, vector);
+}
+
+const results = [];
+for (const vector of input.vectors) {
+  const expected = await reference(vector);
+  const actual = await recovered(vector);
+  const same = JSON.stringify(actual) === JSON.stringify(expected);
+  results.push({ name: vector.name, mismatch: same ? null : describeMismatch(expected, actual) });
+}
+
+process.stdout.write(JSON.stringify({ results }));
