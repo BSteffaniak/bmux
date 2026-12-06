@@ -28,7 +28,18 @@ function normalizeColorMode(mode) {
   return mode;
 }
 
-function capture(terminal, viewportOnly) {
+function captureModes(terminal) {
+  const m = terminal.modes;
+  return {
+    applicationCursorKeysMode: Boolean(m.applicationCursorKeysMode),
+    applicationKeypadMode: Boolean(m.applicationKeypadMode),
+    bracketedPasteMode: Boolean(m.bracketedPasteMode),
+    mouseTrackingMode: m.mouseTrackingMode ?? 'none',
+    wraparoundMode: Boolean(m.wraparoundMode),
+  };
+}
+
+function capture(terminal, viewportOnly, checkModes) {
   const buffer = terminal.buffer.active;
   const startRow = viewportOnly ? buffer.baseY : 0;
   const endRow = viewportOnly ? buffer.baseY + terminal.rows : buffer.length;
@@ -72,6 +83,9 @@ function capture(terminal, viewportOnly) {
     type: buffer.type,
     cursorX: buffer.cursorX,
     cursorY: buffer.cursorY,
+    baseY: viewportOnly ? null : buffer.baseY,
+    length: viewportOnly ? null : buffer.length,
+    modes: checkModes ? captureModes(terminal) : null,
     lines,
   };
 }
@@ -85,7 +99,11 @@ async function run(bytes, tail, vector) {
   });
   await write(terminal, bytes);
   await write(terminal, tail);
-  const state = capture(terminal, Boolean(vector.viewportOnly));
+  const state = capture(
+    terminal,
+    Boolean(vector.viewportOnly),
+    Boolean(vector.checkModes),
+  );
   terminal.dispose();
   return state;
 }
@@ -103,6 +121,9 @@ for (const vector of input.vectors) {
       type: state.type,
       cursorX: state.cursorX,
       cursorY: state.cursorY,
+      baseY: state.baseY,
+      length: state.length,
+      modes: state.modes,
       lines: state.lines.map((line) => line && ({
         wrapped: line.wrapped,
         text: line.text,
@@ -115,7 +136,9 @@ for (const vector of input.vectors) {
       const aCells = actual.lines[r]?.cells ?? [];
       for (let c = 0; c < Math.max(eCells.length, aCells.length); c += 1) {
         if (JSON.stringify(eCells[c]) !== JSON.stringify(aCells[c])) {
-          process.stderr.write(`firstCellDiff row=${r} col=${c} expected=${JSON.stringify(eCells[c])} actual=${JSON.stringify(aCells[c])}\n`);
+          process.stderr.write(
+            `firstCellDiff row=${r} col=${c} expected=${JSON.stringify(eCells[c])} actual=${JSON.stringify(aCells[c])}\n`,
+          );
           break;
         }
       }
