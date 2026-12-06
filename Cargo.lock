@@ -6215,6 +6215,7 @@ dependencies = [
  "bmux_web_host",
  "bmux_web_renderer",
  "libc",
+ "rcgen",
  "resvg",
  "rustls 0.23.46",
  "serde",
@@ -6244,6 +6245,7 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_mermaid_render",
+ "bmux_plugin_runtime",
  "bmux_presenter",
  "bmux_raster",
  "bmux_tui",
@@ -6954,6 +6956,7 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_image",
  "bmux_keyboard",
+ "bmux_plugin_runtime",
  "bmux_terminal_protocol",
  "bmux_text_edit",
  "bmux_tui",
@@ -6981,6 +6984,7 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_deflate",
  "bmux_error",
+ "bmux_plugin_runtime",
  "bmux_toml",
  "bmux_tui",
  "bmux_web_renderer",

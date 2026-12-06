@@ -34,9 +34,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::net::TcpListener;
+use bmux_plugin_runtime::rt::{
+    JoinHandle,
+    linked::{self, JoinSet},
+};
 use tokio::sync::watch;
-use tokio::task::{JoinHandle, JoinSet};
 
 pub use assets::{Asset, ContentType};
 
@@ -305,12 +307,7 @@ impl HostHandle {
     #[must_use]
     pub fn diagnostics(&self) -> HostDiagnostics {
         let snapshot = self.diagnostics.snapshot();
-        if snapshot.running
-            && self
-                .task
-                .as_ref()
-                .is_some_and(tokio::task::JoinHandle::is_finished)
-        {
+        if snapshot.running && self.task.as_ref().is_some_and(JoinHandle::is_finished) {
             self.diagnostics
                 .stopped("host_task_ended_unexpectedly", None);
             return self.diagnostics.snapshot();
@@ -401,7 +398,8 @@ fn validate_network(config: &HostConfig) -> io::Result<()> {
     Ok(())
 }
 
-/// Requires an active Tokio runtime. Defaults to IPv4 loopback; authentication is opt-in.
+/// Runs on the async runtime of the calling image (plug-rt inside a dynamic
+/// plugin). Defaults to IPv4 loopback; authentication is opt-in.
 ///
 /// # Errors
 /// Rejects invalid budgets/assets, unavailable OS entropy, and bind failures.
@@ -428,7 +426,7 @@ pub async fn start(config: HostConfig, feed: SnapshotFeed) -> io::Result<HostHan
     } else {
         None
     };
-    let listener = TcpListener::bind((config.host, config.port)).await?;
+    let listener = linked::net::bind((config.host, config.port)).await?;
     let address = listener.local_addr()?;
     let display_host = config.public_host.unwrap_or_else(|| {
         if config.host.is_unspecified() {
@@ -455,7 +453,7 @@ pub async fn start(config: HostConfig, feed: SnapshotFeed) -> io::Result<HostHan
         allowed_hosts: config.allowed_hosts,
     });
     let (stop, mut stopped) = watch::channel(false);
-    let task = tokio::spawn(async move {
+    let task = linked::spawn(async move {
         let mut feed = feed;
         let mut connections = JoinSet::new();
         loop {

@@ -537,7 +537,7 @@ where
                 .map(|deadline| deadline.saturating_duration_since(self.control.clock.now()));
             let sleep = async move {
                 match remaining {
-                    Some(remaining) => switchy_async::time::sleep(remaining).await,
+                    Some(remaining) => bmux_plugin_runtime::rt::time::sleep(remaining).await,
                     None => std::future::pending::<()>().await,
                 }
             };

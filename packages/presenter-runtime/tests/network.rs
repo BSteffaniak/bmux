@@ -1,13 +1,13 @@
 use bmux_presenter::{Deck, Metadata};
 use bmux_presenter_runtime::{
     Host, HostConfig, InteractionMode, PROTOCOL_VERSION, Poll, Request, Response,
-    transport::{Client, NetworkConfig, serve_local, serve_tls},
+    transport::{Client, NetworkConfig, listen, serve_local, serve_tls},
 };
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{net::TcpListener, sync::watch};
+use tokio::sync::watch;
 fn host() -> Arc<Mutex<Host>> {
     Arc::new(Mutex::new(
         Host::new(
@@ -27,7 +27,7 @@ fn host() -> Arc<Mutex<Host>> {
 }
 #[tokio::test]
 async fn loopback_network_auth_snapshot_poll_and_shutdown() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = listen("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, rx) = watch::channel(false);
     let task = tokio::spawn(serve_local(listener, host(), NetworkConfig::default(), rx));
@@ -78,7 +78,7 @@ async fn tls_network_checks_certificate_and_authenticates() {
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = listen("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, rx) = watch::channel(false);
     let task = tokio::spawn(serve_tls(
@@ -122,7 +122,7 @@ async fn tls_network_checks_certificate_and_authenticates() {
 #[tokio::test]
 async fn slow_request_peer_is_disconnected_without_blocking_other_viewers() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = listen("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, rx) = watch::channel(false);
     let config = NetworkConfig {

@@ -2,9 +2,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 
+use bmux_plugin_runtime::rt::{net::TcpStream, time::timeout};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::time::timeout;
 
 use crate::assets::LoadedAsset;
 use crate::{Limits, Snapshot, SnapshotFeed};

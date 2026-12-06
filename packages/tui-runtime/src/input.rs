@@ -5,10 +5,10 @@
 //! handing packets to async consumers through bounded channels. Other
 //! platforms read through the shared `bmux_terminal` reader.
 
+use bmux_plugin_runtime::rt::{JoinHandle, linked};
 use bmux_tui::event::Event;
 use bmux_tui::terminal_io::TerminalEventStream;
 use switchy_async::sync::{mpsc, watch};
-use switchy_async::task::JoinHandle;
 
 use crate::program::Program;
 use crate::runtime::RuntimeHandle;
@@ -105,7 +105,7 @@ impl RawReader {
     async fn shutdown(&mut self) {
         self.request_stop();
         if let Some(thread) = self.thread.take() {
-            let _ = switchy_async::task::spawn_blocking(move || thread.join()).await;
+            let _ = linked::spawn_blocking(move || thread.join()).await;
         }
     }
 }
@@ -359,11 +359,14 @@ impl ManagedTerminalInput {
 
     fn start_stream<S>(capacity: usize, mut events: S, colors: TerminalColorState) -> Self
     where
-        S: switchy_async::stream::Stream<Item = Result<Event, std::io::Error>> + Send + Unpin + 'static,
+        S: switchy_async::stream::Stream<Item = Result<Event, std::io::Error>>
+            + Send
+            + Unpin
+            + 'static,
     {
         let (sender, receiver) = mpsc::channel(capacity.max(1));
         let (shutdown, mut shutdown_receiver) = watch::channel(false);
-        let task = switchy_async::task::spawn(async move {
+        let task = linked::spawn(async move {
             loop {
                 let result = switchy_async::select! {
                     biased;
@@ -559,7 +562,10 @@ impl TerminalInput {
     ) -> Self
     where
         P: Program,
-        S: switchy_async::stream::Stream<Item = Result<Event, std::io::Error>> + Send + Unpin + 'static,
+        S: switchy_async::stream::Stream<Item = Result<Event, std::io::Error>>
+            + Send
+            + Unpin
+            + 'static,
     {
         Self::start_routed_stream::<P, S>(handle, map_error, events, None)
     }
@@ -572,10 +578,13 @@ impl TerminalInput {
     ) -> Self
     where
         P: Program,
-        S: switchy_async::stream::Stream<Item = Result<Event, std::io::Error>> + Send + Unpin + 'static,
+        S: switchy_async::stream::Stream<Item = Result<Event, std::io::Error>>
+            + Send
+            + Unpin
+            + 'static,
     {
         let (shutdown, mut shutdown_receiver) = watch::channel(false);
-        let task = switchy_async::task::spawn(async move {
+        let task = linked::spawn(async move {
             loop {
                 let event = switchy_async::select! {
                     biased;

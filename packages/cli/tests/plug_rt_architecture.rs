@@ -203,3 +203,93 @@ fn plugin_code_never_grants_itself_host_io() {
         "plugin-side code must not build host IO grants; declare host IO instead: {granting:#?}"
     );
 }
+
+/// `rt::linked` is the runtime access of libraries linked into hosts as well
+/// as plugins: bundled, it is the image's own runtime, with no host IO check.
+/// Plugin code uses plug-rt itself (`rt::spawn`, `rt::net`), checked against
+/// its declarations in both packaging modes.
+#[test]
+fn plugin_code_never_uses_linked_library_runtime_access() {
+    let mut linked = Vec::new();
+    for krate in plugin_side_crates() {
+        if krate.ends_with("plugin-runtime") || krate.ends_with("plugin-sdk") {
+            continue;
+        }
+        let mut sources = Vec::new();
+        production_sources(&krate.join("src"), &mut sources);
+        for (path, source) in sources {
+            if source.contains("rt::linked") || source.contains("linked::net") {
+                linked.push(path.display().to_string());
+            }
+        }
+    }
+    assert!(
+        linked.is_empty(),
+        "plugin code must use plug-rt (rt::spawn, rt::net), not rt::linked: {linked:#?}"
+    );
+}
+
+/// Libraries a dynamic plugin links whose production code reaches the async
+/// runtime only through `rt::linked` and `rt::time`, so they run inside a
+/// dynamic library too.
+const DYLIB_SAFE_LIBRARIES: [&str; 3] = [
+    "packages/tui-runtime",
+    "packages/web-host",
+    "packages/presenter-runtime",
+];
+
+/// Their test-only sources: test modules, acceptance suites and the
+/// deterministic program harness (a test runtime of its own).
+const DYLIB_SAFE_TEST_SOURCES: [&str; 6] = [
+    "packages/tui-runtime/src/testing.rs",
+    "packages/tui-runtime/src/testing",
+    "packages/tui-runtime/src/telemetry_bench.rs",
+    "packages/web-host/src/acceptance.rs",
+    "packages/web-host/src/auth_acceptance.rs",
+    "packages/web-host/src/network_acceptance.rs",
+];
+
+#[test]
+fn dylib_safe_libraries_never_call_the_runtime_of_their_image_directly() {
+    const MARKERS: [&str; 12] = [
+        "tokio::spawn(",
+        "tokio::task::spawn",
+        "tokio::time::",
+        "tokio::net::",
+        "tokio::process::",
+        "tokio::signal::",
+        "switchy_async::task::spawn",
+        "switchy_async::time::",
+        "switchy_async::net::",
+        "switchy_async::process::",
+        "Handle::current()",
+        "block_in_place",
+    ];
+    let root = workspace_root();
+    let skipped: Vec<PathBuf> = DYLIB_SAFE_TEST_SOURCES
+        .iter()
+        .map(|path| root.join(path))
+        .collect();
+    let mut direct = Vec::new();
+    for library in DYLIB_SAFE_LIBRARIES {
+        let mut sources = Vec::new();
+        production_sources(&root.join(library).join("src"), &mut sources);
+        for (path, source) in sources {
+            if skipped.iter().any(|skip| path.starts_with(skip)) {
+                continue;
+            }
+            // Inline test modules follow the production code.
+            let production = source.split("\n#[cfg(test)]\n").next().unwrap_or(&source);
+            for marker in MARKERS {
+                if production.contains(marker) {
+                    direct.push(format!("{}: {marker}", path.display()));
+                }
+            }
+        }
+    }
+    assert!(
+        direct.is_empty(),
+        "libraries linked into dynamic plugins reach the runtime through rt::linked and \
+         rt::time, never their image's runtime directly: {direct:#?}"
+    );
+}

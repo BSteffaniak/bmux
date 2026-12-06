@@ -3,7 +3,7 @@ use bmux_presenter::{DeckBuilder, SlideBuilder};
 use bmux_presenter_runtime::{
     Action, Credential, Host, HostConfig, HostError, InteractionMode, Owner, OwnerContext,
     OwnerUpdate, Poll, Request, Response, Scopes, Submission, SurfaceInput,
-    transport::{Client, NetworkConfig, serve_tls},
+    transport::{Client, NetworkConfig, listen, serve_tls},
 };
 use std::{
     io,
@@ -167,7 +167,7 @@ async fn tls_lost_uncertain_effect_reply_reconnect_and_retry_never_reinvoke_owne
     host.add_credential(credential).unwrap();
     let host = Arc::new(Mutex::new(host));
     let (server_tls, client_tls) = tls_configs();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = listen("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, receiver) = watch::channel(false);
     let server = tokio::spawn(serve_tls(

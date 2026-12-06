@@ -1,6 +1,11 @@
 //! Purpose-named standalone presentation networking. TLS is the remote transport;
 //! plaintext is available only on an explicitly supplied loopback listener.
 use crate::{Host, HostError, InteractionMode, PROTOCOL_VERSION, Request, Response};
+use bmux_plugin_runtime::rt::{
+    linked::{self, JoinSet},
+    net::TcpListener,
+    time::timeout,
+};
 use std::{
     io,
     net::SocketAddr,
@@ -9,10 +14,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
     sync::{Semaphore, watch},
-    task::JoinSet,
-    time::timeout,
 };
 
 pub type SharedHost = Arc<Mutex<Host>>;
@@ -36,13 +38,14 @@ impl Default for NetworkConfig {
 }
 
 /// Bind the listener [`serve_tls`] and [`serve_local`] accept on. The
-/// transport runs on the async runtime of the image it is linked into, and so
-/// does its listener.
+/// transport runs on the async runtime of the image it is linked into (plug-rt
+/// inside a dynamic plugin, whose declared host IO must allow listening), and
+/// so does its listener.
 ///
 /// # Errors
 /// Resolution or bind failures.
 pub async fn listen(address: &str) -> io::Result<TcpListener> {
-    TcpListener::bind(address).await
+    linked::net::bind(address).await
 }
 
 /// Caller supplies a validated certificate/private key configuration. No plaintext fallback.
@@ -244,7 +247,7 @@ impl Client {
         let name = rustls::pki_types::ServerName::try_from(server_name)
             .map_err(|_| invalid("invalid TLS server name"))?;
         let stream = timeout(deadline, async {
-            let socket = TcpStream::connect(address).await?;
+            let socket = linked::net::connect(address).await?;
             switchy_rustls::connect(tls, name, socket).await
         })
         .await
@@ -273,7 +276,7 @@ impl Client {
                 "plaintext presentation connections must be loopback",
             ));
         }
-        let stream = timeout(deadline, TcpStream::connect(address))
+        let stream = timeout(deadline, linked::net::connect(address))
             .await
             .map_err(|_| {
                 io::Error::new(io::ErrorKind::TimedOut, "presentation connection timeout")

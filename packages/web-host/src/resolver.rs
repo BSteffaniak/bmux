@@ -75,7 +75,7 @@ pub async fn resolve_assets_with_cache(
         return Ok(path);
     }
     let cache = absolute(cache_root)?;
-    tokio::task::spawn_blocking(move || resolve(&cache))
+    bmux_plugin_runtime::rt::linked::spawn_blocking(move || resolve(&cache))
         .await
         .map_err(io::Error::other)?
 }

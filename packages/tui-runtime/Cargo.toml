@@ -44,12 +44,24 @@ bmux_tui_components = { workspace = true, features = [
 ] }
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-bmux_image             = { workspace = true, optional = true }
-bmux_keyboard          = { workspace = true }
+bmux_image = { workspace = true, optional = true }
+bmux_keyboard = { workspace = true }
+bmux_plugin_runtime = { workspace = true }
 bmux_terminal_protocol = { workspace = true }
-bmux_tui               = { workspace = true }
-bmux_wipe              = { workspace = true }
+bmux_tui = { workspace = true }
+bmux_wipe = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 
 [features]
 # Image protocol bundle, independent of the terminal input/lifecycle backend.

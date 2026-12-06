@@ -325,15 +325,17 @@ impl<O: crate::presenter::CancellableOutput, R, C> AsyncTerminalPresenter<O, R, 
         bytes.extend_from_slice(transaction.bytes());
         let result = match crate::presenter::Delivery::start(&mut self.output, bytes) {
             Ok(mut delivery) => {
-                let result =
-                    switchy_async::time::timeout(deadline, std::future::poll_fn(|cx| delivery.poll(cx)))
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err(io::Error::new(
-                                io::ErrorKind::TimedOut,
-                                "pointer restoration deadline",
-                            ))
-                        });
+                let result = bmux_plugin_runtime::rt::time::timeout(
+                    deadline,
+                    std::future::poll_fn(|cx| delivery.poll(cx)),
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "pointer restoration deadline",
+                    ))
+                });
                 let reclaimed = delivery.reclaim();
                 match reclaimed {
                     Ok(output) => {

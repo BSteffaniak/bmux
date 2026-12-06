@@ -628,14 +628,17 @@ impl<R, Q, O: crate::presenter::CancellableOutput, T, Take, Commit>
             return Err(io::Error::other("frame in flight").into());
         }
         let mut delivery = crate::presenter::Delivery::start(&mut self.output, bytes)?;
-        let result = switchy_async::time::timeout(deadline, std::future::poll_fn(|cx| delivery.poll(cx)))
-            .await
-            .unwrap_or_else(|_| {
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "control delivery deadline",
-                ))
-            });
+        let result = bmux_plugin_runtime::rt::time::timeout(
+            deadline,
+            std::future::poll_fn(|cx| delivery.poll(cx)),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "control delivery deadline",
+            ))
+        });
         self.output = Some(delivery.reclaim()?);
         result.map_err(Into::into)
     }
@@ -673,14 +676,17 @@ impl<R, Q, O: crate::presenter::CancellableOutput, T, Take, Commit>
             bytes.extend_from_slice(pointer.bytes());
         }
         let mut delivery = crate::presenter::Delivery::start(&mut self.output, bytes)?;
-        let result = switchy_async::time::timeout(deadline, std::future::poll_fn(|cx| delivery.poll(cx)))
-            .await
-            .unwrap_or_else(|_| {
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "image cleanup deadline",
-                ))
-            });
+        let result = bmux_plugin_runtime::rt::time::timeout(
+            deadline,
+            std::future::poll_fn(|cx| delivery.poll(cx)),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "image cleanup deadline",
+            ))
+        });
         self.output = Some(delivery.reclaim()?);
         match pointer {
             Ok(Some(pointer)) => self

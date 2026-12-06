@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use switchy_async::task::{AbortHandle, JoinSet};
+use bmux_plugin_runtime::rt::{AbortHandle, linked::JoinSet};
 
 use crate::command::{Command, CommandFuture, CommandPolicy};
 use crate::ids::CommandKey;

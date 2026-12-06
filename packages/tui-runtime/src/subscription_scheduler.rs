@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use switchy_async::task::JoinSet;
+use bmux_plugin_runtime::rt::linked::JoinSet;
 
 use crate::ids::SubscriptionKey;
 use crate::mailbox::with_stats;
@@ -18,7 +18,7 @@ pub struct SubscriptionCompletion {
 
 struct ActiveSubscription {
     generation: u64,
-    abort: switchy_async::task::AbortHandle,
+    abort: bmux_plugin_runtime::rt::AbortHandle,
 }
 
 pub struct SubscriptionScheduler<M> {

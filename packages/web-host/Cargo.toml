@@ -17,20 +17,22 @@ required-features = ["presentation"]
 [dependencies]
 # Tokio's runtime (switchy_async's Tokio backend), which this crate's Tokio-based libraries
 # need; it takes precedence over the native runtime in any build that links this crate.
-switchy_async = { workspace = true, features = ["tokio"] }
-bmux_error = { workspace = true, optional = true }
-bmux_tui = { workspace = true, optional = true }
-bmux_web_renderer = { workspace = true, optional = true }
+bmux_error          = { workspace = true, optional = true }
+bmux_plugin_runtime = { workspace = true }
+bmux_tui            = { workspace = true, optional = true }
+bmux_web_renderer   = { workspace = true, optional = true }
+switchy_async       = { workspace = true, features = ["tokio"] }
 # gzip compression until bmux_deflate matches its speed on every payload.
+bmux_toml = { workspace = true }
 flate2 = { workspace = true }
-switchy_random = { workspace = true }
 libc = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 switchy_digest = { workspace = true }
-switchy_http = { workspace = true, features = ["blocking"] }
 switchy_fs = { workspace = true, features = ["std"] }
+switchy_http = { workspace = true, features = ["blocking"] }
+switchy_random = { workspace = true }
 tokio = { workspace = true, features = [
     "io-util",
     "net",
@@ -39,7 +41,6 @@ tokio = { workspace = true, features = [
     "time",
     "macros",
 ] }
-bmux_toml = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -53,7 +54,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [build-dependencies]
-bmux_toml = { workspace = true }
+bmux_toml      = { workspace = true }
 switchy_digest = { workspace = true }
 
 [features]
