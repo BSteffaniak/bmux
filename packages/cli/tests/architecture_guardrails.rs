@@ -1928,7 +1928,7 @@ fn state_plugins_implement_stateful_plugin() {
         assert!(
             src.contains(impl_marker),
             "{path}/src/lib.rs must declare `{impl_marker}` so the \
-             plugin participates in the shared `StatefulPluginRegistry`",
+             plugin takes part in snapshots",
         );
         assert!(
             src.contains(id),
@@ -1937,11 +1937,13 @@ fn state_plugins_implement_stateful_plugin() {
              route restore payloads back to it",
         );
         assert!(
-            src.contains("get_or_init_stateful_registry"),
-            "{path}/src/lib.rs must call \
-             `bmux_snapshot_runtime::get_or_init_stateful_registry` \
-             to push its `StatefulPluginHandle` into the shared \
-             registry on `activate`",
+            src.contains(".extend::<participant::Point>")
+                && src.contains("serve_own_participants!")
+                && !src.contains("get_or_init_stateful_registry"),
+            "{path}/src/lib.rs must contribute its participant to the \
+             snapshot plugin's participant point (served with \
+             `serve_own_participants!`), never the in-process registry, \
+             so it is saved in either packaging mode",
         );
     }
 }

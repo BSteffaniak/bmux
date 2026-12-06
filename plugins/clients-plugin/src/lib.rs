@@ -49,7 +49,7 @@ use bmux_plugin_sdk::{
 };
 use bmux_session_models::{ClientId, SessionId};
 use bmux_session_state::SessionManagerHandle;
-use bmux_snapshot_runtime::StatefulPluginRegistry;
+use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use declaration::provides::{
     clients_commands, clients_follow_v1, clients_identity, clients_presence_commands_v1,
     clients_presence_state_v1, clients_selection_commands_v1 as selection_commands,
@@ -417,6 +417,8 @@ struct SetFollowingArgs {
 #[derive(Default)]
 pub struct ClientsPlugin {
     events: std::sync::RwLock<ClientEvents>,
+    /// The follow state's snapshot participant.
+    snapshot: bmux_snapshot_runtime::OwnParticipants,
 }
 
 fn slot_mut<T>(
@@ -433,6 +435,7 @@ impl ClientsPlugin {
     const fn with_states(states: Arc<PluginStateRegistry>) -> Self {
         Self {
             events: std::sync::RwLock::new(ClientEvents::new(None, states)),
+            snapshot: bmux_snapshot_runtime::OwnParticipants::new(),
         }
     }
 
@@ -487,7 +490,12 @@ impl Plugin for ClientsPlugin {
             .provide::<dyn selection_commands::v1::ClientsSelectionCommandsV1>()
             .provide::<dyn clients_presence_state_v1::v1::ClientsPresenceStateV1>()
             .provide::<dyn clients_presence_commands_v1::v1::ClientsPresenceCommandsV1>()
-            .commands::<dyn declaration::Commands>();
+            .commands::<dyn declaration::Commands>()
+            // The snapshot plugin saves and restores this state through its
+            // participant point, in either packaging mode.
+            .extend::<participant::Point>(participant::Data {
+                participants: vec![CLIENTS_STATEFUL_ID.as_str().to_owned()],
+            });
     }
 
     // `Plugin::activate` is async by signature; this one registers host
@@ -531,16 +539,7 @@ impl Plugin for ClientsPlugin {
         let stateful = StatefulPluginHandle::new(ClientsStatefulPlugin {
             writer: writer_for_snapshot,
         });
-        let stateful_registry = bmux_snapshot_runtime::get_or_init_stateful_registry(
-            || registry.get::<StatefulPluginRegistry>(),
-            |fresh| {
-                registry.register_communal::<StatefulPluginRegistry>(fresh);
-            },
-        );
-        stateful_registry
-            .write()
-            .expect("stateful plugin registry lock poisoned")
-            .push(stateful);
+        self.snapshot.install(stateful)?;
 
         if let Some(bus) = &self.events().bus {
             bus.register_channel::<ClientEvent>(clients_events::EVENT_KIND);
@@ -1639,6 +1638,8 @@ const fn primitive_summary_to_typed(summary: &PrimitiveClientSummary) -> ClientS
 }
 
 bmux_plugin_sdk::plugin!(ClientsPlugin);
+
+bmux_snapshot_runtime::serve_own_participants!(ClientsPlugin, snapshot);
 
 /// Request policy for this implementation's trusted application composition.
 ///

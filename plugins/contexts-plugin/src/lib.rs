@@ -51,7 +51,7 @@ use bmux_plugin_sdk::{
 use bmux_session_models::{ClientId, SessionId};
 use bmux_sessions_plugin_api::sessions_commands::{self, RenameSessionError};
 use bmux_sessions_plugin_api::sessions_state::SessionSelector;
-use bmux_snapshot_runtime::StatefulPluginRegistry;
+use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Arc, RwLock};
@@ -429,6 +429,8 @@ impl ContextEvents {
 #[derive(Default)]
 pub struct ContextsPlugin {
     events: RwLock<ContextEvents>,
+    /// The context state's snapshot participant.
+    snapshot: bmux_snapshot_runtime::OwnParticipants,
 }
 
 impl ContextsPlugin {
@@ -438,6 +440,7 @@ impl ContextsPlugin {
     pub const fn with_host_state(states: Arc<PluginStateRegistry>) -> Self {
         Self {
             events: RwLock::new(ContextEvents::new(None, states)),
+            snapshot: bmux_snapshot_runtime::OwnParticipants::new(),
         }
     }
 
@@ -512,7 +515,12 @@ impl Plugin for ContextsPlugin {
             .provide::<dyn contexts_commands::v1::ContextsCommands>()
             .provide::<dyn contexts_activation_v1::v1::ContextsActivationV1>()
             .provide::<dyn contexts_client_selection_v1::v1::ContextsClientSelectionV1>()
-            .provide::<dyn contexts_spawn_v1::v1::ContextsSpawnV1>();
+            .provide::<dyn contexts_spawn_v1::v1::ContextsSpawnV1>()
+            // The snapshot plugin saves and restores this state through its
+            // participant point, in either packaging mode.
+            .extend::<participant::Point>(participant::Data {
+                participants: vec![CONTEXTS_STATEFUL_ID.as_str().to_owned()],
+            });
     }
 
     // Activation only registers state and channels; nothing to await.
@@ -556,16 +564,7 @@ impl ContextsPlugin {
         let stateful = StatefulPluginHandle::new(ContextsStatefulPlugin {
             writer: writer_for_snapshot,
         });
-        let stateful_registry = bmux_snapshot_runtime::get_or_init_stateful_registry(
-            || registry.get::<StatefulPluginRegistry>(),
-            |fresh| {
-                registry.register_communal::<StatefulPluginRegistry>(fresh);
-            },
-        );
-        stateful_registry
-            .write()
-            .expect("stateful plugin registry lock poisoned")
-            .push(stateful);
+        self.snapshot.install(stateful)?;
 
         // Register the typed event channel for `contexts-events` on this
         // activation's bus; consumers subscribe through their own views.
@@ -1836,6 +1835,8 @@ fn ipc_summary_to_typed(summary: PrimitiveContextSummary) -> ContextSummary {
 }
 
 bmux_plugin_sdk::plugin!(ContextsPlugin);
+
+bmux_snapshot_runtime::serve_own_participants!(ContextsPlugin, snapshot);
 
 #[cfg(test)]
 mod tests {

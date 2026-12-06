@@ -55,7 +55,7 @@ use bmux_sessions_plugin_api::sessions_state::{
     self, SessionQueryError, SessionSelector as StateSessionSelector, SessionSummary,
 };
 use bmux_sessions_plugin_api::{sessions_program_v1, sessions_spawn_v1};
-use bmux_snapshot_runtime::StatefulPluginRegistry;
+use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -288,6 +288,8 @@ pub struct SessionsPlugin {
     /// This activation's view of the host state registry; an empty private
     /// registry until activation supplies one.
     states: RwLock<Arc<PluginStateRegistry>>,
+    /// The session manager's snapshot participant.
+    snapshot: bmux_snapshot_runtime::OwnParticipants,
 }
 
 impl Default for SessionsPlugin {
@@ -296,6 +298,7 @@ impl Default for SessionsPlugin {
             terminal: None,
             events: RwLock::new(SessionEvents::default()),
             states: RwLock::new(Arc::new(PluginStateRegistry::new())),
+            snapshot: bmux_snapshot_runtime::OwnParticipants::new(),
         }
     }
 }
@@ -306,7 +309,12 @@ impl Plugin for SessionsPlugin {
             .provide::<dyn sessions_commands::v1::SessionsCommands>()
             .provide::<dyn sessions_program_v1::v1::SessionsProgramV1>()
             .provide::<dyn sessions_spawn_v1::v1::SessionsSpawnV1>()
-            .commands::<dyn declaration::Commands>();
+            .commands::<dyn declaration::Commands>()
+            // The snapshot plugin saves and restores this state through its
+            // participant point, in either packaging mode.
+            .extend::<participant::Point>(participant::Data {
+                participants: vec![SESSIONS_STATEFUL_ID.as_str().to_owned()],
+            });
     }
 
     // Activation only registers state and channels; nothing to await.
@@ -380,16 +388,7 @@ impl SessionsPlugin {
         let stateful = StatefulPluginHandle::new(SessionsStatefulPlugin {
             writer: writer_for_snapshot,
         });
-        let stateful_registry = bmux_snapshot_runtime::get_or_init_stateful_registry(
-            || registry.get::<StatefulPluginRegistry>(),
-            |fresh| {
-                registry.register_communal::<StatefulPluginRegistry>(fresh);
-            },
-        );
-        stateful_registry
-            .write()
-            .expect("stateful plugin registry lock poisoned")
-            .push(stateful);
+        self.snapshot.install(stateful)?;
 
         if let Some(bus) = &self.events().0 {
             bus.register_channel::<SessionEvent>(sessions_events::EVENT_KIND);
@@ -1010,6 +1009,8 @@ fn option_value(arguments: &[String], long_name: &str) -> Option<String> {
 }
 
 bmux_plugin_sdk::plugin!(SessionsPlugin);
+
+bmux_snapshot_runtime::serve_own_participants!(SessionsPlugin, snapshot);
 
 #[cfg(test)]
 mod tests {

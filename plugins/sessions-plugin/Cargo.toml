@@ -11,9 +11,9 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_error = { workspace = true }
 bmux_client                  = { workspace = true }
 bmux_contexts_plugin_api     = { workspace = true }
+bmux_error                   = { workspace = true }
 bmux_ipc                     = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_plugin                  = { workspace = true }
@@ -29,7 +29,18 @@ serde_json                   = { workspace = true }
 switchy_uuid                 = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -45,6 +56,7 @@ fail-on-warnings = [
     "bmux_session_models/fail-on-warnings",
     "bmux_session_state/fail-on-warnings",
     "bmux_sessions_plugin_api/fail-on-warnings",
+    "bmux_snapshot_plugin_api/fail-on-warnings",
     "bmux_snapshot_runtime/fail-on-warnings",
 ]
 
