@@ -1,7 +1,7 @@
 [workspace]
-# Simulations are a workspace of their own (`cargo sim`), so their simulator
-# features never reach this one.
-exclude = ["simulation"]
+# Simulations and cargo-fuzz targets are standalone workspaces, so their
+# specialized features never reach this one.
+exclude = ["simulation", "fuzz"]
 members = [
     "xtask",
     "examples/counter-plugin",

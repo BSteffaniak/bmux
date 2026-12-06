@@ -1,0 +1,63 @@
+[workspace]
+members = ["."]
+resolver = "2"
+
+[workspace.dependencies]
+libfuzzer-sys = "0.4"
+bmux_codec = { path = "../packages/codec" }
+bmux_image = { path = "../packages/image" }
+bmux_ipc = { path = "../packages/ipc" }
+bmux_recording_protocol = { path = "../packages/recording-protocol" }
+bmux_terminal_grid = { path = "../packages/terminal-grid" }
+
+[package]
+name = "bmux-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = { workspace = true }
+bmux_codec = { workspace = true }
+bmux_image = { workspace = true, features = ["sixel", "kitty", "iterm2"] }
+bmux_ipc = { workspace = true }
+bmux_recording_protocol = { workspace = true }
+bmux_terminal_grid = { workspace = true }
+
+[[bin]]
+name = "ipc_frame_decoder"
+path = "fuzz_targets/ipc_frame_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "codec_decoder"
+path = "fuzz_targets/codec_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recording_protocol_decoder"
+path = "fuzz_targets/recording_protocol_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image_protocol_interceptor"
+path = "fuzz_targets/image_protocol_interceptor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "terminal_grid_stream"
+path = "fuzz_targets/terminal_grid_stream.rs"
+test = false
+doc = false
+bench = false
