@@ -92,6 +92,31 @@ pub trait Router: Send + Sync {
     fn index(&self) -> Option<(String, String)> {
         None
     }
+
+    /// Look at a request routed to `route` before it is relayed: let it
+    /// through (its head unchanged, or replaced), or answer it here. `head`
+    /// is the request head and whatever arrived with it; a replacement must
+    /// keep what follows the head.
+    fn screen(&self, route: &Route, head: &[u8]) -> Screened {
+        let _ = (route, head);
+        Screened::Pass(None)
+    }
+
+    /// The stream the gateway relays to the app: `upstream` itself, or a
+    /// wrapper that changes what passes (a relay's response rules, say).
+    fn wrap(&self, upstream: Upstream) -> Upstream {
+        upstream
+    }
+}
+
+/// What [`Router::screen`] decides about a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Screened {
+    /// Relay it, with its head (and what arrived with it) replaced when
+    /// given.
+    Pass(Option<Vec<u8>>),
+    /// Answer with this complete HTTP response, then close.
+    Answer(Vec<u8>),
 }
 
 /// The gateway's own address, for links on its pages.
@@ -136,7 +161,15 @@ pub async fn serve<C: Stream>(
     let Some(route) = host.as_deref().and_then(|host| router.route(host)) else {
         return index(&mut client, router, listening).await;
     };
-    let mut upstream = match router.connect(&route).await {
+    let head = match router.screen(&route, &head) {
+        Screened::Pass(None) => head,
+        Screened::Pass(Some(replaced)) => replaced,
+        Screened::Answer(response) => {
+            client.write_all(&response).await?;
+            return client.shutdown().await;
+        }
+    };
+    let upstream = match router.connect(&route).await {
         Ok(upstream) => upstream,
         Err(Unreachable::NotFound) => {
             let body = format!(
@@ -162,6 +195,7 @@ pub async fn serve<C: Stream>(
             return respond(&mut client, 502, "App unreachable", &body).await;
         }
     };
+    let mut upstream = router.wrap(upstream);
     upstream.write_all(&head).await?;
     relay(client, upstream).await
 }

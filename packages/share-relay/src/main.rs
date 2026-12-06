@@ -55,6 +55,12 @@ struct Cli {
     /// The certificate's private key (PEM).
     #[arg(long, requires = "tls_cert")]
     tls_key: Option<PathBuf>,
+    /// Where to report abuse, shown on the relay's pages.
+    #[arg(long)]
+    contact: Option<String>,
+    /// A file of blocked machines' endpoint keys, one per line.
+    #[arg(long)]
+    blocked: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -77,6 +83,8 @@ fn main() -> ExitCode {
             .unwrap_or_else(|| format!("{}:{}", cli.domain, cli.quic.port())),
         key_file: cli.key_file,
         tls: cli.tls_cert.zip(cli.tls_key),
+        contact: cli.contact,
+        blocked: cli.blocked,
     };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

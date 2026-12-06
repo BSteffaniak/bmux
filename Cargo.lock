@@ -6565,6 +6565,7 @@ dependencies = [
  "bmux_ports_tls",
  "bmux_remote_transport",
  "clap",
+ "httparse",
  "rustls-pemfile",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",

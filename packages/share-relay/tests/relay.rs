@@ -27,7 +27,7 @@ async fn app(body: &'static str) -> SocketAddr {
                 let _ = socket
                     .write_all(
                         format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            "HTTP/1.1 200 OK\r\nSet-Cookie: id=1; Domain=share.localhost; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
                         )
                         .as_bytes(),
@@ -41,10 +41,16 @@ async fn app(body: &'static str) -> SocketAddr {
 
 /// `GET /` with `host` through the relay's front at `front`.
 async fn get(front: SocketAddr, host: &str) -> String {
+    get_with(front, host, "").await
+}
+
+/// `GET /` with `host` and the `extra` header lines.
+async fn get_with(front: SocketAddr, host: &str, extra: &str) -> String {
     let mut stream = tokio::net::TcpStream::connect(front).await.unwrap();
     stream
         .write_all(
-            format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes(),
+            format!("GET / HTTP/1.1\r\nHost: {host}\r\n{extra}Connection: close\r\n\r\n")
+                .as_bytes(),
         )
         .await
         .unwrap();
@@ -73,6 +79,8 @@ async fn a_shared_app_is_reached_through_its_link() {
         advertise: String::new(),
         key_file: root.path().join("relay.key"),
         tls: None,
+        contact: None,
+        blocked: None,
     })
     .await
     .unwrap();
@@ -135,6 +143,25 @@ async fn a_shared_app_is_reached_through_its_link() {
     let response = get(running.http, &host).await;
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.ends_with("hello from a shared app"), "{response}");
+    // The app's cookie stays with its own host.
+    assert!(
+        response.contains("Set-Cookie: id=1; Path=/\r\n"),
+        "{response}"
+    );
+    assert!(!response.contains("Domain="), "{response}");
+    // A browser's first visit sees the notice; with consent it reaches the app.
+    let browser = get_with(running.http, &host, "Sec-Fetch-Mode: navigate\r\n").await;
+    assert!(browser.contains("someone shared"), "{browser}");
+    let consented = get_with(
+        running.http,
+        &host,
+        "Sec-Fetch-Mode: navigate\r\nCookie: __bmux_share_seen=1\r\n",
+    )
+    .await;
+    assert!(
+        consented.ends_with("hello from a shared app"),
+        "{consented}"
+    );
     // Many visitors, one connection.
     for _ in 0..3 {
         assert!(
@@ -152,6 +179,26 @@ async fn a_shared_app_is_reached_through_its_link() {
         !index.contains(&slug),
         "the relay must not list shares: {index}"
     );
+
+    // A blocked machine's link goes offline, and it can't publish again.
+    running
+        .relay
+        .set_blocked(std::iter::once(secret.public()).collect());
+    let blocked = get(running.http, &host).await;
+    assert!(blocked.starts_with("HTTP/1.1 404"), "{blocked}");
+    assert!(
+        session
+            .publish("api", &[3; SECRET_LEN])
+            .await
+            .unwrap()
+            .is_err()
+    );
+    running.relay.set_blocked(std::collections::BTreeSet::new());
+    session
+        .publish("api", &[3; SECRET_LEN])
+        .await
+        .unwrap()
+        .unwrap();
 
     // The machine revokes the share on its side: the link stops at once.
     *shared.lock().unwrap() = None;

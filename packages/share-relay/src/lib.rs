@@ -24,7 +24,9 @@ use bmux_error::{Context, Result};
 use bmux_plugin_runtime::background::BackgroundTasks;
 use bmux_plugin_runtime::rt::io::{HostIo, HostIoSet};
 use bmux_plugin_runtime::rt::quic;
-use bmux_ports_gateway::{Connecting, Listing, Router, Unreachable, Upstream, serve_any};
+pub mod screen;
+
+use bmux_ports_gateway::{Connecting, Listing, Router, Screened, Unreachable, Upstream, serve_any};
 use bmux_ports_model::{Label, Route};
 use bmux_remote_transport::transport::forward::Refusal;
 use bmux_remote_transport::transport::share::{PublicBase, Relay, SHARE_ALPN};
@@ -47,6 +49,21 @@ pub struct Config {
     pub key_file: PathBuf,
     /// A certificate chain and key (PEM) for `*.<domain>`: serve HTTPS.
     pub tls: Option<(PathBuf, PathBuf)>,
+    /// Where to report abuse, shown on the relay's pages.
+    pub contact: Option<String>,
+    /// A file of blocked machines' endpoint keys, one per line (`#`
+    /// comments), re-read every 30 seconds.
+    pub blocked: Option<PathBuf>,
+}
+
+/// The endpoint keys in a blocklist file's text.
+#[must_use]
+pub fn parse_blocked(text: &str) -> std::collections::BTreeSet<quic::PublicKey> {
+    text.lines()
+        .map(|line| line.split('#').next().unwrap_or("").trim())
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| line.parse().ok())
+        .collect()
 }
 
 /// The relay's endpoint key from `path`, created (readable by this user
@@ -90,12 +107,21 @@ pub fn load_or_create_key(path: &Path) -> Result<quic::SecretKey> {
 }
 
 /// Routes the public front's requests to shares.
-struct Shares(Arc<Relay>);
+struct Shares {
+    relay: Arc<Relay>,
+    contact: Option<String>,
+}
+
+impl Shares {
+    fn secure(&self) -> bool {
+        self.relay.base().scheme == "https"
+    }
+}
 
 impl Router for Shares {
     fn connect<'a>(&'a self, route: &'a Route) -> Connecting<'a> {
         Box::pin(async move {
-            match self.0.open(route.app.as_str()).await {
+            match self.relay.open(route.app.as_str()).await {
                 Ok(forwarded) if forwarded.datagrams => Err(Unreachable::Unavailable(
                     "this share is a UDP app, which a browser can't reach".to_owned(),
                 )),
@@ -116,7 +142,7 @@ impl Router for Shares {
     }
 
     fn route(&self, host: &str) -> Option<Route> {
-        let slug = self.0.base().slug_of(host)?;
+        let slug = self.relay.base().slug_of(host)?;
         Some(Route {
             app: Label::new(&slug).ok()?,
             host: None,
@@ -124,16 +150,29 @@ impl Router for Shares {
     }
 
     fn host_name(&self, route: &Route) -> String {
-        format!("{}.{}", route.app, self.0.base().domain)
+        format!("{}.{}", route.app, self.relay.base().domain)
     }
 
     fn index(&self) -> Option<(String, String)> {
+        let contact = self.contact.as_deref().map_or_else(String::new, |contact| {
+            format!("<p>Report abuse: <a href=\"mailto:{contact}\">{contact}</a></p>")
+        });
         Some((
             "bmux share relay".to_owned(),
-            "<p>This relay carries links to apps shared from machines running bmux \
-             (<code>bmux ports share</code>). A link names its app; this page names none.</p>"
-                .to_owned(),
+            format!(
+                "<p>This relay carries links to apps shared from machines running bmux \
+                 (<code>bmux ports share</code>). A link names its app; this page names none.</p>\
+                 {contact}"
+            ),
         ))
+    }
+
+    fn screen(&self, _route: &Route, head: &[u8]) -> Screened {
+        screen::screen(head, self.secure(), self.contact.as_deref())
+    }
+
+    fn wrap(&self, upstream: Upstream) -> Upstream {
+        Box::new(screen::ScopedResponse::new(upstream, self.secure()))
     }
 }
 
@@ -216,7 +255,22 @@ pub async fn start(config: &Config) -> Result<Running> {
             }));
         }
     }));
-    let router: Arc<dyn Router> = Arc::new(Shares(Arc::clone(&relay)));
+    let router: Arc<dyn Router> = Arc::new(Shares {
+        relay: Arc::clone(&relay),
+        contact: config.contact.clone(),
+    });
+    let mut tasks = Vec::new();
+    if let Some(path) = config.blocked.clone() {
+        let relay = Arc::clone(&relay);
+        tasks.push(tokio::spawn(async move {
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    relay.set_blocked(parse_blocked(&text));
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+        }));
+    }
     let port = config.public.port;
     let visit_scope = scope.clone();
     let front = tokio::spawn(async move {
@@ -237,7 +291,10 @@ pub async fn start(config: &Config) -> Result<Running> {
         relay,
         endpoint,
         scope,
-        tasks: vec![quic, front],
+        tasks: {
+            tasks.extend([quic, front]);
+            tasks
+        },
     })
 }
 

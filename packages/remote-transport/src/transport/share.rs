@@ -368,6 +368,8 @@ struct Published {
 pub struct Relay {
     base: PublicBase,
     shares: Mutex<BTreeMap<String, Published>>,
+    /// Hosts whose shares the relay refuses (by endpoint key).
+    blocked: Mutex<std::collections::BTreeSet<quic::PublicKey>>,
 }
 
 impl Relay {
@@ -376,6 +378,7 @@ impl Relay {
         Arc::new(Self {
             base,
             shares: Mutex::default(),
+            blocked: Mutex::default(),
         })
     }
 
@@ -402,10 +405,31 @@ impl Relay {
         self.shares().is_empty()
     }
 
+    /// Refuse the shares of `hosts` from now on, and take the ones they
+    /// published offline: an abuse report's answer.
+    pub fn set_blocked(&self, hosts: std::collections::BTreeSet<quic::PublicKey>) {
+        self.shares()
+            .retain(|_, share| !hosts.contains(&share.host));
+        *self
+            .blocked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = hosts;
+    }
+
+    fn is_blocked(&self, host: &quic::PublicKey) -> bool {
+        self.blocked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(host)
+    }
+
     fn publish(&self, connection: &quic::Connection, app: &str, secret: &str) -> Answer {
         let refused = |reason: &str| Answer::Refused {
             reason: reason.to_owned(),
         };
+        if self.is_blocked(&connection.remote_id()) {
+            return refused("this relay doesn't carry this machine's shares");
+        }
         if !valid_app(app) {
             return refused("an app name is 1 to 40 lowercase letters, digits and hyphens");
         }

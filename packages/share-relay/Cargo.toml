@@ -28,6 +28,7 @@ clap = { workspace = true, features = [
     "usage",
     "error-context",
 ] }
+httparse = { workspace = true }
 rustls-pemfile = { workspace = true }
 # The Tokio backend: the gateway then speaks Tokio's I/O traits, which the
 # relay's sockets and QUIC streams implement.
