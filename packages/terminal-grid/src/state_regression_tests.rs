@@ -198,3 +198,21 @@ fn a_combining_mark_after_a_space_joins_the_space() {
     let texts: Vec<&str> = rows[0].cells().iter().map(crate::Cell::text).collect();
     assert_eq!(texts, ["(", " \u{361}", "\u{b0}", " \u{35c}", "\u{296}", ")"]);
 }
+
+#[test]
+fn cursor_restore_keeps_the_current_cursor_visibility() {
+    for (name, bytes, visible) in [
+        ("DECRC with nothing saved", b"\x1b8".as_slice(), true),
+        ("DECRC after hiding", b"\x1b7\x1b[?25l\x1b8", false),
+        ("DECRC after showing", b"\x1b[?25l\x1b7\x1b[?25h\x1b8", true),
+        (
+            "1049 exit after hiding",
+            b"\x1b[?1049h\x1b[?25l\x1b[?1049l",
+            false,
+        ),
+    ] {
+        let mut grid = stream(12, 4);
+        grid.process(bytes);
+        assert_eq!(grid.grid().cursor().visible, visible, "{name}");
+    }
+}

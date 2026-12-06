@@ -1801,7 +1801,12 @@ impl TerminalGrid {
     }
 
     pub(crate) fn restore_cursor(&mut self) {
-        self.cursor = self.saved_cursor;
+        // DECSC does not save DECTCEM, so restoring keeps the cursor's
+        // current visibility (as xterm does), even with nothing saved.
+        self.cursor = Cursor {
+            visible: self.cursor.visible,
+            ..self.saved_cursor
+        };
         self.characters = self.saved_characters;
         self.current_style = self.terminal_state.saved_style;
         self.terminal_state.origin_mode = self.terminal_state.saved_origin_mode;
