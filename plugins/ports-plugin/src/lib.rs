@@ -545,7 +545,7 @@ impl ports_commands::v1::PortsCommands for PortsPlugin {
         &self,
         _cx: &Call,
         app: String,
-        expires_in_secs: Option<u64>,
+        expiry: Option<ports_types::ShareExpiry>,
     ) -> author::Result<Result<ports_types::Share, ports_types::ShareError>> {
         let Ok(app) = Label::new(&app) else {
             return Ok(Err(ports_types::ShareError::NoSuchApp { name: app }));
@@ -555,7 +555,7 @@ impl ports_commands::v1::PortsCommands for PortsPlugin {
                 reason: "shares run in the server".to_owned(),
             }));
         };
-        Ok(keeper.share(&app, expires_in_secs).await)
+        Ok(keeper.share(&app, expiry).await)
     }
 
     async fn unshare(

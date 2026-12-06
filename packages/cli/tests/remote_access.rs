@@ -1117,11 +1117,25 @@ fn gate12_a_shared_app_is_reached_through_its_public_link() {
     let first = link(&host.ok(&["ports", "share", "api", "--for", "1h"], "share the app"));
     let visit = relay.get(&first);
     assert!(visit.ends_with("hello through a share link"), "{visit}");
-    // Sharing again keeps the link.
-    let again = link(&host.ok(&["ports", "share", "api"], "share again"));
-    assert_eq!(again, first);
+    // Sharing again keeps the link; on a relay other than bmux's, a share
+    // without --for lasts until unshared.
+    let again = host.ok(&["ports", "share", "api"], "share again");
+    assert_eq!(link(&again), first);
+    assert!(again.contains("until unshared"), "{again}");
     let listed = host.ok(&["ports", "shares"], "list shares");
     assert!(listed.contains(&first), "{listed}");
+    // --no-expiry keeps it until unshared too, and can't be given with --for.
+    let kept = host.ok(
+        &["ports", "share", "api", "--no-expiry"],
+        "share with no expiry",
+    );
+    assert!(kept.contains("until unshared"), "{kept}");
+    let both = host.run(&["ports", "share", "api", "--for", "1h", "--no-expiry"]);
+    assert!(
+        !both.status.success(),
+        "{}",
+        support::combined_output(&both)
+    );
 
     host.ok(&["ports", "unshare", "api"], "unshare");
     let stopped = relay.get(&first);

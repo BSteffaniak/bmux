@@ -4,7 +4,7 @@
 use crate::declaration::provides::{ports_commands, ports_state};
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::prelude::NativeCommandContext;
-use bmux_ports_plugin_api::ports_types::{Origin, PortsError, Sharing};
+use bmux_ports_plugin_api::ports_types::{Origin, PortsError, ShareExpiry, Sharing};
 
 fn failed(what: &str, error: impl std::fmt::Display) -> author::Error {
     author::Error::failed(format!("{what}: {error}"))
@@ -203,20 +203,28 @@ pub async fn share(cx: &Call, context: &NativeCommandContext) -> author::Result<
         .copied()
         .ok_or_else(|| failed("ports share", "give an app's name"))?
         .to_owned();
-    let expires_in = match option(&context.arguments, "--for", None) {
-        None => None,
-        Some(text) => Some(
-            bmux_ports_model::grants::parse_duration(text).ok_or_else(|| {
+    let no_expiry = context
+        .arguments
+        .iter()
+        .any(|argument| argument == "--no-expiry");
+    let expiry = match (option(&context.arguments, "--for", None), no_expiry) {
+        (Some(_), true) => {
+            return Err(failed("--no-expiry", "give --for or --no-expiry, not both"));
+        }
+        (None, true) => Some(ShareExpiry::Never),
+        (None, false) => None,
+        (Some(text), false) => Some(ShareExpiry::After {
+            seconds: bmux_ports_model::grants::parse_duration(text).ok_or_else(|| {
                 failed(
                     "--for",
                     format!("{text:?} is not a duration such as 30m, 2h or 7d"),
                 )
             })?,
-        ),
+        }),
     };
     let host = cx.require_host("ports-commands/share")?.clone();
     let result = ports_commands::v1::Client::remote(host)
-        .share(app, expires_in)
+        .share(app, expiry)
         .await
         .map_err(|error| failed("share", error))?;
     match result {

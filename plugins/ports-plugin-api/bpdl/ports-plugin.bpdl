@@ -74,8 +74,17 @@ interface ports-types {
         expires-at: u64?,
     }
 
+    // When a share's link stops reaching its app.
+    variant share-expiry {
+        // This many seconds from when it is shared.
+        after { seconds: u64 },
+        // Only at `unshare`.
+        never,
+    }
+
     variant share-error {
-        // No relay is set (`[share] relay` in the ports settings).
+        // Sharing is turned off (`[share] relay` is empty in the ports
+        // settings).
         not-configured,
         no-such-app { name: string },
         not-shared { name: string },
@@ -115,8 +124,9 @@ interface ports-commands {
     command unexpose(name: string) -> result<unit, ports-types.ports-error>;
     // Share `app` through the configured relay: a public link to it, the
     // same link every time the same app is shared, reaching it until
-    // `unshare` or `expires-in-secs` from now.
-    command share(app: string, expires-in-secs: u64?)
+    // `unshare` or `expiry`. Without `expiry`, a link on bmux's public relay
+    // lasts a day and one on any other relay until `unshare`.
+    command share(app: string, expiry: ports-types.share-expiry?)
         -> result<ports-types.share, ports-types.share-error>;
     command unshare(app: string) -> result<unit, ports-types.share-error>;
 }
@@ -222,7 +232,8 @@ cli-command share "Share an app through a public link" {
     execution caller-process;
     positional 0 app: string required value-name "APP" summary "The app's name";
     option for: string value-name "DURATION"
-        summary "Stop the link after this long: 30m, 2h, 7d (default: until unshare)";
+        summary "Stop the link after this long: 30m, 2h, 7d (default: 1d on bmux.io, else until unshare)";
+    option no-expiry: boolean summary "Keep the link until unshare";
 }
 
 cli-command unshare "Stop an app's public link" {

@@ -19,7 +19,7 @@ use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::rt;
 use bmux_ports_model::grants::{Grant, Store};
 use bmux_ports_model::{Label, Transport};
-use bmux_ports_plugin_api::ports_types::{Share, ShareError};
+use bmux_ports_plugin_api::ports_types::{Share, ShareError, ShareExpiry};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -30,6 +30,16 @@ pub const PUBLIC_RELAY: &str =
 /// How long a share on the public relay lasts when no `--for` is given: a
 /// link nobody remembers shouldn't stay open on the internet.
 pub const PUBLIC_RELAY_DEFAULT_EXPIRY: u64 = 24 * 60 * 60;
+
+/// How many seconds a share on `relay` lasts, given `expiry`: `None` is
+/// until `unshare`.
+fn lifetime(expiry: Option<&ShareExpiry>, relay: &str) -> Option<u64> {
+    match expiry {
+        Some(ShareExpiry::After { seconds }) => Some(*seconds),
+        Some(ShareExpiry::Never) => None,
+        None => (relay == PUBLIC_RELAY).then_some(PUBLIC_RELAY_DEFAULT_EXPIRY),
+    }
+}
 
 fn now() -> u64 {
     SystemTime::now()
@@ -132,8 +142,14 @@ impl Keeper {
         }
     }
 
-    /// Share `app`, until `expires_in` seconds from now when given.
-    pub async fn share(&self, app: &Label, expires_in: Option<u64>) -> Result<Share, ShareError> {
+    /// Share `app` until `expiry`; without it, for
+    /// [`PUBLIC_RELAY_DEFAULT_EXPIRY`] on the public relay and until
+    /// `unshare` on any other.
+    pub async fn share(
+        &self,
+        app: &Label,
+        expiry: Option<ShareExpiry>,
+    ) -> Result<Share, ShareError> {
         let relay = self.relay.clone().ok_or(ShareError::NotConfigured)?;
         if self.registry.get(app).is_none() {
             return Err(ShareError::NoSuchApp {
@@ -154,9 +170,8 @@ impl Keeper {
             url: None,
             expires_at: None,
         });
-        let expires_in = expires_in
-            .or_else(|| (grant.relay == PUBLIC_RELAY).then_some(PUBLIC_RELAY_DEFAULT_EXPIRY));
-        grant.expires_at = expires_in.map(|seconds| now().saturating_add(seconds));
+        grant.expires_at =
+            lifetime(expiry.as_ref(), &grant.relay).map(|seconds| now().saturating_add(seconds));
         let (slug, url) = self.publish(&grant).await?;
         grant.slug = Some(slug);
         grant.url = Some(url);
@@ -270,5 +285,24 @@ impl Keeper {
                 () = self.changed.notified() => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_share_lasts_as_asked_and_a_day_on_the_public_relay_by_default() {
+        let other = "abc@relay.example.com:4433";
+        let after = ShareExpiry::After { seconds: 90 };
+        assert_eq!(lifetime(Some(&after), PUBLIC_RELAY), Some(90));
+        assert_eq!(lifetime(Some(&after), other), Some(90));
+        assert_eq!(lifetime(Some(&ShareExpiry::Never), PUBLIC_RELAY), None);
+        assert_eq!(
+            lifetime(None, PUBLIC_RELAY),
+            Some(PUBLIC_RELAY_DEFAULT_EXPIRY)
+        );
+        assert_eq!(lifetime(None, other), None);
     }
 }

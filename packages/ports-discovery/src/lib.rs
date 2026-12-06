@@ -321,6 +321,19 @@ impl Snapshot {
     }
 
     /// The closest of `roots` at or above `pid` in the tree.
+    /// The roots whose trees run anything besides the root itself: a pane
+    /// whose shell started a command, in the foreground or the background,
+    /// which may still be about to listen.
+    #[must_use]
+    pub fn busy(&self, roots: &[u32]) -> HashSet<u32> {
+        let roots: HashSet<u32> = roots.iter().copied().collect();
+        self.processes
+            .keys()
+            .filter(|pid| !roots.contains(pid))
+            .filter_map(|&pid| self.nearest_root(pid, &roots))
+            .collect()
+    }
+
     fn nearest_root(&self, pid: u32, roots: &HashSet<u32>) -> Option<u32> {
         let mut current = pid;
         // Bounded by the number of processes, so a parent cycle (pid reuse
@@ -507,6 +520,16 @@ mod tests {
         let found = tree().under(&[30]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].pid, 30);
+    }
+
+    #[test]
+    fn roots_running_something_besides_themselves_are_busy() {
+        let busy = tree().busy(&[10, 20, 22, 30, 99]);
+        // 22 is a root of its own, so it doesn't make 20 busy; 21 does.
+        assert_eq!(busy, HashSet::from([10, 20, 22]));
+        // A shell alone at its prompt runs nothing.
+        let idle = Snapshot::from_parts(Vec::new(), [(10, Some(1), Some("zsh".into()))]);
+        assert!(idle.busy(&[10]).is_empty());
     }
 
     #[test]

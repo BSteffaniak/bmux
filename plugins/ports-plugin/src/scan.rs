@@ -9,7 +9,10 @@
 //!   command starts or finishes (shell integration's OSC 133 C and D, which
 //!   also covers commands sent to the background), or a pane exits or
 //!   restarts: that pane's tree is looked up right away and again on a
-//!   backoff ([`BACKOFF`]), since a server takes a moment to listen;
+//!   backoff ([`BACKOFF`]), since a server takes a moment to listen; past
+//!   it, a pane whose tree still runs something (in the foreground or the
+//!   background) and listens on nothing is looked up less and less often
+//!   ([`LINGER`]) until it listens, goes back to its prompt, or exits;
 //! * a request names an app nobody knows yet, or the apps are listed: every
 //!   pane is looked up first ([`Scanner::refresh`]), at most once per
 //!   [`REFRESH_EVERY`];
@@ -69,6 +72,16 @@ pub const BACKOFF: [Duration; 18] = [
     Duration::from_secs(45),
 ];
 
+/// How long a pane waits between lookups once [`BACKOFF`] ran out while its
+/// tree still runs something and listens on nothing: a server that builds
+/// for minutes before it listens is still found, without looking at a pane
+/// whose command is long done. The last interval repeats.
+pub const LINGER: [Duration; 3] = [
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+];
+
 /// How often panes without shell integration are swept.
 pub const SWEEP: Duration = Duration::from_secs(60);
 
@@ -78,26 +91,34 @@ pub const REFRESH_EVERY: Duration = Duration::from_secs(1);
 /// The lookups a pane is due, after something happened in it.
 #[derive(Debug, Default)]
 struct Schedule {
-    /// Each pane with lookups left: when it started and how many ran.
+    /// Each pane with [`BACKOFF`] lookups left: when it started and how
+    /// many ran.
     panes: HashMap<Pane, (Instant, usize)>,
+    /// Panes past their backoff that still run something without listening
+    /// ([`LINGER`]): when the next lookup is due (`None` while one runs) and
+    /// how many ran.
+    lingering: HashMap<Pane, (Option<Instant>, usize)>,
 }
 
 impl Schedule {
     /// Something happened in `pane` at `now`: start its lookups over.
     fn start(&mut self, pane: Pane, now: Instant) {
+        self.lingering.remove(&pane);
         self.panes.insert(pane, (now, 0));
     }
 
     /// When the next lookup is due, if any is left.
     fn next_due(&self) -> Option<Instant> {
-        self.panes
+        let backoff = self
+            .panes
             .values()
-            .filter_map(|(started, ran)| BACKOFF.get(*ran).map(|delay| *started + *delay))
-            .min()
+            .filter_map(|(started, ran)| BACKOFF.get(*ran).map(|delay| *started + *delay));
+        let lingering = self.lingering.values().filter_map(|(next, _)| *next);
+        backoff.chain(lingering).min()
     }
 
-    /// The panes due at `now`, counting their lookups as run; panes with
-    /// none left are dropped.
+    /// The panes due at `now`, counting their lookups as run; panes whose
+    /// backoff ran out are dropped from it (see [`Self::looked_up`]).
     fn take_due(&mut self, now: Instant) -> HashSet<Pane> {
         let mut due = HashSet::new();
         self.panes.retain(|pane, (started, ran)| {
@@ -110,7 +131,30 @@ impl Schedule {
             }
             *ran < BACKOFF.len()
         });
+        for (pane, (next, _)) in &mut self.lingering {
+            if next.is_some_and(|at| at <= now) {
+                due.insert(*pane);
+                *next = None;
+            }
+        }
         due
+    }
+
+    /// `pane` was looked up at `now` as it fell due; `waiting` says whether
+    /// its tree still runs something that listens on nothing (`true` too
+    /// when the lookup failed, so it is tried again). Past its backoff, a
+    /// waiting pane lingers; any other stops being looked up.
+    fn looked_up(&mut self, pane: Pane, waiting: bool, now: Instant) {
+        if self.panes.contains_key(&pane) {
+            return;
+        }
+        if !waiting {
+            self.lingering.remove(&pane);
+            return;
+        }
+        let entry = self.lingering.entry(pane).or_insert((None, 0));
+        let delay = LINGER[entry.1.min(LINGER.len() - 1)];
+        *entry = (Some(now + delay), entry.1 + 1);
     }
 }
 
@@ -148,7 +192,7 @@ impl Scanner {
         if refreshed.is_some_and(|at| now.duration_since(at) < REFRESH_EVERY) {
             return;
         }
-        self.look_up(None, "refresh").await;
+        let _ = self.look_up(None, "refresh").await;
         *refreshed = Some(Instant::now());
     }
 
@@ -202,14 +246,28 @@ impl Scanner {
 
     /// Look up `panes` (`None`: every pane) and update the registry with
     /// what their trees listen on. `cause` names what asked, in the log.
-    async fn look_up(&self, panes: Option<HashSet<Pane>>, cause: &'static str) {
+    /// Answers the panes whose trees run something that listens on nothing
+    /// yet, or `None` when the lookup failed.
+    async fn look_up(
+        &self,
+        panes: Option<HashSet<Pane>>,
+        cause: &'static str,
+    ) -> Option<HashSet<Pane>> {
         match find(&self.panes, panes.as_ref()).await {
-            Ok(found) => {
+            Ok((found, busy)) => {
+                let listening: HashSet<Pane> = found
+                    .iter()
+                    .map(|found| (found.session, found.pane))
+                    .collect();
                 if let Some(apps) = self.registry.set_found(panes.as_ref(), found) {
                     switchy_log::info!(cause, apps = ?apps, "ports.apps_changed");
                 }
+                Some(busy.difference(&listening).copied().collect())
             }
-            Err(error) => switchy_log::warn!(error = %error, "ports.lookup_failed"),
+            Err(error) => {
+                switchy_log::warn!(error = %error, "ports.lookup_failed");
+                None
+            }
         }
     }
 
@@ -240,7 +298,7 @@ pub async fn run(
     terminal: pane_runtime_terminal_events::v1::Client,
     lifecycle: pane_runtime_events::v1::Client,
 ) {
-    scanner.look_up(None, "activation").await;
+    let _ = scanner.look_up(None, "activation").await;
     // A channel that cannot be followed is left alone; the other triggers
     // still work.
     let mut terminal: Option<Subscription<TerminalEvent>> = terminal
@@ -277,14 +335,19 @@ pub async fn run(
                 let now = Instant::now();
                 let due = lock(&scanner.schedule).take_due(now);
                 if !due.is_empty() {
-                    scanner.look_up(Some(due), "event").await;
+                    let waiting = scanner.look_up(Some(due.clone()), "event").await;
+                    let mut schedule = lock(&scanner.schedule);
+                    for pane in due {
+                        let waiting = waiting.as_ref().is_none_or(|waiting| waiting.contains(&pane));
+                        schedule.looked_up(pane, waiting, now);
+                    }
                 }
                 if now >= sweep_at {
                     sweep_at = now + SWEEP;
                     if let Some(panes) = scanner.unintegrated().await
                         && !panes.is_empty()
                     {
-                        scanner.look_up(Some(panes), "sweep").await;
+                        let _ = scanner.look_up(Some(panes), "sweep").await;
                     }
                 }
             }
@@ -302,11 +365,12 @@ async fn next<E: serde::de::DeserializeOwned>(
     }
 }
 
-/// Every port listening in the trees of `only` (`None`: every pane).
+/// Every port listening in the trees of `only` (`None`: every pane), and
+/// the panes whose trees run anything besides their own process.
 async fn find(
     panes: &pane_runtime_state::v1::Client,
     only: Option<&HashSet<Pane>>,
-) -> Result<Vec<Found>, String> {
+) -> Result<(Vec<Found>, HashSet<Pane>), String> {
     let processes = panes
         .list_pane_processes()
         .await
@@ -319,7 +383,7 @@ async fn find(
         .filter_map(|pane| Some((pane.pid?, (pane.session_id, pane.pane_id))))
         .collect();
     if roots.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), HashSet::new()));
     }
     // Signals only improve names; a pane runtime without them still finds.
     let signals: HashMap<Pane, (Option<String>, Option<String>)> = panes
@@ -337,14 +401,18 @@ async fn find(
         })
         .collect();
     let pids: Vec<u32> = roots.keys().copied().collect();
-    let found = rt::spawn_blocking_named("ports-lookup", move || {
-        Snapshot::read_trees(&pids).map(|snapshot| snapshot.under(&pids))
+    let (found, busy) = rt::spawn_blocking_named("ports-lookup", move || {
+        Snapshot::read_trees(&pids).map(|snapshot| (snapshot.under(&pids), snapshot.busy(&pids)))
     })
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())?;
+    let busy: HashSet<Pane> = busy
+        .iter()
+        .filter_map(|root| roots.get(root).copied())
+        .collect();
     let own = std::process::id();
-    Ok(found
+    let found = found
         .into_iter()
         .filter(|found| found.pid != own)
         .filter_map(|found| {
@@ -371,7 +439,8 @@ async fn find(
                 command: found.command,
             })
         })
-        .collect())
+        .collect();
+    Ok((found, busy))
 }
 
 /// The name a pane's port asks for.
@@ -432,6 +501,43 @@ mod tests {
         schedule.take_due(later + BACKOFF[0]);
         schedule.start(pane, again);
         assert_eq!(schedule.next_due(), Some(again + BACKOFF[0]));
+    }
+
+    #[test]
+    fn a_pane_still_starting_a_server_lingers_after_the_backoff() {
+        let mut schedule = Schedule::default();
+        let start = Instant::now();
+        let pane = (Uuid::from_u128(1), Uuid::from_u128(2));
+        schedule.start(pane, start);
+        // Lookups during the backoff don't linger: the backoff goes on.
+        for delay in &BACKOFF[..BACKOFF.len() - 1] {
+            schedule.take_due(start + *delay);
+            schedule.looked_up(pane, true, start + *delay);
+        }
+        // The last one finds the pane still running something that listens
+        // on nothing: it lingers, each wait longer, the last repeating.
+        let mut at = start + BACKOFF[BACKOFF.len() - 1];
+        assert_eq!(schedule.take_due(at), HashSet::from([pane]));
+        for delay in LINGER
+            .iter()
+            .chain(std::iter::once(&LINGER[LINGER.len() - 1]))
+        {
+            schedule.looked_up(pane, true, at);
+            assert_eq!(schedule.next_due(), Some(at + *delay));
+            // Nothing is due while a lookup runs.
+            at += *delay;
+            assert_eq!(schedule.take_due(at), HashSet::from([pane]));
+            assert_eq!(schedule.next_due(), None);
+        }
+        // It listens now (or went back to its prompt): no more lookups.
+        schedule.looked_up(pane, false, at);
+        assert_eq!(schedule.next_due(), None);
+        // A failed lookup counts as still waiting; an event starts over.
+        schedule.looked_up(pane, true, at);
+        assert!(schedule.next_due().is_some());
+        schedule.start(pane, at);
+        assert_eq!(schedule.next_due(), Some(at + BACKOFF[0]));
+        assert!(schedule.lingering.is_empty());
     }
 
     #[test]

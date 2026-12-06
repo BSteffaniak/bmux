@@ -14554,7 +14554,8 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --for <DURATION>              Stop the link after this long: 30m, 2h, 7d (default: until unshare)
+      --for <DURATION>              Stop the link after this long: 30m, 2h, 7d (default: 1d on bmux.io, else until unshare)
+      --no-expiry                   Keep the link until unshare
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -14571,7 +14572,8 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --for <DURATION>              Stop the link after this long: 30m, 2h, 7d (default: until unshare)
+      --for <DURATION>              Stop the link after this long: 30m, 2h, 7d (default: 1d on bmux.io, else until unshare)
+      --no-expiry                   Keep the link until unshare
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -14588,7 +14590,8 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --for <DURATION>              Stop the link after this long: 30m, 2h, 7d (default: until unshare)
+      --for <DURATION>              Stop the link after this long: 30m, 2h, 7d (default: 1d on bmux.io, else until unshare)
+      --no-expiry                   Keep the link until unshare
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
