@@ -18,6 +18,7 @@
         "tools/xterm-oracle/recovery-oracle.mjs",
         "packages/terminal-grid/tests/tmux_vt_oracle.rs",
         "tools/tmux-oracle/divergences.json",
+        "tools/pty-conformance/Cargo.toml",
         "tools/grapheme-oracle/README.md"
       ],
       "platforms": {

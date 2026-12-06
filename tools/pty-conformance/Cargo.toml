@@ -1,0 +1,19 @@
+[workspace]
+members = ["."]
+resolver = "2"
+
+[workspace.dependencies]
+bmux_pty = { path = "../../packages/pty" }
+bmux_terminal_grid = { path = "../../packages/terminal-grid" }
+
+[package]
+name = "bmux-pty-conformance"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MPL-2.0"
+description = "Generic headless PTY conformance harness for running external terminal test suites (e.g., esctest2) against bmux_terminal_grid."
+
+[dependencies]
+bmux_pty = { workspace = true }
+bmux_terminal_grid = { workspace = true }
