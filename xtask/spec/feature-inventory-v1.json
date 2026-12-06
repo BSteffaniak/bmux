@@ -89,7 +89,9 @@
       "tests": [
         "packages/attach_pipeline/src/lib.rs"
       ],
-      "oracles": [],
+      "oracles": [
+        "packages/attach_pipeline/tests/xterm_resync_oracle.rs"
+      ],
       "platforms": {
         "linux": "verified",
         "macos": "verified",

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "packages/terminal-grid/**"
+      - "packages/attach_pipeline/**"
       - "packages/image/**"
       - "packages/keyboard/**"
       - "packages/ipc/**"
@@ -63,7 +64,9 @@ jobs:
       - name: Run @xterm/headless recovery oracle
         env:
           BMUX_XTERM_ORACLE: "1"
-        run: cargo test -p bmux_terminal_grid --test xterm_recovery_oracle -- --nocapture
+        run: |
+          cargo test -p bmux_terminal_grid --test xterm_recovery_oracle -- --nocapture
+          cargo test -p bmux_attach_pipeline --test xterm_resync_oracle -- --nocapture
 
       - name: Run head-to-head tmux VT differential oracle
         env:

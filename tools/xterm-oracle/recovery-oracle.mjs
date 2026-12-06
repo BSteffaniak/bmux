@@ -39,7 +39,7 @@ function captureModes(terminal) {
   };
 }
 
-function capture(terminal, viewportOnly, checkModes) {
+function capture(terminal, viewportOnly, checkModes, ignoreBufferType) {
   const buffer = terminal.buffer.active;
   const startRow = viewportOnly ? buffer.baseY : 0;
   const endRow = viewportOnly ? buffer.baseY + terminal.rows : buffer.length;
@@ -80,7 +80,7 @@ function capture(terminal, viewportOnly, checkModes) {
   return {
     cols: terminal.cols,
     rows: terminal.rows,
-    type: buffer.type,
+    type: ignoreBufferType ? null : buffer.type,
     cursorX: buffer.cursorX,
     cursorY: buffer.cursorY,
     baseY: viewportOnly ? null : buffer.baseY,
@@ -103,6 +103,7 @@ async function run(bytes, tail, vector) {
     terminal,
     Boolean(vector.viewportOnly),
     Boolean(vector.checkModes),
+    Boolean(vector.ignoreBufferType),
   );
   terminal.dispose();
   return state;
