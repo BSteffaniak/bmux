@@ -29,7 +29,7 @@ generic primitives; plugins own product-specific behavior.
   - `packages/plugin-sdk/**` — shared SDK types, identifier newtypes, typed-dispatch primitives
   - `packages/plugin/**` — host-side plugin loader, registry, and runtime traits
   - `packages/plugin-schema/**` + `packages/plugin-schema-macros/**` — BPDL codegen
-- Core architecture must provide only generic host primitives (`storage`, `log`, `recording`, `call_service`, `execute_kernel_request`). Core crates MUST NOT host domain convenience helpers — they live in each plugin as private modules or are reached through typed BPDL services.
+- Core architecture must provide only generic host primitives (`storage`, `log`, `call_service`, `execute_kernel_request`). Core crates MUST NOT host domain convenience helpers — they live in each plugin as private modules or are reached through typed BPDL services.
 - In core architecture, avoid domain-specific types/fields/events/APIs for any plugin domain.
 - Domain behavior must be implemented through plugins and generic plugin/service invoke paths (`Request::InvokeService` + typed plugin-api crates, or `ServiceCaller::execute_kernel_request` for kernel-level primitives).
 - Core defaults when plugins are missing:
@@ -64,7 +64,7 @@ For any non-doc code change, verify no forbidden domain leakage was introduced
 in core architecture:
 
 - Run content checks (or equivalent) to confirm no new core references to tabs/permissions/sessions/contexts/clients/panes domain concepts.
-- `HostRuntimeApi` must remain domain-agnostic — only `core_cli_command_run_path`, `plugin_command_run`, `storage_get`, `storage_set`, `log_write`, `recording_write_event`.
+- `HostRuntimeApi` must remain domain-agnostic — only `core_cli_command_run_path`, `plugin_command_run`, `storage_get`, `storage_set`, `log_write`.
 - Domain convenience helpers belong in plugins (as private modules) or are reached through typed BPDL services, not in `HostRuntimeApi` or any other core crate.
 - For plugin API changes, confirm no public `plugins/*-plugin-api/src/typed_client.rs`, no new concrete runtime state implementations in plugin API crates, and no public handwritten request/response envelopes where generated BPDL transport exists.
 - If any core-side domain leakage is found, treat as blocking and refactor before finishing.
@@ -163,11 +163,16 @@ touches `simulation/**`, `packages/pty/**`, `packages/local-terminal/**`,
 - `SIMULATOR_RUNS=300 SIMULATOR_VERIFY_DETERMINISM=process cargo sim local-terminal`
 
 Code the pane runtime simulation runs must stay deterministic: tasks, timers and
-`select!` through `switchy_async`, threads and locks through `switchy_thread`, clocks
-through `switchy_time`, environment reads through `switchy_env`, identifiers through
-the plugin's `ids` module, directory listings through `dir_order`, this process's own id
-through the platform layer's `files`, and process-wide state through `run_shared`.
-`cargo sim NAME --check` (`switchy_cargo`) enforces this over everything simulation NAME
+`select!` through `switchy_async`, threads and locks through `switchy_thread`,
+clocks
+through `switchy_time`, environment reads through `switchy_env`, identifiers
+through
+the plugin's `ids` module, directory listings through `dir_order`, this
+process's own id
+through the platform layer's `files`, and process-wide state through
+`run_shared`.
+`cargo sim NAME --check` (`switchy_cargo`) enforces this over everything
+simulation NAME
 links, found from its dependency graph:
 
 - Each local crate is scanned line by line, by the rules in its manifest's
@@ -185,31 +190,47 @@ links, found from its dependency graph:
 - The shared rules also forbid the platform's math library (`powf`, `exp`, `ln`, trigonometry:
   their last bits differ between systems; use `libm`), and `libc` and `extern` blocks.
 
-Before a simulation starts running a crate marked `runs = false` (or an external crate audited
-`not-run`), remove that claim so the check scans it (or audit it for real); `cargo sim NAME
---coverage` (nightly) runs NAME instrumented and fails if a line of such a crate ran.
-`cargo sim NAME --clock-reads` (nightly, `SIMULATOR_CLOCK_READS=fail`) runs NAME with a probe
-that counts real clock reads inside runs, by caller: read `switchy_time`'s clock instead, or
-allow a caller whose reads never reach a run in `xtask/src/sim_clock_reads.rs`, with why. A std lock must never be held across a switch point: simulations
+Before a simulation starts running a crate marked `runs = false` (or an external
+crate audited
+`not-run`), remove that claim so the check scans it (or audit it for real);
+`cargo sim NAME
+--coverage` (nightly) runs NAME instrumented and fails if a line of such a crate
+ran.
+`cargo sim NAME --clock-reads` (nightly, `SIMULATOR_CLOCK_READS=fail`) runs NAME
+with a probe
+that counts real clock reads inside runs, by caller: read `switchy_time`'s clock
+instead, or
+allow a caller whose reads never reach a run in `xtask/src/sim_clock_reads.rs`,
+with why. A std lock must never be held across a switch point: simulations
 poll tasks on several workers.
 
 Simulation builds (cargo run in `simulation/`, as `cargo sim` does) read
-`simulation/.cargo/config.toml`, which sends `getrandom` 0.3/0.4 (reached only through the
-cluster plugin's networking) to the run's seed, and makes `switchy_random` refuse operating-system
-entropy (native UUIDs and temporary names included); outside a run it panics. Inside a run, `switchy_env` serves
-only the host's `SIMULATOR_*` variables and the simulator's defaults (or what the simulation
+`simulation/.cargo/config.toml`, which sends `getrandom` 0.3/0.4 (reached only
+through the
+cluster plugin's networking) to the run's seed, and makes `switchy_random`
+refuse operating-system
+entropy (native UUIDs and temporary names included); outside a run it panics.
+Inside a run, `switchy_env` serves
+only the host's `SIMULATOR_*` variables and the simulator's defaults (or what
+the simulation
 `isolate`s). A thread that reaches a switchy simulator without a run context (a
-`std::thread::spawn` in simulated code, a dependency's thread pool) panics there: start
+`std::thread::spawn` in simulated code, a dependency's thread pool) panics
+there: start
 threads through `switchy_thread` or `switchy_async`. See MoosicBox's
 `packages/simvar/SIMULATABLE.md`.
 
-The `SIMULATOR_VERIFY_DETERMINISM=process` checks above replay each run alone in a fresh,
-perturbed process and compare everything it observed (schedule, processes and terminal
-output, file tree, random draws, clock); a failure names the first observation that differs,
+The `SIMULATOR_VERIFY_DETERMINISM=process` checks above replay each run alone in
+a fresh,
+perturbed process and compare everything it observed (schedule, processes and
+terminal
+output, file tree, random draws, clock); a failure names the first observation
+that differs,
 with the text around it.
 
-A fix for a bug a simulation found (a fleet, guided or explored run, or a determinism
-check) says so in its commit message's trailers, so these fixes can be listed with
+A fix for a bug a simulation found (a fleet, guided or explored run, or a
+determinism
+check) says so in its commit message's trailers, so these fixes can be listed
+with
 `git log --format='%h %s' --grep='^Found-by: simulation'`:
 
 ```text
@@ -217,16 +238,22 @@ Found-by: simulation (pane-runtime)
 Simulation-replay: SIMULATOR_SEED=... SIMULATOR_EPOCH_OFFSET=... PANE_RUNTIME_SIM_PROFILE=...
 ```
 
-Give the simulation's name, and the replay variables that reproduced it on the build it was
-found with. Add the seed to that simulation's `regression-seeds`, with a note. Fixes from
-before this convention are listed in `docs/development/simulation-found-fixes.md`.
+Give the simulation's name, and the replay variables that reproduced it on the
+build it was
+found with. Add the seed to that simulation's `regression-seeds`, with a note.
+Fixes from
+before this convention are listed in
+`docs/development/simulation-found-fixes.md`.
 
-The pane runtime plugin names an operating system only in `src/platform/` (native
+The pane runtime plugin names an operating system only in `src/platform/`
+(native
 Unix, native Windows and simulated targets, plus the host's files). Core logic
 branches on `bmux_pty::behavior()` instead of `cfg(unix)`/`cfg(windows)`, so the
-simulation (Linux, macOS or Windows personality, on any host) runs every system's
+simulation (Linux, macOS or Windows personality, on any host) runs every
+system's
 paths. A behaviour that differs between systems belongs in `switchy_pty`'s
-`Behavior` and personalities, checked by its `tests/conformance.rs` natively on each
+`Behavior` and personalities, checked by its `tests/conformance.rs` natively on
+each
 system, and in the platform layer's conformance scenarios.
 
 ## Seeing Terminal Behavior (recommended)
