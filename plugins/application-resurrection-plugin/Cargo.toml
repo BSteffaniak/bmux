@@ -22,6 +22,7 @@ switchy_log                              = { workspace = true }
 switchy_uuid                             = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]
+bmux_test_tmp = { workspace = true }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 mod readiness;
 mod scopes;
+mod sockets;
 use scopes::NestedShell;
 
 #[cfg(test)]
@@ -34,6 +35,8 @@ pub enum IdentityCheck<'a> {
 
 pub struct Host {
     root: PathBuf,
+    /// Where launch sockets are bound (see [`sockets`]).
+    sockets: PathBuf,
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
 }
 
@@ -86,15 +89,31 @@ impl State {
 }
 
 impl Host {
+    /// A host without a runtime directory: tests bind its sockets in the temporary
+    /// directory.
+    #[cfg(test)]
     pub fn new(root: PathBuf) -> Result<Self, String> {
+        Self::with_runtime(root, None)
+    }
+
+    /// A host storing checkpoints in `root` that binds launch sockets in `runtime`
+    /// (the server's runtime directory) when they fit there. Socket directories that
+    /// killed hosts left behind are removed first.
+    pub fn with_runtime(root: PathBuf, runtime: Option<&Path>) -> Result<Self, String> {
         if !root.is_absolute() {
             return Err("resurrection storage root must be absolute".into());
         }
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
+        let bases = sockets::candidates(runtime);
+        let removed = sockets::sweep(&bases, sockets::SETTLE);
+        if removed > 0 {
+            switchy_log::debug!(removed, "removed abandoned resurrection socket directories");
+        }
         Ok(Self {
             root,
+            sockets: sockets::select(&bases),
             entries: Mutex::new(BTreeMap::new()),
         })
     }
@@ -164,12 +183,8 @@ impl Host {
         let invocation = execution.committed.invocation.to_string();
         save(&file, &execution.committed)?;
         // A short private directory avoids Unix socket path length limits, including on macOS.
-        let directory =
-            switchy_fs::standard::temp_dir::TempDir::with_prefix_in("bmux-resume-", "/tmp")
-                .map_err(|e| e.to_string())?;
-        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| e.to_string())?;
-        let socket = directory.path().join("host");
+        let directory = sockets::create(&self.sockets)?;
+        let socket = directory.path().join(sockets::SOCKET);
         let listener = UnixListener::bind(&socket).map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let endpoint = format!("v1:{}", socket.display());

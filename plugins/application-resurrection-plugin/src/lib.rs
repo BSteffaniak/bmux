@@ -122,9 +122,10 @@ impl ApplicationResurrectionPlugin {
                 ));
             }
             *host = Some(
-                host::Host::new(
+                host::Host::with_runtime(
                     std::path::PathBuf::from(&context.connection.state_dir)
                         .join("application-resurrection"),
+                    Some(std::path::Path::new(&context.connection.runtime_dir)),
                 )
                 .map_err(PluginCommandError::failed)?,
             );

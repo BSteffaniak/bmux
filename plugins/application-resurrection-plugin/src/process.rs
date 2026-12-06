@@ -17,6 +17,26 @@ pub(super) struct Process {
     pub foreground: i64,
 }
 
+impl Identity {
+    /// A process identity as text, for a file another process reads back with
+    /// [`Identity::decode`].
+    pub(super) fn encode(self) -> String {
+        format!("{} {} {}", self.pid, self.start.0, self.start.1)
+    }
+
+    pub(super) fn decode(text: &str) -> Option<Self> {
+        let mut fields = text.split_ascii_whitespace().map(str::parse::<u64>);
+        let pid = u32::try_from(fields.next()?.ok()?).ok()?;
+        let start = (fields.next()?.ok()?, fields.next()?.ok()?);
+        fields.next().is_none().then_some(Self { pid, start })
+    }
+}
+
+/// This process's identity, when the platform can report it.
+pub(super) fn own() -> Option<Identity> {
+    inspect_native(std::process::id()).map(|process| process.identity)
+}
+
 pub(super) fn inspect(pid: u32) -> Result<Process, String> {
     inspect_native(pid).ok_or_else(|| format!("process identity unavailable for PID {pid}"))
 }
