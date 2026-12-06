@@ -4,10 +4,14 @@ resolver = "2"
 
 [workspace.dependencies]
 libfuzzer-sys = "0.4"
+bmux_attach_image_protocol = { path = "../packages/attach-image-protocol" }
+bmux_attach_layout_protocol = { path = "../packages/attach-layout-protocol" }
 bmux_codec = { path = "../packages/codec" }
 bmux_image = { path = "../packages/image" }
 bmux_ipc = { path = "../packages/ipc" }
+bmux_keyboard = { path = "../packages/keyboard" }
 bmux_recording_protocol = { path = "../packages/recording-protocol" }
+bmux_snapshot_protocol = { path = "../packages/snapshot-protocol" }
 bmux_terminal_grid = { path = "../packages/terminal-grid" }
 
 [package]
@@ -21,10 +25,14 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = { workspace = true }
+bmux_attach_image_protocol = { workspace = true }
+bmux_attach_layout_protocol = { workspace = true }
 bmux_codec = { workspace = true }
 bmux_image = { workspace = true, features = ["sixel", "kitty", "iterm2"] }
 bmux_ipc = { workspace = true }
+bmux_keyboard = { workspace = true, features = ["csi-u"] }
 bmux_recording_protocol = { workspace = true }
+bmux_snapshot_protocol = { workspace = true }
 bmux_terminal_grid = { workspace = true }
 
 [[bin]]
@@ -49,8 +57,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "snapshot_protocol_decoder"
+path = "fuzz_targets/snapshot_protocol_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "attach_protocol_decoder"
+path = "fuzz_targets/attach_protocol_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "image_protocol_interceptor"
 path = "fuzz_targets/image_protocol_interceptor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keyboard_protocol_decoder"
+path = "fuzz_targets/keyboard_protocol_decoder.rs"
 test = false
 doc = false
 bench = false
