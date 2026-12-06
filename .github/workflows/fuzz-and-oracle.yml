@@ -1,4 +1,4 @@
-name: Fuzz & Differential Oracle
+name: Fuzz & Differential Oracles
 
 on:
   pull_request:
@@ -9,7 +9,11 @@ on:
       - "packages/ipc/**"
       - "packages/codec/**"
       - "packages/recording-protocol/**"
+      - "packages/snapshot-protocol/**"
+      - "packages/attach-layout-protocol/**"
+      - "packages/attach-image-protocol/**"
       - "tools/xterm-oracle/**"
+      - "tools/tmux-oracle/**"
       - "fuzz/**"
       - "xtask/spec/**"
       - "xtask/src/feature_inventory.rs"
@@ -30,8 +34,8 @@ jobs:
   rust-version:
     uses: ./.github/workflows/rust-version.yml
 
-  xterm-recovery-oracle:
-    name: "@xterm/headless recovery oracle"
+  differential-oracles:
+    name: "Differential oracles (@xterm/headless + tmux + inventory)"
     runs-on: ubuntu-latest
     needs: [rust-version]
     steps:
@@ -49,14 +53,22 @@ jobs:
           cache: "npm"
           cache-dependency-path: "tools/xterm-oracle/package-lock.json"
 
+      - name: Install tmux for VT differential oracle
+        run: sudo apt-get update && sudo apt-get install -y tmux
+
       - name: Install xterm oracle dependencies
         working-directory: tools/xterm-oracle
         run: npm ci
 
-      - name: Run xterm recovery oracle
+      - name: Run @xterm/headless recovery oracle
         env:
           BMUX_XTERM_ORACLE: "1"
         run: cargo test -p bmux_terminal_grid --test xterm_recovery_oracle -- --nocapture
+
+      - name: Run head-to-head tmux VT differential oracle
+        env:
+          BMUX_TMUX_ORACLE: "1"
+        run: cargo test -p bmux_terminal_grid --test tmux_vt_oracle -- --nocapture
 
       - name: Verify feature inventory
         run: cargo xtask verify-inventory
@@ -71,7 +83,10 @@ jobs:
           - ipc_frame_decoder
           - codec_decoder
           - recording_protocol_decoder
+          - snapshot_protocol_decoder
+          - attach_protocol_decoder
           - image_protocol_interceptor
+          - keyboard_protocol_decoder
           - terminal_grid_stream
     steps:
       - uses: actions/checkout@v4
@@ -88,7 +103,9 @@ jobs:
         shell: bash
         run: |
           SECONDS_BUDGET="${{ github.event.inputs.fuzz_seconds || (github.event_name == 'schedule' && '120' || '20') }}"
-          cargo +nightly fuzz run --fuzz-dir fuzz "${{ matrix.target }}" -- -max_total_time="${SECONDS_BUDGET}"
+          CORPUS_DIR="fuzz/corpus/${{ matrix.target }}"
+          mkdir -p "${CORPUS_DIR}"
+          cargo +nightly fuzz run --fuzz-dir fuzz "${{ matrix.target }}" "${CORPUS_DIR}" -- -max_total_time="${SECONDS_BUDGET}"
 
       - name: Upload crash artifacts on failure
         if: failure()

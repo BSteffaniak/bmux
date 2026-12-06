@@ -7,7 +7,10 @@
 //! `BMUX_REGEN_WIRE_FIXTURES=1 cargo test -p bmux_ipc --test wire_fixtures`
 
 use bmux_ipc::frame::{decode_frame_exact, encode_frame};
-use bmux_ipc::{Envelope, EnvelopeKind, Event, Request, Response, ResponsePayload};
+use bmux_ipc::{
+    Envelope, EnvelopeKind, ErrorCode, ErrorResponse, Event, InvokeServiceKind, Request, Response,
+    ResponsePayload,
+};
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -58,6 +61,33 @@ fn canonical_envelopes() -> Vec<(&'static str, Envelope)> {
                 0,
                 EnvelopeKind::Event,
                 bmux_codec::to_vec(&Event::ServerStarted).expect("encode ServerStarted"),
+            ),
+        ),
+        (
+            "invoke_service_request",
+            Envelope::new(
+                4,
+                EnvelopeKind::Request,
+                bmux_codec::to_vec(&Request::InvokeService {
+                    capability: "bmux.sessions".to_owned(),
+                    kind: InvokeServiceKind::Query,
+                    interface_id: "bmux.sessions/list@1".to_owned(),
+                    operation: "list_sessions".to_owned(),
+                    payload: vec![1, 2, 3, 4],
+                })
+                .expect("encode InvokeService"),
+            ),
+        ),
+        (
+            "error_response",
+            Envelope::new(
+                4,
+                EnvelopeKind::Response,
+                bmux_codec::to_vec(&Response::Err(ErrorResponse {
+                    code: ErrorCode::NotFound,
+                    message: "not found".to_owned(),
+                }))
+                .expect("encode ErrorResponse"),
             ),
         ),
     ]
