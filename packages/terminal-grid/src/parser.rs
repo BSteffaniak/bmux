@@ -1297,6 +1297,10 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
             }
             return;
         }
+        if intermediates == b"#" && byte == b'8' {
+            self.grid.screen_alignment_pattern();
+            return;
+        }
         if !intermediates.is_empty() {
             return;
         }

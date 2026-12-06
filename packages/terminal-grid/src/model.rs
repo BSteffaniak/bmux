@@ -1897,6 +1897,22 @@ impl TerminalGrid {
         self.move_cursor_to(0, 0);
     }
 
+    /// DECALN (`ESC # 8`): fill the screen with `E` in the default style, reset the scroll
+    /// margins and home the cursor (VT510, xterm).
+    pub(crate) fn screen_alignment_pattern(&mut self) {
+        const ALIGNMENT_GLYPH: u8 = b'E';
+        let width = self.width;
+        let pattern = vec![ALIGNMENT_GLYPH; width];
+        for row in 0..self.height {
+            let row = self.active_row_mut(Self::viewport_absolute_row(row));
+            row.erase(width, StyleId::DEFAULT);
+            row.write_ascii(0, &pattern, StyleId::DEFAULT, width);
+        }
+        self.scroll_region = None;
+        self.move_cursor_to(0, 0);
+        self.bump_content_revision();
+    }
+
     pub(crate) fn set_origin_mode(&mut self, enabled: bool) {
         self.terminal_state.origin_mode = enabled;
         self.move_cursor_to(0, 0);

@@ -142,3 +142,18 @@ fn state_sequences_are_chunk_boundary_invariant_including_hydrated_pending_bytes
         assert_eq!(actual, expected, "split {split}");
     }
 }
+
+#[test]
+fn decaln_fills_the_screen_with_e_resets_margins_and_homes_the_cursor() {
+    let mut grid = stream(4, 3);
+    grid.process(b"\x1b[31mab\x1b[2;3r\x1b[3;4H\x1b#8");
+    for index in 0..3 {
+        assert_eq!(row(&grid, index), "EEEE");
+    }
+    let snapshot = grid.snapshot(0, 3);
+    assert_eq!(snapshot.cursor.row, 0);
+    assert_eq!(snapshot.cursor.col, 0);
+    assert_eq!(snapshot.scroll_region, None);
+    let fill = grid.grid().viewport_rows()[0].cells()[0].style();
+    assert_eq!(grid.grid().palette().get(fill), crate::Style::default());
+}
