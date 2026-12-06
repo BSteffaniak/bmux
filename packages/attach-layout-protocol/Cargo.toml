@@ -29,6 +29,10 @@ switchy_uuid              = { workspace = true, features = ["serde"] }
 # concrete Rust types like `bmux_scene_protocol::scene_protocol::Rect`.
 ignored = ["serde", "switchy_uuid", "bmux_plugin_sdk", "bmux_scene_protocol"]
 
+[dev-dependencies]
+bmux_test_support = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
+
 [features]
 default = []
 fail-on-warnings = [

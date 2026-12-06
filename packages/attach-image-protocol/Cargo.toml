@@ -15,6 +15,10 @@ bmux_codec = { workspace = true }
 serde      = { workspace = true, features = ["derive", "std"] }
 switchy_uuid = { workspace = true, features = ["serde"] }
 
+[dev-dependencies]
+bmux_test_support = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
+
 [features]
 default          = []
 fail-on-warnings = ["bmux_codec/fail-on-warnings"]

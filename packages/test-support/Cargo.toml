@@ -12,6 +12,9 @@ version     = { workspace = true }
 
 [dependencies]
 
+[dev-dependencies]
+bmux_test_tmp = { workspace = true }
+
 [features]
 default          = []
 fail-on-warnings = []

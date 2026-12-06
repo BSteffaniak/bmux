@@ -1,58 +1,77 @@
-//! Frozen wire-compatibility fixtures for `bmux_attach_image_protocol`.
+//! Frozen wire fixtures for attach image transport.
 //!
-//! To regenerate after an intentional wire bump, run:
-//! `BMUX_REGEN_WIRE_FIXTURES=1 cargo test -p bmux_attach_image_protocol --test wire_fixtures`
+//! The pane runtime sends image deltas (and image windows, the same
+//! [`AttachPaneImage`] encoding) to attach clients as JSON: `serde_json::to_vec`
+//! in the pane runtime plugin, `serde_json::from_slice::<Vec<AttachPaneImageDelta>>`
+//! in the clients. The stored binary form of [`AttachPaneImage`] is covered by
+//! the recording protocol's display track fixtures.
+//!
+//! Regenerate after an intended wire change with
+//! `BMUX_BLESS=1 cargo nextest run -p bmux_attach_image_protocol --test wire_fixtures`.
 
-use bmux_attach_image_protocol::{AttachImageProtocol, AttachPaneImage, CompressionId};
-use std::env;
-use std::fs;
-use std::path::PathBuf;
+use bmux_attach_image_protocol::{
+    AttachImageProtocol, AttachPaneImage, AttachPaneImageDelta, CompressionId,
+};
+use bmux_test_support::wire_fixture::{self, WireCodec};
+use std::path::Path;
 use std::sync::Arc;
+use switchy_uuid::Uuid;
 
-fn fixtures_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("wire_fixtures")
-}
+type Deltas = Vec<AttachPaneImageDelta>;
 
-#[test]
-fn attach_image_protocol_wire_fixtures_match_frozen_bytes() {
-    let dir = fixtures_dir();
-    fs::create_dir_all(&dir).expect("create wire_fixtures directory");
-    let regen = env::var("BMUX_REGEN_WIRE_FIXTURES").is_ok_and(|v| v != "0");
+const CODEC: WireCodec<Deltas> = WireCodec {
+    extension: "json",
+    encode: |deltas| serde_json::to_vec(deltas).expect("encode image deltas"),
+    decode: |bytes| serde_json::from_slice(bytes).map_err(|err| err.to_string()),
+};
 
-    let image = AttachPaneImage {
-        id: 42,
-        protocol: AttachImageProtocol::KittyGraphics,
+fn image(id: u64, protocol: AttachImageProtocol, compression: CompressionId) -> AttachPaneImage {
+    AttachPaneImage {
+        id,
+        protocol,
         raw_data: Arc::from(&b"f=100,a=T;AAAA"[..]),
-        compression: CompressionId::None,
+        compression,
         position_row: 1,
         position_col: 2,
         cell_rows: 4,
         cell_cols: 8,
         pixel_width: 64,
-        pixel_height: 64,
-    };
-
-    let encoded = bmux_codec::to_vec(&image).expect("encode AttachPaneImage");
-    let path = dir.join("attach_pane_image_v1.bin");
-
-    if regen {
-        fs::write(&path, &encoded).expect("write wire fixture");
-        return;
+        pixel_height: 32,
     }
+}
 
-    let frozen = fs::read(&path).unwrap_or_else(|err| {
-        panic!(
-            "missing wire fixture {} ({err}); run with BMUX_REGEN_WIRE_FIXTURES=1",
-            path.display()
-        )
-    });
-    let decoded: AttachPaneImage =
-        bmux_codec::from_bytes(&frozen).expect("decode frozen AttachPaneImage");
-    assert_eq!(decoded, image);
-    assert_eq!(
-        encoded, frozen,
-        "encoded AttachPaneImage drifted from frozen wire fixture"
+fn fixtures() -> Vec<(&'static str, Deltas)> {
+    vec![
+        (
+            "image_deltas",
+            vec![
+                AttachPaneImageDelta {
+                    pane_id: Uuid::from_u128(1),
+                    added: vec![
+                        image(1, AttachImageProtocol::Sixel, CompressionId::None),
+                        image(2, AttachImageProtocol::KittyGraphics, CompressionId::Zstd),
+                        image(3, AttachImageProtocol::ITerm2, CompressionId::Lz4),
+                    ],
+                    removed: Vec::new(),
+                    sequence: 1,
+                },
+                AttachPaneImageDelta {
+                    pane_id: Uuid::from_u128(2),
+                    added: Vec::new(),
+                    removed: vec![1, 3],
+                    sequence: 7,
+                },
+            ],
+        ),
+        ("image_deltas_empty", Vec::new()),
+    ]
+}
+
+#[test]
+fn image_deltas_match_frozen_fixtures() {
+    wire_fixture::verify(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/wire_fixtures"),
+        &CODEC,
+        &fixtures(),
     );
 }
