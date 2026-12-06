@@ -109,6 +109,8 @@ async function run(bytes, tail, vector) {
   return state;
 }
 
+let failures = 0;
+
 for (const vector of input.vectors) {
   const expected = await run(vector.initial, vector.tail, vector);
   const actual = await run(
@@ -117,7 +119,9 @@ for (const vector of input.vectors) {
     vector,
   );
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    failures += 1;
     process.stderr.write(`${vector.name}: xterm.js state mismatch\n`);
+    process.stderr.write(`input=${JSON.stringify(Buffer.from(vector.initial).toString('latin1'))}\n`);
     const summarize = (state) => ({
       type: state.type,
       cursorX: state.cursorX,
@@ -144,8 +148,12 @@ for (const vector of input.vectors) {
         }
       }
     }
-    process.exit(1);
   }
+}
+
+if (failures > 0) {
+  process.stderr.write(`xterm-recovery-oracle=FAIL failures=${failures}/${input.vectors.length}\n`);
+  process.exit(1);
 }
 
 process.stdout.write(`xterm-recovery-oracle=ok vectors=${input.vectors.length}\n`);
