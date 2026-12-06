@@ -222,6 +222,21 @@ impl TcpStream {
         Self::connect_via(Route::current()?, &addr.host_addr()).await
     }
 
+    /// [`super::linked::net::connect`]: the image's own runtime when bundled,
+    /// the host (checked against the declared host IO) when dynamic.
+    pub(crate) async fn connect_linked(addr: &str) -> io::Result<Self> {
+        #[cfg(not(bmux_plugin_dylib))]
+        {
+            Ok(Self {
+                inner: Stream::Tcp(switchy_async::net::TcpStream::connect(addr).await?),
+            })
+        }
+        #[cfg(bmux_plugin_dylib)]
+        {
+            Self::connect_via(Route::current()?, addr).await
+        }
+    }
+
     pub(crate) async fn connect_via(route: Route, addr: &str) -> io::Result<Self> {
         let inner = match route {
             #[cfg(not(bmux_plugin_dylib))]
@@ -292,6 +307,21 @@ impl TcpListener {
     /// Undeclared use, resolution or bind failures.
     pub async fn bind(addr: impl HostAddr) -> io::Result<Self> {
         Self::bind_via(Route::current()?, &addr.host_addr()).await
+    }
+
+    /// [`super::linked::net::bind`]: the image's own runtime when bundled,
+    /// the host (checked against the declared host IO) when dynamic.
+    pub(crate) async fn bind_linked(addr: &str) -> io::Result<Self> {
+        #[cfg(not(bmux_plugin_dylib))]
+        {
+            Ok(Self {
+                inner: Listener::Tcp(switchy_async::net::TcpListener::bind(addr).await?),
+            })
+        }
+        #[cfg(bmux_plugin_dylib)]
+        {
+            Self::bind_via(Route::current()?, addr).await
+        }
     }
 
     pub(crate) async fn bind_via(route: Route, addr: &str) -> io::Result<Self> {

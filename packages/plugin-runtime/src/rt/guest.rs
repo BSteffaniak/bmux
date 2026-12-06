@@ -190,7 +190,7 @@ impl Client {
         let table = self.table;
         JoinHandle::remote(
             slot,
-            Some(Box::new(move || unsafe {
+            Some(Arc::new(move || unsafe {
                 (table.task_abort)(table.host, id)
             })),
         )

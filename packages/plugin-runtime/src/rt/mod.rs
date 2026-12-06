@@ -29,6 +29,7 @@ pub mod host;
 mod host_io;
 pub use host_io::HostDuplex;
 pub mod io;
+pub mod linked;
 pub mod net;
 pub mod process;
 #[cfg(feature = "quic")]
@@ -48,7 +49,7 @@ pub use scope::{ScopeGuard, current_instance, enter_instance};
 #[cfg(bmux_plugin_dylib)]
 pub(crate) use task::spawn_owned_named;
 pub use task::{
-    JoinError, JoinHandle, spawn, spawn_blocking, spawn_blocking_for_operation,
+    AbortHandle, JoinError, JoinHandle, spawn, spawn_blocking, spawn_blocking_for_operation,
     spawn_blocking_named, spawn_named, yield_now,
 };
 
@@ -133,6 +134,8 @@ pub const fn is_dynamic_build() -> bool {
 
 #[cfg(test)]
 mod io_tests;
+#[cfg(test)]
+mod linked_tests;
 #[cfg(all(test, feature = "quic"))]
 mod quic_tests;
 #[cfg(test)]

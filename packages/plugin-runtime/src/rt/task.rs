@@ -49,7 +49,7 @@ impl JoinError {
         matches!(self.0, JoinErrorKind::Closed)
     }
     #[cfg(not(bmux_plugin_dylib))]
-    fn from_tokio(error: &switchy_async::task::JoinError) -> Self {
+    pub(crate) fn from_tokio(error: &switchy_async::task::JoinError) -> Self {
         if error.is_cancelled() {
             Self::cancelled()
         } else {
@@ -153,7 +153,7 @@ enum Inner<T> {
     Tokio(switchy_async::task::JoinHandle<T>),
     Remote {
         slot: Arc<Slot<T>>,
-        abort: Option<Box<dyn Fn() + Send + Sync>>,
+        abort: Option<Arc<dyn Fn() + Send + Sync>>,
     },
     Failed(Option<JoinError>),
 }
@@ -174,7 +174,7 @@ impl<T> JoinHandle<T> {
     pub(crate) const fn tokio(handle: switchy_async::task::JoinHandle<T>) -> Self {
         Self(Inner::Tokio(handle))
     }
-    pub(crate) fn remote(slot: Arc<Slot<T>>, abort: Option<Box<dyn Fn() + Send + Sync>>) -> Self {
+    pub(crate) fn remote(slot: Arc<Slot<T>>, abort: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         Self(Inner::Remote { slot, abort })
     }
     pub(crate) const fn failed(error: JoinError) -> Self {
@@ -199,6 +199,76 @@ impl<T> JoinHandle<T> {
             Inner::Remote { slot, .. } => slot.is_done(),
             Inner::Failed(_) => true,
         }
+    }
+}
+#[derive(Clone)]
+enum AbortInner {
+    #[cfg(not(bmux_plugin_dylib))]
+    Tokio(switchy_async::task::AbortHandle),
+    Remote {
+        abort: Option<Arc<dyn Fn() + Send + Sync>>,
+        finished: Arc<dyn Fn() -> bool + Send + Sync>,
+    },
+}
+
+/// Cancels one task ([`JoinHandle::abort_handle`]); cloneable and detached
+/// from the task's result.
+#[derive(Clone)]
+pub struct AbortHandle(AbortInner);
+impl AbortHandle {
+    #[cfg(not(bmux_plugin_dylib))]
+    pub(crate) const fn tokio(handle: switchy_async::task::AbortHandle) -> Self {
+        Self(AbortInner::Tokio(handle))
+    }
+    /// Request cancellation, as [`JoinHandle::abort`] does.
+    pub fn abort(&self) {
+        match &self.0 {
+            #[cfg(not(bmux_plugin_dylib))]
+            AbortInner::Tokio(handle) => handle.abort(),
+            AbortInner::Remote {
+                abort: Some(abort), ..
+            } => abort(),
+            AbortInner::Remote { abort: None, .. } => {}
+        }
+    }
+    /// Whether the task has finished (with a value, a panic or by abort).
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        match &self.0 {
+            #[cfg(not(bmux_plugin_dylib))]
+            AbortInner::Tokio(handle) => handle.is_finished(),
+            AbortInner::Remote { finished, .. } => finished(),
+        }
+    }
+}
+impl fmt::Debug for AbortHandle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AbortHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T: Send + 'static> JoinHandle<T> {
+    /// A handle that cancels this task without owning its result, for a
+    /// caller that keeps the join handle elsewhere (in a set, say).
+    #[must_use]
+    pub fn abort_handle(&self) -> AbortHandle {
+        AbortHandle(match &self.0 {
+            #[cfg(not(bmux_plugin_dylib))]
+            Inner::Tokio(handle) => AbortInner::Tokio(handle.abort_handle()),
+            Inner::Remote { slot, abort } => {
+                let slot = Arc::clone(slot);
+                AbortInner::Remote {
+                    abort: abort.clone(),
+                    finished: Arc::new(move || slot.is_done()),
+                }
+            }
+            Inner::Failed(_) => AbortInner::Remote {
+                abort: None,
+                finished: Arc::new(|| true),
+            },
+        })
     }
 }
 impl<T> Future for JoinHandle<T> {
