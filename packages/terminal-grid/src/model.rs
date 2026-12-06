@@ -1674,6 +1674,8 @@ impl TerminalGrid {
         self.viewport_scroll = ViewportScroll::Unknown;
         self.log_reset();
         let same_width = self.width == width;
+        let widened = width > self.width;
+        let pending_wrap = self.pending_wrap;
         let main_cursor = match self.mode {
             GridMode::Main => self.cursor,
             GridMode::Alternate => self.saved_cursor,
@@ -1706,6 +1708,16 @@ impl TerminalGrid {
         }
         self.cursor = clamp_cursor_to_dimensions(self.cursor, width, height);
         self.saved_cursor = clamp_cursor_to_dimensions(self.saved_cursor, width, height);
+        // A pending wrap keeps the cursor on the character it logically follows. Once widening
+        // gives that position a column, the cursor moves onto it, so the next character lands
+        // after that one instead of overwriting it.
+        if pending_wrap && widened {
+            if self.cursor.col + 1 < width {
+                self.cursor.col += 1;
+            } else {
+                self.pending_wrap = true;
+            }
+        }
         if let Some(stops) = &mut self.terminal_state.tab_stops {
             stops.retain(|&col| usize::from(col) < width);
         }

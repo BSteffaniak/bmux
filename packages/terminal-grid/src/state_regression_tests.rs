@@ -177,3 +177,15 @@ fn erasing_to_the_end_of_a_wrapped_row_ends_its_wrap() {
         assert_eq!(grid.grid().viewport_rows()[0].wrapped(), wrapped, "{erase:?}");
     }
 }
+
+#[test]
+fn widening_with_a_pending_wrap_prints_after_the_last_character() {
+    for setup in [&b""[..], b"\x1b[?1049h"] {
+        let mut grid = stream(4, 2);
+        grid.process(setup);
+        grid.process(b"abcd");
+        grid.resize(6, 2).unwrap();
+        grid.process(b"e");
+        assert_eq!(row(&grid, 0), "abcde ", "{setup:?}");
+    }
+}
