@@ -1882,15 +1882,27 @@ impl TerminalGrid {
 
     /// Soft terminal reset (DECSTR, `CSI ! p`): mouse tracking and encodings, cursor and keypad
     /// modes and bracketed paste return to their defaults. Pointer shapes are kept.
-    pub(crate) fn soft_reset_input_modes(&mut self) {
-        let reset = ProtocolState {
+    /// DECSTR (`CSI ! p`), as xterm does it: input modes, DEC modes, margins, rendition,
+    /// character sets and the saved cursor return to their power-on defaults; the screen, the
+    /// cursor's position, tab stops and the pointer shape stay.
+    pub(crate) fn soft_reset(&mut self) {
+        self.protocol = ProtocolState {
             pointer_shapes: self.protocol.pointer_shapes,
             ..ProtocolState::default()
         };
-        if self.protocol != reset {
-            self.protocol = reset;
-            self.bump_revision();
-        }
+        self.terminal_state = TerminalStateSnapshot {
+            tab_stops: self.terminal_state.tab_stops.take(),
+            ..TerminalStateSnapshot::default()
+        };
+        self.cursor.visible = true;
+        self.autowrap = true;
+        self.scroll_region = None;
+        self.current_style = Style::default();
+        self.characters = crate::CharacterState::default();
+        self.saved_cursor = Cursor::default();
+        self.saved_characters = crate::CharacterState::default();
+        self.saved_pending_wrap = false;
+        self.bump_revision();
     }
 
     pub(crate) fn set_bracketed_paste(&mut self, enabled: bool) {

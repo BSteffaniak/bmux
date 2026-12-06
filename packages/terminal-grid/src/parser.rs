@@ -1133,9 +1133,7 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
     )]
     fn apply_csi(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
         if !ignore && is_soft_reset(params, intermediates, action) {
-            self.grid.soft_reset_input_modes();
-            // DECSTR also returns the rendition to normal (VT510, xterm).
-            self.grid.set_graphic_rendition(&[0]);
+            self.grid.soft_reset();
             return;
         }
         if ignore
@@ -2716,14 +2714,38 @@ mod tests {
         assert!(stream.grid().revision() > revision);
     }
 
+    /// DECSTR also returns DEC modes, margins, rendition, character sets and the saved cursor
+    /// to their defaults, keeping the screen, the cursor's position and tab stops.
     #[test]
-    fn soft_reset_returns_the_rendition_to_normal() {
-        let mut stream = TerminalGridStream::new(10, 2, GridLimits::default()).unwrap();
-        stream.process(b"\x1b[1;4;31mA\x1b[!pB");
-        let row = &stream.grid().viewport_rows()[0];
-        let palette = stream.grid().palette();
-        assert!(palette.get(row.cells()[0].style()).bold);
-        assert_eq!(palette.get(row.cells()[1].style()), crate::Style::default());
+    fn soft_reset_returns_terminal_modes_to_defaults() {
+        let mut grid = TerminalGrid::new(10, 6, GridLimits::default()).unwrap();
+        grid.process(b"\x1b[3g\x1b[1;5H\x1bH\x1b[2;4r\x1b[?6h\x1b[4h\x1b[?7l\x1b[?25l");
+        grid.process(b"\x1b[31m\x1b(0\x1b[2;3H\x1b7x\x1b[!p");
+        let reset = grid.snapshot(0, 6);
+        let fresh = TerminalGrid::new(10, 6, GridLimits::default())
+            .unwrap()
+            .snapshot(0, 6);
+        assert_eq!(
+            (reset.cursor.row, reset.cursor.col, reset.cursor.visible),
+            (2, 3, true)
+        );
+        // Placed in origin mode, drawn in DEC line drawing (`x` is a vertical line).
+        assert_eq!(row_text(&grid.viewport_rows()[2]), "  │");
+        assert_eq!(
+            reset.terminal_state,
+            crate::TerminalStateSnapshot {
+                tab_stops: Some(vec![4]),
+                ..fresh.terminal_state.clone()
+            }
+        );
+        assert_eq!(
+            (reset.saved_cursor, reset.saved_characters, reset.characters),
+            (fresh.saved_cursor, fresh.saved_characters, fresh.characters)
+        );
+        assert_eq!(
+            (reset.current_style, reset.autowrap, reset.scroll_region),
+            (fresh.current_style, fresh.autowrap, fresh.scroll_region)
+        );
     }
 
     #[test]
