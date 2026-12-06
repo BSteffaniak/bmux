@@ -1,346 +1,365 @@
-//! Deterministic adversarial fuzzer for `TerminalGridStream`, `TerminalGrid`,
-//! and `TerminalProtocolTracker`.
+//! Seeded adversarial streams through `TerminalGridStream`, `TerminalGrid` and
+//! `TerminalProtocolTracker`.
 //!
-//! Goal: catch panics, unbounded memory growth, cursor out-of-bounds bugs,
-//! and quadratic hangs in VT/ANSI parsing, UTF-8/wide-char handling, and
-//! resize/reflow. Uses a deterministic `XorShift64` PRNG so every failure
-//! prints the exact seed that reproduces it without requiring nightly or
-//! `cargo-fuzz`.
+//! Each seed generates a stream of hostile VT/ANSI, UTF-8 and wide-character
+//! input and feeds it in random chunks with random resizes, checking the
+//! grid's invariants after every step; an ignored test also requires every
+//! step's snapshot to hydrate into an identical stream that stays identical
+//! on the next input (it does not yet). A failure names its seed;
+//! replay it with `BMUX_TEST_SEED=<seed>`, or widen the run with
+//! `BMUX_TEST_SEEDS=<count>` (see `bmux_test_support::rng::seeds`).
 
 use bmux_terminal_grid::{
-    GridLimits, TerminalGridStream, TerminalProtocolTracker, content_text,
+    GridLimits, GridSnapshot, TerminalGridStream, TerminalProtocolTracker, content_text,
     full_screen_repaint_bytes, visible_text,
 };
-use std::fmt::Write as _;
-use std::time::{Duration, Instant};
+use bmux_test_support::rng::{XorShift64, seeds};
 
-struct XorShift64(u64);
+const LIMITS: GridLimits = GridLimits {
+    scrollback_rows: 256,
+};
+/// Initial and resized sizes are drawn from `1..=MAX_*`.
+const MAX_WIDTH: usize = 132;
+const MAX_HEIGHT: usize = 48;
+/// Generated sequences per seed.
+const OPS_PER_SEED: usize = 200;
+/// Chunks are `1..=MAX_CHUNK` bytes, so sequences split across chunks.
+const MAX_CHUNK: usize = 36;
+/// About one chunk in this many is followed by a resize.
+const RESIZE_ONE_IN: u64 = 12;
+const DEFAULT_SEEDS: u64 = 96;
+/// Retained history is capped in completed logical lines; the line still
+/// being written above the screen (unfinished, wrapped) is held besides them.
+const OPEN_HISTORY_LINES: usize = 1;
 
-impl XorShift64 {
-    const fn new(seed: u64) -> Self {
-        Self(if seed == 0 {
-            0xdead_beef_cafe_babe
-        } else {
-            seed
-        })
-    }
+/// CSI finals the parameter chaos ends with.
+const CSI_FINALS: &[u8] = b"ABCDEFGHJKLMPSTXZ@bdfghlmnsur";
+/// Private modes worth toggling, plus one no terminal knows.
+const PRIVATE_MODES: &[u32] = &[
+    1, 6, 7, 25, 47, 1000, 1002, 1003, 1004, 1005, 1006, 1047, 1048, 1049, 2004, 2026, 2031,
+    999_999,
+];
+const SGR_CHAOS: &[&[u8]] = &[
+    b"\x1b[m",
+    b"\x1b[0;1;2;3;4;5;7;8;9m",
+    b"\x1b[4:0m",
+    b"\x1b[4:3;58:2::255:128:0m",
+    b"\x1b[38;2;255;0;128;48;5;200m",
+    b"\x1b[38;2;999m",
+    b"\x1b[38:2:0:10:20:30:40:50m",
+    b"\x1b[48;5;999999m",
+    b"\x1b[38;5m",
+    b"\x1b[;;;1;;;m",
+];
+const TEXT_TOKENS: &[&str] = &[
+    "a",
+    "hello world ",
+    "\r\n",
+    "\n",
+    "\t",
+    "\x08",
+    "\x07",
+    "表",
+    "漢字テスト",
+    "e\u{0301}",
+    "\u{2764}\u{fe0f}",
+    "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}",
+    "\u{1f44d}\u{1f3fd}",
+];
+const INVALID_UTF8: &[u8] = b"\xff\xfe\x80\xc0\xaf";
 
-    const fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
-
-    #[allow(clippy::cast_possible_truncation)]
-    const fn next_u32(&mut self) -> u32 {
-        self.next_u64() as u32
-    }
-
-    fn pick<T: Copy>(&mut self, slice: &[T]) -> T {
-        let index = (self.next_u32() as usize) % slice.len();
-        slice[index]
-    }
-
-    fn range(&mut self, lo: usize, hi_exclusive: usize) -> usize {
-        if hi_exclusive <= lo {
-            return lo;
-        }
-        lo + (self.next_u32() as usize) % (hi_exclusive - lo)
-    }
+fn push_number(out: &mut Vec<u8>, value: impl std::fmt::Display) {
+    out.extend_from_slice(value.to_string().as_bytes());
 }
 
 fn push_csi_big_params(rng: &mut XorShift64, out: &mut Vec<u8>) {
+    const MAX_PARAMS: usize = 32;
     out.extend_from_slice(b"\x1b[");
-    let n_params = rng.range(1, 32);
-    for i in 0..n_params {
+    for i in 0..rng.range(1, MAX_PARAMS) {
         if i > 0 {
-            out.push(if rng.next_u32().is_multiple_of(5) {
-                b':'
-            } else {
-                b';'
-            });
+            out.push(if rng.chance(1, 5) { b':' } else { b';' });
         }
-        let value: i64 = match rng.next_u32() % 6 {
-            0 => 0,
-            1 => 1,
-            2 => 9_999_999,
-            3 => i64::from(i32::MAX),
-            4 => 65_535,
-            _ => i64::from(rng.next_u32() % 1_000_000),
-        };
-        let mut num = String::new();
-        let _ = write!(num, "{value}");
-        out.extend_from_slice(num.as_bytes());
+        let edge_values = [0, 1, 65_535, 9_999_999, i64::from(i32::MAX)];
+        if rng.chance(1, 2) {
+            push_number(out, rng.pick(&edge_values));
+        } else {
+            push_number(out, rng.range(0, 1_000_000));
+        }
     }
-    let final_byte = rng.pick(b"ABCDEFGHJKLMPSTXZ@bdfghlmnsur");
-    out.push(final_byte);
+    out.push(*rng.pick(CSI_FINALS));
 }
 
 fn push_csi_private_modes(rng: &mut XorShift64, out: &mut Vec<u8>) {
     out.extend_from_slice(b"\x1b[?");
-    let modes: &[u32] = &[
-        1, 6, 7, 25, 47, 1000, 1002, 1003, 1004, 1005, 1006, 1047, 1048, 1049, 2004, 2026, 2031,
-        999_999,
-    ];
-    let count = rng.range(1, 5);
-    for i in 0..count {
+    for i in 0..rng.range(1, 5) {
         if i > 0 {
             out.push(b';');
         }
-        let mode = rng.pick(modes);
-        let mut num = String::new();
-        let _ = write!(num, "{mode}");
-        out.extend_from_slice(num.as_bytes());
+        push_number(out, rng.pick(PRIVATE_MODES));
     }
-    out.push(rng.pick(b"hl"));
+    out.push(*rng.pick(b"hl"));
 }
 
-fn push_sgr_chaos(rng: &mut XorShift64, out: &mut Vec<u8>) {
-    let variants: &[&[u8]] = &[
-        b"\x1b[m",
-        b"\x1b[0;1;2;3;4;5;7;8;9m",
-        b"\x1b[4:0m",
-        b"\x1b[4:3;58:2::255:128:0m",
-        b"\x1b[38;2;255;0;128;48;5;200m",
-        b"\x1b[38;2;999m",
-        b"\x1b[38:2:0:10:20:30:40:50m",
-        b"\x1b[48;5;999999m",
-        b"\x1b[38;5m",
-        b"\x1b[;;;1;;;m",
-    ];
-    out.extend_from_slice(rng.pick(variants));
+fn push_random_bytes(rng: &mut XorShift64, out: &mut Vec<u8>, max: usize) {
+    let len = rng.range(0, max);
+    out.extend(rng.bytes(len));
+}
+
+fn push_string_terminator(rng: &mut XorShift64, out: &mut Vec<u8>) {
+    out.extend_from_slice(if rng.chance(1, 2) { b"\x07" } else { b"\x1b\\" });
 }
 
 fn push_osc_chaos(rng: &mut XorShift64, out: &mut Vec<u8>) {
-    match rng.next_u32() % 5 {
+    match rng.range(0, 5) {
         0 => {
-            // OSC 8 hyperlink with large/weird URI
             out.extend_from_slice(b"\x1b]8;id=fuzz;");
-            let len = rng.range(0, 256);
-            for _ in 0..len {
-                out.push(rng.pick(b"abcdef:/?&=_%0123456789\x7f"));
+            for _ in 0..rng.range(0, 256) {
+                out.push(*rng.pick(b"abcdef:/?&=_%0123456789\x7f"));
             }
-            out.extend_from_slice(if rng.next_u32().is_multiple_of(2) {
-                b"\x07"
-            } else {
-                b"\x1b\\"
-            });
+            push_string_terminator(rng, out);
         }
         1 => {
-            // OSC 0/2 title
             out.extend_from_slice(b"\x1b]2;title-");
-            let len = rng.range(0, 64);
-            for _ in 0..len {
-                out.push(rng.pick(b"abcXYZ0123 \t"));
+            for _ in 0..rng.range(0, 64) {
+                out.push(*rng.pick(b"abcXYZ0123 \t"));
             }
-            out.push(0x07);
+            push_string_terminator(rng, out);
         }
-        2 => {
-            // Unterminated OSC followed by ESC
-            out.extend_from_slice(b"\x1b]52;c;AAAA\x1b[H");
-        }
-        3 => {
-            // OSC 22 pointer shape
-            out.extend_from_slice(b"\x1b]22;pointer\x1b\\");
-        }
+        // Unterminated OSC cut short by the next sequence.
+        2 => out.extend_from_slice(b"\x1b]52;c;AAAA\x1b[H"),
+        3 => out.extend_from_slice(b"\x1b]22;pointer\x1b\\"),
         _ => {
-            // Garbage OSC
             out.extend_from_slice(b"\x1b]99999;");
-            let len = rng.range(0, 128);
-            for _ in 0..len {
-                #[allow(clippy::cast_possible_truncation)]
-                out.push(rng.next_u32() as u8);
-            }
+            push_random_bytes(rng, out, 128);
             out.extend_from_slice(b"\x1b\\");
         }
     }
 }
 
 fn push_dcs_apc_chaos(rng: &mut XorShift64, out: &mut Vec<u8>) {
-    match rng.next_u32() % 4 {
-        0 => {
-            out.extend_from_slice(b"\x1bPq#0;2;0;0;0#0!10~\x1b\\");
-        }
-        1 => {
-            out.extend_from_slice(b"\x1b_Gf=100,a=T;AAAA\x1b\\");
-        }
-        2 => {
-            // Unterminated DCS with embedded ESC
-            out.extend_from_slice(b"\x1bP+q544e\x1bXignored");
-        }
+    match rng.range(0, 4) {
+        0 => out.extend_from_slice(b"\x1bPq#0;2;0;0;0#0!10~\x1b\\"),
+        1 => out.extend_from_slice(b"\x1b_Gf=100,a=T;AAAA\x1b\\"),
+        // Unterminated DCS with an embedded ESC.
+        2 => out.extend_from_slice(b"\x1bP+q544e\x1bXignored"),
         _ => {
-            // Oversized APC burst
             out.extend_from_slice(b"\x1b_G");
             let len = rng.range(16, 1024);
             out.resize(out.len() + len, b'A');
-            if rng.next_u32().is_multiple_of(2) {
+            if rng.chance(1, 2) {
                 out.extend_from_slice(b"\x1b\\");
             }
         }
     }
 }
 
-fn push_unicode_and_text(rng: &mut XorShift64, out: &mut Vec<u8>) {
-    let tokens: &[&[u8]] = &[
-        b"a",
-        b"hello world ",
-        b"\r\n",
-        b"\n",
-        b"\t",
-        b"\x08",
-        b"\x07",
-        "表".as_bytes(),
-        "漢字テスト".as_bytes(),
-        "e\u{0301}".as_bytes(),
-        "\u{2764}\u{fe0f}".as_bytes(),
-        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}".as_bytes(),
-        "\u{1f44d}\u{1f3fd}".as_bytes(),
-        b"\xff\xfe\x80\xc0\xaf",
-    ];
-    let count = rng.range(1, 8);
-    for _ in 0..count {
-        out.extend_from_slice(rng.pick(tokens));
+fn push_text(rng: &mut XorShift64, out: &mut Vec<u8>) {
+    for _ in 0..rng.range(1, 8) {
+        if rng.chance(1, 16) {
+            out.extend_from_slice(INVALID_UTF8);
+        } else {
+            out.extend_from_slice(rng.pick(TEXT_TOKENS).as_bytes());
+        }
     }
 }
 
 fn generate_stream(rng: &mut XorShift64, ops: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(ops * 16);
+    let mut out = Vec::new();
     for _ in 0..ops {
-        match rng.next_u32() % 8 {
+        match rng.range(0, 8) {
             0 => push_csi_big_params(rng, &mut out),
             1 => push_csi_private_modes(rng, &mut out),
-            2 => push_sgr_chaos(rng, &mut out),
+            2 => out.extend_from_slice(rng.pick(SGR_CHAOS)),
             3 => push_osc_chaos(rng, &mut out),
             4 => push_dcs_apc_chaos(rng, &mut out),
-            5 | 6 => push_unicode_and_text(rng, &mut out),
-            _ => {
-                // Random raw bytes including C0/C1/ESC
-                let len = rng.range(1, 12);
-                for _ in 0..len {
-                    #[allow(clippy::cast_possible_truncation)]
-                    out.push(rng.next_u32() as u8);
-                }
-            }
+            5 | 6 => push_text(rng, &mut out),
+            _ => push_random_bytes(rng, &mut out, 12),
         }
     }
     out
 }
 
-fn assert_grid_invariants(stream: &mut TerminalGridStream, seed: u64, scrollback_limit: usize) {
-    let grid = stream.grid_mut();
-    let width = grid.width();
-    let height = grid.height();
+fn dimension(rng: &mut XorShift64, max: usize) -> u16 {
+    u16::try_from(rng.range(1, max + 1)).expect("dimension fits u16")
+}
+
+/// Everything the stream retains, scrollback included.
+fn capture(stream: &TerminalGridStream) -> GridSnapshot {
+    stream.snapshot(0, stream.grid().main_row_count())
+}
+
+/// A capture without its revision counters, which count processing steps and
+/// so differ between streams fed the same bytes in different chunks.
+fn semantic(stream: &TerminalGridStream) -> GridSnapshot {
+    let mut snapshot = capture(stream);
+    snapshot.revision = 0;
+    snapshot.content_revision = 0;
+    snapshot
+}
+
+fn assert_invariants(
+    stream: &TerminalGridStream,
+    tracker: &TerminalProtocolTracker,
+    context: &str,
+) {
+    let grid = stream.grid();
     let cursor = grid.cursor();
     assert!(
-        cursor.col <= width,
-        "seed={seed}: cursor col {} exceeded width {width}",
-        cursor.col
+        cursor.col <= grid.width(),
+        "{context}: cursor col {} past width {}",
+        cursor.col,
+        grid.width()
     );
     assert!(
-        cursor.row < height,
-        "seed={seed}: cursor row {} exceeded height {height}",
-        cursor.row
+        cursor.row < grid.height(),
+        "{context}: cursor row {} past height {}",
+        cursor.row,
+        grid.height()
     );
     assert!(
-        grid.scrollback_rows_hint() <= scrollback_limit + height + 64,
-        "seed={seed}: scrollback_rows_hint {} wildly exceeded limit {scrollback_limit}",
-        grid.scrollback_rows_hint()
+        grid.history_line_count() <= LIMITS.scrollback_rows + OPEN_HISTORY_LINES,
+        "{context}: {} history lines retained past the {} line limit",
+        grid.history_line_count(),
+        LIMITS.scrollback_rows
     );
-    let _ = visible_text(grid, 0, height);
-    let _ = content_text(grid);
-    let _ = full_screen_repaint_bytes(grid);
-    let snap = stream.snapshot(0, height);
-    let _hydrated = TerminalGridStream::from_snapshot(
-        &snap,
-        GridLimits {
-            scrollback_rows: scrollback_limit,
-        },
-    )
-    .expect("snapshot round-trip must succeed");
+    assert_eq!(
+        grid.protocol_state(),
+        tracker.protocol_state(),
+        "{context}: grid and tracker disagree on protocol state"
+    );
 }
 
-#[test]
-fn fuzz_terminal_grid_ansi_and_reflow_no_panic_or_hang() {
-    const SEEDS: u64 = 64;
-    const SCROLLBACK_LIMIT: usize = 256;
-    let started = Instant::now();
+/// Hydrate a stream from `snapshot`.
+fn hydrate(snapshot: &GridSnapshot, context: &str) -> TerminalGridStream {
+    TerminalGridStream::from_snapshot(snapshot, LIMITS)
+        .unwrap_or_else(|err| panic!("{context}: snapshot does not hydrate: {err}"))
+}
 
-    for seed in 1..=SEEDS {
-        let mut rng = XorShift64::new(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        #[allow(clippy::cast_possible_truncation)]
-        let init_w = rng.range(1, 120) as u16;
-        #[allow(clippy::cast_possible_truncation)]
-        let init_h = rng.range(1, 40) as u16;
+/// One step of a seed's run, for checks beyond the invariants.
+struct Step<'a> {
+    context: &'a str,
+    /// The live stream's capture before the chunk.
+    before: &'a GridSnapshot,
+    /// A stream hydrated from `before`, then fed the chunk.
+    hydrated: &'a TerminalGridStream,
+    /// The live stream after the chunk.
+    live: &'a TerminalGridStream,
+}
 
-        let mut stream = TerminalGridStream::new(
-            init_w,
-            init_h,
-            GridLimits {
-                scrollback_rows: SCROLLBACK_LIMIT,
-            },
-        )
-        .expect("nonzero dimensions");
-        let mut tracker = TerminalProtocolTracker::new();
+/// Feed one seed's stream in random chunks with random resizes, checking
+/// the invariants after every chunk and resize. With `check`, every step
+/// also hydrates the live stream's snapshot and hands the step to it.
+fn run_seed(seed: u64, mut check: Option<&mut dyn FnMut(&Step<'_>)>) -> TerminalGridStream {
+    let mut rng = XorShift64::new(seed);
+    let width = dimension(&mut rng, MAX_WIDTH);
+    let height = dimension(&mut rng, MAX_HEIGHT);
+    let mut stream = TerminalGridStream::new(width, height, LIMITS).expect("nonzero size");
+    let mut tracker = TerminalProtocolTracker::new();
+    let payload = generate_stream(&mut rng, OPS_PER_SEED);
 
-        let payload = generate_stream(&mut rng, 180);
-        let mut offset = 0usize;
-        while offset < payload.len() {
-            let chunk_len = rng.range(1, 37).min(payload.len() - offset);
-            let chunk = &payload[offset..offset + chunk_len];
+    let mut offset = 0;
+    while offset < payload.len() {
+        let end = (offset + rng.range(1, MAX_CHUNK + 1)).min(payload.len());
+        let chunk = &payload[offset..end];
+        let context = format!("seed {seed}, bytes ..{end}");
+        if let Some(check) = check.as_mut() {
+            let before = capture(&stream);
+            let mut hydrated = hydrate(&before, &context);
+            hydrated.process(chunk);
             stream.process(chunk);
-            let _ = tracker.process(chunk);
-            offset += chunk_len;
-
-            if rng.next_u32().is_multiple_of(19) {
-                #[allow(clippy::cast_possible_truncation)]
-                let new_w = rng.range(1, 132) as u16;
-                #[allow(clippy::cast_possible_truncation)]
-                let new_h = rng.range(1, 48) as u16;
-                stream
-                    .resize(new_w, new_h)
-                    .expect("nonzero resize must succeed");
-            }
+            check(&Step {
+                context: &context,
+                before: &before,
+                hydrated: &hydrated,
+                live: &stream,
+            });
+        } else {
+            stream.process(chunk);
         }
-
-        assert_grid_invariants(&mut stream, seed, SCROLLBACK_LIMIT);
+        tracker.process(chunk);
+        assert_invariants(&stream, &tracker, &context);
+        if rng.chance(1, RESIZE_ONE_IN) {
+            let width = dimension(&mut rng, MAX_WIDTH);
+            let height = dimension(&mut rng, MAX_HEIGHT);
+            stream.resize(width, height).expect("nonzero resize");
+            assert_invariants(&stream, &tracker, &context);
+        }
+        offset = end;
     }
-
-    assert!(
-        started.elapsed() < Duration::from_secs(30),
-        "adversarial ANSI fuzz exceeded time budget: {:?}",
-        started.elapsed()
-    );
+    stream
 }
 
 #[test]
-fn fuzz_terminal_grid_byte_by_byte_fragmentation_matches_whole_chunk() {
-    for seed in 1..=16_u64 {
-        let mut rng = XorShift64::new(seed.wrapping_mul(0xa076_1d64_78bd_642f));
-        let payload = generate_stream(&mut rng, 60);
+fn adversarial_streams_keep_invariants_and_hydrate() {
+    for seed in seeds(DEFAULT_SEEDS) {
+        let stream = run_seed(seed, None);
+        hydrate(&capture(&stream), &format!("seed {seed}, end"));
+        // Renderers must handle whatever state the stream ended in.
+        let grid = stream.grid();
+        let _ = visible_text(grid, 0, grid.height());
+        let _ = content_text(grid);
+        let _ = full_screen_repaint_bytes(grid);
+    }
+}
 
-        let limits = GridLimits {
-            scrollback_rows: 128,
-        };
-        let mut whole = TerminalGridStream::new(40, 12, limits).expect("valid size");
+/// Hydration must restore everything a snapshot captures, and everything
+/// later input depends on.
+#[test]
+#[ignore = "hydration loses state on most seeds (BMUX_TEST_SEED=2, 3, 10: wide and \
+            joined clusters, width-1 wrapped history); enable once terminal-grid \
+            snapshots round-trip"]
+fn hydrated_streams_equal_the_live_one() {
+    for seed in seeds(DEFAULT_SEEDS) {
+        run_seed(
+            seed,
+            Some(&mut |step: &Step<'_>| {
+                assert_eq!(
+                    &capture(&hydrate(step.before, step.context)),
+                    step.before,
+                    "{}: hydrated stream differs from its snapshot",
+                    step.context
+                );
+                assert_eq!(
+                    capture(step.hydrated),
+                    capture(step.live),
+                    "{}: stream hydrated before the chunk diverged from the live one",
+                    step.context
+                );
+            }),
+        );
+    }
+}
+
+#[test]
+fn byte_by_byte_fragmentation_matches_whole_chunk() {
+    const OPS: usize = 80;
+    const WIDTH: u16 = 40;
+    const HEIGHT: u16 = 12;
+
+    for seed in seeds(DEFAULT_SEEDS) {
+        let payload = generate_stream(&mut XorShift64::new(seed), OPS);
+
+        let mut whole = TerminalGridStream::new(WIDTH, HEIGHT, LIMITS).expect("valid size");
         whole.process(&payload);
+        let mut whole_tracker = TerminalProtocolTracker::new();
+        whole_tracker.process(&payload);
 
-        let mut fragmented = TerminalGridStream::new(40, 12, limits).expect("valid size");
-        for byte in &payload {
-            fragmented.process(std::slice::from_ref(byte));
+        let mut fragmented = TerminalGridStream::new(WIDTH, HEIGHT, LIMITS).expect("valid size");
+        let mut fragmented_tracker = TerminalProtocolTracker::new();
+        for byte in payload.chunks(1) {
+            fragmented.process(byte);
+            fragmented_tracker.process(byte);
         }
 
         assert_eq!(
-            visible_text(whole.grid_mut(), 0, 12),
-            visible_text(fragmented.grid_mut(), 0, 12),
-            "seed={seed}: byte-by-byte fragmentation diverged from whole-chunk parse"
+            semantic(&fragmented),
+            semantic(&whole),
+            "seed {seed}: byte-by-byte parse diverged from whole-chunk parse"
         );
         assert_eq!(
-            whole.grid_mut().cursor(),
-            fragmented.grid_mut().cursor(),
-            "seed={seed}: cursor diverged under byte-by-byte fragmentation"
+            fragmented_tracker.protocol_state(),
+            whole_tracker.protocol_state(),
+            "seed {seed}: tracker diverged under byte-by-byte fragmentation"
         );
     }
 }
