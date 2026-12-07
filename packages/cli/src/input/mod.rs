@@ -96,6 +96,8 @@ pub struct InputProcessor {
     active_mode: Option<String>,
     enhanced: bool,
     key_encoding_modes: KeyEncodingModes,
+    /// Where chord timeouts read the time; tests substitute a manual clock.
+    now: fn() -> Instant,
 }
 
 #[derive(Debug)]
@@ -671,7 +673,15 @@ impl InputProcessor {
             active_mode,
             enhanced,
             key_encoding_modes: KeyEncodingModes::default(),
+            now: Instant::now,
         }
+    }
+
+    /// Reads chord timeouts from `now` instead of the system clock.
+    #[cfg(test)]
+    pub(crate) fn with_clock(mut self, now: fn() -> Instant) -> Self {
+        self.now = now;
+        self
     }
 
     #[allow(dead_code)]
@@ -718,7 +728,7 @@ impl InputProcessor {
                 InputEvent::Key(decoded) => {
                     if self.pending.is_none() {
                         self.pending = Some(PendingChord {
-                            started_at: Instant::now(),
+                            started_at: (self.now)(),
                             decoded: vec![decoded],
                         });
                     } else if let Some(pending) = &mut self.pending {
@@ -742,7 +752,9 @@ impl InputProcessor {
         self.pending
             .as_ref()
             .zip(self.keymap.timeout)
-            .is_some_and(|(pending, timeout)| pending.started_at.elapsed() >= timeout)
+            .is_some_and(|(pending, timeout)| {
+                (self.now)().saturating_duration_since(pending.started_at) >= timeout
+            })
     }
 
     fn resolve_pending(&mut self, actions: &mut Vec<RuntimeAction>, force_timeout: bool) {
@@ -805,7 +817,7 @@ impl InputProcessor {
                     continue;
                 }
                 self.pending = Some(PendingChord {
-                    started_at: Instant::now(),
+                    started_at: (self.now)(),
                     decoded: remainder,
                 });
                 continue;
@@ -1208,9 +1220,28 @@ mod tests {
     use bmux_terminal::event::{
         Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
     };
+    use std::cell::Cell;
     use std::collections::BTreeMap;
-    use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        /// This test's manual clock: chord timeouts expire only when a test
+        /// advances it, never because the machine was slow between keys.
+        static MANUAL_NOW: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+
+    fn manual_now() -> Instant {
+        MANUAL_NOW.with(|now| {
+            let at = now.get().unwrap_or_else(Instant::now);
+            now.set(Some(at));
+            at
+        })
+    }
+
+    fn advance_clock(by: Duration) {
+        let next = manual_now() + by;
+        MANUAL_NOW.with(|now| now.set(Some(next)));
+    }
 
     fn key_event(code: KeyCode, modifiers: KeyModifiers) -> Event {
         Event::Key(KeyEvent {
@@ -1266,7 +1297,7 @@ mod tests {
 
     // Helper: create a processor with enhanced=false (legacy mode) for backward compat tests.
     fn new_processor(keymap: Keymap) -> InputProcessor {
-        InputProcessor::new(keymap, false)
+        InputProcessor::new(keymap, false).with_clock(manual_now)
     }
 
     #[test]
@@ -1660,7 +1691,7 @@ mod tests {
             processor.process_chunk(&[0x01, b'w']),
             [] as [bmux_keybind::RuntimeAction; 0]
         );
-        thread::sleep(Duration::from_millis(70));
+        advance_clock(Duration::from_millis(70));
         assert_eq!(processor.process_chunk(&[]), vec![RuntimeAction::ShowHelp]);
     }
 
@@ -1678,7 +1709,7 @@ mod tests {
             processor.process_chunk(&[0x01, b'w']),
             [] as [bmux_keybind::RuntimeAction; 0]
         );
-        thread::sleep(Duration::from_millis(70));
+        advance_clock(Duration::from_millis(70));
         assert_eq!(
             processor.process_chunk(&[]),
             [] as [bmux_keybind::RuntimeAction; 0]
@@ -1727,7 +1758,7 @@ mod tests {
             processor.process_terminal_event(key_event(KeyCode::Char('w'), KeyModifiers::NONE)),
             Vec::<RuntimeAction>::new()
         );
-        thread::sleep(Duration::from_millis(70));
+        advance_clock(Duration::from_millis(70));
         assert_eq!(
             processor.process_terminal_event(Event::FocusGained),
             vec![RuntimeAction::ShowHelp]
