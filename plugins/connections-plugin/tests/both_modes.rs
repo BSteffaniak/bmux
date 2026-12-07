@@ -15,7 +15,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use bmux_connections_plugin_api::hosting_commands;
 use bmux_connections_plugin_api::hosting_types::{DeviceRole, PairingEventKind};
@@ -34,7 +33,7 @@ use bmux_remote_transport::transport::manager::{ClientTransport, ConnectionManag
 use bmux_remote_transport::trust::Role;
 use switchy_uuid::Uuid;
 
-const WAIT: Duration = Duration::from_secs(20);
+use bmux_test_support::wait::HANG_GUARD as WAIT;
 
 /// The host IO a host process grants its own dialing; this test is the host.
 fn host_grant() -> bmux_plugin_runtime::background::BackgroundTasks {

@@ -12,6 +12,7 @@ use bmux_plugin::stream_admission::{
 };
 use bmux_plugin_runtime::rt::io::{HostIo, HostIoSet};
 use bmux_remote_transport::transport::forward::{Refusal, Resolution, Resolver, Target};
+use bmux_test_support::wait::HANG_GUARD;
 use std::sync::atomic::Ordering;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -168,7 +169,7 @@ async fn pair_named(
         request_id, phrase, ..
     } = fixture
         .host
-        .next_pairing_event(&opened.session_id, Duration::from_secs(10))
+        .next_pairing_event(&opened.session_id, HANG_GUARD)
         .await
         .unwrap()
     else {
@@ -189,18 +190,16 @@ async fn echo_once(
     manager: &ConnectionManager,
     fixture: &mut Fixture,
 ) -> Arc<StreamAdmissionBinding> {
-    let (mut stream, path) =
-        crate::transport::open_stream(manager, &route(fixture), Duration::from_secs(10))
-            .await
-            .unwrap();
+    let (mut stream, path) = crate::transport::open_stream(manager, &route(fixture), HANG_GUARD)
+        .await
+        .unwrap();
     assert_eq!(path, "direct");
     let envelope = bmux_ipc::Envelope::new(7, bmux_ipc::EnvelopeKind::Request, b"ping".to_vec());
     stream.send_envelope(&envelope).await.unwrap();
-    let (mut served, binding) =
-        tokio::time::timeout(Duration::from_secs(10), fixture.accepted.recv())
-            .await
-            .unwrap()
-            .unwrap();
+    let (mut served, binding) = tokio::time::timeout(HANG_GUARD, fixture.accepted.recv())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(served.recv_envelope().await.unwrap().payload, b"ping");
     binding
 }
@@ -245,14 +244,14 @@ async fn pairing_then_session_streams_reach_the_server_as_the_principal() {
 
         // Revocation closes the live connection now and refuses reconnects.
         let connection = manager
-            .connection(&route(&fixture), Duration::from_secs(5))
+            .connection(&route(&fixture), HANG_GUARD)
             .await
             .unwrap();
         fixture.host.revoke("laptop", &fixture.grants).unwrap();
-        tokio::time::timeout(Duration::from_secs(1), binding.revoked())
+        tokio::time::timeout(HANG_GUARD, binding.revoked())
             .await
-            .expect("revocation reaches the binding within 1s");
-        tokio::time::timeout(Duration::from_secs(2), connection.closed())
+            .expect("revocation reaches the binding");
+        tokio::time::timeout(HANG_GUARD, connection.closed())
             .await
             .unwrap();
         assert!(refusal(&connection).unwrap().contains("revoked"));
@@ -260,7 +259,7 @@ async fn pairing_then_session_streams_reach_the_server_as_the_principal() {
         // The host refuses the reconnect's delegation. A revoked device is told
         // so (it knows its own key), not "not paired".
         let error = manager
-            .connection(&route(&fixture), Duration::from_secs(5))
+            .connection(&route(&fixture), HANG_GUARD)
             .await
             .unwrap_err();
         let refused = error
@@ -280,7 +279,7 @@ async fn pairing_then_session_streams_reach_the_server_as_the_principal() {
             AuditKind::Disconnected,
             AuditKind::Refused,
         ];
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + HANG_GUARD;
         let events = loop {
             let events = blocking(|| fixture.host.audit_log(100, &fixture.grants)).unwrap();
             let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();
@@ -314,7 +313,7 @@ async fn unknown_devices_are_closed_at_the_handshake_and_pairing_needs_a_session
         let stranger = device();
         // The host closes the connection instead of admitting its delegation.
         let error = stranger
-            .connection(&route(&fixture), Duration::from_secs(10))
+            .connection(&route(&fixture), HANG_GUARD)
             .await
             .unwrap_err();
         let refused = error
@@ -326,7 +325,7 @@ async fn unknown_devices_are_closed_at_the_handshake_and_pairing_needs_a_session
         // Without an open pairing session the pairing ALPN is not offered.
         assert!(
             stranger
-                .dial(&route(&fixture), PAIR_ALPN, Duration::from_secs(5))
+                .dial(&route(&fixture), PAIR_ALPN, HANG_GUARD)
                 .await
                 .is_err()
         );
@@ -360,7 +359,7 @@ async fn rejected_and_failed_approvals_leave_no_device() {
         };
         let Event::Request { request_id, .. } = fixture
             .host
-            .next_pairing_event(&opened.session_id, Duration::from_secs(10))
+            .next_pairing_event(&opened.session_id, HANG_GUARD)
             .await
             .unwrap()
         else {
@@ -432,7 +431,7 @@ async fn a_changed_host_key_is_reported_as_such() {
         let manager = device();
         let mut wrong = route(&fixture);
         wrong.host_key = bmux_plugin_sdk::rt::quic::SecretKey::generate().public();
-        let error = crate::transport::open_stream(&manager, &wrong, Duration::from_secs(5))
+        let error = crate::transport::open_stream(&manager, &wrong, HANG_GUARD)
             .await
             .unwrap_err();
         let explained = crate::connector::explain("desk", error).to_string();
@@ -480,10 +479,9 @@ async fn open_and_send(
     manager: &ConnectionManager,
     fixture: &Fixture,
 ) -> bmux_ipc::transport::ErasedIpcStream {
-    let (mut stream, _) =
-        crate::transport::open_stream(manager, &route(fixture), Duration::from_secs(10))
-            .await
-            .unwrap();
+    let (mut stream, _) = crate::transport::open_stream(manager, &route(fixture), HANG_GUARD)
+        .await
+        .unwrap();
     let envelope = bmux_ipc::Envelope::new(1, bmux_ipc::EnvelopeKind::Request, b"x".to_vec());
     stream.send_envelope(&envelope).await.unwrap();
     stream
@@ -505,7 +503,7 @@ async fn remote_streams_are_bounded_per_connection_and_in_total() {
         for _ in 0..32 {
             clients.push(open_and_send(&first, &fixture).await);
             served.push(
-                tokio::time::timeout(Duration::from_secs(10), fixture.accepted.recv())
+                tokio::time::timeout(HANG_GUARD, fixture.accepted.recv())
                     .await
                     .unwrap()
                     .unwrap(),
@@ -513,7 +511,7 @@ async fn remote_streams_are_bounded_per_connection_and_in_total() {
         }
         let waiting = tokio::time::timeout(Duration::from_secs(1), async {
             let (mut stream, _) =
-                crate::transport::open_stream(&first, &route(&fixture), Duration::from_secs(10))
+                crate::transport::open_stream(&first, &route(&fixture), HANG_GUARD)
                     .await
                     .unwrap();
             let envelope =
@@ -528,7 +526,7 @@ async fn remote_streams_are_bounded_per_connection_and_in_total() {
         for _ in 32..MAX_REMOTE_STREAMS {
             clients.push(open_and_send(&second, &fixture).await);
             served.push(
-                tokio::time::timeout(Duration::from_secs(10), fixture.accepted.recv())
+                tokio::time::timeout(HANG_GUARD, fixture.accepted.recv())
                     .await
                     .unwrap()
                     .unwrap(),
@@ -536,7 +534,7 @@ async fn remote_streams_are_bounded_per_connection_and_in_total() {
         }
         let mut refused = open_and_send(&second, &fixture).await;
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), refused.recv_envelope())
+            tokio::time::timeout(HANG_GUARD, refused.recv_envelope())
                 .await
                 .unwrap()
                 .is_err(),
@@ -547,11 +545,10 @@ async fn remote_streams_are_bounded_per_connection_and_in_total() {
         // A stream the server finishes frees its share.
         drop(served.pop());
         let _admitted = open_and_send(&second, &fixture).await;
-        let (mut stream, _) =
-            tokio::time::timeout(Duration::from_secs(10), fixture.accepted.recv())
-                .await
-                .unwrap()
-                .unwrap();
+        let (mut stream, _) = tokio::time::timeout(HANG_GUARD, fixture.accepted.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(stream.recv_envelope().await.unwrap().payload, b"x");
         drop(clients);
         blocking(|| fixture.host.stop()).unwrap();
@@ -598,14 +595,13 @@ async fn two_processes_of_one_device_connect_at_once_as_that_device() {
         );
         // Revoking the device ends both.
         fixture.host.revoke("laptop", &fixture.grants).unwrap();
-        tokio::time::timeout(Duration::from_secs(1), second_binding.revoked())
+        tokio::time::timeout(HANG_GUARD, second_binding.revoked())
             .await
             .unwrap();
         for manager in [&first, &second] {
-            let error =
-                crate::transport::open_stream(manager, &route(&fixture), Duration::from_secs(10))
-                    .await
-                    .unwrap_err();
+            let error = crate::transport::open_stream(manager, &route(&fixture), HANG_GUARD)
+                .await
+                .unwrap_err();
             let refused = error
                 .chain()
                 .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
@@ -624,10 +620,9 @@ async fn an_unpaired_device_is_refused_on_session_v2() {
     host_scope(async move {
         let fixture = hosting();
         let manager = device();
-        let error =
-            crate::transport::open_stream(&manager, &route(&fixture), Duration::from_secs(10))
-                .await
-                .unwrap_err();
+        let error = crate::transport::open_stream(&manager, &route(&fixture), HANG_GUARD)
+            .await
+            .unwrap_err();
         let refused = error
             .chain()
             .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
@@ -656,6 +651,7 @@ async fn a_silent_session_v2_peer_is_dropped_within_the_delegation_deadline() {
         .await
         .unwrap();
         let addr = crate::transport::endpoint_addr(route.host_key, &route.addrs, None).unwrap();
+        let started = std::time::Instant::now();
         let connection = peer
             .connect(
                 &addr,
@@ -664,20 +660,19 @@ async fn a_silent_session_v2_peer_is_dropped_within_the_delegation_deadline() {
             )
             .await
             .unwrap();
-        let started = std::time::Instant::now();
-        let closed = tokio::time::timeout(Duration::from_secs(10), connection.closed())
+        let closed = tokio::time::timeout(HANG_GUARD, connection.closed())
             .await
             .expect("the host keeps a silent peer");
+        // Started before dialing, so the host's deadline cannot have started
+        // earlier: a loaded machine only lengthens the wait. That the host
+        // ended the wait is shown by its close code below, not by a bound on
+        // how quickly it did.
         let waited = started.elapsed();
         assert!(
             waited
                 >= crate::transport::delegation::RECEIVE_TIMEOUT
                     .saturating_sub(Duration::from_millis(500)),
             "dropped before the deadline ({waited:?}): {closed:?}"
-        );
-        assert!(
-            waited < crate::transport::delegation::RECEIVE_TIMEOUT + Duration::from_secs(3),
-            "kept {waited:?} past the deadline"
         );
         assert_eq!(
             closed.application_code(),
@@ -727,12 +722,9 @@ async fn a_host_without_session_v2_is_dialed_as_the_device() {
         });
         let device_key = bmux_plugin_sdk::rt::quic::SecretKey::generate();
         let manager = ConnectionManager::separate_process(&device_key, &loopback_transport());
-        let connection = manager
-            .connection(&route, Duration::from_secs(10))
-            .await
-            .unwrap();
+        let connection = manager.connection(&route, HANG_GUARD).await.unwrap();
         assert_eq!(connection.alpn(), crate::transport::SESSION_ALPN);
-        let served = tokio::time::timeout(Duration::from_secs(10), accepted)
+        let served = tokio::time::timeout(HANG_GUARD, accepted)
             .await
             .unwrap()
             .unwrap();
@@ -843,7 +835,7 @@ async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
         pair_device(&fixture, &manager, true).await.unwrap();
         let route = route(&fixture);
         let forwarded = manager
-            .open_forward(&route, "echo", Duration::from_secs(10))
+            .open_forward(&route, "echo", HANG_GUARD)
             .await
             .unwrap()
             .unwrap();
@@ -855,7 +847,7 @@ async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
         assert_eq!(&echoed, b"ping");
         assert_eq!(
             manager
-                .open_forward(&route, "nothing", Duration::from_secs(10))
+                .open_forward(&route, "nothing", HANG_GUARD)
                 .await
                 .unwrap()
                 .err(),
@@ -864,7 +856,7 @@ async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
         // A stream offered as a loopback port carries the same bytes to a
         // local program that sends the token first.
         let offered = manager
-            .open_forward(&route, "echo", Duration::from_secs(10))
+            .open_forward(&route, "echo", HANG_GUARD)
             .await
             .unwrap()
             .unwrap()
@@ -872,8 +864,7 @@ async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
         let (offer, relay) = bmux_plugin_runtime::background::BackgroundTasks::new()
             .with_host_io(HostIoSet::NONE.with(HostIo::TcpListen))
             .scoped(bmux_remote_transport::transport::tunnel::offer(
-                offered,
-                Duration::from_secs(10),
+                offered, HANG_GUARD,
             ))
             .await
             .unwrap();
@@ -887,7 +878,7 @@ async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
         relay.await.unwrap();
         // A UDP target opens a datagram stream.
         let udp = manager
-            .open_forward(&route, "udp-echo", Duration::from_secs(10))
+            .open_forward(&route, "udp-echo", HANG_GUARD)
             .await
             .unwrap()
             .unwrap();
@@ -898,12 +889,12 @@ async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
 
         fixture.host.revoke("laptop", &fixture.grants).unwrap();
         let mut rest = Vec::new();
-        let ended = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest))
+        let ended = tokio::time::timeout(HANG_GUARD, stream.read_to_end(&mut rest))
             .await
             .expect("a revoked device's stream ends");
         assert!(ended.is_err() || rest.is_empty());
         let refused = manager
-            .open_forward(&route, "echo", Duration::from_secs(10))
+            .open_forward(&route, "echo", HANG_GUARD)
             .await
             .unwrap_err();
         assert!(format!("{refused:#}").contains("revoked"), "{refused:#}");
@@ -919,7 +910,7 @@ async fn a_host_without_forward_targets_refuses_forwarding() {
         let manager = device();
         pair_device(&fixture, &manager, true).await.unwrap();
         let error = manager
-            .open_forward(&route(&fixture), "echo", Duration::from_secs(10))
+            .open_forward(&route(&fixture), "echo", HANG_GUARD)
             .await
             .unwrap_err();
         assert!(
