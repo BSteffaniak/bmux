@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+bmux_agents_plugin_api = { workspace = true }
 bmux_client = { workspace = true }
 # The full attach client (reducer, plugin UI, retained presentation) as bterm
 # embeds it, with its plugins linked in: a phone cannot load plugin libraries

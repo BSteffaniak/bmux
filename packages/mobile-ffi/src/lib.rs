@@ -15,7 +15,9 @@ use switchy_uuid::Uuid;
 
 uniffi::setup_scaffolding!();
 
+mod agents;
 mod native_view;
+pub use agents::{AgentAlertFfi, AgentAlertKindFfi};
 pub use native_view::{
     NativeClipboardFfi, NativeKeyFfi, NativeModifiersFfi, NativePointerActionFfi, NativeTabFfi,
     NativeTerminalViewFfi, NativeViewSnapshotFfi, NativeViewStatusFfi,
@@ -183,6 +185,8 @@ fn parse_id(value: &str, error: impl FnOnce(String) -> MobileCoreError) -> Resul
 pub struct MobileApi {
     manager: Arc<Mutex<ConnectionManager>>,
     storage_root: std::path::PathBuf,
+    /// Each watched host's agents, as last seen.
+    agent_watchers: Arc<Mutex<std::collections::BTreeMap<String, bmux_mobile_core::AgentWatcher>>>,
 }
 
 impl MobileApi {
@@ -197,6 +201,7 @@ impl MobileApi {
         Self {
             manager: Arc::new(Mutex::new(manager)),
             storage_root: storage_root.to_path_buf(),
+            agent_watchers: Arc::default(),
         }
     }
 
@@ -307,6 +312,25 @@ impl MobileApi {
     pub fn disconnect(&self, connection_id: &str) -> Result<ConnectionState> {
         let connection_id = parse_id(connection_id, MobileCoreError::ConnectionNotActive)?;
         self.lock_manager()?.disconnect(connection_id)
+    }
+
+    /// What changed for saved host `host`'s agents since the last call: agents
+    /// that now need the user, and ones that finished. The first call per host
+    /// only takes a baseline.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the host is unreachable.
+    pub fn poll_agent_alerts(&self, host: &str) -> Result<Vec<bmux_mobile_core::AgentAlert>> {
+        let hosts = self.lock_manager()?.hosts();
+        let snapshot = bmux_mobile_core::agents::list_agents(&hosts, host)?;
+        let mut watchers = self.agent_watchers.lock().map_err(|_| {
+            MobileCoreError::ConnectionNotActive("agent watchers poisoned".to_string())
+        })?;
+        Ok(watchers
+            .entry(host.to_owned())
+            .or_default()
+            .observe(&snapshot))
     }
 
     fn lock_manager(&self) -> Result<std::sync::MutexGuard<'_, ConnectionManager>> {

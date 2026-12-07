@@ -32,6 +32,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,9 +65,13 @@ class MainActivity : ComponentActivity() {
     /** A `bmux-pair:` link the app was opened with (a scanned pairing QR code). */
     private val incomingPairingLink = mutableStateOf<String?>(null)
 
+    /** A host (and session) to open the terminal on: an agent notification was tapped. */
+    private val incomingTerminal = mutableStateOf<Pair<String, String?>?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         incomingPairingLink.value = pairingLinkOf(intent)
+        incomingTerminal.value = terminalOf(intent)
         setContent {
             MaterialTheme {
                 val vm: MainViewModel = viewModel()
@@ -78,6 +83,13 @@ class MainActivity : ComponentActivity() {
                         incomingPairingLink.value = null
                     }
                 }
+                val terminal = incomingTerminal.value
+                LaunchedEffect(terminal) {
+                    if (terminal != null) {
+                        vm.openTerminalFor(terminal.first, terminal.second)
+                        incomingTerminal.value = null
+                    }
+                }
                 MainScreen(vm)
             }
         }
@@ -86,6 +98,26 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         pairingLinkOf(intent)?.let { incomingPairingLink.value = it }
+        terminalOf(intent)?.let { incomingTerminal.value = it }
+    }
+
+    private fun terminalOf(intent: Intent?): Pair<String, String?>? =
+        intent?.takeIf { it.action == ACTION_OPEN_TERMINAL }
+            ?.getStringExtra(EXTRA_HOST)
+            ?.let { host -> host to intent.getStringExtra(EXTRA_SESSION) }
+
+    companion object {
+        private const val ACTION_OPEN_TERMINAL = "io.bmux.android.OPEN_TERMINAL"
+        private const val EXTRA_HOST = "host"
+        private const val EXTRA_SESSION = "session"
+
+        /** Opens saved host [host]'s terminal on [session] (an agent notification's target). */
+        fun openTerminalIntent(context: Context, host: String, session: String?): Intent =
+            Intent(context, MainActivity::class.java)
+                .setAction(ACTION_OPEN_TERMINAL)
+                .putExtra(EXTRA_HOST, host)
+                .putExtra(EXTRA_SESSION, session)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
 
     private fun pairingLinkOf(intent: Intent?): String? =
@@ -290,6 +322,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         state = state.copy(activeTerminalHost = null)
     }
 
+    /** Open saved host [alias]'s terminal, on [session] when given. */
+    fun openTerminalFor(alias: String, session: String?) {
+        viewModelScope.launch {
+            if (state.hosts.none { it.alias == alias }) {
+                withContext(Dispatchers.IO) { gateway.listHosts() }
+                    .onSuccess { state = state.copy(hosts = it) }
+            }
+            val host = state.hosts.firstOrNull { it.alias == alias } ?: return@launch
+            // The terminal is keyed by host and session: a new session opens a new view.
+            state = state.copy(selectedSession = session.orEmpty(), activeTerminalHost = host, warning = null)
+        }
+    }
+
     fun openNativeTerminal(host: String, session: String?): Result<NativeTerminalViewFfi> =
         gateway.openNativeTerminal(host, session, fontSize(host))
 
@@ -442,13 +487,17 @@ private fun MainScreen(vm: MainViewModel) {
 
     // The terminal takes the whole screen; it handles its own insets.
     state.activeTerminalHost?.let { activeHost ->
+        // A new host or session is a new attachment: fresh screen state and view.
+        key(activeHost.alias, state.selectedSession) {
         NativeTerminalScreen(
             host = activeHost.alias,
+            session = state.selectedSession.ifBlank { null },
             fontSize = vm.fontSize(activeHost.alias),
             open = { vm.openNativeTerminal(activeHost.alias, state.selectedSession.ifBlank { null }) },
             onFontSizeChanged = { size -> vm.saveFontSize(activeHost.alias, size) },
             onBack = vm::closeTerminal,
         )
+        }
         return
     }
 
@@ -636,7 +685,7 @@ private fun HostCard(
                     Text("Terminal")
                 }
                 Button(onClick = onToggleReconnect) {
-                    Text(if (reconnectEnabled) "Stop Reconnect" else "Reconnect")
+                    Text(if (reconnectEnabled) "Stop watching" else "Watch agents")
                 }
                 OutlinedButton(onClick = onForget) {
                     Text("Forget")

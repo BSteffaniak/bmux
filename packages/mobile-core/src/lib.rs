@@ -13,11 +13,13 @@
 //! terminal is the same attach client bterm embeds, drawn natively
 //! ([`NativeTerminalView`]).
 
+pub mod agents;
 pub mod connection;
 pub mod error;
 pub mod native_view;
 pub mod paired_host;
 
+pub use agents::{AgentAlert, AgentAlertKind, AgentWatcher};
 pub use connection::{
     ConnectionManager, ConnectionRequest, ConnectionState, ConnectionStatus, HostProbe,
 };

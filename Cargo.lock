@@ -5628,6 +5628,7 @@ dependencies = [
 name = "bmux_mobile_core"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_agents_plugin_api",
  "bmux_cli",
  "bmux_client",
  "bmux_config",

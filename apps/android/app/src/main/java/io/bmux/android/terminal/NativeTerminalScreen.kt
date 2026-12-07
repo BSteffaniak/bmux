@@ -60,23 +60,24 @@ import uniffi.bmux_mobile_ffi.NativeViewStatusFfi
 @Composable
 fun NativeTerminalScreen(
     host: String,
+    session: String?,
     fontSize: Float,
     open: () -> Result<NativeTerminalViewFfi>,
     onFontSizeChanged: (Float) -> Unit,
     onBack: () -> Unit,
 ) {
-    val opened = remember(host) { open() }
-    var status by remember(host) { mutableStateOf("connecting to $host") }
-    var surfaceError by remember(host) { mutableStateOf<String?>(null) }
-    var view by remember(host) { mutableStateOf<NativeTerminalView?>(null) }
-    var sticky by remember(host) {
+    val opened = remember(host, session) { open() }
+    var status by remember(host, session) { mutableStateOf("connecting to $host") }
+    var surfaceError by remember(host, session) { mutableStateOf<String?>(null) }
+    var view by remember(host, session) { mutableStateOf<NativeTerminalView?>(null) }
+    var sticky by remember(host, session) {
         mutableStateOf(NativeModifiersFfi(shift = false, control = false, alt = false, meta = false))
     }
 
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    var tabs by remember(host) { mutableStateOf<List<NativeTabFfi>>(emptyList()) }
-    var tabsError by remember(host) { mutableStateOf<String?>(null) }
+    var tabs by remember(host, session) { mutableStateOf<List<NativeTabFfi>>(emptyList()) }
+    var tabsError by remember(host, session) { mutableStateOf<String?>(null) }
 
     // Back closes the drawer first, then leaves the terminal.
     BackHandler { if (drawer.isOpen) scope.launch { drawer.close() } else onBack() }
