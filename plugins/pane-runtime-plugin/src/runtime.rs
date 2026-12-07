@@ -14238,6 +14238,9 @@ pub(crate) fn spawn_failure(
     bmux_error::Error::new(SpawnFailure(error))
 }
 
+/// The typed spawn error a spawn failure carries (a launch failure for any other error), for
+/// tests that check which one an operation reported.
+#[cfg(test)]
 pub(crate) fn spawn_wire_error(
     error: bmux_error::Error,
 ) -> bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError {
@@ -14248,46 +14251,6 @@ pub(crate) fn spawn_wire_error(
             reason: error.to_string(),
         },
     }
-}
-
-pub(crate) fn split_shell_v1(
-    host: &PaneRuntimeHost,
-    request: bmux_pane_runtime_plugin_api::pane_runtime_spawn_commands_v1::client::SplitShellRequest,
-    authorize: impl Fn() -> Result<()>,
-) -> Result<Uuid> {
-    let direction = match request.direction.as_str() {
-        "horizontal" => PaneSplitDirection::Horizontal,
-        "vertical" => PaneSplitDirection::Vertical,
-        _ => bmux_error::bail!("unsupported split direction"),
-    };
-    bmux_error::ensure!(
-        (10..=90).contains(&request.ratio_percent),
-        "split ratio must be 10..90"
-    );
-    // Path validation observes execution-host state. Denied callers must not
-    // learn path existence or runtime availability through validation errors.
-    authorize()?;
-    validate_initial_shell_options(Some(&request.options)).map_err(|error| {
-        spawn_failure(
-            bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError::InvalidDirectory {
-                path: request.options.cwd.clone().unwrap_or_default(),
-                reason: error.to_string(),
-            },
-        )
-    })?;
-    let handle = host.spawn_runtime_handle().ok_or_else(|| {
-        spawn_failure(
-            bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError::SourceUnavailable,
-        )
-    })?;
-    ServerSessionRuntimeAdapter::new(handle.0).split_fresh_shell(
-        SessionId(request.session_id),
-        Some(PaneSelector::ById(request.target)),
-        direction,
-        Some(request.options),
-        f32::from(request.ratio_percent) / 100.0,
-        authorize,
-    )
 }
 
 pub(crate) fn capture_spawn_source(
@@ -20299,7 +20262,7 @@ exit 7"#
     }
 
     /// Calls `pane-runtime-output-filters-v1` as the plugin `caller` (a local invocation), through
-    /// the pane runtime's own service routing.
+    /// the pane runtime's generated provider.
     struct OutputFilterCaller(PaneRuntimeHost, &'static str);
     impl bmux_plugin_sdk::TypedDispatchClient for OutputFilterCaller {
         fn invoke_service_raw(
@@ -20311,55 +20274,25 @@ exit 7"#
             payload: Vec<u8>,
         ) -> impl std::future::Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>>
         {
-            use bmux_plugin_sdk::{
-                ApiVersion, HostConnectionInfo, HostMetadata, HostScope, NativeServiceContext,
-                ProviderId, RegisteredService, ServiceKind, ServiceRequest,
-            };
             assert_eq!(kind, bmux_ipc::InvokeServiceKind::Command);
-            let response = crate::handlers::route(
-                &self.0,
-                &NativeServiceContext {
-                    host_service_port: Some(history_fixture_origin()),
-                    plugin_id: "bmux.pane_runtime".into(),
-                    request: ServiceRequest {
-                        caller_plugin_id: self.1.into(),
-                        service: RegisteredService {
-                            capability: HostScope::new(capability).unwrap(),
-                            kind: ServiceKind::Command,
-                            interface_id: interface_id.into(),
-                            provider: ProviderId::Plugin("bmux.pane_runtime".into()),
-                        },
-                        operation: operation.into(),
-                        payload,
-                    },
-                    required_capabilities: vec![],
-                    provided_capabilities: vec![],
-                    services: vec![],
-                    available_capabilities: vec![],
-                    enabled_plugins: vec![],
-                    plugin_search_roots: vec![],
-                    host: HostMetadata {
-                        product_name: "bmux".into(),
-                        product_version: env!("CARGO_PKG_VERSION").into(),
-                        plugin_api_version: ApiVersion::new(1, 0),
-                        plugin_abi_version: ApiVersion::new(1, 0),
-                    },
-                    connection: HostConnectionInfo {
-                        config_dir: String::new(),
-                        config_dir_candidates: vec![],
-                        runtime_dir: String::new(),
-                        data_dir: String::new(),
-                        state_dir: String::new(),
-                    },
-                    settings: None,
-                    plugin_settings_map: std::collections::BTreeMap::new(),
-                    caller_client_id: None,
-                    cancellation: bmux_plugin_sdk::CancellationToken::default(),
-                    host_kernel_bridge: None,
-                },
+            let host = self.0.clone();
+            let context = local_service_context(
+                self.1,
+                None,
+                capability,
+                bmux_plugin_sdk::ServiceKind::Command,
+                interface_id,
+                operation,
+                payload,
             );
-            assert_eq!(response.error, None);
-            std::future::ready(Ok(response.payload))
+            async move {
+                let response = serve_provider::<
+                    dyn bmux_pane_runtime_plugin_api::pane_runtime_output_filters_v1::v1::PaneRuntimeOutputFiltersV1,
+                >(&host, context)
+                .await;
+                assert_eq!(response.error, None);
+                Ok(response.payload)
+            }
         }
     }
 
@@ -21332,7 +21265,83 @@ exit 7"#
         )
     }
 
-    /// Routes typed calls through this test's own host handles.
+    /// A local invocation of `operation` on `interface_id`, as the host routes it to the pane
+    /// runtime: from plugin `caller_plugin` (empty for the host and its clients) on behalf of
+    /// `caller_client`.
+    fn local_service_context(
+        caller_plugin: &str,
+        caller_client: Option<Uuid>,
+        capability: &str,
+        kind: bmux_plugin_sdk::ServiceKind,
+        interface_id: &str,
+        operation: &str,
+        payload: Vec<u8>,
+    ) -> bmux_plugin_sdk::NativeServiceContext {
+        use bmux_plugin_sdk::{
+            ApiVersion, HostConnectionInfo, HostMetadata, HostScope, NativeServiceContext,
+            ProviderId, RegisteredService, ServiceRequest,
+        };
+        NativeServiceContext {
+            host_service_port: Some(history_fixture_origin()),
+            plugin_id: "bmux.pane_runtime".into(),
+            request: ServiceRequest {
+                caller_plugin_id: caller_plugin.into(),
+                service: RegisteredService {
+                    capability: HostScope::new(capability).unwrap(),
+                    kind,
+                    interface_id: interface_id.into(),
+                    provider: ProviderId::Plugin("bmux.pane_runtime".into()),
+                },
+                operation: operation.into(),
+                payload,
+            },
+            required_capabilities: vec![],
+            provided_capabilities: vec![],
+            services: vec![],
+            available_capabilities: vec![],
+            enabled_plugins: vec![],
+            plugin_search_roots: vec![],
+            host: HostMetadata {
+                product_name: "bmux".into(),
+                product_version: env!("CARGO_PKG_VERSION").into(),
+                plugin_api_version: ApiVersion::new(1, 0),
+                plugin_abi_version: ApiVersion::new(1, 0),
+            },
+            connection: HostConnectionInfo {
+                config_dir: String::new(),
+                config_dir_candidates: vec![],
+                runtime_dir: String::new(),
+                data_dir: String::new(),
+                state_dir: String::new(),
+            },
+            settings: None,
+            plugin_settings_map: std::collections::BTreeMap::new(),
+            caller_client_id: caller_client,
+            cancellation: bmux_plugin_sdk::CancellationToken::default(),
+            host_kernel_bridge: None,
+        }
+    }
+
+    /// Serve `context` through the pane runtime's generated provider of interface `I`, on an
+    /// activation whose host is `host`, as the host dispatches a routed call.
+    async fn serve_provider<I>(
+        host: &PaneRuntimeHost,
+        context: bmux_plugin_sdk::NativeServiceContext,
+    ) -> bmux_plugin_sdk::ServiceResponse
+    where
+        I: ?Sized + bmux_plugin_sdk::author::Provides<crate::PaneRuntimePlugin>,
+    {
+        let plugin = crate::PaneRuntimePlugin::default();
+        *plugin.host.write().unwrap() = host.clone();
+        let call = bmux_plugin_sdk::author::Call::detached()
+            .with_service_context(Arc::new(context.clone()));
+        I::dispatch(&plugin, call, context)
+            .await
+            .expect("the provider answers")
+    }
+
+    /// Routes typed calls through this test's own host handles, to the generated
+    /// `attach-runtime-state` provider.
     struct HistoryDispatch(Uuid, PaneRuntimeHost);
     impl bmux_plugin_sdk::TypedDispatchClient for HistoryDispatch {
         fn invoke_service_raw(
@@ -21344,64 +21353,25 @@ exit 7"#
             payload: Vec<u8>,
         ) -> impl std::future::Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>>
         {
+            assert_eq!(kind, bmux_ipc::InvokeServiceKind::Query);
             let host = self.1.clone();
-            let mut payload = Some(payload);
-            std::future::poll_fn(move |_| {
-                let host = &host;
-                let payload = payload.take().expect("transport polled after completion");
-                std::task::Poll::Ready({
-                    use bmux_plugin_sdk::{
-                        ApiVersion, HostConnectionInfo, HostMetadata, HostScope,
-                        NativeServiceContext, ProviderId, RegisteredService, ServiceKind,
-                        ServiceRequest,
-                    };
-                    assert_eq!(kind, bmux_ipc::InvokeServiceKind::Query);
-                    let response = crate::handlers::route(
-                        host,
-                        &NativeServiceContext {
-                            host_service_port: Some(history_fixture_origin()),
-                            plugin_id: "bmux.pane-runtime".into(),
-                            request: ServiceRequest {
-                                caller_plugin_id: String::new(),
-                                service: RegisteredService {
-                                    capability: HostScope::new(capability).unwrap(),
-                                    kind: ServiceKind::Query,
-                                    interface_id: interface_id.into(),
-                                    provider: ProviderId::Plugin("bmux.pane-runtime".into()),
-                                },
-                                operation: operation.into(),
-                                payload,
-                            },
-                            required_capabilities: vec![],
-                            provided_capabilities: vec![],
-                            services: vec![],
-                            available_capabilities: vec![],
-                            enabled_plugins: vec![],
-                            plugin_search_roots: vec![],
-                            host: HostMetadata {
-                                product_name: "bmux".into(),
-                                product_version: env!("CARGO_PKG_VERSION").into(),
-                                plugin_api_version: ApiVersion::new(1, 0),
-                                plugin_abi_version: ApiVersion::new(1, 0),
-                            },
-                            connection: HostConnectionInfo {
-                                config_dir: String::new(),
-                                config_dir_candidates: vec![],
-                                runtime_dir: String::new(),
-                                data_dir: String::new(),
-                                state_dir: String::new(),
-                            },
-                            settings: None,
-                            plugin_settings_map: std::collections::BTreeMap::new(),
-                            caller_client_id: Some(self.0),
-                            cancellation: bmux_plugin_sdk::CancellationToken::default(),
-                            host_kernel_bridge: None,
-                        },
-                    );
-                    assert_eq!(response.error, None);
-                    Ok(response.payload)
-                })
-            })
+            let context = local_service_context(
+                "",
+                Some(self.0),
+                capability,
+                bmux_plugin_sdk::ServiceKind::Query,
+                interface_id,
+                operation,
+                payload,
+            );
+            async move {
+                let response = serve_provider::<
+                    dyn bmux_pane_runtime_plugin_api::attach_runtime_state::v3::AttachRuntimeState,
+                >(&host, context)
+                .await;
+                assert_eq!(response.error, None);
+                Ok(response.payload)
+            }
         }
     }
 
@@ -23993,34 +23963,6 @@ exit 7"#
             std::env::current_dir().unwrap().canonicalize().unwrap()
         );
         assert_eq!(observe_process_directory(u32::MAX), None);
-    }
-
-    #[test]
-    fn versioned_split_denial_precedes_directory_validation() {
-        use bmux_pane_runtime_plugin_api::{
-            pane_runtime_spawn_commands_v1::client::SplitShellRequest,
-            pane_runtime_spawn_v1::{InitialShellOptions, SpawnError},
-        };
-        let request = SplitShellRequest {
-            session_id: crate::ids::new_uuid(),
-            target: crate::ids::new_uuid(),
-            direction: "horizontal".into(),
-            ratio_percent: 50,
-            options: InitialShellOptions {
-                cwd: Some("relative-invalid-path".into()),
-            },
-        };
-        let result = split_shell_v1(&PaneRuntimeHost::detached(), request, || {
-            Err(spawn_failure(SpawnError::Denied {
-                reason: "not authorized".into(),
-            }))
-        });
-        assert_eq!(
-            spawn_wire_error(result.unwrap_err()),
-            SpawnError::Denied {
-                reason: "not authorized".into(),
-            }
-        );
     }
 
     #[test]

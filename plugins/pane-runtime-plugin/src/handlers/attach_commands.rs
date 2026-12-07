@@ -657,9 +657,8 @@ fn to_api_grant(grant: &AttachGrant) -> AttachGrantRecord {
 // ── Handler bodies ───────────────────────────────────────────────
 //
 // A handler runs its synchronous steps (runtime and tokens) on the host's
-// blocking pool, as the hand-routed bodies did, and awaits the typed services
-// it calls between them: the session, context and selection state other
-// plugins own (see `owners`).
+// blocking pool and awaits the typed services it calls between them: the
+// session, context and selection state other plugins own (see `owners`).
 
 /// Run one synchronous step of a handler on the host's blocking pool.
 async fn blocking_step<T: Send + 'static>(
@@ -1585,9 +1584,8 @@ pub fn set_client_label(
 
 // ── Generated providers ──────────────────────────────────────────────────
 
-/// The checks every hand-routed pane-runtime call passes first (see
-/// `handlers::route`): an observer connection only observes, and the
-/// caller's provenance admits the route.
+/// The checks every pane-runtime provider call passes first: an observer
+/// connection only observes, and the caller's provenance admits the route.
 fn admit(host: &crate::runtime::PaneRuntimeHost, ctx: &NativeServiceContext) -> author::Result<()> {
     if let Some(client) = ctx.caller_client_id
         && !observer_operation_allowed(

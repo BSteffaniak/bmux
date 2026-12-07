@@ -502,8 +502,6 @@ mod tests {
     #[test]
     #[allow(clippy::result_large_err)] // Test router must return the SDK's fixed error type.
     fn service_boundary_denies_owner_local_remote_and_rechecks_mutations() {
-        let host = crate::runtime::PaneRuntimeHost::detached();
-        let host = &host;
         let origin = Arc::new(Mutex::new(StreamProvenance::Admitted {
             subject_id: crate::ids::new_uuid(),
             connection_id: crate::ids::new_uuid(),
@@ -515,8 +513,11 @@ mod tests {
             ("pane-runtime-readiness-v1", "fence-unhealthy"),
             ("pane-runtime-readiness-v1", "runtime-readiness"),
         ] {
-            let response = super::super::route(host, &context(interface, operation, Vec::new()));
-            assert_eq!(response.error.unwrap().code, "authorization_denied");
+            let response = super::authorize_route(&context(interface, operation, Vec::new()));
+            assert_eq!(
+                response.unwrap_err().error.unwrap().code,
+                "authorization_denied"
+            );
         }
         let execution = ExecutionRef {
             session_id: crate::ids::new_uuid(),
@@ -541,23 +542,27 @@ mod tests {
             Err(ExecutionError::Denied { .. })
         ));
         *origin.lock().unwrap() = StreamProvenance::Invalid;
-        let response = super::super::route(
-            host,
-            &context("pane-runtime-presentation-v1", "capabilities", Vec::new()),
+        let response = super::authorize_route(&context(
+            "pane-runtime-presentation-v1",
+            "capabilities",
+            Vec::new(),
+        ));
+        assert_eq!(
+            response.unwrap_err().error.unwrap().code,
+            "authorization_denied"
         );
-        assert_eq!(response.error.unwrap().code, "authorization_denied");
         *origin.lock().unwrap() = StreamProvenance::HostInternal;
         assert!(
-            super::super::route(
-                host,
-                &context("pane-runtime-presentation-v1", "capabilities", Vec::new())
-            )
-            .error
-            .is_some()
+            super::authorize_route(&context(
+                "pane-runtime-presentation-v1",
+                "capabilities",
+                Vec::new()
+            ))
+            .is_err()
         );
         let mut unbound = context("pane-runtime-presentation-v1", "capabilities", Vec::new());
         unbound.host_kernel_bridge = None;
-        assert!(super::super::route(host, &unbound).error.is_some());
+        assert!(super::authorize_route(&unbound).is_err());
         *origin.lock().unwrap() = StreamProvenance::Local;
         // No clients, connections, permissions, or other domain services exist.
         assert!(ctx.enabled_plugins.is_empty() && ctx.services.is_empty());
@@ -569,14 +574,13 @@ mod tests {
             )
             .is_ok()
         );
-        let response = super::super::route(
-            host,
-            &context(
+        assert!(
+            super::authorize_route(&context(
                 "pane-runtime-presentation-v1",
                 "capabilities",
                 encode_service_message(&()).unwrap(),
-            ),
+            ))
+            .is_ok()
         );
-        assert!(response.error.is_none());
     }
 }

@@ -4208,14 +4208,14 @@ fn presentations_take_tab_order_from_the_personal_projection() {
 // counts in the same change. Never raise a ceiling: new code uses generated
 // providers, generated command handlers and async generated clients.
 const LEGACY_PLUGIN_FORM_CEILINGS: &[(&str, usize)] = &[
-    ("route_service!", 8),
+    ("route_service!", 5),
     ("blocking_command", 4),
-    ("blocking_services", 3),
+    ("blocking_services", 2),
     ("blocking_activate", 2),
     ("blocking_deactivate", 2),
     ("blocking_events", 0),
     ("block_on_typed_dispatch", 22),
-    ("typed_services", 2),
+    ("typed_services", 1),
     ("native_services", 0),
     ("bundled_only", 2),
 ];

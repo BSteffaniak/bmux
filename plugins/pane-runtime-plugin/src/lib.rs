@@ -26,7 +26,6 @@ use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connection
 use bmux_plugin_sdk::host_points::extension_points::lifecycle_v1 as lifecycle;
 use bmux_plugin_sdk::host_points::host_lifecycle_types::ShutdownPhase;
 use bmux_plugin_sdk::prelude::*;
-use bmux_plugin_sdk::{TypedServiceRegistrationContext, TypedServiceRegistry};
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use std::collections::BTreeMap;
 
@@ -268,18 +267,26 @@ impl Plugin for PaneRuntimePlugin {
                     )
                 },
             )
-            // Attach commands await the typed services they call; they check
-            // their caller with the invocation's own context, as `route` does.
+            // Every provider checks its caller with the invocation's own
+            // context (an observer only observes; the route must be admitted)
+            // and runs under the invocation's input authority.
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_runtime_commands::v1::AttachRuntimeCommands>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::v1::AttachViewportOwnerV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_state::v1::PaneRuntimeState>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_commands::v1::PaneRuntimeCommands>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::v1::PaneRuntimeExecutionV4>()
-            .blocking_services(Self::invoke_service, None)
-            .typed_services(|_, context, registry| {
-                Self::register_typed_services(&context, registry);
-                Ok(())
-            })
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::v1::PaneRuntimeEnvironmentV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_pointer_grid_v3::v1::PaneRuntimePointerGridV3>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_live_presentation_v1::v1::PaneRuntimeLivePresentationV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_presentation_wait_v1::v1::PaneRuntimePresentationWaitV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::v1::PaneRuntimePresentationV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_output_filters_v1::v1::PaneRuntimeOutputFiltersV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_view_size_v1::v1::PaneRuntimeViewSizeV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_shared_input_v1::v1::PaneRuntimeSharedInputV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_human_input_v1::v1::PaneRuntimeHumanInputV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::v1::PaneRuntimeSpawnV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::v1::PaneRuntimeReadinessV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_runtime_state::v3::AttachRuntimeState>()
             // The snapshot plugin saves and restores the pane runtime through
             // its participant point.
             .extend::<participant::Point>(participant::Data {
@@ -471,17 +478,6 @@ impl PaneRuntimePlugin {
     ) -> std::result::Result<i32, PluginCommandError> {
         commands::run(&self.host(), &self.frontend, context)?;
         Ok(bmux_plugin_sdk::EXIT_OK)
-    }
-
-    /// Serve one hand-routed service invocation (synchronous body).
-    pub fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        handlers::route(&self.host(), context)
-    }
-
-    fn register_typed_services(
-        _context: &TypedServiceRegistrationContext<'_>,
-        _registry: &mut TypedServiceRegistry,
-    ) {
     }
 }
 
