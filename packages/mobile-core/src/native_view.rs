@@ -10,7 +10,6 @@
 //! without a surface are kept, and the newest is drawn when a surface returns.
 
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -52,11 +51,17 @@ pub struct NativeSurface {
 /// A tab on the host (see [`NativeTerminalView::list_tabs`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeTab {
-    /// Switch to it with the action `plugin:bmux.tabs:switch-tab ID`.
     pub id: String,
+    /// Its personal label in this attachment's view when it has one.
     pub name: String,
     pub active: bool,
     pub workspace: String,
+    /// Whether it is in this attachment's own view (its tab bar), rather than
+    /// only running on the host.
+    pub in_view: bool,
+    /// The action ([`NativeTerminalView::run_action`]) that shows it here,
+    /// switching workspace when it lives in another one.
+    pub action: String,
 }
 
 /// Where the attachment is.
@@ -306,9 +311,10 @@ impl NativeTerminalView {
         port.dispatch(action).map_err(backend)
     }
 
-    /// The tabs in this attachment's own view, in its order, the one it shows
-    /// marked active: what its tab bar lists. Before the view arrives, every tab
-    /// on the host.
+    /// Every tab on the host, workspace by workspace in the host's order, the one
+    /// this attachment shows marked active. Within a workspace this attachment's
+    /// view has arranged, its members come first, in its order and under their
+    /// personal labels, then the workspace's other tabs.
     ///
     /// # Errors
     /// Returns an error when the host is unreachable or the catalog fails.
@@ -853,46 +859,74 @@ fn follow_view(events: &EventBus) -> Option<ViewFeed> {
         .map(|(_, view)| ViewFeed { view, selection })
 }
 
-/// The catalog's tabs that are in `view`, in its order, with the attachment's
-/// `selected` tab (else the view's) active; the whole catalog while there is no
-/// view yet.
+/// Every catalog tab, grouped by workspace in catalog order: the members `view`
+/// arranged for a workspace first (in its order, named by it), then that
+/// workspace's other tabs. The attachment's `selected` tab (else the view's) is
+/// active. Without a view, the catalog as it is, switched to by plain tab switches.
 fn view_tabs(
     catalog: Vec<TabEntry>,
     view: Option<&PersonalViewProjection>,
     selected: Option<Uuid>,
 ) -> Vec<NativeTab> {
-    let members: Vec<_> = view
-        .into_iter()
-        .flat_map(|view| &view.workspaces)
-        .flat_map(|workspace| &workspace.members)
-        .collect();
-    if members.is_empty() {
+    const SWITCH: &str = "plugin:bmux.tabs:switch-tab";
+    // Adds the tab to the view when absent, then selects it, switching workspace.
+    const OPEN: &str = "plugin:bmux.tabs:open-tab";
+    let Some(view) = view.filter(|view| !view.view_id.is_nil()) else {
         return catalog
             .into_iter()
             .map(|tab| NativeTab {
+                action: format!("{SWITCH} {}", tab.id),
                 id: tab.id,
                 name: tab.name,
                 active: tab.active,
                 workspace: tab.workspace,
+                in_view: false,
             })
             .collect();
+    };
+    let is_active = |id: Uuid, flagged: bool| selected.map_or(flagged, |selected| selected == id);
+    let mut groups: Vec<(Uuid, String, Vec<TabEntry>)> = Vec::new();
+    for tab in catalog {
+        match groups.iter_mut().find(|group| group.0 == tab.workspace_id) {
+            Some(group) => group.2.push(tab),
+            None => groups.push((tab.workspace_id, tab.workspace.clone(), vec![tab])),
+        }
     }
-    let workspaces: BTreeMap<String, String> = catalog
-        .into_iter()
-        .map(|tab| (tab.id, tab.workspace))
-        .collect();
-    members
-        .into_iter()
-        .map(|member| {
+    let mut tabs = Vec::new();
+    for (workspace_id, workspace, mut rest) in groups {
+        let members = view
+            .workspaces
+            .iter()
+            .find(|arranged| arranged.workspace_id == workspace_id)
+            .map_or(&[][..], |arranged| arranged.members.as_slice());
+        for member in members {
             let id = member.context_id.to_string();
-            NativeTab {
-                workspace: workspaces.get(&id).cloned().unwrap_or_default(),
+            let Some(index) = rest.iter().position(|tab| tab.id == id) else {
+                continue;
+            };
+            rest.remove(index);
+            tabs.push(NativeTab {
+                action: format!("{OPEN} {id}"),
                 id,
                 name: member.name.clone(),
-                active: selected.map_or(member.active, |id| id == member.context_id),
-            }
-        })
-        .collect()
+                active: is_active(member.context_id, member.active),
+                workspace: workspace.clone(),
+                in_view: true,
+            });
+        }
+        for tab in rest {
+            let active = Uuid::parse_str(&tab.id).is_ok_and(|id| is_active(id, false));
+            tabs.push(NativeTab {
+                action: format!("{OPEN} {}", tab.id),
+                id: tab.id,
+                name: tab.name,
+                active,
+                workspace: workspace.clone(),
+                in_view: false,
+            });
+        }
+    }
+    tabs
 }
 
 fn draw(
@@ -1021,17 +1055,23 @@ mod tests {
     }
 
     #[test]
-    fn the_drawer_lists_this_clients_view_with_its_active_tab() {
+    fn the_drawer_lists_every_workspace_with_this_clients_view_first() {
         use bmux_tabs_plugin_api::personal_view::{PersonalViewMember, PersonalViewWorkspace};
-        let tab = |n: u128, name: &str| TabEntry {
+        let tab = |n: u128, name: &str, workspace: u128| TabEntry {
             id: Uuid::from_u128(n).to_string(),
             name: name.into(),
             // Another client's selection: not this one's.
             active: n == 1,
-            workspace: "work".into(),
-            workspace_id: Uuid::from_u128(9),
+            workspace: format!("ws{workspace}"),
+            workspace_id: Uuid::from_u128(workspace),
         };
-        let catalog = vec![tab(1, "main"), tab(2, "agents"), tab(3, "logs")];
+        let catalog = vec![
+            tab(1, "main", 9),
+            tab(2, "agents", 9),
+            tab(3, "logs", 9),
+            tab(4, "build", 8),
+            tab(5, "deploy", 8),
+        ];
         let member = |n: u128, name: &str, active: bool| PersonalViewMember {
             member_id: Uuid::from_u128(100 + n),
             context_id: Uuid::from_u128(n),
@@ -1053,22 +1093,40 @@ mod tests {
             last_removed: None,
             following: None,
         };
+        let listed = |tabs: &[NativeTab]| {
+            tabs.iter()
+                .map(|tab| (tab.name.clone(), tab.active, tab.workspace.clone(), tab.in_view))
+                .collect::<Vec<_>>()
+        };
+        let row = |name: &str, active, workspace: &str, in_view| {
+            (name.to_string(), active, workspace.to_string(), in_view)
+        };
         let tabs = view_tabs(catalog.clone(), Some(&view), None);
         assert_eq!(
-            tabs.iter()
-                .map(|tab| (tab.name.as_str(), tab.active, tab.workspace.as_str()))
-                .collect::<Vec<_>>(),
-            [("logs", false, "work"), ("my agents", true, "work")]
+            listed(&tabs),
+            [
+                row("logs", false, "ws9", true),
+                row("my agents", true, "ws9", true),
+                row("main", false, "ws9", false),
+                row("build", false, "ws8", false),
+                row("deploy", false, "ws8", false),
+            ]
         );
-        assert_eq!(tabs[1].id, Uuid::from_u128(2).to_string());
+        // Any of them opens in this attachment, switching workspace when needed.
+        assert_eq!(
+            tabs[3].action,
+            format!("plugin:bmux.tabs:open-tab {}", Uuid::from_u128(4))
+        );
         // The attachment's own selection is newer than the view's flags.
-        let tabs = view_tabs(catalog.clone(), Some(&view), Some(Uuid::from_u128(3)));
+        let tabs = view_tabs(catalog.clone(), Some(&view), Some(Uuid::from_u128(5)));
         assert_eq!(
             tabs.iter().map(|tab| tab.active).collect::<Vec<_>>(),
-            [true, false]
+            [false, false, false, false, true]
         );
-        // No view yet: every tab.
-        assert_eq!(view_tabs(catalog, None, None).len(), 3);
+        // No view yet: the catalog, switched to directly.
+        let tabs = view_tabs(catalog, None, None);
+        assert_eq!(tabs.len(), 5);
+        assert!(tabs[0].active && tabs[0].action.contains("switch-tab"));
     }
 
     #[test]

@@ -87,11 +87,14 @@ pub enum NativePointerActionFfi {
 /// A tab on the host.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct NativeTabFfi {
-    /// Switch to it with `run_action("plugin:bmux.tabs:switch-tab " + id)`.
     pub id: String,
     pub name: String,
     pub active: bool,
     pub workspace: String,
+    /// In this view's own tab bar, not only running on the host.
+    pub in_view: bool,
+    /// Show it here with `run_action(action)`, switching workspace if needed.
+    pub action: String,
 }
 
 #[derive(Clone, Debug, uniffi::Enum)]
@@ -202,6 +205,8 @@ impl NativeTerminalViewFfi {
                         name: tab.name,
                         active: tab.active,
                         workspace: tab.workspace,
+                        in_view: tab.in_view,
+                        action: tab.action,
                     })
                     .collect()
             })

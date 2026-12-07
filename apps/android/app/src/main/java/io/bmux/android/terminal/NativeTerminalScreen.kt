@@ -185,7 +185,7 @@ fun NativeTerminalScreen(
     }
 }
 
-/** The host's tabs (tap to switch this view to one) and pane actions for this view. */
+/** The host's tabs by workspace (tap to show one here) and pane actions for this view. */
 @Composable
 private fun TabsDrawer(tabs: List<NativeTabFfi>, error: String?, onAction: (String) -> Unit) {
     Column(Modifier.fillMaxSize().padding(vertical = 8.dp)) {
@@ -198,14 +198,38 @@ private fun TabsDrawer(tabs: List<NativeTabFfi>, error: String?, onAction: (Stri
         error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 24.dp))
         }
+        // The host lists tabs workspace by workspace; this view's own tabs lead each
+        // workspace, and the others (only running on the host) are dimmer.
+        val workspaces = tabs.groupBy { it.workspace }
         LazyColumn(Modifier.weight(1f)) {
-            items(tabs, key = { it.id }) { tab ->
-                NavigationDrawerItem(
-                    label = { Text(if (tab.workspace.isBlank()) tab.name else "${tab.name}  ·  ${tab.workspace}") },
-                    selected = tab.active,
-                    onClick = { onAction("plugin:bmux.tabs:switch-tab ${tab.id}") },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
+            for ((workspace, members) in workspaces) {
+                if (workspaces.size > 1 || workspace.isNotBlank()) {
+                    item(key = "workspace:$workspace") {
+                        Text(
+                            workspace.ifBlank { "Workspace" },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 28.dp, end = 24.dp, top = 12.dp, bottom = 4.dp),
+                        )
+                    }
+                }
+                items(members, key = { it.id }) { tab ->
+                    NavigationDrawerItem(
+                        label = {
+                            Text(
+                                tab.name,
+                                color = if (tab.inView || tab.active) {
+                                    Color.Unspecified
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                },
+                            )
+                        },
+                        selected = tab.active,
+                        onClick = { onAction(tab.action) },
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    )
+                }
             }
         }
         HorizontalDivider()
