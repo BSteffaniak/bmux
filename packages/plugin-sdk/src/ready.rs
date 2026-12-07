@@ -198,7 +198,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(25));
             tracker_bg.mark_ready("plug.a", "ready");
         });
-        assert!(tracker.await_ready("plug.a", "ready", std::time::Duration::from_millis(500)));
+        assert!(tracker.await_ready("plug.a", "ready", bmux_test_support::wait::HANG_GUARD));
     }
 
     #[test]

@@ -297,7 +297,7 @@ async fn reusable_scope_host_pins_code_through_entered_settlement_without_loaded
     drop(operation);
     assert!(!released.load(Ordering::Acquire));
     finish.send(()).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
     while !released.load(Ordering::Acquire) {
         assert!(std::time::Instant::now() < deadline);
         switchy_async::task::yield_now().await;
@@ -472,7 +472,7 @@ fn callback_workers_use_the_selected_reactor_not_the_observers() {
                 // A blocking-pool thread of the selected runtime, not a
                 // thread created for this callback.
                 assert_eq!(std::thread::current().name(), Some(name));
-                wait.recv_timeout(std::time::Duration::from_secs(5))
+                wait.recv_timeout(bmux_test_support::wait::HANG_GUARD)
                     .unwrap();
                 switchy_async::runtime::Handle::current().block_on(async move {
                     switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;

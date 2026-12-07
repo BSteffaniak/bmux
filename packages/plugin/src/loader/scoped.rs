@@ -5576,7 +5576,7 @@ mod tests {
     #[cfg(unix)]
     async fn observe_activation(execution: &LoadedExecution, id: u64) -> NativeOutcome {
         // Bound only the observer wait; timeout does not unload retained work.
-        switchy_async::time::timeout(Duration::from_secs(10), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 match poll_fixture(execution, id)? {
                     Poll::Ready(outcome) => break Ok::<_, PluginError>(outcome),
@@ -5739,7 +5739,8 @@ mod tests {
                 entry,
                 Box::new(move || {
                     started.send(()).unwrap();
-                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    wait.recv_timeout(bmux_test_support::wait::HANG_GUARD)
+                        .unwrap();
                     assert_eq!(switchy_async::runtime::Handle::current().id(), selected);
                     switchy_async::runtime::Handle::current().block_on(async {
                         switchy_async::time::sleep(Duration::from_millis(1)).await;

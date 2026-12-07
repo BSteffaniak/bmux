@@ -61,6 +61,8 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 # QUIC streams to hand off in the stream admission tests.
 bmux_plugin_runtime = { workspace = true, features = ["quic"] }
+# Shared waits on test conditions (a deadline is only a hang guard).
+bmux_test_support = { workspace = true }
 
 [[example]]
 crate-type = ["cdylib"]

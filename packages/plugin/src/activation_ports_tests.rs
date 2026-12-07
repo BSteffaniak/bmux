@@ -205,7 +205,7 @@ async fn dynamic_activations_reach_their_own_ports_over_plug_rt() {
     host.unbind_scope(7);
     assert!(!client.scope_service_provided(7, crate::prompt::PROMPT_SERVICE));
     tasks
-        .shutdown(std::time::Duration::from_secs(1))
+        .shutdown(bmux_test_support::wait::HANG_GUARD)
         .await
         .unwrap();
 }

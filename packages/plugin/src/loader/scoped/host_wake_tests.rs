@@ -243,10 +243,12 @@ async fn activate(execution: &Arc<LoadedExecution>) -> usize {
         .begin_activation(lifecycle_context(), PluginConcurrencyConfig::Concurrent)
         .unwrap();
     // Test guard only: a lost wake fails the test instead of hanging it.
-    let (outcome, polls) =
-        switchy_async::time::timeout(Duration::from_secs(10), observe(execution, activation))
-            .await
-            .expect("activation is woken");
+    let (outcome, polls) = switchy_async::time::timeout(
+        bmux_test_support::wait::HANG_GUARD,
+        observe(execution, activation),
+    )
+    .await
+    .expect("activation is woken");
     assert!(matches!(outcome, NativeOutcome::Unit));
     assert!(started.elapsed() >= DELAY);
     execution.acknowledge(activation).await.unwrap();
@@ -258,10 +260,12 @@ async fn retire(execution: Arc<LoadedExecution>) {
         .begin_deactivation(lifecycle_context())
         .await
         .unwrap();
-    let (outcome, _) =
-        switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, deactivation))
-            .await
-            .expect("deactivation is woken");
+    let (outcome, _) = switchy_async::time::timeout(
+        bmux_test_support::wait::HANG_GUARD,
+        observe(&execution, deactivation),
+    )
+    .await
+    .expect("deactivation is woken");
     assert!(matches!(outcome, NativeOutcome::Unit));
     execution.acknowledge(deactivation).await.unwrap();
     execution.destroy().await.unwrap();
@@ -346,7 +350,7 @@ async fn static_operation_completes_from_its_own_wake_without_repolling() {
     let id = extension(&execution, "delayed");
     let started = Instant::now();
     let (outcome, polls) =
-        switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, id))
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, observe(&execution, id))
             .await
             .expect("operation is woken");
     assert!(started.elapsed() >= DELAY);
@@ -392,7 +396,7 @@ async fn cancellation_wakes_observer_of_cooperative_operation() {
         switchy_async::task::yield_now().await;
     }
     execution.cancel(id).unwrap();
-    let (outcome, _) = switchy_async::time::timeout(Duration::from_secs(10), observer)
+    let (outcome, _) = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, observer)
         .await
         .expect("cancellation wakes the observer")
         .unwrap();
@@ -418,7 +422,7 @@ async fn observer_racing_a_poll_is_woken_when_the_slot_is_released() {
     // The racing poller restores the slot, then releases contenders.
     *call.state.lock().unwrap() = held;
     drop(ReleaseContended(&call));
-    switchy_async::time::timeout(Duration::from_secs(10), signal.wait())
+    switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, signal.wait())
         .await
         .expect("contended observer is woken")
         .unwrap();
@@ -464,7 +468,7 @@ async fn observe_bounded(execution: &LoadedExecution, id: u64) -> NativeOutcome 
             return outcome;
         }
         // Test guard only: a lost wake fails instead of hanging the suite.
-        switchy_async::time::timeout(Duration::from_secs(10), signal.wait())
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, signal.wait())
             .await
             .expect("the operation is woken")
             .unwrap();

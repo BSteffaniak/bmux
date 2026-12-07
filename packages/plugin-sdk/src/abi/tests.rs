@@ -346,7 +346,7 @@ async fn negotiated_native_async_activation_runs_on_the_host_runtime_and_retires
         PENDING
     );
     let settle = async |operation| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         loop {
             let (status, bytes) = read(&adapter, id, operation);
             if status == OK {
@@ -754,7 +754,7 @@ impl WakeCount {
             .changed
             .wait_timeout_while(
                 self.wakes.lock().unwrap(),
-                std::time::Duration::from_secs(10),
+                bmux_test_support::wait::HANG_GUARD,
                 |wakes| *wakes <= seen,
             )
             .unwrap();

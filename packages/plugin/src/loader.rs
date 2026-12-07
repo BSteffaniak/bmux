@@ -2244,10 +2244,6 @@ mod tests {
     #[cfg(unix)]
     use std::process::{Command, Stdio};
     use std::ptr;
-    #[cfg(unix)]
-    use std::thread;
-    #[cfg(unix)]
-    use std::time::Duration;
     use switchy_uuid::Uuid;
 
     thread_local! {
@@ -2927,7 +2923,7 @@ minimum = "1.0"
             bmux_plugin_sdk::PluginEventKind::from("test.publisher/presentation".to_string());
         // Wait for the worker's own publication (the deadline only bounds a
         // failure; the wait itself is on the registration and the value).
-        let published = switchy_async::time::timeout(std::time::Duration::from_secs(30), async {
+        let published = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             let (mut value, mut rx) = bus
                 .subscribe_state_when_registered::<serde_json::Value>(&kind)
                 .await
@@ -3016,18 +3012,13 @@ minimum = "1.0"
         {
             let mut guard = runtime.persistent.lock().expect("worker lock");
             let worker = guard.as_mut().expect("first worker retained");
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            loop {
-                if let Some(status) = worker.child.try_wait().expect("poll owned first worker") {
-                    assert!(status.success(), "first worker failed: {status}");
-                    break;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "first worker did not exit"
-                );
-                thread::yield_now();
-            }
+            let mut exited = None;
+            bmux_test_support::wait::until("the first worker to exit", || {
+                exited = worker.child.try_wait().expect("poll owned first worker");
+                exited.is_some()
+            });
+            let status = exited.expect("first worker exited");
+            assert!(status.success(), "first worker failed: {status}");
             drop(guard);
         }
         let second = loaded
@@ -3078,31 +3069,20 @@ minimum = "1.0"
         assert_eq!(first, 1);
 
         let mut worker_pid: Option<u32> = None;
-        for _ in 0..100 {
-            if let Ok(pid_text) = std::fs::read_to_string(&pid_path)
-                && let Ok(parsed) = pid_text.trim().parse::<u32>()
-            {
-                worker_pid = Some(parsed);
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+        bmux_test_support::wait::until("the worker to write its pid", || {
+            worker_pid = std::fs::read_to_string(&pid_path)
+                .ok()
+                .and_then(|pid_text| pid_text.trim().parse::<u32>().ok());
+            worker_pid.is_some()
+        });
         let worker_pid = worker_pid.expect("worker pid should be written");
         assert!(unix_process_exists(worker_pid));
 
         drop(loaded);
 
-        let mut exited_after_drop = false;
-        for _ in 0..200 {
-            if !unix_process_exists(worker_pid) {
-                exited_after_drop = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            exited_after_drop,
-            "persistent worker should terminate when plugin runtime drops"
+        bmux_test_support::wait::until(
+            "the persistent worker to terminate when the plugin runtime drops",
+            || !unix_process_exists(worker_pid),
         );
 
         let _ = std::fs::remove_file(&script_path);

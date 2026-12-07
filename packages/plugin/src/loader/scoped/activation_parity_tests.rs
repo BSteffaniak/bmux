@@ -136,7 +136,7 @@ pub(super) mod native {
 }
 
 async fn settle(execution: &LoadedExecution, id: u64) -> NativeOutcome {
-    switchy_async::time::timeout(Duration::from_secs(10), async {
+    switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
         loop {
             let polled = execution
                 .poll(id, &mut Context::from_waker(std::task::Waker::noop()))

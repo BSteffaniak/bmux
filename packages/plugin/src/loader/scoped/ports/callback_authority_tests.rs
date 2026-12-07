@@ -101,7 +101,7 @@ async fn native_cancel_subscription_is_fenced_before_release() {
         abi::OK
     );
     invocation.close().unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
     while NOTIFICATIONS.load(Ordering::Acquire) == before {
         assert!(std::time::Instant::now() < deadline);
         std::thread::yield_now();
