@@ -43,6 +43,7 @@ switchy_async::inject_yields_mod! { mod foreground; }
 switchy_async::inject_yields_mod! { mod handlers; }
 switchy_async::inject_yields_mod! { mod ids; }
 switchy_async::inject_yields_mod! { pub mod observation; }
+switchy_async::inject_yields_mod! { mod owner_state; }
 switchy_async::inject_yields_mod! { mod padding; }
 switchy_async::inject_yields_mod! { mod padding_api; }
 switchy_async::inject_yields_mod! { mod platform; }
@@ -304,7 +305,7 @@ impl PaneRuntimePlugin {
     pub fn activate(
         &self,
         context: &NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
+        tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
     ) -> std::result::Result<(), PluginCommandError> {
         if self.frontend_only() {
             return Ok(());
@@ -317,6 +318,16 @@ impl PaneRuntimePlugin {
             .with_ports(&context.capabilities)
             .with_owners(context.host_service_port.clone());
         let host = &self.host();
+        // Keep the session bindings synchronous code reads current.
+        if let (Some(tasks), Some(bus), Some(owners)) = (tasks, host.events(), host.owners()) {
+            owner_state::follow_session_contexts(
+                &tasks,
+                bus.clone(),
+                owners.clone(),
+                host.session_contexts(),
+            )
+            .map_err(PluginCommandError::failed)?;
+        }
         // Tell the snapshot plugin when saved pane state changes.
         if let Some(services) = context.host_service_port.clone() {
             host.report_snapshot_changes(snapshot::changes_report(services));

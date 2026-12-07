@@ -95,6 +95,7 @@ plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-selection-state-v
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-activation-v1 b46f9cb352020d1b62f9b41f06fd60af8bb4e24cb4bd73eed288fcb0070c1ee5
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-events 64e5f99f72d36c813a1f3968ef0f9c547ccaf53b50a689e7a4ed6357e8883c4e
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-selection-events/v1 6dab900e1f392790dfdae73682b95443cdb93d977ab3ad41dbda29dd2e3fc2a7
+plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-bindings-events-v1/v1 fc0b882c6f20fbb860ebc786990ec2283620b5cec1495d764f6b95f286e1dfc1
 plugins/control-catalog-plugin-api/bpdl/control-catalog-plugin.bpdl control-catalog-state 3e04c8556c29ccc4d531c9d466d98fd3123f2a1f662c64ec68a3db60cb7e75ca
 plugins/control-catalog-plugin-api/bpdl/control-catalog-plugin.bpdl control-catalog-events 177fea80900b1e18750d6c1e69fef38337cdb1e162c6018d9972592b932e1b43
 plugins/decoration-plugin-api/bpdl/decoration-plugin.bpdl decoration-view-v1 38219124a4954efb4fce6d23f8027478153d802de96624dbfe9cd449c857f5a3

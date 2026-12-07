@@ -28,6 +28,7 @@ use bmux_context_state::{
     ContextStateSnapshot, ContextStateWriter, ContextSummary as PrimitiveContextSummary,
     RuntimeContext,
 };
+use bmux_contexts_plugin_api::contexts_bindings_events_v1::{self, BindingsEvent};
 use bmux_contexts_plugin_api::contexts_commands::{
     self, CloseContextError, ContextAck, CreateContextError, RenameContextError,
     SelectContextError, SetContextAttributesError,
@@ -147,7 +148,9 @@ impl ContextStateWriter for ContextStateAdapter {
             name: name.clone(),
             attributes: attributes.clone(),
         };
-        self.with_write(|state| state.create(client_id, name, attributes), fallback)
+        let created = self.with_write(|state| state.create(client_id, name, attributes), fallback);
+        self.events.bindings_changed();
+        created
     }
 
     /// Other components use this neutral writer to re-assert a client's
@@ -187,10 +190,12 @@ impl ContextStateWriter for ContextStateAdapter {
         selector: &PrimitiveContextSelector,
         attributes: BTreeMap<String, String>,
     ) -> std::result::Result<PrimitiveContextSummary, &'static str> {
-        self.with_write(
+        let set = self.with_write(
             |state| state.set_attributes(selector, attributes),
             Err("context-state lock poisoned"),
-        )
+        );
+        self.events.bindings_changed();
+        set
     }
 
     fn close(
@@ -223,10 +228,12 @@ impl ContextStateWriter for ContextStateAdapter {
         context_id: Uuid,
         session_id: SessionId,
     ) -> std::result::Result<(), &'static str> {
-        self.with_write(
+        let bound = self.with_write(
             |state| state.bind_session(context_id, session_id),
             Err("context-state lock poisoned"),
-        )
+        );
+        self.events.bindings_changed();
+        bound
     }
 
     fn disconnect_client(&self, client_id: ClientId) {
@@ -293,6 +300,8 @@ impl ContextStateWriter for ContextStateAdapter {
             },
             (),
         );
+        // Restored bindings are announced by nothing else.
+        self.events.bindings_changed();
     }
 }
 
@@ -401,8 +410,29 @@ impl ContextEvents {
     }
 
     fn emit(&self, event: ContextEvent) {
+        let rebinds = matches!(
+            event,
+            ContextEvent::Created { .. }
+                | ContextEvent::Closed { .. }
+                | ContextEvent::SessionActiveContextChanged { .. }
+        );
         if let Some(bus) = &self.bus {
             let _ = bus.emit(&contexts_events::EVENT_KIND, event);
+        }
+        if rebinds {
+            self.bindings_changed();
+        }
+    }
+
+    /// Say the session bindings may have changed (see
+    /// `contexts-bindings-events-v1`). Every context creation, close and
+    /// selection announces it; other binding changes call it directly.
+    fn bindings_changed(&self) {
+        if let Some(bus) = &self.bus {
+            let _ = bus.emit(
+                &contexts_bindings_events_v1::EVENT_KIND,
+                BindingsEvent::Changed,
+            );
         }
     }
 
@@ -613,6 +643,7 @@ impl ContextsPlugin {
         if let Some(bus) = &self.events().bus {
             bus.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
             bus.register_channel::<ClientSelectionEvent>(contexts_selection_events::EVENT_KIND);
+            bus.register_channel::<BindingsEvent>(contexts_bindings_events_v1::EVENT_KIND);
         }
         Ok(())
     }
@@ -1626,6 +1657,8 @@ fn set_context_attributes_local(
         .map_err(|_| SetContextAttributesError::NotFound)?;
     let session_id = guard.session_by_context.get(&context.id).copied();
     drop(guard);
+    // Attributes carry the bound session.
+    events.bindings_changed();
     Ok(ContextAck {
         id: context.id,
         session_id: session_id.map(|id| id.0),
@@ -1916,11 +1949,14 @@ fn bind_context_session_for_select_repair(
     let mut guard = state.write().map_err(|_| SelectContextError::Denied {
         reason: "context state lock poisoned".to_string(),
     })?;
-    guard
+    let bound = guard
         .bind_session(context_id, session_id)
         .map_err(|reason| SelectContextError::Denied {
             reason: reason.to_string(),
-        })
+        });
+    drop(guard);
+    events.bindings_changed();
+    bound
 }
 
 fn require_created_session_selection(result: Result<bool, String>) -> Result<(), String> {

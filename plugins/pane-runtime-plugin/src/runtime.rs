@@ -34,7 +34,6 @@ use bmux_attach_layout_protocol::{
     PaneFocusDirection, PaneLaunchCommand, PaneLayoutNode as IpcPaneLayoutNode, PaneSelector,
     PaneSplitDirection, PaneState, PaneSummary,
 };
-use bmux_context_state::ContextStateHandle;
 use bmux_error::{Context, Result};
 use bmux_ipc::{ErrorCode, Event};
 use bmux_pane_runtime_plugin_api::{
@@ -200,6 +199,8 @@ pub(crate) struct PaneRuntimeHost {
     /// The activation's host services, through which the attach handlers
     /// reach the session, context and selection state other plugins own.
     owners: Option<bmux_plugin_sdk::PluginHostServices>,
+    /// Which context runs each session, kept from the contexts plugin.
+    session_contexts: Arc<crate::owner_state::SessionContexts>,
     /// This activation's managed-target scope, captured once at activation.
     managed_scope: Arc<managed_scope::ManagedScope>,
     /// This activation's managed idle/retirement admission authority.
@@ -256,6 +257,7 @@ impl PaneRuntimeHost {
             observers: Arc::default(),
             attach_clients: Arc::default(),
             owners: None,
+            session_contexts: Arc::default(),
             managed_scope: Arc::default(),
             idle: managed_idle::IdleAuthority::default(),
             sessions: Arc::default(),
@@ -328,11 +330,6 @@ impl PaneRuntimeHost {
         self.states
             .get::<T>()
             .and_then(|arc| arc.read().ok().map(|guard| guard.clone()))
-    }
-
-    fn context_handle(&self) -> ContextStateHandle {
-        self.handle::<ContextStateHandle>()
-            .unwrap_or_else(ContextStateHandle::noop)
     }
 
     pub(crate) fn session_handle(&self) -> SessionManagerHandle {
@@ -412,7 +409,7 @@ impl PaneRuntimeHost {
     }
 
     pub(crate) fn current_context_id_for_session(&self, session_id: SessionId) -> Option<Uuid> {
-        self.context_handle().0.context_for_session(session_id)
+        self.session_contexts.context_for(session_id)
     }
 
     pub(crate) fn emit_attach_view_changed_for_layout(&self, session_id: SessionId) {
@@ -487,6 +484,11 @@ impl PaneRuntimeHost {
     ) -> Self {
         self.owners = owners;
         self
+    }
+
+    /// Which context runs each session, as this activation keeps it.
+    pub(crate) fn session_contexts(&self) -> Arc<crate::owner_state::SessionContexts> {
+        Arc::clone(&self.session_contexts)
     }
 
     /// The activation's host services, when it has them.
