@@ -2,12 +2,13 @@
 //! packaging mode.
 //!
 //! The host's recording producers (pane output, input, protocol replies,
-//! images) write through a [`RecordingSinkHandle`] that the host keeps in its
-//! plugin state. A bundled recording plugin installs its sink there in
-//! process. A dynamic one cannot hand the host a Rust object, so the host
-//! composition offers it a [`RecordingBridge`] as the plug-rt activation
-//! service [`SINK_SERVICE`], to the recording plugin's id only (pane input
-//! carries secrets). Through it the plugin:
+//! images) write through the producer sink the host offers them as a host
+//! port ([`take_producer`]): the host's [`SinkCell`]. A bundled recording
+//! plugin installs its sink there in process. A dynamic one cannot hand the
+//! host a Rust object, so the host composition offers it a
+//! [`RecordingBridge`] as the host port [`SINK_SERVICE`] ([`take_bridge`]),
+//! to the recording plugin alone (pane input carries secrets). Through it
+//! the plugin:
 //!
 //! - reads the host-selected recording configuration (opaque bytes the host
 //!   composition encoded);
@@ -73,9 +74,9 @@ pub trait SinkSlot: Send + Sync {
     fn remove(&self) -> Result<(), String>;
 }
 
-/// A slot that holds the sink itself (for hosts without a state registry,
-/// and tests). Installed into a host's state, it is the producers' sink:
-/// it forwards to whatever is installed and withdraws with it.
+/// A slot that holds the sink itself. Offered to producers, it is their
+/// sink: it forwards to whatever is installed and withdraws with it, so a
+/// handle a producer retained stops recording too.
 #[derive(Default)]
 pub struct SinkCell(Mutex<Option<RecordingSinkHandle>>);
 
@@ -175,6 +176,12 @@ enum Request {
     Interest { filters: Vec<CaptureFilter> },
     Ack { seq: u64, error: Option<String> },
 }
+
+mod ports;
+pub use ports::{
+    BridgeRoute, PRODUCER_SERVICE, bridge_binder, offer_bridge, offer_producer, producer_binder,
+    take_bridge, take_producer,
+};
 
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     bmux_codec::to_vec(value).map_err(|error| error.to_string())

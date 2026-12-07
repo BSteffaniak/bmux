@@ -269,8 +269,12 @@ fn missing_host_binding_fails_explicitly_and_backends_are_not_owned() {
 const PROBE_STATE: bmux_plugin_sdk::PluginEventKind =
     bmux_plugin_sdk::PluginEventKind::from_static("example.frontend/probe-state");
 
-/// Publishes into the bus its activation was handed and holds its registry.
-struct HandleProbe(Arc<Mutex<Option<Arc<bmux_plugin::PluginStateRegistry>>>>);
+/// A host port the owner offers its frontends.
+struct OfferedPort(u32);
+
+/// Publishes into the bus its activation was handed and holds the host port
+/// it was offered.
+struct HandleProbe(Arc<Mutex<Option<u32>>>);
 impl PluginInstance for HandleProbe {
     fn activate(&self, context: PluginLifecycleContext) -> PluginFuture<'_, PluginResult<()>> {
         let held = self.0.clone();
@@ -279,8 +283,8 @@ impl PluginInstance for HandleProbe {
             bus.publish_state(&PROBE_STATE, 7_u32).map_err(|error| {
                 bmux_plugin_sdk::PluginCommandError::unavailable(error.to_string())
             })?;
-            let states = bmux_plugin::take_activation_state_registry(&context.capabilities)?;
-            *held.lock().unwrap() = Some(states);
+            let OfferedPort(port) = context.capabilities.take::<OfferedPort>()?;
+            *held.lock().unwrap() = Some(port);
             Ok(())
         })
     }
@@ -294,13 +298,13 @@ impl PluginInstance for HandleProbe {
 }
 
 #[test]
-fn owner_offers_its_event_bus_and_state_registry_to_frontends() {
+fn owner_offers_its_event_bus_and_host_ports_to_frontends() {
     with_runtime(|owner, paths| {
         let plugin_id = format!("example.frontend-{}", switchy_uuid::Uuid::new_v4());
         let manifest = format!(
             "id='{plugin_id}'\nname='Frontend probe'\nversion='1.0.0'\ncomponent_roles=['frontend']\n"
         );
-        let held: Arc<Mutex<Option<Arc<bmux_plugin::PluginStateRegistry>>>> = Arc::default();
+        let held: Arc<Mutex<Option<u32>>> = Arc::default();
         let factory_held = held.clone();
         let definition = PluginDefinition::new(
             PluginMetadata {
@@ -326,15 +330,21 @@ fn owner_offers_its_event_bus_and_state_registry_to_frontends() {
 
         let events = Arc::new(bmux_plugin::EventBus::new());
         let _channel = events.register_state_channel::<u32>(PROBE_STATE, 0);
-        let states = Arc::new(bmux_plugin::PluginStateRegistry::new());
         let frontends = Arc::new(
             OwnedFrontends::new(Arc::new(
                 |_: &ActivationScope, _: &ActivationCapabilities| Ok(()),
             ))
             .with_host_handles(
                 events.clone(),
-                states,
-                Arc::new(|_: &ActivationScope, _: &ActivationCapabilities| Ok(())),
+                Arc::new(
+                    |_: &ActivationScope, capabilities: &ActivationCapabilities| {
+                        capabilities.insert(OfferedPort(9)).map_err(|error| {
+                            bmux_plugin_sdk::PluginError::ServiceProtocol {
+                                details: error.message,
+                            }
+                        })
+                    },
+                ),
             ),
         );
         let worker_frontends = frontends.clone();
@@ -354,9 +364,10 @@ fn owner_offers_its_event_bus_and_state_registry_to_frontends() {
         });
         let (published, _) = events.subscribe_state::<u32>(&PROBE_STATE).unwrap();
         assert_eq!(*published, 7, "frontend published on the owner's bus");
-        assert!(
-            held.lock().unwrap().is_some(),
-            "frontend received a state registry"
+        assert_eq!(
+            *held.lock().unwrap(),
+            Some(9),
+            "frontend received the owner's host port"
         );
 
         owner.handle().block_on(frontends.deactivate_all()).unwrap();

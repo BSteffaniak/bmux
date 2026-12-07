@@ -1,40 +1,16 @@
-//! The recording sink bridge this host offers the recording plugin.
+//! The recording host ports this host offers its plugins.
 //!
-//! Composition only: the bridge (a neutral crate) carries the host's
-//! recording configuration and the producers' sink slot to the recording
-//! plugin in either packaging mode. A dynamic recording plugin reaches it as
-//! the plug-rt activation service offered to its id alone; nothing else can
-//! open it, because the sink receives pane input.
+//! Composition only: the neutral bridge crate carries the host's recording
+//! configuration and the producers' sink to plugins in either packaging mode.
+//! The recording plugin alone is offered the bridge (its sink receives pane
+//! input); the pane runtime alone, the producers' sink it records into.
 use bmux_config::{BmuxConfig, ConfigPaths};
-use bmux_recording_bridge::{
-    RECORDING_PLUGIN_ID, RecordingBridge, SINK_SERVICE, SinkCell, SinkSlot,
-};
+use bmux_recording_bridge::{RECORDING_PLUGIN_ID, RecordingBridge, SinkCell};
 use bmux_recording_plugin_api::RecordingPluginConfig;
-use bmux_recording_runtime::RecordingSinkHandle;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
-/// The producers' sink in a host state registry: they find it as the
-/// registry's `RecordingSinkHandle`, which forwards to what is installed and
-/// withdraws with it, so a handle a producer retained stops recording too.
-struct RegistrySlot {
-    state: Arc<bmux_plugin::PluginStateRegistry>,
-    cell: Arc<SinkCell>,
-}
-
-impl SinkSlot for RegistrySlot {
-    fn install(&self, sink: RecordingSinkHandle) -> Result<(), String> {
-        self.cell.install(sink)?;
-        self.state
-            .register(&Arc::new(RwLock::new(RecordingSinkHandle::from_arc(
-                self.cell.clone(),
-            ))));
-        Ok(())
-    }
-
-    fn remove(&self) -> Result<(), String> {
-        self.cell.remove()
-    }
-}
+/// The plugins that record into the host's producer sink.
+const RECORDING_PRODUCERS: &[&str] = &["bmux.pane_runtime"];
 
 /// The configuration a command host (no server startup intent) selects.
 pub(super) fn command_configuration(
@@ -50,41 +26,52 @@ pub(super) fn command_configuration(
     )
 }
 
-/// Offer the recording plugin `config` and the producers' sink in `state`,
-/// once per registry: a bundled activation finds the bridge in its host
-/// state, a dynamic one opens it as [`SINK_SERVICE`].
-///
-/// # Errors
-/// The configuration does not encode, or the offer is refused.
-pub(super) fn offer(
-    state: &Arc<bmux_plugin::PluginStateRegistry>,
-    config: &RecordingPluginConfig,
-) -> bmux_error::Result<()> {
-    if state.get::<RecordingBridge>().is_some() {
-        return Ok(());
+/// One host's recording ports: the producers' sink, and the bridge that
+/// installs the recording plugin's sink into it.
+#[derive(Clone)]
+pub(in crate::runtime) struct RecordingHostPorts {
+    sink: Arc<SinkCell>,
+    bridge: RecordingBridge,
+}
+
+impl RecordingHostPorts {
+    /// Ports serving the recording plugin `config`.
+    ///
+    /// # Errors
+    /// The configuration does not encode.
+    pub(in crate::runtime) fn new(config: &RecordingPluginConfig) -> bmux_error::Result<Self> {
+        let sink = Arc::new(SinkCell::default());
+        let bridge = RecordingBridge::new(serde_json::to_vec(config)?, sink.clone());
+        Ok(Self { sink, bridge })
     }
-    let bridge = RecordingBridge::new(
-        serde_json::to_vec(config)?,
-        Arc::new(RegistrySlot {
-            state: Arc::clone(state),
-            cell: Arc::new(SinkCell::default()),
-        }),
-    );
-    bmux_plugin::activation_offers::ActivationServiceOffers::offer_in(
-        state,
-        RECORDING_PLUGIN_ID,
-        SINK_SERVICE,
-        bridge.services(),
-    )?;
-    state.register(&Arc::new(RwLock::new(bridge)));
-    Ok(())
+
+    /// The producers' sink, which a bundled recording definition installs
+    /// its sink into directly.
+    pub(in crate::runtime) fn sink(&self) -> Arc<SinkCell> {
+        Arc::clone(&self.sink)
+    }
+
+    /// The ports offered to the activations of plugin `plugin_id`, if any.
+    pub(in crate::runtime) fn binder_for(
+        &self,
+        plugin_id: &str,
+    ) -> Option<Arc<bmux_plugin::ActivationBinder>> {
+        if plugin_id == RECORDING_PLUGIN_ID {
+            Some(bmux_recording_bridge::bridge_binder(self.bridge.clone()))
+        } else if RECORDING_PRODUCERS.contains(&plugin_id) {
+            Some(bmux_recording_bridge::producer_binder(self.sink()))
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bmux_plugin_sdk::definition::ActivationCapabilities;
     use bmux_recording_protocol::{RecordingEventKind, RecordingPayload};
-    use bmux_recording_runtime::{RecordMeta, RecordingSink};
+    use bmux_recording_runtime::{RecordMeta, RecordingSink, RecordingSinkHandle};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct CountingSink(Arc<AtomicUsize>);
@@ -100,41 +87,52 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_bridge_installs_into_the_registry_and_withdraws_retained_handles() {
-        let state = Arc::new(bmux_plugin::PluginStateRegistry::new());
+    fn ports() -> RecordingHostPorts {
         let paths = ConfigPaths::new(
             "/selected/config".into(),
             "/selected/runtime".into(),
             "/selected/data".into(),
             "/selected/state".into(),
         );
-        let config = command_configuration(&BmuxConfig::default(), &paths);
-        offer(&state, &config).unwrap();
-        // Offered once per registry.
-        offer(&state, &config).unwrap();
-        let bridge = state
-            .get::<RecordingBridge>()
-            .unwrap()
-            .read()
-            .unwrap()
-            .clone();
-        let served: RecordingPluginConfig = serde_json::from_slice(bridge.config()).unwrap();
-        assert_eq!(served.recordings_dir, config.recordings_dir);
-        assert!(state.get::<RecordingSinkHandle>().is_none());
+        RecordingHostPorts::new(&command_configuration(&BmuxConfig::default(), &paths)).unwrap()
+    }
 
+    fn bind(ports: &RecordingHostPorts, plugin_id: &str) -> Option<ActivationCapabilities> {
+        let binder = ports.binder_for(plugin_id)?;
+        let capabilities = ActivationCapabilities::default();
+        let instance = bmux_plugin_runtime::InstanceScope::new(
+            bmux_plugin_runtime::PluginRuntimeScopeId::new(),
+        );
+        let activation = instance
+            .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        binder(&activation, &capabilities).unwrap();
+        Some(capabilities)
+    }
+
+    #[test]
+    fn only_the_recording_plugin_is_offered_the_bridge_and_only_producers_the_sink() {
+        let ports = ports();
+        assert!(ports.binder_for("example.other").is_none());
+        let recording = bind(&ports, RECORDING_PLUGIN_ID).unwrap();
+        assert!(bmux_recording_bridge::take_producer(&recording).is_none());
+        let Some(bmux_recording_bridge::BridgeRoute::Local(bridge)) =
+            bmux_recording_bridge::take_bridge(&recording)
+        else {
+            panic!("the recording plugin takes the bridge in process");
+        };
+        let producer = bind(&ports, "bmux.pane_runtime").unwrap();
+        assert!(bmux_recording_bridge::take_bridge(&producer).is_none());
+        let sink = bmux_recording_bridge::take_producer(&producer).unwrap();
+
+        // What the recording plugin installs through the bridge is what the
+        // producers record into, and withdrawing it stops a retained handle.
         let calls = Arc::new(AtomicUsize::new(0));
         bridge
             .install_local(RecordingSinkHandle::new(CountingSink(calls.clone())))
             .unwrap();
-        let retained = state
-            .get::<RecordingSinkHandle>()
-            .unwrap()
-            .read()
-            .unwrap()
-            .clone();
         let record = || {
-            retained.0.record(
+            sink.0.record(
                 RecordingEventKind::PaneOutputRaw,
                 RecordingPayload::Bytes { data: vec![1] },
                 RecordMeta::default(),

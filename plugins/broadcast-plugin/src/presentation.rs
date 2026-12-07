@@ -10,21 +10,16 @@ pub struct BroadcastPresentation {
 }
 impl BroadcastPresentation {
     /// Start with the explicitly selected runtime paths (never default
-    /// discovery), publishing the indicator into the fact host of `states`,
-    /// the invoking attach runtime's registry.
+    /// discovery), publishing the indicator into `facts`, the invoking attach
+    /// runtime's fact host.
     ///
     /// # Errors
     /// Returns an error when no asynchronous runtime is available.
-    pub fn install(
-        paths: ConfigPaths,
-        states: std::sync::Arc<bmux_plugin::PluginStateRegistry>,
-    ) -> Result<Self, String> {
+    pub fn install(paths: ConfigPaths, facts: crate::indicator::FactHost) -> Result<Self, String> {
         if !rt::runtime_available() {
             return Err("broadcast mirror needs runtime".to_owned());
         }
-        let indicator = std::sync::Arc::new(crate::indicator::FactIndicator::bound(
-            crate::indicator::fact_host(&states),
-        ));
+        let indicator = std::sync::Arc::new(crate::indicator::FactIndicator::bound(facts));
         let task_indicator = std::sync::Arc::clone(&indicator);
         let task = rt::spawn_named("broadcast-indicator-mirror", async move {
             let indicator = task_indicator;

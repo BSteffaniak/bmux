@@ -22,7 +22,7 @@ struct State {
     started: bool,
 }
 
-/// Instance-scoped startup registry, retained in the host state registry.
+/// Instance-scoped startup registry, retained by its host.
 #[derive(Clone, Default)]
 pub struct StartupRegistry(Arc<Mutex<State>>);
 

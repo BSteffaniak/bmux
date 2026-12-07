@@ -238,7 +238,16 @@ struct ServerState {
     admitted_ingress: Mutex<Option<mpsc::UnboundedReceiver<AdmittedConnection>>>,
     /// Where admitted streams are handed in; offered to every activation.
     stream_ingress: StreamIngressHandle,
-    plugin_states: Arc<bmux_plugin::PluginStateRegistry>,
+    /// Steps plugins run once every plugin is active, before the server
+    /// reports itself ready.
+    startup: bmux_plugin_runtime::startup::StartupRegistry,
+    /// Steps plugins run in the shutdown phase each names.
+    shutdown: bmux_plugin_runtime::shutdown::ShutdownRegistry,
+    /// The shutdown progress this server publishes, which plugins advance
+    /// through their activations' shutdown progress port.
+    shutdown_progress: bmux_plugin_runtime::shutdown_progress::ShutdownProgress,
+    /// The activation registrations of this server's plugins.
+    registrations: bmux_plugin::ActivationRegistrationRegistry,
     /// The host's root plugin event bus. Plugins only ever receive scoped
     /// views of it through their activation capabilities.
     plugin_events: Arc<bmux_plugin::EventBus>,
@@ -1598,12 +1607,29 @@ impl BmuxServer {
         }
     }
 
-    /// Actual host-owned generic state context for in-process provider wiring.
-    /// Pass this context explicitly; a plugin library's own global registry is
-    /// not shared across dynamic-library or process boundaries.
+    /// The steps plugins run once every plugin is active, before this server
+    /// reports itself ready ([`bmux_plugin::host_lifecycle::register`]).
     #[must_use]
-    pub fn plugin_state_registry(&self) -> Arc<bmux_plugin::PluginStateRegistry> {
-        Arc::clone(&self.state.plugin_states)
+    pub fn startup_registry(&self) -> bmux_plugin_runtime::startup::StartupRegistry {
+        self.state.startup.clone()
+    }
+
+    /// The steps plugins run as this server shuts down, by phase.
+    #[must_use]
+    pub fn shutdown_registry(&self) -> bmux_plugin_runtime::shutdown::ShutdownRegistry {
+        self.state.shutdown.clone()
+    }
+
+    /// The shutdown progress this server publishes.
+    #[must_use]
+    pub fn shutdown_progress(&self) -> bmux_plugin_runtime::shutdown_progress::ShutdownProgress {
+        self.state.shutdown_progress.clone()
+    }
+
+    /// The activation registrations of this server's plugins.
+    #[must_use]
+    pub fn activation_registrations(&self) -> bmux_plugin::ActivationRegistrationRegistry {
+        self.state.registrations.clone()
     }
 
     /// The server's stream ingress (hosts and tests that admit streams
@@ -1615,8 +1641,8 @@ impl BmuxServer {
 
     /// The host ports this server offers every plugin activation, in either
     /// packaging mode: its wire-event sink, the principals it bound to
-    /// connected clients, its stream ingress, and its performance capture
-    /// settings.
+    /// connected clients, its stream ingress, its performance capture
+    /// settings, its attach tokens and its shutdown progress.
     #[must_use]
     pub fn host_port_binder(&self) -> Arc<bmux_plugin::ActivationBinder> {
         let state = Arc::clone(&self.state);
@@ -1641,6 +1667,11 @@ impl BmuxServer {
             .map_err(protocol)?;
             bmux_plugin::stream_admission::offer(capabilities, state.stream_ingress.clone())
                 .map_err(protocol)?;
+            bmux_plugin::shutdown_progress_port::offer(
+                capabilities,
+                state.shutdown_progress.clone(),
+            )
+            .map_err(protocol)?;
             performance_settings_port::offer(capabilities, &state.performance_settings)
                 .map_err(protocol)?;
             bmux_attach_token_state::offer(
@@ -1688,9 +1719,6 @@ impl BmuxServer {
         // registered `RecordingPluginConfig` before plugin activation
         // so the plugin has the config paths it needs at that time.
 
-        // The host's root plugin state registry. Plugins only ever receive
-        // views of it through their activation capabilities.
-        let plugin_states = Arc::new(bmux_plugin::PluginStateRegistry::new());
         let performance_settings = performance_settings_store(&config);
 
         let (event_broadcast_tx, _) =
@@ -1740,7 +1768,11 @@ impl BmuxServer {
                 admitted_ingress: Mutex::new(Some(ingress_rx)),
                 stream_ingress: ingress,
                 stream_provenance,
-                plugin_states,
+                startup: bmux_plugin_runtime::startup::StartupRegistry::default(),
+                shutdown: bmux_plugin_runtime::shutdown::ShutdownRegistry::default(),
+                shutdown_progress:
+                    bmux_plugin_runtime::shutdown_progress::ShutdownProgress::default(),
+                registrations: bmux_plugin::ActivationRegistrationRegistry::new(),
                 plugin_events: Arc::new(bmux_plugin::EventBus::new()),
                 extension_points,
                 remote_access,
@@ -2448,15 +2480,8 @@ impl BmuxServer {
         // Every plugin is active: run the startup steps their owners
         // registered (a restore from saved state, for example) before
         // reporting ready. A failed step degrades; it never stops the host.
-        let startup = self
-            .state
-            .plugin_states
-            .get::<bmux_plugin_runtime::startup::StartupRegistry>()
-            .and_then(|entry| entry.read().ok().map(|registry| registry.clone()));
-        if let Some(startup) = startup {
-            for failure in startup.run().await {
-                warn!("startup step failed: {failure}");
-            }
+        for failure in self.state.startup.run().await {
+            warn!("startup step failed: {failure}");
         }
 
         if let Some(tx) = ready_tx.take() {
@@ -2534,7 +2559,7 @@ impl BmuxServer {
             self.endpoint
         );
 
-        let progress = self.state.plugin_states.shutdown_progress();
+        let progress = self.state.shutdown_progress.clone();
         if let Err(error) = progress.begin() {
             warn!(%error, "shutdown progress publication failed");
         }
@@ -2560,25 +2585,12 @@ impl BmuxServer {
 
         // The host drives only neutral participants. Persistence and resource
         // policy, including ordering, belong to their owning plugins.
-        let lifecycle = self
+        let shutdown_result = self
             .state
-            .plugin_states
-            .get::<bmux_plugin_runtime::shutdown::ShutdownRegistry>()
-            .map(|entry| {
-                entry
-                    .read()
-                    .map(|registry| registry.clone())
-                    .map_err(|_| bmux_error::err!("shutdown registry poisoned"))
-            })
-            .transpose()?;
-        let shutdown_result = if let Some(lifecycle) = lifecycle {
-            lifecycle
-                .run_with_progress(progress.clone())
-                .await
-                .map_err(bmux_error::Error::msg)
-        } else {
-            Ok(())
-        };
+            .shutdown
+            .run_with_progress(progress.clone())
+            .await
+            .map_err(bmux_error::Error::msg);
         if let Err(error) = progress.advance("lifecycle participants settled") {
             warn!(%error, "shutdown progress publication failed");
         }

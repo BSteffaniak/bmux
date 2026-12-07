@@ -6,11 +6,10 @@
 //! [`bmux_plugin_schema_macros::schema!`] macro. This crate also exposes:
 //!
 //! - [`RollingRecordingSettings`] — normalized rolling-recording
-//!   configuration (window-secs + event kinds); registered into the
-//!   plugin state registry by CLI startup so the recording plugin can
-//!   read it during `activate`.
+//!   configuration (window-secs + event kinds).
 //! - [`RecordingPluginConfig`] — recordings/rolling-recordings
-//!   directory paths + segment size; registered by CLI startup.
+//!   directory paths + segment size; the host selects it and serves it to
+//!   the recording plugin through the recording bridge.
 //! - [`ManualRecordingStartOptions`] — optional one-shot startup
 //!   recording request for capture that must begin during plugin activation.
 //!

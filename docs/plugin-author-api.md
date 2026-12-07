@@ -528,14 +528,23 @@ author API is the same in both modes. A long call (the session terminal
 runs a whole attach on the invoking CLI's terminal) is answered with the
 call's outcome instead.
 
-| Port                          | Offered by    | Taken with                                             |
-| ----------------------------- | ------------- | ------------------------------------------------------ |
-| Wire events (`WireEventSink`) | the server    | `wire_events::WireEventPort::for_activation`           |
-| Connection principals         | the server    | `connection_principals::PrincipalPort::for_activation` |
-| Stream admission              | the server    | `stream_admission::IngressPort::for_activation`        |
-| Performance capture settings  | the server    | `host_ports::take::<PerformanceSettingsHandle>`        |
-| Startup ready gates           | an attachment | `StartupGatePort::for_activation`                      |
-| Session terminal              | the CLI       | `bmux_sessions_plugin::standalone` (`take`)            |
+| Port                          | Offered by                     | Taken with                                                     |
+| ----------------------------- | ------------------------------ | -------------------------------------------------------------- |
+| Wire events (`WireEventSink`) | the server                     | `wire_events::WireEventPort::for_activation`                   |
+| Connection principals         | the server                     | `connection_principals::PrincipalPort::for_activation`         |
+| Stream admission              | the server                     | `stream_admission::IngressPort::for_activation`                |
+| Performance capture settings  | the server                     | `host_ports::take::<PerformanceSettingsHandle>`                |
+| Shutdown progress             | the server                     | `shutdown_progress_port::ShutdownProgressPort::for_activation` |
+| Recording bridge              | a host, to `bmux.recording`    | `bmux_recording_bridge::take_bridge`                           |
+| Recording producer sink       | a host, to `bmux.pane_runtime` | `bmux_recording_bridge::take_producer`                         |
+| Startup ready gates           | an attachment                  | `StartupGatePort::for_activation`                              |
+| Session terminal              | the CLI, to `bmux.sessions`    | `bmux_sessions_plugin::standalone` (`take`)                    |
+
+A host offers a port to every activation, or to one plugin's alone (a
+port's object may carry what only its owner may see: the recording sink
+receives pane input). There is no shared host state registry: what a plugin
+needs from its host is a port, a host extension point, or its activation
+settings.
 
 A dynamic library's remote pull source (`register_pull_source`) is read one
 payload ahead: when a woken recipient has nothing waiting on the host, and
@@ -706,11 +715,6 @@ component roles from the same package.
   broadcast plugin therefore refuses terminal observers (their output
   rendezvous is a private named pipe that admits only the observer child),
   as the BMUX client refuses named-pipe endpoints inside a dylib.
-- The host state registry (`PluginStateRegistry`) is in-process only: a
-  dynamic plugin gets an empty private one. Plugins keep their own state on
-  the plugin instance and reach their host through host ports, host
-  extension points and typed services in both modes (see
-  [Host ports](#host-ports)).
 - `log` and `tracing` crate records made inside a dynamic library by
   libraries it links are not forwarded (only `switchy_log`'s), nor are its
   spans (see [Logging](#logging)).

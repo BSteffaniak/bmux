@@ -5,18 +5,12 @@ per-session layout tree, per-pane output fanout buffer, per-pane
 terminal-protocol + structured cursor + shell-integration parsers, per-pane
 resurrection state, per-session attach viewport.
 
-Consumed by the server via three trait-object handles registered in
-the plugin state registry during `activate`:
-
-- `PaneOutputReaderHandle` — server's `event_push_task` uses this to
-  read pane output on behalf of attached clients.
-- `PaneRuntimeCommandsHandle` — server's IPC handlers dispatch every
-  pane/session mutation through this.
-- `StatefulPluginHandle` — the snapshot orchestrator walks this
-  during save/restore, carrying the pane-runtime section of the
-  combined envelope.
-
-The plugin also registers a `WireEventSinkHandle` consumer (for
-publishing `Event::PaneExited` / `Event::PaneRestarted` /
-`Event::AttachViewChanged`) and a `RecordingSinkHandle` consumer
-(for pane-output recording).
+Other plugins and the attach client reach it through its generated BPDL
+services. Its host reaches it through the host extension points it
+contributes to (snapshot participant, connections, and the
+`bmux.host.lifecycle/v1` release step that stops every pane at shutdown).
+It reaches its host through host ports: the wire-event sink, client
+principals, attach tokens, shutdown progress, and the recording producer
+sink its pane output and input are recorded through. The shell and terminal
+its panes run come from its `terminal` activation settings, which a server
+selects from its configuration.

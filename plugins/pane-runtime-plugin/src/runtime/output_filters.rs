@@ -21,7 +21,7 @@ const MAX_REPLACEMENT_BYTES: usize = 4096;
 /// Set `caller`'s rules for every pane in `filters` (an empty list removes them), after checking
 /// each.
 pub(crate) fn set_rules(
-    // In core's state registry, so behind std's lock.
+    // The activation's shared filters, behind std's lock.
     // simulation-safe: held only to replace one caller's rules, with no switch point inside
     filters: &std::sync::RwLock<SequenceFilters>,
     caller: &str,

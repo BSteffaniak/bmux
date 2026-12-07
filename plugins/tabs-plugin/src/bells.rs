@@ -77,7 +77,7 @@ impl BellAlerts {
             .subscribe_state::<tabs_local_view::TabSelection>(&tabs_local_view::STATE_KIND)
             .ok()
             .map(|(_, receiver)| receiver);
-        let alerts = bmux_plugin::attach_alerts(&resources.states);
+        let alerts = resources.alerts.clone();
         let task = bmux_plugin_sdk::rt::spawn_named("tabs-bells", async move {
             let mut watch = BellWatch::default();
             let mut viewing = selection

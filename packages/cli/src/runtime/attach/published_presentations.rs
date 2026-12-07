@@ -32,14 +32,19 @@ pub struct Registries {
 }
 
 impl Registries {
+    /// The registries of `resources`, with the attach runtime's allocation
+    /// `feedback`.
     #[must_use]
-    pub fn of(resources: &AttachPresentationResources) -> Self {
+    pub fn of(
+        resources: &AttachPresentationResources,
+        feedback: &Arc<std::sync::RwLock<AllocationFeedback>>,
+    ) -> Self {
         Self {
             layouts: resources.layouts.clone(),
             surfaces: resources.surfaces.clone(),
             input: resources.input.clone(),
             allocations: resources.allocations.clone(),
-            feedback: allocation_feedback(resources),
+            feedback: Arc::clone(feedback),
         }
     }
 }
@@ -88,16 +93,6 @@ impl AllocationFeedback {
         });
         self.wake.notify_one();
     }
-}
-
-/// This attach runtime's allocation feedback, shared by its companions.
-#[must_use]
-pub fn allocation_feedback(
-    resources: &AttachPresentationResources,
-) -> Arc<std::sync::RwLock<AllocationFeedback>> {
-    resources
-        .states
-        .get_or_insert_with(AllocationFeedback::default)
 }
 
 /// Stop sending `owners` their allocations.
@@ -177,7 +172,11 @@ pub struct PublishedPresentations {
 impl PublishedPresentations {
     /// Follow the presentation of each of `plugin_ids`.
     #[must_use]
-    pub fn install(plugin_ids: &[String], resources: &AttachPresentationResources) -> Self {
+    pub fn install(
+        plugin_ids: &[String],
+        resources: &AttachPresentationResources,
+        registries: &Registries,
+    ) -> Self {
         let endpoints: Endpoints = Arc::default();
         let mut tasks = Vec::new();
         for owner in plugin_ids {
@@ -191,7 +190,7 @@ impl PublishedPresentations {
                 continue;
             };
             let owner = owner.clone();
-            let registries = Registries::of(resources);
+            let registries = registries.clone();
             let endpoints = endpoints.clone();
             tasks.push(switchy_async::task::spawn(async move {
                 while updates.changed().await.is_ok() {
@@ -216,7 +215,7 @@ impl PublishedPresentations {
         Self {
             owners: plugin_ids.to_vec(),
             tasks,
-            registries: Registries::of(resources),
+            registries: registries.clone(),
             endpoints,
         }
     }
@@ -438,10 +437,19 @@ mod tests {
         }
     }
 
+    /// `resources`' registries, with allocation feedback of their own.
+    fn registries(resources: &AttachPresentationResources) -> Registries {
+        Registries::of(resources, &Arc::default())
+    }
+
     #[switchy_async::test]
     async fn published_snapshots_reach_the_registries_and_input_becomes_invocations() {
         let resources = AttachPresentationResources::isolated(64);
-        let installed = PublishedPresentations::install(&[OWNER.to_string()], &resources);
+        let installed = PublishedPresentations::install(
+            &[OWNER.to_string()],
+            &resources,
+            &registries(&resources),
+        );
         let kind = PluginEventKind::from(presentation_event_kind(OWNER));
         resources
             .events
@@ -483,7 +491,7 @@ mod tests {
         apply(
             OWNER,
             presentation(1, "again"),
-            &Registries::of(&resources),
+            &registries(&resources),
             &endpoints,
         )
         .unwrap();
@@ -501,7 +509,7 @@ mod tests {
             apply(
                 OWNER,
                 foreign,
-                &Registries::of(&resources),
+                &registries(&resources),
                 &Endpoints::default()
             )
             .is_err()
@@ -511,7 +519,7 @@ mod tests {
     #[test]
     fn a_published_ui_is_sent_the_space_its_layout_is_given_once_per_change() {
         let resources = AttachPresentationResources::isolated(64);
-        let registries = Registries::of(&resources);
+        let registries = registries(&resources);
         let layout = PluginLayoutId::new(OWNER, "panel");
         let mut published = presentation(1, "x");
         published.input = Some(endpoint());

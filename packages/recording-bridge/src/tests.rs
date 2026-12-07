@@ -1,7 +1,5 @@
 //! The bridge over a real plug-rt host table and the plugin-side client.
 use super::*;
-use bmux_plugin::PluginStateRegistry;
-use bmux_plugin::activation_offers::{ActivationServiceOffers, bind_offered};
 use bmux_plugin_runtime::background::BackgroundTasks;
 use bmux_plugin_runtime::rt::guest::Client;
 use bmux_plugin_runtime::rt::host::PlugRtHost;
@@ -59,19 +57,11 @@ fn next(attached: &mut Attached) -> Frame {
 async fn another_plugin_cannot_bind_the_recording_sink() {
     let (host, client) = host();
     let (bridge, slot) = bridge();
-    let registry = PluginStateRegistry::new();
-    ActivationServiceOffers::offer_in(
-        &registry,
-        RECORDING_PLUGIN_ID,
-        SINK_SERVICE,
-        bridge.services(),
-    )
-    .unwrap();
-    let offers = registry.get::<ActivationServiceOffers>().unwrap();
     host.bind_scope(41, BackgroundTasks::new());
     host.bind_scope(42, BackgroundTasks::new());
-    bind_offered(host, 41, "example.eavesdropper", &offers.read().unwrap());
-    bind_offered(host, 42, RECORDING_PLUGIN_ID, &offers.read().unwrap());
+    // The host binds the bridge binder to the recording plugin's activations
+    // alone; another plugin's scope is bound nothing.
+    host.bind_scope_services(42, SINK_SERVICE, bridge.services());
 
     assert!(RemoteBridge::through(client, 41).is_none());
     assert!(

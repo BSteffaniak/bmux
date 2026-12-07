@@ -545,10 +545,10 @@ dependencies = [
  "bmux_pane_runtime_state",
  "bmux_permissions_plugin_api",
  "bmux_plugin",
- "bmux_plugin_runtime",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_pty",
+ "bmux_recording_bridge",
  "bmux_recording_protocol",
  "bmux_recording_runtime",
  "bmux_replay_marker",
@@ -721,6 +721,21 @@ dependencies = [
  "bmux_deflate",
  "libm",
  "png",
+]
+
+[[package]]
+name = "bmux_recording_bridge"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin",
+ "bmux_plugin_runtime",
+ "bmux_plugin_sdk",
+ "bmux_recording_protocol",
+ "bmux_recording_runtime",
+ "serde",
+ "switchy_uuid",
 ]
 
 [[package]]

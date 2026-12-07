@@ -242,7 +242,8 @@ mod tests {
             surfaces: Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(8)),
             input: Arc::default(),
             events: Arc::new(bmux_plugin::EventBus::new()),
-            states: Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            facts: std::sync::Arc::default(),
+            alerts: std::sync::Arc::default(),
             plugin_settings: Arc::default(),
             local_state_dir: None,
         }

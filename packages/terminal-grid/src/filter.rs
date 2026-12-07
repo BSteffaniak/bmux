@@ -145,9 +145,8 @@ type Registered = (Option<String>, FilterInterest, Arc<dyn SequenceFilter>);
 
 /// The registered output filters, and the union of their interests.
 ///
-/// Panes share one set through plugin state, keyed by this type: a native plugin registers a
-/// filter with `states.get_or_insert_with(SequenceFilters::default).write()?.register(filter)`,
-/// and every pane consults it from its next chunk of output. Interested filters are asked in
+/// A pane runtime shares one set among its panes: a filter registered in it is consulted by every
+/// pane from its next chunk of output. Interested filters are asked in
 /// registration order; the first that drops or replaces a sequence decides it.
 #[derive(Default, Clone)]
 pub struct SequenceFilters {

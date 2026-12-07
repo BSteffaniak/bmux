@@ -28,9 +28,10 @@ latency-sensitive permission checks.
 
 ## Remote access
 
-At activation the plugin registers a `RemoteAccessAuthorizerHandle` in the
-host state registry. The server asks it for every request on an admitted
-(remote) stream: `full` allows `observe`, `input` and `manage` routes,
+The plugin contributes an authorizer to the host's
+`bmux.host.remote-access/v1` extension point. The server asks it for every
+request on an admitted (remote) stream: `full` allows `observe`, `input` and
+`manage` routes,
 `view-only` allows `observe`, and nothing allows `owner-local` routes. A
 principal without a role gets nothing. Roles are held in memory and persisted
 through plugin storage; the connections plugin sets them when the owner

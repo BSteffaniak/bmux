@@ -4,7 +4,7 @@ pub(super) use owned_frontends::OwnedFrontends;
 #[cfg(feature = "bundled-plugin-recording")]
 pub(super) mod recording_binding;
 mod selected;
-pub(super) use selected::ProductionPlugin;
+pub(super) use selected::{HostSelection, ProductionPlugin};
 
 use bmux_config::{BmuxConfig, ConfigPaths, PluginSourceConfig};
 use bmux_error::{Context, Result};
@@ -55,7 +55,7 @@ thread_local! {
     static LOADED_PLUGIN_CACHE: RefCell<BTreeMap<String, Rc<ProductionPlugin>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
-// One plugin runtime scope, loader and host state per process, never per OS
+// One plugin runtime scope, loader and host registrations per process, never per OS
 // thread: nested plugin commands run on callback threads, and a thread-local
 // scope made their instances a "different runtime" from their parent entry,
 // so child callback binding was rejected.
@@ -63,8 +63,28 @@ static EXECUTION_LOADER: std::sync::LazyLock<bmux_plugin::NativePluginLoader> =
     std::sync::LazyLock::new(bmux_plugin::NativePluginLoader::new);
 static EXECUTION_SCOPE: std::sync::LazyLock<bmux_plugin_runtime::PluginRuntimeScopeId> =
     std::sync::LazyLock::new(bmux_plugin_runtime::PluginRuntimeScopeId::new);
-static HOST_STATE: std::sync::LazyLock<Arc<bmux_plugin::PluginStateRegistry>> =
-    std::sync::LazyLock::new(|| Arc::new(bmux_plugin::PluginStateRegistry::new()));
+static COMMAND_REGISTRATIONS: std::sync::LazyLock<bmux_plugin::ActivationRegistrationRegistry> =
+    std::sync::LazyLock::new(bmux_plugin::ActivationRegistrationRegistry::new);
+
+/// The command host's recording ports, selected with the first command's
+/// configuration (as a server selects its own once).
+fn command_recording(
+    state: &RuntimeCommandState,
+) -> Option<super::recording_bridge::RecordingHostPorts> {
+    static PORTS: std::sync::OnceLock<Option<super::recording_bridge::RecordingHostPorts>> =
+        std::sync::OnceLock::new();
+    PORTS
+        .get_or_init(|| {
+            super::recording_bridge::RecordingHostPorts::new(
+                &super::recording_bridge::command_configuration(&state.config, &state.paths),
+            )
+            .inspect_err(|error| {
+                warn!(%error, "recording ports not offered to the command host");
+            })
+            .ok()
+        })
+        .clone()
+}
 
 pub(super) fn plugin_host_metadata() -> HostMetadata {
     HostMetadata {
@@ -284,7 +304,7 @@ fn install_bundled_client_adapter(plugin_id: &str, paths: &ConfigPaths) {
                 Ok(Box::new(
                     bmux_broadcast_plugin::BroadcastPresentation::install(
                         paths.clone(),
-                        resources.states.clone(),
+                        resources.facts.clone(),
                     )?,
                 ))
             }),
@@ -540,14 +560,6 @@ fn execution_owner<'a>(
     approval_store: Option<&'a bmux_config::artifact_approval::ArtifactApprovalStore>,
     cli_command: Option<&'a str>,
 ) -> selected::ExecutionOwner<'a> {
-    // The command host offers the recording plugin its configuration and
-    // sink slot as the server does, through the recording bridge.
-    if let Err(error) = super::recording_bridge::offer(
-        &HOST_STATE,
-        &super::recording_bridge::command_configuration(&state.config, &state.paths),
-    ) {
-        warn!(%error, "recording bridge not offered to the command host");
-    }
     selected::ExecutionOwner {
         cli_command,
         runtime_owner: state
@@ -555,7 +567,10 @@ fn execution_owner<'a>(
             .as_ref()
             .and_then(crate::runtime_owner::WeakRuntimeOwner::upgrade),
         runtime: *EXECUTION_SCOPE,
-        host_state: Arc::clone(&HOST_STATE),
+        registrations: COMMAND_REGISTRATIONS.clone(),
+        // The command host offers the recording plugin its configuration and
+        // sink slot as the server does, through the recording ports.
+        recording: command_recording(state),
         loader: &EXECUTION_LOADER,
         definitions,
         approval_store,
@@ -1351,7 +1366,7 @@ pub(super) fn load_enabled_plugins(
     config: &BmuxConfig,
     paths: &ConfigPaths,
     registry: &PluginRegistry,
-    host_state: &Arc<bmux_plugin::PluginStateRegistry>,
+    selection: &selected::HostSelection,
     definitions: &BTreeMap<String, bmux_plugin_sdk::definition::PluginDefinition>,
     runtime_owner: Option<&crate::runtime_owner::RuntimeOwner>,
 ) -> Result<Vec<ProductionPlugin>> {
@@ -1425,7 +1440,8 @@ pub(super) fn load_enabled_plugins(
                 cli_command: None,
                 runtime_owner: runtime_owner.clone(),
                 runtime,
-                host_state: Arc::clone(host_state),
+                registrations: selection.registrations.clone(),
+                recording: selection.recording.clone(),
                 loader: &artifact_loader,
                 definitions,
                 approval_store: approvals.as_ref(),
@@ -2215,7 +2231,7 @@ pub(super) async fn deactivate_loaded_plugins(
     loaded_plugins: &[ProductionPlugin],
     config: &BmuxConfig,
     paths: &ConfigPaths,
-    host_states: &bmux_plugin::PluginStateRegistry,
+    progress: &bmux_plugin_runtime::shutdown_progress::ShutdownProgress,
 ) -> Result<()> {
     let connection_info = HostConnectionInfo {
         config_dir: paths.config_dir.to_string_lossy().into_owned(),
@@ -2267,7 +2283,7 @@ pub(super) async fn deactivate_loaded_plugins(
         })
         .collect::<Vec<_>>();
     tear_down_plugins(&plugins, &|step| {
-        if let Err(error) = host_states.shutdown_progress().advance(step) {
+        if let Err(error) = progress.advance(step) {
             switchy_log::warn!(%error, "shutdown progress publication failed");
         }
     })
@@ -3477,7 +3493,10 @@ fn standalone_provider_definitions(
         "bmux.recording".to_string(),
         recording_binding::definition(
             recording_binding::configuration(&state.config, &state.paths),
-            Arc::clone(&HOST_STATE),
+            command_recording(state).map_or_else(
+                || Arc::new(bmux_recording_bridge::SinkCell::default()),
+                |ports| ports.sink(),
+            ),
             Arc::new(bmux_plugin::EventBus::new()),
         ),
     );

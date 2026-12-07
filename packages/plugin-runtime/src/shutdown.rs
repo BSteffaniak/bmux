@@ -31,7 +31,7 @@ struct State {
     completion: Option<switchy_async::sync::watch::Receiver<Completion>>,
 }
 
-/// Instance-scoped lifecycle registry, retained in the host state registry.
+/// Instance-scoped lifecycle registry, retained by its host.
 #[derive(Clone, Default)]
 pub struct ShutdownRegistry(Arc<Mutex<State>>);
 impl ShutdownRegistry {

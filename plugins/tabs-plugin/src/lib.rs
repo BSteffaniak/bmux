@@ -1684,7 +1684,7 @@ fn register_channels(events: &bmux_plugin::EventBus) {
 }
 
 /// The attachment environment of one operation: its host, the activation's
-/// registry (attachment host state and the recipient-scoped sink) and the
+/// tabs host (attachment state and the recipient-scoped sink) and the
 /// selection authority.
 struct AttachmentScope<H> {
     caller: H,
@@ -7708,7 +7708,8 @@ mod tests {
                 input: Arc::new(bmux_plugin::AttachPresentationInputRegistry::new()),
                 plugin_settings: Arc::default(),
                 local_state_dir: None,
-                states: Arc::new(bmux_plugin::PluginStateRegistry::new()),
+                facts: std::sync::Arc::default(),
+                alerts: std::sync::Arc::default(),
             };
             let settings: bmux_toml::Value = bmux_toml::from_str("preset = 'classic'\ntab_template = '{name}'").unwrap();
             let _installation =

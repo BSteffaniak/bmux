@@ -3,8 +3,7 @@
 use switchy_error_derive::Error;
 
 /// Shared error type for session-runtime operations (lookup, write,
-/// attach lifecycle). Carried by the plugin's typed service surface
-/// and also used internally by the `PaneOutputReader` trait.
+/// attach lifecycle). Carried by the plugin's typed service surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum SessionRuntimeError {
     /// Session or pane not found in the runtime manager.

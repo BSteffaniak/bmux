@@ -1,11 +1,8 @@
 //! `SessionRuntimeManagerApi` trait + handle newtype.
 //!
 //! The pane-runtime plugin's `SessionRuntimeManager` implements this
-//! trait. Server acquires the handle via the plugin state registry
-//! and dispatches through the trait instead of holding a concrete
-//! `Mutex<SessionRuntimeManager>` — this is how the "core must not
-//! name plugin impl types" rule holds across the attach + pane
-//! lifecycle.
+//! trait; the plugin's handlers dispatch through it instead of holding a
+//! concrete `Mutex<SessionRuntimeManager>`.
 
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::missing_errors_doc)]

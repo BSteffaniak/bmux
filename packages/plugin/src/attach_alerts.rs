@@ -1,14 +1,14 @@
 //! Alerts for the person at an attached terminal: its bell and desktop
 //! notifications.
 //!
-//! Plugins post an [`AttachAlert`] to their runtime's [`AttachAlerts`] (found
-//! with [`attach_alerts`] in the runtime's shared state). The attach runtime
-//! takes what was posted, limits bursts, and has its terminal ring the bell or
-//! show a notification in whatever way that terminal supports. Each attach
+//! Plugins post an [`AttachAlert`] to their runtime's [`AttachAlerts`] (its
+//! presentation resources' `alerts`). The attach runtime takes what was
+//! posted, limits bursts, and has its terminal ring the bell or show a
+//! notification in whatever way that terminal supports. Each attach
 //! client alerts its own terminal: two terminals attached to one session decide
 //! independently.
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 /// A desktop notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,31 +136,20 @@ impl AttachAlerts {
     }
 }
 
-/// The runtime's alerts, from its shared state (see
-/// [`crate::AttachPresentationResources::states`]).
-#[must_use]
-pub fn attach_alerts(states: &crate::PluginStateRegistry) -> Arc<RwLock<AttachAlerts>> {
-    states.get_or_insert_with(AttachAlerts::default)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::RwLock;
 
     #[test]
     fn posting_queues_and_wakes_and_bounds_what_waits() {
-        let states = crate::PluginStateRegistry::new();
-        let alerts = attach_alerts(&states);
+        let alerts = Arc::new(RwLock::new(AttachAlerts::default()));
         let wake = alerts.read().unwrap().wake();
         alerts.write().unwrap().post(AttachAlert::bell());
         // A post wakes whoever waits next, even one that starts waiting later.
         let woken = futures_lite_poll(wake.notified());
         assert!(woken);
-        // The same instance is shared through the runtime's state.
-        assert_eq!(
-            attach_alerts(&states).write().unwrap().take(),
-            [AttachAlert::bell()]
-        );
+        assert_eq!(alerts.write().unwrap().take(), [AttachAlert::bell()]);
         // Empty alerts are ignored; a flood keeps the newest.
         let taken = {
             let mut alerts = alerts.write().unwrap();

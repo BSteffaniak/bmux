@@ -171,9 +171,7 @@ pub(crate) fn claim_viewport(
 fn handle(
     host: &crate::runtime::PaneRuntimeHost,
 ) -> Result<PanePaddingRuntimeHandle, PluginCommandError> {
-    host.states()
-        .get::<PanePaddingRuntimeHandle>()
-        .and_then(|entry| entry.read().ok().map(|guard| (*guard).clone()))
+    host.pane_padding_handle()
         .ok_or_else(|| PluginCommandError::unavailable("pane runtime unavailable"))
 }
 

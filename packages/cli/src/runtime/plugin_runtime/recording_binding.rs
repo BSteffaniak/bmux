@@ -1,49 +1,15 @@
 //! Explicit recording activation composition; recording behavior stays plugin-owned.
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_plugin_sdk::PluginCommandError;
+use bmux_recording_bridge::{SinkCell, SinkSlot};
 use bmux_recording_plugin_api::{RecordingPluginConfig, recording_events};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::Arc;
 
-struct OwnedSink(Mutex<Option<bmux_recording_runtime::RecordingSinkHandle>>);
-impl bmux_recording_runtime::RecordingSink for OwnedSink {
-    fn record(
-        &self,
-        kind: bmux_recording_protocol::RecordingEventKind,
-        payload: bmux_recording_protocol::RecordingPayload<bmux_ipc::Event, bmux_ipc::ErrorCode>,
-        meta: bmux_recording_runtime::RecordMeta,
-    ) {
-        let sink = self.0.lock().ok().and_then(|slot| slot.clone());
-        if let Some(sink) = sink {
-            sink.0.record(kind, payload, meta);
-        }
-    }
-    fn accepts(
-        &self,
-        kind: bmux_recording_protocol::RecordingEventKind,
-        meta: bmux_recording_runtime::RecordMeta,
-    ) -> bool {
-        let sink = self.0.lock().ok().and_then(|slot| slot.clone());
-        sink.is_some_and(|sink| sink.0.accepts(kind, meta))
-    }
-    fn record_checked(
-        &self,
-        kind: bmux_recording_protocol::RecordingEventKind,
-        payload: bmux_recording_protocol::RecordingPayload<bmux_ipc::Event, bmux_ipc::ErrorCode>,
-        meta: bmux_recording_runtime::RecordMeta,
-    ) -> Result<(), String> {
-        let sink = self
-            .0
-            .lock()
-            .map_err(|_| "recording sink state poisoned".to_string())?
-            .clone()
-            .ok_or_else(|| "recording sink activation withdrawn".to_string())?;
-        sink.0.record_checked(kind, payload, meta)
-    }
-}
+/// The recording host a bundled recording definition binds: it installs its
+/// sink into the host's producer sink and publishes on the host's bus.
 struct RecordingPorts {
-    state: Arc<bmux_plugin::PluginStateRegistry>,
     events: Arc<bmux_plugin::EventBus>,
-    sink: Arc<OwnedSink>,
+    sink: Arc<SinkCell>,
 }
 impl bmux_recording_plugin::RecordingHost for RecordingPorts {
     fn install_sink(
@@ -52,28 +18,10 @@ impl bmux_recording_plugin::RecordingHost for RecordingPorts {
     ) -> Result<(), String> {
         self.events
             .register_channel::<recording_events::RecordingEvent>(recording_events::EVENT_KIND);
-        let mut slot = self
-            .sink
-            .0
-            .lock()
-            .map_err(|_| "recording sink state poisoned".to_string())?;
-        if slot.is_some() {
-            return Err("recording sink already installed".into());
-        }
-        *slot = Some(sink);
-        drop(slot);
-        self.state.register(&Arc::new(RwLock::new(
-            bmux_recording_runtime::RecordingSinkHandle::from_arc(self.sink.clone()),
-        )));
-        Ok(())
+        self.sink.install(sink)
     }
     fn remove_sink(&self) -> Result<(), String> {
-        self.sink
-            .0
-            .lock()
-            .map_err(|_| "recording sink state poisoned".to_string())?
-            .take();
-        Ok(())
+        self.sink.remove()
     }
     fn publish(&self, event: recording_events::RecordingEvent) -> Result<(), String> {
         self.events
@@ -104,33 +52,31 @@ pub(super) fn unbound_definition() -> bmux_plugin_sdk::definition::PluginDefinit
     })
 }
 
+/// A bundled recording definition whose activations install their sink into
+/// `sink`, the host's producer sink, and publish on `events`.
 pub(in crate::runtime) fn definition(
     config: RecordingPluginConfig,
-    state: Arc<bmux_plugin::PluginStateRegistry>,
+    sink: Arc<SinkCell>,
     events: Arc<bmux_plugin::EventBus>,
 ) -> bmux_plugin_sdk::definition::PluginDefinition {
     bmux_recording_plugin::plugin_definition_with_activation_configuration(move |_, _| {
         Ok(bind_configuration(
             config.clone(),
-            state.clone(),
+            Arc::clone(&sink),
             events.clone(),
         ))
     })
 }
 fn bind_configuration(
     config: RecordingPluginConfig,
-    state: Arc<bmux_plugin::PluginStateRegistry>,
+    sink: Arc<SinkCell>,
     events: Arc<bmux_plugin::EventBus>,
 ) -> bmux_recording_plugin::RecordingActivationConfiguration {
     // Process orchestration dispatches through each call's own host
     // services; activation binds only configuration and the host ports.
     bmux_recording_plugin::RecordingActivationConfiguration {
         config,
-        host: Arc::new(RecordingPorts {
-            state,
-            events,
-            sink: Arc::new(OwnedSink(Mutex::new(None))),
-        }),
+        host: Arc::new(RecordingPorts { events, sink }),
     }
 }
 
@@ -186,20 +132,18 @@ mod tests {
     }
 
     #[test]
-    fn sink_is_published_only_to_selected_host_and_withdraws_retained_handles() {
-        let state = Arc::new(bmux_plugin::PluginStateRegistry::new());
-        let other = bmux_plugin::PluginStateRegistry::new();
+    fn sink_is_installed_only_into_its_host_and_withdraws_retained_handles() {
+        let producers = Arc::new(SinkCell::default());
+        let other = SinkCell::default();
         let host = RecordingPorts {
-            state: state.clone(),
             events: Arc::new(bmux_plugin::EventBus::new()),
-            sink: Arc::new(OwnedSink(Mutex::new(None))),
+            sink: producers.clone(),
         };
         let calls = Arc::new(AtomicUsize::new(0));
         host.install_sink(RecordingSinkHandle::new(CountingSink(calls.clone())))
             .unwrap();
-        assert!(other.get::<RecordingSinkHandle>().is_none());
-        let retained = state.get::<RecordingSinkHandle>().unwrap();
-        let sink = retained.read().unwrap().clone();
+        assert!(other.current().is_none());
+        let sink = RecordingSinkHandle::from_arc(producers);
         let enqueue = || {
             sink.0.record_checked(
                 RecordingEventKind::PaneOutputRaw,

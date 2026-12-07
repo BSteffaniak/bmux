@@ -31,8 +31,8 @@ pub struct RecordMeta {
 }
 
 /// Fast-path recording write contract, implemented by the recording
-/// plugin and stored in the plugin state registry so server can look
-/// it up and write to it without depending on the plugin impl crate.
+/// plugin and installed as the host's producer sink, so producers write to
+/// it without depending on the plugin impl crate.
 ///
 /// The trait is intentionally narrow — a single `record` method — so
 /// the implementation can mutex-guard internal runtimes without

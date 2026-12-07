@@ -1015,18 +1015,16 @@ fn register_execution_service(
     records: Option<&std::path::Path>,
 ) {
     let pane_inputs = Arc::clone(&lock(manager).pane_input_index);
-    host.states()
-        // simulation-safe: core's state registry type, written only at registration
-        .register(&Arc::new(std::sync::RwLock::new(
-            super::SpawnRuntimeHandle(Arc::clone(manager), runtime.handle(), pane_inputs),
-        )));
-    host.states()
-        // simulation-safe: core's state registry type, written only at registration
-        .register(&Arc::new(std::sync::RwLock::new(
-            bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
-                super::ServerSessionRuntimeAdapter::new(Arc::clone(manager)),
-            ),
-        )));
+    host.install_runtime(|handles| {
+        handles.spawn = Some(super::SpawnRuntimeHandle(
+            Arc::clone(manager),
+            runtime.handle(),
+            pane_inputs,
+        ));
+        handles.session = Some(bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
+            super::ServerSessionRuntimeAdapter::new(Arc::clone(manager)),
+        ));
+    });
     if let Some(domain) = records.and_then(std::path::Path::parent) {
         let domain = domain.join("executions");
         // A server's state directory, made before its first activation, survives a power cut.

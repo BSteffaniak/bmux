@@ -6814,22 +6814,17 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // attachment owns one, plus the frontend instances bound to it.
     let embedder_frontend_bindings = terminal.take_frontend_bindings();
     let embedder_frontend = terminal.take_embedder_frontend();
-    // One typed state registry for this attachment, shared by its frontend
-    // plugin activations and its presentation companions, so state one
-    // publishes (presentation facts, for example) is the state the other reads.
-    let attach_states = std::sync::Arc::new(bmux_plugin::PluginStateRegistry::new());
     // The startup gates this attachment's frontends register (in either
     // packaging mode, through their activations' startup gate port).
     let startup_gates = std::sync::Arc::new(bmux_plugin::StartupReadyGateRegistry::new());
     let mut frontend_bindings = embedder_frontend_bindings.or_else(|| {
         let (registrar, bindings) = super::frontend_bindings::FrontendBindings::channel();
-        // Frontends see this attachment's presentation bus and state
-        // registry, never process-wide copies.
+        // Frontends see this attachment's presentation bus, never a
+        // process-wide copy.
         view_state.owned_frontends = Some(std::sync::Arc::new(
             crate::runtime::plugin_runtime::OwnedFrontends::new(registrar.activation_binder())
                 .with_host_handles(
                     presentation_events.clone(),
-                    attach_states.clone(),
                     startup_gate_binder(&startup_gates),
                 ),
         ));
@@ -6926,7 +6921,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         tap(view_state.presentation_events.clone());
     }
     // What plugins post for this terminal, and which panes' bells reach it.
-    let attach_alerts = bmux_plugin::attach_alerts(&attach_states);
+    let attach_alerts =
+        std::sync::Arc::new(std::sync::RwLock::new(bmux_plugin::AttachAlerts::default()));
     view_state.attach_alerts = Some(attach_alerts.clone());
     let alert_wake = {
         let mut alerts = attach_alerts
@@ -6942,7 +6938,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         surfaces: view_state.presentation_surfaces.clone(),
         input: view_state.presentation_input.clone(),
         events: view_state.presentation_events.clone(),
-        states: attach_states,
+        // The presentation facts this attachment's companions publish and read.
+        facts: std::sync::Arc::default(),
+        alerts: attach_alerts.clone(),
         plugin_settings: std::sync::Arc::new(attach_config.plugins.settings.clone()),
         local_state_dir: Some(attach_config_paths().state_dir()),
     };
@@ -6953,14 +6951,24 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         &attach_paths,
     );
     drop(attach_registry);
+    // Allocations of published UIs' layouts, sent to those UIs.
+    let allocation_feedback = std::sync::Arc::new(std::sync::RwLock::new(
+        super::published_presentations::AllocationFeedback::default(),
+    ));
+    let published_registries = super::published_presentations::Registries::of(
+        &presentation_resources,
+        &allocation_feedback,
+    );
     // Held for the attach's lifetime; dropping it withdraws what it lowered.
     let _published_presentations = super::published_presentations::PublishedPresentations::install(
         &presentation_plugins.published,
         &presentation_resources,
+        &published_registries,
     );
     let _published_streams = super::published_streams::PublishedStreams::install(
         &presentation_plugins.streamed,
         &presentation_resources,
+        &published_registries,
         &view_state.stream_resyncs,
     );
     let described_uis = super::described_uis::DescribedUis::install(
@@ -6970,9 +6978,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     );
     let described_fired = described_uis.fired();
     let described_wake = described_fired.wake();
-    // Allocations of published UIs' layouts, sent to those UIs.
-    let allocation_feedback =
-        super::published_presentations::allocation_feedback(&presentation_resources);
     let terminal_output_wake = view_state.terminal_outputs.wake();
     let allocation_wake = allocation_feedback
         .read()
@@ -21521,7 +21526,8 @@ mod tests {
             allocations: std::sync::Arc::new(bmux_plugin::layout::AllocationRegistry::default()),
             surfaces: std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(64)),
             input: std::sync::Arc::new(bmux_plugin::AttachPresentationInputRegistry::new()),
-            states: std::sync::Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            facts: std::sync::Arc::default(),
+            alerts: std::sync::Arc::default(),
             plugin_settings: std::sync::Arc::default(),
             local_state_dir: None,
         };

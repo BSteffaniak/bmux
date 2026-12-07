@@ -21,7 +21,6 @@ use switchy_log::warn;
 use switchy_uuid::Uuid;
 
 use crate::padding::PanePaddingSpec;
-use crate::runtime::PanePaddingRuntimeHandle;
 use bmux_pane_runtime_state::{
     AttachViewport, FloatingPaneLayer, FloatingPaneScope, FloatingSurfaceRuntime, LayoutRect,
     PaneCommandSource, PaneLaunchSpec, PaneLayoutNode, PaneResurrectionSnapshot, PaneRuntimeMeta,
@@ -348,9 +347,7 @@ fn build_pane_runtime_payload(
 ) -> bmux_error::Result<PaneRuntimeSnapshotV1> {
     let runtime_manager = host.session_runtime_handle();
     let padding_overrides = host
-        .states()
-        .get::<PanePaddingRuntimeHandle>()
-        .and_then(|entry| entry.read().ok().map(|guard| (*guard).clone()))
+        .pane_padding_handle()
         .and_then(|handle| handle.overrides_for_snapshot().ok())
         .unwrap_or_default();
 
@@ -626,10 +623,7 @@ fn apply_pane_runtime_payload(
     let (restorable, skipped) = restorable(payload);
     let payload = &restorable;
     let runtime_manager = host.session_runtime_handle();
-    let padding_handle = host
-        .states()
-        .get::<PanePaddingRuntimeHandle>()
-        .and_then(|entry| entry.read().ok().map(|guard| (*guard).clone()));
+    let padding_handle = host.pane_padding_handle();
 
     for entry in &payload.sessions {
         if entry.panes.is_empty() {

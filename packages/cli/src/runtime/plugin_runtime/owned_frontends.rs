@@ -51,11 +51,10 @@ struct Kept {
     runtime: Option<crate::runtime_owner::WeakRuntimeOwner>,
 }
 
-/// The owner's event bus and plugin state registry, offered to each frontend
-/// activation as scoped views (as the server does for its plugins).
+/// The owner's event bus and host ports, offered to each frontend activation
+/// (the bus as a scoped view, as the server does for its plugins).
 struct HostHandles {
     events: Arc<bmux_plugin::EventBus>,
-    states: Arc<bmux_plugin::PluginStateRegistry>,
     ports: Arc<bmux_plugin::ActivationBinder>,
 }
 
@@ -69,20 +68,15 @@ impl OwnedFrontends {
         }
     }
 
-    /// Also offer each frontend activation scoped views of the owner's event
-    /// bus, plugin state registry and host ports (`ports`).
+    /// Also offer each frontend activation a scoped view of the owner's
+    /// event bus, and its host ports (`ports`).
     #[must_use]
     pub fn with_host_handles(
         mut self,
         events: Arc<bmux_plugin::EventBus>,
-        states: Arc<bmux_plugin::PluginStateRegistry>,
         ports: Arc<bmux_plugin::ActivationBinder>,
     ) -> Self {
-        self.host_handles = Some(HostHandles {
-            events,
-            states,
-            ports,
-        });
+        self.host_handles = Some(HostHandles { events, ports });
         self
     }
 
@@ -127,7 +121,7 @@ impl OwnedFrontends {
             })?;
         if let Some(handles) = &self.host_handles {
             loaded
-                .bind_host_handles(&handles.events, &handles.states, &handles.ports)
+                .bind_host_handles(&handles.events, &handles.ports)
                 .with_context(|| format!("plugin '{id}' cannot receive this host's handles"))?;
         }
         if let Err(error) = loaded.activate_owned(context) {

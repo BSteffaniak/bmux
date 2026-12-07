@@ -624,6 +624,18 @@ async fn run_server_start_inner(
         &effective_rolling_settings.event_kinds,
         pane_shell_integration_override,
     );
+    // The recording plugin's configuration (paths, rolling defaults,
+    // auto-start, startup recording) and the producers' sink, offered as
+    // host ports: the recording plugin alone is offered the bridge, a bundled
+    // definition installs into the same sink.
+    let recording_ports =
+        super::recording_bridge::RecordingHostPorts::new(&recording_plugin_config(
+            &config,
+            &paths,
+            effective_rolling_enabled,
+            &effective_rolling_settings,
+            startup_recording.clone(),
+        ))?;
     #[cfg(feature = "bundled-plugin-recording")]
     let mut provider_definitions = std::collections::BTreeMap::new();
     #[cfg(not(feature = "bundled-plugin-recording"))]
@@ -637,18 +649,26 @@ async fn run_server_start_inner(
                 &paths,
                 effective_rolling_enabled,
                 &effective_rolling_settings,
-                startup_recording.clone(),
+                startup_recording,
             ),
-            server.plugin_state_registry(),
+            recording_ports.sink(),
             server.plugin_event_bus(),
         ),
     );
+    #[cfg(not(feature = "bundled-plugin-recording"))]
+    drop(startup_recording);
+    // The pane runtime's terminal, which this server selects, reaches it as
+    // its activation settings.
+    let config = with_pane_runtime_terminal(config, &paths, pane_shell_integration_override)?;
     switchy_log::info!("server.startup.plugins.load.begin");
     let loaded_plugins = std::sync::Arc::new(load_enabled_plugins(
         &config,
         &paths,
         &registry,
-        &server.plugin_state_registry(),
+        &super::plugin_runtime::HostSelection {
+            registrations: server.activation_registrations(),
+            recording: Some(recording_ports),
+        },
         &provider_definitions,
         runtime_owner.as_ref(),
     )?);
@@ -656,23 +676,8 @@ async fn run_server_start_inner(
         plugin_count = loaded_plugins.len(),
         "server.startup.plugins.load.complete"
     );
-    register_recording_plugin_config(
-        &server.plugin_state_registry(),
-        &config,
-        &paths,
-        effective_rolling_enabled,
-        &effective_rolling_settings,
-        startup_recording,
-    )?;
-    register_pane_runtime_plugin_config(
-        &server.plugin_state_registry(),
-        &config,
-        &paths,
-        pane_shell_integration_override,
-    );
     super::dispatch::startup_future_marker("plugins.before_activate", 0);
     let plugin_events = server.plugin_event_bus();
-    let plugin_states = server.plugin_state_registry();
     let host_ports = server.host_port_binder();
     // Plugins own the extension points under their ids; each reads its own
     // (a snapshot owner its participants) in either packaging mode. The
@@ -683,7 +688,7 @@ async fn run_server_start_inner(
     for plugin in loaded_plugins.iter() {
         plugin.bind_owned_extensions(&extension_points);
         plugin.bind_lifecycle_authority(server.host_service_context())?;
-        if !plugin.bind_host_handles(&plugin_events, &plugin_states, &host_ports)? {
+        if !plugin.bind_host_handles(&plugin_events, &host_ports)? {
             switchy_log::info!(
                 plugin_id = plugin.declaration.id.as_str(),
                 "process-packaged plugin activates without the host's ports; \
@@ -715,20 +720,11 @@ async fn run_server_start_inner(
                 )
             })?;
     }
-    {
-        let states = server.plugin_state_registry();
-        let startup = states
-            .get_or_insert_with(bmux_plugin_runtime::startup::StartupRegistry::default)
-            .read()
-            .map_err(|_| bmux_error::err!("startup registry poisoned"))?
-            .clone();
-        let shutdown = states
-            .get_or_insert_with(bmux_plugin_runtime::shutdown::ShutdownRegistry::default)
-            .read()
-            .map_err(|_| bmux_error::err!("shutdown registry poisoned"))?
-            .clone();
-        bmux_plugin::host_lifecycle::register(&extension_points, &startup, &shutdown)?;
-    }
+    bmux_plugin::host_lifecycle::register(
+        &extension_points,
+        &server.startup_registry(),
+        &server.shutdown_registry(),
+    )?;
     super::dispatch::startup_future_marker("plugins.after_activate", 0);
     dispatch_loaded_plugin_event_off_runtime(
         &loaded_plugins,
@@ -887,7 +883,6 @@ async fn run_server_start_inner(
     let server_identity = crate::connection::read_server_runtime_metadata()?
         .context("server metadata missing after publication")?;
     server
-        .plugin_state_registry()
         .shutdown_progress()
         .configure(
             paths.runtime_dir.join("shutdown-progress.json"),
@@ -1011,7 +1006,7 @@ async fn run_server_start_inner(
         &loaded_plugins,
         &config,
         &paths,
-        &server.plugin_state_registry(),
+        &server.shutdown_progress(),
     ))
     .await;
     let result = match (run_result, shutdown_result) {
@@ -1033,7 +1028,6 @@ async fn run_server_start_inner(
         remove_server_pid_file()?;
     }
     if let Err(error) = server
-        .plugin_state_registry()
         .shutdown_progress()
         .advance("cleanup result published; waiting for process exit")
     {
@@ -1042,29 +1036,6 @@ async fn run_server_start_inner(
     switchy_log::info!(error = ?result.as_ref().err(), "shutdown completed");
     result?;
     Ok(0)
-}
-
-/// Offer the recording plugin its startup configuration (paths, rolling
-/// defaults, auto-start, startup recording) and the producers' sink slot
-/// through the recording bridge, between `load_enabled_plugins` and
-/// `activate_loaded_plugins`: a bundled activation finds it in the server's
-/// state, a dynamic one opens the bridge offered to its id.
-fn register_recording_plugin_config(
-    registry: &std::sync::Arc<bmux_plugin::PluginStateRegistry>,
-    config: &BmuxConfig,
-    paths: &ConfigPaths,
-    rolling_auto_start: bool,
-    rolling_settings: &bmux_recording_plugin_api::RollingRecordingSettings,
-    startup_recording: Option<ManualRecordingStartOptions>,
-) -> Result<()> {
-    let plugin_config = recording_plugin_config(
-        config,
-        paths,
-        rolling_auto_start,
-        rolling_settings,
-        startup_recording,
-    );
-    super::recording_bridge::offer(registry, &plugin_config)
 }
 
 fn set_startup_recording_env(
@@ -1086,16 +1057,22 @@ fn startup_recording_from_env() -> Result<Option<ManualRecordingStartOptions>> {
         .context("failed to decode startup recording config")
 }
 
-fn register_pane_runtime_plugin_config(
-    registry: &bmux_plugin::PluginStateRegistry,
-    config: &BmuxConfig,
+/// `config` with the pane runtime's `terminal` activation settings this
+/// server selects: the shell and terminal its panes run, and where shell
+/// integration lives (when enabled). They replace any the configuration set.
+///
+/// # Errors
+/// The settings do not encode, or the pane runtime's settings are not a
+/// table.
+fn with_pane_runtime_terminal(
+    mut config: BmuxConfig,
     paths: &ConfigPaths,
     pane_shell_integration_override: Option<bool>,
-) {
+) -> Result<BmuxConfig> {
     use bmux_pane_runtime_plugin_api::PaneRuntimePluginConfig;
     let plugin_config = PaneRuntimePluginConfig {
-        shell: resolve_pane_runtime_shell(config),
-        pane_term: resolve_pane_runtime_term(config),
+        shell: resolve_pane_runtime_shell(&config),
+        pane_term: resolve_pane_runtime_term(&config),
         // Execution-side protocol support is independent of whether a frontend
         // negotiates semantic paste capture with its outer terminal.
         bracketed_paste: true,
@@ -1103,8 +1080,19 @@ fn register_pane_runtime_plugin_config(
             .unwrap_or(config.behavior.pane_shell_integration)
             .then(|| paths.state_dir().join("runtime").join("shell-integration")),
     };
-    let handle = std::sync::Arc::new(std::sync::RwLock::new(plugin_config));
-    registry.register::<PaneRuntimePluginConfig>(&handle);
+    let terminal = bmux_toml::to_value(&plugin_config).map_err(|error| {
+        bmux_error::err!("pane runtime terminal settings do not encode: {error}")
+    })?;
+    let settings = config
+        .plugins
+        .settings
+        .entry("bmux.pane_runtime".to_owned())
+        .or_insert_with(|| bmux_toml::Value::Table(bmux_toml::Table::new()));
+    let bmux_toml::Value::Table(settings) = settings else {
+        bmux_error::bail!("`plugins.settings.\"bmux.pane_runtime\"` must be a table");
+    };
+    settings.insert("terminal".to_owned(), terminal);
+    Ok(config)
 }
 
 fn resolve_pane_runtime_shell(config: &BmuxConfig) -> String {

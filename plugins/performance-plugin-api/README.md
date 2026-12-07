@@ -10,8 +10,8 @@ Hosts:
   server's event-push pump and the plugin.
 - `PerformanceEventRateLimiter` — sliding-window rate limiter that
   gates performance-recording event emission.
-- `PerformanceSettingsHandle` — newtype wrapper for registering the
-  settings handle into `bmux_plugin::PluginStateRegistry`.
+- `PerformanceSettingsHandle` — the host's settings writer, which the
+  plugin reaches through its performance settings host port.
 - Typed `PerformanceRequest` / `PerformanceResponse` wire enums the
   plugin's `performance-commands::dispatch` service routes over.
 - Typed `PerformanceEvent` variant the plugin emits on the event bus,

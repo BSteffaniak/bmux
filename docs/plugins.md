@@ -414,11 +414,9 @@ or `packages/*-runtime` crates. The
 uniformly by the `core_architecture_does_not_depend_on_plugins`
 guardrail, which includes `packages/server` in its core-crate list.
 
-The control-catalog plugin is a cross-cutting aggregator: it doesn't
-own a dedicated state struct registered in
-`PluginStateRegistry`; instead it holds a process-wide `AtomicU64`
+The control-catalog plugin is a cross-cutting aggregator: it holds a
 revision and reads sessions/contexts/bindings from the other plugins'
-registered state on demand. It subscribes to `SessionEvent`,
+typed services on demand. It subscribes to `SessionEvent`,
 `ContextEvent`, and `ClientEvent` on the plugin event bus and ticks
 its revision whenever any of those domains change, emitting a typed
 `CatalogEvent::Changed` on its own bus channel.
@@ -443,9 +441,9 @@ same pattern as the control-catalog bridge.
 
 `SessionRuntimeManager` (the heavier pane-runtime struct that owns
 PTY handles, layout tree, and floating surfaces) is owned by
-`pane-runtime-plugin`. The server accesses it only through the neutral
-`SessionRuntimeManagerHandle` trait object registered in the plugin
-state registry.
+`pane-runtime-plugin`. Everything else reaches it through the plugin's
+generated BPDL services; the server releases its panes at shutdown through
+the plugin's `bmux.host.lifecycle/v1` contribution.
 
 ## Persistence
 

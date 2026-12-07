@@ -58,6 +58,7 @@ impl PublishedStreams {
     pub fn install(
         plugin_ids: &[String],
         resources: &AttachPresentationResources,
+        registries: &Registries,
         resyncs: &ResyncRequests,
     ) -> Self {
         let endpoints: Endpoints = Arc::default();
@@ -77,7 +78,7 @@ impl PublishedStreams {
             let resync = presentation_resync_kind(owner);
             request(resyncs, &resync);
             let owner = owner.clone();
-            let registries = Registries::of(resources);
+            let registries = registries.clone();
             let endpoints = endpoints.clone();
             let resyncs = resyncs.clone();
             tasks.push(switchy_async::task::spawn(async move {
@@ -132,7 +133,7 @@ impl PublishedStreams {
         Self {
             owners: plugin_ids.to_vec(),
             tasks,
-            registries: Registries::of(resources),
+            registries: registries.clone(),
             endpoints,
         }
     }

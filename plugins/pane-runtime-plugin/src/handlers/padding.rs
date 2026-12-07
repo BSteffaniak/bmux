@@ -164,9 +164,7 @@ pub struct SetPanePaddingArgs {
 }
 
 fn handle(host: &crate::runtime::PaneRuntimeHost) -> Option<PanePaddingRuntimeHandle> {
-    host.states()
-        .get::<PanePaddingRuntimeHandle>()
-        .and_then(|entry| entry.read().ok().map(|guard| (*guard).clone()))
+    host.pane_padding_handle()
 }
 
 fn map_command_error(handle: &PanePaddingRuntimeHandle, session_id: SessionId) -> PaneCommandError {

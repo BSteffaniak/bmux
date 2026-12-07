@@ -5,10 +5,10 @@
 //! into the submodule that owns each operation.
 //!
 //! Handlers reach pane-runtime state through the
-//! `SessionRuntimeManagerHandle` registered in the plugin state
-//! registry. When the handle is absent (e.g. during early boot or in
-//! tests that didn't register a real manager), handlers return a
-//! `handle_unavailable` error response.
+//! `SessionRuntimeManagerHandle` installed on the activation's host. When
+//! the handle is absent (e.g. during early boot or in tests that didn't
+//! install a real manager), handlers return a `handle_unavailable` error
+//! response.
 
 use bmux_pane_runtime_plugin_api::pane_runtime_focus::{
     FocusSnapshot, STATE_KIND as FOCUS_STATE_KIND, SessionFocusStateMap,
@@ -141,8 +141,7 @@ fn route_authorized(
             pointer_grid::legacy(crate::runtime::execution::wait_present(host, &req.execution, req.after.as_deref(), req.timeout_ms, req.max_bytes, || execution::authorize(ctx, &req.execution, "read")))
         },
         "pane-runtime-output-filters-v1", "set-rules" => |req: bmux_pane_runtime_plugin_api::pane_runtime_output_filters_v1::client::SetRulesRequest, ctx| {
-            let filters = crate::runtime::pane_output_filters(host.states());
-            Ok::<_, ServiceResponse>(crate::runtime::output_filters::set_rules(&filters, &ctx.request.caller_plugin_id, req.rules))
+            Ok::<_, ServiceResponse>(crate::runtime::output_filters::set_rules(host.output_filters(), &ctx.request.caller_plugin_id, req.rules))
         },
         "pane-runtime-view-size-v1", "resize-alternate" => |req: bmux_pane_runtime_plugin_api::pane_runtime_view_size_v1::client::ResizeAlternateRequest, ctx| {
             Ok::<_, ServiceResponse>(crate::runtime::execution::resize_alternate(host, &req.execution, req.expected_grid_revision, req.cols, req.rows, || execution::authorize(ctx, &req.execution, "pane.resize")))

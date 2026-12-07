@@ -1557,9 +1557,8 @@ fn server_state_holds_no_concrete_domain_state() {
         assert!(
             !server_source.contains(pattern),
             "packages/server/src/lib.rs must not hold `{pattern}` on \
-             `ServerState`; plugin-owned state is reached through \
-             domain-agnostic `*Handle` trait objects from the plugin \
-             state registry",
+             `ServerState`; plugin-owned state is reached through the \
+             owning plugin's typed services and host ports",
         );
     }
 }
@@ -1791,7 +1790,7 @@ fn server_does_not_define_snapshot_schema() {
         !server_source.contains("snapshot_runtime: Arc<Mutex<SnapshotRuntime>>"),
         "packages/server/src/lib.rs must not hold `snapshot_runtime` \
          on `ServerState`; the snapshot plugin owns the dirty flag + \
-         orchestrator via handles in the plugin state registry",
+         orchestrator",
     );
 
     // Restore and the final save are plugin lifecycle steps the server runs
@@ -2621,7 +2620,7 @@ fn plugin_crates_never_reach_process_wide_host_registries() {
         "global_service_locations",
         "global_attach_provider_registry",
     ];
-    const HOST_STATE_TYPES: &[&str] = &["EventBus", "PluginStateRegistry", "FactHostService"];
+    const HOST_STATE_TYPES: &[&str] = &["EventBus", "FactHostService"];
     for plugin_dir in iter_plugin_crate_dirs() {
         for source_path in rust_source_files(&plugin_dir) {
             let source = std::fs::read_to_string(&source_path)
@@ -2630,9 +2629,8 @@ fn plugin_crates_never_reach_process_wide_host_registries() {
                 assert!(
                     !source.contains(marker),
                     "{} names `{marker}`; take the host handle from the activation \
-                     (`bmux_plugin::activation_event_bus`, \
-                     `bmux_plugin::activation_state_registry`) or the installing \
-                     `AttachPresentationResources` instead",
+                     (`bmux_plugin::activation_event_bus`, a host port) or the \
+                     installing `AttachPresentationResources` instead",
                     source_path.display(),
                 );
             }
@@ -2656,9 +2654,9 @@ fn plugin_crates_never_reach_process_wide_host_registries() {
     }
 }
 
-/// The host owns one root bus and state registry per runtime and hands out
-/// scoped views; no crate in the workspace may reintroduce a process-wide
-/// accessor for them.
+/// The host owns one root bus per runtime and hands out scoped views; no
+/// crate in the workspace may reintroduce a process-wide accessor for it or
+/// the other host registries.
 #[test]
 fn workspace_has_no_process_wide_host_registry_accessors() {
     let root = repo_root();
@@ -2688,6 +2686,47 @@ fn workspace_has_no_process_wide_host_registry_accessors() {
                 assert!(
                     !source.contains(removed),
                     "{} references the removed process-wide accessor `{removed}`",
+                    source_path.display(),
+                );
+            }
+        }
+    }
+}
+
+/// The host state typemap is gone. Plugins reached in-process host objects
+/// and each other's state through it, by type, in process only: a dynamic
+/// library could not, and nothing said who owned an entry. What each user
+/// needed is now a host port (both packaging modes), a host extension point,
+/// activation settings, a typed field, or the owner's generated BPDL
+/// service. No crate may bring the registry, its activation binder, or the
+/// activation service offers kept in it back.
+#[test]
+fn the_host_state_registry_is_never_reintroduced() {
+    const REMOVED: &[&str] = &[
+        "PluginStateRegistry",
+        "ActivationStateRegistry",
+        "activation_state_registry",
+        "take_activation_state_registry",
+        "state_registry_activation_binder",
+        "ActivationServiceOffers",
+        "activation_offers",
+        "bind_host_state",
+    ];
+    let root = repo_root();
+    for dir in ["packages", "plugins", "simulation"] {
+        for source_path in rust_source_files_under(&root.join(dir)) {
+            if source_path.ends_with("architecture_guardrails.rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&source_path)
+                .unwrap_or_else(|error| panic!("reading {}: {error}", source_path.display()));
+            for removed in REMOVED {
+                assert!(
+                    !source.contains(removed),
+                    "{} names the removed host state registry API `{removed}`; offer the \
+                     host object as a host port (`bmux_plugin::host_ports`), contribute to a \
+                     host extension point, pass activation settings, hold a typed field, or \
+                     call the owner's generated BPDL service",
                     source_path.display(),
                 );
             }

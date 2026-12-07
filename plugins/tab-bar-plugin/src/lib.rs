@@ -865,7 +865,7 @@ pub struct TabBarPresentation {
 enum FactSource {
     /// A registry shared explicitly with this runtime's producers.
     Registry(std::sync::Arc<bmux_presentation_state::PresentationFactRegistry>),
-    /// The fact host in this runtime's shared state registry.
+    /// This runtime's fact host.
     Host(std::sync::Arc<std::sync::RwLock<bmux_presentation_state::PresentationFactHostService>>),
 }
 
@@ -904,11 +904,9 @@ impl TabBarPresentation {
         settings: Option<&bmux_toml::Value>,
         resources: &bmux_plugin::AttachPresentationResources,
     ) -> Result<Self, String> {
-        // Facts live in the fact host of this runtime's shared registry, where
-        // other companions of the same runtime publish them.
-        let host = resources
-            .states
-            .get_or_insert_with(bmux_presentation_state::PresentationFactHostService::new);
+        // Facts live in this runtime's fact host, where other companions of
+        // the same runtime publish them.
+        let host = resources.facts.clone();
         Self::install_with_facts(settings, resources, FactSource::Host(host))
     }
 
@@ -1986,7 +1984,8 @@ mod tests {
             surfaces: std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(64)),
             input: std::sync::Arc::new(bmux_plugin::AttachPresentationInputRegistry::new()),
             events,
-            states: std::sync::Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            facts: std::sync::Arc::default(),
+            alerts: std::sync::Arc::default(),
             plugin_settings: std::sync::Arc::default(),
             local_state_dir: None,
         }

@@ -1,7 +1,8 @@
 //! The recording plugin's generated providers, run in both packaging modes
 //! by `TestHost`, with the host's recording configuration and producer sink
-//! reached through the recording bridge: in host state when bundled, as the
-//! activation service offered to `bmux.recording` when dynamic.
+//! reached through the recording bridge the host offers `bmux.recording`
+//! alone as a host port: the bridge itself when bundled, its plug-rt
+//! service when dynamic.
 //!
 //! The test plays the host's producers (pane output and input, as the pane
 //! runtime writes them) through the sink slot the bridge installs into, so
@@ -9,7 +10,7 @@
 //! The real-session path is covered by the CLI's dynamic recording test.
 
 use bmux_plugin_test::{Mode, TestHost, both_modes};
-use bmux_recording_bridge::{RECORDING_PLUGIN_ID, RecordingBridge, SINK_SERVICE, SinkCell};
+use bmux_recording_bridge::{RECORDING_PLUGIN_ID, RecordingBridge, SinkCell};
 use bmux_recording_plugin_api::{
     RecordingPluginConfig, RollingRecordingSettings, recording_commands, recording_state,
     recording_types,
@@ -17,7 +18,7 @@ use bmux_recording_plugin_api::{
 use bmux_recording_protocol::{RecordingEventEnvelope, RecordingEventKind, RecordingPayload};
 use bmux_recording_runtime::{RecordMeta, RecordingSink};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 type Envelope = RecordingEventEnvelope<bmux_ipc::Event, bmux_ipc::ErrorCode>;
 
@@ -86,8 +87,10 @@ async fn host(mode: Mode, root: &Path) -> bmux_plugin_test::Result<(TestHost, Ar
     let slot = Arc::new(SinkCell::default());
     let bridge = RecordingBridge::new(serde_json::to_vec(&config(root)).unwrap(), slot.clone());
     let host = TestHost::new(mode)
-        .host_state(&Arc::new(RwLock::new(bridge.clone())))
-        .offer(RECORDING_PLUGIN_ID, SINK_SERVICE, bridge.services())?
+        .host_port_for(
+            RECORDING_PLUGIN_ID,
+            bmux_recording_bridge::bridge_binder(bridge),
+        )
         .load(bmux_recording_plugin::plugin_crate())
         .await?;
     Ok((host, slot))

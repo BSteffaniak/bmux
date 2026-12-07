@@ -10,7 +10,7 @@
 //! receives, so the test can check what reached Bcode.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bcode_session_bridge::models::bcode_feedback_models::{
@@ -20,7 +20,7 @@ use bcode_session_bridge::models::bcode_feedback_models::{
 use bmux_feedback_plugin::declaration::provides::feedback_commands;
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_test::{Mode, TestHost, both_modes};
-use bmux_recording_bridge::{RECORDING_PLUGIN_ID, RecordingBridge, SINK_SERVICE, SinkCell};
+use bmux_recording_bridge::{RECORDING_PLUGIN_ID, RecordingBridge, SinkCell};
 use bmux_recording_plugin_api::{RecordingPluginConfig, RollingRecordingSettings, recording_state};
 use bmux_tab_bar_plugin_api::notifications::{self, NotificationError};
 use bmux_tab_bar_plugin_api::status_items_list::Severity;
@@ -238,8 +238,10 @@ async fn a_feedback_draft_is_opened_and_submitted_to_bcode_in_both_modes() {
             Arc::new(SinkCell::default()),
         );
         let host = TestHost::new(mode)
-            .host_state(&Arc::new(RwLock::new(bridge.clone())))
-            .offer(RECORDING_PLUGIN_ID, SINK_SERVICE, bridge.services())?
+            .host_port_for(
+                RECORDING_PLUGIN_ID,
+                bmux_recording_bridge::bridge_binder(bridge),
+            )
             .settings("bmux.feedback", settings)
             .fake::<dyn notifications::v1::Notifications, _>(notices.clone())?
             .load(bmux_recording_plugin::plugin_crate())

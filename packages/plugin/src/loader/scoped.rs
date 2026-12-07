@@ -308,9 +308,6 @@ struct DynamicArtifact {
     bundled_only: Option<String>,
     // Host IO the library's validated declaration grants its scopes.
     host_io: bmux_plugin_runtime::rt::io::HostIoSet,
-    // The plugin id the library's validated metadata declares: the identity
-    // host activation service offers are matched against.
-    plugin_id: String,
     // Copied once from this retained library's validated v3 declaration export.
     // Never substitute discovery metadata or another implementation's contracts.
     service_contracts: Vec<bmux_plugin_sdk::definition::DeclaredServiceContract>,
@@ -437,7 +434,6 @@ impl DefinitionArtifact {
         } else {
             Vec::new()
         };
-        let plugin_id = metadata.plugin_id.clone();
         Ok(Self {
             metadata,
             backend: ArtifactBackend::Dynamic(Arc::new(DynamicArtifact {
@@ -448,7 +444,6 @@ impl DefinitionArtifact {
                 plug_rt: None,
                 bundled_only,
                 host_io,
-                plugin_id,
                 service_contracts,
             })),
             bundled_executable: None,
@@ -690,7 +685,7 @@ impl DefinitionArtifact {
             native_start: Mutex::new(()),
             kernel_dispatch: Mutex::new(None),
             host_dispatch: Mutex::new(None),
-            host_state: Mutex::new(None),
+            registrations: Mutex::new(None),
             state: Mutex::new(ExecutionState {
                 activation: None,
                 activation_admission_failure: None,
@@ -817,7 +812,8 @@ pub struct LoadedExecution {
     native_start: Mutex<()>,
     kernel_dispatch: Mutex<Option<Arc<dyn crate::InvocationKernelDispatch>>>,
     host_dispatch: Mutex<Option<Arc<dyn bmux_plugin_sdk::HostServiceDispatch>>>,
-    host_state: Mutex<Option<Arc<crate::PluginStateRegistry>>>,
+    /// The host's activation registrations, once it selected them.
+    registrations: Mutex<Option<crate::ActivationRegistrationRegistry>>,
     state: Mutex<ExecutionState>,
 }
 struct InvocationDispatch {
@@ -1137,17 +1133,6 @@ impl LoadedExecution {
         {
             // Owned by this activation's scope: released when it is unbound.
             crate::activation_ports::serve_dynamic(plug_rt, *handle, &capabilities);
-            let host_state = self
-                .host_state
-                .lock()
-                .map_err(|_| failure("host state selection poisoned"))?
-                .clone();
-            crate::activation_offers::serve_dynamic(
-                plug_rt,
-                *handle,
-                &artifact.plugin_id,
-                host_state.as_deref(),
-            );
             crate::owned_extensions::serve_dynamic(plug_rt, *handle, &capabilities);
             crate::host_ports::serve_dynamic(plug_rt, *handle, &capabilities);
         }
@@ -1359,11 +1344,13 @@ impl LoadedExecution {
         )
     }
 
-    /// Select the actual owning host registry; never substitutes global state.
+    /// Select the host's activation registrations; each activation of this
+    /// instance is bound a port on them. Never substitutes global state.
     ///
     /// # Errors
-    /// Host state is already bound or its lock is poisoned.
-    pub fn bind_host_state(&self, host: Arc<crate::PluginStateRegistry>) -> Result<()> {
+    /// Registrations are already selected, activation began, or a lock is
+    /// poisoned.
+    pub fn bind_registrations(&self, host: crate::ActivationRegistrationRegistry) -> Result<()> {
         let _control = self.control()?;
         if self
             .state
@@ -1372,14 +1359,14 @@ impl LoadedExecution {
             .activation
             .is_some()
         {
-            return Err(failure("host state must be selected before activation"));
+            return Err(failure("registrations must be selected before activation"));
         }
         let mut state = self
-            .host_state
+            .registrations
             .lock()
-            .map_err(|_| failure("host state selection poisoned"))?;
+            .map_err(|_| failure("registration selection poisoned"))?;
         if state.is_some() {
-            return Err(failure("host state already selected"));
+            return Err(failure("registrations already selected"));
         }
         *state = Some(host);
         drop(state);
@@ -1546,15 +1533,15 @@ impl LoadedExecution {
         invocation: &InvocationScope,
         dispatch: Option<Arc<dyn bmux_plugin_sdk::HostServiceDispatch>>,
     ) -> Result<Option<bmux_plugin_sdk::BoundHostServicePort>> {
-        let host = self
-            .host_state
+        let registrations = self
+            .registrations
             .lock()
-            .map_err(|_| failure("host state selection poisoned"))?
+            .map_err(|_| failure("registration selection poisoned"))?
             .clone();
         dispatch
             .map(|dispatch| {
-                if let Some(host) = host {
-                    host.registrations()
+                if let Some(registrations) = registrations {
+                    registrations
                         .context_for(invocation)
                         .map_err(|e| failure(e.to_string()))?
                         .bind_service(invocation.clone(), dispatch)
@@ -1684,12 +1671,12 @@ impl LoadedExecution {
             capabilities: bmux_plugin_sdk::definition::ActivationCapabilities::default(),
         };
         let registration = self
-            .host_state
+            .registrations
             .lock()
-            .map_err(|_| failure("host state selection poisoned"))?
+            .map_err(|_| failure("registration selection poisoned"))?
             .as_ref()
-            .map(|host| {
-                host.registrations()
+            .map(|registrations| {
+                registrations
                     .bind(activation.clone())
                     .map_err(|e| failure(e.to_string()))
             })
@@ -6220,11 +6207,11 @@ mod tests {
     async fn selected_host_registry_owns_registration_mutations_and_retirement() {
         let execution = fixture();
         let activation = execution.activation().unwrap();
-        let host = Arc::new(crate::PluginStateRegistry::new());
-        let unrelated = crate::PluginStateRegistry::new();
-        let port = host.registrations().bind(activation.clone()).unwrap();
+        let host = crate::ActivationRegistrationRegistry::new();
+        let unrelated = crate::ActivationRegistrationRegistry::new();
+        let port = host.bind(activation.clone()).unwrap();
         execution.state.lock().unwrap().registration = Some(port.clone());
-        *execution.host_state.lock().unwrap() = Some(host.clone());
+        *execution.registrations.lock().unwrap() = Some(host.clone());
         let services = execution
             .decorate_host_services(None, None)
             .unwrap()
@@ -6244,11 +6231,11 @@ mod tests {
             )
             .unwrap();
         port.publish().unwrap();
-        let (visible, _) = host.registrations().subscribe().unwrap();
+        let (visible, _) = host.subscribe().unwrap();
         assert_eq!(visible.len(), 1);
         assert_eq!(
-            unrelated.registrations().subscribe().unwrap().0,
-            [] as [crate::plugin_state::RegistrationSnapshot; 0],
+            unrelated.subscribe().unwrap().0,
+            [] as [crate::RegistrationSnapshot; 0],
         );
         assert!(activation.finish().is_err());
         port.withdraw().unwrap();
@@ -6262,17 +6249,17 @@ mod tests {
     async fn cleanup_root_keeps_selected_registration_context_until_retirement() {
         let execution = fixture();
         let activation = execution.activation().unwrap();
-        let host = Arc::new(crate::PluginStateRegistry::new());
-        let port = host.registrations().bind(activation.clone()).unwrap();
+        let host = crate::ActivationRegistrationRegistry::new();
+        let port = host.bind(activation.clone()).unwrap();
         execution.state.lock().unwrap().registration = Some(port.clone());
-        *execution.host_state.lock().unwrap() = Some(host.clone());
+        *execution.registrations.lock().unwrap() = Some(host.clone());
         execution.cancel_background_tasks().unwrap();
         execution.drain_background_tasks().await.unwrap();
         let cleanup = activation
             .begin_lifecycle_invocation(LifecycleInvocationKind::Cleanup)
             .unwrap();
         let admission = cleanup.try_admit().unwrap();
-        assert!(host.registrations().context_for(&cleanup).is_ok());
+        assert!(host.context_for(&cleanup).is_ok());
         // No activation drain between root minting and author cleanup. The
         // callback authority stays live until the completed hook is destroyed.
         assert!(cleanup.try_admit().is_ok());
@@ -6293,7 +6280,7 @@ mod tests {
         assert!(poll_fixture(&execution, id).unwrap().is_ready());
         assert!(cleanup.state().is_err());
         execution.acknowledge(id).await.unwrap();
-        assert!(host.registrations().context_for(&cleanup).is_err());
+        assert!(host.context_for(&cleanup).is_err());
         execution.destroy().await.unwrap();
     }
 

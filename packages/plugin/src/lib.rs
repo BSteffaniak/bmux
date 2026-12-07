@@ -17,8 +17,8 @@
 pub type StreamOrigin = bmux_ipc::StreamProvenance;
 
 pub mod action_dispatch;
-pub mod activation_offers;
 pub mod activation_ports;
+mod activation_registrations;
 mod attach_alerts;
 #[cfg(feature = "tui")]
 mod attach_companion;
@@ -46,13 +46,13 @@ pub mod layout;
 mod loader;
 mod manifest;
 pub mod owned_extensions;
-mod plugin_state;
 pub mod prompt;
 mod registry;
 pub mod render;
 #[cfg(feature = "tui")]
 pub mod render_paint;
 mod service_location;
+pub mod shutdown_progress_port;
 mod startup_gate;
 mod static_definition_registry;
 pub mod stream_admission;
@@ -64,9 +64,12 @@ mod typed_dispatch_bridge;
 mod typed_service_caller;
 pub mod wire_events;
 
-pub use attach_alerts::{
-    AttachAlert, AttachAlerts, AttachBellPolicy, AttachNotification, attach_alerts,
+pub use activation_registrations::{
+    ActivationRegistrationPort, ActivationRegistrationRegistry, AdmittedRegistration,
+    RegistrationError, RegistrationSnapshot, RegistrationSubscription, RegistrationUpdate,
+    RegistrationUpdateBatch,
 };
+pub use attach_alerts::{AttachAlert, AttachAlerts, AttachBellPolicy, AttachNotification};
 #[cfg(feature = "tui")]
 pub use attach_companion::{
     AttachCompanion, AttachCompanionCallback, AttachCompanionFactory, AttachCompanionRegistry,
@@ -118,13 +121,6 @@ pub use loader::{
 pub use manifest::{
     PluginManifest, PluginManifestCompatibility, PluginManifestExtension,
     PluginManifestKeybindings, PluginRuntime,
-};
-pub use plugin_state::{
-    ActivationRegistrationPort, ActivationRegistrationRegistry, ActivationStateRegistry,
-    AdmittedRegistration, PluginStateRegistry, RegistrationError, RegistrationSnapshot,
-    RegistrationSubscription, RegistrationUpdate, RegistrationUpdateBatch,
-    activation_binder as state_registry_activation_binder, activation_state_registry,
-    take_activation_state_registry,
 };
 pub use registry::{
     CapabilityProvider, PluginCandidate, PluginCandidateInventory, PluginCandidatePreference,

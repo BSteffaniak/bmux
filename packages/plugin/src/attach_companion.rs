@@ -17,9 +17,10 @@ pub struct AttachPresentationResources {
     pub surfaces: Arc<crate::surface::PluginSurfaceRegistry>,
     pub input: Arc<crate::AttachPresentationInputRegistry>,
     pub events: Arc<crate::EventBus>,
-    /// This runtime's shared typed host state. Companions that cooperate
-    /// within one runtime meet here instead of in process-wide statics.
-    pub states: Arc<crate::PluginStateRegistry>,
+    /// The presentation facts this runtime's companions publish and read.
+    pub facts: Arc<RwLock<bmux_presentation_state::PresentationFactHostService>>,
+    /// What this runtime's companions post for its terminal.
+    pub alerts: Arc<RwLock<crate::AttachAlerts>>,
     /// Per-plugin settings from the invoking runtime's effective config,
     /// keyed by plugin id. Companions read their settings here at start so
     /// a runtime with its own config (for example a sandbox) is honored
@@ -55,7 +56,8 @@ impl AttachPresentationResources {
             )),
             input: Arc::new(crate::AttachPresentationInputRegistry::new()),
             events: Arc::new(crate::EventBus::new()),
-            states: Arc::new(crate::PluginStateRegistry::new()),
+            facts: Arc::default(),
+            alerts: Arc::default(),
             plugin_settings: Arc::new(BTreeMap::new()),
             local_state_dir: None,
         }

@@ -122,11 +122,9 @@ pub struct TestHost {
     routes: Arc<Routes>,
     extensions: Arc<ExtensionPoints>,
     plugins: Vec<Loaded>,
-    /// Host state offered to every activation, as a server registers its
-    /// in-process handles, and the services offered by plugin id from it.
-    states: Option<Arc<bmux_plugin::PluginStateRegistry>>,
-    /// Host ports offered to every plugin loaded afterwards.
-    ports: Vec<Arc<bmux_plugin::ActivationBinder>>,
+    /// Host ports offered to plugins loaded afterwards: to every plugin, or
+    /// to the one plugin id named.
+    ports: Vec<(Option<String>, Arc<bmux_plugin::ActivationBinder>)>,
     /// Plugin settings by plugin id, as a configuration's `[plugins.settings]`.
     settings: std::collections::BTreeMap<String, bmux_toml::Value>,
     /// This host's installation data directory.
@@ -212,7 +210,6 @@ impl TestHost {
             routes: Arc::new(Routes::new(data_dir.clone())),
             extensions,
             plugins: Vec::new(),
-            states: None,
             ports: Vec::new(),
             settings: std::collections::BTreeMap::new(),
             data_dir,
@@ -282,43 +279,21 @@ impl TestHost {
     /// activation (see [`bmux_plugin::host_ports`]), in either mode.
     #[must_use]
     pub fn host_port(mut self, binder: Arc<bmux_plugin::ActivationBinder>) -> Self {
-        self.ports.push(binder);
+        self.ports.push((None, binder));
         self
     }
 
-    /// Offer `value` in the host state of plugins loaded afterwards, as a
-    /// server registers its handles: bundled activations find it there.
+    /// Offer the activations of plugin `plugin_id` loaded afterwards, and no
+    /// other plugin's, the host ports `binder` offers, in either mode (as a
+    /// server offers the recording bridge to the recording plugin alone).
     #[must_use]
-    pub fn host_state<T: std::any::Any + Send + Sync>(
-        mut self,
-        value: &Arc<std::sync::RwLock<T>>,
-    ) -> Self {
-        let states = self
-            .states
-            .get_or_insert_with(|| Arc::new(bmux_plugin::PluginStateRegistry::new()));
-        states.register(value);
-        self
-    }
-
-    /// Offer `services` as plug-rt activation service `name` to dynamic
-    /// activations of `plugin_id` loaded afterwards, and to no other plugin.
-    ///
-    /// # Errors
-    /// That plugin is already offered `name`.
-    pub fn offer(
+    pub fn host_port_for(
         mut self,
         plugin_id: &str,
-        name: &'static str,
-        services: Arc<dyn bmux_plugin_runtime::rt::services::ScopeServices>,
-    ) -> Result<Self> {
-        let states = self
-            .states
-            .get_or_insert_with(|| Arc::new(bmux_plugin::PluginStateRegistry::new()));
-        bmux_plugin::activation_offers::ActivationServiceOffers::offer_in(
-            states, plugin_id, name, services,
-        )
-        .map_err(|error| fail(error.to_string()))?;
-        Ok(self)
+        binder: Arc<bmux_plugin::ActivationBinder>,
+    ) -> Self {
+        self.ports.push((Some(plugin_id.to_owned()), binder));
+        self
     }
 
     /// Declare extension point `E`, as a host program does; plugins loaded
@@ -434,18 +409,13 @@ impl TestHost {
         }))?;
         self.routes
             .add_plugin(&metadata.plugin_id, &execution, &declarations.services)?;
-        if let Some(states) = &self.states {
-            execution.bind_activation_binder(bmux_plugin::state_registry_activation_binder(
-                Arc::clone(states),
-            ))?;
-            if self.mode == Mode::Dylib {
-                // The loader binds a dynamic activation the services this
-                // host state offers its plugin id.
-                execution.bind_host_state(Arc::clone(states))?;
+        for (plugin, ports) in &self.ports {
+            if plugin
+                .as_deref()
+                .is_none_or(|plugin| plugin == metadata.plugin_id)
+            {
+                execution.bind_activation_binder(Arc::clone(ports))?;
             }
-        }
-        for ports in &self.ports {
-            execution.bind_activation_binder(Arc::clone(ports))?;
         }
         // The plugin owns the extension points under its id, as in a server.
         execution.bind_activation_binder(bmux_plugin::owned_extensions::binder(

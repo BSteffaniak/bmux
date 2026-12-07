@@ -15,11 +15,21 @@ use bmux_plugin_sdk::{
 use bmux_plugin_sdk::{PluginError, TypedServiceRegistrationContext, TypedServiceRegistry};
 use std::{collections::BTreeMap, future::Future, sync::Arc};
 
+/// What a host selects for every plugin it loads: its activation
+/// registrations and its recording ports.
+pub(in crate::runtime) struct HostSelection {
+    pub registrations: bmux_plugin::ActivationRegistrationRegistry,
+    pub recording: Option<crate::runtime::recording_bridge::RecordingHostPorts>,
+}
+
 pub(in crate::runtime) struct ExecutionOwner<'a> {
     pub cli_command: Option<&'a str>,
     pub runtime_owner: Option<crate::runtime_owner::RuntimeOwner>,
     pub runtime: PluginRuntimeScopeId,
-    pub host_state: Arc<bmux_plugin::PluginStateRegistry>,
+    /// The host's activation registrations.
+    pub registrations: bmux_plugin::ActivationRegistrationRegistry,
+    /// The host's recording ports, offered to the plugins they serve.
+    pub recording: Option<crate::runtime::recording_bridge::RecordingHostPorts>,
     pub loader: &'a bmux_plugin::NativePluginLoader,
     pub definitions: &'a BTreeMap<String, bmux_plugin_sdk::definition::PluginDefinition>,
     pub approval_store: Option<&'a bmux_config::artifact_approval::ArtifactApprovalStore>,
@@ -566,7 +576,14 @@ impl ProductionPlugin {
                     .map(|approval| approval.bind_created(&execution))
                     .transpose()?
             };
-            execution.bind_host_state(owner.host_state)?;
+            execution.bind_registrations(owner.registrations)?;
+            if let Some(binder) = owner
+                .recording
+                .as_ref()
+                .and_then(|recording| recording.binder_for(plugin.declaration.id.as_str()))
+            {
+                execution.bind_activation_binder(binder)?;
+            }
             Backend::Scoped(execution)
         };
         Ok(Self {
@@ -718,25 +735,17 @@ impl ProductionPlugin {
 
     /// Offer this instance's activations views of the host event bus and
     /// the host's ports (`ports`), each scoped to the activation, in either
-    /// packaging mode; and, in process only, the plugin state registry (a
-    /// foundational plugin's in-process handles). A process plugin's
-    /// declared publications reach the event bus; it returns `false`
-    /// because the ports and the state registry stay in process.
+    /// packaging mode. A process plugin's declared publications reach the
+    /// event bus; it returns `false` because the ports stay in process.
     pub(in crate::runtime) fn bind_host_handles(
         &self,
         bus: &Arc<bmux_plugin::EventBus>,
-        states: &Arc<bmux_plugin::PluginStateRegistry>,
         ports: &Arc<bmux_plugin::ActivationBinder>,
     ) -> bmux_plugin_sdk::Result<bool> {
         match &self.backend {
             Backend::Scoped(execution) => {
                 execution.bind_event_bus(bus)?;
                 execution.bind_activation_binder(Arc::clone(ports))?;
-                if execution.is_in_process() {
-                    execution.bind_activation_binder(
-                        bmux_plugin::state_registry_activation_binder(Arc::clone(states)),
-                    )?;
-                }
                 Ok(true)
             }
             // A process plugin publishes its declared event kinds through its

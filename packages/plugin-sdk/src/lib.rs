@@ -231,9 +231,7 @@ pub use typed_dispatch_client::{
     TypedServiceEndpoint, invoke_typed_service, invoke_typed_streaming_service,
 };
 pub use version::{ApiVersion, VersionRange};
-pub use wire_event_sink::{
-    NoopWireEventSink, WireEventSink, WireEventSinkError, WireEventSinkHandle, WirePullSource,
-};
+pub use wire_event_sink::{NoopWireEventSink, WireEventSink, WireEventSinkError, WirePullSource};
 
 // Prompt types — re-exported at the crate root for convenience.
 pub use prompt::{

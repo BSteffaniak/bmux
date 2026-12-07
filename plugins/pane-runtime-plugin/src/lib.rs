@@ -1,7 +1,6 @@
 //! bmux pane-runtime plugin.
 //!
-//! Owns the concrete pane runtime and exposes it through typed services
-//! plus the shared `SessionRuntimeManagerHandle` trait object.
+//! Owns the concrete pane runtime and exposes it through typed services.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic)]
@@ -24,6 +23,8 @@ use bmux_pane_runtime_plugin_api::{
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connections;
+use bmux_plugin_sdk::host_points::extension_points::lifecycle_v1 as lifecycle;
+use bmux_plugin_sdk::host_points::host_lifecycle_types::ShutdownPhase;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{TypedServiceRegistrationContext, TypedServiceRegistry};
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
@@ -294,8 +295,80 @@ impl Plugin for PaneRuntimePlugin {
                 connected: true,
                 disconnected: true,
                 attachments: false,
+            })
+            // The host releases every pane in its release shutdown phase.
+            .extend::<lifecycle::Point>(lifecycle::Data {
+                startup: false,
+                shutdown: Some(ShutdownPhase::Release),
             });
     }
+}
+
+// The behaviors are async by signature; startup has nothing to do.
+#[allow(clippy::unused_async_trait_impl)]
+#[switchy_async::inject_yields]
+impl lifecycle::Behavior for PaneRuntimePlugin {
+    async fn startup(&self, _cx: &Call) -> author::Result<()> {
+        Ok(())
+    }
+
+    /// Release every pane in the release phase; a frontend instance runs
+    /// none.
+    async fn shutdown(&self, _cx: &Call, phase: ShutdownPhase) -> author::Result<()> {
+        if phase != ShutdownPhase::Release || self.frontend_only() {
+            return Ok(());
+        }
+        runtime::release_for_shutdown(&self.host())
+            .await
+            .map_err(author::Error::failed)
+    }
+}
+
+/// The terminal the panes run, from the activation's `terminal` settings
+/// (which a server host selects from its configuration): `shell`,
+/// `pane_term`, `bracketed_paste` and `shell_integration_root`. Unset, the
+/// shell is `$SHELL` (else the platform's baseline shell), the terminal
+/// `xterm-256color`, with bracketed paste and no shell integration.
+fn terminal_settings(
+    settings: Option<&bmux_toml::Value>,
+) -> Result<bmux_pane_runtime_plugin_api::PaneRuntimePluginConfig, String> {
+    let mut config = bmux_pane_runtime_plugin_api::PaneRuntimePluginConfig {
+        shell: switchy_env::var("SHELL")
+            .ok()
+            .filter(|shell| !shell.trim().is_empty())
+            .unwrap_or_else(|| crate::platform::baseline_shell().to_string()),
+        pane_term: "xterm-256color".to_string(),
+        bracketed_paste: true,
+        shell_integration_root: None,
+    };
+    let Some(table) = settings.and_then(|settings| settings.get("terminal")) else {
+        return Ok(config);
+    };
+    let table = table
+        .as_table()
+        .ok_or("pane runtime `terminal` settings must be a table")?;
+    let text = |key: &str, value: &bmux_toml::Value| {
+        value
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("pane runtime `terminal.{key}` must be a string"))
+    };
+    for (key, value) in table {
+        match key.as_str() {
+            "shell" => config.shell = text(key, value)?,
+            "pane_term" => config.pane_term = text(key, value)?,
+            "bracketed_paste" => {
+                config.bracketed_paste = value
+                    .as_bool()
+                    .ok_or("pane runtime `terminal.bracketed_paste` must be a boolean")?;
+            }
+            "shell_integration_root" => {
+                config.shell_integration_root = Some(text(key, value)?.into());
+            }
+            other => return Err(format!("unknown pane runtime `terminal` setting `{other}`")),
+        }
+    }
+    Ok(config)
 }
 
 impl PaneRuntimePlugin {
@@ -313,9 +386,8 @@ impl PaneRuntimePlugin {
         }
         // The host handles this activation received; every runtime, handler
         // and task reaches the host through them.
-        let states = bmux_plugin::activation_state_registry(context);
         let events = bmux_plugin::activation_event_bus(context);
-        *slot_mut(&self.host)? = runtime::PaneRuntimeHost::new(states, events)
+        *slot_mut(&self.host)? = runtime::PaneRuntimeHost::new(events)
             .with_ports(&context.capabilities)
             .with_owners(context.host_service_port.clone());
         let host = &self.host();
@@ -365,19 +437,8 @@ impl PaneRuntimePlugin {
         // are created later).
         handlers::publish_focus_state_snapshot(host);
 
-        let config = host
-            .states()
-            .get::<bmux_pane_runtime_plugin_api::PaneRuntimePluginConfig>()
-            .and_then(|handle| handle.read().ok().map(|guard| (*guard).clone()))
-            .unwrap_or_else(|| bmux_pane_runtime_plugin_api::PaneRuntimePluginConfig {
-                shell: switchy_env::var("SHELL")
-                    .ok()
-                    .filter(|shell| !shell.trim().is_empty())
-                    .unwrap_or_else(|| crate::platform::baseline_shell().to_string()),
-                pane_term: "xterm-256color".to_string(),
-                bracketed_paste: true,
-                shell_integration_root: None,
-            });
+        let config = terminal_settings(context.settings.as_ref())
+            .map_err(PluginCommandError::invalid_arguments)?;
         let padding_config = padding::PanePaddingConfig::parse(context.settings.as_ref())
             .map_err(PluginCommandError::invalid_arguments)?;
         let viewport_settings =
@@ -396,11 +457,7 @@ impl PaneRuntimePlugin {
             return Ok(());
         }
         let host = &self.host();
-        if let Some(handle) = host
-            .states()
-            .get::<runtime::PanePaddingRuntimeHandle>()
-            .and_then(|handle| handle.read().ok().map(|guard| guard.clone()))
-        {
+        if let Some(handle) = host.pane_padding_handle() {
             handle
                 .cancel_all_previews()
                 .map_err(|error| PluginCommandError::failed(error.to_string()))?;
@@ -425,6 +482,34 @@ impl PaneRuntimePlugin {
         _context: &TypedServiceRegistrationContext<'_>,
         _registry: &mut TypedServiceRegistry,
     ) {
+    }
+}
+
+#[cfg(test)]
+mod terminal_settings_tests {
+    #[test]
+    fn a_host_selected_terminal_reaches_the_runtime_beside_the_other_settings() {
+        let settings: bmux_toml::Value = bmux_toml::from_str(
+            "[terminal]\nshell = \"/bin/zsh\"\npane_term = \"bmux-256color\"\n\
+             bracketed_paste = false\nshell_integration_root = \"/state/si\"\n\
+             [execution]\nsweep_on_exit = true\n",
+        )
+        .unwrap();
+        let config = super::terminal_settings(Some(&settings)).unwrap();
+        assert_eq!(config.shell, "/bin/zsh");
+        assert_eq!(config.pane_term, "bmux-256color");
+        assert!(!config.bracketed_paste);
+        assert_eq!(
+            config.shell_integration_root,
+            Some(std::path::PathBuf::from("/state/si"))
+        );
+        // The strict padding parse accepts the terminal table.
+        assert!(crate::padding::PanePaddingConfig::parse(Some(&settings)).is_ok());
+        let unset = super::terminal_settings(None).unwrap();
+        assert_eq!(unset.pane_term, "xterm-256color");
+        assert!(unset.bracketed_paste);
+        let unknown: bmux_toml::Value = bmux_toml::from_str("[terminal]\nwidth = 3\n").unwrap();
+        assert!(super::terminal_settings(Some(&unknown)).is_err());
     }
 }
 

@@ -164,9 +164,8 @@ pub trait StatefulPlugin: Send + Sync {
 
 /// Type-erased registry handle for a [`StatefulPlugin`].
 ///
-/// The orchestration plugin discovers these by iterating a well-known
-/// slot in the plugin state registry (`Vec<StatefulPluginHandle>`) and
-/// drives snapshot/restore across all of them.
+/// A participant's owner serves it through the snapshot participant point;
+/// the orchestration plugin drives snapshot/restore across all of them.
 #[derive(Clone)]
 pub struct StatefulPluginHandle(pub Arc<dyn StatefulPlugin>);
 

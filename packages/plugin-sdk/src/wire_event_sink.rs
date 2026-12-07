@@ -126,42 +126,6 @@ pub enum WireEventSinkError {
     PublishFailed(String),
 }
 
-/// Registry newtype wrapping an `Arc<dyn WireEventSink>`.
-///
-/// Plugins look this up in the shared plugin state registry and clone
-/// it into their own state so they can publish without touching the
-/// host directly.
-#[derive(Clone)]
-pub struct WireEventSinkHandle(pub Arc<dyn WireEventSink>);
-
-impl WireEventSinkHandle {
-    #[must_use]
-    pub fn new<S: WireEventSink + 'static>(sink: S) -> Self {
-        Self(Arc::new(sink))
-    }
-
-    #[must_use]
-    pub fn from_arc(sink: Arc<dyn WireEventSink>) -> Self {
-        Self(sink)
-    }
-
-    /// Construct a sink handle that swallows every publish.
-    ///
-    /// Registered by the SDK at startup so plugins can unconditionally
-    /// resolve a handle even when no server is attached (tests,
-    /// headless tooling).
-    #[must_use]
-    pub fn noop() -> Self {
-        Self::new(NoopWireEventSink)
-    }
-
-    /// Borrow the underlying trait object.
-    #[must_use]
-    pub fn as_dyn(&self) -> &(dyn WireEventSink + 'static) {
-        self.0.as_ref()
-    }
-}
-
 /// No-op default impl. `publish` silently succeeds.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopWireEventSink;
@@ -222,35 +186,5 @@ mod tests {
         let sink = NoopWireEventSink;
         assert!(sink.publish(Event::ServerStarted).is_ok());
         assert!(sink.publish(Event::ServerStopping).is_ok());
-    }
-
-    #[test]
-    fn handle_clone_shares_inner_sink() {
-        let capturing = CapturingSink {
-            events: Mutex::new(Vec::new()),
-        };
-        let handle = WireEventSinkHandle::new(capturing);
-        let clone = handle.clone();
-        clone
-            .as_dyn()
-            .publish(Event::ServerStarted)
-            .expect("publish");
-        handle
-            .as_dyn()
-            .publish(Event::ServerStopping)
-            .expect("publish");
-        // Both clones pointed at the same sink; we can't introspect
-        // CapturingSink through the trait, but the Arc identity is
-        // preserved by construction.
-        assert_eq!(Arc::strong_count(&handle.0), 2);
-    }
-
-    #[test]
-    fn noop_handle_constructs_and_publishes() {
-        let handle = WireEventSinkHandle::noop();
-        handle
-            .as_dyn()
-            .publish(Event::ServerStarted)
-            .expect("noop publish");
     }
 }

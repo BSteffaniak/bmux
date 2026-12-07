@@ -1,9 +1,8 @@
 //! Public-safe retained indication; no publisher initialization on reads.
 //!
 //! Each [`FactIndicator`] owns its indication state and publishes it into the
-//! presentation fact host of the registry it was bound to (the attach
-//! runtime's registry for the attach mirror, the activation's registry view
-//! for the backend). Nothing is process-wide.
+//! presentation fact host it was bound to (the attach runtime's, for the
+//! attach mirror). Nothing is process-wide.
 use bmux_broadcast_plugin_api::broadcast_presentation_v1::Indicator;
 use bmux_presentation_state::{
     PresentationEntityRef, PresentationFact, PresentationFactHostService, PresentationFactRole,
@@ -11,13 +10,8 @@ use bmux_presentation_state::{
 };
 use std::sync::{Arc, Mutex, RwLock};
 
-type FactHost = Arc<RwLock<PresentationFactHostService>>;
-
-/// The fact host shared by everything presenting in one host or runtime.
-#[must_use]
-pub fn fact_host(states: &bmux_plugin::PluginStateRegistry) -> FactHost {
-    states.get_or_insert_with(PresentationFactHostService::new)
-}
+/// The fact host shared by everything presenting in one runtime.
+pub type FactHost = Arc<RwLock<PresentationFactHostService>>;
 
 /// One owner's indicator state plus the fact host it publishes to.
 pub struct FactIndicator {
@@ -137,24 +131,23 @@ mod tests {
 
     #[test]
     fn two_runtimes_keep_independent_indicators() {
-        let first_states = bmux_plugin::PluginStateRegistry::new();
-        let second_states = bmux_plugin::PluginStateRegistry::new();
-        let first = FactIndicator::bound(fact_host(&first_states));
-        let second = FactIndicator::bound(fact_host(&second_states));
+        let first_host = FactHost::default();
+        let second_host = FactHost::default();
+        let first = FactIndicator::bound(first_host.clone());
+        let second = FactIndicator::bound(second_host.clone());
         first.update("running", "live");
         assert_eq!(first.status().state, "live");
         assert_eq!(second.status().state, "offline");
-        let facts = |states: &bmux_plugin::PluginStateRegistry| {
-            fact_host(states)
-                .read()
+        let facts = |host: &FactHost| {
+            host.read()
                 .unwrap()
                 .registry()
                 .facts_for_entity(&PresentationEntityRef::new("bmux.broadcast", "indicator"))
                 .len()
         };
-        assert_eq!(facts(&first_states), 1);
-        assert_eq!(facts(&second_states), 0);
+        assert_eq!(facts(&first_host), 1);
+        assert_eq!(facts(&second_host), 0);
         first.remove();
-        assert_eq!(facts(&first_states), 0);
+        assert_eq!(facts(&first_host), 0);
     }
 }

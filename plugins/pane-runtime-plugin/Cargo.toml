@@ -26,10 +26,10 @@ bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_pane_runtime_state = { workspace = true }
 bmux_permissions_plugin_api = { workspace = true }
 bmux_plugin = { workspace = true }
-bmux_plugin_runtime = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
 bmux_pty = { workspace = true, features = ["native"] }
+bmux_recording_bridge = { workspace = true }
 bmux_recording_protocol = { workspace = true }
 bmux_recording_runtime = { workspace = true }
 bmux_replay_marker = { workspace = true }
@@ -96,6 +96,7 @@ fail-on-warnings = [
     "bmux_pane_runtime_plugin_api/fail-on-warnings",
     "bmux_pane_runtime_state/fail-on-warnings",
     "bmux_pty/fail-on-warnings",
+    "bmux_recording_bridge/fail-on-warnings",
     "bmux_recording_protocol/fail-on-warnings",
     "bmux_recording_runtime/fail-on-warnings",
     "bmux_replay_marker/fail-on-warnings",

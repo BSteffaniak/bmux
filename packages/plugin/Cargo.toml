@@ -34,6 +34,7 @@ bmux_codec              = { workspace = true }
 bmux_ipc                = { workspace = true }
 bmux_perf_telemetry     = { workspace = true }
 bmux_presentation_scene = { workspace = true }
+bmux_presentation_state = { workspace = true, optional = true }
 bmux_tui                = { workspace = true, features = ["serde"], optional = true }
 serde                   = { workspace = true, features = ["derive", "std"] }
 serde_json              = { workspace = true }
@@ -75,7 +76,7 @@ default = []
 
 # Terminal component, surface, and attach-companion hosting. Generic plugin
 # hosts (loader, registry, scoped runtime) build without terminal UI crates.
-tui = ["dep:bmux_cell_geometry", "dep:bmux_tui"]
+tui = ["dep:bmux_cell_geometry", "dep:bmux_presentation_state", "dep:bmux_tui"]
 
 # Development features
 fail-on-warnings = [
@@ -85,12 +86,13 @@ fail-on-warnings = [
     "bmux_tui?/fail-on-warnings",
     "bmux_perf_telemetry/fail-on-warnings",
     "bmux_presentation_scene/fail-on-warnings",
+    "bmux_presentation_state?/fail-on-warnings",
 ]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-# The pane runtime simulation runs only the plugin state registry.
-only = ["plugin_state.rs"]
+# The pane runtime simulation runs only a shutdown progress port no host offered.
+only = ["shutdown_progress_port.rs"]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

@@ -1427,7 +1427,8 @@ impl AttachViewState {
             surfaces: self.presentation_surfaces.clone(),
             input: self.presentation_input.clone(),
             events: self.presentation_events.clone(),
-            states: std::sync::Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            facts: std::sync::Arc::default(),
+            alerts: std::sync::Arc::default(),
             plugin_settings: std::sync::Arc::default(),
             local_state_dir: None,
         };

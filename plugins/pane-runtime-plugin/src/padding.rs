@@ -240,6 +240,9 @@ struct PaneRuntimeSettings {
     /// Parsed by `runtime::viewport_owner::ViewportSettings`.
     #[serde(rename = "viewport")]
     _viewport: Option<bmux_toml::Value>,
+    /// Parsed by the activation's terminal settings (`terminal_settings`).
+    #[serde(rename = "terminal")]
+    _terminal: Option<bmux_toml::Value>,
 }
 
 #[derive(Debug, Clone)]

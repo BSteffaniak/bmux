@@ -331,7 +331,7 @@ impl AgentAlerts {
             .subscribe_state::<tabs_local_view::TabSelection>(&tabs_local_view::STATE_KIND)
             .ok()
             .map(|(_, receiver)| receiver);
-        let alerts = bmux_plugin::attach_alerts(&resources.states);
+        let alerts = resources.alerts.clone();
         let task = bmux_plugin_sdk::rt::spawn_named("agent-alerts", async move {
             let mut watch = AgentWatch::default();
             watch.observe(&status.borrow_and_update(), Instant::now());

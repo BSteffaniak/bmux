@@ -170,14 +170,30 @@ fn admit_retained_pin(
 /// How an activation settles its panes before the final snapshot.
 type SnapshotFreeze = Box<dyn Fn() -> Result<()> + Send + Sync>;
 
-/// The host handles one pane-runtime activation received: its view of the
-/// host plugin state registry and its event bus. Every runtime, handler and
-/// task reaches the host only through the instance it was given; there is no
-/// process-wide lookup.
+/// The runtime an activation runs, once it exists: the handles its handlers,
+/// commands and snapshots reach it through.
+#[derive(Clone, Default)]
+pub(crate) struct RuntimeHandles {
+    session: Option<bmux_pane_runtime_state::SessionRuntimeManagerHandle>,
+    padding: Option<PanePaddingRuntimeHandle>,
+    spawn: Option<SpawnRuntimeHandle>,
+}
+
+/// The host handles one pane-runtime activation received (its event bus and
+/// the host ports it was offered) and the runtime it runs. Every runtime,
+/// handler and task reaches the host only through the instance it was given;
+/// there is no process-wide lookup.
 #[derive(Clone)]
 pub(crate) struct PaneRuntimeHost {
-    states: Arc<bmux_plugin::PluginStateRegistry>,
     events: Option<Arc<bmux_plugin::EventBus>>,
+    /// The runtime this activation runs, once it exists.
+    runtime: Arc<RwLock<RuntimeHandles>>,
+    /// The output filters of this activation's panes.
+    filters: SharedFilters,
+    /// The host's shutdown progress, when it offered it.
+    shutdown_progress: bmux_plugin::shutdown_progress_port::ShutdownProgressPort,
+    /// The host's recording producer sink, when it offered one.
+    recording: Option<RecordingSinkHandle>,
     /// Monotonic revision of this activation's focus-state publications.
     focus_revision: Arc<AtomicU64>,
     /// The host's wire-event sink, when it offered one.
@@ -243,13 +259,13 @@ impl Default for PaneRuntimeHost {
 }
 
 impl PaneRuntimeHost {
-    pub(crate) fn new(
-        states: Arc<bmux_plugin::PluginStateRegistry>,
-        events: Option<Arc<bmux_plugin::EventBus>>,
-    ) -> Self {
+    pub(crate) fn new(events: Option<Arc<bmux_plugin::EventBus>>) -> Self {
         Self {
-            states,
             events,
+            runtime: Arc::default(),
+            filters: SharedFilters::default(),
+            shutdown_progress: bmux_plugin::shutdown_progress_port::ShutdownProgressPort::default(),
+            recording: None,
             focus_revision: Arc::new(AtomicU64::new(0)),
             wire_sink: None,
             principals: None,
@@ -328,29 +344,39 @@ impl PaneRuntimeHost {
         &self.shutdown_owners
     }
 
-    /// A host with an empty private registry and no bus (no host supplied).
+    /// A host with no bus and no host ports (no host supplied).
     pub(crate) fn detached() -> Self {
-        Self::new(Arc::new(bmux_plugin::PluginStateRegistry::new()), None)
+        Self::new(None)
     }
 
-    pub(crate) fn states(&self) -> &Arc<bmux_plugin::PluginStateRegistry> {
-        &self.states
+    /// The output filters of this activation's panes.
+    pub(crate) const fn output_filters(&self) -> &SharedFilters {
+        &self.filters
+    }
+
+    fn runtime_handles(&self) -> RuntimeHandles {
+        self.runtime
+            .read()
+            .map(|handles| handles.clone())
+            .unwrap_or_default()
+    }
+
+    /// Make `handles` the runtime this activation runs.
+    pub(crate) fn install_runtime(&self, install: impl FnOnce(&mut RuntimeHandles)) {
+        if let Ok(mut handles) = self.runtime.write() {
+            install(&mut handles);
+        }
     }
 
     pub(crate) const fn events(&self) -> Option<&Arc<bmux_plugin::EventBus>> {
         self.events.as_ref()
     }
 
-    pub(crate) fn shutdown_progress(
+    /// The host's shutdown progress (unobserved when it offered none).
+    pub(crate) const fn shutdown_progress(
         &self,
-    ) -> bmux_plugin_runtime::shutdown_progress::ShutdownProgress {
-        self.states.shutdown_progress()
-    }
-
-    fn handle<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
-        self.states
-            .get::<T>()
-            .and_then(|arc| arc.read().ok().map(|guard| guard.clone()))
+    ) -> &bmux_plugin::shutdown_progress_port::ShutdownProgressPort {
+        &self.shutdown_progress
     }
 
     /// Report changes of saved pane state to the snapshot plugin through
@@ -414,7 +440,7 @@ impl PaneRuntimeHost {
     }
 
     pub(crate) fn recording_sink(&self) -> Option<RecordingSinkHandle> {
-        self.handle::<RecordingSinkHandle>()
+        self.recording.clone()
     }
 
     pub(crate) fn pane_input_recording_data(
@@ -448,15 +474,15 @@ impl PaneRuntimeHost {
     pub(crate) fn session_runtime_handle(
         &self,
     ) -> bmux_pane_runtime_state::SessionRuntimeManagerHandle {
-        self.handle::<bmux_pane_runtime_state::SessionRuntimeManagerHandle>()
+        self.registered_session_runtime()
             .unwrap_or_else(bmux_pane_runtime_state::SessionRuntimeManagerHandle::noop)
     }
 
-    /// The registered runtime manager, if any (no noop fallback).
+    /// The installed runtime manager, if any (no noop fallback).
     pub(crate) fn registered_session_runtime(
         &self,
     ) -> Option<bmux_pane_runtime_state::SessionRuntimeManagerHandle> {
-        self.handle::<bmux_pane_runtime_state::SessionRuntimeManagerHandle>()
+        self.runtime_handles().session
     }
 
     /// Next focus-state revision for this activation.
@@ -538,13 +564,17 @@ impl PaneRuntimeHost {
         &self.output_push
     }
 
-    /// Reach the host's wire-event sink and client principals through the
-    /// ports its activation offered.
+    /// Reach the host's wire-event sink, client principals, attach tokens,
+    /// shutdown progress and recording producer sink through the ports its
+    /// activation offered.
     #[must_use]
     pub(crate) fn with_ports(
         mut self,
         capabilities: &bmux_plugin_sdk::definition::ActivationCapabilities,
     ) -> Self {
+        self.shutdown_progress =
+            bmux_plugin::shutdown_progress_port::ShutdownProgressPort::for_activation(capabilities);
+        self.recording = bmux_recording_bridge::take_producer(capabilities);
         self.wire_sink = bmux_plugin::wire_events::WireEventPort::for_activation(capabilities)
             .map(bmux_plugin::wire_events::WireEventPort::into_sink);
         self.principals =
@@ -569,11 +599,11 @@ impl PaneRuntimeHost {
     }
 
     pub(crate) fn spawn_runtime_handle(&self) -> Option<SpawnRuntimeHandle> {
-        self.handle::<SpawnRuntimeHandle>()
+        self.runtime_handles().spawn
     }
 
-    fn pane_padding_handle(&self) -> Option<PanePaddingRuntimeHandle> {
-        self.handle::<PanePaddingRuntimeHandle>()
+    pub(crate) fn pane_padding_handle(&self) -> Option<PanePaddingRuntimeHandle> {
+        self.runtime_handles().padding
     }
 }
 
@@ -2470,13 +2500,6 @@ const fn attach_input_modes(modes: ProtocolState) -> AttachInputModeState {
     }
 }
 
-/// The output filters native plugins register for every pane (see
-/// [`bmux_terminal_grid::SequenceFilters`]), shared plugin state created by whichever side asks
-/// first.
-pub(crate) fn pane_output_filters(states: &bmux_plugin::PluginStateRegistry) -> SharedFilters {
-    states.get_or_insert_with(bmux_terminal_grid::SequenceFilters::default)
-}
-
 /// What the pane reader keeps from chunk to chunk while it follows the pane's output through the
 /// pane's grid: the shell metadata filter, the rows already scrolled out of image positions, and
 /// the buffers one chunk's visible bytes, metadata events and pointer-shape replies collect in.
@@ -2495,7 +2518,7 @@ struct PaneReader {
     /// What the chunk's program signalled beyond the screen (title, notifications, ...).
     signals: Vec<PaneSignal>,
     profile: ProtocolProfile,
-    /// The output filters plugins registered ([`pane_output_filters`]), consulted as the grid
+    /// The output filters callers set ([`PaneRuntimeHost::output_filters`]), consulted as the grid
     /// parses each sequence.
     filters: Option<SharedFilters>,
     /// The grid's viewport scroll revision already applied to image positions, from the first
@@ -2730,9 +2753,10 @@ impl ReaderImages for FollowImages<'_, '_> {
     }
 }
 
-/// Output filters shared through core's state registry, behind std's lock.
+/// The output filters of one activation's panes (see [`bmux_terminal_grid::SequenceFilters`]),
+/// behind std's lock.
 // simulation-safe: read for one chunk's parse, with no switch point inside
-type SharedFilters = Arc<std::sync::RwLock<bmux_terminal_grid::SequenceFilters>>;
+pub(crate) type SharedFilters = Arc<std::sync::RwLock<bmux_terminal_grid::SequenceFilters>>;
 
 /// The registered filters, read for one chunk (a poisoned lock reads as none: filters shape what
 /// panes show, they gate no access).
@@ -8878,7 +8902,7 @@ impl SessionRuntimeManager {
                             ..PaneShellMetadataParser::default()
                         }),
                     )
-                    .with_filters(pane_output_filters(host.states()));
+                    .with_filters(host.output_filters().clone());
 
                     // The image string in progress (Sixel, Kitty, iTerm2), which the grid's parse
                     // recognises and streams here, kept from read to read. Feature-gated to
@@ -11524,8 +11548,8 @@ fn pane_state_reason_for_handle(pane: &PaneRuntimeHandle) -> Option<String> {
 
 //
 // Inline adapter implementing `SessionRuntimeManagerApi` over the
-// server's own `Arc<Mutex<SessionRuntimeManager>>`. Registered into
-// the plugin state registry during `BmuxServer::new` so
+// activation's own `Arc<Mutex<SessionRuntimeManager>>`. Installed on
+// the activation's host when its runtime starts, so
 // `host.session_runtime_handle()` lookups reach this single manager
 // instance.
 //
@@ -15041,68 +15065,52 @@ impl PanePaddingRuntimeHandle {
     }
 }
 
-struct PaneRuntimeShutdown {
-    manager: Arc<Mutex<SessionRuntimeManager>>,
-    host: PaneRuntimeHost,
-}
-
-impl bmux_plugin_runtime::shutdown::ShutdownParticipant for PaneRuntimeShutdown {
-    fn id(&self) -> &'static str {
-        "bmux.pane_runtime.release"
-    }
-
-    fn phase(&self) -> bmux_plugin_runtime::shutdown::ShutdownPhase {
-        bmux_plugin_runtime::shutdown::ShutdownPhase::Release
-    }
-
-    fn shutdown(
-        &self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = std::result::Result<(), String>> + Send + 'static>,
-    > {
-        let host = self.host.clone();
-        let manager = Arc::clone(&self.manager);
-        Box::pin(async move {
-            let host = &host;
-            let removed = manager
-                .lock()
-                .map_err(|_| "runtime lock poisoned".to_string())?
-                .remove_all_runtimes();
-            let result = shutdown_removed_runtimes(host, removed).await;
-            // Earlier close/remove callers may already have received a failure
-            // receipt while their tasks still own OS reapers. They also fence
-            // unloading, even though their panes are no longer in the manager.
-            let owners = {
-                let mut owners = host
-                    .pane_shutdown_owners()
-                    .lock()
-                    .map_err(|_| "pane shutdown owners lock poisoned".to_string())?;
-                std::mem::take(&mut *owners)
-            };
-            let mut errors = result.err().into_iter().collect::<Vec<_>>();
-            for (id, mut owner) in owners {
-                loop {
-                    match switchy_async::time::timeout(Duration::from_secs(5), &mut owner).await {
-                        Ok(Ok(Ok(()))) => break,
-                        Ok(Ok(Err(error))) => {
-                            errors.push(error);
-                            break;
-                        }
-                        Ok(Err(error)) => {
-                            errors.push(format!("pane cleanup owner failed: {error}"));
-                            break;
-                        }
-                        Err(_) => warn!(phase = "Release", cleanup_id = %id,
-                            "prior pane cleanup still waiting; plugin unload fenced"),
-                    }
+/// Release every pane this activation runs (the host's release shutdown
+/// phase, as a `bmux.host.lifecycle/v1` contribution), then wait for prior
+/// cleanups still settling. Nothing to release before the runtime exists.
+pub(crate) async fn release_for_shutdown(
+    host: &PaneRuntimeHost,
+) -> std::result::Result<(), String> {
+    let Some(PanePaddingRuntimeHandle(manager)) = host.pane_padding_handle() else {
+        return Ok(());
+    };
+    let removed = manager
+        .lock()
+        .map_err(|_| "runtime lock poisoned".to_string())?
+        .remove_all_runtimes();
+    let result = shutdown_removed_runtimes(host, removed).await;
+    // Earlier close/remove callers may already have received a failure
+    // receipt while their tasks still own OS reapers. They also fence
+    // unloading, even though their panes are no longer in the manager.
+    let owners = {
+        let mut owners = host
+            .pane_shutdown_owners()
+            .lock()
+            .map_err(|_| "pane shutdown owners lock poisoned".to_string())?;
+        std::mem::take(&mut *owners)
+    };
+    let mut errors = result.err().into_iter().collect::<Vec<_>>();
+    for (id, mut owner) in owners {
+        loop {
+            match switchy_async::time::timeout(Duration::from_secs(5), &mut owner).await {
+                Ok(Ok(Ok(()))) => break,
+                Ok(Ok(Err(error))) => {
+                    errors.push(error);
+                    break;
                 }
+                Ok(Err(error)) => {
+                    errors.push(format!("pane cleanup owner failed: {error}"));
+                    break;
+                }
+                Err(_) => warn!(phase = "Release", cleanup_id = %id,
+                    "prior pane cleanup still waiting; plugin unload fenced"),
             }
-            if errors.is_empty() {
-                Ok(())
-            } else {
-                Err(errors.join("; "))
-            }
-        })
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
     }
 }
 
@@ -15151,39 +15159,20 @@ pub(crate) fn activate_pane_runtime(
     );
     manager.viewport_settings = viewport_settings;
     let manager = Arc::new(Mutex::new(manager));
-    let lifecycle = host
-        .states()
-        .get_or_insert_with(bmux_plugin_runtime::shutdown::ShutdownRegistry::default);
-    let lifecycle = lifecycle
-        .read()
-        .map_err(|_| "shutdown registry lock poisoned".to_string())?
-        .clone();
-    lifecycle.register(Arc::new(PaneRuntimeShutdown {
-        manager: Arc::clone(&manager),
-        host: host.clone(),
-    }))?;
     let adapter = ServerSessionRuntimeAdapter::new(Arc::clone(&manager));
     let pane_index = Arc::clone(&adapter.pane_input_index);
     let runtime_handle = bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(adapter);
-    // Core's state registry holds its entries behind std's locks.
-    host.states()
-        .register::<bmux_pane_runtime_state::SessionRuntimeManagerHandle>(&Arc::new(
-            // simulation-safe: core's state registry type, written only at registration
-            std::sync::RwLock::new(runtime_handle),
-        ));
-    host.states()
-        // simulation-safe: core's state registry type, written only at registration
-        .register::<PanePaddingRuntimeHandle>(&Arc::new(std::sync::RwLock::new(
-            PanePaddingRuntimeHandle(Arc::clone(&manager)),
-        )));
-
-    host.states()
-        // simulation-safe: core's state registry type, written only at registration
-        .register::<SpawnRuntimeHandle>(&Arc::new(std::sync::RwLock::new(SpawnRuntimeHandle(
+    // The host's release step ([`release_for_shutdown`]) reaches the manager
+    // through the padding handle.
+    host.install_runtime(|handles| {
+        handles.session = Some(runtime_handle);
+        handles.padding = Some(PanePaddingRuntimeHandle(Arc::clone(&manager)));
+        handles.spawn = Some(SpawnRuntimeHandle(
             Arc::clone(&manager),
             switchy_async::runtime::Handle::current(),
             pane_index,
-        ))));
+        ));
+    });
     let expiry_manager = Arc::clone(&manager);
     switchy_async::task::spawn(async move {
         let mut interval = switchy_async::time::interval(PANE_PADDING_PREVIEW_SWEEP_INTERVAL);
@@ -15279,13 +15268,14 @@ mod tests {
         let first_manager = first.spawn_runtime_handle().expect("first manager").0;
         let second_manager = second.spawn_runtime_handle().expect("second manager").0;
         assert!(!Arc::ptr_eq(&first_manager, &second_manager));
-        assert!(!first.states().shares_entries_with(second.states()));
+        assert!(!Arc::ptr_eq(
+            first.output_filters(),
+            second.output_filters()
+        ));
 
-        // Activations on one host root see the host's communal handles but
-        // keep their own capture barriers and revisions.
-        let root = Arc::new(bmux_plugin::PluginStateRegistry::new());
-        let left = PaneRuntimeHost::new(Arc::clone(&root), None);
-        let right = PaneRuntimeHost::new(Arc::clone(&root), None);
+        // Activations keep their own capture barriers and revisions.
+        let left = PaneRuntimeHost::new(None);
+        let right = PaneRuntimeHost::new(None);
         let pane = crate::ids::new_uuid();
         assert!(crate::private_input::suppress(&left, pane));
         assert_eq!(
@@ -15354,10 +15344,7 @@ mod tests {
     #[switchy_async::test]
     async fn activated_exit_consumer_survives_initialization_and_publishes_exit() {
         let bus = Arc::new(bmux_plugin::EventBus::new());
-        let host = PaneRuntimeHost::new(
-            Arc::new(bmux_plugin::PluginStateRegistry::new()),
-            Some(Arc::clone(&bus)),
-        );
+        let host = PaneRuntimeHost::new(Some(Arc::clone(&bus)));
         bus.register_channel::<PaneEvent>(pane_runtime_events::EVENT_KIND);
         let mut events = bus
             .subscribe::<PaneEvent>(&pane_runtime_events::EVENT_KIND)
@@ -15429,10 +15416,7 @@ mod tests {
     #[switchy_async::test]
     async fn exit_of_a_program_a_restart_replaced_is_not_published() {
         let bus = Arc::new(bmux_plugin::EventBus::new());
-        let host = PaneRuntimeHost::new(
-            Arc::new(bmux_plugin::PluginStateRegistry::new()),
-            Some(Arc::clone(&bus)),
-        );
+        let host = PaneRuntimeHost::new(Some(Arc::clone(&bus)));
         bus.register_channel::<PaneEvent>(pane_runtime_events::EVENT_KIND);
         let mut events = bus
             .subscribe::<PaneEvent>(&pane_runtime_events::EVENT_KIND)
@@ -19147,12 +19131,13 @@ exit 7"#
         locked.register_pane_input(session, runtime);
         let metadata = runtime.resurrection_state.lock().unwrap();
         let host = &locked.host;
-        host.states()
-            .register(&Arc::new(RwLock::new(SpawnRuntimeHandle(
+        host.install_runtime(|handles| {
+            handles.spawn = Some(SpawnRuntimeHandle(
                 Arc::clone(&manager),
                 switchy_async::runtime::Handle::current(),
                 Arc::clone(&locked.pane_input_index),
-            ))));
+            ));
+        });
         assert_eq!(
             capture_spawn_source(host, session.0, pane)
                 .unwrap()
@@ -20261,9 +20246,8 @@ exit 7"#
                 FilterVerdict::Drop
             }
         }
-        let states = bmux_plugin::PluginStateRegistry::new();
-        let mut reader =
-            PaneReader::new(ProtocolProfile::Bmux, None).with_filters(pane_output_filters(&states));
+        let filters = SharedFilters::default();
+        let mut reader = PaneReader::new(ProtocolProfile::Bmux, None).with_filters(filters.clone());
         let mut grid = TerminalGridStream::new(10, 2, GridLimits::default()).unwrap();
         let mut engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
         let mut replies = Vec::new();
@@ -20294,7 +20278,7 @@ exit 7"#
             !replies.is_empty(),
             "no filter yet: the cursor report is answered"
         );
-        pane_output_filters(&states)
+        filters
             .write()
             .unwrap()
             .register(Arc::new(NoQueriesOrClears));
@@ -20388,7 +20372,7 @@ exit 7"#
     ) -> (String, bmux_terminal_grid::Style, Vec<u8>, Vec<PaneSignal>) {
         use bmux_terminal_grid::ReplicaCursor;
         let mut reader = PaneReader::new(ProtocolProfile::Bmux, None)
-            .with_filters(pane_output_filters(host.states()));
+            .with_filters(host.output_filters().clone());
         let mut grid = TerminalGridStream::new(10, 2, GridLimits::default()).unwrap();
         let shared = reader.filters.clone();
         let guard = read_filters(shared.as_ref());
@@ -21447,16 +21431,15 @@ exit 7"#
         .unwrap();
         *runtime.panes[&pane].terminal_grid.lock().unwrap() = tracker.terminal_grid;
         let manager = Arc::new(Mutex::new(manager_with_runtime(session, runtime)));
-        let padding = Arc::new(switchy_thread::sync::RwLock::new(PanePaddingRuntimeHandle(
-            Arc::clone(&manager),
-        )));
         let host = PaneRuntimeHost::detached();
-        host.states().register(&padding);
+        let padding = PanePaddingRuntimeHandle(Arc::clone(&manager));
         let adapter = ServerSessionRuntimeAdapter::new(manager);
-        let handle = Arc::new(switchy_thread::sync::RwLock::new(
-            bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(adapter),
-        ));
-        host.states().register(&handle);
+        host.install_runtime(|handles| {
+            handles.padding = Some(padding);
+            handles.session = Some(bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
+                adapter,
+            ));
+        });
         let mut dispatch = HistoryDispatch(caller.0, host.clone());
         let capture = client::attach_history_capture_v1(&mut dispatch, session.0, pane)
             .await
@@ -21682,11 +21665,12 @@ exit 7"#
                 .process(b"first\r\n");
         }
         let adapter = adapter_for_manager(manager_with_runtime(session, runtime));
-        let handle = Arc::new(switchy_thread::sync::RwLock::new(
-            bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(adapter),
-        ));
         let host = PaneRuntimeHost::detached();
-        host.states().register(&handle);
+        host.install_runtime(|handles| {
+            handles.session = Some(bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
+                adapter,
+            ));
+        });
         let mut dispatch = HistoryDispatch(caller.0, host);
         let capture = client::attach_history_capture_v1(&mut dispatch, session.0, pane)
             .await

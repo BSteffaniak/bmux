@@ -438,8 +438,8 @@ fn parse_organization(
 enum FactSource {
     /// A registry shared explicitly with this runtime's producers.
     Registry(std::sync::Arc<bmux_presentation_state::PresentationFactRegistry>),
-    /// The fact host in this runtime's shared state registry, where other
-    /// companions of the same runtime publish facts.
+    /// This runtime's fact host, where other companions of the same runtime
+    /// publish facts.
     Host(std::sync::Arc<std::sync::RwLock<bmux_presentation_state::PresentationFactHostService>>),
 }
 
@@ -1801,9 +1801,9 @@ pub struct SidebarPresentation {
 impl SidebarPresentation {
     /// Install and start the sidebar for the invoking attach runtime.
     ///
-    /// Facts come from the fact host in the runtime's shared state registry,
-    /// where the runtime's other companions publish them, and remembered
-    /// visibility from the runtime's local state directory.
+    /// Facts come from the runtime's fact host, where the runtime's other
+    /// companions publish them, and remembered visibility from the runtime's
+    /// local state directory.
     ///
     /// # Errors
     /// Returns configuration, subscription, publication or runtime errors.
@@ -1811,9 +1811,7 @@ impl SidebarPresentation {
         settings: Option<&bmux_toml::Value>,
         resources: &bmux_plugin::AttachPresentationResources,
     ) -> Result<Self, String> {
-        let host = resources
-            .states
-            .get_or_insert_with(bmux_presentation_state::PresentationFactHostService::new);
+        let host = resources.facts.clone();
         Self::install_with_facts(settings, resources, FactSource::Host(host))
     }
 
@@ -3320,10 +3318,9 @@ mod tests {
         let tab_id = Uuid::from_u128(0x200);
         let resources = runtime_resources(one_tab(tab_id), None);
         let presentation = SidebarPresentation::install_for_runtime(None, &resources).unwrap();
-        let host = resources
-            .states
-            .get_or_insert_with(bmux_presentation_state::PresentationFactHostService::new);
-        host.read()
+        resources
+            .facts
+            .read()
             .unwrap()
             .registry()
             .publish(

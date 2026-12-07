@@ -1,15 +1,16 @@
 //! bmux recording plugin — typed recording lifecycle handlers.
 //!
 //! The plugin implements BPDL-generated typed services for
-//! `recording-state` and `recording-commands`. Each operation reads the
-//! manual / rolling runtime handles out of `PluginStateRegistry`,
-//! performs the lifecycle operation, and returns the generated response.
+//! `recording-state` and `recording-commands`. Each operation reaches the
+//! manual / rolling runtimes its activation owns, performs the lifecycle
+//! operation, and returns the generated response.
 //!
 //! The plugin itself owns construction of both runtimes. During
-//! `activate` it reads the CLI-provided [`RecordingPluginConfig`] from
-//! the plugin state registry, constructs manual + rolling runtimes,
-//! registers them + the fan-out sink, spawns the hourly prune loop,
-//! and optionally auto-starts the rolling recording.
+//! `activate` it reads the host-selected [`RecordingPluginConfig`] through
+//! the recording bridge its host offered (a host port), constructs manual +
+//! rolling runtimes, installs the fan-out sink as the host's producer sink,
+//! spawns the hourly prune loop, and optionally auto-starts the rolling
+//! recording.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic)]
@@ -51,7 +52,6 @@ pub use recording_runtime::{
     execute_recording_cut, prune_old_recordings,
 };
 
-use bmux_plugin::PluginStateRegistry;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt;
@@ -72,14 +72,12 @@ use std::sync::{Arc, Mutex, RwLock};
 
 type RecordingPayload = ProtocolRecordingPayload<bmux_ipc::Event, bmux_ipc::ErrorCode>;
 
-/// Newtype wrapper for registering the manual recording runtime handle
-/// in [`bmux_plugin::PluginStateRegistry`]. Plugin-local domain type;
-/// server never names it.
+/// The manual recording runtime an activation owns. Plugin-local domain
+/// type; the server never names it.
 pub struct ManualRecordingRuntimeHandle(pub Arc<Mutex<RecordingRuntime>>);
 
-/// Newtype wrapper for registering the rolling recording runtime
-/// handle in [`bmux_plugin::PluginStateRegistry`]. The inner option
-/// is `None` when rolling recording is disabled in config.
+/// The rolling recording runtime an activation owns. The inner option is
+/// `None` when rolling recording is disabled in config.
 pub struct RollingRecordingRuntimeHandle(pub Arc<Mutex<Option<RecordingRuntime>>>);
 
 struct StartRequest {
@@ -221,12 +219,9 @@ impl RecordingSink for DualRuntimeSink {
 pub struct RecordingPlugin {
     owner: RwLock<Option<RecordingOwner>>,
     // A selected scoped definition supplies this slot. None is the default
-    // composition, which reads the activation's registry; Some(empty) is
-    // explicitly unbound.
+    // composition, which reads the recording bridge its host offered;
+    // Some(empty) is explicitly unbound.
     binding: Option<Arc<RwLock<Option<RecordingActivationConfiguration>>>>,
-    /// The activation's view of the host state registry (default
-    /// composition only); an empty private one before activation.
-    states: RwLock<Arc<PluginStateRegistry>>,
     /// The activation binding of a scoped definition; `None` for the default
     /// composition.
     scoped: Option<activation_binding::Scoped>,
@@ -237,7 +232,6 @@ impl Default for RecordingPlugin {
         Self {
             owner: RwLock::new(None),
             binding: None,
-            states: RwLock::new(Arc::new(PluginStateRegistry::new())),
             scoped: None,
         }
     }
@@ -267,20 +261,14 @@ type SelectedConfiguration = (
 );
 
 impl RecordingPlugin {
-    fn states(&self) -> Arc<PluginStateRegistry> {
-        self.states.read().map_or_else(
-            |_| Arc::new(PluginStateRegistry::new()),
-            |states| Arc::clone(&states),
-        )
-    }
-
     /// The default composition takes its configuration and sink slot from
-    /// the recording bridge the host offered this activation: in its host
-    /// state when bundled, as a plug-rt activation service when dynamic.
-    /// `host` publishes a dynamic activation's recording events and `events`
-    /// a bundled one's.
+    /// the recording bridge the host offered this activation as a host port
+    /// (in `capabilities`): the bridge itself in process, its plug-rt
+    /// service inside a dynamic library. `host` publishes a dynamic
+    /// activation's recording events and `events` a bundled one's.
     fn configuration(
         &self,
+        capabilities: &bmux_plugin_sdk::definition::ActivationCapabilities,
         host: Option<bmux_plugin_sdk::PluginHostServices>,
         events: impl FnOnce() -> Option<Arc<bmux_plugin::EventBus>>,
     ) -> Result<SelectedConfiguration, PluginCommandError> {
@@ -299,37 +287,28 @@ impl RecordingPlugin {
                 PluginCommandError::failed(format!("host recording configuration invalid: {error}"))
             })
         };
-        if rt::is_dynamic_build() {
-            let remote = bmux_recording_bridge::RemoteBridge::for_instance(rt::current_instance())
-                .ok_or_else(|| {
-                    PluginCommandError::unavailable(
-                        "the host offered this activation no recording sink bridge",
-                    )
-                })?;
-            let config = decode(&remote.config().map_err(PluginCommandError::unavailable)?)?;
-            let capture = host_capture::HostCapture::new(remote);
-            return Ok((
-                RecordingActivationConfiguration {
-                    config,
-                    host: Arc::new(RemoteRecordingHost {
-                        capture: Arc::clone(&capture),
-                        events: host,
-                    }),
-                },
-                Some(capture),
-            ));
-        }
-        let bridge = self
-            .states()
-            .get::<bmux_recording_bridge::RecordingBridge>()
-            .ok_or_else(|| {
-                PluginCommandError::unavailable(
-                    "the host registered no recording bridge for this activation",
-                )
-            })?
-            .read()
-            .map_err(|_| PluginCommandError::failed("recording bridge poisoned"))?
-            .clone();
+        let bridge = bmux_recording_bridge::take_bridge(capabilities).ok_or_else(|| {
+            PluginCommandError::unavailable(
+                "the host offered this activation no recording sink bridge",
+            )
+        })?;
+        let bridge = match bridge {
+            bmux_recording_bridge::BridgeRoute::Local(bridge) => bridge,
+            bmux_recording_bridge::BridgeRoute::Remote(remote) => {
+                let config = decode(&remote.config().map_err(PluginCommandError::unavailable)?)?;
+                let capture = host_capture::HostCapture::new(remote);
+                return Ok((
+                    RecordingActivationConfiguration {
+                        config,
+                        host: Arc::new(RemoteRecordingHost {
+                            capture: Arc::clone(&capture),
+                            events: host,
+                        }),
+                    },
+                    Some(capture),
+                ));
+            }
+        };
         Ok((
             RecordingActivationConfiguration {
                 config: decode(bridge.config())?,
@@ -366,12 +345,10 @@ impl Plugin for RecordingPlugin {
             scoped.bind(cx.lifecycle(), configuration)?;
         }
         let native = cx.native_with_capabilities();
-        if self.binding.is_none() {
-            *slot_mut(&self.states)? = bmux_plugin::activation_state_registry(&native);
-        }
-        let (binding, capture) = self.configuration(cx.host().ok(), || {
-            bmux_plugin::activation_event_bus(&native)
-        })?;
+        let (binding, capture) =
+            self.configuration(&native.capabilities, cx.host().ok(), || {
+                bmux_plugin::activation_event_bus(&native)
+            })?;
         let owner = {
             let mut selected = self
                 .owner
@@ -2403,7 +2380,7 @@ fn empty_clear_report() -> RecordingRollingClearReport {
 }
 
 /// Default composition, bundled: the sink goes into the host's slot through
-/// the recording bridge in its host state, and events are published on the
+/// the recording bridge its host port offered, and events are published on the
 /// bus this activation received (dropped without one, never routed to a
 /// process-wide bus).
 struct LocalBridgeHost {

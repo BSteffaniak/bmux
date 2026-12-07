@@ -14,8 +14,7 @@
 //! - `meta`: per-pane identity + launch + resurrection records.
 //! - `attach`: `AttachViewport` record shared between server's attach
 //!   path and the plugin's layout math.
-//! - `output`: `PaneOutputReader` trait + `OutputRead` record +
-//!   handle newtype.
+//! - `output`: the `OutputRead` record.
 //! - `error`: `SessionRuntimeError`.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
@@ -46,4 +45,4 @@ pub use manager_handle::{
     SessionRuntimeManagerHandle, SessionRuntimeSnapshot,
 };
 pub use meta::{PaneCommandSource, PaneLaunchSpec, PaneResurrectionSnapshot, PaneRuntimeMeta};
-pub use output::{OutputRead, PaneOutputReader, PaneOutputReaderHandle};
+pub use output::OutputRead;
