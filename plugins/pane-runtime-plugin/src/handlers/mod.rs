@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 pub mod attach_commands;
 pub mod attach_state;
 pub(crate) mod execution;
+mod execution_commands;
 pub(crate) mod human_input;
 pub(crate) mod live_presentation;
 pub(crate) mod output_push;
@@ -161,37 +162,6 @@ fn route_authorized(
         "pane-runtime-presentation-v1", "present" => |req: bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::client::PresentRequest, ctx| {
             pointer_grid::legacy(execution::authorize(ctx, &req.execution, "read").and_then(|()| crate::runtime::execution::screen(host, &req.execution)))
         },
-        "pane-runtime-execution-v4", "reserve" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::ReserveRequest, ctx| {
-            Ok::<_, ServiceResponse>(crate::runtime::reservations::reserve(host, req.launch_mutation_id, req.options, |id| spawn::authorize_creation(ctx, id, "session.create").map_err(|error| bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalRecoveryError::Denied { reason: format!("{error:?}") })))
-        },
-        "pane-runtime-execution-v4", "launch" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::LaunchRequest, ctx| {
-            let context = ctx.clone();
-            Ok::<_, ServiceResponse>(crate::runtime::reservations::launch(host, &req.reservation, move |id| spawn::authorize_creation(&context, id, "session.create").map_err(crate::runtime::spawn_failure)))
-        },
-        "pane-runtime-execution-v4", "reconcile" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::ReconcileRequest, ctx| {
-            Ok::<_, ServiceResponse>(spawn::authorize_session(ctx, req.execution.session_id, "read").map_err(|error| bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalRecoveryError::Denied { reason: format!("{error:?}") }).and_then(|()| crate::runtime::reservations::reconcile(host, &req.execution)))
-        },
-        "pane-runtime-execution-v4", "send-admitted" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::SendAdmittedRequest, ctx| {
-            Ok::<_, ServiceResponse>(spawn::authorize_session(ctx, req.execution.session_id, "pane.direct_input").map_err(|error| bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalRecoveryError::Denied { reason: format!("{error:?}") }).and_then(|()| crate::runtime::reservations::send_admitted(host, &req.execution, req.input_mutation_id, req.data, execution::input_authority(ctx, &req.execution).map_err(|error| bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalRecoveryError::Denied { reason: format!("{error:?}") })?)))
-        },
-        "pane-runtime-execution-v4", "input-receipt" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::InputReceiptRequest, ctx| {
-            Ok::<_, ServiceResponse>(spawn::authorize_session(ctx, req.execution.session_id, "read").map_err(|error| bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalRecoveryError::Denied { reason: format!("{error:?}") }).and_then(|()| crate::runtime::reservations::input_receipt(host, &req.execution, req.input_mutation_id)))
-        },
-        "pane-runtime-execution-v4", "resolve" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::ResolveRequest, ctx| {
-            Ok::<_, ServiceResponse>(spawn::authorize_session(ctx, req.execution.session_id, "pane.close").map_err(|error| bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalRecoveryError::Denied { reason: format!("{error:?}") }).and_then(|()| crate::runtime::reservations::resolve(host, &req.execution, req.resolution_mutation_id, req.expected_revision, req.action, req.input_mutation_id, req.grace_ms, ctx)))
-        },
-        "pane-runtime-execution-v4", "capture-resume" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::CaptureResumeRequest, ctx| {
-            Ok::<_, ServiceResponse>(spawn::authorize_session(ctx, req.cursor.execution.session_id, "read").map_err(|error| bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalRecoveryError::Denied { reason: format!("{error:?}") }).and_then(|()| crate::runtime::reservations::capture(host, req.cursor, req.max_bytes)))
-        },
-        "pane-runtime-execution-v4", "retire" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::RetireRequest, ctx| {
-            Ok::<_, ServiceResponse>(spawn::authorize_session(ctx, req.execution.session_id, "pane.close").map_err(|error| bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalRecoveryError::Denied { reason: format!("{error:?}") }).and_then(|()| crate::runtime::reservations::retire(host, &req.execution, req.retirement_mutation_id, req.expected_revision)))
-        },
-        "pane-runtime-execution-v4", "new-program-session" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::NewProgramSessionRequest, ctx| {
-            let context = ctx.clone();
-            Ok::<_, ServiceResponse>(crate::runtime::execution::create(host, req.name, req.options, move |id| {
-                spawn::authorize_creation(&context, id, "session.create").map_err(crate::runtime::spawn_failure)
-            }))
-        },
         "pane-runtime-human-input-v1", "capabilities" => |_req: (), _ctx| {
             Ok::<_, ServiceResponse>(human_input::capabilities())
         },
@@ -203,31 +173,6 @@ fn route_authorized(
         },
         "pane-runtime-human-input-v1", "close" => |req: bmux_pane_runtime_plugin_api::pane_runtime_human_input_v1::client::CloseRequest, ctx| {
             Ok::<_, ServiceResponse>(human_input::close(host, ctx, &req.stream))
-        },
-        "pane-runtime-execution-v4", "status" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::StatusRequest, ctx| {
-            Ok::<_, ServiceResponse>(execution::authorize(ctx, &req.execution, "read").and_then(|()| crate::runtime::execution::status(host, &req.execution)))
-        },
-        "pane-runtime-execution-v4", "screen" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::ScreenRequest, ctx| {
-            pointer_grid::legacy(execution::authorize(ctx, &req.execution, "read").and_then(|()| crate::runtime::execution::screen(host, &req.execution)))
-        },
-        "pane-runtime-execution-v4", "send" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::SendRequest, ctx| {
-            Ok::<_, ServiceResponse>(execution::authorize(ctx, &req.execution, "pane.direct_input").and_then(|()| crate::runtime::execution::send(host, &req.execution, req.data, execution::input_authority(ctx, &req.execution)?)))
-        },
-        "pane-runtime-execution-v4", "resize" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::ResizeRequest, ctx| {
-            Ok::<_, ServiceResponse>(execution::authorize(ctx, &req.execution, "pane.resize").and_then(|()| crate::runtime::execution::resize(host, &req.execution, req.cols, req.rows)))
-        },
-        "pane-runtime-execution-v4", "terminate" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::TerminateRequest, ctx| {
-            Ok::<_, ServiceResponse>(crate::runtime::execution::terminate(host, &req.execution, req.grace_ms, || execution::authorize(ctx, &req.execution, "pane.close")))
-        },
-        "pane-runtime-execution-v4", "wait" => |req: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::WaitRequest, ctx| {
-            Ok::<_, ServiceResponse>(crate::runtime::execution::wait(host, &req.execution, req.timeout_ms, || execution::authorize(ctx, &req.execution, "read")))
-        },
-        "pane-runtime-spawn-commands-v1", "new-session" => |req: bmux_pane_runtime_plugin_api::pane_runtime_spawn_commands_v1::client::NewSessionRequest, ctx| {
-            let result = crate::runtime::new_session_v1(host, req, |session_id| {
-                spawn::authorize_creation(ctx, session_id, "session.create").map_err(crate::runtime::spawn_failure)
-            }).map(|session_id| bmux_pane_runtime_plugin_api::pane_runtime_commands::SessionAck { session_id })
-              .map_err(crate::runtime::spawn_wire_error);
-            Ok::<_, ServiceResponse>(result)
         },
         "pane-runtime-spawn-commands-v1", "split-shell" => |req: bmux_pane_runtime_plugin_api::pane_runtime_spawn_commands_v1::client::SplitShellRequest, ctx| {
             let session_id = req.session_id;

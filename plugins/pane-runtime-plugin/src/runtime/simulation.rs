@@ -790,15 +790,27 @@ impl Panes {
             cols,
             rows,
         };
-        self.on_request_thread(move || {
-            let reservation =
-                super::reservations::reserve(&host, Uuid::from_u128(mutation), options, |_| Ok(()))
-                    .map_err(|error| format!("reserving failed: {error:?}"))?;
-            super::reservations::launch(&host, &reservation, |_| Ok(()))
-                .map(|receipt| Receipt::of(&receipt))
-                .map_err(|error| format!("launching failed: {error:?}"))
+        let reserving = host.clone();
+        let reservation = self
+            .on_request_thread(move || {
+                super::reservations::reserve(&reserving, Uuid::from_u128(mutation), options, |_| {
+                    Ok(())
+                })
+                .map_err(|error| format!("reserving failed: {error:?}"))
+            })
+            .await?;
+        // Launching awaits its program's startup and its session's record, as the
+        // execution service's provider does.
+        self.on_server(move |_| {
+            Box::pin(async move {
+                super::reservations::launch(&host, &reservation, |_| Ok(()))
+                    .await
+                    .map(|receipt| Receipt::of(&receipt))
+                    .map_err(|error| format!("launching failed: {error:?}"))
+            })
         })
         .await
+        .ok_or_else(|| "the server died".to_owned())?
     }
 
     /// How `execution` stands now; `None` once the runtime no longer knows it.

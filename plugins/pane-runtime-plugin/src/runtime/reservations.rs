@@ -106,14 +106,14 @@ pub(crate) fn reserve_environment(
         store.reserve_environment(mutation, options, Some(environment), authorize)
     })
 }
-pub(crate) fn launch(
+pub(crate) async fn launch(
     host: &crate::runtime::PaneRuntimeHost,
     reservation: &LaunchReservation,
     authorize: impl Fn(switchy_uuid::Uuid) -> bmux_error::Result<()> + Send + Sync + 'static,
 ) -> Result<LaunchReceipt, RecoveryError> {
-    launch_named(host, reservation, None, authorize)
+    launch_named(host, reservation, None, authorize).await
 }
-pub(super) fn launch_named(
+pub(super) async fn launch_named(
     host: &crate::runtime::PaneRuntimeHost,
     reservation: &LaunchReservation,
     name: Option<String>,
@@ -169,6 +169,7 @@ pub(super) fn launch_named(
             Some(environment),
             authorize,
         )
+        .await
     } else {
         super::execution::create_reserved(
             host,
@@ -177,6 +178,7 @@ pub(super) fn launch_named(
             Some(&reservation.execution),
             authorize,
         )
+        .await
     };
     with_store(host, |store| {
         let mut stored = store.read(reservation.launch_mutation_id)?;
@@ -971,13 +973,18 @@ fn record_status(
 /// reconciliation could observe the exit: without this the receipt would stay
 /// running until the next server retired it as orphaned, its exit status lost.
 /// Executions without a durable launch, and launches already settled, are left alone.
-pub(crate) fn settle_ended(host: &crate::runtime::PaneRuntimeHost, ending: &super::execution::Ending) {
+pub(crate) fn settle_ended(
+    host: &crate::runtime::PaneRuntimeHost,
+    ending: &super::execution::Ending,
+) {
     let Ok(status) = ending.status() else {
         return;
     };
     match with_store(host, |store| settle_in(store, ending.reference(), status)) {
         Ok(()) | Err(RecoveryError::Unavailable { .. }) => {}
-        Err(error) => switchy_log::warn!(?error, "could not record a killed session's execution end"),
+        Err(error) => {
+            switchy_log::warn!(?error, "could not record a killed session's execution end");
+        }
     }
 }
 

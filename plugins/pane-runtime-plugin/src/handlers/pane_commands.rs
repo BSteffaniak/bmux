@@ -1254,7 +1254,7 @@ async fn ended_after<T>(
 /// One pane command: admitted as every attach call is, and run on the
 /// host's blocking pool under the invocation's input authority (queued PTY
 /// writes settle before it answers).
-async fn settled<T: Send + 'static>(
+pub(super) async fn settled<T: Send + 'static>(
     plugin: &crate::PaneRuntimePlugin,
     cx: &Call,
     handler: impl FnOnce(&crate::runtime::PaneRuntimeHost, &bmux_plugin_sdk::NativeServiceContext) -> T

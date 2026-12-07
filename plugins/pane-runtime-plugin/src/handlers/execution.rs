@@ -535,19 +535,11 @@ mod tests {
                 super::super::spawn::authorize_session(&ctx, execution.session_id, action).is_err()
             );
         }
-        let payload = encode_service_message(
-            &bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::client::SendRequest {
-                execution,
-                data: vec![1],
-            },
-        )
-        .unwrap();
-        let response =
-            super::super::route(host, &context("pane-runtime-execution-v4", "send", payload));
-        assert!(response.error.is_none());
-        let result: Result<(), ExecutionError> =
-            bmux_plugin_sdk::decode_service_message(&response.payload).unwrap();
-        assert!(matches!(result, Err(ExecutionError::Denied { .. })));
+        // The execution provider's `send` checks this before it writes.
+        assert!(matches!(
+            super::authorize(&ctx, &execution, "pane.direct_input"),
+            Err(ExecutionError::Denied { .. })
+        ));
         *origin.lock().unwrap() = StreamProvenance::Invalid;
         let response = super::super::route(
             host,

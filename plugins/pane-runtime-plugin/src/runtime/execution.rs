@@ -817,7 +817,7 @@ fn validate_size(cols: u16, rows: u16) -> Result<(), ExecutionError> {
     Ok(())
 }
 
-pub(crate) fn create(
+pub(crate) async fn create(
     host: &crate::runtime::PaneRuntimeHost,
     name: Option<String>,
     options: ProgramOptions,
@@ -843,6 +843,7 @@ pub(crate) fn create(
     // Name is presentation only; durable admission owns the identity.
     let receipt =
         super::reservations::launch_named(host, &reservation, name, move |id| launch_authorize(id))
+            .await
             .map_err(|error| failed(format!("{error:?}")))?;
     if receipt.error.is_some() {
         return Err(failed(format!(
@@ -853,14 +854,14 @@ pub(crate) fn create(
     Ok(receipt.reservation.execution)
 }
 
-pub(super) fn create_reserved(
+pub(super) async fn create_reserved(
     host: &crate::runtime::PaneRuntimeHost,
     name: Option<String>,
     options: ProgramOptions,
     reserved: Option<&ExecutionRef>,
     authorize: impl Fn(switchy_uuid::Uuid) -> bmux_error::Result<()> + Send + Sync + 'static,
 ) -> Result<ExecutionRef, ExecutionError> {
-    create_reserved_environment(host, name, options, reserved, None, authorize)
+    create_reserved_environment(host, name, options, reserved, None, authorize).await
 }
 
 fn install_environment(
@@ -883,7 +884,11 @@ fn install_environment(
     Ok(())
 }
 
-pub(super) fn create_reserved_environment(
+/// Start a program's session and publish it. Its panes start on the
+/// persistent owner runtime (pane tasks inherit the runtime that starts
+/// them); the session is recorded before its runtime is published, and a
+/// commit that fails forgets it.
+pub(super) async fn create_reserved_environment(
     host: &crate::runtime::PaneRuntimeHost,
     name: Option<String>,
     options: ProgramOptions,
@@ -906,8 +911,11 @@ pub(super) fn create_reserved_environment(
         .spawn_runtime_handle()
         .ok_or_else(|| failed("pane execution runtime is not registered"))?;
     let records = host.session_records();
-    let runtime = handle.1.clone();
-    drive_startup(&runtime, async {
+    let owner = handle.1.clone();
+    let host = host.clone();
+    let reserved = reserved.cloned();
+    let started = owner.spawn(async move {
+        let reserved = reserved.as_ref();
         let mut prepared = handle
             .0
             .lock()
@@ -925,7 +933,7 @@ pub(super) fn create_reserved_environment(
                 reserved,
             )
             .map_err(failed)?;
-        install_reserved_capture(host, &prepared, reserved)?;
+        install_reserved_capture(&host, &prepared, reserved)?;
         install_environment(&prepared, environment)?;
         for pane in prepared
             .runtime
@@ -982,7 +990,10 @@ pub(super) fn create_reserved_environment(
             return Err(error);
         }
         Ok(reference)
-    })?
+    });
+    started
+        .await
+        .map_err(|_| failed("program startup ended before it settled"))?
 }
 
 /// Drive plugin-local asynchronous live reads on the persistent owner runtime.
@@ -2186,8 +2197,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn program_denial_precedes_filesystem_and_runtime_observation() {
+    #[switchy_async::test]
+    async fn program_denial_precedes_filesystem_and_runtime_observation() {
         let host = crate::runtime::PaneRuntimeHost::detached();
         let host = &host;
         let options = ProgramOptions {
@@ -2199,7 +2210,7 @@ mod tests {
             rows: 0,
         };
         assert!(matches!(
-            create(host, None, options, |_| Err(bmux_error::err!("denied"))),
+            create(host, None, options, |_| Err(bmux_error::err!("denied"))).await,
             Err(ExecutionError::Denied { .. })
         ));
     }
