@@ -1,8 +1,10 @@
 //! Waiting until a program has finished reacting, without guessing a sleep.
 //!
 //! A program has settled when it has written no output for a quiet window
-//! and (on Linux) the processes in its terminal's foreground process group
-//! have used no CPU in that window and none is running. A compile or a
+//! and (on Linux and macOS) the processes in its terminal's foreground
+//! process group have used no CPU in that window and none is running or
+//! waiting for a CPU. A computation that prints nothing, or a program a busy
+//! machine has not yet scheduled, is therefore still "busy". A compile or a
 //! computation that prints nothing is therefore still "busy", and a program
 //! blocked reading its terminal is "idle" as soon as it stops drawing.
 
@@ -198,13 +200,27 @@ struct Activity {
     waiting_on: Option<String>,
 }
 
-#[cfg(target_os = "linux")]
+/// The activity of `pid`'s terminal foreground process group.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn foreground_activity(pid: u32) -> Option<Activity> {
-    let leader = read_stat(pid)?;
-    let group = leader.tpgid;
-    if group <= 0 {
-        return None;
-    }
+    group_activity(foreground_group(pid)?)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn foreground_activity(_pid: u32) -> Option<Activity> {
+    None
+}
+
+/// The foreground process group of `pid`'s controlling terminal.
+#[cfg(target_os = "linux")]
+fn foreground_group(pid: u32) -> Option<i64> {
+    Some(read_stat(pid)?.tpgid).filter(|group| *group > 0)
+}
+
+/// CPU use, runnable state and non-input waits of every process in `group`.
+/// A process counts as running while it is runnable, scheduled or not.
+#[cfg(target_os = "linux")]
+fn group_activity(group: i64) -> Option<Activity> {
     let mut activity = Activity {
         ticks: 0,
         running: false,
@@ -237,9 +253,110 @@ fn foreground_activity(pid: u32) -> Option<Activity> {
     Some(activity)
 }
 
-#[cfg(not(target_os = "linux"))]
-fn foreground_activity(_pid: u32) -> Option<Activity> {
-    None
+/// The foreground process group of `pid`'s controlling terminal.
+#[cfg(target_os = "macos")]
+fn foreground_group(pid: u32) -> Option<i64> {
+    let info: libc::proc_bsdinfo = mac::pid_info(pid, libc::PROC_PIDTBSDINFO)?;
+    Some(i64::from(info.e_tpgid)).filter(|group| *group > 0)
+}
+
+/// CPU use and runnable state of every process in `group`, the same
+/// accounting Linux reads from `/proc`: CPU time in 10 ms ticks (Linux's
+/// `USER_HZ`), and running while any thread is runnable, scheduled or not.
+/// macOS has no wait channel to say what a quiet process waits for.
+#[cfg(target_os = "macos")]
+fn group_activity(group: i64) -> Option<Activity> {
+    let mut activity = Activity {
+        ticks: 0,
+        running: false,
+        waiting_on: None,
+    };
+    let mut nanos: u128 = 0;
+    for pid in mac::group_members(group)? {
+        // A member may exit between listing and reading: skip it.
+        let Some(task) = mac::pid_info::<libc::proc_taskinfo>(pid, libc::PROC_PIDTASKINFO) else {
+            continue;
+        };
+        nanos = nanos.saturating_add(mac::cpu_nanos(
+            task.pti_total_user.saturating_add(task.pti_total_system),
+        ));
+        activity.running |= task.pti_numrunning > 0;
+    }
+    activity.ticks = u64::try_from(nanos / 10_000_000).unwrap_or(u64::MAX);
+    Some(activity)
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::sync::OnceLock;
+
+    /// `PROC_PGRP_ONLY` from `<sys/proc_info.h>`, which libc does not export.
+    const PROC_PGRP_ONLY: u32 = 2;
+
+    /// One `proc_pidinfo` flavor for `pid`, or `None` when it is gone or
+    /// not ours to read.
+    pub fn pid_info<T>(pid: u32, flavor: libc::c_int) -> Option<T> {
+        let size = libc::c_int::try_from(std::mem::size_of::<T>()).ok()?;
+        let mut info = std::mem::MaybeUninit::<T>::zeroed();
+        // SAFETY: the buffer is `size` writable bytes, and the kernel fills
+        // exactly the plain-data struct the flavor names.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                libc::c_int::try_from(pid).ok()?,
+                flavor,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        // SAFETY: a full-size reply initialised every byte; `T` is plain
+        // data, so the zeroed bytes of a shorter reply are never read.
+        (written == size).then(|| unsafe { info.assume_init() })
+    }
+
+    /// The pids in process group `group`.
+    pub fn group_members(group: i64) -> Option<Vec<u32>> {
+        let group = u32::try_from(group).ok()?;
+        let pid_size = std::mem::size_of::<libc::pid_t>();
+        // Room for the group plus headroom for processes it starts meanwhile.
+        // SAFETY: a null buffer asks only for the size needed.
+        let needed = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, group, std::ptr::null_mut(), 0) };
+        let capacity = usize::try_from(needed).ok()? / pid_size + 16;
+        let mut pids: Vec<libc::pid_t> = vec![0; capacity];
+        let bytes = libc::c_int::try_from(capacity * pid_size).ok()?;
+        // SAFETY: the buffer holds `bytes` writable bytes of pids.
+        let written = unsafe {
+            libc::proc_listpids(PROC_PGRP_ONLY, group, pids.as_mut_ptr().cast(), bytes)
+        };
+        let count = usize::try_from(written).ok()? / pid_size;
+        pids.truncate(count);
+        Some(
+            pids.into_iter()
+                .filter_map(|pid| u32::try_from(pid).ok())
+                .filter(|pid| *pid != 0)
+                .collect(),
+        )
+    }
+
+    /// Task CPU times count Mach absolute-time units (nanoseconds on Intel,
+    /// 125/3 ns on Apple silicon): scale them by the timebase. libc marks
+    /// its timebase binding deprecated only in favour of the `mach2` crate,
+    /// which binds the same call; this crate does not otherwise need `mach2`.
+    #[allow(deprecated)]
+    pub fn cpu_nanos(units: u64) -> u128 {
+        static TIMEBASE: OnceLock<(u32, u32)> = OnceLock::new();
+        let (numer, denom) = *TIMEBASE.get_or_init(|| {
+            let mut info = libc::mach_timebase_info { numer: 0, denom: 0 };
+            // SAFETY: `info` is a valid out-pointer for the call.
+            let status = unsafe { libc::mach_timebase_info(&raw mut info) };
+            if status == 0 && info.numer != 0 && info.denom != 0 {
+                (info.numer, info.denom)
+            } else {
+                (1, 1)
+            }
+        });
+        u128::from(units) * u128::from(numer) / u128::from(denom)
+    }
 }
 
 /// What a kernel wait channel says a quiet process waits for, when it is
@@ -294,7 +411,7 @@ fn parse_stat(text: &str) -> Option<ProcStat> {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod tests {
+mod linux_tests {
     use super::*;
 
     #[test]
@@ -325,5 +442,116 @@ mod tests {
     #[test]
     fn own_process_is_readable() {
         assert!(read_stat(std::process::id()).is_some());
+    }
+}
+
+/// Process-group accounting against real processes, on both platforms that
+/// have it. Each child runs in a process group of its own, as a terminal's
+/// foreground job does.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod activity_tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use super::group_activity;
+
+    /// Far beyond any realistic time: only stops a broken test from hanging.
+    const HANG_GUARD: Duration = Duration::from_secs(120);
+
+    /// A shell in its own process group running `script`, once it has
+    /// printed its first line.
+    struct GroupChild(Child);
+
+    impl GroupChild {
+        fn start(script: &str) -> Self {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .process_group(0)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("spawn sh");
+            let mut line = String::new();
+            BufReader::new(child.stdout.as_mut().expect("stdout"))
+                .read_line(&mut line)
+                .expect("read ready line");
+            assert_eq!(line.trim(), "ready");
+            Self(child)
+        }
+
+        fn group(&self) -> i64 {
+            i64::from(self.0.id())
+        }
+    }
+
+    impl Drop for GroupChild {
+        fn drop(&mut self) {
+            // The whole group: a background member outlives its shell.
+            if let Ok(group) = libc::pid_t::try_from(self.0.id()) {
+                // SAFETY: plain signal to a process group this test created.
+                unsafe { libc::kill(-group, libc::SIGKILL) };
+            }
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn a_silent_computation_is_running() {
+        // Prints nothing after `ready`, and never blocks: whether or not a
+        // loaded machine has scheduled it, it stays runnable.
+        let child = GroupChild::start("echo ready; while :; do :; done");
+        let activity = group_activity(child.group()).expect("group readable");
+        assert!(activity.running, "{activity:?}");
+    }
+
+    #[test]
+    fn a_computation_accumulates_cpu_ticks() {
+        let child = GroupChild::start("echo ready; while :; do :; done");
+        let first = group_activity(child.group()).expect("group readable").ticks;
+        let started = Instant::now();
+        loop {
+            let ticks = group_activity(child.group()).expect("group readable").ticks;
+            if ticks > first {
+                break;
+            }
+            assert!(started.elapsed() < HANG_GUARD, "CPU time never advanced");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_program_blocked_on_input_is_idle() {
+        let mut child = GroupChild::start("echo ready; read line; echo got $line");
+        // Once the shell reaches its blocking read it is neither runnable
+        // nor using CPU: two samples in a row agree, as `settle` requires.
+        let started = Instant::now();
+        let mut last = None;
+        loop {
+            let activity = group_activity(child.group()).expect("group readable");
+            if !activity.running && last == Some(activity.ticks) {
+                break;
+            }
+            last = Some(activity.ticks);
+            assert!(started.elapsed() < HANG_GUARD, "never went idle");
+            std::thread::yield_now();
+        }
+        // Input wakes it; it finishes.
+        writeln!(child.0.stdin.as_mut().expect("stdin"), "x").expect("write input");
+        assert!(child.0.wait().expect("wait").success());
+    }
+
+    #[test]
+    fn a_group_counts_every_member() {
+        // The leader blocks reading its input; the background member says
+        // `ready` from inside its subshell, so it is past its fork, and then
+        // never stops computing: the group is running at every sample.
+        let child = GroupChild::start("(echo ready; while :; do :; done) & read line");
+        for _ in 0..50 {
+            let activity = group_activity(child.group()).expect("group readable");
+            assert!(activity.running, "{activity:?}");
+            std::thread::yield_now();
+        }
     }
 }

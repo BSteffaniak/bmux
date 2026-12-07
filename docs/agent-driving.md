@@ -63,8 +63,10 @@ on a program that never enabled mouse reporting is not sent, and the report
 says so.
 
 After input, `bmux drive` waits until the program **settles**: no output and,
-on Linux, no CPU use by any process in the terminal's foreground process group
-for 200 ms (`--settle-ms`), or exit. A build that prints nothing while it
+on Linux and macOS, no CPU use by any process in the terminal's foreground
+process group, and none of them runnable, for 200 ms (`--settle-ms`), or exit.
+A program a busy machine has not yet scheduled is still runnable, so it is not
+mistaken for idle. A build that prints nothing while it
 compiles is still busy; a program blocked reading its terminal is idle as soon
 as it stops drawing. When the program is quiet but blocked on a timer, a pipe,
 the network or a file lock, the report says it is not waiting for input.
@@ -163,9 +165,10 @@ inspected with the CLI and the other way round.
 
 ## Limits
 
-- CPU-based settling and wait classification read `/proc` and work on Linux.
-  Elsewhere, settling relies on output alone; use `wait --text` for programs
-  that work silently.
+- CPU-based settling works on Linux (`/proc`) and macOS (`proc_pidinfo`).
+  Wait classification (timer, pipe, network, file lock) needs Linux's wait
+  channels. Elsewhere, settling relies on output alone; use `wait --text` for
+  programs that work silently.
 - Programs that animate (spinners, clocks) never settle; actions report them as
   still busy after their timeout (`--timeout`). Wait for the text you expect
   instead.
