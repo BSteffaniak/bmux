@@ -2,7 +2,6 @@
 #[allow(dead_code)] // Shared fixture also supports gateway and recording tests.
 mod support;
 
-use std::time::Duration;
 
 use bmux_pane_runtime_plugin_api::{
     attach_runtime_commands::SessionSelector, attach_runtime_commands::client as attach,
@@ -11,13 +10,10 @@ use bmux_pane_runtime_plugin_api::{
 };
 
 async fn connect(endpoint: &bmux_ipc::IpcEndpoint) -> bmux_client::BmuxClient {
-    let mut client = bmux_client::BmuxClient::connect(
-        endpoint,
-        Duration::from_secs(5),
-        "bterm-interaction-test",
-    )
-    .await
-    .unwrap();
+    let mut client =
+        bmux_client::BmuxClient::connect(endpoint, support::HANG_GUARD, "bterm-interaction-test")
+            .await
+            .unwrap();
     client.require_service_contracts().unwrap();
     client
 }

@@ -9,8 +9,8 @@
 //!   directly (lower-level checks).
 #![cfg(feature = "bundled-plugin-playbook")]
 
-#[path = "support/stable_executable.rs"]
-mod stable_executable;
+#[allow(dead_code)] // Shared process/path fixture supports other integration targets too.
+mod support;
 use serial_test::serial;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,7 +18,7 @@ use std::process::Stdio;
 
 /// Path to the built `bmux` binary.
 fn bmux_binary() -> PathBuf {
-    stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux"))
+    support::bmux_binary()
 }
 
 /// Path to the fixtures directory.
@@ -1136,7 +1136,7 @@ wait-for pattern='api_test_marker' timeout=60000
 assert-screen contains='api_test_marker'
 ";
     let (mut playbook, _) = bmux_cli::playbook::parse_dsl::parse_dsl(dsl).unwrap();
-    playbook.config.binary = Some(stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux")));
+    playbook.config.binary = Some(support::bmux_binary());
 
     let result = bmux_cli::playbook::run(playbook, false).await.unwrap();
     assert!(result.pass, "playbook should pass: {:?}", result.error);
@@ -1161,7 +1161,7 @@ wait-for pattern='real_output' timeout=60000
 assert-screen contains='nonexistent_xyz_api'
 ";
     let (mut playbook, _) = bmux_cli::playbook::parse_dsl::parse_dsl(dsl).unwrap();
-    playbook.config.binary = Some(stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux")));
+    playbook.config.binary = Some(support::bmux_binary());
 
     let result = bmux_cli::playbook::run(playbook, false).await.unwrap();
     assert!(!result.pass, "playbook should fail");
@@ -1498,19 +1498,11 @@ async fn interactive_mode_basic() {
         .expect("ready message should have socket path");
 
     // Step 3: Connect to the socket using the cross-platform IPC abstraction.
-    // Retry a few times in case the socket isn't ready yet.
     let endpoint = endpoint_from_socket_path(socket_path);
-    let mut stream = None;
-    for _ in 0..10 {
-        match bmux_ipc::transport::LocalIpcStream::connect(&endpoint).await {
-            Ok(s) => {
-                stream = Some(s);
-                break;
-            }
-            Err(_) => switchy_async::time::sleep(std::time::Duration::from_millis(100)).await,
-        }
-    }
-    let stream = stream.unwrap_or_else(|| panic!("failed to connect to socket: {socket_path}"));
+    // The listener is bound before the ready line is printed.
+    let stream = bmux_ipc::transport::LocalIpcStream::connect(&endpoint)
+        .await
+        .unwrap_or_else(|error| panic!("failed to connect to socket: {socket_path}: {error}"));
 
     let (reader, mut writer) = switchy_async::io::split(stream);
     let mut reader = TokioBufReader::new(reader);
@@ -1758,17 +1750,10 @@ async fn interactive_mode_json_screen_delta_formats() {
         .expect("ready message should have socket path");
 
     let endpoint = endpoint_from_socket_path(socket_path);
-    let mut stream = None;
-    for _ in 0..10 {
-        match bmux_ipc::transport::LocalIpcStream::connect(&endpoint).await {
-            Ok(s) => {
-                stream = Some(s);
-                break;
-            }
-            Err(_) => switchy_async::time::sleep(std::time::Duration::from_millis(100)).await,
-        }
-    }
-    let stream = stream.unwrap_or_else(|| panic!("failed to connect to socket: {socket_path}"));
+    // The listener is bound before the ready line is printed.
+    let stream = bmux_ipc::transport::LocalIpcStream::connect(&endpoint)
+        .await
+        .unwrap_or_else(|error| panic!("failed to connect to socket: {socket_path}: {error}"));
     let (reader, mut writer) = switchy_async::io::split(stream);
     let mut reader = TokioBufReader::new(reader);
 
@@ -1892,17 +1877,10 @@ async fn interactive_mode_watchpoint_event_burst_cursor_delta_hit() {
         .expect("ready message should have socket path");
 
     let endpoint = endpoint_from_socket_path(socket_path);
-    let mut stream = None;
-    for _ in 0..10 {
-        match bmux_ipc::transport::LocalIpcStream::connect(&endpoint).await {
-            Ok(s) => {
-                stream = Some(s);
-                break;
-            }
-            Err(_) => switchy_async::time::sleep(std::time::Duration::from_millis(100)).await,
-        }
-    }
-    let stream = stream.unwrap_or_else(|| panic!("failed to connect to socket: {socket_path}"));
+    // The listener is bound before the ready line is printed.
+    let stream = bmux_ipc::transport::LocalIpcStream::connect(&endpoint)
+        .await
+        .unwrap_or_else(|error| panic!("failed to connect to socket: {socket_path}: {error}"));
     let (reader, mut writer) = switchy_async::io::split(stream);
     let mut reader = TokioBufReader::new(reader);
 
@@ -2018,17 +1996,10 @@ async fn interactive_mode_watchpoint_event_burst_screen_delta_hit_and_blocks_rec
         .expect("ready message should have socket path");
 
     let endpoint = endpoint_from_socket_path(socket_path);
-    let mut stream = None;
-    for _ in 0..10 {
-        match bmux_ipc::transport::LocalIpcStream::connect(&endpoint).await {
-            Ok(s) => {
-                stream = Some(s);
-                break;
-            }
-            Err(_) => switchy_async::time::sleep(std::time::Duration::from_millis(100)).await,
-        }
-    }
-    let stream = stream.unwrap_or_else(|| panic!("failed to connect to socket: {socket_path}"));
+    // The listener is bound before the ready line is printed.
+    let stream = bmux_ipc::transport::LocalIpcStream::connect(&endpoint)
+        .await
+        .unwrap_or_else(|error| panic!("failed to connect to socket: {socket_path}: {error}"));
     let (reader, mut writer) = switchy_async::io::split(stream);
     let mut reader = TokioBufReader::new(reader);
 
@@ -2143,12 +2114,12 @@ assert-screen contains='concurrent_test'
 
     let run1 = async {
         let (mut pb, _) = bmux_cli::playbook::parse_dsl::parse_dsl(dsl).unwrap();
-        pb.config.binary = Some(stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux")));
+        pb.config.binary = Some(support::bmux_binary());
         bmux_cli::playbook::run(pb, false).await.unwrap()
     };
     let run2 = async {
         let (mut pb, _) = bmux_cli::playbook::parse_dsl::parse_dsl(dsl).unwrap();
-        pb.config.binary = Some(stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux")));
+        pb.config.binary = Some(support::bmux_binary());
         bmux_cli::playbook::run(pb, false).await.unwrap()
     };
 
@@ -2255,7 +2226,7 @@ async fn playbook_shell_exit_mid_playbook() {
     assert_eq!(subscribed["status"], "ok", "{subscribed:#}");
     // Identify this sole pane from a typed event while it is still alive.
     send_json_line(&mut writer, &serde_json::json!({"op":"command","request_id":"exit-probe","dsl":"send-keys keys='printf EXIT_BARRIER_READY\\r'"})).await;
-    let observed = switchy_async::time::timeout(std::time::Duration::from_secs(3),
+    let observed = switchy_async::time::timeout(support::HANG_GUARD,
         read_until_json(&mut reader, 128, "typed pane identity", |msg| {
             capture(msg);
             matches!(pane_event(msg), Some(PaneEvent::OutputAvailable { session_id: sid, .. }) if sid == session_id)
@@ -2274,7 +2245,7 @@ async fn playbook_shell_exit_mid_playbook() {
     .await;
     // Do not discard an exit event that arrives before the command response.
     let exited = switchy_async::time::timeout(
-        std::time::Duration::from_secs(3),
+        support::HANG_GUARD,
         read_until_json(&mut reader, 128, "authoritative pane exit", |msg| {
             capture(msg);
             matches!(pane_event(msg), Some(PaneEvent::Exited { session_id: sid, pane_id: pid, .. })
@@ -2285,7 +2256,7 @@ async fn playbook_shell_exit_mid_playbook() {
     if exited.is_err() {
         send_json_line(&mut writer, &serde_json::json!({"op":"hydrate","request_id":"exit-diagnostic","kind":"screen_full"})).await;
         if let Ok(screen) = switchy_async::time::timeout(
-            std::time::Duration::from_secs(3),
+            support::HANG_GUARD,
             read_response_for_request_id(&mut reader, "exit-diagnostic"),
         )
         .await
@@ -2297,7 +2268,7 @@ async fn playbook_shell_exit_mid_playbook() {
     assert_eq!(exited["server_event"]["name"], "pane_exited");
     send_json_line(&mut writer, &serde_json::json!({"op":"command","request_id":"after-exit","dsl":"send-keys keys='echo after_exit\\r'"})).await;
     let rejected = switchy_async::time::timeout(
-        std::time::Duration::from_secs(3),
+        support::HANG_GUARD,
         read_response_for_request_id(&mut reader, "after-exit"),
     )
     .await

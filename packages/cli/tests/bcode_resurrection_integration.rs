@@ -35,7 +35,7 @@ impl Drop for BcodeFixture {
 }
 
 async fn committed(path: &Path, session: &str, store: &Path, generation: u64) {
-    let deadline = Instant::now() + Duration::from_secs(45);
+    let deadline = Instant::now() + support::HANG_GUARD;
     loop {
         let value = std::fs::read(path)
             .ok()
@@ -153,13 +153,10 @@ os.execv(binary, args)
             server.start();
         }
         let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
-        let mut connection = bmux_client::BmuxClient::connect(
-            &endpoint,
-            Duration::from_secs(10),
-            "bcode-resurrection",
-        )
-        .await
-        .unwrap();
+        let mut connection =
+            bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "bcode-resurrection")
+                .await
+                .unwrap();
         let runtime =
             client::new_session_with_runtime(&mut connection, Some(format!("bcode-{index}")))
                 .await

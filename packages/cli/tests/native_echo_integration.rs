@@ -494,7 +494,7 @@ async fn exercise_attached(
     if paste {
         config.behavior.bracketed_paste = false;
     }
-    let until = Instant::now() + Duration::from_secs(30);
+    let until = Instant::now() + DEADLINE;
     let mut client = loop {
         ensure!(
             daemon.child.try_wait()?.is_none(),

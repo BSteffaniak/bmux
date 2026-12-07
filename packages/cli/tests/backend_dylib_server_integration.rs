@@ -80,7 +80,7 @@ async fn a_real_server_serves_a_dynamic_tabs_backend() {
 
     let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
     let mut client =
-        bmux_client::BmuxClient::connect(&endpoint, Duration::from_secs(5), "backend-dylib-test")
+        bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "backend-dylib-test")
             .await
             .expect("connect");
 

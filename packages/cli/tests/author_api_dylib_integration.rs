@@ -119,7 +119,7 @@ impl Sandbox {
             let client = bmux_client::BmuxClient::connect_with_paths_and_timeout(
                 &paths,
                 "presentation-test",
-                Duration::from_secs(5),
+                support::HANG_GUARD,
             )
             .await
             .expect("connect");
@@ -128,7 +128,7 @@ impl Sandbox {
             client.enable_event_push().await.expect("enable event push");
             loop {
                 let event = switchy_async::time::timeout(
-                    Duration::from_secs(10),
+                    support::HANG_GUARD,
                     client.event_receiver().recv(),
                 )
                 .await
@@ -432,7 +432,7 @@ fn a_python_ui_describes_itself_and_takes_its_handlers_back() {
         let client = bmux_client::BmuxClient::connect_with_paths_and_timeout(
             &paths,
             "stream-test",
-            Duration::from_secs(5),
+            support::HANG_GUARD,
         )
         .await
         .expect("connect");
@@ -440,13 +440,11 @@ fn a_python_ui_describes_itself_and_takes_its_handlers_back() {
             bmux_client::StreamingBmuxClient::from_client(client).expect("streaming client");
         client.enable_event_push().await.expect("enable event push");
         let next_description = async |client: &mut bmux_client::StreamingBmuxClient| loop {
-            let event = switchy_async::time::timeout(
-                Duration::from_secs(20),
-                client.event_receiver().recv(),
-            )
-            .await
-            .expect("a description arrives")
-            .expect("event stream open");
+            let event =
+                switchy_async::time::timeout(support::HANG_GUARD, client.event_receiver().recv())
+                    .await
+                    .expect("a description arrives")
+                    .expect("event stream open");
             if let bmux_client::ServerEvent::PluginBusEvent { kind, payload } = event
                 && kind == stream
             {
@@ -520,7 +518,7 @@ fn a_dylib_plugin_presentation_reaches_streaming_clients() {
         let client = bmux_client::BmuxClient::connect_with_paths_and_timeout(
             &paths,
             "presentation-test",
-            Duration::from_secs(5),
+            support::HANG_GUARD,
         )
         .await
         .expect("connect");
@@ -534,7 +532,7 @@ fn a_dylib_plugin_presentation_reaches_streaming_clients() {
         ) -> bmux_plugin::surface::PublishedPresentation {
             loop {
                 let event = switchy_async::time::timeout(
-                    Duration::from_secs(10),
+                    support::HANG_GUARD,
                     client.event_receiver().recv(),
                 )
                 .await

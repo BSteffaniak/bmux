@@ -29,9 +29,9 @@ const WORKER_ALIAS: &str = "frames-worker";
 const WORKSPACE_NAME: &str = "frames";
 const PRINCIPAL: &str = "principal:frame-replication-test";
 /// How long a pushed change may take to reach the rendered state.
-const PUSH_DEADLINE: Duration = Duration::from_secs(10);
+const PUSH_DEADLINE: Duration = crate::support::HANG_GUARD;
 /// How long the leader's reconciler may take to launch an execution.
-const LAUNCH_DEADLINE: Duration = Duration::from_secs(30);
+const LAUNCH_DEADLINE: Duration = crate::support::HANG_GUARD;
 
 /// Dials the attach's endpoint targets. The node is its own worker, so its saved-host alias
 /// names this same server: the attach side reaches it over the local socket, while the
@@ -68,7 +68,7 @@ impl AttachEndpointConnector for ServerConfigConnector {
             Self::resolves_locally(target)?;
             BmuxClient::connect(
                 &bmux_ipc::IpcEndpoint::UnixSocket(self.socket.clone()),
-                Duration::from_secs(30),
+                crate::support::HANG_GUARD,
                 client_name,
             )
             .await
@@ -80,7 +80,7 @@ impl AttachEndpointConnector for ServerConfigConnector {
 async fn local_connection(server: &ServerEnv) -> BmuxClient {
     BmuxClient::connect(
         &bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock")),
-        Duration::from_secs(30),
+        crate::support::HANG_GUARD,
         "cluster-frame-replication-integration",
     )
     .await

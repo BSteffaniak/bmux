@@ -12,13 +12,10 @@ async fn cli_directory_explanation_does_not_create_executions() {
     server.write_config("[general]\ndefault_shell = '/bin/bash'\n");
     server.start();
     let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
-    let mut connection = bmux_client::BmuxClient::connect(
-        &endpoint,
-        Duration::from_secs(10),
-        "explain-directory-test",
-    )
-    .await
-    .unwrap();
+    let mut connection =
+        bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "explain-directory-test")
+            .await
+            .unwrap();
     let before = bmux_sessions_plugin_api::sessions_state::client::list_sessions(&mut connection)
         .await
         .unwrap();
@@ -54,7 +51,7 @@ async fn absent_directory_settings_split_reaches_real_shell() {
     server.start();
     let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
     let mut connection =
-        bmux_client::BmuxClient::connect(&endpoint, Duration::from_secs(10), "spawn-default-test")
+        bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "spawn-default-test")
             .await
             .unwrap();
     let session = pane_runtime_commands::client::new_session_with_runtime(
@@ -115,7 +112,7 @@ async fn absent_directory_settings_split_reaches_real_shell() {
     .await
     .unwrap()
     .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + support::HANG_GUARD;
     let directory = loop {
         if let Ok(text) = std::fs::read_to_string(&report)
             && !text.trim().is_empty()
@@ -149,13 +146,10 @@ async fn unsupported_directory_aware_split_preserves_existing_runtime() {
     );
     server.start();
     let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
-    let mut connection = bmux_client::BmuxClient::connect(
-        &endpoint,
-        Duration::from_secs(10),
-        "spawn-directory-test",
-    )
-    .await
-    .unwrap();
+    let mut connection =
+        bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "spawn-directory-test")
+            .await
+            .unwrap();
     let session = pane_runtime_commands::client::new_session_with_runtime(
         &mut connection,
         Some("existing".into()),

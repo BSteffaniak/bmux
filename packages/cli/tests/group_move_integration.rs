@@ -47,7 +47,7 @@ async fn real_group_move_keeps_server_responsive() {
     server.start();
     let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
     let mut client =
-        bmux_client::BmuxClient::connect(&endpoint, Duration::from_secs(5), "group-move-test")
+        bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "group-move-test")
             .await
             .unwrap();
     eprintln!("isolated root: {}", server.root().display());
@@ -101,10 +101,9 @@ async fn real_group_move_keeps_server_responsive() {
         },
     )
     .await;
-    let mut probe =
-        bmux_client::BmuxClient::connect(&endpoint, Duration::from_secs(5), "group-probe")
-            .await
-            .unwrap();
+    let mut probe = bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "group-probe")
+        .await
+        .unwrap();
     let probing = switchy_async::task::spawn(async move {
         for _ in 0..40 {
             let response = probe
@@ -165,7 +164,7 @@ async fn real_group_move_keeps_server_responsive() {
     }
     let probe_ok = probing.await.unwrap();
     assert!(
-        bmux_client::BmuxClient::connect(&endpoint, Duration::from_secs(5), "reconnect-after-move")
+        bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "reconnect-after-move")
             .await
             .is_ok()
     );
@@ -174,7 +173,7 @@ async fn real_group_move_keeps_server_responsive() {
     assert!(probe_ok);
     server.start();
     let mut recovered =
-        bmux_client::BmuxClient::connect(&endpoint, Duration::from_secs(5), "after-restart")
+        bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "after-restart")
             .await
             .unwrap();
     let bytes = recovered

@@ -4,7 +4,6 @@
 mod support;
 
 use bmux_pane_runtime_plugin_api::pane_runtime_commands::client;
-use std::time::Duration;
 
 #[switchy_async::test]
 async fn one_stop_completes_all_runtimes_and_publishes_matching_receipt() {
@@ -15,7 +14,7 @@ async fn one_stop_completes_all_runtimes_and_publishes_matching_receipt() {
     server.start();
     let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
     let mut connection =
-        bmux_client::BmuxClient::connect(&endpoint, Duration::from_secs(10), "shutdown-test")
+        bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "shutdown-test")
             .await
             .unwrap();
     for index in 0..3 {

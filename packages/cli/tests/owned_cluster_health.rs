@@ -15,7 +15,6 @@ mod harness;
 
 use bmux_cluster_plugin_api::{cluster_query, cluster_types::ClusterHostState};
 use harness::{Host, RemoteSettings, Role, pair_only, reserve_udp_port};
-use std::time::Duration;
 
 const MEMBER: &str = "fixture";
 
@@ -48,7 +47,7 @@ fn cluster_checks_use_owner_in_selected_server_but_cannot_repair() {
         // test process's profile has none.
         let mut client = bmux_client::BmuxClient::connect(
             &bmux_ipc::IpcEndpoint::UnixSocket(owner.env.runtime_dir.join("server.sock")),
-            Duration::from_secs(30),
+            support::HANG_GUARD,
             "cluster-health-integration",
         )
         .await

@@ -78,7 +78,7 @@ fn transient(text: &str) -> bool {
 fn join(issuer: &Host, joiner: &Host, token: &str, issuer_name: &str, endpoint: &str) {
     for attempt in ["join", "retry the join after an assumed lost response"] {
         // A join is retry-safe with the same token; it waits out an election.
-        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        let deadline = std::time::Instant::now() + crate::support::HANG_GUARD;
         let output = loop {
             let output = joiner.run(&[
                 "cluster",
@@ -106,7 +106,7 @@ fn join(issuer: &Host, joiner: &Host, token: &str, issuer_name: &str, endpoint: 
 /// then fail as `NotLeader` or as an unavailable forward to the departed leader until an
 /// election completes.
 fn read_members_through_leader_change(node: &ServerEnv) -> std::process::Output {
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + crate::support::HANG_GUARD;
     loop {
         let output = node.run(&["cluster", "members"]);
         if output.status.success()
@@ -131,7 +131,7 @@ fn assert_pairing_is_not_cluster_authority(node: &Host, target: &str) {
     runtime.block_on(async {
         let mut connection = bmux_client::BmuxClient::connect(
             &bmux_ipc::IpcEndpoint::UnixSocket(node.env.runtime_dir.join("server.sock")),
-            Duration::from_secs(30),
+            crate::support::HANG_GUARD,
             "cluster-paired-authority",
         )
         .await
