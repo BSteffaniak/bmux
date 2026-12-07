@@ -4844,11 +4844,11 @@ mod tests {
                 .collect::<String>()
         };
         match presenter.shown_changes() {
-            crate::frame_presenter::ShownChanges::Changed { cells, changes } => changes
+            crate::frame_presenter::ShownChanges::Changed { cells, changes, .. } => changes
                 .runs()
                 .map(|(y, columns)| (columns.start, y, text(cells, y, columns)))
                 .collect(),
-            crate::frame_presenter::ShownChanges::All { cells } => {
+            crate::frame_presenter::ShownChanges::All { cells, .. } => {
                 let area = cells.area();
                 (area.y..area.bottom())
                     .map(|y| (area.x, y, text(cells, y, area.x..area.right())))

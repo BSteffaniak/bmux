@@ -205,6 +205,11 @@ trait AttachHost {
     fn take_presentation_events_tap(&mut self) -> Option<PresentationEventsTap> {
         None
     }
+    /// What this host shows beyond colors, when it knows better than the
+    /// environment of the process (a native renderer shows everything).
+    fn output_features(&self) -> Option<bmux_tui::capabilities::TerminalOutputFeatures> {
+        None
+    }
     fn take_embedder_frontend(&mut self) -> Option<super::frontend_bindings::EmbedderFrontend> {
         None
     }
@@ -960,6 +965,10 @@ impl AttachHost for NativeAttachHost {
     }
     fn take_presentation_events_tap(&mut self) -> Option<PresentationEventsTap> {
         self.presentation_events_tap.take()
+    }
+    fn output_features(&self) -> Option<bmux_tui::capabilities::TerminalOutputFeatures> {
+        // The native renderer draws styled underlines, and frontends open links.
+        Some(bmux_tui::capabilities::TerminalOutputFeatures::ALL)
     }
     fn attachment_committed(&mut self) {
         if let Some(callback) = self.attach_committed.take() {
@@ -6912,6 +6921,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             context_id: view_state.attached_context_id,
         },
     );
+    view_state.output_features = terminal.output_features();
     if let Some(tap) = terminal.take_presentation_events_tap() {
         tap(view_state.presentation_events.clone());
     }
@@ -13870,7 +13880,11 @@ fn render_attach_frame_inner(
     };
     // Every client presents through its terminal presenter; the frame is painted into it.
     let mut presenter = std::mem::take(&mut view_state.terminal_presenter);
-    presenter.set_output_features(host_output_features());
+    presenter.set_output_features(
+        view_state
+            .output_features
+            .unwrap_or_else(host_output_features),
+    );
     #[cfg(any(
         feature = "image-sixel",
         feature = "image-kitty",

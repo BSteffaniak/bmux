@@ -963,6 +963,9 @@ pub struct AttachViewState {
     /// Viewport selected by the attach driver, never inferred from outer stdout.
     pub driver_geometry: Option<super::input::TerminalGeometry>,
     pub(super) pane_zoom: super::pane_zoom_native::PaneZoomState,
+    /// What the frontend shows beyond colors, when it says (a native renderer shows
+    /// everything); otherwise detected from the host terminal's environment.
+    pub(super) output_features: Option<bmux_tui::capabilities::TerminalOutputFeatures>,
     pub pane_buffers: BTreeMap<Uuid, PaneRenderBuffer>,
     pub scoped_pane_appearances: BTreeMap<Uuid, RuntimeAppearance>,
     pub terminal_graphics_cache: TerminalGraphicsCache,
@@ -1546,6 +1549,7 @@ impl AttachViewState {
             image_execution_incarnations: BTreeMap::new(),
             driver_geometry: None,
             pane_zoom: super::pane_zoom_native::PaneZoomState::default(),
+            output_features: None,
             pane_buffers: BTreeMap::new(),
             scoped_pane_appearances: BTreeMap::new(),
             terminal_graphics_cache: TerminalGraphicsCache::new(),

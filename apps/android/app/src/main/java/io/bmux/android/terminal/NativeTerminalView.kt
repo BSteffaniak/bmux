@@ -85,9 +85,12 @@ class NativeTerminalView(
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = true
 
-            // A tap clicks the cell under the finger (focusing that pane, or a click
-            // in a mouse-aware program) and brings up the keyboard.
+            // A tap on a web or mail link (OSC 8) opens it. Any other tap clicks the
+            // cell under the finger (focusing that pane, or a click in a
+            // mouse-aware program) and brings up the keyboard.
             override fun onSingleTapUp(e: MotionEvent): Boolean {
+                val link = runCatching { terminal.linkAt(e.x.toDouble(), e.y.toDouble()) }.getOrNull()
+                if (link != null && openLink(link)) return true
                 pointer(e.x, e.y, NativePointerActionFfi.Press)
                 pointer(e.x, e.y, NativePointerActionFfi.Release)
                 showKeyboard()
@@ -191,6 +194,15 @@ class NativeTerminalView(
 
     /** Text from the extra-keys row; one character takes any latched modifiers. */
     fun typeText(text: String) = commit(text)
+
+    private fun openLink(uri: String): Boolean =
+        runCatching {
+            context.startActivity(
+                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri))
+                    .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }.onFailure { Log.w(TAG, "no app opens $uri", it) }.isSuccess
 
     private fun pointer(x: Float, y: Float, action: NativePointerActionFfi) {
         runCatching { terminal.pointer(x.toDouble(), y.toDouble(), action) }

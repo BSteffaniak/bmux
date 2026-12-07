@@ -18,6 +18,7 @@ use std::io::Write;
 
 use bmux_tui::buffer::Buffer;
 use bmux_tui::geometry::Rect;
+use bmux_tui::link::LinkTable;
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::pointer::PointerShapeCapability;
 use bmux_tui::terminal::{FrameChanges, ScrollRegionAcceleration, Terminal, TryDrawError};
@@ -186,9 +187,14 @@ pub enum ShownChanges<'presenter> {
     Changed {
         cells: &'presenter Buffer,
         changes: FrameChanges<'presenter>,
+        /// The targets of the hyperlinks the cells name.
+        links: &'presenter LinkTable,
     },
-    /// The frame was painted whole: these are its cells.
-    All { cells: &'presenter Buffer },
+    /// The frame was painted whole: these are its cells, and their hyperlinks' targets.
+    All {
+        cells: &'presenter Buffer,
+        links: &'presenter LinkTable,
+    },
 }
 
 /// What presenting a frame produced.
@@ -498,8 +504,15 @@ impl FramePresenter {
             self.terminal.last_changes(),
         ) {
             (Last::Unchanged, _, _) => ShownChanges::Unchanged,
-            (Last::Over, Some(cells), Some(changes)) => ShownChanges::Changed { cells, changes },
-            (Last::Full, Some(cells), _) => ShownChanges::All { cells },
+            (Last::Over, Some(cells), Some(changes)) => ShownChanges::Changed {
+                cells,
+                changes,
+                links: self.terminal.retained_links(),
+            },
+            (Last::Full, Some(cells), _) => ShownChanges::All {
+                cells,
+                links: self.terminal.retained_links(),
+            },
             _ => ShownChanges::Unknown,
         }
     }
@@ -524,11 +537,24 @@ fn image_output_error(error: bmux_image::tui::TuiImageError) -> std::io::Error {
 /// Paints over the copy of the frame shown before the last one the change the last one made.
 /// Returns `false` when the change is unknown (no frame was presented), leaving the copy as it
 /// was.
+/// Register with `cx`'s frame the hyperlinks the shown cells name: keys are a link's own
+/// hash, so copied cells keep naming them.
+fn register_links(cx: &mut PaintCx<'_, '_>, links: &LinkTable) {
+    for (_, link) in links.iter() {
+        let _ = cx.link(&link.uri, link.id.as_deref());
+    }
+}
+
 pub fn paint_shown_changes(cx: &mut PaintCx<'_, '_>, shown: &ShownChanges<'_>) -> bool {
     match shown {
         ShownChanges::Unknown => false,
         ShownChanges::Unchanged => true,
-        ShownChanges::Changed { cells, changes } => {
+        ShownChanges::Changed {
+            cells,
+            changes,
+            links,
+        } => {
+            register_links(cx, links);
             for (area, rows) in changes.moves() {
                 cx.move_cells(LocalRect::terminal(area), rows);
             }
@@ -537,7 +563,8 @@ pub fn paint_shown_changes(cx: &mut PaintCx<'_, '_>, shown: &ShownChanges<'_>) -
             }
             true
         }
-        ShownChanges::All { cells } => {
+        ShownChanges::All { cells, links } => {
+            register_links(cx, links);
             let area = cells.area();
             for y in area.y..area.bottom() {
                 cx.copy_cells(cells, y, area.x..area.right());

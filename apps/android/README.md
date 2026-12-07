@@ -28,6 +28,9 @@ runs pane actions (new tab, split, zoom, close) in this view, as keybindings do.
 lost connection (airplane mode, a network change) reconnects to the same session
 by itself; the terminal says so meanwhile.
 
+Links: a program's hyperlinks (OSC 8, as `ls --hyperlink` or `gh` print them) open
+in the browser or mail app when tapped; other schemes are ignored.
+
 Agents: "Watch agents" on a host card keeps a foreground service watching that
 host's coding agents (`bmux agents`). An agent that needs you (blocked on a
 question or an approval) or finished its work becomes a notification; tapping it

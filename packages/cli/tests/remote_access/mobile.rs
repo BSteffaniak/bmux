@@ -157,6 +157,35 @@ fn mobile_core_pairs_with_a_host_and_attaches_a_terminal() {
         std::thread::sleep(Duration::from_millis(50));
     }
     owner_view.wait_text(&typed, STEP);
+
+    // A hyperlink a program prints (OSC 8) is one the phone can open by tapping it.
+    view.send_text(
+        "printf '\\033]8;;https://example.com/phone\\033\\\\TAPME\\033]8;;\\033\\\\\\n'\r",
+    )
+    .expect("the phone prints a link");
+    let deadline = Instant::now() + STEP;
+    let link = loop {
+        let rows = view.screen_text();
+        if let Some((row, column)) = rows.iter().enumerate().find_map(|(row, text)| {
+            // The printed line, not the command's echo (which wraps onto a line of its own).
+            text.find("TAPME")
+                .filter(|_| text.trim_matches(|c: char| c == '│' || c.is_whitespace()) == "TAPME")
+                .map(|byte| (row, text[..byte].chars().count()))
+        }) {
+            let row = u16::try_from(row).expect("a screen row");
+            let column = u16::try_from(column).expect("a screen column");
+            if let Some(link) = view.link_at_cell(column + 1, row) {
+                break link;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the phone never found the link: {:#?}",
+            view.screen_text()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(link, "https://example.com/phone");
     view.close();
 
     // Forget: the saved host is gone on the phone.

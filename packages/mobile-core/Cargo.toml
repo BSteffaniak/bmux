@@ -52,6 +52,7 @@ bmux_connections_plugin = { workspace = true }
 bmux_error = { workspace = true }
 bmux_frontend_runtime = { workspace = true }
 bmux_tabs_plugin_api = { workspace = true }
+bmux_tui = { workspace = true }
 bmux_plugin_runtime = { workspace = true }
 bterm_native_renderer = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

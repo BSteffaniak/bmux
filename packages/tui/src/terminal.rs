@@ -653,6 +653,12 @@ impl<W: Write> Terminal<W> {
         self.state.retained_buffer()
     }
 
+    /// The targets of the hyperlinks the last committed cells name.
+    #[must_use]
+    pub fn retained_links(&self) -> &crate::link::LinkTable {
+        self.state.retained_links()
+    }
+
     /// Return the cursor state from the last successfully committed draw.
     #[must_use]
     pub const fn cursor(&self) -> Option<crate::frame::Cursor> {

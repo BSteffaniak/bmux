@@ -324,6 +324,12 @@ impl NativeTerminalViewFfi {
             .map_err(MobileFfiError::from)
     }
 
+    /// The web or mail link drawn at physical pixel `(x, y)`, if any.
+    #[must_use]
+    pub fn link_at(&self, x: f64, y: f64) -> Option<String> {
+        self.view.link_at(x, y)
+    }
+
     /// The newest frame's rows as text, for diagnostics and tests.
     #[must_use]
     pub fn screen_text(&self) -> Vec<String> {

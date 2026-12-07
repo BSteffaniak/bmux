@@ -446,6 +446,38 @@ impl NativeTerminalView {
             .collect()
     }
 
+    /// The target of the hyperlink (OSC 8) drawn at physical pixel `(x, y)` of the
+    /// newest frame, when it is one a browser or mail app opens (http, https,
+    /// mailto): a program in a pane cannot make a tap launch anything else.
+    #[must_use]
+    pub fn link_at(&self, x: f64, y: f64) -> Option<String> {
+        let [column, row] = {
+            let output = lock(&self.shared.output);
+            let cell = output.renderer.as_ref().map(NativeRenderer::cell_size)?;
+            cell_point(x, y, cell, output.columns, output.rows)?
+        };
+        // Inside the grid, so both fit a cell coordinate.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        self.link_at_cell(column.floor() as u16, row.floor() as u16)
+    }
+
+    /// As [`Self::link_at`], for the cell at `column`, `row` (from 0).
+    #[must_use]
+    pub fn link_at_cell(&self, column: u16, row: u16) -> Option<String> {
+        let output = lock(&self.shared.output);
+        let prepared = output
+            .latest
+            .as_ref()
+            .filter(|latest| latest.identity.viewport_generation == output.generation)
+            .map(|latest| Arc::clone(&latest.prepared));
+        drop(output);
+        let prepared = prepared?;
+        let uri = &prepared
+            .link_at(bmux_tui::geometry::Point::new(column, row))?
+            .uri;
+        openable_link(uri).then(|| uri.clone())
+    }
+
     /// The surface changed size (rotation, keyboard, split screen).
     ///
     /// # Errors
@@ -874,6 +906,14 @@ fn draw(
     Ok(())
 }
 
+/// Whether a tap may open `uri`: only what a browser or mail app handles.
+fn openable_link(uri: &str) -> bool {
+    let scheme = uri.split_once(':').map_or("", |(scheme, _)| scheme);
+    ["http", "https", "mailto"]
+        .iter()
+        .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+}
+
 /// Smallest and largest text sizes a pinch reaches, in logical points.
 const MIN_FONT_SIZE: f32 = 6.0;
 const MAX_FONT_SIZE: f32 = 40.0;
@@ -1029,5 +1069,16 @@ mod tests {
         );
         // No view yet: every tab.
         assert_eq!(view_tabs(catalog, None, None).len(), 3);
+    }
+
+    #[test]
+    fn taps_open_only_web_and_mail_links() {
+        assert!(openable_link("https://example.com"));
+        assert!(openable_link("HTTP://example.com"));
+        assert!(openable_link("mailto:someone@example.com"));
+        assert!(!openable_link("file:///etc/passwd"));
+        assert!(!openable_link("intent://scan#Intent;end"));
+        assert!(!openable_link("javascript:alert(1)"));
+        assert!(!openable_link("no-scheme"));
     }
 }

@@ -1033,6 +1033,11 @@ impl PresentationState {
     pub fn retained_buffer(&self) -> Option<&Buffer> {
         self.previous.as_deref()
     }
+    /// The targets of the hyperlinks the last committed cells name.
+    #[must_use]
+    pub fn retained_links(&self) -> &crate::link::LinkTable {
+        &self.links
+    }
     /// Last successfully delivered local grids, including their transforms/clips.
     #[must_use]
     pub fn grid_fragments(&self) -> &[PreparedGridFragment] {
