@@ -12,16 +12,27 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
+bmux_cli = { workspace = true }
+bmux_client = { workspace = true }
+bmux_codec = { workspace = true }
 bmux_error = { workspace = true }
-bmux_cli                 = { workspace = true }
-bmux_client              = { workspace = true }
-bmux_codec               = { workspace = true }
-bmux_ipc                 = { workspace = true }
-bmux_sandbox_harness     = { workspace = true }
+bmux_ipc = { workspace = true }
+bmux_sandbox_harness = { workspace = true }
 bmux_sessions_plugin_api = { workspace = true }
-serde                    = { workspace = true, features = ["derive", "std"] }
-switchy_uuid             = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
+switchy_uuid = { workspace = true }
 
 [features]
 fail-on-warnings = [

@@ -24,14 +24,14 @@ Every token has one of thirteen base roles (`Text` through `Raw`), reported as
 `SyntaxStyle::base_role`. Where the grammar exposes a finer kind, the token's
 `SyntaxStyle::role` is a refined role instead:
 
-| Refined role | Typical scopes | `fallback()` |
-| --- | --- | --- |
-| `Constant` | `constant.language`, `constant.other`, `constant.character` (escapes, entities), placeholders | `Number` |
-| `Parameter` | `variable.parameter` | `Variable` |
-| `Property` | `variable.other.property`/`member`, `support.type.property-name`, `meta.object-literal.key`, `meta.mapping.key` | `Variable` |
-| `Builtin` | `support.function`/`class`/`constant`/`macro`, `variable.language`, `*.builtin` functions | `Function` |
-| `Tag` | `entity.name.tag` | `Keyword` |
-| `Attribute` | `entity.other.attribute-name` | `Variable` |
+| Refined role | Typical scopes                                                                                                  | `fallback()` |
+| ------------ | --------------------------------------------------------------------------------------------------------------- | ------------ |
+| `Constant`   | `constant.language`, `constant.other`, `constant.character` (escapes, entities), placeholders                   | `Number`     |
+| `Parameter`  | `variable.parameter`                                                                                            | `Variable`   |
+| `Property`   | `variable.other.property`/`member`, `support.type.property-name`, `meta.object-literal.key`, `meta.mapping.key` | `Variable`   |
+| `Builtin`    | `support.function`/`class`/`constant`/`macro`, `variable.language`, `*.builtin` functions                       | `Function`   |
+| `Tag`        | `entity.name.tag`                                                                                               | `Keyword`    |
+| `Attribute`  | `entity.other.attribute-name`                                                                                   | `Variable`   |
 
 Numeric literals stay `Number`. Comments, keywords, operators, punctuation, and
 markup structure are never refined; inside string literals only embedded

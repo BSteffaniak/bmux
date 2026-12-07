@@ -20,8 +20,9 @@ pub(crate) const DIST_EXTRA: [u8; 30] = [
 ];
 
 /// The order in which code length code lengths are transmitted.
-pub(crate) const CODE_LENGTH_ORDER: [usize; 19] =
-    [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+pub(crate) const CODE_LENGTH_ORDER: [usize; 19] = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+];
 
 pub(crate) const END_OF_BLOCK: usize = 256;
 /// Literal/length symbols a stream may use (286 and 287 take part in the fixed code only).

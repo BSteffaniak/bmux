@@ -52,7 +52,8 @@ column alignment (`align` on the first row's cells), `colspan` as empty
 cells beside the spanning cell, and `rowspan` as empty cells below it (the
 terminal table draws one cell per row and column, so a spanning cell's content
 stays in its first row; spans end with their row group and `rowspan="0"` spans
-the rest of it), and `p`/`div`/`h*` `align="center|right"` shifting each measured row and
+the rest of it), and `p`/`div`/`h*` `align="center|right"` shifting each
+measured row and
 its geometry. Links and images become `Link`/`Image` contributions with
 `MarkdownLinkKind::Html`, destinations classified by
 `resolve_markdown_destination` under the document context; `img` `width` and
@@ -62,7 +63,8 @@ else a source without a media condition, else its first source. With
 (`MarkdownColorScheme::Light`/`Dark`), a source whose `media` is
 `(prefers-color-scheme: light|dark)` for that scheme is preferred: it replaces
 the fallback image's `src` (keeping its `alt`, dimensions, and contribution
-identity), or is chosen first when there is no fallback image. `<details>` keeps interactive
+identity), or is chosen first when there is no fallback image. `<details>` keeps
+interactive
 disclosure with the same contribution identities (`details:<start>:<end>`) and
 `open` default as the raw projection; Markdown after a blank line inside an
 element (for example a `<details>` body) belongs to it. HTML block lines are

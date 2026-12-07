@@ -1,9 +1,9 @@
-adapter = "utf8_kuhn"
-licence = "CC-BY-4.0"
+adapter      = "utf8_kuhn"
+licence      = "CC-BY-4.0"
 licence-file = "UTF-8-test.txt"
-notes = "Markus Kuhn's UTF-8 decoder capability and stress test; its header carries the licence (CC BY 4.0)."
+notes        = "Markus Kuhn's UTF-8 decoder capability and stress test; its header carries the licence (CC BY 4.0)."
 
 [upstream]
-url = "https://www.cl.cam.ac.uk/~mgk25/ucs/examples/UTF-8-test.txt"
+path     = "UTF-8-test.txt"
 revision = "sha256:b51cfe9a8d2689c90b10a13a3624092d546e0837c6ff835b6e5d713c5749c8c6"
-path = "UTF-8-test.txt"
+url      = "https://www.cl.cam.ac.uk/~mgk25/ucs/examples/UTF-8-test.txt"

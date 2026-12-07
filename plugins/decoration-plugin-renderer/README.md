@@ -4,8 +4,10 @@ Client-side render extension for the [bmux decoration plugin](../decoration-plug
 
 The decoration plugin runs in the bmux server process, with one view per attach
 connection. A view pushes its connection the changes to its scene as
-`DecorationSceneDelta`s (`bmux.scene/scene-delta`, the whole scene first) when the
-server can send to it; the attach client reads the whole scene once when it starts.
+`DecorationSceneDelta`s (`bmux.scene/scene-delta`, the whole scene first) when
+the
+server can send to it; the attach client reads the whole scene once when it
+starts.
 
 This crate provides the **client-side** consumer of those scenes:
 

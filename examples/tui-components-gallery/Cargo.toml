@@ -12,13 +12,24 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_error = { workspace = true }
-bmux_keyboard       = { workspace = true }
-bmux_text_edit      = { workspace = true }
-bmux_tui            = { workspace = true, features = ["terminal-io"] }
+bmux_keyboard = { workspace = true }
+bmux_text_edit = { workspace = true }
+bmux_tui = { workspace = true, features = ["terminal-io"] }
 bmux_tui_components = { workspace = true, features = ["all"] }
-bmux_tui_runtime    = { workspace = true, features = ["terminal-io"] }
+bmux_tui_runtime = { workspace = true, features = ["terminal-io"] }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 
 [features]
 fail-on-warnings = [

@@ -215,7 +215,8 @@ becomes a status strip); a configured value is ignored with a logged warning.
 
 Each tab is a card: a state glyph, the tab's name and, at the right, its
 running command or state; below it, dimmed, the focused pane's directory and
-git status (branch, `*` when dirty, `↑`/`↓` ahead and behind), marked with Nerd
+git status (branch, `*` when dirty, `↑`/`↓` ahead and behind), marked with
+Nerd
 Font icons unless `icons = false`. The tab you are looking at has an accent
 bar and, with a theme, a tinted background.
 

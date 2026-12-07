@@ -1,7 +1,7 @@
-id = "maki"
-version = "2026.07.09.2"
+id                 = "maki"
 min_engine_version = 1
-updated_at = "2026-07-09T00:00:00Z"
+updated_at         = "2026-07-09T00:00:00Z"
+version            = "2026.07.09.2"
 
 # Maki renders a persistent one-line status bar on the bottom row. It starts
 # with the mode label "[BUILD]", "[PLAN]", or "[BASH]" when idle and gets a
@@ -10,46 +10,53 @@ updated_at = "2026-07-09T00:00:00Z"
 # bar. Maki does not set OSC title or OSC 9;4 progress.
 
 [[rules]]
+any = [
+    { contains = [
+        "y allow",
+        "n deny",
+    ] },
+    { contains = [
+        "confirm allow",
+    ] },
+    { contains = [
+        "confirm deny",
+    ] },
+    { contains = [
+        "enter deny",
+        "esc cancel",
+    ] },
+]
+contains = ["permission required"]
 id = "permission_prompt"
-state = "blocked"
 priority = 980
 region = "whole_recent"
-visible_blocker = true
-contains = ["permission required"]
-any = [
-  { contains = ["y allow", "n deny"] },
-  { contains = ["confirm allow"] },
-  { contains = ["confirm deny"] },
-  { contains = ["enter deny", "esc cancel"] },
-]
-
-[[rules]]
-id = "plan_complete_form"
 state = "blocked"
-priority = 970
-region = "whole_recent"
 visible_blocker = true
-contains = ["plan complete", "enter confirm"]
-any = [
-  { contains = ["space toggle parallel"] },
-  { contains = ["edit plan"] },
-]
 
 [[rules]]
-id = "status_bar_spinner_working"
-state = "working"
-priority = 900
-region = "bottom_non_empty_lines(1)"
+any             = [{ contains = ["space toggle parallel"] }, { contains = ["edit plan"] }]
+contains        = ["plan complete", "enter confirm"]
+id              = "plan_complete_form"
+priority        = 970
+region          = "whole_recent"
+state           = "blocked"
+visible_blocker = true
+
+[[rules]]
+id              = "status_bar_spinner_working"
+line_regex      = ['^( [\x{2800}-\x{28FF}]){1,2} \[(BUILD|PLAN|BASH)\]']
+priority        = 900
+region          = "bottom_non_empty_lines(1)"
+state           = "working"
 visible_working = true
-line_regex = ['^( [\x{2800}-\x{28FF}]){1,2} \[(BUILD|PLAN|BASH)\]']
 
 [[rules]]
-id = "status_bar_idle"
-state = "idle"
-priority = 850
-region = "bottom_non_empty_lines(1)"
+id           = "status_bar_idle"
+line_regex   = ['^ \[(BUILD|PLAN|BASH)\]']
+priority     = 850
+region       = "bottom_non_empty_lines(1)"
+state        = "idle"
 visible_idle = true
-line_regex = ['^ \[(BUILD|PLAN|BASH)\]']
 
 # On narrow panes the right side of the status bar overwrites the mode label,
 # so fall back to the prompt chevron above the input box border. The not-gates
@@ -57,12 +64,16 @@ line_regex = ['^ \[(BUILD|PLAN|BASH)\]']
 # shows the spinner.
 [[rules]]
 id = "prompt_box_idle"
-state = "idle"
-priority = 840
-region = "bottom_non_empty_lines(3)"
-visible_idle = true
 line_regex = ['^❯ ']
 not = [
-  { contains = ["queue another prompt"] },
-  { line_regex = ['^( [\x{2800}-\x{28FF}]){1,2} '] },
+    { contains = [
+        "queue another prompt",
+    ] },
+    { line_regex = [
+        '^( [\x{2800}-\x{28FF}]){1,2} ',
+    ] },
 ]
+priority = 840
+region = "bottom_non_empty_lines(3)"
+state = "idle"
+visible_idle = true

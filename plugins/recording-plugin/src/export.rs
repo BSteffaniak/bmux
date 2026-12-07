@@ -1,12 +1,12 @@
 use ab_glyph::{Font, FontArc, FontVec, PxScale, ScaleFont, point};
 use bmux_error::{Context, Result};
 use bmux_fonts::FontPreset;
+use bmux_raster::gif::{Encoder as GifEncoder, IndexedFrame as GifFrame, Repeat};
 use bmux_recording_protocol::{
     DisplayActivityKind, DisplayCursorShape, DisplayTrackEnvelope, DisplayTrackEvent,
     RECORDING_FORMAT_VERSION, read_frames,
 };
 use font8x8::UnicodeFonts;
-use bmux_raster::gif::{Encoder as GifEncoder, IndexedFrame as GifFrame, Repeat};
 use resvg::{tiny_skia, usvg};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;

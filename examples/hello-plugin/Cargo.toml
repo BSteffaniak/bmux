@@ -19,8 +19,19 @@ bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk           = { workspace = true }
 
 [dev-dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_plugin_test = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

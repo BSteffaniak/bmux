@@ -549,18 +549,17 @@ impl Lz77 {
 /// filtered image rows (signed residuals falling off geometrically, a heavy tail, and runs
 /// of up to 258), as [`run_length_model`] computes them.
 const RUN_LENGTH_CODE: [u8; LITLEN_SYMBOLS] = [
-    3, 4, 4, 5, 5, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8,
-    8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 10, 10, 10,
-    10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11,
-    11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11,
-    11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    3, 4, 4, 5, 5, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 9, 9, 9,
+    9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+    10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11,
+    11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12,
     12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
-    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11,
-    11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11,
-    10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 9, 9, 9, 9,
-    9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
-    8, 8, 7, 7, 7, 7, 7, 7, 7, 6, 6, 6, 5, 5, 4, 4, 15, 15, 8, 8, 8, 9, 9, 9,
-    9, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 13, 13, 14, 14, 14, 14, 14, 15, 15, 14, 7,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+    12, 12, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11,
+    11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+    10, 10, 10, 10, 10, 10, 10, 10, 10, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 8, 8, 8, 8,
+    8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 7, 7, 7, 7, 7, 7, 7, 6, 6, 6, 5, 5, 4, 4, 15, 15, 8, 8, 8, 9, 9,
+    9, 9, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 13, 13, 14, 14, 14, 14, 14, 15, 15, 14, 7,
 ];
 
 /// [`RUN_LENGTH_CODE`]'s codes, merged with their lengths.
@@ -750,7 +749,10 @@ impl RunCoder {
             let n = code >> 16;
             let extra = (length - usize::from(crate::tables::LENGTH_BASE[l])) as u32;
             self.freq[257 + l] += 1;
-            self.put_bits(u64::from(code & 0xffff | extra << n), n + u32::from(LENGTH_EXTRA[l]));
+            self.put_bits(
+                u64::from(code & 0xffff | extra << n),
+                n + u32::from(LENGTH_EXTRA[l]),
+            );
             self.put(self.distance_one);
             self.flush(out);
             self.run -= length;
@@ -874,7 +876,8 @@ fn greedy(w: &[u8], mut pos: usize, end: usize, head: &mut [u32], block: &mut Bl
             continue;
         }
         let word = read_u32(w, pos);
-        let h = ((word & 0x00ff_ffff).wrapping_mul(0x9e37_79b1) >> (32 - GREEDY_HASH_BITS)) as usize;
+        let h =
+            ((word & 0x00ff_ffff).wrapping_mul(0x9e37_79b1) >> (32 - GREEDY_HASH_BITS)) as usize;
         let candidate = head[h];
         head[h] = pos as u32 + 1;
         if candidate != NO_POSITION {
@@ -1015,7 +1018,6 @@ fn emit(tokens: &[u32], codes: &Codes, bits: &mut BitWriter, out: &mut Vec<u8>) 
     let c = codes.litlen[END_OF_BLOCK];
     bits.put(c & 0xffff, c >> 16, out);
 }
-
 
 /// Huffman code lengths no longer than `limit` for `freqs`. At least two symbols get codes
 /// (zlib's rule: some decoders reject a one-code alphabet), so unused ones may be included.
@@ -1166,9 +1168,7 @@ impl DynamicHeader {
         let items: u64 = self
             .items
             .iter()
-            .map(|&(s, _)| {
-                u64::from(self.lengths[usize::from(s)]) + u64::from(Self::item_extra(s))
-            })
+            .map(|&(s, _)| u64::from(self.lengths[usize::from(s)]) + u64::from(Self::item_extra(s)))
             .sum();
         5 + 5 + 4 + 3 * self.code_length_count as u64 + items
     }

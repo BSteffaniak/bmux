@@ -15,14 +15,14 @@ version     = { workspace = true }
 crate-type = ["rlib"]
 
 [dependencies]
-bmux_codec                = { workspace = true }
-bmux_ipc                  = { workspace = true }
-bmux_plugin_schema_macros = { workspace = true }
-bmux_plugin_sdk           = { workspace = true }
+bmux_codec                   = { workspace = true }
+bmux_ipc                     = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
-serde_json                = { workspace = true, features = ["std"] }
-serde                     = { workspace = true, features = ["derive"] }
-switchy_uuid              = { workspace = true }
+bmux_plugin_schema_macros    = { workspace = true }
+bmux_plugin_sdk              = { workspace = true }
+serde                        = { workspace = true, features = ["derive"] }
+serde_json                   = { workspace = true, features = ["std"] }
+switchy_uuid                 = { workspace = true }
 
 [package.metadata.cargo-machete]
 # Referenced by BPDL-generated code, not handwritten source.

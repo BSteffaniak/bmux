@@ -28,9 +28,10 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map_or_else(|| Path::new("Cargo.toml").to_path_buf(), |dir| dir.join("Cargo.toml"));
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).parent().map_or_else(
+        || Path::new("Cargo.toml").to_path_buf(),
+        |dir| dir.join("Cargo.toml"),
+    );
     if let Some(Some(export)) = coverage {
         return check_claims(&manifest, &names, Path::new(&export));
     }

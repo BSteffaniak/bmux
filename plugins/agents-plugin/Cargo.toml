@@ -10,20 +10,31 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_toml                    = { workspace = true }
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-bmux_agents_plugin_api       = { workspace = true }
+bmux_agents_plugin_api = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
-bmux_plugin                  = { workspace = true, features = ["tui"] }
-bmux_plugin_schema_macros    = { workspace = true }
-bmux_plugin_sdk              = { workspace = true }
-bmux_tabs_plugin_api         = { workspace = true }
-serde      = { workspace = true, features = ["derive", "std"] }
+bmux_plugin = { workspace = true, features = ["tui"] }
+bmux_plugin_schema_macros = { workspace = true }
+bmux_plugin_sdk = { workspace = true }
+bmux_tabs_plugin_api = { workspace = true }
+bmux_toml = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 switchy_log = { workspace = true }
 # Screen rules use Unicode classes, case folding and code point ranges.
 switchy_regex = { workspace = true }
-switchy_uuid = { workspace = true }
+switchy_uuid  = { workspace = true }
 
 [dev-dependencies]
 bmux_plugin_test = { workspace = true }

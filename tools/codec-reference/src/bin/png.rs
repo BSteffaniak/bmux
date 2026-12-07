@@ -56,8 +56,14 @@ fn open(bytes: &[u8], max_w: u32, max_h: u32, alloc: u64) -> Result<Reader<Curso
     decoder.read_info().map_err(|e| e.to_string())
 }
 
-fn read_frame(mut reader: Reader<Cursor<&[u8]>>, alloc: u64, min_capacity: usize) -> Result<Vec<u8>, String> {
-    let len = reader.output_buffer_size().ok_or("PNG buffer length overflow")?;
+fn read_frame(
+    mut reader: Reader<Cursor<&[u8]>>,
+    alloc: u64,
+    min_capacity: usize,
+) -> Result<Vec<u8>, String> {
+    let len = reader
+        .output_buffer_size()
+        .ok_or("PNG buffer length overflow")?;
     let capacity = min_capacity.max(len);
     if capacity as u64 > alloc {
         return Err("PNG buffer exceeds allocation limit".to_owned());
@@ -120,7 +126,11 @@ fn decode_compositor(data: &[u8], max_bytes: usize) -> Result<(u32, u32, Vec<u8>
     let sample_bytes = if depth == BitDepth::Sixteen { 2 } else { 1 };
     let stride = width as usize * channels * sample_bytes;
     let length = stride.checked_mul(height as usize).ok_or("overflow")?;
-    if width > 4096 || height > 4096 || length > max_bytes || u64::from(width) * u64::from(height) * 4 > max_bytes as u64 {
+    if width > 4096
+        || height > 4096
+        || length > max_bytes
+        || u64::from(width) * u64::from(height) * 4 > max_bytes as u64
+    {
         return Err("dimensions exceed budget".into());
     }
     let mut decoded = vec![0; length];
@@ -132,14 +142,23 @@ fn decode_compositor(data: &[u8], max_bytes: usize) -> Result<(u32, u32, Vec<u8>
                 line += 1;
             }
             png::InterlaceInfo::Adam7(info) => {
-                png::expand_interlaced_row(&mut decoded, stride, row.data(), info, (channels * sample_bytes * 8) as u8);
+                png::expand_interlaced_row(
+                    &mut decoded,
+                    stride,
+                    row.data(),
+                    info,
+                    (channels * sample_bytes * 8) as u8,
+                );
             }
         }
     }
     Ok((width, height, decoded))
 }
 
-fn outcome<T>(result: std::thread::Result<Result<T, String>>, show: impl Fn(T) -> String) -> String {
+fn outcome<T>(
+    result: std::thread::Result<Result<T, String>>,
+    show: impl Fn(T) -> String,
+) -> String {
     match result {
         Ok(Ok(value)) => show(value),
         Ok(Err(_)) => "error".to_owned(),
@@ -149,8 +168,12 @@ fn outcome<T>(result: std::thread::Result<Result<T, String>>, show: impl Fn(T) -
 
 /// Everything recorded for one input, tab-separated.
 fn record(bytes: &[u8]) -> String {
-    let catch = |f: &dyn Fn() -> String| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| "panic".to_owned());
-    let pixels = |(w, h, data): (u32, u32, Vec<u8>)| format!("{w}x{h}:{}", &digest(&data)[..DIGEST]);
+    let catch = |f: &dyn Fn() -> String| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+            .unwrap_or_else(|_| "panic".to_owned())
+    };
+    let pixels =
+        |(w, h, data): (u32, u32, Vec<u8>)| format!("{w}x{h}:{}", &digest(&data)[..DIGEST]);
     let rgba = catch(&|| outcome(Ok(decode_rgba(bytes, 1 << 26)), pixels));
     let native = catch(&|| {
         outcome(
@@ -163,7 +186,14 @@ fn record(bytes: &[u8]) -> String {
     });
     let budgets: Vec<String> = BUDGETS
         .iter()
-        .map(|&budget| catch(&|| outcome(Ok(open(bytes, u32::MAX, u32::MAX, budget).map(|r| r.info().size())), |(w, h)| format!("{w}x{h}"))))
+        .map(|&budget| {
+            catch(&|| {
+                outcome(
+                    Ok(open(bytes, u32::MAX, u32::MAX, budget).map(|r| r.info().size())),
+                    |(w, h)| format!("{w}x{h}"),
+                )
+            })
+        })
         .collect();
     let compositor = catch(&|| outcome(Ok(decode_compositor(bytes, 1 << 26)), pixels));
     format!("{rgba}\t{native}\t{}\t{compositor}", budgets.join(","))
@@ -198,7 +228,12 @@ fn freeze(dir: &Path) {
         let bytes = std::fs::read(dir.join(&name)).unwrap();
         writeln!(expected, "{name}\t{}", record(&bytes)).unwrap();
         for index in 0..MUTATIONS {
-            writeln!(mutations, "{name}\t{index}\t{}", record(&mutate(&bytes, index))).unwrap();
+            writeln!(
+                mutations,
+                "{name}\t{index}\t{}",
+                record(&mutate(&bytes, index))
+            )
+            .unwrap();
         }
     }
     std::fs::write(dir.join("expected.tsv"), expected).unwrap();
@@ -231,7 +266,12 @@ fn ihdr(w: u32, h: u32, depth: u8, color: u8, interlace: u8) -> Vec<u8> {
 }
 
 /// A PNG of the given header, chunks before the image data, IDAT pieces and trailer chunks.
-fn build(header: Vec<u8>, before: &[(&[u8; 4], Vec<u8>)], idat: &[Vec<u8>], after: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+fn build(
+    header: Vec<u8>,
+    before: &[(&[u8; 4], Vec<u8>)],
+    idat: &[Vec<u8>],
+    after: &[(&[u8; 4], Vec<u8>)],
+) -> Vec<u8> {
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     chunk(&mut out, b"IHDR", &header);
     for (kind, data) in before {
@@ -248,7 +288,11 @@ fn build(header: Vec<u8>, before: &[(&[u8; 4], Vec<u8>)], idat: &[Vec<u8>], afte
 
 fn synth(dir: &Path) {
     let rows8 = |w: usize, h: usize, bpp: usize, filter: u8| -> Vec<u8> {
-        (0..h).flat_map(|y| std::iter::once(filter).chain((0..w * bpp).map(move |x| (x * 7 + y * 13) as u8))).collect()
+        (0..h)
+            .flat_map(|y| {
+                std::iter::once(filter).chain((0..w * bpp).map(move |x| (x * 7 + y * 13) as u8))
+            })
+            .collect()
     };
     let rgb = rows8(9, 7, 3, 0);
     let image = zlib(&rgb);
@@ -259,49 +303,397 @@ fn synth(dir: &Path) {
         d
     };
     let cases: Vec<(&str, Vec<u8>)> = vec![
-        ("split-idat", build(ihdr(9, 7, 8, 2, 0), &[], &image.chunks(5).map(<[u8]>::to_vec).collect::<Vec<_>>(), &[iend()])),
-        ("empty-idat-pieces", build(ihdr(9, 7, 8, 2, 0), &[], &[vec![], image.clone(), vec![]], &[iend()])),
-        ("no-iend", build(ihdr(9, 7, 8, 2, 0), &[], &[image.clone()], &[])),
-        ("trailing-chunk-no-iend", build(ihdr(9, 7, 8, 2, 0), &[], &[image.clone()], &[(b"tEXt", b"a\0b".to_vec())])),
-        ("text-chunks", build(ihdr(9, 7, 8, 2, 0), &[(b"tEXt", b"Title\0hello".to_vec()), (b"zTXt", b"k\0\0x".to_vec()), (b"iTXt", b"k\0\0\0\0\0v".to_vec())], &[image.clone()], &[iend()])),
-        ("big-text", build(ihdr(9, 7, 8, 2, 0), &[(b"tEXt", { let mut t = b"Comment\0".to_vec(); t.extend(std::iter::repeat_n(b'x', 3000)); t })], &[image.clone()], &[iend()])),
-        ("bad-text-keyword", build(ihdr(9, 7, 8, 2, 0), &[(b"tEXt", b"\0x".to_vec())], &[image.clone()], &[iend()])),
-        ("iccp", build(ihdr(9, 7, 8, 2, 0), &[(b"iCCP", profile.clone())], &[image.clone()], &[iend()])),
-        ("iccp-corrupt", build(ihdr(9, 7, 8, 2, 0), &[(b"iCCP", b"icc\0\0garbage".to_vec())], &[image.clone()], &[iend()])),
-        ("iccp-twice", build(ihdr(9, 7, 8, 2, 0), &[(b"iCCP", profile.clone()), (b"iCCP", profile)], &[image.clone()], &[iend()])),
-        ("exif", build(ihdr(9, 7, 8, 2, 0), &[(b"eXIf", vec![1; 700])], &[image.clone()], &[iend()])),
-        ("unknown-ancillary", build(ihdr(9, 7, 8, 2, 0), &[(b"zzZz", vec![1; 10])], &[image.clone()], &[iend()])),
-        ("unknown-critical", build(ihdr(9, 7, 8, 2, 0), &[(b"ZZZZ", vec![1; 10])], &[image.clone()], &[iend()])),
-        ("garbage-after-zlib", build(ihdr(9, 7, 8, 2, 0), &[], &[{ let mut d = image.clone(); d.extend_from_slice(b"garbage!"); d }], &[iend()])),
-        ("bad-adler", build(ihdr(9, 7, 8, 2, 0), &[], &[{ let mut d = image.clone(); let n = d.len(); d[n - 1] ^= 0xff; d }], &[iend()])),
-        ("short-data", build(ihdr(9, 8, 8, 2, 0), &[], &[image.clone()], &[iend()])),
-        ("bad-filter", build(ihdr(9, 7, 8, 2, 0), &[], &[zlib(&rows8(9, 7, 3, 5))], &[iend()])),
-        ("paeth-rows", build(ihdr(9, 7, 8, 2, 0), &[], &[zlib(&rows8(9, 7, 3, 4))], &[iend()])),
-        ("idat-after-chunk", build(ihdr(9, 7, 8, 2, 0), &[], &[image[..10].to_vec()], &[(b"tEXt", b"a\0b".to_vec()), (b"IDAT", image[10..].to_vec()), iend()])),
-        ("plte-not-triples", build(ihdr(2, 1, 8, 3, 0), &[(b"PLTE", vec![1, 2, 3, 4])], &[zlib(&[0, 0, 1])], &[iend()])),
-        ("plte-twice", build(ihdr(2, 1, 8, 3, 0), &[(b"PLTE", vec![1, 2, 3]), (b"PLTE", vec![4, 5, 6])], &[zlib(&[0, 0, 0])], &[iend()])),
-        ("no-plte", build(ihdr(2, 1, 8, 3, 0), &[], &[zlib(&[0, 0, 0])], &[iend()])),
-        ("index-past-palette", build(ihdr(3, 1, 8, 3, 0), &[(b"PLTE", vec![1, 2, 3, 4, 5, 6])], &[zlib(&[0, 0, 1, 200])], &[iend()])),
-        ("trns-longer-than-palette", build(ihdr(2, 1, 8, 3, 0), &[(b"PLTE", vec![1, 2, 3]), (b"tRNS", vec![5, 6])], &[zlib(&[0, 0, 1])], &[iend()])),
-        ("trns-before-plte", build(ihdr(2, 1, 8, 3, 0), &[(b"tRNS", vec![5]), (b"PLTE", vec![1, 2, 3, 4, 5, 6])], &[zlib(&[0, 0, 1])], &[iend()])),
-        ("trns-gray-short", build(ihdr(2, 1, 8, 0, 0), &[(b"tRNS", vec![0])], &[zlib(&[0, 0, 1])], &[iend()])),
-        ("trns-gray4", build(ihdr(4, 1, 4, 0, 0), &[(b"tRNS", vec![0, 3])], &[zlib(&[0, 0x13, 0x3f])], &[iend()])),
-        ("trns-gray16", build(ihdr(2, 1, 16, 0, 0), &[(b"tRNS", vec![1, 2])], &[zlib(&[0, 1, 2, 1, 3])], &[iend()])),
-        ("trns-rgb8", build(ihdr(2, 1, 8, 2, 0), &[(b"tRNS", vec![0, 1, 0, 2, 0, 3])], &[zlib(&[0, 1, 2, 3, 1, 2, 4])], &[iend()])),
-        ("trns-rgba", build(ihdr(1, 1, 8, 6, 0), &[(b"tRNS", vec![0, 1, 0, 2, 0, 3])], &[zlib(&[0, 1, 2, 3, 4])], &[iend()])),
-        ("trns-twice", build(ihdr(2, 1, 8, 0, 0), &[(b"tRNS", vec![0, 1]), (b"tRNS", vec![0, 2])], &[zlib(&[0, 1, 2])], &[iend()])),
-        ("ihdr-twice", build(ihdr(2, 1, 8, 0, 0), &[(b"IHDR", ihdr(2, 1, 8, 0, 0))], &[zlib(&[0, 1, 2])], &[iend()])),
-        ("iend-first", build(ihdr(2, 1, 8, 0, 0), &[(b"IEND", vec![])], &[zlib(&[0, 1, 2])], &[iend()])),
-        ("interlaced-1x1", build(ihdr(1, 1, 8, 2, 1), &[], &[zlib(&[0, 9, 8, 7])], &[iend()])),
-        ("interlaced-3x5-gray2", build(ihdr(3, 5, 2, 0, 1), &[], &[zlib(&[0, 0x40, 0, 0x80, 0, 0xc0, 0, 0x50, 0, 0x60, 0, 0x70, 0, 0x90])], &[iend()])),
-        ("fctl-default", build(ihdr(2, 1, 8, 0, 0), &[(b"acTL", [1u32.to_be_bytes(), 0u32.to_be_bytes()].concat()), (b"fcTL", fctl(0, 2, 1, 0, 0))], &[zlib(&[0, 1, 2])], &[iend()])),
-        ("fctl-smaller", build(ihdr(2, 1, 8, 0, 0), &[(b"fcTL", fctl(0, 1, 1, 0, 0))], &[zlib(&[0, 1, 2])], &[iend()])),
-        ("fctl-sequence", build(ihdr(2, 1, 8, 0, 0), &[(b"fcTL", fctl(1, 2, 1, 0, 0))], &[zlib(&[0, 1, 2])], &[iend()])),
-        ("fdat-first", build(ihdr(2, 1, 8, 0, 0), &[(b"fdAT", vec![0, 0, 0, 0, 1])], &[zlib(&[0, 1, 2])], &[iend()])),
-        ("huge-dimensions", build(ihdr(0x7fff_ffff, 0x7fff_ffff, 16, 6, 0), &[], &[zlib(&[0])], &[iend()])),
-        ("plte-for-rgb", build(ihdr(2, 1, 8, 2, 0), &[(b"PLTE", vec![1, 2, 3])], &[zlib(&[0, 1, 2, 3, 4, 5, 6])], &[iend()])),
-        ("bad-ancillary-crc", { let mut b = build(ihdr(2, 1, 8, 0, 0), &[(b"gAMA", vec![0, 0, 177, 143])], &[zlib(&[0, 1, 2])], &[iend()]); b[33 + 12] ^= 1; b }),
-        ("bad-idat-crc", { let mut b = build(ihdr(2, 1, 8, 0, 0), &[], &[zlib(&[0, 1, 2])], &[iend()]); let n = b.len(); b[n - 13] ^= 1; b }),
+        (
+            "split-idat",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[],
+                &image.chunks(5).map(<[u8]>::to_vec).collect::<Vec<_>>(),
+                &[iend()],
+            ),
+        ),
+        (
+            "empty-idat-pieces",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[],
+                &[vec![], image.clone(), vec![]],
+                &[iend()],
+            ),
+        ),
+        (
+            "no-iend",
+            build(ihdr(9, 7, 8, 2, 0), &[], &[image.clone()], &[]),
+        ),
+        (
+            "trailing-chunk-no-iend",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[],
+                &[image.clone()],
+                &[(b"tEXt", b"a\0b".to_vec())],
+            ),
+        ),
+        (
+            "text-chunks",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[
+                    (b"tEXt", b"Title\0hello".to_vec()),
+                    (b"zTXt", b"k\0\0x".to_vec()),
+                    (b"iTXt", b"k\0\0\0\0\0v".to_vec()),
+                ],
+                &[image.clone()],
+                &[iend()],
+            ),
+        ),
+        (
+            "big-text",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[(b"tEXt", {
+                    let mut t = b"Comment\0".to_vec();
+                    t.extend(std::iter::repeat_n(b'x', 3000));
+                    t
+                })],
+                &[image.clone()],
+                &[iend()],
+            ),
+        ),
+        (
+            "bad-text-keyword",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[(b"tEXt", b"\0x".to_vec())],
+                &[image.clone()],
+                &[iend()],
+            ),
+        ),
+        (
+            "iccp",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[(b"iCCP", profile.clone())],
+                &[image.clone()],
+                &[iend()],
+            ),
+        ),
+        (
+            "iccp-corrupt",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[(b"iCCP", b"icc\0\0garbage".to_vec())],
+                &[image.clone()],
+                &[iend()],
+            ),
+        ),
+        (
+            "iccp-twice",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[(b"iCCP", profile.clone()), (b"iCCP", profile)],
+                &[image.clone()],
+                &[iend()],
+            ),
+        ),
+        (
+            "exif",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[(b"eXIf", vec![1; 700])],
+                &[image.clone()],
+                &[iend()],
+            ),
+        ),
+        (
+            "unknown-ancillary",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[(b"zzZz", vec![1; 10])],
+                &[image.clone()],
+                &[iend()],
+            ),
+        ),
+        (
+            "unknown-critical",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[(b"ZZZZ", vec![1; 10])],
+                &[image.clone()],
+                &[iend()],
+            ),
+        ),
+        (
+            "garbage-after-zlib",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[],
+                &[{
+                    let mut d = image.clone();
+                    d.extend_from_slice(b"garbage!");
+                    d
+                }],
+                &[iend()],
+            ),
+        ),
+        (
+            "bad-adler",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[],
+                &[{
+                    let mut d = image.clone();
+                    let n = d.len();
+                    d[n - 1] ^= 0xff;
+                    d
+                }],
+                &[iend()],
+            ),
+        ),
+        (
+            "short-data",
+            build(ihdr(9, 8, 8, 2, 0), &[], &[image.clone()], &[iend()]),
+        ),
+        (
+            "bad-filter",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[],
+                &[zlib(&rows8(9, 7, 3, 5))],
+                &[iend()],
+            ),
+        ),
+        (
+            "paeth-rows",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[],
+                &[zlib(&rows8(9, 7, 3, 4))],
+                &[iend()],
+            ),
+        ),
+        (
+            "idat-after-chunk",
+            build(
+                ihdr(9, 7, 8, 2, 0),
+                &[],
+                &[image[..10].to_vec()],
+                &[
+                    (b"tEXt", b"a\0b".to_vec()),
+                    (b"IDAT", image[10..].to_vec()),
+                    iend(),
+                ],
+            ),
+        ),
+        (
+            "plte-not-triples",
+            build(
+                ihdr(2, 1, 8, 3, 0),
+                &[(b"PLTE", vec![1, 2, 3, 4])],
+                &[zlib(&[0, 0, 1])],
+                &[iend()],
+            ),
+        ),
+        (
+            "plte-twice",
+            build(
+                ihdr(2, 1, 8, 3, 0),
+                &[(b"PLTE", vec![1, 2, 3]), (b"PLTE", vec![4, 5, 6])],
+                &[zlib(&[0, 0, 0])],
+                &[iend()],
+            ),
+        ),
+        (
+            "no-plte",
+            build(ihdr(2, 1, 8, 3, 0), &[], &[zlib(&[0, 0, 0])], &[iend()]),
+        ),
+        (
+            "index-past-palette",
+            build(
+                ihdr(3, 1, 8, 3, 0),
+                &[(b"PLTE", vec![1, 2, 3, 4, 5, 6])],
+                &[zlib(&[0, 0, 1, 200])],
+                &[iend()],
+            ),
+        ),
+        (
+            "trns-longer-than-palette",
+            build(
+                ihdr(2, 1, 8, 3, 0),
+                &[(b"PLTE", vec![1, 2, 3]), (b"tRNS", vec![5, 6])],
+                &[zlib(&[0, 0, 1])],
+                &[iend()],
+            ),
+        ),
+        (
+            "trns-before-plte",
+            build(
+                ihdr(2, 1, 8, 3, 0),
+                &[(b"tRNS", vec![5]), (b"PLTE", vec![1, 2, 3, 4, 5, 6])],
+                &[zlib(&[0, 0, 1])],
+                &[iend()],
+            ),
+        ),
+        (
+            "trns-gray-short",
+            build(
+                ihdr(2, 1, 8, 0, 0),
+                &[(b"tRNS", vec![0])],
+                &[zlib(&[0, 0, 1])],
+                &[iend()],
+            ),
+        ),
+        (
+            "trns-gray4",
+            build(
+                ihdr(4, 1, 4, 0, 0),
+                &[(b"tRNS", vec![0, 3])],
+                &[zlib(&[0, 0x13, 0x3f])],
+                &[iend()],
+            ),
+        ),
+        (
+            "trns-gray16",
+            build(
+                ihdr(2, 1, 16, 0, 0),
+                &[(b"tRNS", vec![1, 2])],
+                &[zlib(&[0, 1, 2, 1, 3])],
+                &[iend()],
+            ),
+        ),
+        (
+            "trns-rgb8",
+            build(
+                ihdr(2, 1, 8, 2, 0),
+                &[(b"tRNS", vec![0, 1, 0, 2, 0, 3])],
+                &[zlib(&[0, 1, 2, 3, 1, 2, 4])],
+                &[iend()],
+            ),
+        ),
+        (
+            "trns-rgba",
+            build(
+                ihdr(1, 1, 8, 6, 0),
+                &[(b"tRNS", vec![0, 1, 0, 2, 0, 3])],
+                &[zlib(&[0, 1, 2, 3, 4])],
+                &[iend()],
+            ),
+        ),
+        (
+            "trns-twice",
+            build(
+                ihdr(2, 1, 8, 0, 0),
+                &[(b"tRNS", vec![0, 1]), (b"tRNS", vec![0, 2])],
+                &[zlib(&[0, 1, 2])],
+                &[iend()],
+            ),
+        ),
+        (
+            "ihdr-twice",
+            build(
+                ihdr(2, 1, 8, 0, 0),
+                &[(b"IHDR", ihdr(2, 1, 8, 0, 0))],
+                &[zlib(&[0, 1, 2])],
+                &[iend()],
+            ),
+        ),
+        (
+            "iend-first",
+            build(
+                ihdr(2, 1, 8, 0, 0),
+                &[(b"IEND", vec![])],
+                &[zlib(&[0, 1, 2])],
+                &[iend()],
+            ),
+        ),
+        (
+            "interlaced-1x1",
+            build(ihdr(1, 1, 8, 2, 1), &[], &[zlib(&[0, 9, 8, 7])], &[iend()]),
+        ),
+        (
+            "interlaced-3x5-gray2",
+            build(
+                ihdr(3, 5, 2, 0, 1),
+                &[],
+                &[zlib(&[
+                    0, 0x40, 0, 0x80, 0, 0xc0, 0, 0x50, 0, 0x60, 0, 0x70, 0, 0x90,
+                ])],
+                &[iend()],
+            ),
+        ),
+        (
+            "fctl-default",
+            build(
+                ihdr(2, 1, 8, 0, 0),
+                &[
+                    (b"acTL", [1u32.to_be_bytes(), 0u32.to_be_bytes()].concat()),
+                    (b"fcTL", fctl(0, 2, 1, 0, 0)),
+                ],
+                &[zlib(&[0, 1, 2])],
+                &[iend()],
+            ),
+        ),
+        (
+            "fctl-smaller",
+            build(
+                ihdr(2, 1, 8, 0, 0),
+                &[(b"fcTL", fctl(0, 1, 1, 0, 0))],
+                &[zlib(&[0, 1, 2])],
+                &[iend()],
+            ),
+        ),
+        (
+            "fctl-sequence",
+            build(
+                ihdr(2, 1, 8, 0, 0),
+                &[(b"fcTL", fctl(1, 2, 1, 0, 0))],
+                &[zlib(&[0, 1, 2])],
+                &[iend()],
+            ),
+        ),
+        (
+            "fdat-first",
+            build(
+                ihdr(2, 1, 8, 0, 0),
+                &[(b"fdAT", vec![0, 0, 0, 0, 1])],
+                &[zlib(&[0, 1, 2])],
+                &[iend()],
+            ),
+        ),
+        (
+            "huge-dimensions",
+            build(
+                ihdr(0x7fff_ffff, 0x7fff_ffff, 16, 6, 0),
+                &[],
+                &[zlib(&[0])],
+                &[iend()],
+            ),
+        ),
+        (
+            "plte-for-rgb",
+            build(
+                ihdr(2, 1, 8, 2, 0),
+                &[(b"PLTE", vec![1, 2, 3])],
+                &[zlib(&[0, 1, 2, 3, 4, 5, 6])],
+                &[iend()],
+            ),
+        ),
+        ("bad-ancillary-crc", {
+            let mut b = build(
+                ihdr(2, 1, 8, 0, 0),
+                &[(b"gAMA", vec![0, 0, 177, 143])],
+                &[zlib(&[0, 1, 2])],
+                &[iend()],
+            );
+            b[33 + 12] ^= 1;
+            b
+        }),
+        ("bad-idat-crc", {
+            let mut b = build(ihdr(2, 1, 8, 0, 0), &[], &[zlib(&[0, 1, 2])], &[iend()]);
+            let n = b.len();
+            b[n - 13] ^= 1;
+            b
+        }),
     ];
     for (name, bytes) in cases {
         std::fs::write(dir.join(format!("synth-{name}.png")), bytes).unwrap();
@@ -319,7 +711,13 @@ fn fctl(sequence: u32, w: u32, h: u32, x: u32, y: u32) -> Vec<u8> {
 
 // ------------------------------------------------------------ encoding and timing
 
-fn reference_encode(width: u32, height: u32, color: ColorType, data: &[u8], compression: png::Compression) -> Vec<u8> {
+fn reference_encode(
+    width: u32,
+    height: u32,
+    color: ColorType,
+    data: &[u8],
+    compression: png::Compression,
+) -> Vec<u8> {
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, width, height);
     encoder.set_color(color);
@@ -338,16 +736,42 @@ fn rgba_of(path: &str) -> (u32, u32, Vec<u8>) {
 
 /// Our encodings must decode to the same pixels in png 0.18.1; report sizes against its.
 fn encode_check(paths: &[String]) {
-    println!("{:<40} {:>10} {:>10} {:>8} {:>10} {:>10} {:>8}", "image", "fast ref", "fast ours", "ratio", "bal ref", "bal ours", "ratio");
+    println!(
+        "{:<40} {:>10} {:>10} {:>8} {:>10} {:>10} {:>8}",
+        "image", "fast ref", "fast ours", "ratio", "bal ref", "bal ours", "ratio"
+    );
     for path in paths {
         let (w, h, rgba) = rgba_of(path);
-        let layout = bmux_raster::png::Layout { color: bmux_raster::png::ColorType::Rgba, sixteen_bit: false };
-        let mut line = format!("{:<40}", Path::new(path).file_name().unwrap().to_string_lossy());
-        for (theirs, ours) in [(png::Compression::Fast, bmux_raster::png::Compression::Fast), (png::Compression::Balanced, bmux_raster::png::Compression::Balanced)] {
+        let layout = bmux_raster::png::Layout {
+            color: bmux_raster::png::ColorType::Rgba,
+            sixteen_bit: false,
+        };
+        let mut line = format!(
+            "{:<40}",
+            Path::new(path).file_name().unwrap().to_string_lossy()
+        );
+        for (theirs, ours) in [
+            (png::Compression::Fast, bmux_raster::png::Compression::Fast),
+            (
+                png::Compression::Balanced,
+                bmux_raster::png::Compression::Balanced,
+            ),
+        ] {
             let reference = reference_encode(w, h, ColorType::Rgba, &rgba, theirs);
             let mine = bmux_raster::png::encode(w, h, layout, &rgba, ours).unwrap();
-            assert_eq!(decode_rgba(&mine, 1 << 30).unwrap().2, rgba, "{path}: our PNG decodes differently in png 0.18.1");
-            write!(line, " {:>10} {:>10} {:>7.3}x", reference.len(), mine.len(), mine.len() as f64 / reference.len() as f64).unwrap();
+            assert_eq!(
+                decode_rgba(&mine, 1 << 30).unwrap().2,
+                rgba,
+                "{path}: our PNG decodes differently in png 0.18.1"
+            );
+            write!(
+                line,
+                " {:>10} {:>10} {:>7.3}x",
+                reference.len(),
+                mine.len(),
+                mine.len() as f64 / reference.len() as f64
+            )
+            .unwrap();
         }
         println!("{line}");
     }
@@ -355,7 +779,10 @@ fn encode_check(paths: &[String]) {
 
 /// Time `reference` and `ours` in alternating trials; print best and median of each.
 fn compare<A, B>(label: &str, mut reference: impl FnMut() -> A, mut ours: impl FnMut() -> B) {
-    let trials = std::env::var("PNG_TRIALS").ok().and_then(|t| t.parse().ok()).unwrap_or(15);
+    let trials = std::env::var("PNG_TRIALS")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(15);
     let (mut a, mut b) = (Vec::new(), Vec::new());
     std::hint::black_box(reference());
     std::hint::black_box(ours());
@@ -383,20 +810,42 @@ fn bench(paths: &[String]) {
     for path in paths {
         let bytes = std::fs::read(path).unwrap();
         let (w, h, rgba) = rgba_of(path);
-        println!("== {} ({w}x{h}, {} bytes)", Path::new(path).file_name().unwrap().to_string_lossy(), bytes.len());
+        println!(
+            "== {} ({w}x{h}, {} bytes)",
+            Path::new(path).file_name().unwrap().to_string_lossy(),
+            bytes.len()
+        );
         if wanted("decode") {
-            compare("decode", || decode_rgba(&bytes, 1 << 30).unwrap(), || {
-                bmux_raster::decode(&bytes, u32::MAX, u32::MAX, 1 << 30).unwrap()
-            });
+            compare(
+                "decode",
+                || decode_rgba(&bytes, 1 << 30).unwrap(),
+                || bmux_raster::decode(&bytes, u32::MAX, u32::MAX, 1 << 30).unwrap(),
+            );
         }
-        let layout = bmux_raster::png::Layout { color: bmux_raster::png::ColorType::Rgba, sixteen_bit: false };
-        for (label, theirs, ours) in [("encode fast", png::Compression::Fast, bmux_raster::png::Compression::Fast), ("encode balanced", png::Compression::Balanced, bmux_raster::png::Compression::Balanced)] {
+        let layout = bmux_raster::png::Layout {
+            color: bmux_raster::png::ColorType::Rgba,
+            sixteen_bit: false,
+        };
+        for (label, theirs, ours) in [
+            (
+                "encode fast",
+                png::Compression::Fast,
+                bmux_raster::png::Compression::Fast,
+            ),
+            (
+                "encode balanced",
+                png::Compression::Balanced,
+                bmux_raster::png::Compression::Balanced,
+            ),
+        ] {
             if !wanted(label.trim_start_matches("encode ")) {
                 continue;
             }
-            compare(label, || reference_encode(w, h, ColorType::Rgba, &rgba, theirs), || {
-                bmux_raster::png::encode(w, h, layout, &rgba, ours).unwrap()
-            });
+            compare(
+                label,
+                || reference_encode(w, h, ColorType::Rgba, &rgba, theirs),
+                || bmux_raster::png::encode(w, h, layout, &rgba, ours).unwrap(),
+            );
         }
     }
 }
@@ -405,14 +854,32 @@ fn bench(paths: &[String]) {
 fn profile(path: &str, mode: &str, seconds: f64) {
     let bytes = std::fs::read(path).unwrap();
     let (w, h, rgba) = rgba_of(path);
-    let layout = bmux_raster::png::Layout { color: bmux_raster::png::ColorType::Rgba, sixteen_bit: false };
+    let layout = bmux_raster::png::Layout {
+        color: bmux_raster::png::ColorType::Rgba,
+        sixteen_bit: false,
+    };
     let start = Instant::now();
     let mut n = 0_usize;
     while start.elapsed().as_secs_f64() < seconds {
         n += match mode {
-            "decode" => bmux_raster::decode(&bytes, u32::MAX, u32::MAX, 1 << 30).unwrap().rgba.len(),
-            "fast" => bmux_raster::png::encode(w, h, layout, &rgba, bmux_raster::png::Compression::Fast).unwrap().len(),
-            _ => bmux_raster::png::encode(w, h, layout, &rgba, bmux_raster::png::Compression::Balanced).unwrap().len(),
+            "decode" => bmux_raster::decode(&bytes, u32::MAX, u32::MAX, 1 << 30)
+                .unwrap()
+                .rgba
+                .len(),
+            "fast" => {
+                bmux_raster::png::encode(w, h, layout, &rgba, bmux_raster::png::Compression::Fast)
+                    .unwrap()
+                    .len()
+            }
+            _ => bmux_raster::png::encode(
+                w,
+                h,
+                layout,
+                &rgba,
+                bmux_raster::png::Compression::Balanced,
+            )
+            .unwrap()
+            .len(),
         };
     }
     println!("{n}");

@@ -32,36 +32,49 @@ cargo sim pane-runtime --clock-reads               # did a run read the real clo
 ```
 
 `cargo sim NAME [ARGS]` (an alias for `cargo xtask sim`) builds and runs member
-`NAME` in release mode. `--check` instead runs `sim-check` (`check/`), which checks
-everything `NAME` links with `switchy_cargo`: each local crate scanned by the rules in
-its manifest's `[package.metadata.switchy.simulation]`, and every other crate on the
-audit list in `determinism.toml`. `--coverage` builds `NAME` instrumented for coverage
-(in `target/sim-coverage`), runs it, and fails if a line ran of a crate claimed never to run
-(a local crate's `runs = false`, an external crate's `not-run` audit); it needs LLVM's tools (`rustup component add llvm-tools-preview`, `nix build
+`NAME` in release mode. `--check` instead runs `sim-check` (`check/`), which
+checks
+everything `NAME` links with `switchy_cargo`: each local crate scanned by the
+rules in
+its manifest's `[package.metadata.switchy.simulation]`, and every other crate on
+the
+audit list in `determinism.toml`. `--coverage` builds `NAME` instrumented for
+coverage
+(in `target/sim-coverage`), runs it, and fails if a line ran of a crate claimed
+never to run
+(a local crate's `runs = false`, an external crate's `not-run` audit); it needs
+LLVM's tools (`rustup component add llvm-tools-preview`, `nix build
 .#llvm-tools`, or `LLVM_PROFDATA` and `LLVM_COV`).
 
-`--clock-reads` builds `NAME` with symbols (in `target/sim-clock-reads`) and runs it with
-MoosicBox's `switchy_clock_probe` loaded (`LD_PRELOAD` on Linux, `DYLD_INSERT_LIBRARIES` on
-macOS), which counts every real clock read made inside a run, by caller. It lists them
-(`SIMULATOR_CLOCK_READS=fail` fails on any not allowed): the simulators' own reads and
-`foldhash` seeding its hashers are allowed, `SIMULATOR_CLOCK_READS_ALLOW` adds more.
+`--clock-reads` builds `NAME` with symbols (in `target/sim-clock-reads`) and
+runs it with
+MoosicBox's `switchy_clock_probe` loaded (`LD_PRELOAD` on Linux,
+`DYLD_INSERT_LIBRARIES` on
+macOS), which counts every real clock read made inside a run, by caller. It
+lists them
+(`SIMULATOR_CLOCK_READS=fail` fails on any not allowed): the simulators' own
+reads and
+`foldhash` seeding its hashers are allowed, `SIMULATOR_CLOCK_READS_ALLOW` adds
+more.
 
-Cargo runs in this directory, so builds read `.cargo/config.toml`: `getrandom` (uuid, rand's
-OS generator, hasher seeds) draws from the run's seed. Runs are configured through simvar's
+Cargo runs in this directory, so builds read `.cargo/config.toml`: `getrandom`
+(uuid, rand's
+OS generator, hasher seeds) draws from the run's seed. Runs are configured
+through simvar's
 environment:
 
-| Variable | Meaning |
-| --- | --- |
-| `SIMULATOR_RUNS` | Runs (default 1; `forever` until stopped, the default with `--tui` and `--fleet`) |
-| `SIMULATOR_ON_FAILURE` | `stop` or `continue` (the default with `--tui` and `--fleet`) |
-| `SIMULATOR_MAX_PARALLEL` | Runs at once (default: CPUs) |
-| `SIMULATOR_SEED` | The first run's seed (default random) |
-| `SIMULATOR_VERIFY_DETERMINISM` | Replay every run and fail if it observed anything differently (its schedule, processes and terminal output, file tree, random draws, clock): `process` replays it in a fresh, perturbed process (what CI runs), `1` in the same process |
-| `SIMULATOR_DIGEST_BACKTRACE_AT` | Add a backtrace to this observation of a run's digest (a determinism failure names the first one that differs) |
-| `SIMULATOR_SCHEDULE_STRATEGY` | `random`, `pct` or `alternate` (default) |
-| `SIMULATOR_WEAK_MEMORY` | `1`: model weak memory for atomics |
-| `SIMULATOR_SHRINK` | `1`: shrink a failing run's thread schedule |
-| `SIMULATOR_SCHEDULE` | Replay a thread schedule `SIMULATOR_SHRINK` printed |
+| Variable                        | Meaning                                                                                                                                                                                                                                 |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SIMULATOR_RUNS`                | Runs (default 1; `forever` until stopped, the default with `--tui` and `--fleet`)                                                                                                                                                       |
+| `SIMULATOR_ON_FAILURE`          | `stop` or `continue` (the default with `--tui` and `--fleet`)                                                                                                                                                                           |
+| `SIMULATOR_MAX_PARALLEL`        | Runs at once (default: CPUs)                                                                                                                                                                                                            |
+| `SIMULATOR_SEED`                | The first run's seed (default random)                                                                                                                                                                                                   |
+| `SIMULATOR_VERIFY_DETERMINISM`  | Replay every run and fail if it observed anything differently (its schedule, processes and terminal output, file tree, random draws, clock): `process` replays it in a fresh, perturbed process (what CI runs), `1` in the same process |
+| `SIMULATOR_DIGEST_BACKTRACE_AT` | Add a backtrace to this observation of a run's digest (a determinism failure names the first one that differs)                                                                                                                          |
+| `SIMULATOR_SCHEDULE_STRATEGY`   | `random`, `pct` or `alternate` (default)                                                                                                                                                                                                |
+| `SIMULATOR_WEAK_MEMORY`         | `1`: model weak memory for atomics                                                                                                                                                                                                      |
+| `SIMULATOR_SHRINK`              | `1`: shrink a failing run's thread schedule                                                                                                                                                                                             |
+| `SIMULATOR_SCHEDULE`            | Replay a thread schedule `SIMULATOR_SHRINK` printed                                                                                                                                                                                     |
 
 Each simulation documents its own variables and flags. `support` (crate
 `sim_support`) holds what they share: each run's timeline index, events and

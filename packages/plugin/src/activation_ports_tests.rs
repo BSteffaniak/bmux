@@ -1,5 +1,4 @@
 use super::*;
-use bmux_plugin_sdk::definition::ComponentRole;
 use crate::action_dispatch::ActionDispatchError;
 use crate::prompt::{PromptEvent, PromptRequest, PromptResponse, PromptSubmitError, PromptValue};
 use bmux_plugin_runtime::background::BackgroundTasks;
@@ -9,6 +8,7 @@ use bmux_plugin_runtime::rt::services::StreamItem;
 use bmux_plugin_runtime::{
     ActivationScope, InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId,
 };
+use bmux_plugin_sdk::definition::ComponentRole;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn frontend() -> (ActivationScope, PluginCreateContext) {

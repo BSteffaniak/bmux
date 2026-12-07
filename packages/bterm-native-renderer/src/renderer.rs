@@ -1,16 +1,16 @@
 //! Retained presentation projection into physical quads, not a second layout engine.
+use crate::SurfaceTarget;
 use crate::{
     damage::DamageTracker,
     gpu::Gpu,
     images,
     text::{BitmapFormat, RendererGeometry, RendererTypography, TextRasterizer, TextStyle},
 };
+use bmux_frontend_runtime::geometry::PhysicalSize;
 use bmux_tui::{
     presentation::PreparedPresentation,
     style::{Color, Modifier, UnderlineKind},
 };
-use crate::SurfaceTarget;
-use bmux_frontend_runtime::geometry::PhysicalSize;
 use std::collections::HashMap;
 
 #[path = "raster_cache.rs"]

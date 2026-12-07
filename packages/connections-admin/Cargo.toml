@@ -12,12 +12,12 @@ keywords   = ["bmux", "connections"]
 readme     = "README.md"
 
 [dependencies]
-bmux_error = { workspace = true }
-bmux_config = { workspace = true }
-serde       = { workspace = true, features = ["derive"] }
-serde_json  = { workspace = true }
+bmux_config    = { workspace = true }
+bmux_error     = { workspace = true }
+serde          = { workspace = true, features = ["derive"] }
+serde_json     = { workspace = true }
 switchy_digest = { workspace = true }
-switchy_uuid = { workspace = true, features = ["native"] }
+switchy_uuid   = { workspace = true, features = ["native"] }
 
 [features]
 fail-on-warnings = ["bmux_config/fail-on-warnings"]

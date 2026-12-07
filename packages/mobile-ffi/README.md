@@ -17,7 +17,8 @@ Primary exported object:
 
 Binding generation:
 
-The crate ships its own `uniffi-bindgen` binary (`src/bin/uniffi-bindgen.rs`), so
+The crate ships its own `uniffi-bindgen` binary (`src/bin/uniffi-bindgen.rs`),
+so
 the generator's UniFFI version always matches the library's. `apps/android`'s
 `generateUniffiKotlinBindings` task runs it; by hand:
 

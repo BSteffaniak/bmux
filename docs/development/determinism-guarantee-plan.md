@@ -12,8 +12,10 @@ Every simulated run is a pure function of its inputs:
 - the build;
 - for guided or explored runs, the recorded profile or schedule.
 
-Today that holds by convention: code is meant to use switchy's primitives, and a regex scan of
-some crates checks that it does. Phase 20 turns it into a guarantee, in three ways:
+Today that holds by convention: code is meant to use switchy's primitives, and a
+regex scan of
+some crates checks that it does. Phase 20 turns it into a guarantee, in three
+ways:
 
 - **Unreachable:** sources of non-determinism cannot be reached from a simulated run.
 - **Loud:** a source that is reached anyway fails the run, with a pointer to the fix.
@@ -43,19 +45,20 @@ some crates checks that it does. Phase 20 turns it into a guarantee, in three wa
 
 The audit (2026-11-22) found these routes, none of them checked:
 
-| Route | Today | Example |
-| --- | --- | --- |
-| Unscanned bmux crates on the simulated path | 12 of 50 linked bmux crates scanned | `bmux_plugin_sdk`: `Uuid::new_v4` (`host.rs:440`, `callback_execution.rs:567`), real `Instant::now`, process-wide counters; `bmux_ipc`, `bmux_config`, `bmux_perf_telemetry`: real clocks, process-wide statics |
-| Third-party crates | Not scanned at all | `getrandom` 0.2, 0.3 and 0.4, `rand` and `uuid` (OS randomness); `hashbrown` and `indexmap` hashers; `once_cell` statics; `mio` and `nix` (OS calls) |
-| std's `HashMap` and `HashSet` | Banned only in scanned crates | Iteration order follows per-process random keys |
-| tokio primitives re-exported by the simulator | Deterministic only because one thread runs at a time | `Mutex`, `RwLock`, `Semaphore`, `Notify`, `oneshot`, `broadcast`, `CancellationToken` |
-| Process-wide state shared by parallel runs | Unchecked (switchy's own counters are harmless: they preserve relative order and are not hashed) | Caches, registries and buffers in statics |
-| The real environment | Read freely | `std::env::var`; `switchy_pty`'s `vars_os` spawn path |
-| Verification | In-process replay, comparing the schedule, steps, result and hand-recorded values | It misses: different data that does not change the schedule; interference between parallel runs; dependence on addresses or the per-process hash seed |
+| Route                                         | Today                                                                                            | Example                                                                                                                                                                                                         |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unscanned bmux crates on the simulated path   | 12 of 50 linked bmux crates scanned                                                              | `bmux_plugin_sdk`: `Uuid::new_v4` (`host.rs:440`, `callback_execution.rs:567`), real `Instant::now`, process-wide counters; `bmux_ipc`, `bmux_config`, `bmux_perf_telemetry`: real clocks, process-wide statics |
+| Third-party crates                            | Not scanned at all                                                                               | `getrandom` 0.2, 0.3 and 0.4, `rand` and `uuid` (OS randomness); `hashbrown` and `indexmap` hashers; `once_cell` statics; `mio` and `nix` (OS calls)                                                            |
+| std's `HashMap` and `HashSet`                 | Banned only in scanned crates                                                                    | Iteration order follows per-process random keys                                                                                                                                                                 |
+| tokio primitives re-exported by the simulator | Deterministic only because one thread runs at a time                                             | `Mutex`, `RwLock`, `Semaphore`, `Notify`, `oneshot`, `broadcast`, `CancellationToken`                                                                                                                           |
+| Process-wide state shared by parallel runs    | Unchecked (switchy's own counters are harmless: they preserve relative order and are not hashed) | Caches, registries and buffers in statics                                                                                                                                                                       |
+| The real environment                          | Read freely                                                                                      | `std::env::var`; `switchy_pty`'s `vars_os` spawn path                                                                                                                                                           |
+| Verification                                  | In-process replay, comparing the schedule, steps, result and hand-recorded values                | It misses: different data that does not change the schedule; interference between parallel runs; dependence on addresses or the per-process hash seed                                                           |
 
 ## 20.1 Verification against everything a run observed (simvar, switchy)
 
-Measure first: this tells us what leaks today, and catches whatever the other steps miss.
+Measure first: this tells us what leaks today, and catches whatever the other
+steps miss.
 
 - **The run's digest.** Each switchy simulator contributes to a per-run digest automatically,
   through a registration in `switchy_simulation` (no application calls):
@@ -88,7 +91,8 @@ Measure first: this tells us what leaks today, and catches whatever the other st
 
 ## 20.2 One check over the whole simulated dependency graph (switchy tooling)
 
-Replace the per-crate `tests/primitives.rs` scans with one command that covers whatever a
+Replace the per-crate `tests/primitives.rs` scans with one command that covers
+whatever a
 simulation links, automatically.
 
 - **`cargo sim <name> --check`** (backed by a `switchy_cargo` library, which grows out of
@@ -166,8 +170,10 @@ Fail loudly where a source is reached anyway.
 
 ## 20.5 switchy versions of tokio's primitives (switchy_async)
 
-Replace the simulator's re-exports of tokio's `Mutex`, `RwLock`, `Semaphore`, `Notify`,
-`oneshot`, `broadcast` and tokio-util's `CancellationToken` with switchy implementations, as
+Replace the simulator's re-exports of tokio's `Mutex`, `RwLock`, `Semaphore`,
+`Notify`,
+`oneshot`, `broadcast` and tokio-util's `CancellationToken` with switchy
+implementations, as
 `watch`, `mpsc`, `mpmc` and `Barrier` already are:
 
 - They are deterministic by construction (wake order defined, no shards).
@@ -186,8 +192,10 @@ Contract tests run each against tokio's to keep the semantics identical.
 4. **20.4: tripwires.**
 5. **20.5: switchy versions of tokio's primitives.**
 
-Each step lands with tests in MoosicBox, adoption in bmux's simulations, and a page for simvar
-users: "making a crate simulatable", with what the checks require and how to state an
+Each step lands with tests in MoosicBox, adoption in bmux's simulations, and a
+page for simvar
+users: "making a crate simulatable", with what the checks require and how to
+state an
 exemption.
 
 ## Open questions

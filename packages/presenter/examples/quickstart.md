@@ -28,6 +28,7 @@ Pause here to demonstrate navigation and incremental reveals.
 <!-- bmux:end-notes -->
 
 ---
+
 <!-- bmux:slide-id code -->
 
 # Syntax highlighting
@@ -42,6 +43,7 @@ fn main() {
 Code is displayed, not executed.
 
 ---
+
 <!-- bmux:slide-id columns -->
 
 # Side by side
@@ -65,6 +67,7 @@ Code is displayed, not executed.
 <!-- bmux:end-columns -->
 
 ---
+
 <!-- bmux:slide-id finish -->
 
 # Try live reload

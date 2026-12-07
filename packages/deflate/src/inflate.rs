@@ -2,12 +2,12 @@
 
 use std::fmt;
 
+use crate::Format;
 use crate::checksum::{Adler32, Crc32};
 use crate::tables::{
     CODE_LENGTH_ORDER, CODE_LENGTH_SYMBOLS, DIST_BASE, DIST_EXTRA, END_OF_BLOCK,
     FIXED_DIST_LENGTHS, FIXED_LITLEN_LENGTHS, LENGTH_BASE, LENGTH_EXTRA, MAX_CODE_BITS, MAX_MATCH,
 };
-use crate::Format;
 
 /// How much output a caller that recycles its output buffer must keep before the write
 /// position: the farthest a DEFLATE match reaches back.
@@ -407,7 +407,11 @@ impl Inflater {
                     && cmf >> 4 <= 7
                     && (u16::from(cmf) << 8 | u16::from(flg)) % 31 == 0
                     && flg & 0x20 == 0;
-                if valid { Ok(()) } else { Err(InflateError::Header) }
+                if valid {
+                    Ok(())
+                } else {
+                    Err(InflateError::Header)
+                }
             }
             Format::Gzip => {
                 let mut fixed = [0_u8; 10];

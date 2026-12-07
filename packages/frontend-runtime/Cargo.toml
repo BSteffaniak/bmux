@@ -11,10 +11,10 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_error = { workspace = true }
 bmux_attach_layout_protocol = { workspace = true }
 bmux_attach_pipeline        = { workspace = true }
 bmux_client                 = { workspace = true }
+bmux_error                  = { workspace = true }
 bmux_tui                    = { workspace = true }
 switchy_uuid                = { workspace = true }
 

@@ -202,7 +202,8 @@ mod tests {
             .unwrap();
         assert!(selected.gzip);
         let decoded =
-            bmux_deflate::decompress(bmux_deflate::Format::Gzip, selected.bytes, usize::MAX).unwrap();
+            bmux_deflate::decompress(bmux_deflate::Format::Gzip, selected.bytes, usize::MAX)
+                .unwrap();
         assert_eq!(decoded, bytes);
         let cloned = cache.clone();
         assert!(Arc::ptr_eq(

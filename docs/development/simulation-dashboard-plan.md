@@ -301,16 +301,16 @@ domain, for example `simulation/pane-runtime`'s Panes.
 
 ## Phases
 
-| # | Phase | Repo | Acceptance |
-| --- | --- | --- | --- |
-| 17.1 | Application shell on `bmux_tui_runtime`: router, theme, tabs and breadcrumbs, `panel_group` layout, key hints, palette, mouse everywhere; today's views ported as components | bmux | harness tests for navigation, click, drag and wheel; existing dashboard features kept |
-| 17.2 | Harness: unbounded runs, continue on failure, control channel, in-process replay and shrink jobs | MoosicBox | simvar tests; `cargo sim` unchanged without the flags |
-| 17.3 | Store and findings: event store, aggregates, failure grouping, persisted findings, headless reporter | bmux | store unit tests; CI output from the reporter |
-| 17.4 | Fleet view: workers, throughput, outcomes, invariants exercised, coverage, failure groups with auto-reproduce and shrink | bmux | runs for hours at full parallelism with flat memory; failures appear reproduced and shrunk |
-| 17.5 | Run view and progressive detail: index pass, timeline with swimlanes and events, Threads, Invariants, Decisions; row, card and page for each entity | bmux | snapshot tests; drill from Fleet to a decision by mouse alone |
-| 17.6 | Time travel: keyframe replays, scrubbing, step back without re-execution, breakpoint UI, nondeterminism diff | both | seeking back anywhere in a 50 000-decision run within 1 s; replay matches recording |
-| 17.7 | `SimView` and domain views: Kernel and Terminals in `sim_support`; Panes; Local terminal; predicates and coverage shapes | bmux | all three simulations use it; `SimPanel` removed |
-| 17.8 | Polish: motion, light theme, adaptive layouts, remembered layout, performance budget, docs and a screencast-style walkthrough in the README | bmux | performance test; manual review on three terminals (truecolor, 256, 16) |
+| #    | Phase                                                                                                                                                                        | Repo      | Acceptance                                                                                 |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------ |
+| 17.1 | Application shell on `bmux_tui_runtime`: router, theme, tabs and breadcrumbs, `panel_group` layout, key hints, palette, mouse everywhere; today's views ported as components | bmux      | harness tests for navigation, click, drag and wheel; existing dashboard features kept      |
+| 17.2 | Harness: unbounded runs, continue on failure, control channel, in-process replay and shrink jobs                                                                             | MoosicBox | simvar tests; `cargo sim` unchanged without the flags                                      |
+| 17.3 | Store and findings: event store, aggregates, failure grouping, persisted findings, headless reporter                                                                         | bmux      | store unit tests; CI output from the reporter                                              |
+| 17.4 | Fleet view: workers, throughput, outcomes, invariants exercised, coverage, failure groups with auto-reproduce and shrink                                                     | bmux      | runs for hours at full parallelism with flat memory; failures appear reproduced and shrunk |
+| 17.5 | Run view and progressive detail: index pass, timeline with swimlanes and events, Threads, Invariants, Decisions; row, card and page for each entity                          | bmux      | snapshot tests; drill from Fleet to a decision by mouse alone                              |
+| 17.6 | Time travel: keyframe replays, scrubbing, step back without re-execution, breakpoint UI, nondeterminism diff                                                                 | both      | seeking back anywhere in a 50 000-decision run within 1 s; replay matches recording        |
+| 17.7 | `SimView` and domain views: Kernel and Terminals in `sim_support`; Panes; Local terminal; predicates and coverage shapes                                                     | bmux      | all three simulations use it; `SimPanel` removed                                           |
+| 17.8 | Polish: motion, light theme, adaptive layouts, remembered layout, performance budget, docs and a screencast-style walkthrough in the README                                  | bmux      | performance test; manual review on three terminals (truecolor, 256, 16)                    |
 
 17.1 and 17.2 can proceed in parallel, as can 17.3 and the early part of
 17.5. Each phase ships a usable dashboard; the old one is removed in 17.1.

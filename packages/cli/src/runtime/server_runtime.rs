@@ -36,7 +36,8 @@ pub(super) async fn fetch_server_status(
 
     match connect {
         Ok(Ok(mut client)) => {
-            match switchy_async::time::timeout(SERVER_STATUS_TIMEOUT, client.server_status()).await {
+            match switchy_async::time::timeout(SERVER_STATUS_TIMEOUT, client.server_status()).await
+            {
                 Ok(Ok(status)) => Ok(Some(status)),
                 Ok(Err(error)) => {
                     switchy_log::debug!(%error, "server status request failed");
@@ -89,7 +90,8 @@ pub(super) async fn wait_until_server_stopped(
     target: &crate::connection::StopTarget,
 ) -> Result<bool> {
     loop {
-        match switchy_async::time::timeout_at(deadline, target.connect("bmux-cli-stop-check")).await {
+        match switchy_async::time::timeout_at(deadline, target.connect("bmux-cli-stop-check")).await
+        {
             Ok(Err(_)) => return Ok(true),
             Err(_) => return Ok(false),
             Ok(Ok(_)) => {}
@@ -97,8 +99,10 @@ pub(super) async fn wait_until_server_stopped(
         if switchy_async::time::Instant::now() >= deadline {
             return Ok(false);
         }
-        switchy_async::time::sleep_until(deadline.min(switchy_async::time::Instant::now() + SERVER_POLL_INTERVAL))
-            .await;
+        switchy_async::time::sleep_until(
+            deadline.min(switchy_async::time::Instant::now() + SERVER_POLL_INTERVAL),
+        )
+        .await;
     }
 }
 
@@ -330,7 +334,10 @@ impl ProcessObservation {
     #[cfg(test)]
     pub(super) async fn wait(&self, deadline: switchy_async::time::Instant) -> Result<bool> {
         loop {
-            match process_wait_decision(self.exited()?, switchy_async::time::Instant::now() >= deadline) {
+            match process_wait_decision(
+                self.exited()?,
+                switchy_async::time::Instant::now() >= deadline,
+            ) {
                 ProcessWaitDecision::Exited => return Ok(true),
                 ProcessWaitDecision::TimedOut => return Ok(false),
                 ProcessWaitDecision::Wait => {}

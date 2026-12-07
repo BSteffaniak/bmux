@@ -12,10 +12,10 @@ version     = { workspace = true }
 
 [dependencies]
 # Encodes contribution data into manifest extension payloads.
-bmux_codec = { workspace = true }
-bmux_toml  = { workspace = true }
-serde      = { workspace = true, features = ["derive", "std"] }
-switchy_digest = { workspace = true }
+bmux_codec           = { workspace = true }
+bmux_toml            = { workspace = true }
+serde                = { workspace = true, features = ["derive", "std"] }
+switchy_digest       = { workspace = true }
 switchy_error_derive = { workspace = true }
 
 [dev-dependencies]

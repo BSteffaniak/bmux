@@ -11,9 +11,9 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_toml = { workspace = true }
-serde     = { workspace = true, features = ["derive"] }
-switchy   = { workspace = true, features = ["fs-native-directories"] }
+bmux_toml            = { workspace = true }
+serde                = { workspace = true, features = ["derive"] }
+switchy              = { workspace = true, features = ["fs-native-directories"] }
 switchy_error_derive = { workspace = true }
 
 [dev-dependencies]
@@ -24,5 +24,5 @@ fail-on-warnings = []
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-runs = false
 reason = "Install manifests for multi-version installs; nothing of it is even linked into a simulation binary."
+runs   = false

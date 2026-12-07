@@ -1,8 +1,10 @@
 # bmux_plugin_ui
 
 Declarative UI for bmux plugins. A plugin implements `PluginUi` (a `view` of its
-state and an `update` for its messages); the runtime publishes only what changed,
-routes input to the element it lands on, has the host paint hover, press and focus
+state and an `update` for its messages); the runtime publishes only what
+changed,
+routes input to the element it lands on, has the host paint hover, press and
+focus
 styles and tooltips, and makes every piece of text copyable.
 
 ```rust

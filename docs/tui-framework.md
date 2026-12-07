@@ -256,7 +256,8 @@ traversal treats it as one target); bytes painted on no row (separators,
 whitespace consumed by wrapping or trimming) register nothing, and nor do
 rows outside the paint clip. Spans are kept sorted, so each painted row finds
 its spans by binary search (overlap is allowed, but a span enclosing many
-others makes the rows it covers visit them). A block without span hits paints and revises
+others makes the rows it covers visit them). A block without span hits paints
+and revises
 exactly as before.
 
 Clicks and drags over selectable content are separated by

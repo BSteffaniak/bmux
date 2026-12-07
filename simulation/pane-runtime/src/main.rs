@@ -13,7 +13,7 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
-use pane_runtime::{PaneRuntimeBootstrap, explore, guide, telemetry};
+use pane_runtime::{explore, guide, telemetry, PaneRuntimeBootstrap};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -52,7 +52,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     if guide::tracking() {
         let (corpus, outcomes) = guide::progress();
-        let mode = if guide::enabled() { "guided" } else { "unguided" };
+        let mode = if guide::enabled() {
+            "guided"
+        } else {
+            "unguided"
+        };
         eprintln!("{mode}: {outcomes} distinct outcomes ({corpus} profiles kept)");
     }
     result

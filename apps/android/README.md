@@ -21,21 +21,27 @@ panes, sidebar, tab bar, palette, prompts) over the paired host's connection and
 draws it with bterm's wgpu renderer into a `SurfaceView`
 (`docs/mobile-adr-0002-native-attach.md`). The keyboard, IME, gestures (tap to
 click or focus a pane, drag to scroll, long-press and drag to select: lifting
-copies to the Android clipboard) and an extra-keys row (Esc, sticky Ctrl and Alt,
+copies to the Android clipboard) and an extra-keys row (Esc, sticky Ctrl and
+Alt,
 Tab, Paste, arrows) are native. Pinching zooms the text; each host remembers its
-size. The ☰ drawer lists the host's tabs (tap one to switch this view to it) and
-runs pane actions (new tab, split, zoom, close) in this view, as keybindings do. A
+size. The ☰ drawer lists the host's tabs (tap one to switch this view to it)
+and
+runs pane actions (new tab, split, zoom, close) in this view, as keybindings do.
+A
 lost connection (airplane mode, a network change) reconnects to the same session
 by itself; the terminal says so meanwhile.
 
-Links: a program's hyperlinks (OSC 8, as `ls --hyperlink` or `gh` print them) open
+Links: a program's hyperlinks (OSC 8, as `ls --hyperlink` or `gh` print them)
+open
 in the browser or mail app when tapped; other schemes are ignored.
 
 Agents: "Watch agents" on a host card keeps a foreground service watching that
 host's coding agents (`bmux agents`). An agent that needs you (blocked on a
 question or an approval) or finished its work becomes a notification; tapping it
-opens the host's terminal on that agent's session. A selection that starts at the screen's left
-edge is taken by Android's back gesture; start it from the other end. Opening a session only watches it at the size
+opens the host's terminal on that agent's session. A selection that starts at
+the screen's left
+edge is taken by Android's back gesture; start it from the other end. Opening a
+session only watches it at the size
 another terminal gave it; typing on the phone sizes it to the phone
 (`docs/viewport-sizing.md`).
 
@@ -84,16 +90,19 @@ scripts/android.sh host start --lan  # a host the phone reaches (LAN, plus the r
 scripts/android.sh host bmux remote pair
 ```
 
-Scan the first QR code with the phone's camera and install the APK (allow installs
+Scan the first QR code with the phone's camera and install the APK (allow
+installs
 from the browser when Android asks). Then scan the pairing QR code that
-`remote pair` prints: the app opens with the link filled in. Tap Pair, compare the
+`remote pair` prints: the app opens with the link filled in. Tap Pair, compare
+the
 phrases and approve on the host. The download port (8000 by default,
 `ANDROID_SHARE_PORT`) must be open in the machine's firewall.
 
 That APK is the debug app, "bmux debug" (`io.bmux.android.debug`), signed with
 this machine's debug key, so later `share` builds install over it.
 
-The release app, "bmux" (`io.bmux.android`), is signed with the project's release
+The release app, "bmux" (`io.bmux.android`), is signed with the project's
+release
 key. It installs beside the debug app, and only builds signed with that same key
 can update it, so the key must never be lost. GitHub keeps a copy as the
 `BMUX_ANDROID_KEYSTORE_BASE64` and `BMUX_ANDROID_KEYSTORE_PASSWORD` secrets, but

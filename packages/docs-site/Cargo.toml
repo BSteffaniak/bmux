@@ -50,9 +50,9 @@ tracing-subscriber = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-log      = { workspace = true }
+log        = { workspace = true }
 switchy_fs = { workspace = true, features = ["std"] }
-tracing  = { workspace = true, features = ["std"] }
+tracing    = { workspace = true, features = ["std"] }
 
 [features]
 default          = ["actix", "html", "vanilla-js", "assets", "static-routes"]

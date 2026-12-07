@@ -374,8 +374,7 @@ mod resize_cancellation_tests {
             color: crate::png::ColorType::Rgba,
             sixteen_bit: true,
         };
-        let bytes =
-            crate::png::encode(7, 3, layout, &data, crate::png::Compression::Fast).unwrap();
+        let bytes = crate::png::encode(7, 3, layout, &data, crate::png::Compression::Fast).unwrap();
         assert_eq!(
             lanczos3_png16(&bytes, (7, 3), (4, 2), 65536).unwrap().rgba,
             [

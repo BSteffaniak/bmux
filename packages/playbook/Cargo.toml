@@ -11,8 +11,6 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_toml = { workspace = true }
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 ab_glyph = { workspace = true, optional = true }
 bmux_appearance = { workspace = true, optional = true }
 bmux_attach_layout_protocol = { workspace = true, optional = true }
@@ -23,8 +21,8 @@ bmux_client = { workspace = true, optional = true }
 bmux_clients_plugin_api = { workspace = true, optional = true }
 bmux_config = { workspace = true, optional = true }
 bmux_context_state = { workspace = true, optional = true }
-bmux_fonts = { workspace = true, optional = true }
 bmux_contexts_plugin_api = { workspace = true, optional = true }
+bmux_fonts = { workspace = true, optional = true }
 bmux_ipc = { workspace = true, optional = true }
 bmux_keybind = { workspace = true, optional = true }
 bmux_keyboard = { workspace = true, optional = true }
@@ -40,6 +38,7 @@ bmux_sessions_plugin_api = { workspace = true, optional = true }
 bmux_tabs_plugin_api = { workspace = true, optional = true }
 bmux_terminal = { workspace = true, optional = true }
 bmux_terminal_grid = { workspace = true, optional = true }
+bmux_toml = { workspace = true }
 clap = { workspace = true, optional = true, features = [
     "derive",
     "error-context",
@@ -50,16 +49,28 @@ clap = { workspace = true, optional = true, features = [
 ] }
 fontdb = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 switchy_regex = { workspace = true, optional = true }
 
 bmux_unicode_segmentation = { workspace = true, optional = true }
 
-bmux_error = { workspace = true }
-libc    = { workspace = true }
-serde   = { workspace = true, features = ["derive", "std"] }
+bmux_error     = { workspace = true }
+libc           = { workspace = true }
+serde          = { workspace = true, features = ["derive", "std"] }
 switchy_digest = { workspace = true }
-switchy_log = { workspace = true }
-switchy_uuid = { workspace = true, features = ["native", "serde"] }
+switchy_log    = { workspace = true }
+switchy_uuid   = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]
 switchy_fs = { workspace = true, features = ["std"] }

@@ -63,7 +63,8 @@ holds; the palette lists them). Playing stops at breakpoints too.
 
 ## Everywhere
 
-Everything responds to the pointer: click to select and show a card, click again to open, and scroll the
+Everything responds to the pointer: click to select and show a card, click again
+to open, and scroll the
 list under the pointer. `:` or `ctrl+k` opens a fuzzy command palette
 (`goto N`, `back N`, `parallel N`, …), `esc` goes back, `t` switches between
 dark and light, and `?` shows every key.

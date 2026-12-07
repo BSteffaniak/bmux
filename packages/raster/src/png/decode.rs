@@ -276,7 +276,9 @@ impl<'a> Decoder<'a> {
                         return Err(Error::Format("duplicate PLTE"));
                     }
                 }
-                b"tRNS" if trns.is_none() => trns = transparency_chunk(&header, chunk.data, palette),
+                b"tRNS" if trns.is_none() => {
+                    trns = transparency_chunk(&header, chunk.data, palette)
+                }
                 b"fcTL" => {
                     frame_control(&header, chunk.data, frame_controls)?;
                     frame_controls += 1;
@@ -334,7 +336,11 @@ impl<'a> Decoder<'a> {
     ///
     /// # Errors
     /// Fails for corrupt image data, or with [`Error::Cancelled`].
-    pub fn decode_into(&self, out: &mut [u8], cancelled: impl FnMut() -> bool) -> Result<(), Error> {
+    pub fn decode_into(
+        &self,
+        out: &mut [u8],
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<(), Error> {
         self.decode_rows(out, None, cancelled)
     }
 
@@ -351,7 +357,13 @@ impl<'a> Decoder<'a> {
             return Err(Error::Limits("sixteen-bit samples do not fit RGBA8"));
         }
         let color = self.layout.color;
-        self.decode_rows(out, Some((4, &move |native: &[u8], rgba: &mut [u8]| to_rgba8(color, native, rgba))), cancelled)
+        self.decode_rows(
+            out,
+            Some((4, &move |native: &[u8], rgba: &mut [u8]| {
+                to_rgba8(color, native, rgba)
+            })),
+            cancelled,
+        )
     }
 
     /// Decode rows into `out`: native samples, or converted to `(bytes per pixel,
@@ -379,7 +391,11 @@ impl<'a> Decoder<'a> {
             .map(|pass| {
                 let width = pass.count(h.width as usize, pass.x0, pass.dx);
                 let height = pass.count(h.height as usize, pass.y0, pass.dy);
-                if width == 0 { 0 } else { ((width * raw_bits).div_ceil(8) + 1) * height }
+                if width == 0 {
+                    0
+                } else {
+                    ((width * raw_bits).div_ceil(8) + 1) * height
+                }
             })
             .sum();
         let mut rows = Rows::new(&image_data, total);
@@ -445,7 +461,11 @@ impl<'a> Decoder<'a> {
                     }
                 }
                 if !whole_row {
-                    let pixels = if convert.is_some() { &converted } else { &native };
+                    let pixels = if convert.is_some() {
+                        &converted
+                    } else {
+                        &native
+                    };
                     for (x, sample) in pixels.chunks_exact(pixel).enumerate() {
                         let at = (pass.x0 + x * pass.dx) * pixel;
                         row[at..at + pixel].copy_from_slice(sample);
@@ -491,7 +511,9 @@ fn read_header(bytes: &[u8]) -> Result<Header, Error> {
         bytes,
         pos: SIGNATURE.len(),
     };
-    let (len, kind) = chunks.peek_header().ok_or(Error::Format("truncated header"))?;
+    let (len, kind) = chunks
+        .peek_header()
+        .ok_or(Error::Format("truncated header"))?;
     if &kind != b"IHDR" {
         return Err(Error::Format("first chunk is not IHDR"));
     }
@@ -530,7 +552,6 @@ fn read_header(bytes: &[u8]) -> Result<Header, Error> {
     })
 }
 
-
 /// A usable tRNS chunk (others are ignored, as for any malformed ancillary chunk).
 fn transparency_chunk<'a>(
     header: &Header,
@@ -566,8 +587,16 @@ fn frame_control(header: &Header, data: &[u8], expected_sequence: u32) -> Result
     if data[24] > 2 || data[25] > 1 {
         return Err(Error::Format("invalid animation frame operation"));
     }
-    if width == 0 || height == 0 || x != 0 || y != 0 || width != header.width || height != header.height {
-        return Err(Error::Format("default image frame bounds differ from the image"));
+    if width == 0
+        || height == 0
+        || x != 0
+        || y != 0
+        || width != header.width
+        || height != header.height
+    {
+        return Err(Error::Format(
+            "default image frame bounds differ from the image",
+        ));
     }
     Ok(())
 }
@@ -609,13 +638,20 @@ fn row_bytes(layout: Layout, width: u32) -> Option<u64> {
 /// palette has; unused indices are opaque black.
 fn rgba_palette(palette: &[u8], trns: Option<&[u8]>) -> Result<[[u8; 4]; 256], Error> {
     if !palette.len().is_multiple_of(3) {
-        return Err(Error::Format("palette length is not a whole number of entries"));
+        return Err(Error::Format(
+            "palette length is not a whole number of entries",
+        ));
     }
     let entries = palette.len() / 3;
     let alphas = trns.filter(|t| t.len() <= entries).unwrap_or(&[]);
     let mut rgba = [[0, 0, 0, 0xff]; 256];
     for (i, rgb) in palette.as_chunks::<3>().0.iter().enumerate() {
-        rgba[i] = [rgb[0], rgb[1], rgb[2], alphas.get(i).copied().unwrap_or(0xff)];
+        rgba[i] = [
+            rgb[0],
+            rgb[1],
+            rgb[2],
+            alphas.get(i).copied().unwrap_or(0xff),
+        ];
     }
     Ok(rgba)
 }
@@ -726,20 +762,60 @@ impl Pass {
 }
 
 const ADAM7: [Pass; 7] = [
-    Pass { x0: 0, y0: 0, dx: 8, dy: 8 },
-    Pass { x0: 4, y0: 0, dx: 8, dy: 8 },
-    Pass { x0: 0, y0: 4, dx: 4, dy: 8 },
-    Pass { x0: 2, y0: 0, dx: 4, dy: 4 },
-    Pass { x0: 0, y0: 2, dx: 2, dy: 4 },
-    Pass { x0: 1, y0: 0, dx: 2, dy: 2 },
-    Pass { x0: 0, y0: 1, dx: 1, dy: 2 },
+    Pass {
+        x0: 0,
+        y0: 0,
+        dx: 8,
+        dy: 8,
+    },
+    Pass {
+        x0: 4,
+        y0: 0,
+        dx: 8,
+        dy: 8,
+    },
+    Pass {
+        x0: 0,
+        y0: 4,
+        dx: 4,
+        dy: 8,
+    },
+    Pass {
+        x0: 2,
+        y0: 0,
+        dx: 4,
+        dy: 4,
+    },
+    Pass {
+        x0: 0,
+        y0: 2,
+        dx: 2,
+        dy: 4,
+    },
+    Pass {
+        x0: 1,
+        y0: 0,
+        dx: 2,
+        dy: 2,
+    },
+    Pass {
+        x0: 0,
+        y0: 1,
+        dx: 1,
+        dy: 2,
+    },
 ];
 
 fn passes(interlaced: bool) -> &'static [Pass] {
     if interlaced {
         &ADAM7
     } else {
-        &[Pass { x0: 0, y0: 0, dx: 1, dy: 1 }]
+        &[Pass {
+            x0: 0,
+            y0: 0,
+            dx: 1,
+            dy: 1,
+        }]
     }
 }
 
@@ -753,9 +829,15 @@ enum Transform<'p> {
         alpha: bool,
     },
     /// Gray of fewer than 8 bits scaled to 8, with alpha if a key is given.
-    LowGray { depth: u8, key: Option<u8> },
+    LowGray {
+        depth: u8,
+        key: Option<u8>,
+    },
     /// Gray or RGB with an alpha channel (of the sample size) from a transparency key.
-    Key { alpha_bytes: usize, key: &'p [u8] },
+    Key {
+        alpha_bytes: usize,
+        key: &'p [u8],
+    },
 }
 
 /// The `width` samples of `depth` bits packed in `row`, most significant first.
@@ -772,14 +854,20 @@ impl Transform<'_> {
     fn apply(&self, row: &[u8], out: &mut [u8], width: usize) {
         match *self {
             Self::Copy => out.copy_from_slice(row),
-            Self::Palette { depth, palette, alpha } => {
+            Self::Palette {
+                depth,
+                palette,
+                alpha,
+            } => {
                 let channels = if alpha { 4 } else { 3 };
                 if depth == 8 {
                     for (&index, pixel) in row.iter().zip(out.chunks_exact_mut(channels)) {
                         pixel.copy_from_slice(&palette[usize::from(index)][..channels]);
                     }
                 } else {
-                    for (index, pixel) in unpacked(row, depth, width).zip(out.chunks_exact_mut(channels)) {
+                    for (index, pixel) in
+                        unpacked(row, depth, width).zip(out.chunks_exact_mut(channels))
+                    {
                         pixel.copy_from_slice(&palette[usize::from(index)][..channels]);
                     }
                 }
@@ -793,7 +881,9 @@ impl Transform<'_> {
                         }
                     }
                     Some(key) => {
-                        for (value, pixel) in unpacked(row, depth, width).zip(out.as_chunks_mut::<2>().0) {
+                        for (value, pixel) in
+                            unpacked(row, depth, width).zip(out.as_chunks_mut::<2>().0)
+                        {
                             pixel[0] = value * scale;
                             pixel[1] = if value == key { 0 } else { 0xff };
                         }
@@ -819,12 +909,22 @@ fn to_rgba8(color: ColorType, native: &[u8], rgba: &mut [u8]) {
     match color {
         ColorType::Rgba => rgba.copy_from_slice(native),
         ColorType::Rgb => {
-            for (from, to) in native.as_chunks::<3>().0.iter().zip(rgba.as_chunks_mut::<4>().0) {
+            for (from, to) in native
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(rgba.as_chunks_mut::<4>().0)
+            {
                 *to = [from[0], from[1], from[2], 0xff];
             }
         }
         ColorType::GrayAlpha => {
-            for (from, to) in native.as_chunks::<2>().0.iter().zip(rgba.as_chunks_mut::<4>().0) {
+            for (from, to) in native
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(rgba.as_chunks_mut::<4>().0)
+            {
                 *to = [from[0], from[0], from[0], from[1]];
             }
         }

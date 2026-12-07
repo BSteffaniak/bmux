@@ -11,18 +11,18 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_color          = { workspace = true }
-bmux_keyboard       = { workspace = true }
-bmux_tui            = { workspace = true, features = ["terminal-io"] }
+bmux_color = { workspace = true }
+bmux_keyboard = { workspace = true }
+bmux_tui = { workspace = true, features = ["terminal-io"] }
 bmux_tui_components = { workspace = true, features = [
     "key-hint-bar",
     "pane",
     "progress-bar",
     "sparkline",
 ] }
-serde               = { workspace = true, features = ["derive"] }
-serde_json          = { workspace = true }
-simvar_observer     = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+simvar_observer = { workspace = true }
 
 [features]
 default = []
@@ -37,5 +37,5 @@ fail-on-warnings = [
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-runs = false
 reason = "The simulation dashboard: it watches runs from outside them."
+runs   = false

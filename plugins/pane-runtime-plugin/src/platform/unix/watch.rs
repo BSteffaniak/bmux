@@ -200,7 +200,9 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn watched(command: &mut std::process::Command) -> (std::process::Child, std::sync::mpsc::Receiver<()>) {
+    fn watched(
+        command: &mut std::process::Command,
+    ) -> (std::process::Child, std::sync::mpsc::Receiver<()>) {
         let child = command.spawn().unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
         let sender = std::sync::Mutex::new(sender);

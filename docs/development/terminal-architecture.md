@@ -1,13 +1,17 @@
 # Terminal pipeline architecture
 
-The design the terminal pipeline is moving to: pane output parsed once, clients kept current by
-structured damage instead of re-parsing bytes, rendering driven by what changed, and one plugin
-model over all of it. This document is the plan and the record of why; each phase lands as its
+The design the terminal pipeline is moving to: pane output parsed once, clients
+kept current by
+structured damage instead of re-parsing bytes, rendering driven by what changed,
+and one plugin
+model over all of it. This document is the plan and the record of why; each
+phase lands as its
 own measured commits (see [render-performance.md](render-performance.md) for the gates).
 
 ## Why: where the time goes today
 
-Profiles of a full repaint at 420×90 (37,800 cells), from `scripts/perf-render.py work`:
+Profiles of a full repaint at 420×90 (37,800 cells), from
+`scripts/perf-render.py work`:
 
 - **The server scans each PTY byte about seven times.** The grid's parser, the image interceptor,
   the shell metadata filter, the protocol reply engine, the mode tracker, and the fan-out
@@ -28,8 +32,10 @@ Profiles of a full repaint at 420×90 (37,800 cells), from `scripts/perf-render.
   compositor plan is rebuilt every frame, and plugin state such as a decoration scene is relayed
   as full JSON on every change, including animation ticks.
 
-tmux and zellij parse once on the server and send each client only the resulting screen changes;
-Alacritty, WezTerm and Ghostty parse once and draw from the grid. That is the shape to reach,
+tmux and zellij parse once on the server and send each client only the resulting
+screen changes;
+Alacritty, WezTerm and Ghostty parse once and draw from the grid. That is the
+shape to reach,
 without giving up client-side composition and plugins.
 
 ## Invariants
@@ -59,8 +65,10 @@ PTY ─▶ pane engine (server, one pass) ─▶ grid + damage log ─▶ frame 
 
 ### 1. Pane engine: one pass per byte
 
-One parser per pane drives the grid and a set of observers. The grid's parser already
-recognizes every sequence; observers are dispatched from it by interest, so a pane pays only for
+One parser per pane drives the grid and a set of observers. The grid's parser
+already
+recognizes every sequence; observers are dispatched from it by interest, so a
+pane pays only for
 what is registered.
 
 - **Core transforms and observers**, statically dispatched (the same unit model plugins use,
@@ -100,8 +108,10 @@ what is registered.
 
 ### 3. Client replica
 
-A replica crate holds a pane's rows, palette and terminal state, applies frames by copying rows,
-and exposes damage to the renderer. It has no parser. The CLI attach client, mobile, the cluster
+A replica crate holds a pane's rows, palette and terminal state, applies frames
+by copying rows,
+and exposes damage to the renderer. It has no parser. The CLI attach client,
+mobile, the cluster
 client and playbook use it; the client's protocol tracker is deleted.
 
 ### 4. Rendering from damage
@@ -115,12 +125,15 @@ client and playbook use it; the client's protocol tracker is deleted.
 
 ### 5. Compact cells
 
-A 16-byte cell (code point or grapheme-table index, style id, width and flags) halves memory
-traffic and makes writing a cell one store. Last, because every earlier phase touches cells.
+A 16-byte cell (code point or grapheme-table index, style id, width and flags)
+halves memory
+traffic and makes writing a cell one store. Last, because every earlier phase
+touches cells.
 
 ## Plugin model
 
-One model, pay for what you use, typed events instead of bytes, retained output instead of
+One model, pay for what you use, typed events instead of bytes, retained output
+instead of
 polling. It is built on the same pass and the same damage as the core.
 
 - **Pane observation by interest.** A plugin declares what it wants from a pane: specific OSC
@@ -184,9 +197,12 @@ Each phase is independently shippable, measured, and keeps every invariant.
 
 ## Cluster replication: frames, pushed
 
-Cluster panes used to replicate as raw bytes polled every 25 ms per pane (each poll a
-linearizable read plus peer-authentication round trips), repaired with whole-grid JSON
-snapshots, and parsed twice on the viewing node; the layout was polled every 100 ms. The cluster
+Cluster panes used to replicate as raw bytes polled every 25 ms per pane (each
+poll a
+linearizable read plus peer-authentication round trips), repaired with
+whole-grid JSON
+snapshots, and parsed twice on the viewing node; the layout was polled every 100
+ms. The cluster
 has no users yet, so its protocol is replaced, not kept alongside:
 
 - **Frames end to end.** Attach providers hand the renderer frames (`AttachProviderChange`
@@ -260,27 +276,41 @@ Done (each a measured commit; see [render-performance.md](render-performance.md)
   advances its offsets, and a returning reader resynchronizes from a snapshot. Frames take their
   synchronized-update state from the grid.
 
-Changed from the plan: the image and shell-metadata scanners are folded in after every client
-reads frames, since until then their only other job is producing the filtered byte stream clients
-parsed. Rendering from damage comes before cluster replication, since rendering is now the
+Changed from the plan: the image and shell-metadata scanners are folded in after
+every client
+reads frames, since until then their only other job is producing the filtered
+byte stream clients
+parsed. Rendering from damage comes before cluster replication, since rendering
+is now the
 client's largest cost.
 
-Output filters change what panes display (grids, and so frames), not the raw output stream:
-recording records what the program wrote, and the playbook, which still reads raw bytes for its
-display track and `pane_output` events, sees what was written. Filters keep, drop or replace whole
+Output filters change what panes display (grids, and so frames), not the raw
+output stream:
+recording records what the program wrote, and the playbook, which still reads
+raw bytes for its
+display track and `pane_output` events, sees what was written. Filters keep,
+drop or replace whole
 sequences; text runs are not filtered (see below).
 
-The playbook stays on raw bytes: its display track and `pane_output` events are defined as what
-the program wrote, and with the buffer retaining only for readers, it costs nothing unless a
+The playbook stays on raw bytes: its display track and `pane_output` events are
+defined as what
+the program wrote, and with the buffer retaining only for readers, it costs
+nothing unless a
 playbook runs.
 
-Compact cells (phase 5), as far as measured gains justified: grid cells 24 bytes (from 32),
-compositor symbols 16 (from 24), both without `unsafe` or API changes. A 12-byte `Copy` cell with
-a per-grid grapheme table was measured: dropping the per-write drop check, its main saving, takes
-full-repaint apply 3.9% and read 1.5% lower, for about 285 `text()` call sites moved; not done.
+Compact cells (phase 5), as far as measured gains justified: grid cells 24 bytes
+(from 32),
+compositor symbols 16 (from 24), both without `unsafe` or API changes. A 12-byte
+`Copy` cell with
+a per-grid grapheme table was measured: dropping the per-write drop check, its
+main saving, takes
+full-repaint apply 3.9% and read 1.5% lower, for about 285 `text()` call sites
+moved; not done.
 
-One status model: the host-declared `status-item` extension point (never declared by the
-server) is gone; status-line segments go through the tab bar's `status-items` service.
+One status model: the host-declared `status-item` extension point (never
+declared by the
+server) is gone; status-line segments go through the tab bar's `status-items`
+service.
 
 Deferred, each until something needs it (measured, not assumed):
 
@@ -288,43 +318,79 @@ Deferred, each until something needs it (measured, not assumed):
   redaction and restyling are done where the attach client paints rows instead (pane text rules).
 - Shell metadata on the grid's parse: its scan is now about 0.6% of the reader.
 
-Retained layers cost nothing when unchanged: the attach client samples a layer again only when
-its extension's revision, the surface rect or the render context changed, and the renderer skips
-converting and diffing a scene it already emitted (`AttachRenderExtension::render_layer_revision`
-states the contract). Extensions render only through retained scenes: the damage, operation,
-item and before-content-cell callbacks and their host fallbacks are gone, so every layer is
-planned one way (diff, content replay, commit), and before-content intent lands under the pane's
-content from the scene's items. Remaining: the per-frame planning bookkeeping around each
+Retained layers cost nothing when unchanged: the attach client samples a layer
+again only when
+its extension's revision, the surface rect or the render context changed, and
+the renderer skips
+converting and diffing a scene it already emitted
+(`AttachRenderExtension::render_layer_revision`
+states the contract). Extensions render only through retained scenes: the
+damage, operation,
+item and before-content-cell callbacks and their host fallbacks are gone, so
+every layer is
+planned one way (diff, content replay, commit), and before-content intent lands
+under the pane's
+content from the scene's items. Remaining: the per-frame planning bookkeeping
+around each
 extension layer (string cache keys, plan structures).
 
-One paint vocabulary from extension to terminal: a retained scene item is a keyed, z-ordered
-`RenderLayerItem` (a `RenderOp` or a terminal graphic), the same type the renderer paints, so the
-host keeps no parallel item kinds and converts nothing between planning and painting; item
-fingerprints hash the item itself. Scene-protocol paint commands stay as what they are, the
-authoring contract themes and scripts write (`bmux.scene`): gradients, capability-gated semantic
-borders and occlusion are lowered once, per attached terminal's capabilities, by the decoration
-renderer into those items. The unused terminal-ANSI executor for paint commands is gone.
+One paint vocabulary from extension to terminal: a retained scene item is a
+keyed, z-ordered
+`RenderLayerItem` (a `RenderOp` or a terminal graphic), the same type the
+renderer paints, so the
+host keeps no parallel item kinds and converts nothing between planning and
+painting; item
+fingerprints hash the item itself. Scene-protocol paint commands stay as what
+they are, the
+authoring contract themes and scripts write (`bmux.scene`): gradients,
+capability-gated semantic
+borders and occlusion are lowered once, per attached terminal's capabilities, by
+the decoration
+renderer into those items. The unused terminal-ANSI executor for paint commands
+is gone.
 
-Decoration scenes travel as deltas. A decoration view keeps, per connection, the scene it last
-sent and the latest one, and pushes the difference (changed and removed surfaces, scene-wide
-fields) through the host's pull delivery when it can send: nothing is queued, and a slow
-connection is sent the changes up to the latest scene once. The first push to a connection, and
-the first of a new view lifetime, is the whole scene; reading the scene does not push. The attach
-client applies deltas to a replica whose surfaces are shared pointers, so the renderer re-derives
-only the surfaces a delta carried. A delta that does not apply (the revisions held and sent are
-tracked on both ends, so this would be a defect) makes the client read the whole scene again.
+Decoration scenes travel as deltas. A decoration view keeps, per connection, the
+scene it last
+sent and the latest one, and pushes the difference (changed and removed
+surfaces, scene-wide
+fields) through the host's pull delivery when it can send: nothing is queued,
+and a slow
+connection is sent the changes up to the latest scene once. The first push to a
+connection, and
+the first of a new view lifetime, is the whole scene; reading the scene does not
+push. The attach
+client applies deltas to a replica whose surfaces are shared pointers, so the
+renderer re-derives
+only the surfaces a delta carried. A delta that does not apply (the revisions
+held and sent are
+tracked on both ends, so this would be a defect) makes the client read the whole
+scene again.
 
-Pane text rules redact or restyle pane text where the attach client paints it. A render extension
-answers `AttachRenderExtension::pane_text_rules` with compiled rules (literal or regular
-expression; a one-column mask and/or a style), sampled with the rest of its intent. The row
-painter applies them to each row it paints from the client's replica: a row is matched only when
-it is painted (rows the frame skips cost nothing, and with no rules nothing is matched at all),
-and matched columns are painted over in the same frame, before the frame is compared with the
-host's, so masked text is never written to the host terminal. That is why this lives in the
-row painter rather than in a render layer (a layer over the content would write the text first,
-then cover it) or in the PTY reader (the server's grid, recordings and other clients keep the
-real text; redaction is a property of one client's view). Matching is per row: a match cannot
-span rows, and text still arriving shows until the whole pattern matches. A new rule set redraws
-every pane. The rules are not gated by a capability: render extensions are compiled into the
-attach client and run with its authority, so what the client loads may transform what it shows.
-The in-repo consumer is configured redaction (`behavior.redact_patterns`, painted as `*`).
+Pane text rules redact or restyle pane text where the attach client paints it. A
+render extension
+answers `AttachRenderExtension::pane_text_rules` with compiled rules (literal or
+regular
+expression; a one-column mask and/or a style), sampled with the rest of its
+intent. The row
+painter applies them to each row it paints from the client's replica: a row is
+matched only when
+it is painted (rows the frame skips cost nothing, and with no rules nothing is
+matched at all),
+and matched columns are painted over in the same frame, before the frame is
+compared with the
+host's, so masked text is never written to the host terminal. That is why this
+lives in the
+row painter rather than in a render layer (a layer over the content would write
+the text first,
+then cover it) or in the PTY reader (the server's grid, recordings and other
+clients keep the
+real text; redaction is a property of one client's view). Matching is per row: a
+match cannot
+span rows, and text still arriving shows until the whole pattern matches. A new
+rule set redraws
+every pane. The rules are not gated by a capability: render extensions are
+compiled into the
+attach client and run with its authority, so what the client loads may transform
+what it shows.
+The in-repo consumer is configured redaction (`behavior.redact_patterns`,
+painted as `*`).

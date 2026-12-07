@@ -14,8 +14,8 @@ use std::{
 };
 
 use switchy_pty::{
-    Signal,
     simulator::{self, Disposition, Process},
+    Signal,
 };
 
 /// What a pane's program does.
@@ -184,7 +184,11 @@ pub fn program(process: &mut Process) -> i32 {
             shell(process, pending)
         }
         Kind::AltScreen => {
-            for piece in [&b"\x1b[?1049h"[..], b"in the alternate screen", b"\x1b[?1049l"] {
+            for piece in [
+                &b"\x1b[?1049h"[..],
+                b"in the alternate screen",
+                b"\x1b[?1049l",
+            ] {
                 if process.write(piece).is_err() {
                     return 1;
                 }

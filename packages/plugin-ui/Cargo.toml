@@ -22,7 +22,7 @@ switchy_uuid            = { workspace = true, features = ["serde"] }
 serde_json = { workspace = true }
 
 [features]
-default          = []
+default = []
 fail-on-warnings = [
     "bmux_plugin/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",

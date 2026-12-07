@@ -37,10 +37,10 @@ let state = PresentationState::new(&deck);
 
 <!-- bmux:column -->
 
-| Feature | Owner |
-| --- | --- |
-| Layout | BMUX |
-| State | Application |
+| Feature | Owner       |
+| ------- | ----------- |
+| Layout  | BMUX        |
+| State   | Application |
 
 <!-- bmux:end-columns -->
 
@@ -55,6 +55,7 @@ let state = PresentationState::new(&deck);
 Blue and green inputs feed the shared purple model, then the orange viewer.
 
 ---
+
 <!-- bmux:slide-id mermaid -->
 
 # Mermaid rendering

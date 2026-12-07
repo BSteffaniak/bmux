@@ -2,7 +2,7 @@
 mod process;
 pub(crate) mod session;
 
-use super::{ProcessStartIdentity, ProcessEntry};
+use super::{ProcessEntry, ProcessStartIdentity};
 
 pub(crate) use super::native::{path_is_usable_program, program_name_is_on_path};
 pub(crate) use process::{send_process_signal, stop_foreground_group, supports_cooperative_stop};

@@ -86,7 +86,11 @@ fn fixture_streams_decode_to_the_reference_output() {
         assert_eq!(outcome(name, &data), expected, "{name}");
         let whole = decompress(format(name), &data, usize::MAX);
         for step in [1, 7, 300, 40_000] {
-            assert_eq!(inflate_in_steps(format(name), &data, step), whole, "{name} in steps of {step}");
+            assert_eq!(
+                inflate_in_steps(format(name), &data, step),
+                whole,
+                "{name} in steps of {step}"
+            );
         }
         checked += 1;
     }
@@ -113,7 +117,9 @@ fn corrupted_streams_are_accepted_or_rejected_like_the_reference() {
         // no BMUX reader takes bare DEFLATE); what is accepted must still agree.
         let lenient_reference = format(name) == Format::Raw && actual == "error";
         if actual != expected && !lenient_reference {
-            mismatches.push(format!("{name} #{index}: reference {expected}, ours {actual}"));
+            mismatches.push(format!(
+                "{name} #{index}: reference {expected}, ours {actual}"
+            ));
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));

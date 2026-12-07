@@ -618,9 +618,9 @@ pub(super) mod tests {
         let mut file = File::open(path).unwrap();
         digest_in(directory, &mut file, Identity::of, |_| {
             calls.set(calls.get() + 1);
-            Ok(super::super::retained::hex(
-                &switchy_digest::sha256(std::fs::read(path).unwrap()),
-            ))
+            Ok(super::super::retained::hex(&switchy_digest::sha256(
+                std::fs::read(path).unwrap(),
+            )))
         })
     }
 

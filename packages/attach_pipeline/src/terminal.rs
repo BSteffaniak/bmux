@@ -93,9 +93,9 @@ impl FencedTerminalInput for RawFencedInput {
                     if self.wake.as_mut().poll(cx).is_pending() {
                         return std::task::Poll::Pending;
                     }
-                    self.wake
-                        .as_mut()
-                        .reset(switchy_async::time::Instant::now() + std::time::Duration::from_millis(2));
+                    self.wake.as_mut().reset(
+                        switchy_async::time::Instant::now() + std::time::Duration::from_millis(2),
+                    );
                 }
             }
         }

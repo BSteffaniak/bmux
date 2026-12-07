@@ -73,7 +73,10 @@ pub fn text_records(input: &str, records: &mut Records) {
             Err(error) => format!("err\n{error}"),
         };
         records.section("to_string", &written(bmux_toml::to_string(&value)));
-        records.section("to_string_pretty", &written(bmux_toml::to_string_pretty(&value)));
+        records.section(
+            "to_string_pretty",
+            &written(bmux_toml::to_string_pretty(&value)),
+        );
         records.section("inline", &value.to_string());
     }
 }
@@ -158,8 +161,11 @@ pub fn edit_output(source: &str, edit: &Edit) -> String {
         },
         Edit::ActiveProfile(profile) => match source.parse::<Document>() {
             Ok(mut document) => {
-                match set_dotted_key(&mut document, "composition.active_profile", (*profile).into())
-                {
+                match set_dotted_key(
+                    &mut document,
+                    "composition.active_profile",
+                    (*profile).into(),
+                ) {
                     Ok(()) => format!("ok\n{document}"),
                     Err(error) => format!("err\n{error}"),
                 }
@@ -202,7 +208,10 @@ macro_rules! bmux_ser {
             Err(error) => format!("err\n{error}\n{error:?}"),
         };
         $records.section("to_string", &written(bmux_toml::to_string(&value)));
-        $records.section("to_string_pretty", &written(bmux_toml::to_string_pretty(&value)));
+        $records.section(
+            "to_string_pretty",
+            &written(bmux_toml::to_string_pretty(&value)),
+        );
         let converted = bmux_toml::to_value(&value);
         $records.section(
             "to_value",

@@ -4,7 +4,7 @@
 mod process;
 pub(crate) mod session;
 
-use super::{ProcessStartIdentity, ProcessEntry};
+use super::{ProcessEntry, ProcessStartIdentity};
 use std::path::Path;
 use std::time::Duration;
 use switchy_pty::simulator::{self, ProcessState};

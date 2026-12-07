@@ -14,9 +14,20 @@ version     = { workspace = true }
 crate-type = ["rlib"]
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_plugin_schema_macros = { workspace = true }
-bmux_plugin_sdk           = { workspace = true }
+bmux_plugin_sdk = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 
 [dev-dependencies]
 bmux_plugin_test = { workspace = true }

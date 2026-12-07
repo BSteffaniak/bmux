@@ -52,8 +52,8 @@ bmux_contexts_plugin      = { workspace = true }
 bmux_keybind              = { workspace = true }
 bmux_plugin_runtime       = { workspace = true }
 bmux_plugin_test          = { workspace = true }
-bmux_test_support         = { workspace = true }
 bmux_tab_bar_plugin       = { workspace = true }
+bmux_test_support         = { workspace = true }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

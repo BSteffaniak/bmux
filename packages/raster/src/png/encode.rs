@@ -89,7 +89,14 @@ impl RowEncoder {
         chunk_size: usize,
         out: &mut Vec<u8>,
     ) -> Result<Self, EncodeError> {
-        Self::start(width, height, layout, Mode::Compressed(compression), chunk_size, out)
+        Self::start(
+            width,
+            height,
+            layout,
+            Mode::Compressed(compression),
+            chunk_size,
+            out,
+        )
     }
 
     fn start(
@@ -194,7 +201,13 @@ pub fn encode(
     samples: &[u8],
     compression: Compression,
 ) -> Result<Vec<u8>, EncodeError> {
-    let compressed = encode_rows(width, height, layout, samples, Mode::Compressed(compression))?;
+    let compressed = encode_rows(
+        width,
+        height,
+        layout,
+        samples,
+        Mode::Compressed(compression),
+    )?;
     // Signature, IHDR, one IDAT chunk's framing and IEND.
     let image_data = compressed.len() - (8 + 25 + 12 + 12);
     let raw = (width as usize * layout.bytes_per_pixel() + 1) * height as usize;

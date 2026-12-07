@@ -12,9 +12,9 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_fonts            = { workspace = true, features = ["bundled-nerd-fonts"] }
+bmux_frontend_runtime = { workspace = true }
 bmux_raster           = { workspace = true }
 bmux_tui              = { workspace = true }
-bmux_frontend_runtime = { workspace = true }
 bytemuck              = { workspace = true, features = ["derive"] }
 fontdb                = { workspace = true }
 swash                 = { workspace = true }

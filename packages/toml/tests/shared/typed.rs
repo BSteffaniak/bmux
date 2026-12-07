@@ -361,112 +361,262 @@ label = "tri"
 /// Calls `ser!(name, value)` for each serialization case.
 macro_rules! serialize_cases {
     ($ser:ident) => {
-        $ser!("config", Config {
-            general: General {
-                shell: Some("/bin/zsh".into()),
-                scrollback_limit: 10_000,
-                enabled: true,
-                ratio: 0.25,
-                tags: vec!["a".into(), "b c".into()],
-            },
-            bindings: vec![
-                Binding { key: "ctrl+a".into(), action: "split".into(), mode: Some(Mode::Insert) },
-                Binding { key: "q".into(), action: "quit".into(), mode: None },
-            ],
-            plugins: vec![Plugin {
-                id: "bmux.tabs".into(),
-                enabled: false,
-                settings: [("width".to_string(), 20), ("z".to_string(), -1)].into_iter().collect(),
-            }],
-            modes: [("default".to_string(), Mode::Visual)].into_iter().collect(),
-            theme: None,
-        });
-        $ser!("config_default", Config {
-            general: General::default(),
-            bindings: Vec::new(),
-            plugins: Vec::new(),
-            modes: BTreeMap::new(),
-            theme: Some("dark".into()),
-        });
-        $ser!("value_after_table", ValueAfterTable {
-            first: 1,
-            table: Owner { name: "t".into(), age: Some(3) },
-            second: 2,
-            list: vec![Owner { name: "a".into(), age: None }, Owner { name: "b".into(), age: Some(9) }],
-            third: "three".into(),
-        });
-        $ser!("shapes", Shapes {
-            shapes: vec![
-                Shape::Point,
-                Shape::Circle(1.5),
-                Shape::Rect(2, 3),
-                Shape::Polygon { sides: 5, label: None },
-            ],
-            main: Shape::Polygon { sides: 3, label: Some("tri".into()) },
-        });
+        $ser!(
+            "config",
+            Config {
+                general: General {
+                    shell: Some("/bin/zsh".into()),
+                    scrollback_limit: 10_000,
+                    enabled: true,
+                    ratio: 0.25,
+                    tags: vec!["a".into(), "b c".into()],
+                },
+                bindings: vec![
+                    Binding {
+                        key: "ctrl+a".into(),
+                        action: "split".into(),
+                        mode: Some(Mode::Insert)
+                    },
+                    Binding {
+                        key: "q".into(),
+                        action: "quit".into(),
+                        mode: None
+                    },
+                ],
+                plugins: vec![Plugin {
+                    id: "bmux.tabs".into(),
+                    enabled: false,
+                    settings: [("width".to_string(), 20), ("z".to_string(), -1)]
+                        .into_iter()
+                        .collect(),
+                }],
+                modes: [("default".to_string(), Mode::Visual)]
+                    .into_iter()
+                    .collect(),
+                theme: None,
+            }
+        );
+        $ser!(
+            "config_default",
+            Config {
+                general: General::default(),
+                bindings: Vec::new(),
+                plugins: Vec::new(),
+                modes: BTreeMap::new(),
+                theme: Some("dark".into()),
+            }
+        );
+        $ser!(
+            "value_after_table",
+            ValueAfterTable {
+                first: 1,
+                table: Owner {
+                    name: "t".into(),
+                    age: Some(3)
+                },
+                second: 2,
+                list: vec![
+                    Owner {
+                        name: "a".into(),
+                        age: None
+                    },
+                    Owner {
+                        name: "b".into(),
+                        age: Some(9)
+                    }
+                ],
+                third: "three".into(),
+            }
+        );
+        $ser!(
+            "shapes",
+            Shapes {
+                shapes: vec![
+                    Shape::Point,
+                    Shape::Circle(1.5),
+                    Shape::Rect(2, 3),
+                    Shape::Polygon {
+                        sides: 5,
+                        label: None
+                    },
+                ],
+                main: Shape::Polygon {
+                    sides: 3,
+                    label: Some("tri".into())
+                },
+            }
+        );
         $ser!("shape_newtype_root", Shape::Circle(2.0));
         $ser!("shape_tuple_root", Shape::Rect(1, 2));
-        $ser!("shape_struct_root", Shape::Polygon { sides: 1, label: Some("x".into()) });
+        $ser!(
+            "shape_struct_root",
+            Shape::Polygon {
+                sides: 1,
+                label: Some("x".into())
+            }
+        );
         $ser!("shape_unit_root", Shape::Point);
-        $ser!("tagged", WithTagged {
-            actions: vec![
-                Tagged::Command { run: "ls".into() },
-                Tagged::Plugin { id: "p".into(), args: vec!["a".into(), "b".into()] },
-            ],
-        });
-        $ser!("untagged", WithUntagged {
-            values: vec![Untagged::Number(1), Untagged::Text("t".into()), Untagged::List(vec![1, 2, 3])],
-        });
-        $ser!("numbers", Numbers {
-            small: 255,
-            signed: -128,
-            big: u64::MAX,
-            float: 1e10,
-            single: 'x',
-            pair: (1, "one".into()),
-        });
-        $ser!("newtype", WithNewtype { id: Newtype(7), ids: vec![Newtype(1), Newtype(2)] });
-        $ser!("map_keys", MapKeys {
-            by_number: [(1, "one".to_string()), (10, "ten".to_string())].into_iter().collect(),
-            by_bool: [(true, "yes".to_string())].into_iter().collect(),
-            by_mode: [(Mode::Normal, "n".to_string())].into_iter().collect(),
-        });
-        $ser!("flattened", Flattened {
-            id: "x".into(),
-            rest: [("other".to_string(), "y".to_string())].into_iter().collect(),
-        });
-        $ser!("mixed", Mixed {
-            title: "t".into(),
-            owner: Owner { name: "o".into(), age: None },
-            version: 3,
-            tables: vec![],
-            after: Some(true),
-            numbers: vec![vec![1, 2], vec![], vec![3]],
-        });
+        $ser!(
+            "tagged",
+            WithTagged {
+                actions: vec![
+                    Tagged::Command { run: "ls".into() },
+                    Tagged::Plugin {
+                        id: "p".into(),
+                        args: vec!["a".into(), "b".into()]
+                    },
+                ],
+            }
+        );
+        $ser!(
+            "untagged",
+            WithUntagged {
+                values: vec![
+                    Untagged::Number(1),
+                    Untagged::Text("t".into()),
+                    Untagged::List(vec![1, 2, 3])
+                ],
+            }
+        );
+        $ser!(
+            "numbers",
+            Numbers {
+                small: 255,
+                signed: -128,
+                big: u64::MAX,
+                float: 1e10,
+                single: 'x',
+                pair: (1, "one".into()),
+            }
+        );
+        $ser!(
+            "newtype",
+            WithNewtype {
+                id: Newtype(7),
+                ids: vec![Newtype(1), Newtype(2)]
+            }
+        );
+        $ser!(
+            "map_keys",
+            MapKeys {
+                by_number: [(1, "one".to_string()), (10, "ten".to_string())]
+                    .into_iter()
+                    .collect(),
+                by_bool: [(true, "yes".to_string())].into_iter().collect(),
+                by_mode: [(Mode::Normal, "n".to_string())].into_iter().collect(),
+            }
+        );
+        $ser!(
+            "flattened",
+            Flattened {
+                id: "x".into(),
+                rest: [("other".to_string(), "y".to_string())]
+                    .into_iter()
+                    .collect(),
+            }
+        );
+        $ser!(
+            "mixed",
+            Mixed {
+                title: "t".into(),
+                owner: Owner {
+                    name: "o".into(),
+                    age: None
+                },
+                version: 3,
+                tables: vec![],
+                after: Some(true),
+                numbers: vec![vec![1, 2], vec![], vec![3]],
+            }
+        );
         $ser!("unrepresentable", Unrepresentable { unit: () });
-        $ser!("nested_options", NestedOptions {
-            top: Some(None),
-            table: Some(Owner { name: "x".into(), age: None }),
-            missing: None,
-        });
+        $ser!(
+            "nested_options",
+            NestedOptions {
+                top: Some(None),
+                table: Some(Owner {
+                    name: "x".into(),
+                    age: None
+                }),
+                missing: None,
+            }
+        );
         $ser!("escapes", ESCAPES);
-        $ser!("floats", Floats {
-            values: vec![0.0, -0.0, 1.0, 1.5, 1e100, 1e-7, f64::INFINITY, f64::NEG_INFINITY, 123456789.125],
-            single: 0.1,
-            nan: f64::NAN,
-            negative_nan: -f64::NAN,
-        });
-        $ser!("hashmap_single", WithHashMap { map: [("only".to_string(), 1)].into_iter().collect() });
+        $ser!(
+            "floats",
+            Floats {
+                values: vec![
+                    0.0,
+                    -0.0,
+                    1.0,
+                    1.5,
+                    1e100,
+                    1e-7,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    123456789.125
+                ],
+                single: 0.1,
+                nan: f64::NAN,
+                negative_nan: -f64::NAN,
+            }
+        );
+        $ser!(
+            "hashmap_single",
+            WithHashMap {
+                map: [("only".to_string(), 1)].into_iter().collect()
+            }
+        );
         $ser!("root_string", "text");
         $ser!("root_int", 5_i64);
         $ser!("root_vec", vec![1, 2]);
         $ser!("root_none", Option::<General>::None);
         $ser!("root_unit", ());
-        $ser!("map_int_keys", [(1_i64, "a".to_string())].into_iter().collect::<BTreeMap<i64, String>>());
-        $ser!("map_float_keys", vec![(Floatkey(1.5), 1_i64)].into_iter().collect::<Vec<(Floatkey, i64)>>().into_iter().collect::<FloatKeyMap>());
-        $ser!("vec_of_vec_tables", VecOfVecTables { rows: vec![vec![Owner { name: "a".into(), age: None }]] });
-        $ser!("empty_tables", EmptyTables { a: BTreeMap::new(), b: Nested { inner: BTreeMap::new() }, list: vec![BTreeMap::new()] });
-        $ser!("mixed_array", MixedArray { items: vec![MixedItem::Table(Owner { name: "a".into(), age: None }), MixedItem::Int(1)] });
+        $ser!(
+            "map_int_keys",
+            [(1_i64, "a".to_string())]
+                .into_iter()
+                .collect::<BTreeMap<i64, String>>()
+        );
+        $ser!(
+            "map_float_keys",
+            vec![(Floatkey(1.5), 1_i64)]
+                .into_iter()
+                .collect::<Vec<(Floatkey, i64)>>()
+                .into_iter()
+                .collect::<FloatKeyMap>()
+        );
+        $ser!(
+            "vec_of_vec_tables",
+            VecOfVecTables {
+                rows: vec![vec![Owner {
+                    name: "a".into(),
+                    age: None
+                }]]
+            }
+        );
+        $ser!(
+            "empty_tables",
+            EmptyTables {
+                a: BTreeMap::new(),
+                b: Nested {
+                    inner: BTreeMap::new()
+                },
+                list: vec![BTreeMap::new()]
+            }
+        );
+        $ser!(
+            "mixed_array",
+            MixedArray {
+                items: vec![
+                    MixedItem::Table(Owner {
+                        name: "a".into(),
+                        age: None
+                    }),
+                    MixedItem::Int(1)
+                ]
+            }
+        );
     };
 }
 

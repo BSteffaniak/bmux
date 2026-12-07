@@ -244,13 +244,7 @@ mod tests {
     fn an_unobservable_group_is_unknown_and_never_ends_the_job() {
         let claude = job(20, "claude");
         assert_eq!(
-            next(
-                &claude,
-                running(20),
-                true,
-                |_| Err(Unobservable),
-                commands
-            ),
+            next(&claude, running(20), true, |_| Err(Unobservable), commands),
             Foreground::Unknown
         );
         assert_eq!(

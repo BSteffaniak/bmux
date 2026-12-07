@@ -71,8 +71,7 @@ pub(super) async fn claim_with_geometry(
                 view_state.viewport_ownership_unsupported = true;
             }
             switchy_log::debug!(%error, "attach.viewport.claim_fell_back");
-            super::runtime::update_attach_viewport_with_geometry(client, view_state, geometry)
-                .await
+            super::runtime::update_attach_viewport_with_geometry(client, view_state, geometry).await
         }
     }
 }
@@ -115,7 +114,10 @@ fn set_ownership(view_state: &mut AttachViewState, ownership: Option<ViewportOwn
                 .clone()
                 .unwrap_or_else(|| "another client".to_string());
             view_state.set_transient_status(
-                format!("{who} now sizes this session ({}x{})", current.cols, current.rows),
+                format!(
+                    "{who} now sizes this session ({}x{})",
+                    current.cols, current.rows
+                ),
                 std::time::Instant::now(),
                 OWNER_NOTICE_TTL,
             );

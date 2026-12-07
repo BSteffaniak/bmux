@@ -11,9 +11,9 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_raster = { workspace = true, features = ["formats"] }
+bmux_raster          = { workspace = true, features = ["formats"] }
 switchy_error_derive = { workspace = true }
-switchy_log = { workspace = true }
+switchy_log          = { workspace = true }
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))))'.dependencies]
 libc                  = { workspace = true }
@@ -25,7 +25,7 @@ x11rb                 = { workspace = true }
 [dev-dependencies]
 # Shared waits on test conditions (a deadline is only a hang guard).
 bmux_test_support = { workspace = true }
-switchy_fs = { workspace = true, features = ["std"] }
+switchy_fs        = { workspace = true, features = ["std"] }
 
 [features]
 default          = []

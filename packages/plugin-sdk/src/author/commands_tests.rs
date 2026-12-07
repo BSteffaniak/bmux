@@ -174,7 +174,9 @@ fn instance(live: Arc<AtomicUsize>) -> DeclaredInstance<Handlers> {
     };
     DeclaredInstance::new(plugin, MANIFEST, &[])
         .unwrap()
-        .for_instance(LoadedInstanceId::from_uuid(switchy_uuid::Uuid::from_u128(9)))
+        .for_instance(LoadedInstanceId::from_uuid(switchy_uuid::Uuid::from_u128(
+            9,
+        )))
 }
 
 fn command(name: &str, arguments: &[&str]) -> NativeCommandContext {
@@ -218,9 +220,7 @@ fn a_handler_set_declares_every_manifest_command() {
 async fn typed_handler_parses_arguments_and_records_outcome_metadata_outside_an_entry() {
     let live = Arc::new(AtomicUsize::new(0));
     let instance = instance(live.clone());
-    let authority = Authority {
-        live: live.clone(),
-    };
+    let authority = Authority { live: live.clone() };
     let outcome = instance
         .command(
             call(Some(execution(authority))),

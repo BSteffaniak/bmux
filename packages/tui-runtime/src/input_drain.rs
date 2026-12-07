@@ -4,11 +4,11 @@
 //! Decoded quiescence alone does not prove the operating-system/backend queue
 //! empty: a concrete backend fence and application admission fence are required.
 use bmux_tui::event::Event;
+use bmux_wipe::Wipe;
 use switchy_async::{
     future::FutureExt,
     stream::{Stream, StreamExt},
 };
-use bmux_wipe::Wipe;
 
 /// Backend/admission owners must provide real fences, never configuration flags.
 pub trait InputDrainOwner {

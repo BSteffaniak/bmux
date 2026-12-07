@@ -2,7 +2,6 @@
 #[allow(dead_code)] // Shared fixture also supports gateway and recording tests.
 mod support;
 
-
 use bmux_pane_runtime_plugin_api::{
     attach_runtime_commands::SessionSelector, attach_runtime_commands::client as attach,
     attach_runtime_state::client as state, pane_runtime_commands::client as panes,

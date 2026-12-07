@@ -54,9 +54,18 @@ fn raw(stream: &[u8]) -> Result<Vec<u8>, InflateError> {
 fn stored_blocks() {
     assert_eq!(raw(b"\x01\x05\x00\xfa\xffhello").unwrap(), b"hello");
     // Two blocks, the first empty and not final.
-    assert_eq!(raw(b"\x00\x00\x00\xff\xff\x01\x02\x00\xfd\xffhi").unwrap(), b"hi");
-    assert_eq!(raw(b"\x01\x05\x00\xfa\xfehello"), Err(InflateError::StoredLength));
-    assert_eq!(raw(b"\x01\x05\x00\xfa\xffhell"), Err(InflateError::Truncated));
+    assert_eq!(
+        raw(b"\x00\x00\x00\xff\xff\x01\x02\x00\xfd\xffhi").unwrap(),
+        b"hi"
+    );
+    assert_eq!(
+        raw(b"\x01\x05\x00\xfa\xfehello"),
+        Err(InflateError::StoredLength)
+    );
+    assert_eq!(
+        raw(b"\x01\x05\x00\xfa\xffhell"),
+        Err(InflateError::Truncated)
+    );
 }
 
 #[test]
@@ -74,7 +83,11 @@ fn fixed_blocks() {
         .done();
     assert_eq!(raw(&stream).unwrap(), b"abcbcb");
     let mut long = Bits::default();
-    long.value(1, 1).value(1, 2).fixed(u32::from(b'z')).fixed(285).code(0, 5);
+    long.value(1, 1)
+        .value(1, 2)
+        .fixed(u32::from(b'z'))
+        .fixed(285)
+        .code(0, 5);
     long.fixed(256);
     assert_eq!(raw(&long.done()).unwrap(), vec![b'z'; 259]);
 }
@@ -88,11 +101,20 @@ fn reserved_symbols_and_bad_distances_are_rejected() {
     };
     assert_eq!(raw(&header().fixed(286).done()), Err(InflateError::Symbol));
     assert_eq!(
-        raw(&header().fixed(u32::from(b'a')).fixed(257).code(30, 5).done()),
+        raw(&header()
+            .fixed(u32::from(b'a'))
+            .fixed(257)
+            .code(30, 5)
+            .done()),
         Err(InflateError::Symbol)
     );
     assert_eq!(
-        raw(&header().fixed(u32::from(b'a')).fixed(257).code(1, 5).fixed(256).done()),
+        raw(&header()
+            .fixed(u32::from(b'a'))
+            .fixed(257)
+            .code(1, 5)
+            .fixed(256)
+            .done()),
         Err(InflateError::Distance)
     );
     assert_eq!(raw(&[0x07]), Err(InflateError::BlockType));
@@ -113,9 +135,15 @@ fn dynamic(hlit: u32, hdist: u32, code_lengths: &[u32]) -> Bits {
 #[test]
 fn malformed_dynamic_headers_are_rejected() {
     // Four one-bit codes: over-subscribed.
-    assert_eq!(raw(&dynamic(0, 0, &[1, 1, 1, 1]).done()), Err(InflateError::Codes));
+    assert_eq!(
+        raw(&dynamic(0, 0, &[1, 1, 1, 1]).done()),
+        Err(InflateError::Codes)
+    );
     // One one-bit code length code (symbol 18): incomplete, which RFC 1951 forbids here.
-    assert_eq!(raw(&dynamic(0, 0, &[0, 0, 1, 0]).done()), Err(InflateError::Codes));
+    assert_eq!(
+        raw(&dynamic(0, 0, &[0, 0, 1, 0]).done()),
+        Err(InflateError::Codes)
+    );
     // Code length code: 16 and 17 with one bit each. Starting with 16 repeats nothing.
     assert_eq!(
         raw(&dynamic(0, 0, &[1, 1, 0, 0]).code(0, 1).value(0, 2).done()),
@@ -151,7 +179,11 @@ fn single_and_empty_distance_codes_are_valid() {
         bits.code(if distance_code { 3 } else { 2 }, 2);
         // 'a' is 0 and end-of-block 1, one bit each.
         bits.code(0, 1).code(0, 1).code(1, 1);
-        assert_eq!(raw(&bits.done()).unwrap(), b"aa", "distance code {distance_code}");
+        assert_eq!(
+            raw(&bits.done()).unwrap(),
+            b"aa",
+            "distance code {distance_code}"
+        );
     }
 }
 
@@ -163,21 +195,38 @@ fn zlib_and_gzip_framing() {
     // 0x7820 passes the header check but asks for a preset dictionary.
     let mut dictionary = zlib.clone();
     dictionary[..2].copy_from_slice(&[0x78, 0x20]);
-    assert_eq!(decompress(Format::Zlib, &dictionary, 100), Err(InflateError::Header));
+    assert_eq!(
+        decompress(Format::Zlib, &dictionary, 100),
+        Err(InflateError::Header)
+    );
     let mut check = zlib.clone();
     check[1] ^= 1;
-    assert_eq!(decompress(Format::Zlib, &check, 100), Err(InflateError::Header));
+    assert_eq!(
+        decompress(Format::Zlib, &check, 100),
+        Err(InflateError::Header)
+    );
     let mut adler = zlib.clone();
     *adler.last_mut().unwrap() ^= 1;
-    assert_eq!(decompress(Format::Zlib, &adler, 100), Err(InflateError::Checksum));
+    assert_eq!(
+        decompress(Format::Zlib, &adler, 100),
+        Err(InflateError::Checksum)
+    );
 
     let gzip = compress(Format::Gzip, Level::Fast, data);
     assert_eq!(decompress(Format::Gzip, &gzip, 100).unwrap(), data);
-    for (offset, error) in [(0, InflateError::Header), (8, InflateError::Checksum), (4, InflateError::Checksum)] {
+    for (offset, error) in [
+        (0, InflateError::Header),
+        (8, InflateError::Checksum),
+        (4, InflateError::Checksum),
+    ] {
         let mut bad = gzip.clone();
         let at = if offset == 0 { 0 } else { bad.len() - offset };
         bad[at] ^= 1;
-        assert_eq!(decompress(Format::Gzip, &bad, 100), Err(error), "offset {offset}");
+        assert_eq!(
+            decompress(Format::Gzip, &bad, 100),
+            Err(error),
+            "offset {offset}"
+        );
     }
     // Optional header fields: extra, name, comment and header CRC.
     let mut fields = vec![0x1f, 0x8b, 8, 0x1e, 0, 0, 0, 0, 0, 3, 2, 0, b'x', b'y'];
@@ -192,10 +241,16 @@ fn every_truncation_is_an_error_and_limits_are_exact() {
     for level in [Level::RunLength, Level::Fast, Level::Balanced] {
         let stream = compress(Format::Zlib, level, &data);
         for len in 0..stream.len() {
-            assert!(decompress(Format::Zlib, &stream[..len], 1 << 20).is_err(), "{level:?} {len}");
+            assert!(
+                decompress(Format::Zlib, &stream[..len], 1 << 20).is_err(),
+                "{level:?} {len}"
+            );
         }
         assert_eq!(decompress(Format::Zlib, &stream, data.len()).unwrap(), data);
-        assert_eq!(decompress(Format::Zlib, &stream, data.len() - 1), Err(InflateError::Limit));
+        assert_eq!(
+            decompress(Format::Zlib, &stream, data.len() - 1),
+            Err(InflateError::Limit)
+        );
     }
 }
 
@@ -218,9 +273,23 @@ fn corpus() -> Vec<Vec<u8>> {
     far.extend(std::iter::repeat_n(9, 40_000));
     far.extend_from_slice(&noise[..20_000]);
     let rows: Vec<u8> = (0..150_000_u32)
-        .map(|i| if (i / 997) % 4 == 0 { 0 } else { (next() % 5) as u8 })
+        .map(|i| {
+            if (i / 997) % 4 == 0 {
+                0
+            } else {
+                (next() % 5) as u8
+            }
+        })
         .collect();
-    vec![Vec::new(), vec![42], vec![0; 100_000], text, noise, far, rows]
+    vec![
+        Vec::new(),
+        vec![42],
+        vec![0; 100_000],
+        text,
+        noise,
+        far,
+        rows,
+    ]
 }
 
 #[test]
@@ -233,7 +302,10 @@ fn compression_round_trips_at_every_level_and_write_size() {
                     .unwrap_or_else(|e| panic!("{level:?} {format:?} {} bytes: {e}", data.len()));
                 assert_eq!(decoded, data);
                 // Never much worse than storing.
-                assert!(whole.len() <= data.len() + data.len() / 1000 + 32, "{level:?}");
+                assert!(
+                    whole.len() <= data.len() + data.len() / 1000 + 32,
+                    "{level:?}"
+                );
                 for piece in [1, 999, 65_536] {
                     if data.len() / piece > 20_000 {
                         continue;
@@ -244,7 +316,11 @@ fn compression_round_trips_at_every_level_and_write_size() {
                         deflater.write(chunk, &mut out);
                     }
                     deflater.finish(&mut out);
-                    assert_eq!(decompress(format, &out, data.len()).unwrap(), data, "{level:?} {piece}");
+                    assert_eq!(
+                        decompress(format, &out, data.len()).unwrap(),
+                        data,
+                        "{level:?} {piece}"
+                    );
                 }
             }
         }

@@ -11,8 +11,8 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_plugin = { workspace = true }
-switchy_log = { workspace = true }
+bmux_plugin  = { workspace = true }
+switchy_log  = { workspace = true }
 switchy_uuid = { workspace = true }
 
 [features]

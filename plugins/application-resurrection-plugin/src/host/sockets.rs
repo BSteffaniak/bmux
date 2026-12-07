@@ -60,8 +60,13 @@ pub(super) fn select(bases: &[PathBuf]) -> PathBuf {
 /// Create a private socket directory for one launch under `base`, owned by this
 /// process. It is removed when the returned directory is dropped.
 pub(super) fn create(base: &Path) -> Result<switchy_fs::standard::temp_dir::TempDir, String> {
-    let directory = switchy_fs::standard::temp_dir::TempDir::with_prefix_in(PREFIX, base)
-        .map_err(|error| format!("create launch socket directory in {}: {error}", base.display()))?;
+    let directory =
+        switchy_fs::standard::temp_dir::TempDir::with_prefix_in(PREFIX, base).map_err(|error| {
+            format!(
+                "create launch socket directory in {}: {error}",
+                base.display()
+            )
+        })?;
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
         .map_err(|error| error.to_string())?;
     // Without an identity, the socket's own liveness decides later removal.
@@ -171,9 +176,9 @@ mod tests {
         assert_ne!(select(&bases), long, "a socket must fit below the base");
         let missing = base.path().join("missing");
         assert_ne!(select(&candidates(Some(&missing))), missing);
-        let exact = base.path().join("e".repeat(
-            MAX_SOCKET_PATH - below_base() - base.path().as_os_str().len() - 1,
-        ));
+        let exact = base
+            .path()
+            .join("e".repeat(MAX_SOCKET_PATH - below_base() - base.path().as_os_str().len() - 1));
         std::fs::create_dir(&exact).unwrap();
         assert_eq!(select(&candidates(Some(&exact))), exact);
         let directory = create(&exact).unwrap();
@@ -217,7 +222,10 @@ mod tests {
         assert_eq!(sweep(&bases, SETTLE), 0, "young directories are kept");
         assert_eq!(sweep(&bases, Duration::ZERO), 1);
         assert!(!dead.exists());
-        assert!(unreadable.exists(), "an unreadable owner is never presumed gone");
+        assert!(
+            unreadable.exists(),
+            "an unreadable owner is never presumed gone"
+        );
     }
 
     #[test]

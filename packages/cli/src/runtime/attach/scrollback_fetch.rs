@@ -210,7 +210,9 @@ impl Drop for Fetch {
 pub(super) async fn fetch(
     client: bmux_plugin::AsyncServiceClient,
     request: Request,
-    cache: std::sync::Arc<switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>>,
+    cache: std::sync::Arc<
+        switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>,
+    >,
 ) -> Outcome {
     let mut client = client.with_backpressure();
     match fetch_with_client(&mut client, request, cache).await {
@@ -223,7 +225,9 @@ pub(super) async fn fetch(
 pub async fn fetch_with_client(
     client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
     request: Request,
-    cache: std::sync::Arc<switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>>,
+    cache: std::sync::Arc<
+        switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>,
+    >,
 ) -> Result<PaneScrollbackWindow, FetchError> {
     let original = {
         let mut resident = cache.lock().await;

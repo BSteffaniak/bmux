@@ -62,9 +62,10 @@ fn parse_config(raw: Option<RawPlaybookConfig>) -> Result<PlaybookConfig> {
         }
     });
 
-    let timeout = raw
-        .timeout_ms
-        .map_or_else(super::types::default_playbook_timeout, Duration::from_millis);
+    let timeout = raw.timeout_ms.map_or_else(
+        super::types::default_playbook_timeout,
+        Duration::from_millis,
+    );
 
     let plugins = match raw.plugins {
         Some(p) => PluginConfig {
@@ -152,7 +153,9 @@ fn parse_step_action(step: RawStep) -> Result<Action> {
         }
         "wait-for" => {
             let pattern = step.pattern.context("wait-for requires 'pattern'")?;
-            let timeout_ms = step.timeout_ms.unwrap_or_else(super::types::default_step_timeout_ms);
+            let timeout_ms = step
+                .timeout_ms
+                .unwrap_or_else(super::types::default_step_timeout_ms);
             Ok(Action::WaitFor {
                 pattern,
                 pane: step.pane,
@@ -211,7 +214,10 @@ fn parse_step_action(step: RawStep) -> Result<Action> {
         }),
         "wait-rendered" => Ok(Action::WaitRendered {
             contains: step.contains.context("wait-rendered requires 'contains'")?,
-            timeout: Duration::from_millis(step.timeout_ms.unwrap_or_else(super::types::default_step_timeout_ms)),
+            timeout: Duration::from_millis(
+                step.timeout_ms
+                    .unwrap_or_else(super::types::default_step_timeout_ms),
+            ),
         }),
         "paste-attach" => {
             let text = step.text.context("paste-attach requires 'text'")?;
@@ -242,7 +248,9 @@ fn parse_step_action(step: RawStep) -> Result<Action> {
         }
         "wait-for-event" => {
             let event = step.event.context("wait-for-event requires 'event'")?;
-            let timeout_ms = step.timeout_ms.unwrap_or_else(super::types::default_step_timeout_ms);
+            let timeout_ms = step
+                .timeout_ms
+                .unwrap_or_else(super::types::default_step_timeout_ms);
             Ok(Action::WaitForEvent {
                 event,
                 timeout: Duration::from_millis(timeout_ms),

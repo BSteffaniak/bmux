@@ -10,8 +10,6 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_toml = { workspace = true }
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_attach_view_protocol = { workspace = true }
 bmux_cell_geometry = { workspace = true }
 bmux_keyboard = { workspace = true }
@@ -24,6 +22,7 @@ bmux_presentation_state = { workspace = true }
 bmux_tab_bar_plugin_api = { workspace = true }
 bmux_tabs_plugin_api = { workspace = true }
 bmux_text_edit = { workspace = true }
+bmux_toml = { workspace = true }
 bmux_tui = { workspace = true }
 bmux_tui_components = { workspace = true, features = [
     "text-input",
@@ -34,6 +33,18 @@ bmux_tui_components = { workspace = true, features = [
 bmux_unicode_segmentation = { workspace = true }
 bmux_workspaces_plugin_api = { workspace = true }
 serde = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native"] }
 

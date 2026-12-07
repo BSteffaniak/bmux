@@ -377,10 +377,11 @@ impl Attached {
             endpoint_connector: Some(std::sync::Arc::new(ServerConfigConnector::new(server))),
             viewport: None,
         };
-        let opened = switchy_async::time::timeout(PUSH_DEADLINE, provider.open(resolved, None, context))
-            .await
-            .expect("cluster attach opens in time")
-            .expect("open cluster attach");
+        let opened =
+            switchy_async::time::timeout(PUSH_DEADLINE, provider.open(resolved, None, context))
+                .await
+                .expect("cluster attach opens in time")
+                .expect("open cluster attach");
         let AttachProviderBackend::Session(mut session) = opened.backend else {
             panic!("cluster provider opens a native session");
         };
@@ -406,7 +407,8 @@ impl Attached {
         let mut pushed = Pushed::default();
         let until = switchy_async::time::Instant::now() + deadline;
         while !done(&mut self.state) {
-            let Ok(event) = switchy_async::time::timeout_at(until, self.session.next_event()).await else {
+            let Ok(event) = switchy_async::time::timeout_at(until, self.session.next_event()).await
+            else {
                 panic!(
                     "{what}: not pushed within {deadline:?}; pushed={pushed:?}; rendered={:?}",
                     rendered(&mut self.state)

@@ -168,7 +168,8 @@ pub(crate) fn wait(
             reason: "wait timeout exceeds 30000ms".into(),
         });
     }
-    let deadline = switchy_time::Instant::now() + std::time::Duration::from_millis(u64::from(timeout));
+    let deadline =
+        switchy_time::Instant::now() + std::time::Duration::from_millis(u64::from(timeout));
     loop {
         authorize()?;
         let current = status(reference)?;

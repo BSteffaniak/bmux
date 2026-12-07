@@ -7,11 +7,15 @@ decision record (connectbot's termlib fed by an ANSI stream).
 
 ## Context
 
-The Android app first drew terminals by having the Rust core composite pane grids
-into ANSI bytes, which Kotlin polled and fed to `org.connectbot:termlib`, a second
+The Android app first drew terminals by having the Rust core composite pane
+grids
+into ANSI bytes, which Kotlin polled and fed to `org.connectbot:termlib`, a
+second
 terminal emulator. That stack showed panes only: the sidebar, tab bar, command
-palette, prompts and agent alerts are plugin UI that runs inside each attach client,
-and the phone ran none. It also lost hit regions, selection and scrollback history
+palette, prompts and agent alerts are plugin UI that runs inside each attach
+client,
+and the phone ran none. It also lost hit regions, selection and scrollback
+history
 to the re-encoding, and busy-polled for output.
 
 Since then bmux gained what a native client needs:

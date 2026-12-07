@@ -11,13 +11,13 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-serde      = { workspace = true, features = ["derive", "std"] }
-serde_json = { workspace = true }
+serde                = { workspace = true, features = ["derive", "std"] }
+serde_json           = { workspace = true }
 switchy_error_derive = { workspace = true }
 
 [dev-dependencies]
-switchy_fs = { workspace = true, features = ["std"] }
 moosicbox_log_runtime = { workspace = true, features = ["file"] }
+switchy_fs            = { workspace = true, features = ["std"] }
 
 [features]
 fail-on-warnings = []

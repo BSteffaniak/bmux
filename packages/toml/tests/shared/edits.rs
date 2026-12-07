@@ -47,18 +47,30 @@ pub const PADDING_UNBOUNDED: Padding = Padding {
 
 pub const EDITS: &[(&str, Edit)] = &[
     ("set_new_section", Edit::Set("plugins.max_loaded", "20")),
-    ("set_existing_section", Edit::Set("general.scrollback_limit", "5000")),
+    (
+        "set_existing_section",
+        Edit::Set("general.scrollback_limit", "5000"),
+    ),
     ("set_replace_value", Edit::Set("general.shell", "fish")),
     ("set_top_level", Edit::Set("theme", "light")),
     ("set_bool", Edit::Set("behavior.mouse.enabled", "TRUE")),
     ("set_float", Edit::Set("appearance.opacity", "0.75")),
     ("set_float_integral", Edit::Set("appearance.scale", "2.0")),
     ("set_negative", Edit::Set("general.offset", "-12")),
-    ("set_string_quotes", Edit::Set("general.title", "say \"hi\" it's")),
-    ("set_string_backslash", Edit::Set("general.path", "C:\\tools")),
+    (
+        "set_string_quotes",
+        Edit::Set("general.title", "say \"hi\" it's"),
+    ),
+    (
+        "set_string_backslash",
+        Edit::Set("general.path", "C:\\tools"),
+    ),
     ("set_through_value", Edit::Set("theme.name", "x")),
     ("set_deep_new", Edit::Set("a.b.c.d", "1")),
-    ("set_dotted_existing", Edit::Set("plugins.settings.width", "7")),
+    (
+        "set_dotted_existing",
+        Edit::Set("plugins.settings.width", "7"),
+    ),
     ("active_profile", Edit::ActiveProfile("work")),
     ("padding_full", Edit::Padding(PADDING_FULL)),
     ("padding_unbounded", Edit::Padding(PADDING_UNBOUNDED)),
@@ -76,10 +88,7 @@ pub const EDIT_DOCUMENTS: &[(&str, &str)] = &[
         "crlf",
         "# crlf file\r\ntheme = \"dark\"\r\n\r\n[general]\r\nshell = \"bash\"\r\n",
     ),
-    (
-        "no_trailing_newline",
-        "[general]\nshell = \"zsh\"",
-    ),
+    ("no_trailing_newline", "[general]\nshell = \"zsh\""),
     (
         "dotted_keys",
         "general.shell = \"sh\"\nplugins.settings.width = 3 # dotted\nappearance = { opacity = 1.0 }\n",
@@ -112,10 +121,7 @@ pub const EDIT_DOCUMENTS: &[(&str, &str)] = &[
         "aligned_and_spaced",
         "[ general ]   # header comment\n  shell   =   \"sh\"\n\tscrollback_limit=10\n\n\n[  plugins . settings  ]\n  width = 1\n",
     ),
-    (
-        "theme_value",
-        "theme = \"dark\"\n",
-    ),
+    ("theme_value", "theme = \"dark\"\n"),
     (
         "multiline_values",
         "[general]\ntags = [\n  \"a\", # first\n  \"b\",\n]\ndesc = \"\"\"\nline\r\nnext\"\"\"\n",

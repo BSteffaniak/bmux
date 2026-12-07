@@ -15,19 +15,30 @@ name = "bmux-perf-tools"
 path = "src/main.rs"
 
 [dependencies]
-bmux_toml           = { workspace = true }
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-bmux_client         = { workspace = true }
-bmux_codec          = { workspace = true }
-bmux_ipc            = { workspace = true }
+bmux_client = { workspace = true }
+bmux_codec = { workspace = true }
+bmux_ipc = { workspace = true }
 bmux_perf_telemetry = { workspace = true }
-bmux_plugin         = { workspace = true }
-bmux_plugin_sdk     = { workspace = true }
-bmux_server         = { workspace = true }
-bmux_tui            = { workspace = true }
-bmux_tui_runtime    = { workspace = true }
-serde               = { workspace = true }
-serde_json          = { workspace = true }
+bmux_plugin = { workspace = true }
+bmux_plugin_sdk = { workspace = true }
+bmux_server = { workspace = true }
+bmux_toml = { workspace = true }
+bmux_tui = { workspace = true }
+bmux_tui_runtime = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 
 [features]
 fail-on-warnings = [

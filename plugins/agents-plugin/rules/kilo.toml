@@ -1,24 +1,47 @@
-id = "kilo"
-version = "2026.06.10.1"
+aliases            = ["kilo-code", "kilo code", "herdr:kilo"]
+id                 = "kilo"
 min_engine_version = 1
-updated_at = "2026-06-10T00:00:00Z"
-aliases = ["kilo-code", "kilo code", "herdr:kilo"]
+updated_at         = "2026-06-10T00:00:00Z"
+version            = "2026.06.10.1"
 
 [[rules]]
+any = [
+    { contains = [
+        "△ Permission required",
+    ] },
+    { contains = [
+        "esc dismiss",
+    ], any = [
+        { contains = [
+            "enter confirm",
+        ] },
+        { contains = [
+            "enter submit",
+        ] },
+        { contains = [
+            "enter toggle",
+        ] },
+    ], all = [
+        { any = [
+            { contains = [
+                "↑↓ select",
+            ] },
+            { contains = [
+                "⇆ tab",
+            ] },
+        ] },
+    ] },
+]
 id = "opencode_permission"
-state = "blocked"
 priority = 300
 region = "whole_recent"
+state = "blocked"
 visible_blocker = true
-any = [
-  { contains = ["△ Permission required"] },
-  { contains = ["esc dismiss"], any = [{ contains = ["enter confirm"] }, { contains = ["enter submit"] }, { contains = ["enter toggle"] }], all = [{ any = [{ contains = ["↑↓ select"] }, { contains = ["⇆ tab"] }] }] },
-]
 
 [[rules]]
-id = "esc_interrupt_working"
-state = "working"
-priority = 100
-region = "whole_recent"
+contains        = ["esc interrupt"]
+id              = "esc_interrupt_working"
+priority        = 100
+region          = "whole_recent"
+state           = "working"
 visible_working = true
-contains = ["esc interrupt"]

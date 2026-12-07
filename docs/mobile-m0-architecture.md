@@ -3,7 +3,8 @@
 This document locks the M0 architecture for bmux mobile clients.
 
 > The terminal has since moved past M0: the app runs bmux's full attach client
-> and draws it with bterm's renderer (`docs/mobile-adr-0002-native-attach.md`).
+> and draws it with bterm's renderer
+> (`docs/mobile-adr-0002-native-attach.md`).
 > The non-goal "no terminal emulation UI" below no longer holds.
 
 ## Goals

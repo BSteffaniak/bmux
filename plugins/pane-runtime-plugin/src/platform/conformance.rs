@@ -255,7 +255,9 @@ fn group_members_are_listed_only_where_processes_have_groups() -> Result<(), Str
         finish(started);
         return match observed {
             Err(super::Unobservable) => Ok(()),
-            Ok(members) => Err(format!("members listed without process groups: {members:?}")),
+            Ok(members) => Err(format!(
+                "members listed without process groups: {members:?}"
+            )),
         };
     }
     let listed = eventually(|| {
@@ -268,11 +270,14 @@ fn group_members_are_listed_only_where_processes_have_groups() -> Result<(), Str
     if !listed {
         let observed = super::foreground_group_members(group);
         finish(started);
-        return Err(format!("the group never listed its two members: {observed:?}"));
+        return Err(format!(
+            "the group never listed its two members: {observed:?}"
+        ));
     }
     started.session.sweep().map_err(text)?;
-    let emptied =
-        eventually(|| super::foreground_group_members(group).is_ok_and(|members| members.is_empty()));
+    let emptied = eventually(|| {
+        super::foreground_group_members(group).is_ok_and(|members| members.is_empty())
+    });
     finish(started);
     if emptied {
         Ok(())

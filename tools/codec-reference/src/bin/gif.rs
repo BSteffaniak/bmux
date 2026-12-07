@@ -42,7 +42,12 @@ fn main() {
 // ---------------------------------------------------------------- reference decode
 
 /// bmux_raster's first-frame-on-screen decode, as written against gif 0.14.2.
-fn first_frame(bytes: &[u8], max_w: u32, max_h: u32, alloc: u64) -> Result<(u32, u32, Vec<u8>), String> {
+fn first_frame(
+    bytes: &[u8],
+    max_w: u32,
+    max_h: u32,
+    alloc: u64,
+) -> Result<(u32, u32, Vec<u8>), String> {
     let output_len = |w: u32, h: u32| -> Result<usize, String> {
         if w == 0 || h == 0 || w > max_w || h > max_h {
             return Err("image dimensions out of bounds".into());
@@ -85,10 +90,15 @@ fn first_frame(bytes: &[u8], max_w: u32, max_h: u32, alloc: u64) -> Result<(u32,
             return Err("GIF frame exceeds allocation limit".into());
         }
         let mut frame = vec![0; frame_len];
-        dec.read_into_buffer(&mut frame).map_err(|e| e.to_string())?;
+        dec.read_into_buffer(&mut frame)
+            .map_err(|e| e.to_string())?;
         let n = fw.min(w.saturating_sub(left)) * 4;
         if n > 0 {
-            for (y, row) in frame.chunks_exact(fw * 4).take(h.saturating_sub(top)).enumerate() {
+            for (y, row) in frame
+                .chunks_exact(fw * 4)
+                .take(h.saturating_sub(top))
+                .enumerate()
+            {
                 let start = ((top + y) * w + left) * 4;
                 rgba[start..start + n].copy_from_slice(&row[..n]);
             }
@@ -98,7 +108,12 @@ fn first_frame(bytes: &[u8], max_w: u32, max_h: u32, alloc: u64) -> Result<(u32,
 }
 
 /// The same placement with `bmux_raster::gif`, as bmux_raster's decode uses it.
-fn first_frame_owned(bytes: &[u8], max_w: u32, max_h: u32, alloc: u64) -> Result<(u32, u32, Vec<u8>), String> {
+fn first_frame_owned(
+    bytes: &[u8],
+    max_w: u32,
+    max_h: u32,
+    alloc: u64,
+) -> Result<(u32, u32, Vec<u8>), String> {
     let output_len = |w: u32, h: u32| -> Result<usize, String> {
         if w == 0 || h == 0 || w > max_w || h > max_h {
             return Err("image dimensions out of bounds".into());
@@ -112,10 +127,14 @@ fn first_frame_owned(bytes: &[u8], max_w: u32, max_h: u32, alloc: u64) -> Result
     if alloc == 0 {
         return Err("image exceeds allocation limit".into());
     }
-    let mut dec = bmux_raster::gif::Decoder::new(bytes, alloc.min(50_000_000)).map_err(|e| e.to_string())?;
+    let mut dec =
+        bmux_raster::gif::Decoder::new(bytes, alloc.min(50_000_000)).map_err(|e| e.to_string())?;
     let (width, height) = (u32::from(dec.width()), u32::from(dec.height()));
     let len = output_len(width, height)?;
-    let frame = dec.next_frame_info().map_err(|e| e.to_string())?.ok_or("GIF has no frames")?;
+    let frame = dec
+        .next_frame_info()
+        .map_err(|e| e.to_string())?
+        .ok_or("GIF has no frames")?;
     let (left, top, fw, fh) = (
         usize::from(frame.left),
         usize::from(frame.top),
@@ -125,9 +144,13 @@ fn first_frame_owned(bytes: &[u8], max_w: u32, max_h: u32, alloc: u64) -> Result
     let (w, h) = (width as usize, height as usize);
     let mut rgba = vec![0; len];
     if left == 0 && fw == w && top + fh <= h {
-        dec.read_into(&mut rgba[top * w * 4..(top + fh) * w * 4]).map_err(|e| e.to_string())?;
+        dec.read_into(&mut rgba[top * w * 4..(top + fh) * w * 4])
+            .map_err(|e| e.to_string())?;
     } else {
-        let frame_len = fw.checked_mul(fh).and_then(|n| n.checked_mul(4)).ok_or("GIF frame too large")?;
+        let frame_len = fw
+            .checked_mul(fh)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("GIF frame too large")?;
         if frame_len as u64 > alloc - len as u64 {
             return Err("GIF frame exceeds allocation limit".into());
         }
@@ -135,7 +158,11 @@ fn first_frame_owned(bytes: &[u8], max_w: u32, max_h: u32, alloc: u64) -> Result
         dec.read_into(&mut frame).map_err(|e| e.to_string())?;
         let n = fw.min(w.saturating_sub(left)) * 4;
         if n > 0 {
-            for (y, row) in frame.chunks_exact(fw * 4).take(h.saturating_sub(top)).enumerate() {
+            for (y, row) in frame
+                .chunks_exact(fw * 4)
+                .take(h.saturating_sub(top))
+                .enumerate()
+            {
                 let start = ((top + y) * w + left) * 4;
                 rgba[start..start + n].copy_from_slice(&row[..n]);
             }
@@ -217,7 +244,13 @@ fn frames_line(bytes: &[u8]) -> String {
                         gif::DisposalMethod::Background => 2,
                         gif::DisposalMethod::Previous => 3,
                     };
-                    for value in [frame.left, frame.top, frame.width, frame.height, frame.delay] {
+                    for value in [
+                        frame.left,
+                        frame.top,
+                        frame.width,
+                        frame.height,
+                        frame.delay,
+                    ] {
                         summary.extend_from_slice(&value.to_le_bytes());
                     }
                     summary.extend_from_slice(&[
@@ -252,7 +285,8 @@ pub fn encode_cases() -> Vec<(&'static str, u16, u16, i32, Vec<(Vec<u8>, u16)>)>
     }
     let noise = |seed: u32| {
         move |x: u32, y: u32| {
-            let mut v = (x.wrapping_mul(0x9e37_79b1) ^ y.wrapping_mul(0x85eb_ca6b)).wrapping_add(seed);
+            let mut v =
+                (x.wrapping_mul(0x9e37_79b1) ^ y.wrapping_mul(0x85eb_ca6b)).wrapping_add(seed);
             v ^= v >> 15;
             v = v.wrapping_mul(0x2c1b_3c6d);
             v ^= v >> 12;
@@ -267,7 +301,12 @@ pub fn encode_cases() -> Vec<(&'static str, u16, u16, i32, Vec<(Vec<u8>, u16)>)>
             match (cell, ink) {
                 (0, _) => [30, 30, 30, 255],
                 (_, 0) => [212, 212, 212, 255],
-                (c, i) => [(c * 30 + i * 10) as u8, (200 - c * 20) as u8, (i * 40) as u8, 255],
+                (c, i) => [
+                    (c * 30 + i * 10) as u8,
+                    (200 - c * 20) as u8,
+                    (i * 40) as u8,
+                    255,
+                ],
             }
         }
     };
@@ -282,35 +321,94 @@ pub fn encode_cases() -> Vec<(&'static str, u16, u16, i32, Vec<(Vec<u8>, u16)>)>
             5,
             10,
             vec![
-                (image(7, 5, |x, y| [[0, 0, 0, 255], [255, 0, 0, 255], [0, 0, 255, 255]][((x + y) % 3) as usize]), 5),
-                (image(7, 5, |x, _| [[9, 9, 9, 255], [200, 100, 0, 255]][(x % 2) as usize]), 300),
+                (
+                    image(7, 5, |x, y| {
+                        [[0, 0, 0, 255], [255, 0, 0, 255], [0, 0, 255, 255]][((x + y) % 3) as usize]
+                    }),
+                    5,
+                ),
+                (
+                    image(7, 5, |x, _| {
+                        [[9, 9, 9, 255], [200, 100, 0, 255]][(x % 2) as usize]
+                    }),
+                    300,
+                ),
             ],
         ),
-        ("exact-256", 16, 16, 10, vec![(image(16, 16, |x, y| [(x * 16) as u8, (y * 16) as u8, (x ^ y) as u8, 255]), 0)]),
+        (
+            "exact-256",
+            16,
+            16,
+            10,
+            vec![(
+                image(16, 16, |x, y| {
+                    [(x * 16) as u8, (y * 16) as u8, (x ^ y) as u8, 255]
+                }),
+                0,
+            )],
+        ),
         ("gradient", 64, 48, 10, vec![(image(64, 48, gradient), 7)]),
-        ("gradient-best", 64, 48, 1, vec![(image(64, 48, gradient), 7)]),
+        (
+            "gradient-best",
+            64,
+            48,
+            1,
+            vec![(image(64, 48, gradient), 7)],
+        ),
         ("noise", 37, 23, 10, vec![(image(37, 23, noise(1)), 2)]),
-        ("alpha-noise", 41, 29, 10, vec![(image(41, 29, alpha_noise), 2)]),
+        (
+            "alpha-noise",
+            41,
+            29,
+            10,
+            vec![(image(41, 29, alpha_noise), 2)],
+        ),
         (
             "transparent",
             9,
             7,
             10,
-            vec![(image(9, 7, |x, y| if (x + y) % 4 == 0 { [x as u8, y as u8, 7, 0] } else { [10, 20, 30, 255] }), 1)],
+            vec![(
+                image(9, 7, |x, y| {
+                    if (x + y) % 4 == 0 {
+                        [x as u8, y as u8, 7, 0]
+                    } else {
+                        [10, 20, 30, 255]
+                    }
+                }),
+                1,
+            )],
         ),
-        ("single", 1, 1, 1, vec![(vec![0, 0, 0, 255], 65535), (vec![255, 255, 255, 128], 1)]),
+        (
+            "single",
+            1,
+            1,
+            1,
+            vec![(vec![0, 0, 0, 255], 65535), (vec![255, 255, 255, 128], 1)],
+        ),
         ("odd", 13, 11, 30, vec![(image(13, 11, noise(9)), 3)]),
         (
             "terminal",
             160,
             96,
             10,
-            (0..4).map(|f| (image(160, 96, terminal(f)), 4 + f as u16)).collect(),
+            (0..4)
+                .map(|f| (image(160, 96, terminal(f)), 4 + f as u16))
+                .collect(),
         ),
-        ("large", 320, 200, 10, vec![(image(320, 200, |x, y| {
-            let [r, g, b, _] = noise(5)(x / 3, y / 3);
-            [r / 4 + (x / 2) as u8, g / 4 + (y / 2) as u8, b / 4, 255]
-        }), 10)]),
+        (
+            "large",
+            320,
+            200,
+            10,
+            vec![(
+                image(320, 200, |x, y| {
+                    let [r, g, b, _] = noise(5)(x / 3, y / 3);
+                    [r / 4 + (x / 2) as u8, g / 4 + (y / 2) as u8, b / 4, 255]
+                }),
+                10,
+            )],
+        ),
         (
             "mixed",
             30,
@@ -387,7 +485,9 @@ fn freeze(dir: &Path) {
                 let owned = first_frame_owned_line(&input, (w, h, alloc));
                 if owned != reference {
                     mismatches += 1;
-                    eprintln!("MISMATCH {name} {label} {budget}: reference {reference} owned {owned}");
+                    eprintln!(
+                        "MISMATCH {name} {label} {budget}: reference {reference} owned {owned}"
+                    );
                 }
                 results.push(reference);
             }
@@ -397,8 +497,17 @@ fn freeze(dir: &Path) {
                 mismatches += 1;
                 eprintln!("MISMATCH {name} {label} frames: reference {reference} owned {owned}");
             }
-            let tight = if results[1] == results[0] { "=" } else { &results[1] };
-            writeln!(decode, "{name}\t{label}\t{}\t{tight}\t{reference}", results[0]).unwrap();
+            let tight = if results[1] == results[0] {
+                "="
+            } else {
+                &results[1]
+            };
+            writeln!(
+                decode,
+                "{name}\t{label}\t{}\t{tight}\t{reference}",
+                results[0]
+            )
+            .unwrap();
             lines += 3;
         }
     }
@@ -410,10 +519,28 @@ fn freeze(dir: &Path) {
         let bytes = encode_reference(width, height, speed, &frames);
         writeln!(encode, "{name}\t{}", digest(&bytes)).unwrap();
         let owned = encode_owned(width, height, speed, &frames);
-        eprintln!("{name}: {} bytes, owned {}", bytes.len(), if owned == bytes { "identical" } else { "DIFFERS" });
+        eprintln!(
+            "{name}: {} bytes, owned {}",
+            bytes.len(),
+            if owned == bytes {
+                "identical"
+            } else {
+                "DIFFERS"
+            }
+        );
         if owned != bytes {
-            let at = owned.iter().zip(&bytes).position(|(a, b)| a != b).unwrap_or(owned.len().min(bytes.len()));
-            eprintln!("  first difference at {at} of {} / {}: ref {:02x?} owned {:02x?}", bytes.len(), owned.len(), &bytes[at.saturating_sub(8)..(at + 8).min(bytes.len())], &owned[at.saturating_sub(8)..(at + 8).min(owned.len())]);
+            let at = owned
+                .iter()
+                .zip(&bytes)
+                .position(|(a, b)| a != b)
+                .unwrap_or(owned.len().min(bytes.len()));
+            eprintln!(
+                "  first difference at {at} of {} / {}: ref {:02x?} owned {:02x?}",
+                bytes.len(),
+                owned.len(),
+                &bytes[at.saturating_sub(8)..(at + 8).min(bytes.len())],
+                &owned[at.saturating_sub(8)..(at + 8).min(owned.len())]
+            );
         }
     }
     std::fs::write(dir.join("encode.tsv"), encode).unwrap();
@@ -435,7 +562,12 @@ struct Lzw {
 
 impl Lzw {
     fn new(min_size: u8) -> Self {
-        Self { min_size, leading_clear: true, clear_when_full: true, end_code: true }
+        Self {
+            min_size,
+            leading_clear: true,
+            clear_when_full: true,
+            end_code: true,
+        }
     }
 
     fn encode(self, indices: &[u8]) -> Vec<u8> {
@@ -562,15 +694,35 @@ fn control(delay: u16, dispose: u8, transparent: Option<u8>) -> Vec<u8> {
 }
 
 fn palette(colors: usize) -> Vec<u8> {
-    (0..colors).flat_map(|i| [(i * 37) as u8, (i * 91) as u8, (255usize.wrapping_sub(i * 13)) as u8]).collect()
+    (0..colors)
+        .flat_map(|i| {
+            [
+                (i * 37) as u8,
+                (i * 91) as u8,
+                (255usize.wrapping_sub(i * 13)) as u8,
+            ]
+        })
+        .collect()
 }
 
 fn indices(count: usize, colors: usize, seed: usize) -> Vec<u8> {
-    (0..count).map(|i| ((i * i / 7 + i / 3 + seed) % colors) as u8).collect()
+    (0..count)
+        .map(|i| ((i * i / 7 + i / 3 + seed) % colors) as u8)
+        .collect()
 }
 
 fn image(width: u16, height: u16, min_size: u8, data: Vec<u8>) -> Image<'static> {
-    Image { left: 0, top: 0, width, height, interlaced: false, local: None, min_size, data, block: 255 }
+    Image {
+        left: 0,
+        top: 0,
+        width,
+        height,
+        interlaced: false,
+        local: None,
+        min_size,
+        data,
+        block: 255,
+    }
 }
 
 fn finish(mut out: Vec<u8>) -> Vec<u8> {
@@ -581,21 +733,59 @@ fn finish(mut out: Vec<u8>) -> Vec<u8> {
 fn synth(dir: &Path) {
     let pal4 = palette(4);
     let pal256 = palette(256);
-    let write = |name: &str, bytes: Vec<u8>| std::fs::write(dir.join(format!("synth-{name}.gif")), bytes).unwrap();
+    let write = |name: &str, bytes: Vec<u8>| {
+        std::fs::write(dir.join(format!("synth-{name}.gif")), bytes).unwrap()
+    };
     let simple = |w: u16, h: u16, lzw: Lzw| {
         let mut out = screen(b"GIF89a", w, h, Some(&pal4));
-        image(w, h, 2, lzw.encode(&indices(usize::from(w) * usize::from(h), 4, 0))).write(&mut out);
+        image(
+            w,
+            h,
+            2,
+            lzw.encode(&indices(usize::from(w) * usize::from(h), 4, 0)),
+        )
+        .write(&mut out);
         finish(out)
     };
 
     // Table fills without a clear: coding continues with 12-bit codes.
     let mut out = screen(b"GIF89a", 96, 80, Some(&pal256));
     let data = indices(96 * 80, 256, 1);
-    image(96, 80, 8, Lzw { clear_when_full: false, ..Lzw::new(8) }.encode(&data)).write(&mut out);
+    image(
+        96,
+        80,
+        8,
+        Lzw {
+            clear_when_full: false,
+            ..Lzw::new(8)
+        }
+        .encode(&data),
+    )
+    .write(&mut out);
     write("deferred-clear", finish(out));
 
-    write("no-leading-clear", simple(9, 7, Lzw { leading_clear: false, ..Lzw::new(2) }));
-    write("no-end-code", simple(9, 7, Lzw { end_code: false, ..Lzw::new(2) }));
+    write(
+        "no-leading-clear",
+        simple(
+            9,
+            7,
+            Lzw {
+                leading_clear: false,
+                ..Lzw::new(2)
+            },
+        ),
+    );
+    write(
+        "no-end-code",
+        simple(
+            9,
+            7,
+            Lzw {
+                end_code: false,
+                ..Lzw::new(2)
+            },
+        ),
+    );
     write("gif87a", {
         let mut bytes = simple(5, 3, Lzw::new(2));
         bytes[..6].copy_from_slice(b"GIF87a");
@@ -608,9 +798,19 @@ fn synth(dir: &Path) {
     });
 
     // Minimum code sizes 1 (below the spec's 2), 11 and 12 (invalid).
-    for (name, min_size, colors) in [("min-code-1", 1u8, 2usize), ("min-code-11", 11, 256), ("min-code-12", 12, 256)] {
+    for (name, min_size, colors) in [
+        ("min-code-1", 1u8, 2usize),
+        ("min-code-11", 11, 256),
+        ("min-code-12", 12, 256),
+    ] {
         let mut out = screen(b"GIF89a", 12, 10, Some(&palette(colors)));
-        image(12, 10, min_size, Lzw::new(min_size.min(11)).encode(&indices(120, colors, 2))).write(&mut out);
+        image(
+            12,
+            10,
+            min_size,
+            Lzw::new(min_size.min(11)).encode(&indices(120, colors, 2)),
+        )
+        .write(&mut out);
         write(name, finish(out));
     }
 
@@ -618,7 +818,9 @@ fn synth(dir: &Path) {
     // ICC, NETSCAPE loop, an unknown application, a control block split in sub-blocks.
     let mut out = screen(b"GIF89a", 6, 4, Some(&pal4));
     out.extend_from_slice(&[0x21, 0xfe, 5, b'h', b'e', b'l', b'l', b'o', 0]);
-    out.extend_from_slice(&[0x21, 0x01, 12, 0, 0, 0, 0, 6, 0, 4, 0, 1, 1, 0, 1, 3, b'a', b'b', b'c', 0]);
+    out.extend_from_slice(&[
+        0x21, 0x01, 12, 0, 0, 0, 0, 6, 0, 4, 0, 1, 1, 0, 1, 3, b'a', b'b', b'c', 0,
+    ]);
     out.extend_from_slice(&[0x21, 0xff, 11]);
     out.extend_from_slice(b"XMP DataXMP");
     out.extend_from_slice(b"<x/>");
@@ -662,14 +864,23 @@ fn synth(dir: &Path) {
         let mut out = screen(b"GIF89a", 8, 6, Some(&pal4));
         out.extend_from_slice(&control(5, 1, Some(2)));
         let count = usize::from(width) * usize::from(height);
-        Image { left, top, ..image(width, height, 2, Lzw::new(2).encode(&indices(count, 4, 5))) }.write(&mut out);
+        Image {
+            left,
+            top,
+            ..image(width, height, 2, Lzw::new(2).encode(&indices(count, 4, 5)))
+        }
+        .write(&mut out);
         image(8, 6, 2, Lzw::new(2).encode(&indices(48, 4, 6))).write(&mut out);
         write(name, finish(out));
     }
 
     // Local palette only, no palette at all, indices beyond the palette.
     let mut out = screen(b"GIF89a", 7, 3, None);
-    Image { local: Some(&pal4), ..image(7, 3, 2, Lzw::new(2).encode(&indices(21, 4, 7))) }.write(&mut out);
+    Image {
+        local: Some(&pal4),
+        ..image(7, 3, 2, Lzw::new(2).encode(&indices(21, 4, 7)))
+    }
+    .write(&mut out);
     write("local-only", finish(out));
     let mut out = screen(b"GIF89a", 7, 3, None);
     image(7, 3, 2, Lzw::new(2).encode(&indices(21, 4, 7))).write(&mut out);
@@ -679,11 +890,17 @@ fn synth(dir: &Path) {
     write("beyond-palette", finish(out));
 
     // Zero-sized frames, interlaced and not.
-    for (name, width, height, interlaced) in
-        [("zero-width", 0, 4, false), ("zero-height-interlaced", 5, 0, true), ("zero-width-interlaced", 0, 3, true)]
-    {
+    for (name, width, height, interlaced) in [
+        ("zero-width", 0, 4, false),
+        ("zero-height-interlaced", 5, 0, true),
+        ("zero-width-interlaced", 0, 3, true),
+    ] {
         let mut out = screen(b"GIF89a", 5, 4, Some(&pal4));
-        Image { interlaced, ..image(width, height, 2, Lzw::new(2).encode(&[])) }.write(&mut out);
+        Image {
+            interlaced,
+            ..image(width, height, 2, Lzw::new(2).encode(&[]))
+        }
+        .write(&mut out);
         write(name, finish(out));
     }
 
@@ -722,8 +939,12 @@ fn synth(dir: &Path) {
 
     // One-byte sub-blocks across several 8 KiB windows, interlaced.
     let mut out = screen(b"GIF89a", 64, 64, Some(&pal256));
-    Image { interlaced: true, block: 1, ..image(64, 64, 8, Lzw::new(8).encode(&indices(4096, 256, 11))) }
-        .write(&mut out);
+    Image {
+        interlaced: true,
+        block: 1,
+        ..image(64, 64, 8, Lzw::new(8).encode(&indices(4096, 256, 11)))
+    }
+    .write(&mut out);
     write("byte-sub-blocks", finish(out));
 }
 
@@ -741,7 +962,12 @@ fn bench() {
                     match (cell, ink) {
                         (0..=3, _) => [30, 30, 30, 255],
                         (_, 0) => [212, 212, 212, 255],
-                        (c, i) => [(c * 20 + i * 10) as u8, (220 - c * 15) as u8, (i * 40) as u8, 255],
+                        (c, i) => [
+                            (c * 20 + i * 10) as u8,
+                            (220 - c * 15) as u8,
+                            (i * 40) as u8,
+                            255,
+                        ],
                     }
                 })
                 .collect();
@@ -753,7 +979,12 @@ fn bench() {
             .flat_map(|y| (0..1280u32).map(move |x| (x, y)))
             .flat_map(|(x, y)| {
                 let v = (x.wrapping_mul(0x9e37_79b1) ^ y.wrapping_mul(0x85eb_ca6b)) >> 27;
-                [(x / 5) as u8 ^ v as u8, (y / 3) as u8, ((x + y) / 8) as u8, 255]
+                [
+                    (x / 5) as u8 ^ v as u8,
+                    (y / 3) as u8,
+                    ((x + y) / 8) as u8,
+                    255,
+                ]
             })
             .collect(),
         4,
@@ -786,8 +1017,14 @@ fn bench() {
             b[runs / 2] / a[runs / 2]
         );
     };
-    for (name, frames, runs) in [("encode exact palette 1280x720 x8", &big, 11), ("encode NeuQuant 1280x720", &photo, 11)] {
-        assert_eq!(encode_reference(1280, 720, 10, frames), encode_owned(1280, 720, 10, frames));
+    for (name, frames, runs) in [
+        ("encode exact palette 1280x720 x8", &big, 11),
+        ("encode NeuQuant 1280x720", &photo, 11),
+    ] {
+        assert_eq!(
+            encode_reference(1280, 720, 10, frames),
+            encode_owned(1280, 720, 10, frames)
+        );
         compare(
             name,
             runs,
@@ -801,7 +1038,11 @@ fn bench() {
         compare(
             &format!("palettize {name}"),
             11,
-            Box::new(|| gif::Frame::from_rgba_speed(1280, 720, &mut pixels.clone(), 10).buffer.len()),
+            Box::new(|| {
+                gif::Frame::from_rgba_speed(1280, 720, &mut pixels.clone(), 10)
+                    .buffer
+                    .len()
+            }),
             Box::new(|| {
                 bmux_raster::gif::IndexedFrame::from_rgba(1280, 720, &mut pixels.clone(), 10)
                     .unwrap()
@@ -810,7 +1051,8 @@ fn bench() {
             }),
         );
         let frame = gif::Frame::from_rgba_speed(1280, 720, &mut pixels.clone(), 10);
-        let owned = bmux_raster::gif::IndexedFrame::from_rgba(1280, 720, &mut pixels.clone(), 10).unwrap();
+        let owned =
+            bmux_raster::gif::IndexedFrame::from_rgba(1280, 720, &mut pixels.clone(), 10).unwrap();
         compare(
             &format!("lzw {name}"),
             21,
@@ -820,7 +1062,8 @@ fn bench() {
                 frame.buffer.len()
             }),
             Box::new(|| {
-                let mut encoder = bmux_raster::gif::Encoder::new(Vec::new(), 1280, 720, &[]).unwrap();
+                let mut encoder =
+                    bmux_raster::gif::Encoder::new(Vec::new(), 1280, 720, &[]).unwrap();
                 encoder.write_frame(&owned).unwrap();
                 encoder.finish().unwrap().len()
             }),
@@ -828,7 +1071,10 @@ fn bench() {
     }
     let animation = encode_reference(1280, 720, 10, &big);
     let photo_gif = encode_reference(1280, 720, 10, &photo);
-    for (name, bytes) in [("decode terminal 1280x720 x8", &animation), ("decode photo 1280x720", &photo_gif)] {
+    for (name, bytes) in [
+        ("decode terminal 1280x720 x8", &animation),
+        ("decode photo 1280x720", &photo_gif),
+    ] {
         compare(
             name,
             21,
@@ -844,7 +1090,8 @@ fn bench() {
             }),
             Box::new(|| {
                 let mut decoder =
-                    bmux_raster::gif::Decoder::new(bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT).unwrap();
+                    bmux_raster::gif::Decoder::new(bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT)
+                        .unwrap();
                 let mut total = 0;
                 while let Some(frame) = decoder.next_frame().unwrap() {
                     total += frame.rgba.len();
@@ -856,7 +1103,12 @@ fn bench() {
             &format!("{name}, first frame on screen"),
             21,
             Box::new(|| first_frame(bytes, 4096, 4096, 1 << 26).unwrap().2.len()),
-            Box::new(|| first_frame_owned(bytes, 4096, 4096, 1 << 26).unwrap().2.len()),
+            Box::new(|| {
+                first_frame_owned(bytes, 4096, 4096, 1 << 26)
+                    .unwrap()
+                    .2
+                    .len()
+            }),
         );
     }
 }

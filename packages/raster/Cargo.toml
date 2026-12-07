@@ -14,7 +14,7 @@ version     = { workspace = true }
 bmux_deflate = { workspace = true }
 libm         = { workspace = true }
 # PNG encoding until the owned encoder matches its speed.
-png          = { workspace = true }
+png = { workspace = true }
 
 [dev-dependencies]
 # Fixtures record decoded pixels as SHA-256 digests.

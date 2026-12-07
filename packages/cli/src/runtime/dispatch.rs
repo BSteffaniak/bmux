@@ -1,10 +1,10 @@
-use bmux_error::Result;
 use bmux_cli_schema::{
     Command, ConfigCommand, ConfigProfilesCommand, ConfigScopeCommand, KeymapCommand, LogsCommand,
     RecordingEventKindArg, SandboxCommand, SandboxEnvModeArg, SandboxSourceArg, SandboxStatusArg,
     ServerAutostartCommand, ServerCommand, SlotCommand, TerminalCommand,
 };
 use bmux_config::{BmuxConfig, SandboxCleanupSource};
+use bmux_error::Result;
 use bmux_recording_protocol::{RecordingEventKind, RecordingRollingStartOptions};
 
 use super::{
@@ -350,7 +350,13 @@ pub(super) async fn dispatch_built_in_command(
             }
             #[cfg(not(feature = "web"))]
             {
-                let _ = (web_port, web_auth, web_host, web_public_host, web_allowed_hosts);
+                let _ = (
+                    web_port,
+                    web_auth,
+                    web_host,
+                    web_public_host,
+                    web_allowed_hosts,
+                );
                 bmux_error::ensure!(
                     !(*web || *web_only || web_assets.is_some()),
                     "browser presentation (--web, --web-only, --web-assets) is not available: \

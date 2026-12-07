@@ -11,7 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_error = { workspace = true }
+bmux_error          = { workspace = true }
 bmux_session_models = { workspace = true, features = ["serde"] }
 serde               = { workspace = true, features = ["derive", "std"] }
 

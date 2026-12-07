@@ -12,15 +12,15 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_attach_image_protocol = { workspace = true }
+bmux_deflate               = { workspace = true, optional = true }
 bmux_ipc                   = { workspace = true }
 bmux_raster                = { workspace = true, features = ["formats"] }
 bmux_tui                   = { workspace = true }
-bmux_deflate               = { workspace = true, optional = true }
 memchr                     = { workspace = true }
 # PNG encoding until bmux_raster's own encoder matches its speed.
-png                        = { workspace = true }
-serde                      = { workspace = true, features = ["derive", "std"] }
-switchy_uuid               = { workspace = true }
+png          = { workspace = true }
+serde        = { workspace = true, features = ["derive", "std"] }
+switchy_uuid = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true }

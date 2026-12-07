@@ -9,9 +9,9 @@ pub(crate) mod session;
 mod session_sweep;
 mod watch;
 
-use super::ProcessStartIdentity;
 #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
 use super::ProcessEntry;
+use super::ProcessStartIdentity;
 
 pub(crate) use super::native::{path_is_usable_program, program_name_is_on_path};
 #[cfg(test)]

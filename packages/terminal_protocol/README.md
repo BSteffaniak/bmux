@@ -28,7 +28,8 @@ which features bmux can use in that terminal.
 
 ## DEC mode reports (DECRQM)
 
-`CSI ? Ps $ p` is answered per profile with `CSI ? Ps ; status $ y` (0 unknown, 1 set,
+`CSI ? Ps $ p` is answered per profile with `CSI ? Ps ; status $ y` (0 unknown,
+1 set,
 2 reset). Two modes depend on the pane rather than the profile:
 
 - **2026 (synchronized output)** is supported by the `Bmux`, `Xterm` and `Screen` profiles:
@@ -36,8 +37,10 @@ which features bmux can use in that terminal.
   applications that probe for it before using it do so. `Conservative` reports 0.
 - **2004 (bracketed paste)** reports the pane's current state when the engine supports bracketed paste.
 
-**2048 (in-band resize notifications)** is reported as 0 by every profile: panes are not
-sent in-band resize reports. Kitty keyboard support is negotiated separately (`CSI ? u`).
+**2048 (in-band resize notifications)** is reported as 0 by every profile: panes
+are not
+sent in-band resize reports. Kitty keyboard support is negotiated separately
+(`CSI ? u`).
 
 ## OSC 22 pointer shapes
 

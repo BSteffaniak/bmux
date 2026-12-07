@@ -1,4 +1,4 @@
-exclude = [".direnv/**", "target/**"]
+exclude = [".direnv/**", "packages/toml/tests/fixtures/**", "target/**"]
 include = [
     "Cargo.toml",
     "clippy.toml",

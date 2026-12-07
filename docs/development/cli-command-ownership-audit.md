@@ -9,7 +9,8 @@ belongs in core.
 
 The remote access commands in this baseline (`share`, `unshare`, hosted
 `setup`, `host`, `hosts`, `join`, `auth`, `access`, the old `remote`
-subcommands, `server gateway` and `server bridge`) were later removed rather than
+subcommands, `server gateway` and `server bridge`) were later removed rather
+than
 migrated; see
 [remote-access-architecture.md](remote-access-architecture.md). The current
 remote surface (`connect`, `remote`, `kiosk`) is declared in

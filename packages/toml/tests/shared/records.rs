@@ -86,7 +86,11 @@ pub fn mutate(text: &str, index: u64) -> String {
     let edits = 1 + next() % 3;
     for _ in 0..edits {
         let len_now = out.len() as u64;
-        let pos = if len_now == 0 { 0 } else { (next() % len_now) as usize };
+        let pos = if len_now == 0 {
+            0
+        } else {
+            (next() % len_now) as usize
+        };
         match next() % 4 {
             0 if !out.is_empty() => {
                 out.remove(pos);

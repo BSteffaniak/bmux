@@ -274,12 +274,14 @@ Check UI changes this way before finishing, and report what you saw.
 ## Android App (REQUIRED for Android changes)
 
 The Android app lives in `apps/android` (Kotlin/Compose) over the Rust
-`packages/mobile-ffi` (UniFFI). Its SDK comes from `nix develop .#android`, never
+`packages/mobile-ffi` (UniFFI). Its SDK comes from `nix develop .#android`,
+never
 the default shell and never a system or Android Studio SDK; see
 `docs/development-toolchain.md`. Keep `compileSdk`, `buildToolsVersion` and
 `ndkVersion` in `apps/android/app/build.gradle.kts` equal to the flake's.
 
-`scripts/android.sh` enters that shell itself and drives a local headless emulator:
+`scripts/android.sh` enters that shell itself and drives a local headless
+emulator:
 
 - `scripts/android.sh start` (once per session), `install`, `launch`
 - See it: `screenshot` (prints a PNG path; view the image), `ui` (visible elements

@@ -4,7 +4,7 @@
 
 use bmux_ipc::{ErrorCode, Event};
 use bmux_recording_protocol::{
-    DisplayTrackEnvelope, RecordingEventEnvelope, read_frames, write_frame,
+    read_frames, write_frame, DisplayTrackEnvelope, RecordingEventEnvelope,
 };
 use libfuzzer_sys::fuzz_target;
 

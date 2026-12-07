@@ -24,7 +24,8 @@ When a program running inside a bmux pane emits image escape sequences, bmux:
 
 Kitty graphics programs are answered as Kitty answers them (`OK` or an error,
 unless they ask for quiet), so a program probing for support finds it. Images
-may be sent inline, zlib-compressed, or through a file, a temporary file (deleted
+may be sent inline, zlib-compressed, or through a file, a temporary file
+(deleted
 once read) or, on Linux, a shared memory object; transmit-and-display (`a=T`)
 places the image at the cursor. Unicode placeholders and animation are not
 supported.

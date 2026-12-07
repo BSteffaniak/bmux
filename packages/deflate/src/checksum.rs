@@ -202,7 +202,11 @@ mod tests {
                 seed ^= seed >> 17;
                 seed ^= seed << 5;
                 // Long runs of 0xff stress Adler-32's overflow bound.
-                if i % 20_000 < 12_000 { 0xff } else { seed as u8 }
+                if i % 20_000 < 12_000 {
+                    0xff
+                } else {
+                    seed as u8
+                }
             })
             .collect();
         for len in [0, 1, 15, 16, 17, 255, 5551, 5552, 5553, 11_104, 40_000] {

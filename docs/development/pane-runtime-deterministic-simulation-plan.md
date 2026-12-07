@@ -83,14 +83,14 @@ existing behaviour, with no `simulator` feature enabled until the end.
 
 ### B1. Primitives
 
-| Today | Becomes |
-| --- | --- |
-| `tokio::{spawn, select!, sync, time}` | `switchy_async` equivalents |
-| `std::thread`, `std::sync`, atomics | `switchy_thread` |
-| `Instant`, `SystemTime` | `switchy_time` |
-| `Uuid::new_v4` | ids drawn from the run's seed (a small id helper) |
-| `std::fs` | `switchy_fs` (its simulator is an in-memory filesystem) |
-| `std::env` reads | read once at activation into configuration |
+| Today                                 | Becomes                                                 |
+| ------------------------------------- | ------------------------------------------------------- |
+| `tokio::{spawn, select!, sync, time}` | `switchy_async` equivalents                             |
+| `std::thread`, `std::sync`, atomics   | `switchy_thread`                                        |
+| `Instant`, `SystemTime`               | `switchy_time`                                          |
+| `Uuid::new_v4`                        | ids drawn from the run's seed (a small id helper)       |
+| `std::fs`                             | `switchy_fs` (its simulator is an in-memory filesystem) |
+| `std::env` reads                      | read once at activation into configuration              |
 
 The `primitives.rs` source scan that guards `bmux_pty` is extended to the
 plugin, exempting code marked `// native-only`.
@@ -144,17 +144,18 @@ native.
 
 ## Phases
 
-| # | Phase | Repo | Acceptance |
-| --- | --- | --- | --- |
-| 15.1 | Executor idles and wakes through the scheduler; one clock (A1) | MoosicBox | A3 tests; existing simulator tests pass |
-| 15.2 | `spawn_blocking` on simulated threads (A2) | MoosicBox | A3 tests |
-| 15.3 | Pane runtime on switchy primitives (B1), no behaviour change | bmux | the plugin's ~478 tests pass natively on 3 OSes |
-| 15.4 | `ProcessControl` trait and its simulated implementation (B2) | both | native tests pass; simulated unit tests of sweep and termination |
-| 15.5 | Simulation host and `cargo sim pane-runtime` (B3, B4) | bmux | thousands of seeds clean, or each failure fixed and pinned as a regression seed |
-| 15.6 | Bare terminal server over a duplex stream (B5) | bmux | simulated attach/detach scenarios |
-| 15.7 | Dashboard panes panel | bmux | panes render live |
+| #    | Phase                                                          | Repo      | Acceptance                                                                      |
+| ---- | -------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------- |
+| 15.1 | Executor idles and wakes through the scheduler; one clock (A1) | MoosicBox | A3 tests; existing simulator tests pass                                         |
+| 15.2 | `spawn_blocking` on simulated threads (A2)                     | MoosicBox | A3 tests                                                                        |
+| 15.3 | Pane runtime on switchy primitives (B1), no behaviour change   | bmux      | the plugin's ~478 tests pass natively on 3 OSes                                 |
+| 15.4 | `ProcessControl` trait and its simulated implementation (B2)   | both      | native tests pass; simulated unit tests of sweep and termination                |
+| 15.5 | Simulation host and `cargo sim pane-runtime` (B3, B4)          | bmux      | thousands of seeds clean, or each failure fixed and pinned as a regression seed |
+| 15.6 | Bare terminal server over a duplex stream (B5)                 | bmux      | simulated attach/detach scenarios                                               |
+| 15.7 | Dashboard panes panel                                          | bmux      | panes render live                                                               |
 
-15.1–15.2 and 15.3 can proceed in parallel. 15.3 is a refactor with value of its
+15.1–15.2 and 15.3 can proceed in parallel. 15.3 is a refactor with value of
+its
 own (testable time and ids). It is the largest phase, so split it by file:
 `execution.rs`, `reservations.rs`, then `runtime.rs` in sections.
 

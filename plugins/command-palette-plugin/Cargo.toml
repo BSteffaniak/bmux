@@ -11,12 +11,23 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-bmux_keybind              = { workspace = true }
-bmux_plugin               = { workspace = true }
+bmux_keybind = { workspace = true }
+bmux_plugin = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
-bmux_plugin_sdk           = { workspace = true }
-switchy_log               = { workspace = true }
+bmux_plugin_sdk = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
+switchy_log = { workspace = true }
 
 [dev-dependencies]
 bmux_plugin_runtime = { workspace = true }

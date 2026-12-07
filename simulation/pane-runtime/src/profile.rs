@@ -529,7 +529,10 @@ impl std::str::FromStr for Profile {
         let mut profile = Self::default();
         // Words are separated by spaces or commas (commas fit a profile in one environment
         // variable on a regression seed's line).
-        for word in text.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()) {
+        for word in text
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|w| !w.is_empty())
+        {
             let (key, value) = word
                 .split_once('=')
                 .ok_or_else(|| format!("expected key=value, got '{word}'"))?;
@@ -593,12 +596,17 @@ mod tests {
             // Scrambled, so neighbouring seeds draw unlike profiles.
             let mut state = seed.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let profile = Profile::draw(|bound| {
-                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
                 (state >> 33) % bound
             });
             writeln!(drawn, "{seed} {profile}").unwrap();
         }
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/profile-draws.txt");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/profile-draws.txt"
+        );
         if std::env::var_os("UPDATE_PROFILE_DRAWS").is_some() {
             std::fs::write(path, &drawn).unwrap();
         }
@@ -613,7 +621,9 @@ mod tests {
     fn a_profile_prints_and_parses_back() {
         let mut state = 7_u64;
         let profile = Profile::draw(|bound| {
-            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             (state >> 33) % bound
         });
         let parsed: Profile = profile.to_string().parse().unwrap();
@@ -627,7 +637,9 @@ mod tests {
         for seed in 0..200_u64 {
             let mut state = seed;
             let profile = Profile::draw(|bound| {
-                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
                 (state >> 33) % bound
             });
             spawns += usize::from(profile.faults.thread_spawn > 0.0);
@@ -664,7 +676,9 @@ mod tests {
                     let mut draws = Vec::new();
                     let profile = Profile::draw_through(
                         |bound| {
-                            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                            state = state
+                                .wrapping_mul(6_364_136_223_846_793_005)
+                                .wrapping_add(1);
                             draws.push(bound);
                             (state >> 33) % bound
                         },
@@ -674,8 +688,15 @@ mod tests {
                 };
                 let (before, before_draws) = drawn(epoch - 1);
                 let (after, after_draws) = drawn(epoch);
-                assert!(after_draws.starts_with(&before_draws), "epoch {epoch} seed {seed}");
-                assert_eq!(before_epoch(after, epoch), before, "epoch {epoch} seed {seed}");
+                assert!(
+                    after_draws.starts_with(&before_draws),
+                    "epoch {epoch} seed {seed}"
+                );
+                assert_eq!(
+                    before_epoch(after, epoch),
+                    before,
+                    "epoch {epoch} seed {seed}"
+                );
             }
         }
     }
@@ -691,9 +712,10 @@ mod tests {
 
     #[test]
     fn tags_name_what_a_profile_leans_on() {
-        let profile: Profile = "drivers=3 open=1 type=9 resize=0 close=0 crash=0 restart=0 wait=1 kill=0.2"
-            .parse()
-            .unwrap();
+        let profile: Profile =
+            "drivers=3 open=1 type=9 resize=0 close=0 crash=0 restart=0 wait=1 kill=0.2"
+                .parse()
+                .unwrap();
         let tags = profile.tags();
         assert!(tags.contains(&"drivers:3".to_owned()), "{tags:?}");
         assert!(tags.contains(&"mostly:type".to_owned()), "{tags:?}");

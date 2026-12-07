@@ -24,7 +24,8 @@ IPC) is **not** part of this phase. It comes after this one is solid.
 
 ## Determinism rules (unchanged, restated)
 
-Everything new draws from the run's seeded streams (`switchy_simulation::stream`)
+Everything new draws from the run's seeded streams
+(`switchy_simulation::stream`)
 and runs on the run's primitives: `switchy_async` tasks and timers,
 `switchy_thread` threads and locks, `switchy_time` clocks, `switchy_env`, the
 simulated kernel (`switchy_pty`) and, new in this phase, the run's simulated
@@ -75,13 +76,13 @@ profile:
 New fault kinds in `switchy_pty` (MoosicBox), each a `Faults` rate drawn from
 the run's stream:
 
-| Fault | Effect |
-|---|---|
-| `kill` | An outside killer ("OOM killer") sends `SIGKILL` to a random running process. A simulated thread of the kernel injects it at random times. |
-| `signal_delay` | Signals are queued and delivered after a random simulated delay, not immediately. |
-| `read_error` | Reads from a terminal's master fail with `EIO`, as they do once a terminal is torn down. |
-| `write_stall` | Writes to a master block for a random simulated time (a slow consumer). |
-| `startup_query` | The Windows startup cursor query is sometimes never sent, or sent late, so the runtime's timeout path runs. |
+| Fault           | Effect                                                                                                                                     |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `kill`          | An outside killer ("OOM killer") sends `SIGKILL` to a random running process. A simulated thread of the kernel injects it at random times. |
+| `signal_delay`  | Signals are queued and delivered after a random simulated delay, not immediately.                                                          |
+| `read_error`    | Reads from a terminal's master fail with `EIO`, as they do once a terminal is torn down.                                                   |
+| `write_stall`   | Writes to a master block for a random simulated time (a slow consumer).                                                                    |
+| `startup_query` | The Windows startup cursor query is sometimes never sent, or sent late, so the runtime's timeout path runs.                                |
 
 An invariant that a fault legitimately breaks (a killed pane never answers what
 was typed) is relaxed for that pane, not for the run. The runtime must still
@@ -92,16 +93,16 @@ notice the exit, clean up, and report an exit exactly once.
 Registered alongside the well-behaved shell and chosen by the profile's program
 mix. Each is a simulated program with defined behaviour:
 
-| Program | Behaviour |
-|---|---|
-| `daemonizer` | Double-forks a child into a new session (`setsid`) that outlives the pane. |
-| `stubborn` | Ignores `SIGTERM` and `SIGHUP`. |
-| `instant` | Exits at once, sometimes before writing anything, sometimes after a burst. |
-| `flood` | Writes far more output than the pane drains, so backpressure kicks in. |
-| `garbage` | Writes invalid UTF-8 and escape sequences split across writes. |
-| `querier` | Sends terminal queries (cursor position, device attributes) and waits for answers. |
-| `altscreen` | Switches to the alternate screen and back. |
-| `orphaner` | Leaves children holding the terminal after it exits (where Linux and macOS differ). |
+| Program      | Behaviour                                                                           |
+| ------------ | ----------------------------------------------------------------------------------- |
+| `daemonizer` | Double-forks a child into a new session (`setsid`) that outlives the pane.          |
+| `stubborn`   | Ignores `SIGTERM` and `SIGHUP`.                                                     |
+| `instant`    | Exits at once, sometimes before writing anything, sometimes after a burst.          |
+| `flood`      | Writes far more output than the pane drains, so backpressure kicks in.              |
+| `garbage`    | Writes invalid UTF-8 and escape sequences split across writes.                      |
+| `querier`    | Sends terminal queries (cursor position, device attributes) and waits for answers.  |
+| `altscreen`  | Switches to the alternate screen and back.                                          |
+| `orphaner`   | Leaves children holding the terminal after it exits (where Linux and macOS differ). |
 
 Each program defines what the runtime owes it. For example, `daemonizer`'s
 escaped session is not the pane's, but the pane's own session must still end on

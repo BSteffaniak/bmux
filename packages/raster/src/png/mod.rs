@@ -113,7 +113,9 @@ fn encode_fast(width: u32, height: u32, layout: Layout, samples: &[u8]) -> Resul
     encoder.set_compression(::png::Compression::Fast);
     encoder.set_filter(::png::Filter::Adaptive);
     let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    writer.write_image_data(samples).map_err(|e| e.to_string())?;
+    writer
+        .write_image_data(samples)
+        .map_err(|e| e.to_string())?;
     writer.finish().map_err(|e| e.to_string())?;
     Ok(output)
 }
@@ -171,7 +173,11 @@ pub(crate) fn transcode_native_png(
 }
 
 /// Decode into a buffer with room for at least `min_capacity` bytes, all within `max_alloc`.
-fn read_frame(decoder: &Decoder<'_>, max_alloc: u64, min_capacity: usize) -> Result<Vec<u8>, String> {
+fn read_frame(
+    decoder: &Decoder<'_>,
+    max_alloc: u64,
+    min_capacity: usize,
+) -> Result<Vec<u8>, String> {
     let len = decoder.output_len().ok_or("PNG buffer length overflow")?;
     let capacity = min_capacity.max(len);
     if u64::try_from(capacity).map_err(|e| e.to_string())? > max_alloc {

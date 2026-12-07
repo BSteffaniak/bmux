@@ -77,7 +77,8 @@ simulation context) for simulating the pane runtime, IPC and the server later.
 ### A1. Shared per-run simulation context
 
 **Why:** simulated threads are real OS threads (see A3), but switchy's simulator
-state (RNG, clock step, epoch offset, and so on) lives in `thread_local!`s on the
+state (RNG, clock step, epoch offset, and so on) lives in `thread_local!`s on
+the
 simvar run thread. A simulated thread would see none of it.
 
 - Add a `SimContext` held behind an `Arc`. It holds the seed, the RNG, the
@@ -255,8 +256,10 @@ target as today.
   - live simulated threads
 - **`reset()`** is called by simvar at the start of every run.
 
-**Terminal fidelity** (decided: the core subset): the subset above. Canonical-mode
-line editing (ICANON with erase and kill, VMIN/VTIME) comes later, only if a test
+**Terminal fidelity** (decided: the core subset): the subset above.
+Canonical-mode
+line editing (ICANON with erase and kill, VMIN/VTIME) comes later, only if a
+test
 needs it. (Done later for ICANON: see the implementation notes. VMIN/VTIME are
 still not modelled; raw mode behaves as `VMIN=1, VTIME=0`.)
 
@@ -343,18 +346,18 @@ Today simvar's display is compiled into `simvar_harness`: ratatui code in
 
 The public API does not change. All changes are inside the crate:
 
-| Today | Becomes |
-| --- | --- |
+| Today                                                                                                          | Becomes                                                                          |
+| -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | `std::thread::spawn` in `feed_input`, `Events::read`, the writer in `platform::Control::writer`, `report_exit` | `switchy_thread::thread::Builder::new().name(…).spawn` (names show up in traces) |
-| `std::sync::mpsc` (`sync_channel`, `channel`, `recv_timeout`) | `switchy_thread::sync::mpsc` |
-| `std::sync::Mutex` | `switchy_thread::sync::Mutex` |
-| `AtomicBool` (`closed`, `exited`, `took_writer`) | `switchy_thread::sync::atomic::AtomicBool` |
-| `Instant::now()` in `report_exit` | `switchy_time::instant_now()` |
-| `thread::sleep(HANGUP_GRACE)` and the sleep in the pipes fallback | `switchy_thread::thread::sleep` |
-| `libc` read, write, poll and fcntl in `Polled` and `write_all` | `switchy_pty` readiness-aware master I/O |
-| `std::process::Command` with `pre_exec` (`setsid`, `TIOCSCTTY`, signal reset, closing inherited descriptors) | `switchy_pty::PtySlave::spawn` with stdio routing |
-| `kill(-pgid)` and `hang_up` | `switchy_pty::signal_group` and `switchy_pty::hang_up` |
-| `pair` module | thin wrappers over `switchy_pty` that keep today's types and docs |
+| `std::sync::mpsc` (`sync_channel`, `channel`, `recv_timeout`)                                                  | `switchy_thread::sync::mpsc`                                                     |
+| `std::sync::Mutex`                                                                                             | `switchy_thread::sync::Mutex`                                                    |
+| `AtomicBool` (`closed`, `exited`, `took_writer`)                                                               | `switchy_thread::sync::atomic::AtomicBool`                                       |
+| `Instant::now()` in `report_exit`                                                                              | `switchy_time::instant_now()`                                                    |
+| `thread::sleep(HANGUP_GRACE)` and the sleep in the pipes fallback                                              | `switchy_thread::thread::sleep`                                                  |
+| `libc` read, write, poll and fcntl in `Polled` and `write_all`                                                 | `switchy_pty` readiness-aware master I/O                                         |
+| `std::process::Command` with `pre_exec` (`setsid`, `TIOCSCTTY`, signal reset, closing inherited descriptors)   | `switchy_pty::PtySlave::spawn` with stdio routing                                |
+| `kill(-pgid)` and `hang_up`                                                                                    | `switchy_pty::signal_group` and `switchy_pty::hang_up`                           |
+| `pair` module                                                                                                  | thin wrappers over `switchy_pty` that keep today's types and docs                |
 
 Cargo features:
 
@@ -399,17 +402,17 @@ threads). Programs are registered from the fake-program library.
 
 **Fake-program library:**
 
-| Program | Exercises |
-| --- | --- |
-| `cat` / echo | input → output ordering |
-| `flood(n, chunk)` | bounded queue, backpressure, `ready_events` limits |
-| `never_reads` | writer backpressure; dropping with blocked writes |
-| `ignores(SIGHUP)` | hang-up then SIGKILL escalation |
-| `daemonize(child_holds_tty)` | drain grace, signals after the leader exits, personalities |
-| `shell_like` | background jobs, process groups, interrupt reaching everything |
-| `query_responder` | terminal query/reply through the writer |
-| `exit_now(code)` / `exit_after(d)` / `killed_by(sig)` | exit reporting, signal names |
-| `resize_reporter` | SIGWINCH and the last size observed |
+| Program                                               | Exercises                                                      |
+| ----------------------------------------------------- | -------------------------------------------------------------- |
+| `cat` / echo                                          | input → output ordering                                        |
+| `flood(n, chunk)`                                     | bounded queue, backpressure, `ready_events` limits             |
+| `never_reads`                                         | writer backpressure; dropping with blocked writes              |
+| `ignores(SIGHUP)`                                     | hang-up then SIGKILL escalation                                |
+| `daemonize(child_holds_tty)`                          | drain grace, signals after the leader exits, personalities     |
+| `shell_like`                                          | background jobs, process groups, interrupt reaching everything |
+| `query_responder`                                     | terminal query/reply through the writer                        |
+| `exit_now(code)` / `exit_after(d)` / `killed_by(sig)` | exit reporting, signal names                                   |
+| `resize_reporter`                                     | SIGWINCH and the last size observed                            |
 
 **Randomised workload actions** (weights from the seed):
 
@@ -557,24 +560,24 @@ rule doesn't apply to it.
 
 Each phase ends with its acceptance check passing.
 
-| # | Phase | Repo | Acceptance |
-| --- | --- | --- | --- |
-| 0 | Shared `SimContext` (A1) and dependency-free random/time (A2) | MoosicBox | Existing MoosicBox simulators produce identical results for fixed seeds before and after. `switchy_random`/`switchy_time` simulator builds have no external dependencies. |
-| 1 | `switchy_thread` native + baton scheduler, deadlock/leak/watchdog diagnostics, trace hash (A3, without weak memory) | MoosicBox | The crate's own tests cover handoff, timed waits, panics, teardown, deadlock reports, and run-twice hash equality over many seeds. |
-| 2 | simvar `thread` integration and `SIMULATOR_VERIFY_DETERMINISM` (A5, part) | MoosicBox | A toy multithreaded simulation passes determinism verification. A deliberately non-deterministic one is caught. |
-| 3 | `switchy_pty` native: move the OS layer out of `bmux_pty` (A4 native, B1 partial) | both | No behaviour change. The existing `bmux_pty` tests pass on macOS, Linux and Windows. |
-| 4 | Port `bmux_pty` onto `switchy_thread` and `switchy_time` (B1 rest) | bmux | Tests pass on all three operating systems with the native backend. The clippy bans are on. |
-| 5 | `switchy_pty` simulator: process table, terminal device, pipes, signals, personalities (A4 simulator, no faults) | MoosicBox | Unit tests of the kernel model. |
-| 6 | Conformance suite (B2) | bmux | The suite passes on native (3 OSes) and on the simulator, with personality differences listed explicitly. |
-| 7 | `bmux_pty` simulator: workload, oracle, invariants (B3), then the fault layer | both | Thousands of seeds run clean, or every failure found is fixed and becomes a regression seed. Determinism verification passes. |
-| 8 | CI integration (B4) | bmux | Regression seeds on every PR that touches `packages/pty/**`. Nightly random seeds. |
-| 9 | Weak-memory mode (A3) applied to `closed`, `exited` and `took_writer` | both | Mode on in the nightly job. Any finding is fixed or explained. |
-| 10 | `simvar_observer` crate and observer refactor; ratatui becomes `RatatuiObserver`; headless observer; snapshot APIs in `switchy_thread` and `switchy_pty` (A6, A4/A3 snapshots) | MoosicBox | The ratatui TUI looks and behaves as before. Trace hashes match with and without an observer attached. |
-| 11 | `bmux_simvar_tui` run dashboard (C1) | bmux | Parity with simvar's TUI plus the failure list with reproduction lines. Clippy/nextest/machete pass in the main workspace with no switchy features pulled in. |
-| 12 | Scheduler and trace view (C2) | bmux | Shows live thread states and decisions for a running PTY simulation. |
-| 13 | Live PTY views (C3) | bmux | The terminal screens of fake programs render live. The process tree and signal log match the oracle. |
-| 14 | Replay debugger (C4) and replay control in simvar (A6) | both | Step and seek through a failing seed. A paused-and-resumed replay has the same trace hash as an uninterrupted run. |
-| 15 | Next targets: `switchy_async` `spawn_blocking` on simulated threads, then the pane runtime's reader loop and session control | both | Separate plan: [pane runtime](pane-runtime-deterministic-simulation-plan.md). |
+| #   | Phase                                                                                                                                                                          | Repo      | Acceptance                                                                                                                                                                |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0   | Shared `SimContext` (A1) and dependency-free random/time (A2)                                                                                                                  | MoosicBox | Existing MoosicBox simulators produce identical results for fixed seeds before and after. `switchy_random`/`switchy_time` simulator builds have no external dependencies. |
+| 1   | `switchy_thread` native + baton scheduler, deadlock/leak/watchdog diagnostics, trace hash (A3, without weak memory)                                                            | MoosicBox | The crate's own tests cover handoff, timed waits, panics, teardown, deadlock reports, and run-twice hash equality over many seeds.                                        |
+| 2   | simvar `thread` integration and `SIMULATOR_VERIFY_DETERMINISM` (A5, part)                                                                                                      | MoosicBox | A toy multithreaded simulation passes determinism verification. A deliberately non-deterministic one is caught.                                                           |
+| 3   | `switchy_pty` native: move the OS layer out of `bmux_pty` (A4 native, B1 partial)                                                                                              | both      | No behaviour change. The existing `bmux_pty` tests pass on macOS, Linux and Windows.                                                                                      |
+| 4   | Port `bmux_pty` onto `switchy_thread` and `switchy_time` (B1 rest)                                                                                                             | bmux      | Tests pass on all three operating systems with the native backend. The clippy bans are on.                                                                                |
+| 5   | `switchy_pty` simulator: process table, terminal device, pipes, signals, personalities (A4 simulator, no faults)                                                               | MoosicBox | Unit tests of the kernel model.                                                                                                                                           |
+| 6   | Conformance suite (B2)                                                                                                                                                         | bmux      | The suite passes on native (3 OSes) and on the simulator, with personality differences listed explicitly.                                                                 |
+| 7   | `bmux_pty` simulator: workload, oracle, invariants (B3), then the fault layer                                                                                                  | both      | Thousands of seeds run clean, or every failure found is fixed and becomes a regression seed. Determinism verification passes.                                             |
+| 8   | CI integration (B4)                                                                                                                                                            | bmux      | Regression seeds on every PR that touches `packages/pty/**`. Nightly random seeds.                                                                                        |
+| 9   | Weak-memory mode (A3) applied to `closed`, `exited` and `took_writer`                                                                                                          | both      | Mode on in the nightly job. Any finding is fixed or explained.                                                                                                            |
+| 10  | `simvar_observer` crate and observer refactor; ratatui becomes `RatatuiObserver`; headless observer; snapshot APIs in `switchy_thread` and `switchy_pty` (A6, A4/A3 snapshots) | MoosicBox | The ratatui TUI looks and behaves as before. Trace hashes match with and without an observer attached.                                                                    |
+| 11  | `bmux_simvar_tui` run dashboard (C1)                                                                                                                                           | bmux      | Parity with simvar's TUI plus the failure list with reproduction lines. Clippy/nextest/machete pass in the main workspace with no switchy features pulled in.             |
+| 12  | Scheduler and trace view (C2)                                                                                                                                                  | bmux      | Shows live thread states and decisions for a running PTY simulation.                                                                                                      |
+| 13  | Live PTY views (C3)                                                                                                                                                            | bmux      | The terminal screens of fake programs render live. The process tree and signal log match the oracle.                                                                      |
+| 14  | Replay debugger (C4) and replay control in simvar (A6)                                                                                                                         | both      | Step and seek through a failing seed. A paused-and-resumed replay has the same trace hash as an uninterrupted run.                                                        |
+| 15  | Next targets: `switchy_async` `spawn_blocking` on simulated threads, then the pane runtime's reader loop and session control                                                   | both      | Separate plan: [pane runtime](pane-runtime-deterministic-simulation-plan.md).                                                                                             |
 
 Phases 0–2 (MoosicBox) and phase 3 can proceed in parallel. Phase 3 is a pure
 refactor and is useful on its own. The TUI comes last (phases 10–14): until

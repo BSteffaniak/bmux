@@ -13,6 +13,9 @@ Windows, and Wayland or X11 on supported Unix desktops.
 
 ## Testing
 
-For isolated desktops, `BMUX_CLIPBOARD_BACKEND=command` makes application-level text copies use the platform clipboard command (`pbcopy` on macOS) without first writing to the native clipboard. Command failure is reported; this selection does not redirect reads, image writes, or direct native operations.
+For isolated desktops, `BMUX_CLIPBOARD_BACKEND=command` makes application-level
+text copies use the platform clipboard command (`pbcopy` on macOS) without first
+writing to the native clipboard. Command failure is reported; this selection
+does not redirect reads, image writes, or direct native operations.
 
 Never run clipboard interop tests against a personal clipboard. Use a disposable display for the ignored native roundtrip tests. The [macOS interop probe](../../scripts/clipboard/macos/README.md) uses a unique named pasteboard and does not exercise general-board permissions or GUI gestures. See the [Windows interop instructions](../../scripts/clipboard/windows/README.md) for that platform's isolation requirements.

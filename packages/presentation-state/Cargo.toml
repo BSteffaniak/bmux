@@ -11,9 +11,20 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_codec = { workspace = true }
-serde      = { workspace = true, features = ["derive", "std"] }
+serde = { workspace = true, features = ["derive", "std"] }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 
 [features]
 default          = []
@@ -23,8 +34,8 @@ fail-on-warnings = ["bmux_codec/fail-on-warnings"]
 [package.metadata.switchy.simulation]
 # Linked by code the simulations run, but not exercised by them yet: before a simulation runs
 # it, remove this table so the check scans it.
-runs = false
 reason = "Presentation facts the runtime publishes to attached clients, which the simulations do not have: no line of it ran in 800 instrumented pane runtime runs, standard and guided (2026-11-22)."
+runs   = false
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

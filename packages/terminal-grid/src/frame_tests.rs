@@ -481,9 +481,9 @@ fn committed_sync_frames_deliver_finished_frames_across_back_to_back_updates() {
     let mut last_revision = 0;
 
     let pull = |source: &mut TerminalGridStream,
-                    replica: &mut Replica,
-                    from_committed: &mut bool,
-                    last_revision: &mut u64|
+                replica: &mut Replica,
+                from_committed: &mut bool,
+                last_revision: &mut u64|
      -> Option<crate::CommittedFrameSummary> {
         let rev = source.grid().committed_frame_revision();
         if replica.cursor.epoch != 0 && *last_revision == rev {
@@ -507,8 +507,13 @@ fn committed_sync_frames_deliver_finished_frames_across_back_to_back_updates() {
 
     // Initial non-sync output uses the live grid directly.
     source.process(b"before");
-    let first = pull(&mut source, &mut replica, &mut from_committed, &mut last_revision)
-        .expect("initial frame");
+    let first = pull(
+        &mut source,
+        &mut replica,
+        &mut from_committed,
+        &mut last_revision,
+    )
+    .expect("initial frame");
     assert!(!first.from_committed);
     assert!(!first.sync_update_active);
     assert_eq!(
@@ -519,7 +524,13 @@ fn committed_sync_frames_deliver_finished_frames_across_back_to_back_updates() {
     // Opening frame 1 without closing it keeps the committed revision at "before".
     source.process(b"\x1b[?2026h\x1b[H\x1b[2Jpartial-1");
     assert!(
-        pull(&mut source, &mut replica, &mut from_committed, &mut last_revision).is_none(),
+        pull(
+            &mut source,
+            &mut replica,
+            &mut from_committed,
+            &mut last_revision
+        )
+        .is_none(),
         "in-progress frame 1 must not be delivered yet"
     );
     assert_eq!(
@@ -529,8 +540,13 @@ fn committed_sync_frames_deliver_finished_frames_across_back_to_back_updates() {
 
     // Closing frame 1 and immediately opening partial frame 2 in the same write delivers frame 1.
     source.process(b" done-1\x1b[?2026l\x1b[?2026h\x1b[H\x1b[2Jpartial-2");
-    let frame1 = pull(&mut source, &mut replica, &mut from_committed, &mut last_revision)
-        .expect("finished frame 1");
+    let frame1 = pull(
+        &mut source,
+        &mut replica,
+        &mut from_committed,
+        &mut last_revision,
+    )
+    .expect("finished frame 1");
     assert!(frame1.from_committed);
     assert!(!frame1.sync_update_active);
     assert_eq!(
@@ -541,14 +557,25 @@ fn committed_sync_frames_deliver_finished_frames_across_back_to_back_updates() {
     // More partial writes to frame 2 produce no new committed revision.
     source.process(b" still-2");
     assert!(
-        pull(&mut source, &mut replica, &mut from_committed, &mut last_revision).is_none(),
+        pull(
+            &mut source,
+            &mut replica,
+            &mut from_committed,
+            &mut last_revision
+        )
+        .is_none(),
         "still-open frame 2 must not be delivered"
     );
 
     // Closing frame 2 and opening frame 3 delivers frame 2 as an incremental delta (not a reset).
     source.process(b" done-2\x1b[?2026l\x1b[?2026h\x1b[H\x1b[2Jpartial-3");
-    let frame2 = pull(&mut source, &mut replica, &mut from_committed, &mut last_revision)
-        .expect("finished frame 2");
+    let frame2 = pull(
+        &mut source,
+        &mut replica,
+        &mut from_committed,
+        &mut last_revision,
+    )
+    .expect("finished frame 2");
     assert!(frame2.from_committed);
     assert!(!frame2.summary.reset, "frame 2 should be a delta frame");
     assert!(!frame2.sync_update_active);
@@ -560,8 +587,13 @@ fn committed_sync_frames_deliver_finished_frames_across_back_to_back_updates() {
     // Force-resetting a hung synchronized update commits partial frame 3 so replicas see it.
     assert!(source.grid_mut().reset_synchronized_update());
     assert!(!source.grid().synchronized_update());
-    let flushed = pull(&mut source, &mut replica, &mut from_committed, &mut last_revision)
-        .expect("force-flushed frame 3");
+    let flushed = pull(
+        &mut source,
+        &mut replica,
+        &mut from_committed,
+        &mut last_revision,
+    )
+    .expect("force-flushed frame 3");
     assert!(!flushed.summary.reset);
     assert!(!flushed.sync_update_active);
     assert_eq!(
@@ -571,8 +603,13 @@ fn committed_sync_frames_deliver_finished_frames_across_back_to_back_updates() {
 
     // Subsequent non-sync output flows cleanly through the committed relay as a delta.
     source.process(b"\r\nafter");
-    let after = pull(&mut source, &mut replica, &mut from_committed, &mut last_revision)
-        .expect("post-sync output");
+    let after = pull(
+        &mut source,
+        &mut replica,
+        &mut from_committed,
+        &mut last_revision,
+    )
+    .expect("post-sync output");
     assert!(!after.summary.reset);
     let rendered = crate::visible_text_trimmed(&replica.grid, 0, 4);
     let lines: Vec<&str> = rendered

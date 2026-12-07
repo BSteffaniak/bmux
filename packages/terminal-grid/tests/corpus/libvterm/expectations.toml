@@ -3,18 +3,18 @@
 # failures from the results, keeping reasons; name one for each new entry.
 
 [reasons]
-bce-background-only = "erased cells take only the background (BCE as xterm does it); libvterm also carries the foreground into them"
-bold-highbright = "the harness enables vterm_state_set_bold_highbright, turning bold ANSI colours bright; bmux keeps the colour and leaves brightening to the renderer"
-il-homes-column = "IL moves the cursor to column 0 as ECMA-48 specifies; libvterm keeps the column, noting that ECMA-48 says home but xterm and xfce4-terminal do not"
-invented-scrollback = 'with WANTSCREEN b the harness invents the rows pulled back from scrollback ("ABCDE"); bmux can only pull back rows it retained, and this case retains none'
-no-decscnm = "DECSCNM (screen-wide reverse video) is not applied to cell attributes"
-no-double-width-lines = "DECDWL double-width lines are not supported, so the row keeps 80 single-width columns"
-no-left-right-margins = "DECLRMM/DECSLRM left and right margins are not supported"
-no-lnm = "LNM (mode 20, linefeed also returns the carriage) is not supported"
-no-selective-erase = "DECSCA character protection and selective erase (DECSED/DECSEL) are not supported; CSI ? J is ignored"
-resize-reflows = "libvterm's state layer truncates rows on resize; bmux reflows the 85-column line onto two rows and the cursor moves with it"
-setdefaultcol = "SETDEFAULTCOL changed libvterm's default colours (unsupported); bmux keeps default colours symbolic, so the cell resolves to the original defaults"
-trailing-written-space = "a space written at the end of the row: rows do not store trailing blanks, so the grid cannot report the space libvterm counts"
+bce-background-only     = "erased cells take only the background (BCE as xterm does it); libvterm also carries the foreground into them"
+bold-highbright         = "the harness enables vterm_state_set_bold_highbright, turning bold ANSI colours bright; bmux keeps the colour and leaves brightening to the renderer"
+il-homes-column         = "IL moves the cursor to column 0 as ECMA-48 specifies; libvterm keeps the column, noting that ECMA-48 says home but xterm and xfce4-terminal do not"
+invented-scrollback     = 'with WANTSCREEN b the harness invents the rows pulled back from scrollback ("ABCDE"); bmux can only pull back rows it retained, and this case retains none'
+no-decscnm              = "DECSCNM (screen-wide reverse video) is not applied to cell attributes"
+no-double-width-lines   = "DECDWL double-width lines are not supported, so the row keeps 80 single-width columns"
+no-left-right-margins   = "DECLRMM/DECSLRM left and right margins are not supported"
+no-lnm                  = "LNM (mode 20, linefeed also returns the carriage) is not supported"
+no-selective-erase      = "DECSCA character protection and selective erase (DECSED/DECSEL) are not supported; CSI ? J is ignored"
+resize-reflows          = "libvterm's state layer truncates rows on resize; bmux reflows the 85-column line onto two rows and the cursor moves with it"
+setdefaultcol           = "SETDEFAULTCOL changed libvterm's default colours (unsupported); bmux keeps default colours symbolic, so the cell resolves to the original defaults"
+trailing-written-space  = "a space written at the end of the row: rows do not store trailing blanks, so the grid cannot report the space libvterm counts"
 whole-grapheme-clusters = "libvterm keeps at most 6 code points per cell (VTERM_MAX_CHARS_PER_CELL); bmux keeps the whole grapheme cluster"
 
 [failures.13state_edit]

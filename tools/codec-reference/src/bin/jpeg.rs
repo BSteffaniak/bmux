@@ -42,7 +42,11 @@ fn main() {
         Some(mode @ ("profile" | "profile-reference")) => {
             let bytes = std::fs::read(&args[2]).unwrap();
             for _ in 0..args[3].parse::<usize>().unwrap() {
-                std::hint::black_box(if mode == "profile" { owned(&bytes) } else { reference(&bytes) });
+                std::hint::black_box(if mode == "profile" {
+                    owned(&bytes)
+                } else {
+                    reference(&bytes)
+                });
             }
         }
         _ => panic!("usage: jpeg freeze DIR | jpeg compare DIR | jpeg bench FILE..."),
@@ -52,7 +56,12 @@ fn main() {
 /// What a decode produced.
 #[derive(PartialEq, Eq)]
 enum Outcome {
-    Pixels { width: u32, height: u32, channels: u8, samples: Vec<u8> },
+    Pixels {
+        width: u32,
+        height: u32,
+        channels: u8,
+        samples: Vec<u8>,
+    },
     /// Headers were rejected.
     Header,
     /// Too large for the output budget.
@@ -66,7 +75,12 @@ enum Outcome {
 impl Outcome {
     fn record(&self) -> String {
         match self {
-            Self::Pixels { width, height, channels, samples } => {
+            Self::Pixels {
+                width,
+                height,
+                channels,
+                samples,
+            } => {
                 format!("{width}\t{height}\t{channels}\t{}", &digest(samples)[..16])
             }
             Self::Header => "header".into(),
@@ -126,7 +140,12 @@ fn owned(bytes: &[u8]) -> Outcome {
     }
     let mut samples = vec![0; len];
     match decoder.decode_into(&mut samples) {
-        Ok(()) => Outcome::Pixels { width, height, channels, samples },
+        Ok(()) => Outcome::Pixels {
+            width,
+            height,
+            channels,
+            samples,
+        },
         Err(_) => Outcome::Decode,
     }
 }
@@ -140,7 +159,12 @@ fn fixtures(dir: &Path) -> Vec<(String, Vec<u8>)> {
     files.sort();
     files
         .into_iter()
-        .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(p).unwrap()))
+        .map(|p| {
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                std::fs::read(p).unwrap(),
+            )
+        })
         .collect()
 }
 
@@ -174,7 +198,8 @@ fn cases(dir: &Path, mutations: u64) -> Vec<(String, String, Vec<u8>)> {
 }
 
 fn freeze(dir: &Path) {
-    let mut text = String::from("# fixture\tmutation\twidth\theight\tchannels\tsha256[..16] | failure\n");
+    let mut text =
+        String::from("# fixture\tmutation\twidth\theight\tchannels\tsha256[..16] | failure\n");
     for (name, mutation, bytes) in cases(dir, MUTATIONS) {
         writeln!(text, "{name}\t{mutation}\t{}", reference(&bytes).record()).unwrap();
     }
@@ -194,11 +219,19 @@ fn compare(dir: &Path, mutations: u64) {
         different += 1;
         let detail = match (&r, &o) {
             (
-                Outcome::Pixels { samples: a, width, height, channels },
+                Outcome::Pixels {
+                    samples: a,
+                    width,
+                    height,
+                    channels,
+                },
                 Outcome::Pixels { samples: b, .. },
             ) if a.len() == b.len() => {
-                let diffs: Vec<u32> =
-                    a.iter().zip(b).map(|(&x, &y)| u32::from(x.abs_diff(y))).collect();
+                let diffs: Vec<u32> = a
+                    .iter()
+                    .zip(b)
+                    .map(|(&x, &y)| u32::from(x.abs_diff(y)))
+                    .collect();
                 let max = diffs.iter().max().unwrap();
                 let count = diffs.iter().filter(|&&d| d != 0).count();
                 let first = diffs.iter().position(|&d| d != 0).unwrap();

@@ -11,26 +11,37 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-bmux_appearance             = { workspace = true }
-bmux_attach_image_protocol  = { workspace = true }
+bmux_appearance = { workspace = true }
+bmux_attach_image_protocol = { workspace = true }
 bmux_attach_layout_protocol = { workspace = true }
 bmux_attach_pipeline_models = { workspace = true }
-bmux_attach_view_protocol   = { workspace = true }
-bmux_client                 = { workspace = true }
-bmux_image                  = { workspace = true, optional = true }
-bmux_plugin                 = { workspace = true, features = ["tui"] }
-bmux_presentation_scene     = { workspace = true }
-bmux_raster                 = { workspace = true }
-bmux_scene_protocol_render  = { workspace = true }
-bmux_terminal               = { workspace = true }
-bmux_terminal_grid          = { workspace = true }
-bmux_terminal_protocol      = { workspace = true }
-bmux_tui                    = { workspace = true, features = ["terminal-io"] }
+bmux_attach_view_protocol = { workspace = true }
+bmux_client = { workspace = true }
+bmux_image = { workspace = true, optional = true }
+bmux_plugin = { workspace = true, features = ["tui"] }
+bmux_presentation_scene = { workspace = true }
+bmux_raster = { workspace = true }
+bmux_scene_protocol_render = { workspace = true }
+bmux_terminal = { workspace = true }
+bmux_terminal_grid = { workspace = true }
+bmux_terminal_protocol = { workspace = true }
+bmux_tui = { workspace = true, features = ["terminal-io"] }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 
-bmux_error = { workspace = true }
-switchy_log        = { workspace = true }
-switchy_uuid       = { workspace = true }
+bmux_error   = { workspace = true }
+switchy_log  = { workspace = true }
+switchy_uuid = { workspace = true }
 
 [dev-dependencies]
 bmux_bench                      = { workspace = true }

@@ -5,12 +5,16 @@ Phase 19 of the [bmux_pty simulation plan](pty-deterministic-simulation-plan.md)
 
 ## Goal
 
-Phase 18 made the simulated world hostile. Phase 19 makes the code's own concurrency
-hostile: interleavings that real servers produce but the simulation cannot yet reach, and a
-systematic search for the races that need one or two badly timed switches. Every run stays a
+Phase 18 made the simulated world hostile. Phase 19 makes the code's own
+concurrency
+hostile: interleavings that real servers produce but the simulation cannot yet
+reach, and a
+systematic search for the races that need one or two badly timed switches. Every
+run stays a
 pure function of its seed (and, for guided runs, its recorded profile).
 
-Simulating the whole server (bmux server, clients and plugins over in-memory IPC) is still
+Simulating the whole server (bmux server, clients and plugins over in-memory
+IPC) is still
 out of scope.
 
 ## Where things stand
@@ -38,15 +42,20 @@ out of scope.
 
 ## Determinism rules (unchanged)
 
-Everything below runs on simulated threads under the seeded scheduler, or draws from the run's
-named streams. A worker thread, an injected yield, a fault, and an explored schedule are all
-decided by the seed (and, for exploration, by the schedule being replayed). Determinism
+Everything below runs on simulated threads under the seeded scheduler, or draws
+from the run's
+named streams. A worker thread, an injected yield, a fault, and an explored
+schedule are all
+decided by the seed (and, for exploration, by the schedule being replayed).
+Determinism
 verification stays on in every CI run.
 
 ## 19.1 Several workers in the simulator runtime (switchy_async)
 
-Real servers run tokio's multi-thread runtime: two tasks run at once, and the synchronous code
-between their awaits overlaps at every lock and atomic. One executor thread never overlaps
+Real servers run tokio's multi-thread runtime: two tasks run at once, and the
+synchronous code
+between their awaits overlaps at every lock and atomic. One executor thread
+never overlaps
 them, so these failures cannot occur in simulation today:
 
 - deadlocks from two tasks taking locks in opposite orders;
@@ -76,13 +85,16 @@ The design:
   - shutdown;
   - `block_on` with workers.
 
-In bmux, the pane-runtime facade builds its server's runtime with the run's worker count, so
-every server operation and spawned task runs on several workers. The pump task becomes the
+In bmux, the pane-runtime facade builds its server's runtime with the run's
+worker count, so
+every server operation and spawned task runs on several workers. The pump task
+becomes the
 workers' supervisor: it stops them, and no longer polls tasks itself.
 
 ## 19.2 Yields at every await (switchy_async macros, bmux)
 
-`inject_yields` lets another task run after any `.await`, even one that was ready at once. It
+`inject_yields` lets another task run after any `.await`, even one that was
+ready at once. It
 needs three changes before it can cover the pane runtime:
 
 - **Reach every `.await`:** inside `async` blocks and `async` closures in any function, not
@@ -102,20 +114,23 @@ Applying it in bmux:
 
 ## 19.3 Faults the code's own failure paths need (switchy)
 
-Seeded, per-run rates, and off unless a simulation configures them. In the pane runtime they
+Seeded, per-run rates, and off unless a simulation configures them. In the pane
+runtime they
 are drawn by the profile.
 
-| Fault | Crate | What it exercises |
-|---|---|---|
-| Thread spawns fail (`thread::Builder::spawn` errors) | switchy_thread | The runtime's `.ok()` paths ("failed spawning pane process waiter thread", reader threads), never run today |
-| Late wakeups: a woken task is queued after a random delay | switchy_async | A busy server's executor; races between a wakeup and a timeout |
-| Spurious `Pending`: a ready leaf future (switchy's channels, locks, sleeps) returns `Pending` once, waking at once | switchy_async | Awaits that `inject_yields` cannot reach (tokio's own futures excepted) |
-| The wall clock jumps (forward, or backward) | switchy_time | Code that mixes `SystemTime` with intervals: timestamps, expiry, records' start identities |
+| Fault                                                                                                              | Crate          | What it exercises                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------ | -------------- | ----------------------------------------------------------------------------------------------------------- |
+| Thread spawns fail (`thread::Builder::spawn` errors)                                                               | switchy_thread | The runtime's `.ok()` paths ("failed spawning pane process waiter thread", reader threads), never run today |
+| Late wakeups: a woken task is queued after a random delay                                                          | switchy_async  | A busy server's executor; races between a wakeup and a timeout                                              |
+| Spurious `Pending`: a ready leaf future (switchy's channels, locks, sleeps) returns `Pending` once, waking at once | switchy_async  | Awaits that `inject_yields` cannot reach (tokio's own futures excepted)                                     |
+| The wall clock jumps (forward, or backward)                                                                        | switchy_time   | Code that mixes `SystemTime` with intervals: timestamps, expiry, records' start identities                  |
 
 ## 19.4 Exhaustive exploration of short scenarios (switchy_thread, simulation)
 
-Random and PCT schedules find a race eventually. A bounded exhaustive search finds every race
-reachable within a few preemptions, for certain. Most real races need only one or two.
+Random and PCT schedules find a race eventually. A bounded exhaustive search
+finds every race
+reachable within a few preemptions, for certain. Most real races need only one
+or two.
 
 - **`switchy_thread`.** Add `Strategy::Explore { preemptions }`: preemption-bounded depth-first
   enumeration of schedules (as CHESS does), built on what exists:
@@ -184,7 +199,8 @@ Outcome novelty (phase 18) steers toward new actions, not new interleavings.
 - **Grid consistency.** What a pane's grid shows matches what its program wrote.
 - **Metamorphic runs.** One workload under the three personalities.
 
-These follow 19.1–19.6, and their new races are found under the new workers and yields.
+These follow 19.1–19.6, and their new races are found under the new workers
+and yields.
 
 ## Order
 
@@ -196,8 +212,10 @@ These follow 19.1–19.6, and their new races are found under the new workers an
 5. **19.5: coverage guidance.**
 6. **19.7: phase 18's leftovers.**
 
-Each step lands with tests in its crate, the simulation's checks (`clippy`, `--regression`,
-fleets and determinism-verified runs), regression seeds for what it finds, and notes below.
+Each step lands with tests in its crate, the simulation's checks (`clippy`,
+`--regression`,
+fleets and determinism-verified runs), regression seeds for what it finds, and
+notes below.
 
 ## Implementation notes
 

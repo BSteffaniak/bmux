@@ -530,7 +530,9 @@ impl PresentationFactRegistry {
     }
 
     #[must_use]
-    pub fn subscribe_changes(&self) -> switchy_async::sync::watch::Receiver<PresentationFactChange> {
+    pub fn subscribe_changes(
+        &self,
+    ) -> switchy_async::sync::watch::Receiver<PresentationFactChange> {
         self.change_tx.subscribe()
     }
 

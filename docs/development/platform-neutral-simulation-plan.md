@@ -38,11 +38,11 @@ Phase 15 made the pane runtime simulatable, with two limits:
 `switchy_pty` describes the terminal backend's behaviour as a value,
 `switchy_pty::behavior()`:
 
-| Field | Unix | Windows (ConPTY) |
-| --- | --- | --- |
-| `startup_cursor_query` (the console asks `CSI 6 n` and holds the program's output until the master answers) | no | yes |
-| `output_ends_with_console` (the reader's end of file comes when the master and slave are dropped, not when the programs end) | no | yes |
-| `process_groups` (sessions, groups and signals, versus termination only) | yes | no |
+| Field                                                                                                                        | Unix | Windows (ConPTY) |
+| ---------------------------------------------------------------------------------------------------------------------------- | ---- | ---------------- |
+| `startup_cursor_query` (the console asks `CSI 6 n` and holds the program's output until the master answers)                  | no   | yes              |
+| `output_ends_with_console` (the reader's end of file comes when the master and slave are dropped, not when the programs end) | no   | yes              |
+| `process_groups` (sessions, groups and signals, versus termination only)                                                     | yes  | no               |
 
 The native backends return their operating system's values. The simulator
 returns its personality's values. The plugin branches on this value, so every
@@ -108,13 +108,13 @@ cooperative stop.
 
 ## Phases
 
-| # | Phase | Repo | Acceptance |
-| --- | --- | --- | --- |
-| 16.1 | Source scan guard; environment through `switchy_env` with per-run isolation; process-wide caches per run; no pointer-ordered locking | both | guard passes; sims verified |
-| 16.2 | `behavior()` and the Windows personality | MoosicBox | simulator tests per personality; `cargo sim pty` regression seeds pass |
-| 16.3 | Platform interface; no OS `cfg` in plugin core logic; scan enforces it | bmux | plugin suite passes natively on 3 OSes |
-| 16.4 | Pane runtime simulation on any host, personality by seed; restart and crash recovery in the workload | bmux | 300+ verified runs per personality on 3 OSes |
-| 16.5 | Conformance: `bmux_pty` suite per personality and natively; platform interface suite | bmux | passes on Linux, macOS, Windows |
+| #    | Phase                                                                                                                                | Repo      | Acceptance                                                             |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------ | --------- | ---------------------------------------------------------------------- |
+| 16.1 | Source scan guard; environment through `switchy_env` with per-run isolation; process-wide caches per run; no pointer-ordered locking | both      | guard passes; sims verified                                            |
+| 16.2 | `behavior()` and the Windows personality                                                                                             | MoosicBox | simulator tests per personality; `cargo sim pty` regression seeds pass |
+| 16.3 | Platform interface; no OS `cfg` in plugin core logic; scan enforces it                                                               | bmux      | plugin suite passes natively on 3 OSes                                 |
+| 16.4 | Pane runtime simulation on any host, personality by seed; restart and crash recovery in the workload                                 | bmux      | 300+ verified runs per personality on 3 OSes                           |
+| 16.5 | Conformance: `bmux_pty` suite per personality and natively; platform interface suite                                                 | bmux      | passes on Linux, macOS, Windows                                        |
 
 ## Implementation notes
 

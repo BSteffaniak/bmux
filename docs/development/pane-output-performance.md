@@ -4,29 +4,37 @@ Status: phases 0 through 5 are implemented; phase 4's single renderer landed as
 [Phase 5](#phase-5-one-renderer). Phase 6 is implemented except its image step (see
 [Progress](#progress)).
 
-A full-screen application in a large pane (420×90, 37,800 cells) feels laggy inside bmux and
-smooth in the same terminal without it. The application is not the cost: a code review scrolled
-at that size paints and encodes a frame in about 1.5 ms and writes 20–50 KB per frame, every frame
-wrapped in a synchronized update (DEC mode 2026), half of them scrolling with `SU`. While it
-scrolls inside bmux, the server and client are mostly idle. The time is lost to how pane output
+A full-screen application in a large pane (420×90, 37,800 cells) feels laggy
+inside bmux and
+smooth in the same terminal without it. The application is not the cost: a code
+review scrolled
+at that size paints and encodes a frame in about 1.5 ms and writes 20–50 KB
+per frame, every frame
+wrapped in a synchronized update (DEC mode 2026), half of them scrolling with
+`SU`. While it
+scrolls inside bmux, the server and client are mostly idle. The time is lost to
+how pane output
 is framed, delivered and redrawn, not to raw CPU.
 
-The goal is that bmux adds no visible latency to a terminal application at any pane size: a frame
-the application finishes reaches the host terminal within one host frame, and the host terminal
+The goal is that bmux adds no visible latency to a terminal application at any
+pane size: a frame
+the application finishes reaches the host terminal within one host frame, and
+the host terminal
 receives about as many bytes as the application wrote.
 
 ## Budgets
 
-Measured on the replay corpus (below) at 420×90, 60 frames per second, release build:
+Measured on the replay corpus (below) at 420×90, 60 frames per second, release
+build:
 
-| Measure | Budget |
-|---|---|
-| Completed application frames held back by bmux | 0 |
-| End to end, PTY read to host-terminal write, p95 | ≤ 4 ms |
-| Server ingest per 50 KB frame (all parsing) | ≤ 1 ms |
-| Client apply and render per frame | ≤ 2 ms |
-| Bytes written to the host terminal / bytes the application wrote, scrolling frames | ≤ 1.5 |
-| Requests between client and server per frame | ≤ 1 (0 with push) |
+| Measure                                                                            | Budget            |
+| ---------------------------------------------------------------------------------- | ----------------- |
+| Completed application frames held back by bmux                                     | 0                 |
+| End to end, PTY read to host-terminal write, p95                                   | ≤ 4 ms            |
+| Server ingest per 50 KB frame (all parsing)                                        | ≤ 1 ms            |
+| Client apply and render per frame                                                  | ≤ 2 ms            |
+| Bytes written to the host terminal / bytes the application wrote, scrolling frames | ≤ 1.5             |
+| Requests between client and server per frame                                       | ≤ 1 (0 with push) |
 
 ## What is wrong now
 
@@ -157,21 +165,31 @@ Nothing below lands without before and after numbers from these.
 
 ## Phase 5: one renderer
 
-The attach client draws its frame into a bmux_tui buffer and presents it through bmux_tui's
-`Terminal`, replacing the attach renderer's own row diff, SGR encoder, scroll emission and
-cursor handling (`packages/attach_pipeline/src/render.rs`, about 6,200 lines without tests).
-bcode's TUI and the attach client then share one renderer, and an improvement to either is an
+The attach client draws its frame into a bmux_tui buffer and presents it through
+bmux_tui's
+`Terminal`, replacing the attach renderer's own row diff, SGR encoder, scroll
+emission and
+cursor handling (`packages/attach_pipeline/src/render.rs`, about 6,200 lines
+without tests).
+bcode's TUI and the attach client then share one renderer, and an improvement to
+either is an
 improvement to both.
 
 ### Where the two renderers stand
 
-`Terminal` already has what the attach renderer had to grow by hand: a retained buffer and cell
-diff, scroll-region acceleration with DECSLRM, synchronized output, image scenes with Kitty,
-Sixel and iTerm2, pointer shapes, and a staged commit for asynchronous delivery. The attach
-client already paints parts of its frame into bmux_tui buffers (help and prompt overlays, and the
-observer's `PreparedPresentation` for browser delivery), only to turn them back into render ops.
+`Terminal` already has what the attach renderer had to grow by hand: a retained
+buffer and cell
+diff, scroll-region acceleration with DECSLRM, synchronized output, image scenes
+with Kitty,
+Sixel and iTerm2, pointer shapes, and a staged commit for asynchronous delivery.
+The attach
+client already paints parts of its frame into bmux_tui buffers (help and prompt
+overlays, and the
+observer's `PreparedPresentation` for browser delivery), only to turn them back
+into render ops.
 
-At 420×90 `Terminal` is slower than the attach renderer now is, so moving onto it first would
+At 420×90 `Terminal` is slower than the attach renderer now is, so moving onto
+it first would
 undo phase 4:
 
 * **Every frame touches every cell, several times.** Preparing a frame blanks or clones the
@@ -189,8 +207,10 @@ undo phase 4:
 
 ### Steps
 
-Each step lands on its own, with numbers from `pipeline_bench`, bcode's screen benchmark and
-`bmux-bench replay`, and the pipeline benchmark's host-screen comparison after every frame.
+Each step lands on its own, with numbers from `pipeline_bench`, bcode's screen
+benchmark and
+`bmux-bench replay`, and the pipeline benchmark's host-screen comparison after
+every frame.
 
 1. **Damage-limited frames in `Terminal`.** A regional frame paints into the retained buffer in
    place (the damaged regions reset first) and diffs only the damaged rows and columns, so a
@@ -217,18 +237,25 @@ Each step lands on its own, with numbers from `pipeline_bench`, bcode's screen b
    same frame instead of capturing the renderer's output, and the capture machinery goes away.
    Render statistics and traces map onto the new stages, so `bmux perf` keeps its fields.
 
-Steps 1 to 4 change only bmux_tui and are measured in bcode first. Steps 5 to 8 change the
+Steps 1 to 4 change only bmux_tui and are measured in bcode first. Steps 5 to 8
+change the
 attach client; the old renderer stayed reachable until step 8 and is deleted.
 
-**The presenter replaces the renderer's bytes only when it beats them everywhere:** on every
-corpus of the pipeline benchmark and in `bmux-bench replay`, it must take less client time and
-write no more bytes than the renderer's own output, as well as show the same screen.
+**The presenter replaces the renderer's bytes only when it beats them
+everywhere:** on every
+corpus of the pipeline benchmark and in `bmux-bench replay`, it must take less
+client time and
+write no more bytes than the renderer's own output, as well as show the same
+screen.
 
 ### How steps 5 to 8 landed
 
-`Terminal` keeps a model of the screen, so pane content cannot move onto it while borders,
-extensions and overlays still write their own bytes beside it. Instead of a new compositor, the
-attach client presents the renderer's *capture*, the same paint operations the observer already
+`Terminal` keeps a model of the screen, so pane content cannot move onto it
+while borders,
+extensions and overlays still write their own bytes beside it. Instead of a new
+compositor, the
+attach client presents the renderer's *capture*, the same paint operations the
+observer already
 paints into a bmux_tui presentation:
 
 * `Terminal::draw_over` presents a frame painted over the last one; its damage is the cells
@@ -264,31 +291,41 @@ Since then:
   publishes, and starts from a spare grid brought up to date rather than a copy of the screen.
   Both paint captured operations the same way where they do paint them (a headless client).
 
-Instructions per frame at 420x90 (`pipeline_bench_loop` under `/usr/bin/time -l`, which other
-load does not change; `BMUX_BENCH_MODE=observed` adds an observer), and bytes out per byte the
+Instructions per frame at 420x90 (`pipeline_bench_loop` under `/usr/bin/time
+-l`, which other
+load does not change; `BMUX_BENCH_MODE=observed` adds an observer), and bytes
+out per byte the
 application wrote:
 
-| Corpus | Renderer's bytes | Presenter, at the switch | Now | Now, observed |
-| --- | --- | --- | --- | --- |
-| SU scroll | 2.0M, x1.31 | 1.6M, x1.00 | 1.27M (0.63), x1.00 | 2.63M |
-| Plain stream | 1.9M, x1.41 | 1.6M, x1.10 | 1.35M (0.71), x1.10 | 2.64M |
-| Full repaint | 54M, x1.31 | 30M, x0.99 | 22.9M (0.42), x0.99 | 26.3M |
-| Review, unified | 15.9M, x1.01 | 14.8M, x0.68 | 12.71M (0.80), x0.68 | 14.45M |
-| Review, side by side | 16.6M, x0.96 | 14.9M, x0.61 | 12.99M (0.78), x0.61 | 14.76M |
+| Corpus               | Renderer's bytes | Presenter, at the switch | Now                  | Now, observed |
+| -------------------- | ---------------- | ------------------------ | -------------------- | ------------- |
+| SU scroll            | 2.0M, x1.31      | 1.6M, x1.00              | 1.27M (0.63), x1.00  | 2.63M         |
+| Plain stream         | 1.9M, x1.41      | 1.6M, x1.10              | 1.35M (0.71), x1.10  | 2.64M         |
+| Full repaint         | 54M, x1.31       | 30M, x0.99               | 22.9M (0.42), x0.99  | 26.3M         |
+| Review, unified      | 15.9M, x1.01     | 14.8M, x0.68             | 12.71M (0.80), x0.68 | 14.45M        |
+| Review, side by side | 16.6M, x0.96     | 14.9M, x0.61             | 12.99M (0.78), x0.61 | 14.76M        |
 
-An observer used to add 4.8M a frame on a scroll and 6.1M on a review (two copies of the screen
+An observer used to add 4.8M a frame on a scroll and 6.1M on a review (two
+copies of the screen
 and a second paint); it now adds 1.3M to 1.7M (3.5M on a full repaint).
 
-Live with `bmux-bench replay` (render start to host p50), the presenter matches the renderer's
-own bytes on a review (1.05 to 1.23 ms against 1.07 to 1.56 ms) and on a scroll (0.39 ms
-against 0.30 to 0.46 ms, within run-to-run noise), writing 17 to 21% fewer bytes.
+Live with `bmux-bench replay` (render start to host p50), the presenter matches
+the renderer's
+own bytes on a review (1.05 to 1.23 ms against 1.07 to 1.56 ms) and on a scroll
+(0.39 ms
+against 0.30 to 0.46 ms, within run-to-run noise), writing 17 to 21% fewer
+bytes.
 
 ## Phase 6: one paint path, no intermediate copies
 
-Phase 5 left the renderer *recording* what it draws (a thread-local list of paint operations,
-cloned once more for the observer) and a presenter replaying it into the terminal; pane rows
-are copied into owned strings first, and extension output passes through a terminal-command
-plan and a second conversion. Every client already presents through `Terminal`, so the
+Phase 5 left the renderer *recording* what it draws (a thread-local list of
+paint operations,
+cloned once more for the observer) and a presenter replaying it into the
+terminal; pane rows
+are copied into owned strings first, and extension output passes through a
+terminal-command
+plan and a second conversion. Every client already presents through `Terminal`,
+so the
 intermediate forms are only copies:
 
 1. **One paint path.** The renderer paints into a `bmux_tui` frame through a `Canvas` (the
@@ -309,8 +346,10 @@ intermediate forms are only copies:
 5. **Cleanup and numbers.** Leftovers removed; `pipeline_bench`, observed and not, compared with
    phase 5.
 
-All five steps are implemented. Step 4 replaced the attach client's three image paths (pane
-images through its own `KittyHostState`, extension overlays through a Kitty-only cache and
+All five steps are implemented. Step 4 replaced the attach client's three image
+paths (pane
+images through its own `KittyHostState`, extension overlays through a Kitty-only
+cache and
 writer, observer images through a separate conversion) with one:
 
 * **Images are frame contributions.** `Canvas::image` contributes a placement and
@@ -337,11 +376,16 @@ writer, observer images through a separate conversion) with one:
   show natively zoomed); the CLI's raster repair (forced full frames and ED2), its Kitty state,
   the frame's graphics byte channel and the unused `images.decode_mode` setting are gone.
 
-The Kitty intake answers programs as Kitty does (`OK` or an error, by `q`, so probes such as
-`kitty +kitten icat`'s find graphics supported), places transmit-and-display (`a=T`) images at
-the cursor, and loads zlib-compressed data and file, temporary-file and (on Linux) shared-memory
-media, read under Kitty's rules (regular files only, never `/proc`, `/sys` or `/dev`; a temporary
-file only from a temporary directory and deleted once read; a shared memory object unlinked).
+The Kitty intake answers programs as Kitty does (`OK` or an error, by `q`, so
+probes such as
+`kitty +kitten icat`'s find graphics supported), places transmit-and-display
+(`a=T`) images at
+the cursor, and loads zlib-compressed data and file, temporary-file and (on
+Linux) shared-memory
+media, read under Kitty's rules (regular files only, never `/proc`, `/sys` or
+`/dev`; a temporary
+file only from a temporary directory and deleted once read; a shared memory
+object unlinked).
 Unicode placeholders and animation frames still never reach the registry.
 
 ## Order
@@ -353,7 +397,8 @@ Unicode placeholders and animation frames still never reach the registry.
 5. Phase 2's push and credit-based flow control.
 6. Phase 4's single renderer, as phase 5.
 
-Each step is its own change with its benchmark numbers, and the budgets above are checked at
+Each step is its own change with its benchmark numbers, and the budgets above
+are checked at
 the end of each phase.
 
 ## Risks
@@ -398,8 +443,10 @@ Implemented, each with its numbers in its commit:
   the terminal presented by applying the change it made. Instructions per frame at 420x90: SU
   scroll 1.29M, plain stream 1.39M, full repaint 23.8M, review 13.36M and 13.66M.
 
-At 420x90, SU scroll, the attach client renders in about 1 ms and writes 12 KB a frame (from
-2.9 ms and 169 KB); a review scroll writes about what the application wrote (x1.0, from x4.2).
+At 420x90, SU scroll, the attach client renders in about 1 ms and writes 12 KB a
+frame (from
+2.9 ms and 169 KB); a review scroll writes about what the application wrote
+(x1.0, from x4.2).
 
 * Phase 6 (steps 1, 2, 3 and 5): the renderer paints straight into the terminal's frame through
   a `Canvas` (no recorded operations, no per-frame copy of them); every client presents, a
@@ -411,8 +458,10 @@ At 420x90, SU scroll, the attach client renders in about 1 ms and writes 12 KB a
   images are the frame's image scene, written by the one compositor only when the frame needs
   it; a Kitty image stays put through text edits instead of being cleared and placed again.
 
-`bmux perf` keeps its fields except `pane_row_segments_emitted`: rows are drawn whole and the
-host's terminal decides which cells to write, so `pane_rows_emitted` and `pane_cells_emitted`
+`bmux perf` keeps its fields except `pane_row_segments_emitted`: rows are drawn
+whole and the
+host's terminal decides which cells to write, so `pane_rows_emitted` and
+`pane_cells_emitted`
 count the rows and cells drawn.
 
 Not done:

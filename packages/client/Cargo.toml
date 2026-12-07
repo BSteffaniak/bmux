@@ -11,7 +11,18 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 # Internal bmux packages
 bmux_attach_image_protocol  = { workspace = true }
 bmux_attach_layout_protocol = { workspace = true }
@@ -22,15 +33,15 @@ bmux_perf_telemetry         = { workspace = true }
 bmux_plugin_sdk             = { workspace = true }
 
 # External dependencies
-bmux_codec = { workspace = true }
-serde_json = { workspace = true }
+bmux_codec           = { workspace = true }
+serde_json           = { workspace = true }
 switchy_error_derive = { workspace = true }
-switchy_log = { workspace = true }
-switchy_uuid = { workspace = true }
+switchy_log          = { workspace = true }
+switchy_uuid         = { workspace = true }
 
 [dev-dependencies]
 bmux_server = { workspace = true }
-switchy_fs = { workspace = true, features = ["std"] }
+switchy_fs  = { workspace = true, features = ["std"] }
 
 
 [features]
@@ -57,8 +68,8 @@ ignored = ["bmux_server"] # dev-dependency used in integration tests
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-runs = false
 reason = "The client; simulations drive the pane runtime in-process, without one."
+runs   = false
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

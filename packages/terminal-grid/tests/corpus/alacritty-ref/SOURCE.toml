@@ -1,9 +1,9 @@
-adapter = "alacritty"
-licence = "Apache-2.0"
+adapter      = "alacritty"
+licence      = "Apache-2.0"
 licence-file = "LICENSE-APACHE"
-notes = "Recorded PTY sessions with the grid Alacritty produced. grid.json is gzipped (gzip -9n); it decompresses to upstream's file byte for byte."
+notes        = "Recorded PTY sessions with the grid Alacritty produced. grid.json is gzipped (gzip -9n); it decompresses to upstream's file byte for byte."
 
 [upstream]
-url = "https://github.com/alacritty/alacritty"
+path     = "alacritty_terminal/tests/ref/*/{alacritty.recording,size.json,config.json,grid.json}"
 revision = "e6b67c3ab1470bc42370d561e63c9e7f1ab549dc"
-path = "alacritty_terminal/tests/ref/*/{alacritty.recording,size.json,config.json,grid.json}"
+url      = "https://github.com/alacritty/alacritty"

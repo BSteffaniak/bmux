@@ -95,7 +95,10 @@ fn cost(bytes: &[u8]) -> u64 {
     bytes
         .chunks(64)
         .map(|chunk| {
-            let sum: u32 = chunk.iter().map(|&b| u32::from((b as i8).unsigned_abs())).sum();
+            let sum: u32 = chunk
+                .iter()
+                .map(|&b| u32::from((b as i8).unsigned_abs()))
+                .sum();
             u64::from(sum)
         })
         .sum()
@@ -181,8 +184,12 @@ fn apply(filter: u8, bpp: usize, prev: &[u8], row: &[u8], out: &mut [u8]) {
             for ((o, &r), &p) in head.iter_mut().zip(row).zip(prev) {
                 *o = r.wrapping_sub(p);
             }
-            for ((((o, &r), &left), &p), &up_left) in
-                tail.iter_mut().zip(&row[n..]).zip(row).zip(&prev[n..]).zip(prev)
+            for ((((o, &r), &left), &p), &up_left) in tail
+                .iter_mut()
+                .zip(&row[n..])
+                .zip(row)
+                .zip(&prev[n..])
+                .zip(prev)
             {
                 *o = r.wrapping_sub(paeth_bytes(left, p, up_left));
             }

@@ -245,7 +245,12 @@ impl ViewportSizing {
     /// Whether typing by `client` now could change anything: it may take the
     /// session, or it owns it and its activity is due a refresh (at most
     /// twice per hold, so the owner's every keystroke need not write).
-    pub(crate) fn typing_matters(&self, client: ClientId, now: Instant, typing_hold: Duration) -> bool {
+    pub(crate) fn typing_matters(
+        &self,
+        client: ClientId,
+        now: Instant,
+        typing_hold: Duration,
+    ) -> bool {
         if !self.reports.contains_key(&client) {
             return false;
         }
@@ -305,10 +310,7 @@ impl ViewportSizing {
 
     /// Combine every report's content area per axis; the chrome insets and
     /// cell pixels come from the owner (or the earliest report).
-    fn combined(
-        &self,
-        pick: fn(std::vec::IntoIter<u16>) -> Option<u16>,
-    ) -> Option<Sizing> {
+    fn combined(&self, pick: fn(std::vec::IntoIter<u16>) -> Option<u16>) -> Option<Sizing> {
         let base = self
             .owner
             .and_then(|owner| self.reports.get(&owner))
@@ -546,8 +548,12 @@ mod tests {
         let settings = ViewportSettings::parse(Some(&value)).unwrap();
         assert_eq!(settings.policy, SizingPolicy::Smallest);
         assert_eq!(settings.typing_hold, Duration::ZERO);
-        assert_eq!(ViewportSettings::parse(None).unwrap(), ViewportSettings::default());
-        let bad: bmux_toml::Value = bmux_toml::from_str("[viewport]\nsizing = \"biggest\"\n").unwrap();
+        assert_eq!(
+            ViewportSettings::parse(None).unwrap(),
+            ViewportSettings::default()
+        );
+        let bad: bmux_toml::Value =
+            bmux_toml::from_str("[viewport]\nsizing = \"biggest\"\n").unwrap();
         assert!(ViewportSettings::parse(Some(&bad)).is_err());
         let unknown: bmux_toml::Value = bmux_toml::from_str("[viewport]\nsize = 1\n").unwrap();
         assert!(ViewportSettings::parse(Some(&unknown)).is_err());
@@ -555,8 +561,14 @@ mod tests {
 
     #[test]
     fn labels_are_printable_and_short() {
-        assert_eq!(sanitize_label("  laptop\u{1b}[31m "), Some("laptop[31m".to_string()));
+        assert_eq!(
+            sanitize_label("  laptop\u{1b}[31m "),
+            Some("laptop[31m".to_string())
+        );
         assert_eq!(sanitize_label("\n\t"), None);
-        assert_eq!(sanitize_label(&"x".repeat(100)).unwrap().len(), MAX_LABEL_CHARS);
+        assert_eq!(
+            sanitize_label(&"x".repeat(100)).unwrap().len(),
+            MAX_LABEL_CHARS
+        );
     }
 }

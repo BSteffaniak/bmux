@@ -325,9 +325,8 @@ mod mac {
         let mut pids: Vec<libc::pid_t> = vec![0; capacity];
         let bytes = libc::c_int::try_from(capacity * pid_size).ok()?;
         // SAFETY: the buffer holds `bytes` writable bytes of pids.
-        let written = unsafe {
-            libc::proc_listpids(PROC_PGRP_ONLY, group, pids.as_mut_ptr().cast(), bytes)
-        };
+        let written =
+            unsafe { libc::proc_listpids(PROC_PGRP_ONLY, group, pids.as_mut_ptr().cast(), bytes) };
         let count = usize::try_from(written).ok()? / pid_size;
         pids.truncate(count);
         Some(

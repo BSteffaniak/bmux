@@ -333,7 +333,8 @@ interaction metadata only after both outputs succeed.
 Image support is split into additive Cargo features: `images` enables the
 presenter and individual `image-kitty`, `image-sixel`, and `image-iterm2`
 features enable host protocols. Defaults independently enable `all-protocols`
-(all three image protocols) and `terminal-io`. Text-only runtime users can retain
+(all three image protocols) and `terminal-io`. Text-only runtime users can
+retain
 a minimal
 dependency graph with `default-features = false` (`--no-default-features` for
 Cargo commands).

@@ -54,7 +54,12 @@ fn assert_cases(expected: &Cases, actual: impl Fn(&str) -> Vec<(String, String)>
         "{} of {} cases differ:\n{}",
         mismatches.len(),
         expected.len(),
-        mismatches.iter().take(5).cloned().collect::<Vec<_>>().join("\n")
+        mismatches
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
     );
 }
 
@@ -84,7 +89,11 @@ fn input_sections(name: &str, bytes: &[u8]) -> Vec<(String, String)> {
 fn toml_test_suite_matches_previous_crates() {
     let suite = fixtures().join("toml-test");
     let cases = expected("toml-test.txt");
-    assert_eq!(cases.len(), 712, "every TOML 1.1 case of toml-test is recorded");
+    assert_eq!(
+        cases.len(),
+        712,
+        "every TOML 1.1 case of toml-test is recorded"
+    );
     assert_cases(&cases, |name| {
         input_sections(name, &std::fs::read(suite.join(name)).unwrap())
     });
@@ -101,7 +110,10 @@ fn toml_test_suite_verdicts() {
             let Ok(text) = std::str::from_utf8(&bytes) else {
                 continue;
             };
-            assert!(bmux_toml::from_str::<Value>(text).is_err(), "{name} must be rejected");
+            assert!(
+                bmux_toml::from_str::<Value>(text).is_err(),
+                "{name} must be rejected"
+            );
             assert!(
                 text.parse::<bmux_toml::edit::Document>().is_err(),
                 "{name} must be rejected by the editor"
@@ -121,7 +133,9 @@ fn toml_test_suite_verdicts() {
 fn assert_tagged(name: &str, value: &Value, json: &serde_json::Value) {
     match (value, json) {
         (Value::Table(table), serde_json::Value::Object(object))
-            if !(object.contains_key("type") && object.contains_key("value") && object.len() == 2) =>
+            if !(object.contains_key("type")
+                && object.contains_key("value")
+                && object.len() == 2) =>
         {
             assert_eq!(table.len(), object.len(), "{name}: table size");
             for (key, item) in table {
@@ -160,7 +174,11 @@ fn assert_tagged(name: &str, value: &Value, json: &serde_json::Value) {
                     Value::Datetime(actual),
                 ) => {
                     let expected: Datetime = text.parse().unwrap();
-                    assert_eq!(seconds_explicit(*actual), seconds_explicit(expected), "{name}");
+                    assert_eq!(
+                        seconds_explicit(*actual),
+                        seconds_explicit(expected),
+                        "{name}"
+                    );
                 }
                 _ => panic!("{name}: {kind} {text:?} decoded as {scalar:?}"),
             }
@@ -206,7 +224,10 @@ fn corpus_matches_previous_crates() {
 fn corpus_mutations_match_previous_crates() {
     let documents = corpus();
     let cases = expected("mutations.txt");
-    assert_eq!(cases.len(), documents.len() * usize::try_from(MUTATIONS).unwrap());
+    assert_eq!(
+        cases.len(),
+        documents.len() * usize::try_from(MUTATIONS).unwrap()
+    );
     assert_cases(&cases, |case| {
         let (name, index) = case.rsplit_once('#').unwrap();
         let text = &documents.iter().find(|(n, _)| n == name).unwrap().1;
@@ -251,7 +272,10 @@ fn edits_match_previous_crates() {
     assert_eq!(cases.len(), EDIT_DOCUMENTS.len() * EDITS.len());
     assert_cases(&cases, |case| {
         let (document_name, edit_name) = case.split_once('/').unwrap();
-        let (_, document) = EDIT_DOCUMENTS.iter().find(|(n, _)| *n == document_name).unwrap();
+        let (_, document) = EDIT_DOCUMENTS
+            .iter()
+            .find(|(n, _)| *n == document_name)
+            .unwrap();
         let (_, edit) = EDITS.iter().find(|(n, _)| *n == edit_name).unwrap();
         vec![("output".to_owned(), edit_output(document, edit))]
     });
@@ -265,7 +289,10 @@ fn corpus_edits_match_previous_crates() {
         let (name, edit_name) = case.rsplit_once('/').unwrap();
         let text = &documents.iter().find(|(n, _)| n == name).unwrap().1;
         let (_, edit) = EDITS.iter().find(|(n, _)| *n == edit_name).unwrap();
-        vec![("fingerprint".to_owned(), fingerprint(&edit_output(text, edit)))]
+        vec![(
+            "fingerprint".to_owned(),
+            fingerprint(&edit_output(text, edit)),
+        )]
     });
 }
 

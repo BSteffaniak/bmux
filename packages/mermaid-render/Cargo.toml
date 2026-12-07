@@ -17,8 +17,12 @@ ignored = ["bmux_fonts"]
 [dependencies]
 roxmltree = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-switchy_async = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
-wasmtime      = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+wasmtime = { workspace = true }
 
 # The native runtime, except on Windows (Tokio backend until the native Windows driver is
 # verified there) and wasm.
@@ -39,7 +43,7 @@ wasmtime          = { workspace = true }
 bmux_test_support = { workspace = true }
 # The benchmark hashes output.
 switchy_digest = { workspace = true }
-switchy_fs = { workspace = true, features = ["std"] }
+switchy_fs     = { workspace = true, features = ["std"] }
 # Exercise destination AOT generation with the same backends as the build script.
 cranelift-codegen = { workspace = true }
 wat               = { workspace = true }

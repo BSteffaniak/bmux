@@ -1,9 +1,9 @@
-adapter = "libvterm"
-licence = "MIT"
+adapter      = "libvterm"
+licence      = "MIT"
 licence-file = "LICENSE-MIT"
-notes = "libvterm's own test scripts, run by its harness semantics (t/run-test.pl, t/harness.c)."
+notes        = "libvterm's own test scripts, run by its harness semantics (t/run-test.pl, t/harness.c)."
 
 [upstream]
-url = "https://github.com/neovim/libvterm"
+path     = "t/*.test"
 revision = "934bc2fbf21800ac3458a499df8820ca5fb45fd3"
-path = "t/*.test"
+url      = "https://github.com/neovim/libvterm"

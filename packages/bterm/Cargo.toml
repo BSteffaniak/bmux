@@ -15,18 +15,17 @@ name = "bterm"
 path = "src/main.rs"
 
 [dependencies]
-bmux_toml = { workspace = true }
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-bmux_error = { workspace = true }
 bmux_attach_pipeline = { workspace = true }
 bmux_cli = { workspace = true, features = ["kitty-keyboard"] }
 bmux_client = { workspace = true }
 bmux_config = { workspace = true }
+bmux_error = { workspace = true }
 bmux_frontend_runtime = { workspace = true }
 bmux_ipc = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
 bmux_terminal_protocol = { workspace = true }
+bmux_toml = { workspace = true }
 bmux_tui = { workspace = true }
 bterm_native_platform = { workspace = true, features = ["renderer-adapter"] }
 bterm_native_renderer = { workspace = true }
@@ -39,14 +38,26 @@ clap = { workspace = true, features = [
 ] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 switchy_digest = { workspace = true }
 switchy_uuid = { workspace = true }
 
 [dev-dependencies]
 # Shared waits on test conditions (a deadline is only a hang guard).
 bmux_test_support = { workspace = true }
-bmux_test_tmp = { workspace = true }
-switchy_fs = { workspace = true, features = ["std"] }
+bmux_test_tmp     = { workspace = true }
+switchy_fs        = { workspace = true, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

@@ -11,12 +11,23 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_attach_image_protocol = { workspace = true }
 bmux_codec = { workspace = true }
 lz4_flex = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 switchy_error_derive = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
 zstd = { workspace = true, optional = true }
@@ -40,9 +51,9 @@ compression-lz4  = ["dep:lz4_flex", "bmux_codec/compression-lz4"]
 compression-zstd = ["dep:zstd", "bmux_codec/compression-zstd"]
 
 [dev-dependencies]
-bmux_test_support = { workspace = true }
 bmux_performance_state  = { workspace = true }
 bmux_recording_protocol = { workspace = true }
+bmux_test_support       = { workspace = true }
 bmux_test_tmp           = { workspace = true }
 proptest                = { workspace = true }
 
@@ -50,8 +61,8 @@ proptest                = { workspace = true }
 [package.metadata.switchy.simulation]
 # Linked by code the simulations run, but not exercised by them yet: before a simulation runs
 # it, remove this table so the check scans it.
-runs = false
 reason = "IPC protocol models; the simulations call the pane runtime in-process, without IPC: no line of it ran in 800 instrumented pane runtime runs, standard and guided (2026-11-22)."
+runs   = false
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

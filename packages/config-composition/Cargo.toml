@@ -12,13 +12,13 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_toml = { workspace = true }
-serde = { workspace = true }
+serde     = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
 [dev-dependencies]
-serde    = { workspace = true, features = ["derive"] }
+serde      = { workspace = true, features = ["derive"] }
 switchy_fs = { workspace = true, features = ["std"] }
 
 [features]
@@ -29,5 +29,5 @@ fail-on-warnings = []
 [package.metadata.switchy.simulation]
 # Linked by code the simulations run, but not exercised by them yet: before a simulation runs
 # it, remove this table so the check scans it.
-runs = false
 reason = "Configuration capture and composition; the simulations never load configuration in a run: no line of it ran in 800 instrumented pane runtime runs, standard and guided (2026-11-22)."
+runs   = false

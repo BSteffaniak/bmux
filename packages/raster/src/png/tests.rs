@@ -23,7 +23,11 @@ pub(crate) fn assemble(
     for (kind, data) in chunks {
         put(kind, data);
     }
-    let zlib = bmux_deflate::compress(bmux_deflate::Format::Zlib, bmux_deflate::Level::Fast, scanlines);
+    let zlib = bmux_deflate::compress(
+        bmux_deflate::Format::Zlib,
+        bmux_deflate::Level::Fast,
+        scanlines,
+    );
     put(b"IDAT", &zlib);
     put(b"IEND", &[]);
     out
@@ -76,7 +80,11 @@ fn roundtrip_each_channel_layout() {
         (1, vec![9, 3], vec![9, 9, 9, 255, 3, 3, 3, 255]),
         (2, vec![9, 10, 3, 4], vec![9, 9, 9, 10, 3, 3, 3, 4]),
         (3, vec![1, 2, 3, 4, 5, 6], vec![1, 2, 3, 255, 4, 5, 6, 255]),
-        (4, vec![1, 2, 3, 4, 5, 6, 7, 8], vec![1, 2, 3, 4, 5, 6, 7, 8]),
+        (
+            4,
+            vec![1, 2, 3, 4, 5, 6, 7, 8],
+            vec![1, 2, 3, 4, 5, 6, 7, 8],
+        ),
     ] {
         let png = encode_png(2, 1, channels, &data).unwrap();
         let raster = decode_png(&png, 2, 1, 1024 * 1024).unwrap();
@@ -91,7 +99,14 @@ fn rounds_sixteen_bit_gray_and_alpha() {
         color: ColorType::GrayAlpha,
         sixteen_bit: true,
     };
-    let png = encode(2, 1, layout, &[0, 129, 255, 0, 0, 128, 255, 255], Compression::Fast).unwrap();
+    let png = encode(
+        2,
+        1,
+        layout,
+        &[0, 129, 255, 0, 0, 128, 255, 255],
+        Compression::Fast,
+    )
+    .unwrap();
     assert_eq!(
         decode_png(&png, 2, 1, 1 << 20).unwrap().rgba,
         [1, 1, 1, 254, 0, 0, 0, 255]
@@ -191,15 +206,21 @@ mod reference {
         };
         let decoder = Decoder::new(bytes, &options).map_err(|e| e.to_string())?;
         let mut out = vec![0; decoder.output_len().ok_or("too large")?];
-        decoder.decode_into(&mut out, || false).map_err(|e| e.to_string())?;
+        decoder
+            .decode_into(&mut out, || false)
+            .map_err(|e| e.to_string())?;
         Ok((decoder.header().width, decoder.header().height, out))
     }
 
     fn record(bytes: &[u8]) -> String {
         let pixels = |(w, h, data): (u32, u32, Vec<u8>)| format!("{w}x{h}:{}", digest(&data));
-        let rgba = show(decode_png(bytes, u32::MAX, u32::MAX, 1 << 26).map(|r| (r.width, r.height, r.rgba)), pixels);
+        let rgba = show(
+            decode_png(bytes, u32::MAX, u32::MAX, 1 << 26).map(|r| (r.width, r.height, r.rgba)),
+            pixels,
+        );
         let native = show(
-            open(bytes, u32::MAX, u32::MAX, 1 << 26).and_then(|d| read_frame(&d, 1 << 26, 0).map(|s| (d.layout(), s))),
+            open(bytes, u32::MAX, u32::MAX, 1 << 26)
+                .and_then(|d| read_frame(&d, 1 << 26, 0).map(|s| (d.layout(), s))),
             |(layout, s)| format!("{}:{}", layout_name(layout), digest(&s)),
         );
         let budgets: Vec<String> = BUDGETS
@@ -213,14 +234,19 @@ mod reference {
     /// The reference panicked on palettes that are not whole entries; those are errors here.
     fn agrees(expected: &str, actual: &str) -> bool {
         expected.split('\t').zip(actual.split('\t')).all(|(e, a)| {
-            e.split(',').zip(a.split(',')).all(|(e, a)| e == a || (e == "panic" && a == "error"))
+            e.split(',')
+                .zip(a.split(','))
+                .all(|(e, a)| e == a || (e == "panic" && a == "error"))
         })
     }
 
     fn check(table: &str, input: impl Fn(&str, Option<u64>) -> Vec<u8>) {
         let mut mismatches = Vec::new();
         let mut cases = 0;
-        for line in std::fs::read_to_string(fixtures().join(table)).unwrap().lines() {
+        for line in std::fs::read_to_string(fixtures().join(table))
+            .unwrap()
+            .lines()
+        {
             let mut fields = line.split('\t');
             let name = fields.next().unwrap();
             let index = (table == "mutations.tsv").then(|| fields.next().unwrap().parse().unwrap());
@@ -228,23 +254,35 @@ mod reference {
             let expected = expected.join("\t");
             let actual = record(&input(name, index));
             if !agrees(&expected, &actual) {
-                mismatches.push(format!("{name} {index:?}\n  reference {expected}\n  ours      {actual}"));
+                mismatches.push(format!(
+                    "{name} {index:?}\n  reference {expected}\n  ours      {actual}"
+                ));
             }
             cases += 1;
         }
         assert!(cases > 200, "{table} has only {cases} cases");
-        assert!(mismatches.is_empty(), "{} of {cases} differ:\n{}", mismatches.len(), mismatches.join("\n"));
+        assert!(
+            mismatches.is_empty(),
+            "{} of {cases} differ:\n{}",
+            mismatches.len(),
+            mismatches.join("\n")
+        );
     }
 
     #[test]
     fn fixtures_decode_like_the_reference() {
-        check("expected.tsv", |name, _| std::fs::read(fixtures().join(name)).unwrap());
+        check("expected.tsv", |name, _| {
+            std::fs::read(fixtures().join(name)).unwrap()
+        });
     }
 
     #[test]
     fn corrupted_fixtures_decode_like_the_reference() {
         check("mutations.tsv", |name, index| {
-            mutate(&std::fs::read(fixtures().join(name)).unwrap(), index.unwrap())
+            mutate(
+                &std::fs::read(fixtures().join(name)).unwrap(),
+                index.unwrap(),
+            )
         });
     }
 }

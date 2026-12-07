@@ -148,20 +148,20 @@ is a complete plugin.
 
 ## Elements and layout
 
-| Element | What it is |
-| --- | --- |
-| `Element::text(text, style)` | One line in one style |
-| `Element::spans(spans)` | One line of differently styled spans |
-| `Element::row(children)`, `column`, `stack` | Children left to right, top to bottom, or over each other |
-| `Element::place(vec![(rect, child)])` | Children at fixed cells, for layouts computed elsewhere |
-| `Element::canvas(ops)` | Custom drawing with `RenderOp`s, in the element's own cells |
-| `Element::embed(content)` | A live terminal (a pane's content) in the element's cells (see Terminals) |
-| `Element::virtual_list(count, row_height, offset, build)` | A long list; only the rows in view are built |
-| `Element::lazy(key, &deps, build)` | A subtree rebuilt only when `deps` change |
-| `Element::live(&handle)` | Content a `LiveHandle` updates without running the view |
-| `Element::layer(layer, child)` | Part of the view shown as its own surface (see Layers) |
-| `bmux_plugin_ui::tui::component(..)` | A `bmux_tui` component, its regions and copyable text |
-| `widgets::menu(..)` | A bordered menu with keyboard keys (`MenuKey`) |
+| Element                                                   | What it is                                                                |
+| --------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `Element::text(text, style)`                              | One line in one style                                                     |
+| `Element::spans(spans)`                                   | One line of differently styled spans                                      |
+| `Element::row(children)`, `column`, `stack`               | Children left to right, top to bottom, or over each other                 |
+| `Element::place(vec![(rect, child)])`                     | Children at fixed cells, for layouts computed elsewhere                   |
+| `Element::canvas(ops)`                                    | Custom drawing with `RenderOp`s, in the element's own cells               |
+| `Element::embed(content)`                                 | A live terminal (a pane's content) in the element's cells (see Terminals) |
+| `Element::virtual_list(count, row_height, offset, build)` | A long list; only the rows in view are built                              |
+| `Element::lazy(key, &deps, build)`                        | A subtree rebuilt only when `deps` change                                 |
+| `Element::live(&handle)`                                  | Content a `LiveHandle` updates without running the view                   |
+| `Element::layer(layer, child)`                            | Part of the view shown as its own surface (see Layers)                    |
+| `bmux_plugin_ui::tui::component(..)`                      | A `bmux_tui` component, its regions and copyable text                     |
+| `widgets::menu(..)`                                       | A bordered menu with keyboard keys (`MenuKey`)                            |
 
 Sizes along an axis are `Length::Auto` (what the content needs),
 `Length::Cells(n)` or `Length::Fill` (a share of what is left). `.padding`,

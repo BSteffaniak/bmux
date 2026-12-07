@@ -84,7 +84,8 @@ so concurrent runs are safe. Tests that need a path independent of nextest (for
 example under plain `cargo test`) should canonicalize their temporary root.
 
 The same script points `BMUX_EXECUTABLE_DIGEST_CACHE` at a directory inside it.
-BMUX remembers each executable's SHA-256 by its file identity (and where verified
+BMUX remembers each executable's SHA-256 by its file identity (and where
+verified
 retained images of it were published), so a build is hashed once per run, and
 later servers hard-link its retained image instead of copying it. Outside tests
 the cache lives in the user's cache directory, found from the account database,

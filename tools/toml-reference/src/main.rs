@@ -21,7 +21,7 @@ mod reference;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use records::{MUTATIONS, Records, fingerprint, mutate};
+use records::{fingerprint, mutate, Records, MUTATIONS};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,7 +49,10 @@ fn toml_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn case_name(base: &Path, path: &Path) -> String {
-    path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/")
+    path.strip_prefix(base)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 type TextEngine = fn(&str, &mut Records);
@@ -102,7 +105,10 @@ fn generate(root: &Path) {
         }
         for index in 0..MUTATIONS {
             mutations.case(&format!("{name}#{index}"));
-            mutations.section("fingerprint", &mutation_fingerprint(&mutate(&text, index), engine));
+            mutations.section(
+                "fingerprint",
+                &mutation_fingerprint(&mutate(&text, index), engine),
+            );
         }
     }
     std::fs::write(expected.join("corpus.txt"), &records.text).unwrap();
@@ -114,7 +120,10 @@ fn generate(root: &Path) {
         let text = std::fs::read_to_string(path).unwrap();
         for (edit_name, edit) in edits::EDITS {
             records.case(&format!("{name}/{edit_name}"));
-            records.section("fingerprint", &fingerprint(&reference::edit_output(&text, edit)));
+            records.section(
+                "fingerprint",
+                &fingerprint(&reference::edit_output(&text, edit)),
+            );
         }
     }
     std::fs::write(expected.join("corpus-edits.txt"), &records.text).unwrap();
@@ -159,7 +168,11 @@ fn first_difference(left: &str, right: &str) -> String {
         }
         text[begin..end].to_owned()
     };
-    format!("--- reference\n{}\n--- bmux_toml\n{}", context(left), context(right))
+    format!(
+        "--- reference\n{}\n--- bmux_toml\n{}",
+        context(left),
+        context(right)
+    )
 }
 
 fn diff(args: &[String]) {
@@ -190,7 +203,10 @@ fn diff(args: &[String]) {
             if expected != actual {
                 mismatched_edits += 1;
                 if mismatched_edits <= 10 {
-                    println!("EDIT MISMATCH {label}/{edit_name}\ninput: {document:?}\n{}\n", first_difference(&expected, &actual));
+                    println!(
+                        "EDIT MISMATCH {label}/{edit_name}\ninput: {document:?}\n{}\n",
+                        first_difference(&expected, &actual)
+                    );
                 }
             }
         }
@@ -204,7 +220,10 @@ fn diff(args: &[String]) {
         if expected.text != actual.text {
             mismatched += 1;
             if mismatched <= 10 {
-                println!("MISMATCH {label}\ninput: {text:?}\n{}\n", first_difference(&expected.text, &actual.text));
+                println!(
+                    "MISMATCH {label}\ninput: {text:?}\n{}\n",
+                    first_difference(&expected.text, &actual.text)
+                );
             }
         }
     };
@@ -227,7 +246,10 @@ fn diff(args: &[String]) {
     for (document_name, document) in edits::EDIT_DOCUMENTS {
         compare_edits(document_name, document);
         for index in 0..mutation_count {
-            compare_edits(&format!("{document_name}#{index}"), &mutate(document, index));
+            compare_edits(
+                &format!("{document_name}#{index}"),
+                &mutate(document, index),
+            );
         }
     }
     let mut expected = Records::default();
@@ -240,7 +262,10 @@ fn diff(args: &[String]) {
     for (expected, actual) in expected_cases.iter().zip(&actual_cases) {
         if expected != actual {
             mismatched_typed += 1;
-            println!("TYPED MISMATCH {}\n{:#?}\n{:#?}\n", expected.0, expected.1, actual.1);
+            println!(
+                "TYPED MISMATCH {}\n{:#?}\n{:#?}\n",
+                expected.0, expected.1, actual.1
+            );
         }
     }
     println!(
@@ -271,43 +296,76 @@ fn bench(args: &[String]) {
         .collect();
     let bytes: usize = texts.iter().map(String::len).sum();
     let repeat = (200_000 / bytes.max(1)).max(1);
-    println!("{} files, {bytes} bytes, {repeat} passes per trial, {trials} alternating trials", texts.len());
+    println!(
+        "{} files, {bytes} bytes, {repeat} passes per trial, {trials} alternating trials",
+        texts.len()
+    );
 
     type Run<'a> = (&'a str, Box<dyn Fn(&str) + 'a>);
     let runs: Vec<(Run<'_>, Run<'_>)> = vec![
         (
-            ("toml::from_str::<Table>", Box::new(|text: &str| {
-                std::hint::black_box(toml::from_str::<toml::Table>(text).unwrap());
-            })),
-            ("bmux_toml::from_str::<Table>", Box::new(|text: &str| {
-                std::hint::black_box(bmux_toml::from_str::<bmux_toml::Table>(text).unwrap());
-            })),
+            (
+                "toml::from_str::<Table>",
+                Box::new(|text: &str| {
+                    std::hint::black_box(toml::from_str::<toml::Table>(text).unwrap());
+                }),
+            ),
+            (
+                "bmux_toml::from_str::<Table>",
+                Box::new(|text: &str| {
+                    std::hint::black_box(bmux_toml::from_str::<bmux_toml::Table>(text).unwrap());
+                }),
+            ),
         ),
         (
-            ("toml::from_str::<typed Config>", Box::new(|text: &str| {
-                std::hint::black_box(toml::from_str::<typed::Config>(text).ok());
-            })),
-            ("bmux_toml::from_str::<typed Config>", Box::new(|text: &str| {
-                std::hint::black_box(bmux_toml::from_str::<typed::Config>(text).ok());
-            })),
+            (
+                "toml::from_str::<typed Config>",
+                Box::new(|text: &str| {
+                    std::hint::black_box(toml::from_str::<typed::Config>(text).ok());
+                }),
+            ),
+            (
+                "bmux_toml::from_str::<typed Config>",
+                Box::new(|text: &str| {
+                    std::hint::black_box(bmux_toml::from_str::<typed::Config>(text).ok());
+                }),
+            ),
         ),
         (
-            ("toml_edit::DocumentMut parse+write", Box::new(|text: &str| {
-                std::hint::black_box(text.parse::<toml_edit::DocumentMut>().unwrap().to_string());
-            })),
-            ("bmux_toml::edit::Document parse+write", Box::new(|text: &str| {
-                std::hint::black_box(text.parse::<bmux_toml::edit::Document>().unwrap().to_string());
-            })),
+            (
+                "toml_edit::DocumentMut parse+write",
+                Box::new(|text: &str| {
+                    std::hint::black_box(
+                        text.parse::<toml_edit::DocumentMut>().unwrap().to_string(),
+                    );
+                }),
+            ),
+            (
+                "bmux_toml::edit::Document parse+write",
+                Box::new(|text: &str| {
+                    std::hint::black_box(
+                        text.parse::<bmux_toml::edit::Document>()
+                            .unwrap()
+                            .to_string(),
+                    );
+                }),
+            ),
         ),
         (
-            ("toml::to_string(Table)", Box::new(|text: &str| {
-                let table = toml::from_str::<toml::Table>(text).unwrap();
-                std::hint::black_box(toml::to_string(&table).unwrap());
-            })),
-            ("bmux_toml::to_string(Table)", Box::new(|text: &str| {
-                let table = bmux_toml::from_str::<bmux_toml::Table>(text).unwrap();
-                std::hint::black_box(bmux_toml::to_string(&table).unwrap());
-            })),
+            (
+                "toml::to_string(Table)",
+                Box::new(|text: &str| {
+                    let table = toml::from_str::<toml::Table>(text).unwrap();
+                    std::hint::black_box(toml::to_string(&table).unwrap());
+                }),
+            ),
+            (
+                "bmux_toml::to_string(Table)",
+                Box::new(|text: &str| {
+                    let table = bmux_toml::from_str::<bmux_toml::Table>(text).unwrap();
+                    std::hint::black_box(bmux_toml::to_string(&table).unwrap());
+                }),
+            ),
         ),
     ];
     for ((old_name, old), (new_name, new)) in &runs {

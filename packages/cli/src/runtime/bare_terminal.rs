@@ -4,8 +4,8 @@
 //! The attachment passes bytes through: it does not track the modes the shell's programs
 //! set, so a mode one leaves on (mouse reporting, the alternate screen) stays on in the
 //! outer terminal after a detach, and is not set again by the next attachment.
-use bmux_error::{Context as _, Result, ensure};
 use bmux_config::ConfigPaths;
+use bmux_error::{Context as _, Result, ensure};
 use bmux_ipc::{
     IpcEndpoint,
     transport::{LocalIpcListener, LocalIpcStream},

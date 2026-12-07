@@ -12,8 +12,19 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_error = { workspace = true }
-bmux_pty      = { workspace = true }
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
+bmux_pty = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 [dev-dependencies]
 switchy_async = { workspace = true, features = [
     "macros",

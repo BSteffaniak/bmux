@@ -20,11 +20,11 @@ serde                     = { workspace = true, features = ["derive", "std", "rc
 switchy_error_derive      = { workspace = true }
 
 [dev-dependencies]
-bmux_deflate              = { workspace = true }
-bmux_test_support         = { workspace = true }
-bmux_toml                 = { workspace = true }
-bmux_tui                  = { workspace = true }
-serde_json                = { workspace = true }
+bmux_deflate      = { workspace = true }
+bmux_test_support = { workspace = true }
+bmux_toml         = { workspace = true }
+bmux_tui          = { workspace = true }
+serde_json        = { workspace = true }
 
 [features]
 default          = []

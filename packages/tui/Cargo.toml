@@ -11,18 +11,29 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_async = { workspace = true, optional = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-bmux_cell_geometry        = { workspace = true }
-bmux_color                = { workspace = true }
-bmux_keyboard             = { workspace = true, features = ["csi-u"] }
-bmux_raster               = { workspace = true }
-bmux_terminal             = { workspace = true, optional = true }
-bmux_terminal_protocol    = { workspace = true }
-bmux_text_edit            = { workspace = true, features = ["keyboard"] }
+bmux_cell_geometry = { workspace = true }
+bmux_color = { workspace = true }
+bmux_keyboard = { workspace = true, features = ["csi-u"] }
+bmux_raster = { workspace = true }
+bmux_terminal = { workspace = true, optional = true }
+bmux_terminal_protocol = { workspace = true }
+bmux_text_edit = { workspace = true, features = ["keyboard"] }
 bmux_unicode_segmentation = { workspace = true }
-bmux_wipe                 = { workspace = true }
-serde                     = { workspace = true, optional = true, features = ["derive", "rc"] }
-serde_json                = { workspace = true }
+bmux_wipe = { workspace = true }
+serde = { workspace = true, optional = true, features = ["derive", "rc"] }
+serde_json = { workspace = true }
+switchy_async = { workspace = true, optional = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -48,8 +59,8 @@ terminal-io = ["dep:bmux_terminal", "dep:switchy_async"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-runs = false
 reason = "Native terminal UI for the dashboard and the client; never inside a run."
+runs   = false
 
 # The runtime is only needed for `terminal-io`, so browser (wasm32) builds of the UI
 # primitives never link one. Natively it is the native runtime, except on Windows, which
@@ -58,4 +69,7 @@ reason = "Native terminal UI for the dashboard and the client; never inside a ru
 switchy_async = { workspace = true, optional = true, features = ["native"] }
 
 [target.'cfg(windows)'.dependencies]
-switchy_async = { workspace = true, optional = true, features = ["test-util", "tokio"] }
+switchy_async = { workspace = true, optional = true, features = [
+    "test-util",
+    "tokio",
+] }

@@ -198,11 +198,19 @@ fn mode_1048_saves_and_restores_the_cursor_like_decsc() {
 
 #[test]
 fn erasing_to_the_end_of_a_wrapped_row_ends_its_wrap() {
-    for (erase, wrapped) in [(&b"\x1b[K"[..], false), (b"\x1b[2K", false), (b"\x1b[1K", true)] {
+    for (erase, wrapped) in [
+        (&b"\x1b[K"[..], false),
+        (b"\x1b[2K", false),
+        (b"\x1b[1K", true),
+    ] {
         let mut grid = stream(4, 3);
         grid.process(b"abcdef\x1b[1;2H");
         grid.process(erase);
-        assert_eq!(grid.grid().viewport_rows()[0].wrapped(), wrapped, "{erase:?}");
+        assert_eq!(
+            grid.grid().viewport_rows()[0].wrapped(),
+            wrapped,
+            "{erase:?}"
+        );
     }
 }
 
@@ -224,7 +232,10 @@ fn a_combining_mark_after_a_space_joins_the_space() {
     grid.process("( \u{361}\u{b0} \u{35c}\u{296})".as_bytes());
     let rows = grid.grid().viewport_rows();
     let texts: Vec<&str> = rows[0].cells().iter().map(crate::Cell::text).collect();
-    assert_eq!(texts, ["(", " \u{361}", "\u{b0}", " \u{35c}", "\u{296}", ")"]);
+    assert_eq!(
+        texts,
+        ["(", " \u{361}", "\u{b0}", " \u{35c}", "\u{296}", ")"]
+    );
 }
 
 #[test]

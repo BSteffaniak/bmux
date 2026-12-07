@@ -1,7 +1,8 @@
 # Unified plugin presentation plan
 
 One retained scene contract for everything plugins (and the attach host) draw,
-replacing the separate rendering paths that exist today. The contract must express
+replacing the separate rendering paths that exist today. The contract must
+express
 everything every current path can express, plus typed interaction and
 host-resolved placement, and must cross a process boundary.
 
@@ -9,34 +10,34 @@ host-resolved placement, and must cross a process boundary.
 
 Four paths draw non-pane UI in the attach client today.
 
-| Path | Types | Producers | Rendered natively? |
-| --- | --- | --- | --- |
-| A. Plugin surfaces + layouts | `bmux_plugin::surface::PluginSurface` (`Vec<RenderOp>`), `bmux_plugin::layout` | sidebar, tab bar (strip, menu, toasts), host notification (`local_presentation.rs`) | yes |
-| B. Portable frontend presentations (removed; see "Embedding hosts") | `bmux_tui::presentation::portable::PortablePresentation` | none in tree (embedder API only) | no: observers and headless clients only |
-| C. Render extensions | `bmux_plugin::render::AttachRenderExtension`, `RenderLayerScene` | decoration renderer, pane text redaction, visual adapters | yes |
-| D. Host overlays | `AttachSurface` + `RenderOp` lowered straight into `RetainedSurface` | prompts, help, damage overlay | yes |
+| Path                                                                | Types                                                                          | Producers                                                                           | Rendered natively?                      |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- | --------------------------------------- |
+| A. Plugin surfaces + layouts                                        | `bmux_plugin::surface::PluginSurface` (`Vec<RenderOp>`), `bmux_plugin::layout` | sidebar, tab bar (strip, menu, toasts), host notification (`local_presentation.rs`) | yes                                     |
+| B. Portable frontend presentations (removed; see "Embedding hosts") | `bmux_tui::presentation::portable::PortablePresentation`                       | none in tree (embedder API only)                                                    | no: observers and headless clients only |
+| C. Render extensions                                                | `bmux_plugin::render::AttachRenderExtension`, `RenderLayerScene`               | decoration renderer, pane text redaction, visual adapters                           | yes                                     |
+| D. Host overlays                                                    | `AttachSurface` + `RenderOp` lowered straight into `RetainedSurface`           | prompts, help, damage overlay                                                       | yes                                     |
 
 ### What each path can express
 
-| Capability | A | B | C | D |
-| --- | --- | --- | --- | --- |
-| Text runs, styled spans, fill, clear, erase, border ops | yes | via cells | yes | yes |
-| Per-cell transparency (`RenderCell::sparse`) | yes | no (opaque buffer) | yes | yes |
-| Grapheme clusters, wide characters | no (`char`) | yes (`Buffer`) | no (`char`) | via ops |
-| Under pane content (shows through transparent pane cells, keeps pane background) | no | no | yes (`BeforePaneContent`) | no |
-| Over pane content, per pane | no | no | yes (`AfterPaneContent`) | no |
-| Surface chrome ownership (`surface_chrome`) | no | no | yes | consumer |
-| Pane content inset (`content_rect_override`) | no | no | yes | no |
-| Pixel graphics in one z stream with text (`TerminalGraphicOverlay`) | no | no | yes | no |
-| Images with occlusion (`ImageContribution`) | no | yes | no | no |
-| Keyed items, diffed by key; sampling skipped by revision | no | no | yes | no |
-| Layout participation (split/overlay/hidden, viewport insets) | yes | no (fixed area) | no | no |
-| Interactive regions with pointer shape, focusable, capture | yes (string ids) | hits with roles (string ids), no host routing | coarse hooks (no geometry) | private host `HitMap` |
-| Modal input scope | yes | modal scopes | no | host |
-| Terminal cursor | no | yes | no | yes |
-| Selection / semantics / copyable text | yes | yes, plus metadata availability | no | no |
-| Pane text rules (redaction) | no | no | yes | no |
-| Visual adapters (frame observation and projection) | no | no | yes | no |
+| Capability                                                                       | A                | B                                             | C                          | D                     |
+| -------------------------------------------------------------------------------- | ---------------- | --------------------------------------------- | -------------------------- | --------------------- |
+| Text runs, styled spans, fill, clear, erase, border ops                          | yes              | via cells                                     | yes                        | yes                   |
+| Per-cell transparency (`RenderCell::sparse`)                                     | yes              | no (opaque buffer)                            | yes                        | yes                   |
+| Grapheme clusters, wide characters                                               | no (`char`)      | yes (`Buffer`)                                | no (`char`)                | via ops               |
+| Under pane content (shows through transparent pane cells, keeps pane background) | no               | no                                            | yes (`BeforePaneContent`)  | no                    |
+| Over pane content, per pane                                                      | no               | no                                            | yes (`AfterPaneContent`)   | no                    |
+| Surface chrome ownership (`surface_chrome`)                                      | no               | no                                            | yes                        | consumer              |
+| Pane content inset (`content_rect_override`)                                     | no               | no                                            | yes                        | no                    |
+| Pixel graphics in one z stream with text (`TerminalGraphicOverlay`)              | no               | no                                            | yes                        | no                    |
+| Images with occlusion (`ImageContribution`)                                      | no               | yes                                           | no                         | no                    |
+| Keyed items, diffed by key; sampling skipped by revision                         | no               | no                                            | yes                        | no                    |
+| Layout participation (split/overlay/hidden, viewport insets)                     | yes              | no (fixed area)                               | no                         | no                    |
+| Interactive regions with pointer shape, focusable, capture                       | yes (string ids) | hits with roles (string ids), no host routing | coarse hooks (no geometry) | private host `HitMap` |
+| Modal input scope                                                                | yes              | modal scopes                                  | no                         | host                  |
+| Terminal cursor                                                                  | no               | yes                                           | no                         | yes                   |
+| Selection / semantics / copyable text                                            | yes              | yes, plus metadata availability               | no                         | no                    |
+| Pane text rules (redaction)                                                      | no               | no                                            | yes                        | no                    |
+| Visual adapters (frame observation and projection)                               | no               | no                                            | yes                        | no                    |
 
 ### Defects found while mapping
 
@@ -147,7 +148,8 @@ SceneHit { key: HitKey(u64), rect, role, pointer, focusable, tab_order, enabled,
 
 On the wire a hit key is an integer. Producers keep a typed table for each
 published revision (`HitTable<K>`: `K -> HitKey` while painting, `HitKey -> K`
-when input arrives). Input events carry `(scene, revision, HitKey)`; a key from a
+when input arrives). Input events carry `(scene, revision, HitKey)`; a key from
+a
 revision the producer no longer holds is rejected instead of being misrouted.
 Components generate hit keys and tables automatically.
 
@@ -258,9 +260,11 @@ Each phase lands with the parity harness and the targeted tests green.
 ## Embedding hosts
 
 An application can show plugin output inside its own layout instead of on the
-attach client's screen: Bcode draws its dynamically loaded plugins' interfaces in
+attach client's screen: Bcode draws its dynamically loaded plugins' interfaces
+in
 panels of its own TUI. Such an embedding host is a second consumer of the same
-contract, `PluginSurface`, so plugin output has one shape whichever host shows it.
+contract, `PluginSurface`, so plugin output has one shape whichever host shows
+it.
 
 - **Target.** `PluginSurfaceTarget::Embedded` is the box the embedding host
   allocates; coordinates are local to it. The attach client's registry rejects it
@@ -309,10 +313,10 @@ pane-attached surfaces instead; both write byte-identical output
 (`published_decoration_writes_what_the_render_extension_writes`). Per frame, on
 macOS:
 
-| Scenario | Relay instructions | Render instructions |
-| --- | --- | --- |
-| `animated/decorated` (pull) | 56k | 1.64M |
-| `animated/decorated/published` (push) | 2.47M | 2.63M |
+| Scenario                              | Relay instructions | Render instructions |
+| ------------------------------------- | ------------------ | ------------------- |
+| `animated/decorated` (pull)           | 56k                | 1.64M               |
+| `animated/decorated/published` (push) | 2.47M              | 2.63M               |
 
 The published adapter already rebuilds only when the registry changes and keeps
 a pane layer (and its sample) while its content is unchanged; what remains is
@@ -323,11 +327,14 @@ the gate to measure that.
 
 ## Parity harness
 
-`presentation_parity_tests.rs` renders fixed scenes through the real attach frame
+`presentation_parity_tests.rs` renders fixed scenes through the real attach
+frame
 renderer (`render_attach_frame_to_writer`), replays the bytes into a
 `TerminalGridStream`, and compares a textual dump of every cell's text and style
-against checked-in goldens under `packages/cli/tests/fixtures/presentation-parity/`.
-Set `BMUX_UPDATE_PARITY_GOLDENS=1` to rewrite them. A golden may only change in a
+against checked-in goldens under
+`packages/cli/tests/fixtures/presentation-parity/`.
+Set `BMUX_UPDATE_PARITY_GOLDENS=1` to rewrite them. A golden may only change in
+a
 commit that explains why (a fixed defect, never an unexplained drift).
 
 Scenarios:
