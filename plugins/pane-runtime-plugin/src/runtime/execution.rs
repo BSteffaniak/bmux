@@ -535,10 +535,7 @@ fn status_of(
     cleanup_acknowledged: bool,
 ) -> Result<ExecutionStatus, ExecutionError> {
     let outcome = execution.outcome.lock().map_err(failed)?;
-    let error = outcome
-        .2
-        .clone()
-        .or_else(|| execution.capture_failure());
+    let error = outcome.2.clone().or_else(|| execution.capture_failure());
     switchy_log::debug!(
         exit_code = ?outcome.0,
         signal = ?outcome.1,
@@ -607,7 +604,10 @@ impl Ending {
 
 /// The executions of session `session_id`'s panes, to settle their durable launch
 /// records after the session is shut down.
-pub(crate) fn endings(host: &crate::runtime::PaneRuntimeHost, session_id: SessionId) -> Vec<Ending> {
+pub(crate) fn endings(
+    host: &crate::runtime::PaneRuntimeHost,
+    session_id: SessionId,
+) -> Vec<Ending> {
     let Some(handle) = host.spawn_runtime_handle() else {
         return Vec::new();
     };
@@ -898,7 +898,6 @@ pub(super) fn create_reserved_environment(
         || SessionId(crate::ids::new_uuid()),
         |reference| SessionId(reference.session_id),
     );
-    let session = bmux_session_models::Session::with_id(id, name);
     authorize(id.0).map_err(|error| ExecutionError::Denied {
         reason: error.to_string(),
     })?;
@@ -906,13 +905,9 @@ pub(super) fn create_reserved_environment(
     let handle = host
         .spawn_runtime_handle()
         .ok_or_else(|| failed("pane execution runtime is not registered"))?;
-    let sessions = host
-        .states()
-        .get::<bmux_session_state::SessionManagerHandle>()
-        .and_then(|entry| entry.read().ok().map(|guard| guard.clone()))
-        .ok_or_else(|| failed("session manager is not registered for program creation"))?;
+    let records = host.session_records();
     let runtime = handle.1.clone();
-    let result = drive_startup(&runtime, async {
+    drive_startup(&runtime, async {
         let mut prepared = handle
             .0
             .lock()
@@ -965,27 +960,29 @@ pub(super) fn create_reserved_environment(
                     .observation_execution,
             }
         };
-        let commit = authorize(id.0)
-            .map_err(|error| ExecutionError::Denied {
-                reason: error.to_string(),
-            })
-            .and_then(|()| {
-                handle
-                    .0
-                    .lock()
-                    .map_err(failed)?
-                    .commit_fresh_runtime(id, &mut prepared, || sessions.0.insert_session(session))
-                    .map_err(failed)
-            });
-        if let Err(error) = commit {
+        // Recorded before the runtime is published; a failed commit forgets it.
+        if let Err(error) = authorize(id.0).map_err(|error| ExecutionError::Denied {
+            reason: error.to_string(),
+        }) {
             return Err(rollback_prepared(&mut prepared, error).await);
         }
+        if let Err(error) = records.record(id, name).await {
+            return Err(rollback_prepared(&mut prepared, failed(error)).await);
+        }
+        let commit = handle.0.lock().map_err(failed).and_then(|mut manager| {
+            manager
+                .commit_fresh_runtime(id, &mut prepared)
+                .map_err(failed)
+        });
+        if let Err(error) = commit {
+            let error = rollback_prepared(&mut prepared, error).await;
+            if let Err(cleanup) = records.forget(id).await {
+                switchy_log::warn!(session_id = %id.0, %cleanup, "unpublished session's record not forgotten");
+            }
+            return Err(error);
+        }
         Ok(reference)
-    })?;
-    if result.is_err() {
-        let _ = sessions.0.remove_session(id);
-    }
-    result
+    })?
 }
 
 /// Drive plugin-local asynchronous live reads on the persistent owner runtime.

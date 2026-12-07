@@ -1623,7 +1623,7 @@ impl crate::PaneRuntimePlugin {
     }
 
     /// An admitted attach call, for a handler that awaits typed services.
-    async fn admitted(
+    pub(super) async fn admitted(
         &self,
         cx: &Call,
     ) -> author::Result<(crate::runtime::PaneRuntimeHost, Arc<NativeServiceContext>)> {

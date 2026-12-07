@@ -23,6 +23,7 @@ plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-attachment-commands-
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-selection-state-v1 4e2ad160121b5241fea93e337d1b14e53ac3ff147d83002e21c4270a7a851477
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-selection-commands-v1 13b7b88dd6078f362d69e2c9d3161b4749798d835de24bc6e615bc1d6f990554
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-selection-clear-v1 953460f42b1f924f83e3fe0ca26ac1207a31ee90d5994e5e1f6d424ff1dcd976
+plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-session-removal-v1 c6a3a0d8a45534ae427346d6cc8f7199df9c71fb41769e5ae9c0246c1a268e29
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-presence-state-v1 ae94c6c29f24264de961f5136d045c0a2b18bef228d9610d2f863111c4bb2f5c
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-presence-commands-v1 6d19ab221f7660ed4b0e3dfae13d00180d2458978c56b177c7ce556989040ced
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-events e95d79014e0be512843658269a22dc714d1d80fd9bf70b12e951fb9e3c32e4d5
@@ -92,6 +93,7 @@ plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-client-selection-
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-selection-record-v1 262bdfddb63f71bf4df7e3c72d70e339220667c146f9a2cbe21c0199f723a13a
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-bindings-v1 ef856236b9bdaf6ad8dad57b20570a367162027762207e931fcc3994c7f5617d
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-selection-state-v1 b2793baf679e45a9d04dea19281972829ceefd37d76ad2e0a4ed5b69643cb746
+plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-session-removal-v1 6c23423e4c4510d54d0b21b1ce13e1f2e447af9926ac64d7dfc03c9db93abb06
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-activation-v1 b46f9cb352020d1b62f9b41f06fd60af8bb4e24cb4bd73eed288fcb0070c1ee5
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-events 64e5f99f72d36c813a1f3968ef0f9c547ccaf53b50a689e7a4ed6357e8883c4e
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-selection-events/v1 6dab900e1f392790dfdae73682b95443cdb93d977ab3ad41dbda29dd2e3fc2a7
@@ -164,6 +166,7 @@ plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl sessions-program-v1 e5cb26
 plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl sessions-spawn-v1 efd7489c343a6e8e2cb0a2282be19d54eb700b251500c8e74b2c823948d512ea
 plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl sessions-state ba0d8d7c8bd2ce75a9932e9e62c7c3160d400b8985014ca35c0e0148b52e1975
 plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl sessions-commands c18acca0f3ceeacea3f5a86df54e49572c107fe4ee755d37603e84c702d03600
+plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl sessions-records-v1 0c63dea6e2dc98794f268f9ba2e15b2a5b5e99b32912c93ad684a9d13b418551
 plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl sessions-events 6a84405031ebad6659a95710b13811ba5b7cbc87f49147ece74e8d27a53d188a
 plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-participant-types-v1 b2339d93d78eda1263c1a9ed2715883f33ed0cd83a538526423c079abe82b504
 plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-participant-state-v1 81b98af8cab0e8fc81d40744f6af19ded07c85a2fdae8e6459ab613e03c293d6

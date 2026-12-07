@@ -41,7 +41,7 @@ use bmux_contexts_plugin_api::contexts_state::{
 use bmux_contexts_plugin_api::{
     contexts_activation_v1, contexts_bindings_v1, contexts_client_selection_v1,
     contexts_creation_order_v1, contexts_selection_record_v1, contexts_selection_state_v1,
-    contexts_spawn_v1, contexts_visits_v1,
+    contexts_session_removal_v1, contexts_spawn_v1, contexts_visits_v1,
 };
 use bmux_plugin::{EventBus, PluginStateRegistry};
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
@@ -549,6 +549,7 @@ impl Plugin for ContextsPlugin {
             .provide::<dyn contexts_client_selection_v1::v1::ContextsClientSelectionV1>()
             .provide::<dyn contexts_selection_record_v1::v1::ContextsSelectionRecordV1>()
             .provide::<dyn contexts_bindings_v1::v1::ContextsBindingsV1>()
+            .provide::<dyn contexts_session_removal_v1::v1::ContextsSessionRemovalV1>()
             .provide::<dyn contexts_selection_state_v1::v1::ContextsSelectionStateV1>()
             .provide::<dyn contexts_spawn_v1::v1::ContextsSpawnV1>()
             // The snapshot plugin saves and restores this state through its
@@ -792,6 +793,31 @@ impl contexts_selection_state_v1::v1::ContextsSelectionStateV1 for ContextsPlugi
                 .selection_cleared(ClientId(client_id)))
         });
         std::future::ready(cleared.map_err(author::Error::failed))
+    }
+}
+
+impl contexts_session_removal_v1::v1::ContextsSessionRemovalV1 for ContextsPlugin {
+    fn close_for_session(
+        &self,
+        _cx: &Call,
+        session_id: Uuid,
+    ) -> impl Future<Output = author::Result<Vec<Uuid>>> + Send {
+        let events = self.events();
+        let closed = events.local_state().and_then(|state| {
+            Ok(state
+                .write()
+                .map_err(|_| "context state lock poisoned".to_string())?
+                .remove_contexts_for_session(SessionId(session_id)))
+        });
+        // Announced after the state lock is released.
+        if let Ok(closed) = &closed {
+            for context_id in closed {
+                events.emit(ContextEvent::Closed {
+                    context_id: *context_id,
+                });
+            }
+        }
+        std::future::ready(closed.map_err(author::Error::failed))
     }
 }
 

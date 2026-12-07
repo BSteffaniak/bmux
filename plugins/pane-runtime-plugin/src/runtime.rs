@@ -51,7 +51,6 @@ use bmux_pty::{PtySize, SpawnCommand};
 use bmux_recording_protocol::{RecordingEventKind, RecordingPayload as ProtocolRecordingPayload};
 use bmux_recording_runtime::{RecordMeta, RecordingSinkHandle};
 use bmux_session_models::{ClientId, SessionId};
-use bmux_session_state::SessionManagerHandle;
 use bmux_terminal_grid::{
     ChunkMark, FilterVerdict, GridLimits, ProtocolState, SequenceHeader, SequenceObserver,
     StreamedString, TerminalGrid, TerminalGridStream,
@@ -168,6 +167,9 @@ fn admit_retained_pin(
     Ok(())
 }
 
+/// How an activation settles its panes before the final snapshot.
+type SnapshotFreeze = Box<dyn Fn() -> Result<()> + Send + Sync>;
+
 /// The host handles one pane-runtime activation received: its view of the
 /// host plugin state registry and its event bus. Every runtime, handler and
 /// task reaches the host only through the instance it was given; there is no
@@ -199,6 +201,8 @@ pub(crate) struct PaneRuntimeHost {
     /// The activation's host services, through which the attach handlers
     /// reach the session, context and selection state other plugins own.
     owners: Option<bmux_plugin_sdk::PluginHostServices>,
+    /// The records of the sessions this runtime runs.
+    session_records: Arc<dyn crate::owner_state::SessionRecords>,
     /// Which context runs each session, kept from the contexts plugin.
     session_contexts: Arc<crate::owner_state::SessionContexts>,
     /// This activation's managed-target scope, captured once at activation.
@@ -217,9 +221,9 @@ pub(crate) struct PaneRuntimeHost {
     resurrection: Arc<crate::application_resurrection::ResurrectionClient>,
     /// Owned pane cleanup tasks still settling for this activation.
     shutdown_owners: Arc<Mutex<BTreeMap<Uuid, PaneShutdownOwner>>>,
-    /// This activation's snapshot participants, served through the snapshot
-    /// plugin's participant point.
-    snapshot: Arc<bmux_snapshot_runtime::OwnParticipants>,
+    /// How this activation settles its panes before the final snapshot; set
+    /// once the runtime it snapshots exists (see `serve_snapshots`).
+    snapshot_freeze: Arc<std::sync::OnceLock<SnapshotFreeze>>,
     /// This activation's report of saved-state changes to the snapshot plugin.
     snapshot_changes: Arc<std::sync::OnceLock<bmux_plugin::coalesced_report::CoalescedReport>>,
 }
@@ -257,6 +261,7 @@ impl PaneRuntimeHost {
             observers: Arc::default(),
             attach_clients: Arc::default(),
             owners: None,
+            session_records: Arc::new(crate::owner_state::NoRecords),
             session_contexts: Arc::default(),
             managed_scope: Arc::default(),
             idle: managed_idle::IdleAuthority::default(),
@@ -266,13 +271,29 @@ impl PaneRuntimeHost {
             input_scopes: Arc::default(),
             resurrection: Arc::default(),
             shutdown_owners: Arc::default(),
-            snapshot: Arc::default(),
+            snapshot_freeze: Arc::default(),
             snapshot_changes: Arc::default(),
         }
     }
 
-    pub(crate) fn snapshot_participants(&self) -> &bmux_snapshot_runtime::OwnParticipants {
-        &self.snapshot
+    /// Serve the snapshot participant from now on: the runtime exists, and
+    /// `freeze` settles its panes before the final snapshot.
+    pub(crate) fn serve_snapshots(&self, freeze: impl Fn() -> Result<()> + Send + Sync + 'static) {
+        if self.snapshot_freeze.set(Box::new(freeze)).is_err() {
+            warn!("pane runtime snapshot participant already served");
+        }
+    }
+
+    /// Whether this activation serves the snapshot participant.
+    pub(crate) fn serves_snapshots(&self) -> bool {
+        self.snapshot_freeze.get().is_some()
+    }
+
+    /// Settle the panes before the final snapshot.
+    pub(crate) fn freeze_for_final_snapshot(&self) -> Result<()> {
+        self.snapshot_freeze
+            .get()
+            .ok_or_else(|| bmux_error::err!("pane runtime snapshots are not served"))?()
     }
 
     pub(crate) fn managed_scope(&self) -> &managed_scope::ManagedScope {
@@ -330,11 +351,6 @@ impl PaneRuntimeHost {
         self.states
             .get::<T>()
             .and_then(|arc| arc.read().ok().map(|guard| guard.clone()))
-    }
-
-    pub(crate) fn session_handle(&self) -> SessionManagerHandle {
-        self.handle::<SessionManagerHandle>()
-            .unwrap_or_else(SessionManagerHandle::noop)
     }
 
     /// Report changes of saved pane state to the snapshot plugin through
@@ -482,8 +498,26 @@ impl PaneRuntimeHost {
         mut self,
         owners: Option<bmux_plugin_sdk::PluginHostServices>,
     ) -> Self {
+        if let Some(owners) = &owners {
+            self.session_records = Arc::new(crate::owner_state::OwnerRecords(owners.clone()));
+        }
         self.owners = owners;
         self
+    }
+
+    /// Keep session records in `records` (a simulation's fake).
+    #[cfg(feature = "simulator")]
+    pub(crate) fn with_session_records(
+        mut self,
+        records: Arc<dyn crate::owner_state::SessionRecords>,
+    ) -> Self {
+        self.session_records = records;
+        self
+    }
+
+    /// The records of the sessions this runtime runs.
+    pub(crate) fn session_records(&self) -> Arc<dyn crate::owner_state::SessionRecords> {
+        Arc::clone(&self.session_records)
     }
 
     /// Which context runs each session, as this activation keeps it.
@@ -7605,7 +7639,6 @@ impl SessionRuntimeManager {
         &mut self,
         session_id: SessionId,
         prepared: &mut PreparedFreshRuntime,
-        publish: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         bmux_error::ensure!(
             !self.runtimes.contains_key(&session_id),
@@ -7620,10 +7653,9 @@ impl SessionRuntimeManager {
                 "pane is not ready for startup commit"
             );
         }
-        // Validate before publishing the roster, under the same manager lock.
-        // After publication there must be no fallible runtime validation that
-        // can reject a session observers have already seen.
-        publish()?;
+        // Validated under the same manager lock that publishes it: after
+        // publication there must be no fallible runtime validation that can
+        // reject a session observers have already seen.
         let runtime = prepared.runtime.take().expect("ready runtime ownership");
         self.runtimes.insert(session_id, runtime);
         for pane in self.runtimes[&session_id].panes.values() {
@@ -11618,16 +11650,19 @@ impl ServerSessionRuntimeAdapter {
         options: Option<bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::InitialShellOptions>,
         authorize: impl Fn() -> Result<()>,
     ) -> Result<()> {
-        self.start_fresh_runtime_transaction(session_id, options, authorize, || Ok(()))
+        self.start_fresh_runtime_transaction(session_id, options, authorize, None)
             .await
     }
 
+    /// Start a fresh runtime for `session_id` and publish it. With `record`,
+    /// the session is recorded (named) once its panes are ready and before
+    /// the runtime is published; a commit that fails forgets it again.
     async fn start_fresh_runtime_transaction(
         &self,
         session_id: SessionId,
         options: Option<bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::InitialShellOptions>,
         authorize: impl Fn() -> Result<()>,
-        publish: impl FnOnce() -> Result<()>,
+        record: Option<(&dyn crate::owner_state::SessionRecords, Option<String>)>,
     ) -> Result<()> {
         authorize()?;
         let mut prepared = self
@@ -11655,12 +11690,22 @@ impl ServerSessionRuntimeAdapter {
             }
             return Err(spawn_error_after_cleanup(error, cleanup_errors));
         }
-        let commit = authorize().and_then(|()| {
-            self.with_lock(|manager| {
-                manager.commit_fresh_runtime(session_id, &mut prepared, publish)
-            })
-            .ok_or_else(Self::lock_poisoned_error)
-            .and_then(std::convert::identity)
+        let (records, name) = record.map_or((None, None), |(records, name)| (Some(records), name));
+        let mut recorded = false;
+        let commit = match authorize() {
+            Err(error) => Err(error),
+            Ok(()) => match records {
+                Some(records) => records
+                    .record(session_id, name)
+                    .await
+                    .inspect(|()| recorded = true),
+                None => Ok(()),
+            },
+        }
+        .and_then(|()| {
+            self.with_lock(|manager| manager.commit_fresh_runtime(session_id, &mut prepared))
+                .ok_or_else(Self::lock_poisoned_error)
+                .and_then(std::convert::identity)
         });
         if let Err(error) = commit {
             let mut cleanup_errors = Vec::new();
@@ -11673,6 +11718,14 @@ impl ServerSessionRuntimeAdapter {
             {
                 if let Err(cleanup) = stop_unpublished_pane(pane).await {
                     cleanup_errors.push(cleanup.to_string());
+                }
+            }
+            if recorded && let Some(records) = records {
+                match records.forget(session_id).await {
+                    Ok(_) => {}
+                    Err(cleanup) => {
+                        cleanup_errors.push(format!("session record rollback failed: {cleanup}"));
+                    }
                 }
             }
             return Err(spawn_error_after_cleanup(error, cleanup_errors));
@@ -14203,11 +14256,7 @@ pub(crate) fn new_session_v1(
     authorize: impl Fn(Uuid) -> Result<()>,
 ) -> Result<Uuid> {
     use bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError;
-    let session = bmux_session_models::Session::with_id(
-        bmux_session_models::SessionId(crate::ids::new_uuid()),
-        request.name,
-    );
-    let id = session.id;
+    let id = SessionId(crate::ids::new_uuid());
     authorize(id.0)?;
     validate_initial_shell_options(Some(&request.options)).map_err(|error| {
         spawn_failure(SpawnError::InvalidDirectory {
@@ -14218,38 +14267,21 @@ pub(crate) fn new_session_v1(
     let handle = host
         .spawn_runtime_handle()
         .ok_or_else(|| spawn_failure(SpawnError::SourceUnavailable))?;
-    let sessions = host
-        .handle::<bmux_session_state::SessionManagerHandle>()
-        .ok_or_else(|| spawn_failure(SpawnError::SourceUnavailable))?;
+    let records = host.session_records();
     let runtime = switchy_async::runtime::Handle::try_current()?;
     bmux_error::ensure!(
         runtime.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread,
         "new-session requires multi-thread runtime"
     );
-    let inserted = std::cell::Cell::new(false);
     let adapter = ServerSessionRuntimeAdapter::new(handle.0);
-    let result = switchy_async::task::block_in_place(|| {
+    switchy_async::task::block_in_place(|| {
         runtime.block_on(adapter.start_fresh_runtime_transaction(
             id,
             Some(request.options),
             || authorize(id.0),
-            || {
-                sessions.0.insert_session(session)?;
-                inserted.set(true);
-                Ok(())
-            },
+            Some((&*records, request.name)),
         ))
-    });
-    if let Err(error) = result {
-        if inserted.get() {
-            sessions.0.remove_session(id).map_err(|cleanup| {
-                spawn_failure(SpawnError::CleanupFailed {
-                    reason: format!("{error}; session rollback failed: {cleanup}"),
-                })
-            })?;
-        }
-        return Err(error);
-    }
+    })?;
     Ok(id.0)
 }
 
@@ -15240,7 +15272,7 @@ pub(crate) fn activate_pane_runtime(
         process_pane_exit_events(exit_manager, pane_exit_rx, shutdown_rx).await;
     });
 
-    crate::snapshot::PaneRuntimeStateful::register(host, move || {
+    host.serve_snapshots(move || {
         let states = {
             let manager = manager
                 .lock()
@@ -15551,7 +15583,7 @@ mod tests {
             let _cleanup = ExecutionTestCleanup(Arc::clone(&execution));
             prepared.wait_until_ready().await.unwrap();
             manager
-                .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
+                .commit_fresh_runtime(session_id, &mut prepared)
                 .unwrap();
             let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
             pane.resize_pty(31, 91);
@@ -15630,7 +15662,7 @@ mod tests {
         .expect("ConPTY cursor negotiation must not block program startup")
         .unwrap();
         manager
-            .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
+            .commit_fresh_runtime(session_id, &mut prepared)
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
         switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
@@ -15701,7 +15733,7 @@ mod tests {
             .unwrap();
         prepared.wait_until_ready().await.unwrap();
         manager
-            .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
+            .commit_fresh_runtime(session_id, &mut prepared)
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
         let _cleanup = ExecutionTestCleanup(Arc::clone(&pane.execution));
@@ -15761,7 +15793,7 @@ mod tests {
         let _cleanup = ExecutionTestCleanup(Arc::clone(&execution));
         prepared.wait_until_ready().await.unwrap();
         manager
-            .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
+            .commit_fresh_runtime(session_id, &mut prepared)
             .unwrap();
         let manager = Arc::new(Mutex::new(manager));
         let observer = switchy_async::task::spawn(observe_foregrounds(Arc::downgrade(&manager)));
@@ -15843,7 +15875,7 @@ mod tests {
         let _cleanup = ExecutionTestCleanup(Arc::clone(&execution));
         prepared.wait_until_ready().await.unwrap();
         manager
-            .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
+            .commit_fresh_runtime(session_id, &mut prepared)
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
         switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
@@ -15908,7 +15940,7 @@ mod tests {
         let _cleanup = ExecutionTestCleanup(Arc::clone(&execution));
         prepared.wait_until_ready().await.unwrap();
         manager
-            .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
+            .commit_fresh_runtime(session_id, &mut prepared)
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
         assert!(execution.session.lock().unwrap().is_some());
@@ -15986,7 +16018,7 @@ mod tests {
         let _cleanup = ExecutionTestCleanup(Arc::clone(&execution));
         prepared.wait_until_ready().await.unwrap();
         manager
-            .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
+            .commit_fresh_runtime(session_id, &mut prepared)
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
         assert!(execution.session.lock().unwrap().is_some());
@@ -16169,7 +16201,7 @@ exit 7"#
             .unwrap() = Some(durable_capture::DurableCapture::create(capture_root.path()).unwrap());
         prepared.wait_until_ready().await.unwrap();
         manager
-            .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
+            .commit_fresh_runtime(session_id, &mut prepared)
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
         switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
@@ -16331,7 +16363,7 @@ exit 7"#
             .store(true, Ordering::SeqCst);
         prepared.wait_until_ready().await.unwrap();
         manager
-            .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
+            .commit_fresh_runtime(session_id, &mut prepared)
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
         switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
@@ -24519,9 +24551,7 @@ exit 7"#
         let mut prepared = manager.prepare_fresh_runtime(created, None).unwrap();
         assert!(
             manager
-                .commit_fresh_runtime(created, &mut prepared, || {
-                    panic!("unready runtime must not publish its roster")
-                })
+                .commit_fresh_runtime(created, &mut prepared)
                 .is_err()
         );
         let pane = prepared
@@ -24842,6 +24872,53 @@ exit 7"#
         assert_eq!(reported.unwrap(), directory.path().canonicalize().unwrap());
     }
 
+    /// Session records that refuse to record, once the shell queued output
+    /// (so the rollback must release it) and the panes were authorized twice.
+    #[cfg(unix)]
+    struct FailingRecords<'a> {
+        ready: std::path::PathBuf,
+        checks: &'a AtomicUsize,
+        adapter: &'a ServerSessionRuntimeAdapter,
+        asked: AtomicBool,
+    }
+
+    #[cfg(unix)]
+    impl crate::owner_state::SessionRecords for FailingRecords<'_> {
+        fn record(
+            &self,
+            _session: SessionId,
+            _name: Option<String>,
+        ) -> crate::owner_state::Pending<'_, ()> {
+            Box::pin(async move {
+                assert_eq!(self.checks.load(Ordering::SeqCst), 2);
+                // Recording precedes publication: nothing is published yet.
+                assert!(self.adapter.pane_input_index.read().unwrap().is_empty());
+                let deadline =
+                    switchy_time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
+                while !self.ready.exists() && switchy_time::Instant::now() < deadline {
+                    switchy_async::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert!(
+                    self.ready.exists(),
+                    "shell must queue output before rollback"
+                );
+                // Let the bounded startup capture queue fill while the
+                // publication gate still excludes its projection reader.
+                switchy_async::time::sleep(Duration::from_millis(200)).await;
+                self.asked.store(true, Ordering::SeqCst);
+                bmux_error::bail!("injected roster persistence failure")
+            })
+        }
+
+        fn forget(&self, _session: SessionId) -> crate::owner_state::Pending<'_, bool> {
+            panic!("a session that was never recorded is not forgotten")
+        }
+
+        fn list(&self) -> crate::owner_state::Pending<'_, Vec<SessionId>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+    }
+
     #[cfg(unix)]
     #[switchy_async::test]
     async fn fresh_session_roster_failure_never_publishes_runtime() {
@@ -24869,7 +24946,12 @@ exit 7"#
         let adapter = ServerSessionRuntimeAdapter::new(Arc::new(Mutex::new(manager)));
         let created = SessionId(crate::ids::new_uuid());
         let checks = AtomicUsize::new(0);
-        let published = AtomicBool::new(false);
+        let records = FailingRecords {
+            ready,
+            checks: &checks,
+            adapter: &adapter,
+            asked: AtomicBool::new(false),
+        };
         let result = adapter
             .start_fresh_runtime_transaction(
                 created,
@@ -24878,24 +24960,7 @@ exit 7"#
                     checks.fetch_add(1, Ordering::SeqCst);
                     Ok(())
                 },
-                || {
-                    assert_eq!(checks.load(Ordering::SeqCst), 2);
-                    // The callback runs with the manager held after commit
-                    // validation; it must not re-enter the manager.
-                    assert!(adapter.inner.try_lock().is_err());
-                    assert!(adapter.pane_input_index.read().unwrap().is_empty());
-                    let deadline =
-                        switchy_time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
-                    while !ready.exists() && switchy_time::Instant::now() < deadline {
-                        switchy_thread::thread::sleep(Duration::from_millis(5));
-                    }
-                    assert!(ready.exists(), "shell must queue output before rollback");
-                    // Let the bounded startup capture queue fill while the
-                    // publication gate still excludes its projection reader.
-                    switchy_thread::thread::sleep(Duration::from_millis(200));
-                    published.store(true, Ordering::SeqCst);
-                    bmux_error::bail!("injected roster persistence failure")
-                },
+                Some((&records, None)),
             )
             .await;
         assert!(
@@ -24904,7 +24969,7 @@ exit 7"#
                 .to_string()
                 .contains("roster persistence failure")
         );
-        assert!(published.load(Ordering::SeqCst));
+        assert!(records.asked.load(Ordering::SeqCst));
         let manager = adapter.inner.lock().unwrap();
         assert!(!manager.runtimes.contains_key(&created));
         assert_eq!(manager.runtimes.len(), 1);

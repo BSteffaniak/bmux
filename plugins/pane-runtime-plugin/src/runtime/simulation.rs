@@ -231,13 +231,13 @@ impl Server {
             lock(&self.manager).prepare_fresh_program_runtime(session_id, None, None, (rows, cols));
         let mut prepared = prepared?;
         prepared.wait_until_ready().await?;
+        // Recorded before the runtime is published, as the pane runtime records a session.
+        self.sessions.insert(session_id);
         let mut manager = lock(&self.manager);
-        manager.commit_fresh_runtime(session_id, &mut prepared, || {
-            bmux_session_state::SessionManagerWriter::insert_session(
-                &*self.sessions,
-                bmux_session_models::Session::with_id(session_id, None),
-            )
-        })?;
+        if let Err(error) = manager.commit_fresh_runtime(session_id, &mut prepared) {
+            self.sessions.remove(session_id);
+            return Err(error);
+        }
         let pane = manager
             .runtimes
             .get(&session_id)
@@ -291,10 +291,7 @@ impl Server {
                 (execution, None)
             } else {
                 let removed = manager.remove_runtime(pane.session)?;
-                let _ = bmux_session_state::SessionManagerWriter::remove_session(
-                    &*self.sessions,
-                    pane.session,
-                );
+                self.sessions.remove(pane.session);
                 (execution, Some(removed))
             }
         };
@@ -344,7 +341,8 @@ impl Panes {
 
     fn build(shell: &str, records: Option<&std::path::Path>, managed: bool) -> Self {
         let (exit_tx, exits) = mpsc::unbounded_channel();
-        let host = PaneRuntimeHost::detached();
+        let sessions = Arc::new(Sessions::default());
+        let host = PaneRuntimeHost::detached().with_session_records(Arc::clone(&sessions) as _);
         if managed {
             super::managed_scope::select(&host, MANAGED_IDENTITY, MANAGED_TARGET)
                 .expect("the simulation's managed target is valid");
@@ -364,8 +362,7 @@ impl Panes {
         }
         let runtime = switchy_async::runtime::Runtime::new();
         let manager = Arc::new(Mutex::new(manager));
-        let sessions = Arc::new(Sessions::default());
-        register_execution_service(&host, &manager, &runtime, records, &sessions);
+        register_execution_service(&host, &manager, &runtime, records);
         let stop = Arc::new(AtomicBool::new(false));
         let (pumped, stopped) = (runtime.clone(), Arc::clone(&stop));
         // On the current (the run's) executor, not the server's: it is the server's processor.
@@ -865,7 +862,7 @@ impl Panes {
     ///
     /// * If the snapshot cannot be built or written
     pub fn persist(&self, path: &std::path::Path) -> Result<Vec<Pane>, String> {
-        crate::snapshot::persist_to(&self.server.host, path)
+        crate::snapshot::persist_to(&self.server.host, path, &self.server.sessions.ids())
             .map(|sessions| flatten_panes(&sessions))
             .map_err(|error| format!("{error:#}"))
     }
@@ -887,12 +884,16 @@ impl Panes {
             .on_server(move |server| {
                 Box::pin(async move {
                     let sessions = Arc::clone(&server.sessions);
-                    crate::snapshot::restore_from(&server.host, &path, |session| {
-                        let _ = bmux_session_state::SessionManagerWriter::insert_session(
-                            &*sessions,
-                            bmux_session_models::Session::with_id(SessionId(session), None),
-                        );
-                    })
+                    crate::snapshot::restore_from(
+                        &server.host,
+                        &path,
+                        |session| {
+                            sessions.insert(SessionId(session));
+                        },
+                        |session| {
+                            sessions.remove(session);
+                        },
+                    )
                     .map_err(|error| format!("{error:#}"))
                 })
             })
@@ -992,7 +993,7 @@ impl Panes {
 }
 
 /// Register what the execution service finds through the host, as an activation does: the
-/// runtime its work runs on, the session manager its sessions join, and (with a runtime
+/// runtime its work runs on, and (with a runtime
 /// directory) its reservation store, in `executions` beside `records`, retiring what a
 /// crashed predecessor left launched.
 fn register_execution_service(
@@ -1000,18 +1001,12 @@ fn register_execution_service(
     manager: &Arc<Mutex<SessionRuntimeManager>>,
     runtime: &switchy_async::runtime::Runtime,
     records: Option<&std::path::Path>,
-    sessions: &Arc<Sessions>,
 ) {
     let pane_inputs = Arc::clone(&lock(manager).pane_input_index);
     host.states()
         // simulation-safe: core's state registry type, written only at registration
         .register(&Arc::new(std::sync::RwLock::new(
             super::SpawnRuntimeHandle(Arc::clone(manager), runtime.handle(), pane_inputs),
-        )));
-    host.states()
-        // simulation-safe: core's state registry type, written only at registration
-        .register(&Arc::new(std::sync::RwLock::new(
-            bmux_session_state::SessionManagerHandle::from_arc(Arc::clone(sessions) as _),
         )));
     host.states()
         // simulation-safe: core's state registry type, written only at registration
@@ -1034,50 +1029,48 @@ fn register_execution_service(
     }
 }
 
-/// The sessions programs' executions join (the sessions plugin's part).
+/// The records of the sessions the runtime runs (the sessions plugin's part): a deterministic
+/// fake of its records, kept in session order.
 #[derive(Default)]
-struct Sessions(Mutex<std::collections::BTreeMap<SessionId, bmux_session_models::Session>>);
+struct Sessions(Mutex<std::collections::BTreeSet<SessionId>>);
 
-impl bmux_session_state::SessionManagerReader for Sessions {
-    fn list_sessions(&self) -> Vec<bmux_session_models::SessionInfo> {
-        lock(&self.0)
-            .values()
-            .map(bmux_session_models::SessionInfo::from)
-            .collect()
+impl Sessions {
+    fn insert(&self, session: SessionId) -> bool {
+        lock(&self.0).insert(session)
     }
-    fn get_session(&self, session_id: SessionId) -> Option<bmux_session_models::Session> {
-        lock(&self.0).get(&session_id).cloned()
+
+    fn remove(&self, session: SessionId) -> bool {
+        lock(&self.0).remove(&session)
     }
-    fn contains(&self, session_id: SessionId) -> bool {
-        lock(&self.0).contains_key(&session_id)
+
+    fn ids(&self) -> Vec<SessionId> {
+        lock(&self.0).iter().copied().collect()
     }
 }
 
-impl bmux_session_state::SessionManagerWriter for Sessions {
-    fn create_session(&self, name: Option<String>) -> bmux_error::Result<SessionId> {
-        let session =
-            bmux_session_models::Session::with_id(SessionId(crate::ids::new_uuid()), name);
-        let id = session.id;
-        lock(&self.0).insert(id, session);
-        Ok(id)
+impl crate::owner_state::SessionRecords for Sessions {
+    fn record(
+        &self,
+        session: SessionId,
+        _name: Option<String>,
+    ) -> crate::owner_state::Pending<'_, ()> {
+        Box::pin(std::future::ready(if self.insert(session) {
+            Ok(())
+        } else {
+            Err(bmux_error::err!(
+                "session {} is recorded already",
+                session.0
+            ))
+        }))
     }
-    fn insert_session(&self, session: bmux_session_models::Session) -> bmux_error::Result<()> {
-        lock(&self.0).insert(session.id, session);
-        Ok(())
+
+    fn forget(&self, session: SessionId) -> crate::owner_state::Pending<'_, bool> {
+        Box::pin(std::future::ready(Ok(self.remove(session))))
     }
-    fn rename_session(&self, _session_id: SessionId, _name: String) -> bmux_error::Result<()> {
-        Ok(())
+
+    fn list(&self) -> crate::owner_state::Pending<'_, Vec<SessionId>> {
+        Box::pin(std::future::ready(Ok(self.ids())))
     }
-    fn remove_session(&self, session_id: SessionId) -> bmux_error::Result<()> {
-        lock(&self.0).remove(&session_id);
-        Ok(())
-    }
-    fn add_client(&self, _session_id: SessionId, _client_id: ClientId) {}
-    fn remove_client(&self, _session_id: SessionId, _client_id: &ClientId) {}
-    fn snapshot(&self) -> bmux_session_state::SessionManagerSnapshot {
-        bmux_session_state::SessionManagerSnapshot::default()
-    }
-    fn restore_snapshot(&self, _snapshot: bmux_session_state::SessionManagerSnapshot) {}
 }
 
 /// The managed execution target [`Panes::recovering_managed`] serves, and its identity.

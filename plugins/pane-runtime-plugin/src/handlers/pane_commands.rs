@@ -226,12 +226,6 @@ pub struct SetClientWritePermissionArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NewSessionArgs {
-    #[serde(default)]
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KillSessionArgs {
     pub session_id: Uuid,
     pub force_local: bool,
@@ -519,11 +513,13 @@ pub fn resize_pane(
     })
 }
 
+/// Close a pane. Its ack, and the session when closing it ended the session
+/// (whose records [`forget_ended_session`] then forgets).
 pub fn close_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &ClosePaneArgs,
     ctx: &bmux_plugin_sdk::NativeServiceContext,
-) -> Result<PaneAck, PaneCommandError> {
+) -> Result<(PaneAck, Option<SessionId>), PaneCommandError> {
     let handle = host
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
@@ -546,57 +542,41 @@ pub fn close_pane(
         .close_pane(session_id, target_selector(req.target))
         .map_err(|e| failed_command(e.to_string()))?;
 
-    // When closing the last pane removes the whole session, tear down
-    // every associated piece (session-manager entry, context
-    // mappings, follow-state selections, attach tokens) and emit the
-    // session-level wire events. Mirrors the server's legacy
-    // `Request::ClosePane` orchestration.
+    // When closing the last pane removes the whole session, tear down its
+    // runtime and attach tokens here; the caller forgets its records
+    // (session, contexts, client selections) and announces its end.
     let session_closed = removed_runtime.is_some();
     if let Some(removed) = removed_runtime {
         let had_attached_clients = !removed.attached_clients.is_empty();
         handle.0.shutdown_removed_runtime(removed);
-
-        if let Some(session_handle) = host
-            .states()
-            .get::<bmux_session_state::SessionManagerHandle>()
-            .and_then(|arc| arc.read().ok().map(|g| (*g).clone()))
-        {
-            let _ = session_handle.0.remove_session(session_id);
-        }
-        if let Some(context_handle) = host
-            .states()
-            .get::<bmux_context_state::ContextStateHandle>()
-            .and_then(|arc| arc.read().ok().map(|g| (*g).clone()))
-        {
-            let _ = context_handle.0.remove_contexts_for_session(session_id);
-        }
-        if let Some(follow_handle) = host
-            .states()
-            .get::<bmux_client_state::FollowStateHandle>()
-            .and_then(|arc| arc.read().ok().map(|g| (*g).clone()))
-        {
-            follow_handle.0.clear_selections_for_session(session_id);
-        }
         if let Some(attach_tokens) = host.attach_tokens() {
             attach_tokens.remove_for_session(session_id);
         }
-
         if had_attached_clients {
             host.publish_pane_event(PaneEvent::ClientDetached {
                 session_id: session_id.0,
             });
         }
-        publish_session_removed_event(host, session_id);
-    }
-
-    if !session_closed {
+    } else {
         emit_attach_view_changed_scene(host, session_id);
     }
 
-    Ok(PaneAck {
-        session_id: req.session_id,
-        pane_id,
-    })
+    Ok((
+        PaneAck {
+            session_id: req.session_id,
+            pane_id,
+        },
+        session_closed.then_some(session_id),
+    ))
+}
+
+/// Forget a session whose last pane closed (its record, contexts and client
+/// selections), then announce that it ended.
+async fn forget_ended_session(host: &crate::runtime::PaneRuntimeHost, session_id: SessionId) {
+    if let Err(error) = host.session_records().forget(session_id).await {
+        warn!(session_id = %session_id.0, %error, "ended session's records not forgotten");
+    }
+    publish_session_removed_event(host, session_id);
 }
 
 pub fn restart_pane(
@@ -846,8 +826,8 @@ pub fn close_floating_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &FloatingPaneTargetArgs,
     ctx: &bmux_plugin_sdk::NativeServiceContext,
-) -> Result<FloatingPaneAck, PaneCommandError> {
-    let ack = close_pane(
+) -> Result<(FloatingPaneAck, Option<SessionId>), PaneCommandError> {
+    let (ack, ended) = close_pane(
         host,
         &ClosePaneArgs {
             session_id: req.session_id,
@@ -856,11 +836,14 @@ pub fn close_floating_pane(
         ctx,
     )?;
     emit_attach_view_changed_scene_all(host);
-    Ok(FloatingPaneAck {
-        session_id: ack.session_id,
-        pane_id: ack.pane_id,
-        surface_id: Uuid::nil(),
-    })
+    Ok((
+        FloatingPaneAck {
+            session_id: ack.session_id,
+            pane_id: ack.pane_id,
+            surface_id: Uuid::nil(),
+        },
+        ended,
+    ))
 }
 
 pub fn pane_direct_input(
@@ -1101,36 +1084,48 @@ pub fn set_client_write_permission(
     Ok(u8::from(req.allowed))
 }
 
-pub fn new_session_with_runtime(
-    host: &crate::runtime::PaneRuntimeHost,
-    req: &NewSessionArgs,
-) -> Result<SessionAck, SessionRuntimeCommandError> {
-    let runtime_handle = host
-        .registered_session_runtime()
-        .ok_or_else(|| failed_session("pane-runtime manager handle not registered"))?;
-    let session_handle = host
-        .states()
-        .get::<bmux_session_state::SessionManagerHandle>()
-        .and_then(|arc| arc.read().ok().map(|g| (*g).clone()))
-        .ok_or_else(|| failed_session("session manager handle not registered"))?;
+/// Record a fresh session, then start its runtime; a runtime that does not
+/// start leaves no record behind.
+async fn new_session_with_runtime(
+    plugin: &crate::PaneRuntimePlugin,
+    cx: &Call,
+    name: Option<String>,
+) -> author::Result<Result<SessionAck, SessionRuntimeCommandError>> {
+    let (host, _) = plugin.admitted(cx).await?;
+    if host.registered_session_runtime().is_none() {
+        return Ok(Err(failed_session(
+            "pane-runtime manager handle not registered",
+        )));
+    }
+    let records = host.session_records();
 
     // Sessions are identified by UUID. Names are display hints that
     // may be duplicated deliberately by the caller — the handler
     // does not reject a session just because another session shares
     // its name. The `name-already-exists` error variant was removed
     // from the BPDL wire type for this reason.
+    let session_id = SessionId(crate::ids::new_uuid());
+    if let Err(error) = records.record(session_id, name).await {
+        return Ok(Err(failed_session(format!(
+            "failed creating session: {error:#}"
+        ))));
+    }
 
-    let session_id = session_handle
-        .0
-        .create_session(req.name.clone())
-        .map_err(|error| failed_session(format!("failed creating session: {error:#}")))?;
-
-    if let Err(error) = runtime_handle.0.start_runtime(session_id) {
-        return Err(runtime_creation_failure(
-            session_id,
-            &error,
-            session_handle.0.remove_session(session_id),
-        ));
+    let started = settled(plugin, cx, move |host, _| {
+        host.registered_session_runtime()
+            .ok_or_else(|| bmux_error::err!("pane-runtime manager handle not registered"))?
+            .0
+            .start_runtime(session_id)
+    })
+    .await;
+    let error = match started {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(error),
+        Err(error) => Some(bmux_error::err!("{error}")),
+    };
+    if let Some(error) = error {
+        let rollback = records.forget(session_id).await.map(|_| ());
+        return Ok(Err(runtime_creation_failure(session_id, &error, rollback)));
     }
 
     // NOTE: this handler deliberately does NOT create a context for the
@@ -1144,9 +1139,9 @@ pub fn new_session_with_runtime(
     // session + runtime allocation; let the caller own context
     // creation.
 
-    Ok(SessionAck {
+    Ok(Ok(SessionAck {
         session_id: session_id.0,
-    })
+    }))
 }
 
 fn runtime_creation_failure(
@@ -1165,40 +1160,46 @@ fn runtime_creation_failure(
     failed_session(reason)
 }
 
-pub fn kill_session_runtime(
-    host: &crate::runtime::PaneRuntimeHost,
+/// Forget a session (its record, contexts and client selections), then stop
+/// its runtime.
+async fn kill_session_runtime(
+    plugin: &crate::PaneRuntimePlugin,
+    cx: &Call,
     req: &KillSessionArgs,
+) -> author::Result<Result<SessionAck, SessionRuntimeCommandError>> {
+    let (host, _) = plugin.admitted(cx).await?;
+    if host.registered_session_runtime().is_none() {
+        return Ok(Err(failed_session(
+            "pane-runtime manager handle not registered",
+        )));
+    }
+    if host.attach_tokens().is_none() {
+        return Ok(Err(failed_session("the host offered no attach tokens")));
+    }
+    let session_id = SessionId(req.session_id);
+    let _ = req.force_local; // admin-principal gate + remote tear-down remain server-side for now.
+    match host.session_records().forget(session_id).await {
+        Ok(true) => {}
+        Ok(false) => return Ok(Err(SessionRuntimeCommandError::SessionNotFound)),
+        Err(error) => return Ok(Err(failed_session(format!("{error:#}")))),
+    }
+    settled(plugin, cx, move |host, _| {
+        stop_session_runtime(host, session_id)
+    })
+    .await
+}
+
+/// Stop a forgotten session's runtime and announce that it ended.
+fn stop_session_runtime(
+    host: &crate::runtime::PaneRuntimeHost,
+    session_id: SessionId,
 ) -> Result<SessionAck, SessionRuntimeCommandError> {
     let runtime_handle = host
         .registered_session_runtime()
         .ok_or_else(|| failed_session("pane-runtime manager handle not registered"))?;
-    let session_handle = host
-        .states()
-        .get::<bmux_session_state::SessionManagerHandle>()
-        .and_then(|arc| arc.read().ok().map(|g| (*g).clone()))
-        .ok_or_else(|| failed_session("session manager handle not registered"))?;
-    let context_handle = host
-        .states()
-        .get::<bmux_context_state::ContextStateHandle>()
-        .and_then(|arc| arc.read().ok().map(|g| (*g).clone()))
-        .ok_or_else(|| failed_session("context state handle not registered"))?;
     let attach_tokens = host
         .attach_tokens()
         .ok_or_else(|| failed_session("the host offered no attach tokens"))?;
-    let follow_handle = host
-        .states()
-        .get::<bmux_client_state::FollowStateHandle>()
-        .and_then(|arc| arc.read().ok().map(|g| (*g).clone()))
-        .ok_or_else(|| failed_session("follow state handle not registered"))?;
-    let session_id = SessionId(req.session_id);
-    let _ = req.force_local; // admin-principal gate + remote tear-down remain server-side for now.
-
-    if session_handle.0.remove_session(session_id).is_err() {
-        return Err(SessionRuntimeCommandError::SessionNotFound);
-    }
-
-    let _removed_contexts = context_handle.0.remove_contexts_for_session(session_id);
-    follow_handle.0.clear_selections_for_session(session_id);
 
     // Read before the panes leave the manager with the runtime.
     let endings = crate::runtime::execution::endings(host, session_id);
@@ -1225,7 +1226,7 @@ pub fn kill_session_runtime(
     publish_session_removed_event(host, session_id);
 
     Ok(SessionAck {
-        session_id: req.session_id,
+        session_id: session_id.0,
     })
 }
 
@@ -1237,6 +1238,18 @@ pub fn restore_session_runtime() -> Result<SessionAck, SessionRuntimeCommandErro
 }
 
 // ── Generated provider ───────────────────────────────────────────────────
+
+/// A closed pane's answer, after forgetting the session its close ended.
+async fn ended_after<T>(
+    host: &crate::runtime::PaneRuntimeHost,
+    closed: Result<(T, Option<SessionId>), PaneCommandError>,
+) -> Result<T, PaneCommandError> {
+    let (ack, ended) = closed?;
+    if let Some(session_id) = ended {
+        forget_ended_session(host, session_id).await;
+    }
+    Ok(ack)
+}
 
 /// One pane command: admitted as every attach call is, and run on the
 /// host's blocking pool under the invocation's input authority (queued PTY
@@ -1490,10 +1503,11 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         target: Option<Uuid>,
     ) -> Answer<PaneAck> {
-        settled(self, cx, move |host, ctx| {
+        let closed = settled(self, cx, move |host, ctx| {
             close_pane(host, &ClosePaneArgs { session_id, target }, ctx)
         })
-        .await
+        .await?;
+        Ok(ended_after(&self.host(), closed).await)
     }
 
     async fn restart_pane(
@@ -1715,7 +1729,7 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         pane_id: Uuid,
     ) -> Answer<FloatingPaneAck> {
-        settled(self, cx, move |host, ctx| {
+        let closed = settled(self, cx, move |host, ctx| {
             close_floating_pane(
                 host,
                 &FloatingPaneTargetArgs {
@@ -1725,7 +1739,8 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
                 ctx,
             )
         })
-        .await
+        .await?;
+        Ok(ended_after(&self.host(), closed).await)
     }
 
     async fn pane_direct_input(
@@ -1901,10 +1916,7 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         cx: &Call,
         name: Option<String>,
     ) -> author::Result<Result<SessionAck, SessionRuntimeCommandError>> {
-        settled(self, cx, move |host, _| {
-            new_session_with_runtime(host, &NewSessionArgs { name })
-        })
-        .await
+        new_session_with_runtime(self, cx, name).await
     }
 
     async fn kill_session_runtime(
@@ -1913,15 +1925,14 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         force_local: bool,
     ) -> author::Result<Result<SessionAck, SessionRuntimeCommandError>> {
-        settled(self, cx, move |host, _| {
-            kill_session_runtime(
-                host,
-                &KillSessionArgs {
-                    session_id,
-                    force_local,
-                },
-            )
-        })
+        kill_session_runtime(
+            self,
+            cx,
+            &KillSessionArgs {
+                session_id,
+                force_local,
+            },
+        )
         .await
     }
 

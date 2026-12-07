@@ -1951,8 +1951,9 @@ fn state_plugins_implement_stateful_plugin() {
     }
 }
 
-/// Verify that the pane-runtime plugin owns the `StatefulPlugin`
-/// participant for concrete pane runtime state.
+/// Verify that the pane-runtime plugin owns the snapshot participant for
+/// concrete pane runtime state, served on the snapshot plugin's participant
+/// point.
 #[test]
 fn pane_runtime_plugin_implements_stateful() {
     let pane_runtime_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1964,15 +1965,9 @@ fn pane_runtime_plugin_implements_stateful() {
 
     let module_src = include_str!("../../../plugins/pane-runtime-plugin/src/snapshot.rs");
     assert!(
-        module_src.contains("pub struct PaneRuntimeStateful"),
-        "plugins/pane-runtime-plugin/src/snapshot.rs must export \
-         `PaneRuntimeStateful` — the plugin's participant in \
-         the shared `StatefulPluginRegistry`",
-    );
-    assert!(
-        module_src.contains("impl StatefulPlugin for PaneRuntimeStateful"),
-        "plugins/pane-runtime-plugin/src/snapshot.rs must implement \
-         `StatefulPlugin` for `PaneRuntimeStateful`",
+        module_src.contains("impl participant::Behavior for crate::PaneRuntimePlugin"),
+        "plugins/pane-runtime-plugin/src/snapshot.rs must serve the pane \
+         runtime's participant on the snapshot plugin's participant point",
     );
     assert!(
         module_src.contains("bmux.pane_runtime/pane-runtime"),
@@ -2329,8 +2324,8 @@ fn pane_runtime_plugin_owns_orchestration() {
         "pub fn restart_pane(",
         "pub fn zoom_pane(",
         "pub fn pane_direct_input(",
-        "pub fn new_session_with_runtime(",
-        "pub fn kill_session_runtime(",
+        "async fn new_session_with_runtime(",
+        "async fn kill_session_runtime(",
     ] {
         assert!(
             pane_src.contains(handler),
@@ -3514,10 +3509,10 @@ fn pane_runtime_new_session_with_runtime_does_not_create_context() {
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
 
-    // Extract the body of `pub fn new_session_with_runtime(...)` from
+    // Extract the body of `async fn new_session_with_runtime(...)` from
     // its signature to the matching closing `}`. We search by brace
     // depth so the walker doesn't get confused by nested blocks.
-    let signature = "pub fn new_session_with_runtime(";
+    let signature = "async fn new_session_with_runtime(\n";
     let sig_start = source.find(signature).unwrap_or_else(|| {
         panic!(
             "new_session_with_runtime signature not found in {}",

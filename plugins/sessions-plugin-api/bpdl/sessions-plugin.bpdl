@@ -148,6 +148,25 @@ interface sessions-commands {
     ) -> result<session-ack, reconcile-error>;
 }
 
+// The records of sessions a runtime owner runs. The pane runtime records a
+// session before it publishes the session's runtime, and forgets it when the
+// session ends (killed, or its last pane closed) or was not restored. Neither
+// announces anything: whoever created or ended the session does.
+@capability(SESSIONS_WRITE)
+@access(manage)
+interface sessions-records-v1 {
+    variant record-error {
+        already-exists,
+        not-found,
+        failed { reason: string },
+    }
+
+    command record-session(id: uuid, name: string?)
+        -> result<sessions-commands.session-ack, record-error>;
+    command forget-session(id: uuid)
+        -> result<sessions-commands.session-ack, record-error>;
+}
+
 interface sessions-events {
     // A single event describing a session lifecycle change.
     variant session-event {
@@ -170,6 +189,7 @@ world sessions {
     provide sessions-program-v1;
     provide sessions-state;
     provide sessions-commands;
+    provide sessions-records-v1;
     provide sessions-events capability bmux.sessions.read;
     provide sessions-spawn-v1;
     require capability bmux.attach_runtime.write;

@@ -195,6 +195,14 @@ interface clients-selection-clear-v1 {
 // What each attached client shows and whether its terminal has focus: what a
 // person is looking at. A client's terminal counts as focused until it
 // reports otherwise.
+// No client stays selected on a session that ended: each client that selected
+// it (and each global follower of one) is left with no selected target.
+@capability(CLIENTS_WRITE)
+@access(manage)
+interface clients-session-removal-v1 {
+    command clear-for-session(session-id: uuid) -> unit;
+}
+
 @capability(CLIENTS_READ)
 @access(observe)
 interface clients-presence-state-v1 {
@@ -277,6 +285,7 @@ world clients {
     provide clients-selection-clear-v1;
     provide clients-attachments-v1;
     provide clients-attachment-commands-v1;
+    provide clients-session-removal-v1;
     provide clients-presence-state-v1;
     provide clients-presence-commands-v1;
     require capability bmux.contexts.read;

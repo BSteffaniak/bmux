@@ -54,7 +54,7 @@ use declaration::provides::{
     clients_attachment_commands_v1, clients_attachments_v1, clients_commands, clients_follow_v1,
     clients_identity, clients_presence_commands_v1, clients_presence_state_v1,
     clients_selection_clear_v1, clients_selection_commands_v1 as selection_commands,
-    clients_selection_state_v1, clients_state,
+    clients_selection_state_v1, clients_session_removal_v1, clients_state,
 };
 use std::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
@@ -698,6 +698,7 @@ impl Plugin for ClientsPlugin {
             .provide::<dyn clients_selection_state_v1::v1::ClientsSelectionStateV1>()
             .provide::<dyn clients_attachments_v1::v1::ClientsAttachmentsV1>()
             .provide::<dyn clients_attachment_commands_v1::v1::ClientsAttachmentCommandsV1>()
+            .provide::<dyn clients_session_removal_v1::v1::ClientsSessionRemovalV1>()
             .provide::<dyn selection_commands::v1::ClientsSelectionCommandsV1>()
             .provide::<dyn clients_selection_clear_v1::v1::ClientsSelectionClearV1>()
             .provide::<dyn clients_presence_state_v1::v1::ClientsPresenceStateV1>()
@@ -956,6 +957,18 @@ impl clients_attachment_commands_v1::v1::ClientsAttachmentCommandsV1 for Clients
         follow
             .0
             .set_attached_stream_session(ClientId(client_id), session_id.map(SessionId));
+        Ok(())
+    }
+}
+
+// A provider method is `async fn` by signature; this body changes plugin-owned
+// state synchronously and awaits nothing.
+#[allow(clippy::unused_async_trait_impl)]
+impl clients_session_removal_v1::v1::ClientsSessionRemovalV1 for ClientsPlugin {
+    async fn clear_for_session(&self, _cx: &Call, session_id: Uuid) -> author::Result<()> {
+        self.follow()?
+            .0
+            .clear_selections_for_session(SessionId(session_id));
         Ok(())
     }
 }

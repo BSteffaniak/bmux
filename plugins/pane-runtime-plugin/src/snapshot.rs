@@ -1,4 +1,4 @@
-//! Pane-runtime plugin `StatefulPlugin` participant.
+//! Pane-runtime plugin snapshot participant.
 //!
 //! Panes, layouts, floating surfaces and per-pane resurrection fields
 //! belong to this plugin. The snapshot-orchestration plugin saves and
@@ -8,14 +8,15 @@
 //! slices.
 
 use bmux_attach_layout_protocol::{PaneLaunchCommand, PaneSplitDirection};
+use bmux_plugin_sdk::author;
 use bmux_plugin_sdk::{
-    PluginEventKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
-    StatefulPluginResult, StatefulPluginSnapshot,
+    PluginEventKind, StatefulPluginError, StatefulPluginResult, StatefulPluginSnapshot,
 };
 use bmux_session_models::{ClientId, SessionId};
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use bmux_snapshot_plugin_api::snapshot_participant_types_v1::ParticipantSnapshot;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use switchy_log::warn;
 use switchy_uuid::Uuid;
 
@@ -200,35 +201,6 @@ fn layout_from_snapshot(node: &PaneRuntimeSnapshotV1Layout) -> PaneLayoutNode {
     }
 }
 
-/// Stateful-plugin participant that marshals the pane-runtime plugin's
-/// runtime into a [`PaneRuntimeSnapshotV1`].
-pub struct PaneRuntimeStateful {
-    freeze: Box<dyn Fn() -> bmux_error::Result<()> + Send + Sync>,
-    host: crate::runtime::PaneRuntimeHost,
-}
-
-impl PaneRuntimeStateful {
-    /// Serve this participant from the activation's own participants (the
-    /// plugin contributes them to the snapshot plugin's participant point).
-    /// Intended to be called once from pane-runtime plugin activation after
-    /// the manager has been constructed.
-    pub(crate) fn register(
-        host: &crate::runtime::PaneRuntimeHost,
-        freeze: impl Fn() -> bmux_error::Result<()> + Send + Sync + 'static,
-    ) {
-        let participant = Self {
-            freeze: Box::new(freeze),
-            host: host.clone(),
-        };
-        if let Err(error) = host
-            .snapshot_participants()
-            .install(StatefulPluginHandle::new(participant))
-        {
-            warn!(%error, "pane runtime snapshot participant not served");
-        }
-    }
-}
-
 /// A report of saved pane-state changes to the snapshot plugin through
 /// `services`; without a snapshot plugin the report fails and nothing is
 /// saved.
@@ -248,75 +220,123 @@ pub(crate) fn changes_report(
 }
 
 /// The pane runtime's snapshot participant, served from the activation's
-/// host (it exists once a backend activation built the runtime).
+/// host (it exists once a backend activation built the runtime). Each call
+/// reads the session records it needs from their owner, then does its
+/// synchronous work on the host's blocking pool.
 impl participant::Behavior for crate::PaneRuntimePlugin {
-    async fn restore_dependencies(
+    fn restore_dependencies(
         &self,
-        _cx: &bmux_plugin_sdk::author::Call,
+        _cx: &author::Call,
         participant_id: String,
-    ) -> bmux_plugin_sdk::author::Result<Vec<String>> {
-        self.host()
-            .snapshot_participants()
-            .restore_dependencies(&participant_id)
-            .await
+    ) -> impl std::future::Future<Output = author::Result<Vec<String>>> + Send {
+        std::future::ready(
+            self.snapshot_participant(&participant_id)
+                .map(|_| vec![SESSIONS_PARTICIPANT.to_owned()]),
+        )
     }
 
     async fn snapshot(
         &self,
-        _cx: &bmux_plugin_sdk::author::Call,
+        _cx: &author::Call,
         participant_id: String,
-    ) -> bmux_plugin_sdk::author::Result<ParticipantSnapshot> {
-        let (schema_version, payload) = self
-            .host()
-            .snapshot_participants()
-            .snapshot(&participant_id)
-            .await?;
+    ) -> author::Result<ParticipantSnapshot> {
+        let host = self.snapshot_participant(&participant_id)?;
+        let recorded = host.session_records().list().await.map_err(failed)?;
+        let payload = author::blocking("pane-runtime-snapshot", move || {
+            let payload = build_pane_runtime_payload(&host, &recorded)?;
+            Ok::<_, bmux_error::Error>(serde_json::to_vec(&payload)?)
+        })
+        .await?
+        .map_err(failed)?;
         Ok(ParticipantSnapshot {
             participant_id,
-            schema_version,
+            schema_version: PANE_RUNTIME_PLUGIN_SNAPSHOT_VERSION,
             payload,
         })
     }
 
     async fn validate(
         &self,
-        _cx: &bmux_plugin_sdk::author::Call,
+        _cx: &author::Call,
         snapshot: ParticipantSnapshot,
-    ) -> bmux_plugin_sdk::author::Result<()> {
-        self.host()
-            .snapshot_participants()
-            .validate(
-                &snapshot.participant_id,
-                snapshot.schema_version,
-                snapshot.payload,
-            )
-            .await
+    ) -> author::Result<()> {
+        let host = self.snapshot_participant(&snapshot.participant_id)?;
+        author::blocking("pane-runtime-snapshot", move || {
+            let decoded = decode_participant(&snapshot)?;
+            let owner = crate::runtime::managed_target_identity(&host).map_err(failed)?;
+            validate_snapshot_owner(decoded.managed_target_identity.as_deref(), owner.as_deref())
+                .map_err(failed)
+        })
+        .await?
     }
 
     async fn restore(
         &self,
-        _cx: &bmux_plugin_sdk::author::Call,
+        _cx: &author::Call,
         snapshot: ParticipantSnapshot,
-    ) -> bmux_plugin_sdk::author::Result<()> {
-        self.host()
-            .snapshot_participants()
-            .restore(
-                &snapshot.participant_id,
-                snapshot.schema_version,
-                snapshot.payload,
-            )
+    ) -> author::Result<()> {
+        let host = self.snapshot_participant(&snapshot.participant_id)?;
+        let payload = decode_participant(&snapshot)?;
+        for session in sessions_not_restored(&payload) {
+            if let Err(error) = host.session_records().forget(session).await {
+                warn!(session_id = %session.0, %error, "unrestored session's record not forgotten");
+            }
+        }
+        let recorded: BTreeSet<SessionId> = host
+            .session_records()
+            .list()
             .await
+            .map_err(failed)?
+            .into_iter()
+            .collect();
+        author::blocking("pane-runtime-snapshot", move || {
+            apply_pane_runtime_payload(&host, &payload, |session| recorded.contains(&session))
+        })
+        .await?
+        .map(|_| ())
+        .map_err(failed)
     }
 
-    async fn quiesce(
+    async fn quiesce(&self, _cx: &author::Call, participant_id: String) -> author::Result<()> {
+        let host = self.snapshot_participant(&participant_id)?;
+        author::blocking("pane-runtime-snapshot", move || {
+            host.freeze_for_final_snapshot()
+        })
+        .await?
+        .map_err(failed)
+    }
+}
+
+/// The sessions plugin's participant, restored before this one.
+const SESSIONS_PARTICIPANT: &str = "bmux.sessions/session-manager";
+
+#[allow(clippy::needless_pass_by_value)] // Used as `map_err(failed)`.
+fn failed(error: impl std::fmt::Display) -> author::Error {
+    author::Error::failed(format!("{error:#}"))
+}
+
+fn decode_participant(snapshot: &ParticipantSnapshot) -> author::Result<PaneRuntimeSnapshotV1> {
+    decode_pane_runtime_snapshot(&StatefulPluginSnapshot::new(
+        PANE_RUNTIME_PLUGIN_SNAPSHOT_ID,
+        snapshot.schema_version,
+        snapshot.payload.clone(),
+    ))
+    .map_err(failed)
+}
+
+impl crate::PaneRuntimePlugin {
+    /// This activation's host, when it serves `participant_id`.
+    fn snapshot_participant(
         &self,
-        _cx: &bmux_plugin_sdk::author::Call,
-        participant_id: String,
-    ) -> bmux_plugin_sdk::author::Result<()> {
-        self.host()
-            .snapshot_participants()
-            .quiesce(&participant_id)
-            .await
+        participant_id: &str,
+    ) -> author::Result<crate::runtime::PaneRuntimeHost> {
+        let host = self.host();
+        if participant_id != PANE_RUNTIME_PLUGIN_SNAPSHOT_ID.as_str() || !host.serves_snapshots() {
+            return Err(author::Error::unavailable(format!(
+                "snapshot participant '{participant_id}' is not active"
+            )));
+        }
+        Ok(host)
     }
 }
 
@@ -324,8 +344,8 @@ impl participant::Behavior for crate::PaneRuntimePlugin {
 /// pane-runtime payload for persistence.
 fn build_pane_runtime_payload(
     host: &crate::runtime::PaneRuntimeHost,
+    recorded: &[SessionId],
 ) -> bmux_error::Result<PaneRuntimeSnapshotV1> {
-    let sessions = host.session_handle().0.list_sessions();
     let runtime_manager = host.session_runtime_handle();
     let padding_overrides = host
         .states()
@@ -334,11 +354,11 @@ fn build_pane_runtime_payload(
         .and_then(|handle| handle.overrides_for_snapshot().ok())
         .unwrap_or_default();
 
-    let mut out = Vec::with_capacity(sessions.len());
-    for session_info in sessions {
+    let mut out = Vec::with_capacity(recorded.len());
+    for &session_id in recorded {
         let Some(runtime) = runtime_manager
             .0
-            .snapshot_session_runtime_for_persistence(session_info.id)?
+            .snapshot_session_runtime_for_persistence(session_id)?
         else {
             continue;
         };
@@ -349,7 +369,7 @@ fn build_pane_runtime_payload(
             .map(|pane| {
                 let process_group_id = runtime_manager
                     .0
-                    .pane_process_identity(session_info.id, pane.id)
+                    .pane_process_identity(session_id, pane.id)
                     .and_then(|identity| identity.process_group_id);
 
                 PaneRuntimeSnapshotV1Pane {
@@ -375,7 +395,7 @@ fn build_pane_runtime_payload(
                     active_command: pane.resurrection.active_command,
                     active_command_source: pane.resurrection.active_command_source,
                     last_known_cwd: pane.resurrection.last_known_cwd,
-                    padding_override: padding_overrides.get(&(session_info.id, pane.id)).copied(),
+                    padding_override: padding_overrides.get(&(session_id, pane.id)).copied(),
                 }
             })
             .collect();
@@ -404,7 +424,7 @@ fn build_pane_runtime_payload(
             .collect();
 
         out.push(PaneRuntimeSessionSnapshotV1 {
-            session_id: session_info.id.0,
+            session_id: session_id.0,
             panes,
             focused_pane_id: Some(runtime.focused_pane_id),
             zoomed_pane_id: runtime.zoomed_pane_id,
@@ -523,33 +543,29 @@ fn runtime_meta(pane: &PaneRuntimeSnapshotV1Pane) -> PaneRuntimeMeta {
     }
 }
 
-/// Say which panes of `payload` were not restored (`skipped`), and end the sessions that had
-/// only those (they are not in `restorable`).
-fn forget_unrestored(
-    session_manager: &bmux_session_state::SessionManagerHandle,
-    payload: &PaneRuntimeSnapshotV1,
-    restorable: &PaneRuntimeSnapshotV1,
-    skipped: &[Uuid],
-) {
+/// The sessions of `payload` that had only panes that cannot be restored (see
+/// [`restorable`]): they end, so their records are forgotten.
+fn sessions_not_restored(payload: &PaneRuntimeSnapshotV1) -> Vec<SessionId> {
+    let (restorable, skipped) = restorable(payload);
     if skipped.is_empty() {
-        return;
+        return Vec::new();
     }
     warn!(
         panes = ?skipped,
         "not restoring program executions whose process authority was lost (argv is never replayed); every other pane is restored"
     );
-    let kept: Vec<Uuid> = restorable
+    payload
         .sessions
         .iter()
         .map(|entry| entry.session_id)
-        .collect();
-    for entry in &payload.sessions {
-        if !kept.contains(&entry.session_id) {
-            let _ = session_manager
-                .0
-                .remove_session(SessionId(entry.session_id));
-        }
-    }
+        .filter(|session| {
+            !restorable
+                .sessions
+                .iter()
+                .any(|entry| entry.session_id == *session)
+        })
+        .map(SessionId)
+        .collect()
 }
 
 /// `layout` without the leaves of `gone`: a split that loses one side becomes the other.
@@ -598,16 +614,16 @@ fn validate_payload_restore(
     )
 }
 
-/// Restore `payload`'s sessions, but for the panes that cannot be resumed (see
-/// [`restorable`]), whose ids it returns: a session that had only those is removed.
+/// Restore `payload`'s sessions (each must be `recorded`), but for the panes
+/// that cannot be resumed (see [`restorable`]), whose ids it returns: a
+/// session that had only those is not restored (see [`sessions_not_restored`]).
 fn apply_pane_runtime_payload(
     host: &crate::runtime::PaneRuntimeHost,
     payload: &PaneRuntimeSnapshotV1,
+    recorded: impl Fn(SessionId) -> bool,
 ) -> bmux_error::Result<Vec<Uuid>> {
     validate_payload_restore(host, payload)?;
     let (restorable, skipped) = restorable(payload);
-    let session_manager = host.session_handle();
-    forget_unrestored(&session_manager, payload, &restorable, &skipped);
     let payload = &restorable;
     let runtime_manager = host.session_runtime_handle();
     let padding_handle = host
@@ -637,7 +653,7 @@ fn apply_pane_runtime_payload(
         // combined envelope, so the session entry should already exist
         // in the session manager. If it doesn't, skip — there's no
         // owning session to attach the runtime to.
-        if !session_manager.0.contains(session_id) {
+        if !recorded(session_id) {
             bmux_error::bail!(
                 "pane-runtime restore dependency missing owning session {}",
                 entry.session_id
@@ -699,72 +715,6 @@ fn apply_pane_runtime_payload(
     Ok(skipped)
 }
 
-impl StatefulPlugin for PaneRuntimeStateful {
-    fn prepare_final_snapshot(&self) -> StatefulPluginResult<()> {
-        (self.freeze)().map_err(|error| StatefulPluginError::SnapshotFailed {
-            plugin: PANE_RUNTIME_PLUGIN_SNAPSHOT_ID.as_str().to_string(),
-            details: format!("{error:#}"),
-        })
-    }
-
-    fn id(&self) -> PluginEventKind {
-        PANE_RUNTIME_PLUGIN_SNAPSHOT_ID
-    }
-
-    fn restore_dependencies(&self) -> Vec<PluginEventKind> {
-        vec![PluginEventKind::from_static(
-            "bmux.sessions/session-manager",
-        )]
-    }
-
-    fn snapshot(&self) -> StatefulPluginResult<StatefulPluginSnapshot> {
-        let host = &self.host;
-        let payload = build_pane_runtime_payload(host).map_err(|err| {
-            StatefulPluginError::SnapshotFailed {
-                plugin: PANE_RUNTIME_PLUGIN_SNAPSHOT_ID.as_str().to_string(),
-                details: format!("{err:#}"),
-            }
-        })?;
-        let bytes =
-            serde_json::to_vec(&payload).map_err(|err| StatefulPluginError::SnapshotFailed {
-                plugin: PANE_RUNTIME_PLUGIN_SNAPSHOT_ID.as_str().to_string(),
-                details: err.to_string(),
-            })?;
-        Ok(StatefulPluginSnapshot::new(
-            PANE_RUNTIME_PLUGIN_SNAPSHOT_ID,
-            PANE_RUNTIME_PLUGIN_SNAPSHOT_VERSION,
-            bytes,
-        ))
-    }
-
-    fn validate_snapshot(&self, snapshot: &StatefulPluginSnapshot) -> StatefulPluginResult<()> {
-        let decoded = decode_pane_runtime_snapshot(snapshot)?;
-        let owner = crate::runtime::managed_target_identity(&self.host).map_err(|details| {
-            StatefulPluginError::RestoreFailed {
-                plugin: PANE_RUNTIME_PLUGIN_SNAPSHOT_ID.as_str().to_string(),
-                details,
-            }
-        })?;
-        validate_snapshot_owner(decoded.managed_target_identity.as_deref(), owner.as_deref())
-            .map_err(|error| StatefulPluginError::RestoreFailed {
-                plugin: PANE_RUNTIME_PLUGIN_SNAPSHOT_ID.as_str().to_string(),
-                details: error.to_string(),
-            })
-    }
-
-    fn restore_snapshot(&self, snapshot: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
-        let host = &self.host;
-        let decoded = decode_pane_runtime_snapshot(&snapshot)?;
-        apply_pane_runtime_payload(host, &decoded).map_err(|error| {
-            StatefulPluginError::RestoreFailed {
-                plugin: PANE_RUNTIME_PLUGIN_SNAPSHOT_ID.as_str().to_string(),
-                details: format!("{error:#}"),
-            }
-        })?;
-        Ok(())
-    }
-}
-
 fn decode_pane_runtime_snapshot(
     snapshot: &StatefulPluginSnapshot,
 ) -> StatefulPluginResult<PaneRuntimeSnapshotV1> {
@@ -801,15 +751,17 @@ fn decode_pane_runtime_snapshot(
 pub(crate) fn persist_to(
     host: &crate::runtime::PaneRuntimeHost,
     path: &std::path::Path,
+    recorded: &[SessionId],
 ) -> bmux_error::Result<Vec<(Uuid, Vec<Uuid>)>> {
-    let payload = build_pane_runtime_payload(host)?;
+    let payload = build_pane_runtime_payload(host, recorded)?;
     crate::atomic_state::commit(path, &payload)?;
     Ok(payload_panes(&payload))
 }
 
 /// Restore the payload [`persist_to`] wrote to `path` (nothing when there is none), after
-/// `insert_session` made each of its sessions (the sessions plugin's part). Returns each
-/// session's panes it restored, and the panes it did not (program executions).
+/// `insert_session` made each of its sessions (the sessions plugin's part); `forget_session`
+/// forgets those it does not restore. Returns each session's panes it restored, and the panes
+/// it did not (program executions).
 ///
 /// # Errors
 ///
@@ -819,6 +771,7 @@ pub(crate) fn restore_from(
     host: &crate::runtime::PaneRuntimeHost,
     path: &std::path::Path,
     insert_session: impl Fn(Uuid),
+    forget_session: impl Fn(SessionId),
 ) -> bmux_error::Result<(Vec<(Uuid, Vec<Uuid>)>, Vec<Uuid>)> {
     let bytes = match switchy_fs::sync::read(path) {
         Ok(bytes) => bytes,
@@ -831,7 +784,10 @@ pub(crate) fn restore_from(
     for entry in &payload.sessions {
         insert_session(entry.session_id);
     }
-    let skipped = apply_pane_runtime_payload(host, &payload)?;
+    for session in sessions_not_restored(&payload) {
+        forget_session(session);
+    }
+    let skipped = apply_pane_runtime_payload(host, &payload, |_| true)?;
     Ok((payload_panes(&restorable(&payload).0), skipped))
 }
 
@@ -1180,9 +1136,16 @@ mod tests {
             }]}]
         }))
         .unwrap();
-        // Nothing is left to restore, so no manager is needed: the pane is only skipped.
+        // Nothing is left to restore, so no manager is needed: the pane is only skipped, and
+        // its session is not restored.
         assert_eq!(
-            super::apply_pane_runtime_payload(&host, &payload).unwrap(),
+            super::sessions_not_restored(&payload),
+            vec![bmux_session_models::SessionId(
+                payload.sessions[0].session_id
+            )]
+        );
+        assert_eq!(
+            super::apply_pane_runtime_payload(&host, &payload, |_| false).unwrap(),
             vec![pane_id]
         );
     }

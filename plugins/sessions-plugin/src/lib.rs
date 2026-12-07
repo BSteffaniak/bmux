@@ -55,7 +55,7 @@ use bmux_sessions_plugin_api::sessions_events::{self, SessionEvent};
 use bmux_sessions_plugin_api::sessions_state::{
     self, SessionQueryError, SessionSelector as StateSessionSelector, SessionSummary,
 };
-use bmux_sessions_plugin_api::{sessions_program_v1, sessions_spawn_v1};
+use bmux_sessions_plugin_api::{sessions_program_v1, sessions_records_v1, sessions_spawn_v1};
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -310,6 +310,7 @@ impl Plugin for SessionsPlugin {
             .provide::<dyn sessions_commands::v1::SessionsCommands>()
             .provide::<dyn sessions_program_v1::v1::SessionsProgramV1>()
             .provide::<dyn sessions_spawn_v1::v1::SessionsSpawnV1>()
+            .provide::<dyn sessions_records_v1::v1::SessionsRecordsV1>()
             .commands::<dyn declaration::Commands>()
             // The snapshot plugin saves and restores this state through its
             // participant point, in either packaging mode.
@@ -619,6 +620,62 @@ impl sessions_spawn_v1::v1::SessionsSpawnV1 for SessionsPlugin {
         options: sessions_spawn_v1::InitialShellOptions,
     ) -> author::Result<Result<SessionAck, NewSessionError>> {
         Ok(new_session_with_options(&self.events(), cx, name, options).await)
+    }
+}
+
+impl sessions_records_v1::v1::SessionsRecordsV1 for SessionsPlugin {
+    fn record_session(
+        &self,
+        _cx: &Call,
+        id: ::switchy_uuid::Uuid,
+        name: Option<String>,
+    ) -> impl Future<Output = author::Result<Result<SessionAck, sessions_records_v1::RecordError>>> + Send
+    {
+        std::future::ready(Ok(self.with_records(|manager| {
+            if manager.get_session(&SessionId(id)).is_some() {
+                return Err(sessions_records_v1::RecordError::AlreadyExists);
+            }
+            manager
+                .insert_session(Session::with_id(SessionId(id), name))
+                .map(|()| SessionAck { id })
+                .map_err(|error| sessions_records_v1::RecordError::Failed {
+                    reason: error.to_string(),
+                })
+        })))
+    }
+
+    fn forget_session(
+        &self,
+        _cx: &Call,
+        id: ::switchy_uuid::Uuid,
+    ) -> impl Future<Output = author::Result<Result<SessionAck, sessions_records_v1::RecordError>>> + Send
+    {
+        std::future::ready(Ok(self.with_records(|manager| {
+            manager
+                .remove_session(&SessionId(id))
+                .map(|()| SessionAck { id })
+                .map_err(|_| sessions_records_v1::RecordError::NotFound)
+        })))
+    }
+}
+
+impl SessionsPlugin {
+    /// Change the session records; fails when they are not active.
+    fn with_records<T>(
+        &self,
+        change: impl FnOnce(&mut SessionManager) -> Result<T, sessions_records_v1::RecordError>,
+    ) -> Result<T, sessions_records_v1::RecordError> {
+        let failed = |reason: &str| sessions_records_v1::RecordError::Failed {
+            reason: reason.to_string(),
+        };
+        let state = self
+            .states()
+            .get::<SessionManager>()
+            .ok_or_else(|| failed("sessions plugin state not registered"))?;
+        let mut manager = state
+            .write()
+            .map_err(|_| failed("session manager lock poisoned"))?;
+        change(&mut manager)
     }
 }
 

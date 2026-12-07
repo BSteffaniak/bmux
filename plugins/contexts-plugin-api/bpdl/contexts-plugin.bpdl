@@ -213,6 +213,15 @@ interface contexts-selection-state-v1 {
     query selection-cleared(client-id: uuid) -> bool;
 }
 
+// The contexts of a session that ended go with it. Each is announced
+// `closed` on `contexts-events`.
+@capability(CONTEXTS_WRITE)
+@access(manage)
+interface contexts-session-removal-v1 {
+    // Close every context bound to `session-id`; returns their ids.
+    command close-for-session(session-id: uuid) -> list<uuid>;
+}
+
 @capability(CONTEXTS_WRITE)
 @access(input)
 interface contexts-activation-v1 {
@@ -281,6 +290,7 @@ world contexts {
     provide contexts-state;
     provide contexts-commands;
     provide contexts-activation-v1;
+    provide contexts-session-removal-v1;
     provide contexts-client-selection-v1;
     provide contexts-selection-record-v1;
     provide contexts-bindings-v1;
