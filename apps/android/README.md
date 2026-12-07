@@ -90,21 +90,34 @@ from the browser when Android asks). Then scan the pairing QR code that
 phrases and approve on the host. The download port (8000 by default,
 `ANDROID_SHARE_PORT`) must be open in the machine's firewall.
 
-That APK is debug-signed with this machine's debug key, so later `share` builds
-install over it. For a release build, make a signing key once and share with
-`--release`:
+That APK is the debug app, "bmux debug" (`io.bmux.android.debug`), signed with
+this machine's debug key, so later `share` builds install over it.
+
+The release app, "bmux" (`io.bmux.android`), is signed with the project's release
+key. It installs beside the debug app, and only builds signed with that same key
+can update it, so the key must never be lost. GitHub keeps a copy as the
+`BMUX_ANDROID_KEYSTORE_BASE64` and `BMUX_ANDROID_KEYSTORE_PASSWORD` secrets, but
+secrets can't be read back out, so keep a backup elsewhere too. On a machine
+that has the key at `~/.config/bmux/android/release.jks` (with its password in
+`release.password`; `scripts/android.sh keystore` makes a new one only when none
+exists):
 
 ```sh
-scripts/android.sh keystore          # ~/.config/bmux/android/release.jks and its password
-scripts/android.sh share --release
+scripts/android.sh share --release              # serve a signed APK to the phone
+scripts/android.sh release-apk DIR               # just build it into DIR
 ```
 
-Back the keystore up: Android only updates an app with a build signed by the
-same key. Switching a phone between debug and release builds means uninstalling
-first, which forgets its paired hosts. Gradle reads the key from
-`bmux.android.keystore` and `bmux.android.keystorePassword` (or
-`BMUX_ANDROID_KEYSTORE` and `BMUX_ANDROID_KEYSTORE_PASSWORD`); without them a
-release build is unsigned.
+`release-apk` stamps the version name (the workspace version plus the commit,
+or `--version`) and a version code that counts commits, so a later build always
+updates an earlier one. It fails rather than produce an unsigned APK. Gradle
+itself reads the key from `bmux.android.keystore` and
+`bmux.android.keystorePassword` (or `BMUX_ANDROID_KEYSTORE` and
+`BMUX_ANDROID_KEYSTORE_PASSWORD`).
+
+CI builds the same signed APK. Every push to master uploads it as the
+`bmux-android-master` artifact of the Android workflow, and every release
+(stable `v*` tags, and nightly prereleases) attaches
+`bmux-android-<version>-arm64-v8a.apk` to the GitHub release.
 
 To drive the phone from this machine as the emulator is driven, turn on
 Developer options > Wireless debugging on it and:

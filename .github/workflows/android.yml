@@ -43,6 +43,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The signed build's version code counts commits.
+          fetch-depth: 0
 
       # The SDK, NDK, emulator and Rust toolchain together take more room than the
       # runner leaves free.
@@ -88,12 +91,42 @@ jobs:
         shell: bash
         run: scripts/android.sh test
 
-      - name: A phone build (arm64, optimized core)
+      # Pushes to master build the signed phone APK, so a broken key or signing setup shows
+      # up here before a release needs it; pull requests have no secrets and stop at an
+      # unsigned build of the same thing.
+      - name: Write the signing key
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.BMUX_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "BMUX_ANDROID_KEYSTORE_BASE64 is not set" >&2; exit 1; }
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+
+      - name: A signed phone build (arm64, optimized core)
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          BMUX_ANDROID_KEYSTORE: ${{ runner.temp }}/release.jks
+          BMUX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.BMUX_ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          scripts/android.sh release-apk dist
+          rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: An unsigned phone build (arm64, optimized core)
+        if: github.event_name == 'pull_request'
         shell: bash
         run: |
-          scripts/android.sh gradle -Pbmux.android.abis=arm64-v8a -Pbmux.android.cargoRelease=true \
-            generateUniffiKotlinBindings :app:assembleDebug
-          ls -la apps/android/app/build/outputs/apk/debug/
+          scripts/android.sh gradle -Pbmux.android.abis=arm64-v8a generateUniffiKotlinBindings :app:assembleRelease
+          ls -la apps/android/app/build/outputs/apk/release/
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: bmux-android-master
+          path: dist/bmux-android-*.apk
+          if-no-files-found: error
+          retention-days: 30
 
       - name: The app's log, on failure
         if: failure()

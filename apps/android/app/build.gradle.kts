@@ -15,8 +15,11 @@ android {
         applicationId = "io.bmux.android"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-alpha"
+        // Release builds are stamped by `scripts/android.sh release-apk` (CI passes the
+        // release's version); the code must grow with every build a phone updates to.
+        versionCode = (findProperty("bmux.android.versionCode") as String?)?.toInt() ?: 1
+        versionName = (findProperty("bmux.android.versionName") as String?) ?: "0.1.0-dev"
+        manifestPlaceholders["appLabel"] = "bmux"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -42,7 +45,11 @@ android {
     }
 
     buildTypes {
+        // Debug builds are signed with each machine's own debug key, so they get their own
+        // id and name: they install beside the signed release app instead of clashing.
         debug {
+            applicationIdSuffix = ".debug"
+            manifestPlaceholders["appLabel"] = "bmux debug"
             buildConfigField("boolean", "ALPHA_TELEMETRY_ENABLED", "true")
         }
 
@@ -50,6 +57,7 @@ android {
             initWith(getByName("debug"))
             applicationIdSuffix = ".alpha"
             versionNameSuffix = "-internal"
+            manifestPlaceholders["appLabel"] = "bmux alpha"
             matchingFallbacks += listOf("debug")
             buildConfigField("boolean", "ALPHA_TELEMETRY_ENABLED", "true")
         }

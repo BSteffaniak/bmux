@@ -145,6 +145,54 @@ jobs:
             bmux-*.tar.gz
             bmux-*.zip
 
+  build-android:
+    name: Build the Android app
+    needs: [release-metadata]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The version code counts commits, so later releases always update earlier ones.
+          fetch-depth: 0
+
+      - name: Free disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Write the signing key
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.BMUX_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "BMUX_ANDROID_KEYSTORE_BASE64 is not set" >&2; exit 1; }
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+
+      - name: Build the signed APK
+        shell: bash
+        env:
+          BMUX_ANDROID_KEYSTORE: ${{ runner.temp }}/release.jks
+          BMUX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.BMUX_ANDROID_KEYSTORE_PASSWORD }}
+        run: scripts/android.sh release-apk --version '${{ needs.release-metadata.outputs.version }}' dist
+
+      - name: Remove the signing key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist/bmux-android-*.apk
+          if-no-files-found: error
+
   package-linux:
     name: Build deb/rpm packages
     runs-on: ubuntu-latest
@@ -221,7 +269,7 @@ jobs:
   publish:
     name: Publish release and package indexes
     runs-on: ubuntu-latest
-    needs: [rust-version, build-artifacts, package-linux, release-metadata, build-web-assets]
+    needs: [rust-version, build-artifacts, build-android, package-linux, release-metadata, build-web-assets]
     steps:
       - uses: actions/checkout@v4
 
@@ -238,6 +286,7 @@ jobs:
           find artifacts -name 'bmux-*.zip' -type f -exec cp {} release-files/ \;
           find artifacts -name '*.deb' -type f -exec cp {} release-files/ \;
           find artifacts -name '*.rpm' -type f -exec cp {} release-files/ \;
+          find artifacts -name 'bmux-android-*.apk' -type f -exec cp {} release-files/ \;
           cp artifacts/web-assets/bmux-web-assets-* release-files/
           (cd release-files && shasum -a 256 * > SHA256SUMS)
 

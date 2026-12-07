@@ -28,6 +28,10 @@
 #                                                 drives it instead of the emulator
 #   scripts/android.sh keystore                   make the local release signing key
 #                                                 (once; prints where it lives)
+#   scripts/android.sh release-apk [--version V] [--version-code N] [--abi ABI] DIR
+#                                                 a signed release APK (optimized core)
+#                                                 in DIR, its signature checked; the key
+#                                                 from BMUX_ANDROID_KEYSTORE* or `keystore`
 #   scripts/android.sh host start [--lan]|stop    an isolated bmux host on this machine
 #                                                 (sessions: main), reachable from the
 #                                                 emulator at 10.0.2.2, relay off; with
@@ -68,11 +72,12 @@ if [[ "${ANDROID_DEVICE:-emulator}" == phone ]]; then
   # A debug core is several times larger and slower; phones get the optimized one.
   GRADLE_EXTRA=(-Pbmux.android.cargoRelease=true)
 fi
-PACKAGE="io.bmux.android"
-ACTIVITY="$PACKAGE/.MainActivity"
+# The debug app (what `install` builds); the signed release app is io.bmux.android.
+PACKAGE="io.bmux.android.debug"
+ACTIVITY="$PACKAGE/io.bmux.android.MainActivity"
 
 usage() {
-  sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -452,6 +457,48 @@ keystore() {
   echo "Back both up: apps signed with this key can only be updated by builds signed with it."
 }
 
+# A signed release APK. The key comes from BMUX_ANDROID_KEYSTORE (and its password
+# variables, as CI sets them) or else this machine's `keystore`. A release build without
+# a key comes out unsigned, which no phone installs, so the signature is checked here.
+# Prints the APK's path last.
+release_apk() {
+  local version="" version_code="" abi="arm64-v8a"
+  while [[ $# -gt 1 ]]; do
+    case "$1" in
+      --version) version="$2"; shift 2 ;;
+      --version-code) version_code="$2"; shift 2 ;;
+      --abi) abi="$2"; shift 2 ;;
+      *) die "usage: $0 release-apk [--version V] [--version-code N] [--abi ABI] DIR" ;;
+    esac
+  done
+  [[ $# -eq 1 ]] || die "usage: $0 release-apk [--version V] [--version-code N] [--abi ABI] DIR"
+  local out="$1"
+  if [[ -z "${BMUX_ANDROID_KEYSTORE:-}" ]]; then
+    [[ -f "$KEYSTORE" ]] || die "no release key: set BMUX_ANDROID_KEYSTORE or run '$0 keystore'"
+    export BMUX_ANDROID_KEYSTORE="$KEYSTORE"
+    BMUX_ANDROID_KEYSTORE_PASSWORD="$(cat "$KEYSTORE_PASSWORD")"
+    export BMUX_ANDROID_KEYSTORE_PASSWORD
+  fi
+  [[ -n "$version" ]] || version="$(python3 -I -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["workspace"]["package"]["version"])' "$ROOT_DIR/Cargo.toml")-dev.$(git -C "$ROOT_DIR" rev-parse --short HEAD)"
+  # Commits on the built history only grow, so later builds always update earlier ones.
+  [[ -n "$version_code" ]] || version_code="$(git -C "$ROOT_DIR" rev-list --count HEAD)"
+  local built="$APP_DIR/app/build/outputs/apk/release/app-release.apk"
+  rm -f "$built" "$APP_DIR/app/build/outputs/apk/release/app-release-unsigned.apk"
+  (cd "$APP_DIR" && ./gradlew --console=plain "-Pbmux.android.abis=$abi" \
+    "-Pbmux.android.versionName=$version" "-Pbmux.android.versionCode=$version_code" \
+    generateUniffiKotlinBindings :app:assembleRelease) >&2
+  [[ -f "$built" ]] || die "the release build came out unsigned"
+  local apksigner
+  apksigner="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | tail -1)"
+  "$apksigner" verify --print-certs "$built" | grep -m1 'SHA-256' >&2 ||
+    die "the release APK's signature does not verify"
+  mkdir -p "$out"
+  local apk="$out/bmux-android-$version-$abi.apk"
+  cp "$built" "$apk"
+  echo "signed APK (version $version, code $version_code, $(du -h "$apk" | cut -f1)):" >&2
+  echo "$apk"
+}
+
 # This machine's address on the network a phone shares with it.
 lan_ip() {
   ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'
@@ -472,12 +519,9 @@ share() {
   local abi="${1:-arm64-v8a}"
   mkdir -p "$SHARE_DIR"
   if [[ "$release" == 1 ]]; then
-    [[ -f "$KEYSTORE" ]] || die "no release keystore at $KEYSTORE; run '$0 keystore' first"
-    (cd "$APP_DIR" && BMUX_ANDROID_KEYSTORE="$KEYSTORE" \
-      BMUX_ANDROID_KEYSTORE_PASSWORD="$(cat "$KEYSTORE_PASSWORD")" \
-      ./gradlew --console=plain "-Pbmux.android.abis=$abi" \
-      generateUniffiKotlinBindings :app:assembleRelease)
-    cp "$APP_DIR/app/build/outputs/apk/release/app-release.apk" "$SHARE_DIR/bmux.apk"
+    local built
+    built="$(release_apk --abi "$abi" "$SHARE_DIR/release" | tail -1)"
+    cp "$built" "$SHARE_DIR/bmux.apk"
   else
     (cd "$APP_DIR" && ./gradlew --console=plain "-Pbmux.android.abis=$abi" \
       -Pbmux.android.cargoRelease=true generateUniffiKotlinBindings :app:assembleDebug)
@@ -719,6 +763,7 @@ case "${1:-}" in
   host) shift; host "$@" ;;
   share) shift; share "$@" ;;
   keystore) keystore ;;
+  release-apk) shift; release_apk "$@" ;;
   phone) shift; phone "$@" ;;
   *) usage ;;
 esac
