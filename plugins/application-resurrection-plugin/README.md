@@ -17,7 +17,9 @@ application session IDs or execute commands from descriptors.
 - Checkpoints are atomically replaced, file-synced and directory-synced before
   acknowledgement. Corrupt and unsupported checkpoints fail explicitly.
 - A restoration offer survives the initial shell prompt and replay command marker.
-  Subsequent prompt/command markers clear it and invalidate prior registrations.
+  Subsequent prompt/command markers clear it and invalidate prior registrations. A
+  prompt repeated before any command starts ends nothing (Nushell re-runs its
+  prompt hooks when a terminal answers its cursor-position query late).
 - Disabling the plugin leaves ordinary launch and command replay available.
 - Shell integration supports Bash, Zsh, Fish and Nushell. Nested Nushell and Fish
   discover per-launch vendor autoload hooks. Nested Bash and Zsh use the startup

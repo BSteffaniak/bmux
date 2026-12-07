@@ -114,6 +114,57 @@ fn shell_replay_retains_only_initial_prompt_and_command() {
     assert!(host.boundary(&key, &endpoint, false).is_err());
 }
 
+/// Nushell runs its prompt hooks again, without running a command, when the
+/// terminal's cursor-position reply misses reedline's timeout. That repeated
+/// prompt ends no command, so the replayed command still receives the offer.
+#[test]
+fn repeated_prompt_before_replayed_command_keeps_restoration_offer() {
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let host = Host::new(directory.path().to_owned()).unwrap();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
+    let descriptor = "{\"application\":\"test\"}";
+    let endpoint = host.prepare(&key, false, false, false).unwrap();
+    {
+        let entry = host.entry(&key, &endpoint).unwrap();
+        let mut state = entry.state.lock().unwrap();
+        let registration = state
+            .execution
+            .register(switchy_uuid::Uuid::new_v4())
+            .unwrap();
+        let checkpoint = state
+            .execution
+            .update(registration, 1, Some(descriptor.into()))
+            .unwrap();
+        save(&entry.file, &checkpoint).unwrap();
+        state.execution.committed(checkpoint).unwrap();
+    }
+    let restored = host.prepare(&key, true, true, true).unwrap();
+    let entry = host.entry(&key, &restored).unwrap();
+    // Initial prompt, then the same shell prompts again before reading the
+    // replayed command.
+    let invocation = host.boundary_identity(&key, &restored, true).unwrap();
+    assert!(!host.boundary(&key, &restored, true).unwrap());
+    assert_eq!(
+        host.boundary_identity(&key, &restored, true).unwrap(),
+        invocation
+    );
+    // The replayed command starts under the restored invocation.
+    assert_eq!(
+        host.boundary_identity(&key, &restored, false).unwrap(),
+        invocation
+    );
+    let mut state = entry.state.lock().unwrap();
+    assert!(state.command_phase == CommandPhase::Active);
+    let registration = state
+        .execution
+        .register(switchy_uuid::Uuid::new_v4())
+        .unwrap();
+    assert_eq!(
+        state.execution.offer(registration).unwrap(),
+        Some(descriptor)
+    );
+}
+
 #[test]
 fn replacing_endpoint_drains_old_writer_and_stale_close_cannot_remove_successor() {
     let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();

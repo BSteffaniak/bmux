@@ -286,6 +286,14 @@ impl Host {
             state.initial_prompt = false;
             return Ok((true, state.execution.committed.invocation.to_string()));
         }
+        if prompt && state.command_phase == CommandPhase::AwaitingBoundary {
+            // No command started since the last prompt, so none ended: the shell
+            // only ran its prompt hooks again. Nushell does so whenever the
+            // terminal answers its cursor-position query after reedline's
+            // timeout, which a loaded host does. Ending the invocation here would
+            // drop the restoration offer before the replayed command starts.
+            return Ok((false, state.execution.committed.invocation.to_string()));
+        }
         state.command_phase = if prompt {
             CommandPhase::AwaitingBoundary
         } else {

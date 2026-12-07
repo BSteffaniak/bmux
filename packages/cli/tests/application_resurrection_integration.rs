@@ -62,7 +62,12 @@ async fn wait_for_restores(path: &std::path::Path, count: usize, server: &suppor
             assert_eq!(welcomes.len(), count + 1);
             assert!(welcomes[0]["restore"].is_null());
             for welcome in &welcomes[1..] {
-                assert_eq!(welcome["restore"]["application"], "test");
+                assert_eq!(
+                    welcome["restore"]["application"],
+                    "test",
+                    "restoration {count} offered no application session: {text}; {}",
+                    server.server_output_and_logs()
+                );
                 assert_eq!(
                     welcome["restore"]["session"],
                     format!("saved-selection:{}", path.display()),
