@@ -2517,43 +2517,30 @@ mod tests {
         }
     }
 
-    /// Subscribe to the contexts-events bus and collect emissions from
-    /// the current thread for the duration of the test.
-    fn subscribe_events(bus: &EventBus) -> std::sync::mpsc::Receiver<ContextEvent> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut bus_rx = bus
-            .subscribe::<ContextEvent>(&contexts_events::EVENT_KIND)
-            .expect("event channel should be registered");
-        std::thread::spawn(move || {
-            let runtime = switchy_async::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("subscriber runtime should build");
-            runtime.block_on(async move {
-                while let Ok(event) = bus_rx.recv().await {
-                    if tx.send((*event).clone()).is_err() {
-                        return;
-                    }
-                }
-            });
-        });
-        rx
+    /// Subscribe to the contexts-events bus. Emission is synchronous: an
+    /// event is in this receiver's buffer before the call that emits it
+    /// returns, so tests read it without waiting.
+    fn subscribe_events(
+        bus: &EventBus,
+    ) -> switchy_async::sync::broadcast::Receiver<Arc<ContextEvent>> {
+        bus.subscribe::<ContextEvent>(&contexts_events::EVENT_KIND)
+            .expect("event channel should be registered")
     }
 
-    /// Drain events already available on `rx` without blocking past a
-    /// short grace window. Used at the end of tests to assert exact
-    /// emitted sequences.
-    fn drain_events_after_short_wait(
-        rx: &std::sync::mpsc::Receiver<ContextEvent>,
+    /// Every event emitted since the last drain, in order. Used to assert
+    /// exact emitted sequences.
+    fn drain_events(
+        rx: &mut switchy_async::sync::broadcast::Receiver<Arc<ContextEvent>>,
     ) -> Vec<ContextEvent> {
-        // Allow the async subscriber thread a moment to forward the
-        // emissions before we call `try_recv`.
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        use switchy_async::sync::broadcast::error::TryRecvError;
         let mut out = Vec::new();
-        while let Ok(event) = rx.try_recv() {
-            out.push(event);
+        loop {
+            match rx.try_recv() {
+                Ok(event) => out.push((*event).clone()),
+                Err(TryRecvError::Empty | TryRecvError::Closed) => return out,
+                Err(TryRecvError::Lagged(missed)) => panic!("missed {missed} context events"),
+            }
         }
-        out
     }
 
     /// Kill-session calls the close path made: `(session, force-local)`.
@@ -2631,7 +2618,7 @@ mod tests {
         let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let kills = KillLog::default();
         let host = install_kill_session_router(Arc::clone(&fail), Arc::clone(&kills));
-        let events_rx = subscribe_events(&bus);
+        let mut events_rx = subscribe_events(&bus);
         let ctx = test_call(&host, client.0);
         let target = StateContextSelector {
             id: Some(first),
@@ -2654,7 +2641,7 @@ mod tests {
             drop(state);
         }
         assert!(
-            drain_events_after_short_wait(&events_rx).is_empty(),
+            drain_events(&mut events_rx).is_empty(),
             "a failed close announced a change"
         );
 
@@ -2676,7 +2663,7 @@ mod tests {
             *kills.lock().unwrap(),
             vec![(first_session.0, true), (first_session.0, false)]
         );
-        let emitted = drain_events_after_short_wait(&events_rx);
+        let emitted = drain_events(&mut events_rx);
         assert_eq!(
             emitted
                 .iter()
@@ -2716,7 +2703,7 @@ mod tests {
         bus.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
         let events = ContextEvents::new(Some(Arc::clone(&bus)), states);
         bus.register_channel::<ClientSelectionEvent>(contexts_selection_events::EVENT_KIND);
-        let events_rx = subscribe_events(&bus);
+        let mut events_rx = subscribe_events(&bus);
 
         // Selecting for another client names that client as the initiator,
         // so only its attach retargets; the invoker's selection is untouched.
@@ -2738,7 +2725,7 @@ mod tests {
             drop(state);
         }
         assert_eq!(
-            drain_events_after_short_wait(&events_rx),
+            drain_events(&mut events_rx),
             vec![
                 ContextEvent::Selected { context_id: bound },
                 ContextEvent::SessionActiveContextChanged {
@@ -2758,7 +2745,7 @@ mod tests {
             select_context_for_client(&events, other, Uuid::new_v4()),
             Err(SelectContextError::NotFound)
         ));
-        assert_eq!(drain_events_after_short_wait(&events_rx), Vec::new());
+        assert_eq!(drain_events(&mut events_rx), Vec::new());
 
         // Clearing leaves the client with no selection, every time announced.
         let (cleared_tx, cleared_rx) = std::sync::mpsc::channel();
@@ -2781,7 +2768,7 @@ mod tests {
             cleared_rx.try_iter().collect::<Vec<_>>(),
             vec![ClientSelectionEvent::Cleared { client_id: other.0 }; 2]
         );
-        assert_eq!(drain_events_after_short_wait(&events_rx), Vec::new());
+        assert_eq!(drain_events(&mut events_rx), Vec::new());
     }
 
     #[test]
@@ -2886,7 +2873,7 @@ mod tests {
         adapter.bind_session(doomed.id, dead).unwrap();
         let survivor = adapter.create(client, Some("survivor".into()), BTreeMap::new());
         adapter.bind_session(survivor.id, SessionId::new()).unwrap();
-        let events_rx = subscribe_events(&bus);
+        let mut events_rx = subscribe_events(&bus);
 
         // The neutral writer surface pane-runtime uses when a session dies.
         let handle = ContextStateHandle::new(adapter);
@@ -2897,7 +2884,7 @@ mod tests {
         );
 
         assert_eq!(
-            drain_events_after_short_wait(&events_rx),
+            drain_events(&mut events_rx),
             vec![ContextEvent::Closed {
                 context_id: doomed.id
             }]
@@ -2926,7 +2913,7 @@ mod tests {
 
         let client_id = Uuid::new_v4();
         let router_guard = install_contexts_test_router(client_id);
-        let events_rx = subscribe_events(&bus);
+        let mut events_rx = subscribe_events(&bus);
         let ctx = test_call(&router_guard, client_id);
 
         let ack = create_context_local(
@@ -2950,7 +2937,7 @@ mod tests {
             Some("default")
         );
 
-        let emitted = drain_events_after_short_wait(&events_rx);
+        let emitted = drain_events(&mut events_rx);
         assert!(
             emitted.len() >= 3,
             "expected at least 3 events, got {emitted:?}"
