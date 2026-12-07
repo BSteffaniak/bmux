@@ -5478,6 +5478,7 @@ dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_plugin_test",
+ "bmux_recording_bridge",
  "bmux_recording_plugin",
  "bmux_recording_plugin_api",
  "bmux_tab_bar_plugin_api",

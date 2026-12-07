@@ -10,7 +10,7 @@
 //! receives, so the test can check what reached Bcode.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use bcode_session_bridge::models::bcode_feedback_models::{
@@ -20,7 +20,8 @@ use bcode_session_bridge::models::bcode_feedback_models::{
 use bmux_feedback_plugin::declaration::provides::feedback_commands;
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_test::{Mode, TestHost, both_modes};
-use bmux_recording_plugin_api::recording_state;
+use bmux_recording_bridge::{RECORDING_PLUGIN_ID, RecordingBridge, SINK_SERVICE, SinkCell};
+use bmux_recording_plugin_api::{RecordingPluginConfig, RollingRecordingSettings, recording_state};
 use bmux_tab_bar_plugin_api::notifications::{self, NotificationError};
 use bmux_tab_bar_plugin_api::status_items_list::Severity;
 use switchy_uuid::Uuid;
@@ -214,7 +215,31 @@ async fn a_feedback_draft_is_opened_and_submitted_to_bcode_in_both_modes() {
         ))
         .unwrap();
         let notices = FakeNotifications::default();
+        // The host's recording configuration, as a server serves it to the recording plugin
+        // through the bridge: no rolling recording.
+        let recordings = executable.parent().unwrap();
+        let bridge = RecordingBridge::new(
+            serde_json::to_vec(&RecordingPluginConfig {
+                recordings_dir: recordings.join("recordings"),
+                rolling_recordings_dir: recordings.join("rolling"),
+                rolling_segment_mb: 8,
+                retention_days: 7,
+                rolling_defaults: RollingRecordingSettings {
+                    window_secs: 300,
+                    event_kinds: Vec::new(),
+                },
+                rolling_auto_start: false,
+                auto_export: false,
+                auto_export_dir: None,
+                auto_export_fps: 10,
+                startup_recording: None,
+            })
+            .unwrap(),
+            Arc::new(SinkCell::default()),
+        );
         let host = TestHost::new(mode)
+            .host_state(&Arc::new(RwLock::new(bridge.clone())))
+            .offer(RECORDING_PLUGIN_ID, SINK_SERVICE, bridge.services())?
             .settings("bmux.feedback", settings)
             .fake::<dyn notifications::v1::Notifications, _>(notices.clone())?
             .load(bmux_recording_plugin::plugin_crate())

@@ -38,6 +38,7 @@ ignored = ["bcode_bundled_plugins", "bmux_ipc"]
 
 [dev-dependencies]
 bmux_plugin_test      = { workspace = true }
+bmux_recording_bridge = { workspace = true }
 bmux_recording_plugin = { workspace = true }
 bmux_test_tmp         = { workspace = true }
 switchy_async         = { workspace = true, features = ["rt-multi-thread", "time"] }
