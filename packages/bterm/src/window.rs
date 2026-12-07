@@ -58,17 +58,30 @@ struct Transaction {
 }
 
 impl Transaction {
+    /// [`Self::output_at`] on the system clock, as the clipboard path's tests read it.
+    #[cfg(test)]
     fn output(
         &mut self,
         closed: bool,
         deadline: Instant,
         output: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
+        self.output_at(closed, deadline, Instant::now(), output)
+    }
+
+    /// [`Self::output`] with the current time read from the caller's clock.
+    fn output_at(
+        &mut self,
+        closed: bool,
+        deadline: Instant,
+        now: Instant,
+        output: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         let blocker = if closed {
             Some("native output receiver is closed")
         } else if self.cancelled {
             Some("native presentation transaction was cancelled")
-        } else if Instant::now() >= deadline {
+        } else if now >= deadline {
             Some("native presentation deadline expired before output")
         } else {
             None
@@ -92,6 +105,8 @@ pub struct PendingOutput {
     transaction: Arc<Mutex<Transaction>>,
     lifecycle: Arc<Mutex<Lifecycle>>,
     deadline: Instant,
+    /// The producer's clock, which decides whether `deadline` passed.
+    now: fn() -> Instant,
     telemetry: SharedTelemetry,
     producer_gate_ns: u64,
     queued_at: Option<Instant>,
@@ -127,7 +142,7 @@ impl PendingOutput {
         let output_start = self.telemetry.as_ref().map(|_| Instant::now());
         let result = match (self.lifecycle.lock(), self.transaction.lock()) {
             (Ok(lifecycle), Ok(mut transaction)) => {
-                transaction.output(lifecycle.closed, self.deadline, || {
+                transaction.output_at(lifecycle.closed, self.deadline, (self.now)(), || {
                     output(&self.delivery, &mut renderer)
                 })
             }
@@ -175,6 +190,8 @@ pub struct NativeOutput {
     producer: Arc<Mutex<()>>,
     telemetry: SharedTelemetry,
     wake: Arc<dyn Fn() -> Result<()> + Send + Sync>,
+    /// Where presentation deadlines read the time; tests substitute a manual clock.
+    now: fn() -> Instant,
 }
 
 /// Main-thread receiving half. Dropping it rejects pending output, not runtime
@@ -210,6 +227,7 @@ fn output_channel_with_wake(
             producer: Arc::new(Mutex::new(())),
             telemetry: telemetry.clone(),
             wake,
+            now: Instant::now,
         },
         NativeOutputReceiver {
             receiver,
@@ -229,6 +247,13 @@ impl NativeOutput {
     /// On timeout the transaction is cancelled before this method returns.
     pub fn present(&self, delivery: PreparedDelivery) -> Result<()> {
         self.present_until(delivery, Instant::now() + OUTPUT_TIMEOUT)
+    }
+
+    /// Reads presentation deadlines from `now` instead of the system clock.
+    #[cfg(test)]
+    fn with_clock(mut self, now: fn() -> Instant) -> Self {
+        self.now = now;
+        self
     }
 
     fn present_until(&self, delivery: PreparedDelivery, deadline: Instant) -> Result<()> {
@@ -252,6 +277,7 @@ impl NativeOutput {
             transaction: Arc::clone(&transaction),
             lifecycle: Arc::clone(&self.lifecycle),
             deadline,
+            now: self.now,
             telemetry: self.telemetry.clone(),
             producer_gate_ns,
             queued_at: self.telemetry.as_ref().map(|_| Instant::now()),
@@ -361,7 +387,7 @@ impl NativeOutput {
         {
             bail!("native window detached");
         }
-        if Instant::now() >= deadline {
+        if (self.now)() >= deadline {
             bail!("native presentation timed out");
         }
         Ok(())
@@ -707,6 +733,27 @@ mod tests {
         assert!(thread.join().unwrap().is_ok());
     }
 
+    /// A process-wide manual clock shared by a test's threads: it moves only
+    /// when the test advances it.
+    mod manual_clock {
+        use std::sync::OnceLock;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{Duration, Instant};
+
+        static ORIGIN: OnceLock<Instant> = OnceLock::new();
+        static ADVANCED_NS: AtomicU64 = AtomicU64::new(0);
+
+        pub(super) fn now() -> Instant {
+            *ORIGIN.get_or_init(Instant::now)
+                + Duration::from_nanos(ADVANCED_NS.load(Ordering::SeqCst))
+        }
+
+        pub(super) fn advance(by: Duration) {
+            let by = u64::try_from(by.as_nanos()).expect("test clock advance fits u64");
+            ADVANCED_NS.fetch_add(by, Ordering::SeqCst);
+        }
+    }
+
     #[test]
     fn completed_output_spanning_deadline_returns_actual_success() {
         // Hold the producer in its wake callback until output is complete. This
@@ -719,7 +766,10 @@ mod tests {
             released.lock().unwrap().recv().unwrap();
             Ok(())
         }));
-        let deadline = Instant::now() + Duration::from_secs(2);
+        // The deadline passes only when the test advances the manual clock,
+        // never because the machine was slow.
+        let output = output.with_clock(manual_clock::now);
+        let deadline = manual_clock::now() + Duration::from_secs(2);
         let worker = std::thread::spawn(move || output.present_until(delivery(), deadline));
         notification
             .recv_timeout(bmux_test_support::wait::HANG_GUARD)
@@ -727,7 +777,7 @@ mod tests {
         let accepted = receiver.try_recv().unwrap().present(|_| {
             // Presentation has started under the cancellation gate. Complete
             // only after the worker's deadline, as a slow GPU may do.
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            manual_clock::advance(Duration::from_secs(2));
             Ok(())
         });
         assert!(accepted.is_ok());
