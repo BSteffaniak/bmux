@@ -8789,6 +8789,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         }
     }
     display_capture.close_all();
+    // The prompts this attachment shows end with it: release them before
+    // deactivating their frontends, whose activations wait for them.
+    view_state.prompt.release_all();
     // Release every activation-bound frontend channel with this attachment.
     if let Some(frontends) = view_state.owned_frontends.take()
         && let Some(state) = view_state.command_state.as_ref()

@@ -187,6 +187,15 @@ fn run_playbook_fixture_with_client_config(name: &str, config: &str) -> (serde_j
 }
 
 fn run_playbook_fixture_in(name: &str, sandbox: BmuxCommandSandbox) -> (serde_json::Value, bool) {
+    let (json, pass, _) = run_playbook_fixture_with_stderr(name, sandbox);
+    (json, pass)
+}
+
+/// Run `name` in `sandbox`, also returning the process's stderr.
+fn run_playbook_fixture_with_stderr(
+    name: &str,
+    sandbox: BmuxCommandSandbox,
+) -> (serde_json::Value, bool, String) {
     let fixture = fixtures_dir().join(name);
     assert!(fixture.exists(), "fixture not found: {}", fixture.display());
 
@@ -220,7 +229,7 @@ fn run_playbook_fixture_in(name: &str, sandbox: BmuxCommandSandbox) -> (serde_js
             &stderr[start..]
         );
     }
-    (json, pass)
+    (json, pass, stderr.into_owned())
 }
 
 #[test]
@@ -485,6 +494,22 @@ fn playbook_real_attach_finder_switches_sandbox_tabs() {
             .filter(|step| step["action"] == "assert-rendered")
             .count(),
         4
+    );
+}
+
+#[test]
+#[serial]
+fn playbook_real_attach_ending_with_finder_open_shuts_down_promptly() {
+    let (json, pass, stderr) = run_playbook_fixture_with_stderr(
+        "finder_open_at_detach_real_attach.dsl",
+        BmuxCommandSandbox::new("run-playbook-fixture"),
+    );
+    assert!(pass, "finder should open: {json:#}");
+    // The open finder prompt must not keep the finder's activation (and so
+    // the primary runtime) alive after its attachment ended.
+    assert!(
+        !stderr.contains("retained runtime owner pin"),
+        "shutdown waited on the finder's activation:\n{stderr}"
     );
 }
 

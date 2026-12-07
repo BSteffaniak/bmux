@@ -2216,3 +2216,39 @@ fn multi_toggle_prompt_moves_with_arrow_keys_and_toggles_selection() {
         PromptResponse::Submitted(PromptValue::Multi(vec!["timestamps".to_string()]))
     );
 }
+
+#[test]
+fn release_all_fails_every_plugin_prompt_and_releases_its_admission() {
+    use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
+    let instance = InstanceScope::new(PluginRuntimeScopeId::new());
+    let owner = instance
+        .begin_activation(PluginConcurrencyConfig::Concurrent)
+        .unwrap();
+    owner.mark_active().unwrap();
+    let (port, mut inbox) = bmux_plugin::prompt::PromptPort::channel(owner.clone(), 2).unwrap();
+    let mut active = port.submit(PromptRequest::text_input("Active")).unwrap();
+    let mut queued = port.submit(PromptRequest::text_input("Queued")).unwrap();
+    let mut state = AttachPromptState::default();
+    state.enqueue_scoped(Box::new(inbox.try_recv().unwrap().unwrap()));
+    state.enqueue_scoped(Box::new(inbox.try_recv().unwrap().unwrap()));
+    assert!(state.is_active());
+    assert!(
+        !owner.outstanding().unwrap().is_empty(),
+        "shown prompts hold their activation"
+    );
+
+    state.release_all();
+
+    assert!(!state.is_busy());
+    // As when its attachment ends: an unanswered prompt fails.
+    for answer in [&mut active, &mut queued] {
+        assert!(matches!(
+            answer.try_recv(),
+            Err(switchy_async::sync::oneshot::error::TryRecvError::Closed)
+        ));
+    }
+    assert!(
+        owner.outstanding().unwrap().is_empty(),
+        "no prompt keeps the activation from draining"
+    );
+}

@@ -294,6 +294,15 @@ impl AttachPromptState {
         });
     }
 
+    /// Drop the active prompt and every queued one, as the attachment that
+    /// shows them ends: their callers see the prompt fail. A plugin prompt
+    /// retains its activation's admission until it is answered or dropped,
+    /// so one left shown would keep that activation from ever draining.
+    pub(super) fn release_all(&mut self) {
+        self.active = None;
+        self.queue.clear();
+    }
+
     pub(super) fn discard_cancelled_scoped(&mut self) -> bool {
         let before = self.queue.len();
         self.queue.retain(|envelope| !matches!(&envelope.origin, AttachPromptOrigin::Scoped(prompt) if prompt.cancelled()));
