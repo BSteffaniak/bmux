@@ -19,6 +19,12 @@ use switchy_log::warn;
 
 use bmux_snapshot_plugin_api::envelope::{CombinedSnapshotEnvelope, SectionV1};
 
+/// The debounce-flush loop: its stop signal and its task.
+pub(crate) struct Debounce {
+    pub(crate) stop: switchy_async::sync::oneshot::Sender<()>,
+    pub(crate) task: bmux_plugin_sdk::rt::JoinHandle<()>,
+}
+
 /// Internal status bookkeeping.
 #[derive(Debug, Default)]
 #[allow(clippy::struct_field_names)]
@@ -51,7 +57,9 @@ pub struct BmuxSnapshotOrchestrator {
     // Serializes collection and replacement, not just file IO. Once finalized,
     // no writer may observe host teardown state or reopen persistence.
     finalized: Mutex<bool>,
-    debounce: Mutex<Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>>,
+    debounce: Mutex<Option<Debounce>>,
+    /// Flush window of the debounce loop; `None` runs no loop.
+    debounce_ms: Option<u64>,
     progress: bmux_plugin_runtime::shutdown_progress::ShutdownProgress,
 }
 
@@ -82,6 +90,7 @@ impl BmuxSnapshotOrchestrator {
             stateful_registry,
             finalized: Mutex::new(false),
             debounce: Mutex::new(None),
+            debounce_ms: None,
             progress: bmux_plugin_runtime::shutdown_progress::ShutdownProgress::default(),
             status: Mutex::new(Status {
                 writes_allowed,
@@ -90,25 +99,50 @@ impl BmuxSnapshotOrchestrator {
         }
     }
 
-    pub(crate) fn install_debounce(
-        &self,
-        stop: std::sync::mpsc::Sender<()>,
-        thread: std::thread::JoinHandle<()>,
-    ) {
-        *self.debounce.lock().expect("debounce owner lock") = Some((stop, thread));
+    /// Run a debounce-flush loop with this window (`None`: no loop).
+    #[must_use]
+    pub(crate) const fn with_debounce_ms(mut self, debounce_ms: Option<u64>) -> Self {
+        self.debounce_ms = debounce_ms;
+        self
     }
 
-    pub(crate) fn stop_debounce(&self) -> Result<(), String> {
+    pub(crate) const fn debounce_ms(&self) -> Option<u64> {
+        self.debounce_ms
+    }
+
+    pub(crate) fn dirty_flag(&self) -> Arc<SnapshotDirtyFlag> {
+        Arc::clone(&self.dirty_flag)
+    }
+
+    pub(crate) fn install_debounce(&self, debounce: Debounce) -> Result<(), String> {
+        let mut owner = self
+            .debounce
+            .lock()
+            .map_err(|_| "debounce owner lock poisoned")?;
+        if owner.is_some() {
+            return Err("snapshot debounce loop already installed".into());
+        }
+        *owner = Some(debounce);
+        Ok(())
+    }
+
+    /// Stop the debounce loop and wait for it, including a flush it is
+    /// running: a final save that follows never races a debounce write.
+    pub(crate) async fn stop_debounce(&self) -> Result<(), String> {
         let owner = self
             .debounce
             .lock()
             .map_err(|_| "debounce owner lock poisoned")?
             .take();
-        if let Some((stop, thread)) = owner {
+        if let Some(Debounce { stop, task }) = owner {
             let _ = stop.send(());
-            thread
-                .join()
-                .map_err(|_| "snapshot debounce thread panicked")?;
+            match task.await {
+                Ok(()) => {}
+                // Teardown already stopped the activation's tasks; a flush it
+                // had started still holds the lifecycle lock a final save takes.
+                Err(error) if error.is_cancelled() || error.is_closed() => {}
+                Err(error) => return Err(format!("snapshot debounce loop failed: {error}")),
+            }
         }
         Ok(())
     }
@@ -407,7 +441,9 @@ fn restore_order(
 }
 
 impl BmuxSnapshotOrchestrator {
-    fn restore_if_present_blocking(&self) -> SnapshotOrchestratorResult<Option<RestoreSummary>> {
+    pub(crate) fn restore_if_present_blocking(
+        &self,
+    ) -> SnapshotOrchestratorResult<Option<RestoreSummary>> {
         if self.path.is_none() {
             return Ok(None);
         }
@@ -438,7 +474,7 @@ impl BmuxSnapshotOrchestrator {
         self.record_restore_result(summary)?;
         Ok(Some(summary))
     }
-    fn dry_run_blocking(&self) -> SnapshotOrchestratorResult<DryRunReport> {
+    pub(crate) fn dry_run_blocking(&self) -> SnapshotOrchestratorResult<DryRunReport> {
         if self.path.is_none() {
             return Err(SnapshotOrchestratorError::Disabled);
         }
@@ -501,7 +537,7 @@ impl BmuxSnapshotOrchestrator {
             }),
         }
     }
-    fn restore_apply_blocking(&self) -> SnapshotOrchestratorResult<RestoreSummary> {
+    pub(crate) fn restore_apply_blocking(&self) -> SnapshotOrchestratorResult<RestoreSummary> {
         if self.path.is_none() {
             return Err(SnapshotOrchestratorError::Disabled);
         }

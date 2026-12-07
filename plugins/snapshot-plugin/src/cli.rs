@@ -1,14 +1,16 @@
-use super::SnapshotPlugin;
-use bmux_plugin::{ServiceCallerDispatchClient, block_on_typed_dispatch};
+//! `bmux server save` and `bmux server restore`, run in the invoking CLI
+//! process against the server's snapshot plugin.
+use crate::declaration::provides::{snapshot_commands, snapshot_state};
+use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
-use bmux_snapshot_plugin_api::{snapshot_commands, snapshot_state, snapshot_types::SnapshotError};
-fn domain_error(error: SnapshotError) -> PluginCommandError {
+use bmux_snapshot_plugin_api::snapshot_types::SnapshotError;
+fn domain_error(error: SnapshotError) -> author::Error {
     match error {
         SnapshotError::NotRegistered { message }
         | SnapshotError::LockPoisoned { message }
-        | SnapshotError::NoRuntime { message } => PluginCommandError::failed(message),
+        | SnapshotError::NoRuntime { message } => author::Error::failed(message),
         SnapshotError::Failed { code, message } => {
-            PluginCommandError::failed(format!("snapshot {code}: {message}"))
+            author::Error::failed(format!("snapshot {code}: {message}"))
         }
     }
 }
@@ -23,13 +25,14 @@ enum Action {
         yes: bool,
     },
 }
-pub(super) fn run(
-    plugin: &SnapshotPlugin,
+pub(super) async fn run(
+    preflight: Option<fn() -> Result<(), PluginCommandError>>,
+    cx: &Call,
     ctx: &NativeCommandContext,
-) -> Result<i32, PluginCommandError> {
+) -> author::Result<i32> {
     use clap::Parser;
     if !ctx.invocation_source.is_cli() {
-        return Err(PluginCommandError::failed(
+        return Err(author::Error::failed(
             "snapshot maintenance requires a standalone CLI invocation",
         ));
     }
@@ -38,7 +41,7 @@ pub(super) fn run(
             .into_iter()
             .chain(ctx.arguments.iter().map(String::as_str)),
     )
-    .map_err(|e| PluginCommandError::new(e.exit_code(), e.to_string()))?;
+    .map_err(|e| author::Error::new(e.exit_code(), e.to_string()))?;
     if matches!(
         action,
         Action::Restore {
@@ -46,21 +49,21 @@ pub(super) fn run(
             yes: false
         }
     ) {
-        return Err(PluginCommandError::failed(
+        return Err(author::Error::failed(
             "server restore requires either --dry-run or --yes",
         ));
     }
-    (plugin
-        .client_preflight
-        .ok_or_else(|| PluginCommandError::unavailable("missing client maintenance ports"))?)(
-    )?;
-    let mut client = ServiceCallerDispatchClient::new(ctx);
+    let preflight =
+        preflight.ok_or_else(|| author::Error::unavailable("missing client maintenance ports"))?;
+    // Client-side maintenance (file system work) on the blocking pool.
+    author::blocking("snapshot-preflight", preflight).await??;
+    let host = cx.require_host("snapshot maintenance")?.clone();
     match action {
         Action::Save => {
-            let result = block_on_typed_dispatch(snapshot_commands::client::save_now(&mut client))
-                .map_err(|e| {
-                    PluginCommandError::failed(format!("snapshot save dispatch failed: {e}"))
-                })?
+            let result = snapshot_commands::v1::Client::remote(host)
+                .save_now()
+                .await
+                .map_err(|e| author::Error::failed(format!("snapshot save dispatch failed: {e}")))?
                 .map_err(domain_error)?;
             match result.path {
                 Some(path) => println!("snapshot saved: {path}"),
@@ -68,14 +71,13 @@ pub(super) fn run(
             }
         }
         Action::Restore { dry_run: true, .. } => {
-            let result =
-                block_on_typed_dispatch(snapshot_state::client::restore_dry_run(&mut client))
-                    .map_err(|e| {
-                        PluginCommandError::failed(format!(
-                            "snapshot restore dry-run dispatch failed: {e}"
-                        ))
-                    })?
-                    .map_err(domain_error)?;
+            let result = snapshot_state::v1::Client::remote(host)
+                .restore_dry_run()
+                .await
+                .map_err(|e| {
+                    author::Error::failed(format!("snapshot restore dry-run dispatch failed: {e}"))
+                })?
+                .map_err(domain_error)?;
             println!(
                 "restore dry-run: {} - {}",
                 if result.ok { "OK" } else { "FAIL" },
@@ -84,14 +86,13 @@ pub(super) fn run(
             return Ok(i32::from(!result.ok));
         }
         Action::Restore { dry_run: false, .. } => {
-            let summary =
-                block_on_typed_dispatch(snapshot_commands::client::restore_apply(&mut client))
-                    .map_err(|e| {
-                        PluginCommandError::failed(format!(
-                            "snapshot restore apply dispatch failed: {e}"
-                        ))
-                    })?
-                    .map_err(domain_error)?;
+            let summary = snapshot_commands::v1::Client::remote(host)
+                .restore_apply()
+                .await
+                .map_err(|e| {
+                    author::Error::failed(format!("snapshot restore apply dispatch failed: {e}"))
+                })?
+                .map_err(domain_error)?;
             println!(
                 "restore applied: restored_plugins={}, failed_plugins={}",
                 summary.restored_plugins, summary.failed_plugins
