@@ -385,6 +385,26 @@ impl RecordingEnv {
         ])
     }
 
+    /// Waits until the run's screen shows `text`.
+    fn wait_screen(&self, id: &str, text: &str) {
+        self.json(&[
+            "recording",
+            "process",
+            "wait",
+            id,
+            "--screen-contains",
+            text,
+            "--timeout",
+            PRODUCT_WAIT,
+            "--json",
+        ]);
+    }
+
+    /// Lets a program blocked in [`gated`] at `gate` continue.
+    fn release(&self, gate: &str) {
+        fs::write(self.root.join(gate), b"go").expect("release owned program");
+    }
+
     fn finish(&self, id: &str, name: &str, formats: &[&str]) -> PathBuf {
         let path = self.root.join(name);
         let mut args = vec!["recording", "process", "finish", id, "--json", "--output"];
@@ -425,6 +445,12 @@ impl RecordingEnv {
         assert_success(&output);
         parse_json(&output)
     }
+}
+
+/// A shell line that blocks the owned program until the test releases `gate`
+/// ([`RecordingEnv::release`]); the program runs in the fixture root.
+fn gated(gate: &str) -> String {
+    format!("while [ ! -f {gate} ]; do sleep 0.01; done\n")
 }
 
 #[test]
@@ -1198,10 +1224,17 @@ fn stale_finish_revision_does_not_finalize_or_publish() {
 #[serial]
 fn whole_frame_loss_never_publishes_or_overwrites_live_capture() {
     let env = RecordingEnv::new();
+    // The second write waits until the first is on screen, so the two are
+    // separate canonical frames however the reads are scheduled.
     let id = env.start(
-        "stty -opost\nprintf FRAME_ONE\nsleep 0.2\nprintf FRAME_TWO\n",
+        &format!(
+            "stty -opost\nprintf FRAME_ONE\n{}printf FRAME_TWO\n",
+            gated("frame-two")
+        ),
         &[],
     );
+    env.wait_screen(&id, "FRAME_ONE");
+    env.release("frame-two");
     let status = env.wait_exit(&id);
     assert_eq!(status["output_drained"], true);
     let expected = read_all(&env, &id);
@@ -1969,8 +2002,18 @@ fn animated_gif_preserves_ordered_output_and_final_exit_frame() {
     let env = RecordingEnv::new();
     // Deliberately separated source frames exercise animation, while the last
     // frame exits immediately and must survive drain without screen polling.
-    let script = "stty -opost\nprintf '\\033[2J\\033[H\\033[41mRED\\033[0m'\nsleep 0.3\nprintf '\\033[2J\\033[H\\033[42mGREEN\\033[0m'\nsleep 0.3\nprintf '\\033[2J\\033[H\\033[44mBLUE\\033[0m'\n";
-    let id = env.start(script, &[]);
+    // Each frame is written only once the previous one is on screen (so no
+    // two share a read), then shown at least 0.3 s (its playback duration).
+    let script = format!(
+        "stty -opost\nprintf '\\033[2J\\033[H\\033[41mRED\\033[0m'\n{}sleep 0.3\nprintf '\\033[2J\\033[H\\033[42mGREEN\\033[0m'\n{}sleep 0.3\nprintf '\\033[2J\\033[H\\033[44mBLUE\\033[0m'\n",
+        gated("green"),
+        gated("blue")
+    );
+    let id = env.start(&script, &[]);
+    env.wait_screen(&id, "RED");
+    env.release("green");
+    env.wait_screen(&id, "GREEN");
+    env.release("blue");
     let status = env.wait_exit(&id);
     assert_eq!(status["output_drained"], true);
     assert_eq!(status["output_drained"].as_bool(), Some(true));
