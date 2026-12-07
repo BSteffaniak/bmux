@@ -175,27 +175,82 @@ def build_direct(implementation: Path, role: str, features: list[str], release: 
     environment = dynamic_mode_environment()
     environment["BMUX_PLUGIN_ARTIFACT_ID"] = artifact_id
     artifacts = set()
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, env=environment) as process:
-        assert process.stdout is not None
-        for line in process.stdout:
-            message = json.loads(line)
-            if message.get("reason") == "compiler-message":
-                rendered = message.get("message", {}).get("rendered")
-                if rendered:
-                    print(rendered, end="", file=sys.stderr)
-            if (message.get("reason") == "compiler-artifact"
-                    and message.get("package_id") == package["id"]
-                    and "cdylib" in message.get("target", {}).get("crate_types", [])):
-                artifacts.update(Path(name) for name in message["filenames"]
-                                 if Path(name).suffix in {".so", ".dylib", ".dll"})
-        if process.wait() != 0:
-            raise RuntimeError("plugin build failed; nothing installed")
-    if len(artifacts) != 1:
-        raise RuntimeError(f"expected one plugin library, received {len(artifacts)}")
+    # Builds of one crate with different artifact ids share Cargo's output
+    # path, and each rebuild replaces the library there. Building and
+    # snapshotting the library hold the target directory exclusively, across
+    # processes, so the returned library is always the one this build made.
+    with target_directory_lock(target_dir):
+        with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, env=environment) as process:
+            assert process.stdout is not None
+            for line in process.stdout:
+                message = json.loads(line)
+                if message.get("reason") == "compiler-message":
+                    rendered = message.get("message", {}).get("rendered")
+                    if rendered:
+                        print(rendered, end="", file=sys.stderr)
+                if (message.get("reason") == "compiler-artifact"
+                        and message.get("package_id") == package["id"]
+                        and "cdylib" in message.get("target", {}).get("crate_types", [])):
+                    artifacts.update(Path(name) for name in message["filenames"]
+                                     if Path(name).suffix in {".so", ".dylib", ".dll"})
+            if process.wait() != 0:
+                raise RuntimeError("plugin build failed; nothing installed")
+        if len(artifacts) != 1:
+            raise RuntimeError(f"expected one plugin library, received {len(artifacts)}")
+        library = snapshot_library(artifacts.pop(), target_dir, artifact_id)
     provenance = {"package": package["name"], "version": package["version"],
                   "component": role, "features": selected, "sdk_source": sdk,
                   "artifact_id": artifact_id}
-    return artifacts.pop(), provenance
+    return library, provenance
+
+
+@contextmanager
+def target_directory_lock(target_dir: Path):
+    """Hold ``target_dir`` exclusively against other packager processes.
+
+    The operating system releases the lock when its holder exits, so a killed
+    build never leaves the directory locked.
+    """
+    target_dir.mkdir(parents=True, exist_ok=True)
+    with open(target_dir / ".package-plugin.lock", "a+b") as stream:
+        if os.name == "nt":
+            import msvcrt
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def snapshot_library(built: Path, target_dir: Path, artifact_id: str) -> Path:
+    """Copy the library Cargo built to a path only this artifact id uses.
+
+    Cargo's own output path is shared by every artifact id and replaced by the
+    next build; the snapshot is replaced only by a build with the same id, and
+    atomically, so a reader sees one complete library or the other.
+    """
+    if (artifact_id and artifact_id not in {".", ".."}
+            and all(c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for c in artifact_id)):
+        name = artifact_id
+    else:
+        name = hashlib.sha256(artifact_id.encode()).hexdigest()
+    directory = target_dir / "artifacts" / name
+    directory.mkdir(parents=True, exist_ok=True)
+    destination = directory / built.name
+    library_bytes = built.read_bytes()
+    if destination.is_file() and destination.read_bytes() == library_bytes:
+        return destination
+    with tempfile.NamedTemporaryFile(prefix=f".{built.name}.", dir=directory, delete=False) as stream:
+        stream.write(library_bytes)
+    staged = Path(stream.name)
+    try:
+        os.chmod(staged, built.stat().st_mode & 0o777)
+        os.replace(staged, destination)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+    return destination
 
 
 def sync_directory(path: Path) -> None:

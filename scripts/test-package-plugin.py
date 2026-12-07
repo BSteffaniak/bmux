@@ -376,7 +376,9 @@ class DirectPackagingTests(unittest.TestCase):
                 '[package.metadata.bmux-plugin.components.backend]\nfeatures = ["native"]\n')
             metadata = copy.deepcopy(self.METADATA)
             metadata["packages"][0]["manifest_path"] = str(implementation)
+            metadata["target_directory"] = str(Path(temporary) / "target")
             library = Path(temporary) / "libdemo_plugin.dylib"
+            library.write_bytes(b"built by label-1")
             seen = {}
 
             class Process:
@@ -396,19 +398,39 @@ class DirectPackagingTests(unittest.TestCase):
                     patch.object(pack.subprocess, "Popen", Process):
                 built, provenance = pack.build_direct(implementation, "backend", ["extra"], True,
                                                       None, None, "label-1")
-            self.assertEqual(built, library)
+            dylib_target = (Path(temporary) / "target/plugin-dylib").resolve()
+            # The library is a snapshot only this artifact id writes, not
+            # Cargo's output path, which every artifact id's build replaces.
+            self.assertEqual(built, dylib_target / "artifacts/label-1/libdemo_plugin.dylib")
+            self.assertEqual(built.read_bytes(), b"built by label-1")
             command = seen["command"]
             self.assertEqual(command[:2], ["cargo", "rustc"])
             self.assertIn("--crate-type", command)
             self.assertEqual(command[command.index("--crate-type") + 1], "cdylib")
             self.assertIn("--no-default-features", command)
             self.assertEqual(command[command.index("--features") + 1], "native,extra,dynamic-backend")
-            self.assertEqual(command[command.index("--target-dir") + 1], "/workspace/target/plugin-dylib")
+            self.assertEqual(command[command.index("--target-dir") + 1], str(dylib_target))
             self.assertIn("--release", command)
             flags = seen["env"].get("CARGO_ENCODED_RUSTFLAGS") or seen["env"].get("RUSTFLAGS")
             self.assertIn("bmux_plugin_dylib", flags)
             self.assertEqual(seen["env"]["BMUX_PLUGIN_ARTIFACT_ID"], "label-1")
             self.assertEqual(provenance["sdk_source"], "git+file:///repo/bmux?branch=master#abc")
+
+    def test_a_later_build_of_another_artifact_id_leaves_a_snapshot_alone(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            built = target / "debug" / "libdemo_plugin.dylib"
+            built.parent.mkdir()
+            built.write_bytes(b"first")
+            first = pack.snapshot_library(built, target, "first")
+            # Cargo replaces its output path when another id rebuilds the crate.
+            built.unlink()
+            built.write_bytes(b"second")
+            second = pack.snapshot_library(built, target, "second/../escape")
+            self.assertEqual(first.read_bytes(), b"first")
+            self.assertEqual(second.read_bytes(), b"second")
+            self.assertEqual(second.parent.parent, target / "artifacts")
+            self.assertEqual(pack.snapshot_library(built, target, "second/../escape"), second)
 
     def test_self_packaging_crates_reject_a_substituted_sdk(self):
         with tempfile.TemporaryDirectory() as temporary:

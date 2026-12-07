@@ -83,7 +83,8 @@ fn target_of_current_test() -> bmux_plugin_sdk::Result<(PathBuf, bool)> {
 /// Package the crate at `manifest` as a backend dylib (its own `plugin!`
 /// entry, `dynamic-backend`), once per process. The packager builds it with
 /// `cargo rustc --crate-type cdylib` in `<target>/plugin-dylib`, so the
-/// workspace's own builds are untouched.
+/// workspace's own builds are untouched, and returns a library no build with
+/// another artifact id replaces.
 fn backend_dylib(manifest: &str) -> bmux_plugin_sdk::Result<PathBuf> {
     let mut packaged = PACKAGED
         .lock()
@@ -99,17 +100,11 @@ fn backend_dylib(manifest: &str) -> bmux_plugin_sdk::Result<PathBuf> {
         || "plugin".into(),
         |name| name.to_string_lossy().into_owned(),
     );
-    // The package cache above is per process, but every test binary packages
-    // into the same `<target>/plugin-dylib`, and several package the same
-    // crate (the watcher's test packages the counter too). Concurrent cargo
-    // builds there can replace a library another process is about to check or
-    // load, so packaging holds an exclusive lock across processes.
+    // Every test binary packages into the same `<target>/plugin-dylib`, and
+    // several package the same crate. The packager builds there under a lock
+    // across processes and returns a snapshot of the library only builds with
+    // this artifact id replace (atomically), never Cargo's shared output path.
     let dylib_target = target.join("plugin-dylib");
-    std::fs::create_dir_all(&dylib_target).map_err(|error| failure(error.to_string()))?;
-    let lock = std::fs::File::create(dylib_target.join(".bmux-test-packaging.lock"))
-        .map_err(|error| failure(format!("open the packaging lock: {error}")))?;
-    lock.lock()
-        .map_err(|error| failure(format!("take the packaging lock: {error}")))?;
     let mut command = Command::new("python3");
     command
         .arg("-B")
@@ -146,7 +141,6 @@ fn backend_dylib(manifest: &str) -> bmux_plugin_sdk::Result<PathBuf> {
                 String::from_utf8_lossy(&output.stderr)
             ))
         })?;
-    drop(lock);
     packaged.insert(manifest.to_owned(), library.clone());
     drop(packaged);
     Ok(library)
