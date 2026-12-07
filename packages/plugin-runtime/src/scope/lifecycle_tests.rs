@@ -185,10 +185,12 @@ fn activation_change_wait_is_woken_by_the_transition_not_a_timer() {
         go.recv().unwrap();
         marker.mark_active().unwrap();
     });
-    let started = std::time::Instant::now();
     ready.send(()).unwrap();
-    assert!(changes.wait_blocking_until(started + std::time::Duration::from_secs(60)));
-    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    // `true` means the notification, not the deadline, ended the wait.
+    assert!(
+        changes
+            .wait_blocking_until(std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD)
+    );
     completer.join().unwrap();
     assert_eq!(activation.state().unwrap(), LifecycleState::Active);
 }

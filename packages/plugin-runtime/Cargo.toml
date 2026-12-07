@@ -31,6 +31,7 @@ switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]
+bmux_test_support = { workspace = true }
 iroh-relay = { workspace = true, features = ["server"] }
 tokio      = { workspace = true, features = ["macros", "rt-multi-thread"] }
 

@@ -1,4 +1,5 @@
 use super::*;
+use bmux_test_support::wait::HANG_GUARD;
 use std::time::Duration;
 
 fn scopes() -> (InstanceScope, ActivationScope, InvocationScope) {
@@ -113,7 +114,10 @@ async fn drain_deadline_reports_leaked_admission_and_never_succeeds() {
     let Err(ScopeError::DeadlineExceeded(report)) = activation.drain_until(deadline).await else {
         panic!("leaked admission must expire the deadline");
     };
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(
+        started.elapsed() < HANG_GUARD,
+        "the drain outlived its deadline"
+    );
     let holder = report
         .holders
         .iter()
@@ -154,7 +158,7 @@ async fn drain_deadline_aborts_and_names_stuck_task() {
             && sited_here(holder)
     }));
     // The abort released the task's admission without unloading anything.
-    switchy_async::time::timeout(Duration::from_secs(5), async {
+    switchy_async::time::timeout(HANG_GUARD, async {
         while invocation
             .outstanding()
             .is_ok_and(|report| count(&report, HolderKind::Admission) > 0)

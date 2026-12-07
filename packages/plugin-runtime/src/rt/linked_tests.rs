@@ -6,12 +6,10 @@ use super::host::PlugRtHost;
 use super::io::HostIo;
 use super::linked::{self, HandleSet, JoinSet};
 use crate::background::BackgroundTasks;
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+use bmux_test_support::wait::{HANG_GUARD, POLL_INTERVAL, until_async};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -123,13 +121,11 @@ async fn a_dynamic_join_set_collects_aborts_and_drops_host_tasks() {
     }));
     assert_eq!(set.len(), 1);
     drop(set);
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !dropped.load(Ordering::SeqCst) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the task was not aborted"
-        );
-        switchy_async::time::sleep(Duration::from_millis(5)).await;
-    }
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    until_async(
+        "the dropped set to abort its task",
+        || dropped.load(Ordering::SeqCst),
+        || switchy_async::time::sleep(POLL_INTERVAL),
+    )
+    .await;
+    tasks.shutdown(HANG_GUARD).await.unwrap();
 }

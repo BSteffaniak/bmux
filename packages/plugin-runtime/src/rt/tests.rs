@@ -3,6 +3,7 @@
 use super::guest::Client;
 use super::host::PlugRtHost;
 use crate::background::BackgroundTasks;
+use bmux_test_support::wait::{HANG_GUARD, POLL_INTERVAL, until_async};
 use std::{
     future::Future,
     pin::Pin,
@@ -13,6 +14,11 @@ use std::{
     task::{Context, Poll},
     time::Duration,
 };
+
+/// Waits until `ready` holds, pausing on the test runtime between checks.
+async fn eventually(what: &str, ready: impl FnMut() -> bool) {
+    until_async(what, ready, || switchy_async::time::sleep(POLL_INTERVAL)).await;
+}
 
 /// Sets its flag when dropped, proving which side released a future.
 struct DropFlag(Arc<AtomicBool>);
@@ -74,7 +80,7 @@ async fn bundled_spawn_timer_and_wake_without_repolling() {
     sender.send(41).unwrap();
     assert_eq!(handle.await.unwrap(), 42);
     assert!(polls.load(Ordering::SeqCst) <= 2);
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
 }
 
 #[switchy_async::test]
@@ -89,7 +95,7 @@ async fn bundled_teardown_aborts_raw_tasks_and_closes_admission() {
             std::future::pending::<()>().await;
         })
     };
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
     assert!(dropped.load(Ordering::SeqCst), "aborted future was dropped");
     assert!(handle.await.unwrap_err().is_cancelled());
     let late = {
@@ -110,7 +116,7 @@ async fn bundled_panics_are_contained_and_blocking_jobs_are_owned() {
     assert_eq!(tasks.blocking_names(), vec!["io".to_string()]);
     release.send(()).unwrap();
     assert!(job.await.unwrap());
-    let deadline = super::time::Instant::now() + Duration::from_secs(1);
+    let deadline = super::time::Instant::now() + HANG_GUARD;
     tasks.shutdown_until(deadline, None).await.unwrap();
     assert!(tasks.blocking_names().is_empty());
 }
@@ -140,7 +146,7 @@ async fn dynamic_spawn_timer_and_wake(shim: bool) {
     sender.send(41).unwrap();
     assert_eq!(handle.await.unwrap(), 42);
     assert!(polls.load(Ordering::SeqCst) <= 3);
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
     host.unbind_scope(7);
 }
 
@@ -167,7 +173,7 @@ async fn dynamic_teardown_drops_futures_through_the_plugin() {
     });
     switchy_async::task::yield_now().await;
     assert_eq!(tasks.pending_names(), vec!["forever".to_string()]);
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
     assert!(dropped.load(Ordering::SeqCst));
     assert!(handle.await.unwrap_err().is_cancelled());
     // Stopped admitting: the plugin side observes a typed closed error.
@@ -210,7 +216,7 @@ async fn dynamic_abort_panic_and_blocking() {
     assert!(job.await.unwrap_err().is_panic());
     // The host is unaffected and still serves the scope.
     assert_eq!(client.spawn(3, "after", async { 5 }).await.unwrap(), 5);
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
 }
 
 #[switchy_async::test]
@@ -261,7 +267,7 @@ async fn dynamic_nested_spawns_inherit_the_scope() {
         client.spawn(scope, "inner", async move { scope }).await
     });
     assert_eq!(inner.await.unwrap().unwrap(), 11);
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
 }
 
 #[test]
@@ -453,14 +459,17 @@ async fn dynamic_service_calls_wake_on_completion_cancel_and_close_with_the_scop
     let call = client.service_call(31, 8, b"never");
     switchy_async::task::yield_now().await;
     drop(call);
-    switchy_async::time::sleep(Duration::from_millis(20)).await;
+    eventually("the dropped call's host future to be cancelled", || {
+        cancelled.load(Ordering::SeqCst) >= 1
+    })
+    .await;
     assert_eq!(cancelled.load(Ordering::SeqCst), 1);
     assert_eq!(host.service_call_count(), 0);
     // A call in flight at teardown is aborted with the scope.
     let pending = client.service_call(31, 9, b"teardown");
     // Let the host task start the call before teardown aborts it.
     switchy_async::task::yield_now().await;
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
     assert_eq!(cancelled.load(Ordering::SeqCst), 2);
     host.unbind_scope(31);
     assert!(pending.await.is_err());
@@ -594,7 +603,10 @@ async fn dynamic_streams_deliver_frames_in_order_within_credit_then_the_outcome(
     let pending = switchy_async::time::timeout(Duration::from_millis(20), stream.next()).await;
     assert!(pending.is_err(), "still running");
     drop(stream);
-    switchy_async::task::yield_now().await;
+    eventually("the dropped stream's host future to be cancelled", || {
+        cancelled.load(Ordering::SeqCst) >= 1
+    })
+    .await;
     assert_eq!(cancelled.load(Ordering::SeqCst), 1);
     assert_eq!(host.service_stream_count(), 0);
 
@@ -603,7 +615,7 @@ async fn dynamic_streams_deliver_frames_in_order_within_credit_then_the_outcome(
     switchy_async::task::yield_now().await;
     host.unbind_scope(51);
     assert!(stream.next().await.is_err());
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
     assert_eq!(cancelled.load(Ordering::SeqCst), 2);
     assert!(
         client
@@ -684,7 +696,7 @@ async fn dynamic_scope_services_serve_only_their_scope_and_release_with_it() {
             .refused()
             .is_some()
     );
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
 }
 
 /// Serves `other`, answering with a fixed byte.
@@ -725,7 +737,7 @@ async fn dynamic_scope_services_under_distinct_keys_coexist() {
     host.unbind_scope(63);
     assert!(!client.scope_service_provided(63, "echo"));
     assert!(!client.scope_service_provided(63, "other"));
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
 }
 
 /// An activation's cooperative tasks belong to the plugin-side owner that
@@ -750,7 +762,7 @@ async fn dynamic_owned_tasks_survive_the_host_drain_inside_the_scope() {
         tasks.pending_names().is_empty(),
         "owned work is not admitted into the host scope"
     );
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
     assert!(
         !dropped.load(Ordering::SeqCst),
         "the host drain left owned work to its owner"
@@ -785,6 +797,8 @@ type DropSite = Arc<std::sync::Mutex<Option<(usize, usize)>>>;
 struct PinWitness {
     ending: Ending,
     polled_at: Option<usize>,
+    /// Set on the first poll, so a test can wait for the host to pin it.
+    polled: Arc<AtomicBool>,
     dropped: DropSite,
     _pinned: std::marker::PhantomPinned,
 }
@@ -796,6 +810,7 @@ impl Future for PinWitness {
         let address = std::ptr::from_mut(this) as usize;
         if this.polled_at.is_none() {
             this.polled_at = Some(address);
+            this.polled.store(true, Ordering::SeqCst);
             if !matches!(this.ending, Ending::Pending) {
                 cx.waker().wake_by_ref();
             }
@@ -822,24 +837,29 @@ async fn dynamic_futures_are_dropped_where_they_were_polled(ending: Ending) {
     let tasks = BackgroundTasks::new();
     host.bind_scope(11, tasks.clone());
     let dropped = DropSite::default();
+    let polled = Arc::new(AtomicBool::new(false));
     let handle = client.spawn(
         11,
         "pinned",
         PinWitness {
             ending,
             polled_at: None,
+            polled: Arc::clone(&polled),
             dropped: dropped.clone(),
             _pinned: std::marker::PhantomPinned,
         },
     );
     if matches!(ending, Ending::Pending) {
         // Let the host poll it (and so pin it) before cancelling it.
-        switchy_async::time::sleep(Duration::from_millis(20)).await;
+        eventually("the host to poll the future", || {
+            polled.load(Ordering::SeqCst)
+        })
+        .await;
         handle.abort();
     }
     drop(handle.await);
     // Wait for the drop itself, not only the join outcome.
-    let (polled_at, dropped_at) = switchy_async::time::timeout(Duration::from_secs(5), async {
+    let (polled_at, dropped_at) = switchy_async::time::timeout(HANG_GUARD, async {
         loop {
             if let Some(sites) = *dropped.lock().unwrap() {
                 return sites;
@@ -853,7 +873,7 @@ async fn dynamic_futures_are_dropped_where_they_were_polled(ending: Ending) {
         polled_at, dropped_at,
         "a polled plugin future was moved before it was dropped"
     );
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
     host.unbind_scope(11);
 }
 
@@ -946,5 +966,5 @@ async fn blocking_pushes_wait_for_credit_and_end_with_the_stream() {
     drop(call);
     assert_eq!(producer.join().unwrap(), Err(9));
     host.unbind_scope(64);
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
 }

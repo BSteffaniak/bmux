@@ -51,7 +51,7 @@ fn dial_addr(endpoint: &Endpoint) -> EndpointAddr {
 fn within<F: std::future::Future>(future: F) -> impl std::future::Future<Output = F::Output> {
     let caller = std::panic::Location::caller();
     async move {
-        switchy_async::time::timeout(Duration::from_secs(20), future)
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, future)
             .await
             .unwrap_or_else(|_| panic!("QUIC step at {caller} timed out"))
     }

@@ -7,6 +7,7 @@ use super::io::{HostIo, HostIoSet};
 use super::net::{TcpListener, TcpStream, UdpSocket};
 use super::process::{Command, HostIoRoute, Stdio};
 use crate::background::BackgroundTasks;
+use bmux_test_support::wait::HANG_GUARD;
 use std::{
     io,
     sync::{
@@ -155,7 +156,7 @@ async fn dynamic_tcp(shim: bool) {
         io::ErrorKind::NotConnected,
         "a closed scope opens nothing"
     );
-    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    tasks.shutdown(HANG_GUARD).await.unwrap();
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
@@ -479,7 +480,7 @@ async fn signals_are_delivered_bundled_and_through_the_boundary() {
         Signal::new(SignalKind::Hangup).unwrap()
     };
     signal_self("HUP");
-    switchy_async::time::timeout(Duration::from_secs(5), bundled.recv())
+    switchy_async::time::timeout(HANG_GUARD, bundled.recv())
         .await
         .expect("bundled listener observes the signal")
         .expect("bundled listener is open");
@@ -503,7 +504,7 @@ async fn signals_are_delivered_bundled_and_through_the_boundary() {
         let mut remote = client.host_io(53).signal(SignalKind::Hangup).unwrap();
         assert_eq!(host.io_object_count(), 1);
         signal_self("HUP");
-        switchy_async::time::timeout(Duration::from_secs(5), remote.recv())
+        switchy_async::time::timeout(HANG_GUARD, remote.recv())
             .await
             .expect("dynamic listener observes the signal")
             .expect("dynamic listener is open");
@@ -573,11 +574,11 @@ async fn signal_listeners_are_declared_host_io_and_woken_not_repolled() {
         "pending listener is not repolled"
     );
     signal_self("TERM");
-    let mut remote = switchy_async::time::timeout(Duration::from_secs(5), waiter)
+    let mut remote = switchy_async::time::timeout(HANG_GUARD, waiter)
         .await
         .expect("the remote listener observes the delivery")
         .unwrap();
-    switchy_async::time::timeout(Duration::from_secs(5), bundled.recv())
+    switchy_async::time::timeout(HANG_GUARD, bundled.recv())
         .await
         .expect("the bundled listener observes the delivery")
         .unwrap();
