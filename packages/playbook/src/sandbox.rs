@@ -300,7 +300,9 @@ impl SandboxServer {
             .read(true)
             .write(true)
             .open(paths.runtime_dir.join("server-lifetime.lock"))?;
-        let deadline = Instant::now() + Duration::from_secs(3);
+        // The server releases its lifetime fence as its process ends, which a
+        // loaded machine may delay: only a server that never exits trips this.
+        let deadline = Instant::now() + SANDBOX_STOP_BOUND;
         loop {
             if fence.try_lock().is_ok() {
                 break;

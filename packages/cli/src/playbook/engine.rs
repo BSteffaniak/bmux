@@ -686,16 +686,15 @@ impl RealAttachPlaybookRuntime {
         Ok(committed_target)
     }
 
+    /// Waits until the attachment has its first target, or fails once its task
+    /// has ended. Not a budget: the playbook's deadline bounds a hang, and a
+    /// loaded host may take seconds to attach.
     async fn wait_until_ready(&self) -> Result<()> {
-        switchy_async::time::timeout(Duration::from_secs(5), async {
-            while self.terminal.attached_session_id().is_none() {
-                self.ensure_input_resolved()?;
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
-            }
-            Ok::<(), bmux_error::Error>(())
-        })
-        .await
-        .context("real attachment readiness timed out")?
+        while self.terminal.attached_session_id().is_none() {
+            self.ensure_input_resolved()?;
+            switchy_async::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
     }
 
     /// Resize the terminal, then deliver the resize as acknowledged input.
