@@ -1264,7 +1264,7 @@ where
         // A mutation refused for want of a leader was not proposed (one the
         // leader forwarded to refuses was not either): submit it again, with the
         // same command id, once this node learns of the next leader.
-        let deadline = tokio::time::Instant::now() + crate::consensus_runtime::LEADER_ELECTION_WAIT;
+        let deadline = switchy_async::time::Instant::now() + crate::consensus_runtime::QUORUM_WAIT;
         loop {
             let node = self.active()?;
             let seen = node.status();
@@ -1436,7 +1436,7 @@ where
         // its term. Neither read was served, so read again once this node
         // learns of the next leader, without weakening the linearizable read;
         // other errors remain immediately visible.
-        let deadline = tokio::time::Instant::now() + crate::consensus_runtime::LEADER_ELECTION_WAIT;
+        let deadline = switchy_async::time::Instant::now() + crate::consensus_runtime::QUORUM_WAIT;
         loop {
             let node = self.active()?;
             let seen = node.status();

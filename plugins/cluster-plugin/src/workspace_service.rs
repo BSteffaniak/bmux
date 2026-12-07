@@ -24,13 +24,10 @@ use bmux_cluster_plugin_api::cluster_workspace_types::{
     WorkspaceCreated, WorkspaceLaunch, WorkspaceSummary,
 };
 use bmux_plugin::ServiceCaller;
-use std::time::Duration;
 
 /// The principal workspace administration writes as. Writes reach this
 /// service only from the node's owner (`owner-local`).
 const PRINCIPAL: &str = "principal:cluster-workspace";
-/// How long a create waits for the pane's execution to become ready.
-const READY_DEADLINE: Duration = Duration::from_secs(20);
 
 /// A workspace name: 1-64 letters, digits, `-`, `_` or `.`, starting with a
 /// letter or digit, so it is one `cluster://CLUSTER/NAME` path segment.
@@ -454,7 +451,11 @@ where
 }
 
 /// Wait until the leader's reconciler reports the pane's execution ready,
-/// watching this node's committed control state (no network polling).
+/// watching this node's committed control state (no network polling). Each
+/// committed revision is progress; only a control plane where nothing commits
+/// for [`QUORUM_WAIT`] ends the wait early.
+///
+/// [`QUORUM_WAIT`]: crate::consensus_runtime::QUORUM_WAIT
 async fn await_ready<C>(
     control: &ControlServiceHandle<C>,
     pane_id: &LogicalPaneId,
@@ -464,7 +465,6 @@ where
 {
     let node = control.active()?;
     let mut revisions = node.revision_watch();
-    let deadline = tokio::time::Instant::now() + READY_DEADLINE;
     loop {
         let pane = node
             .read_stale_view()?
@@ -489,7 +489,12 @@ where
                 _ => {}
             }
         }
-        match tokio::time::timeout_at(deadline, revisions.changed()).await {
+        match switchy_async::time::timeout(
+            crate::consensus_runtime::QUORUM_WAIT,
+            revisions.changed(),
+        )
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(_)) => {
                 return Err(ControlServiceError::RuntimeUnavailable {
@@ -499,8 +504,8 @@ where
             Err(_) => {
                 return Err(ControlServiceError::RuntimeUnavailable {
                     reason: format!(
-                        "the pane did not become ready within {}s (last: {:?}); it may still start",
-                        READY_DEADLINE.as_secs(),
+                        "the control plane committed nothing for {}s while the pane was not ready (last: {:?}); it may still start",
+                        crate::consensus_runtime::QUORUM_WAIT.as_secs(),
                         pane.map(|pane| pane.availability)
                     ),
                 });

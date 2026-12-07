@@ -488,17 +488,22 @@ async fn quorum_loss_rejects_writes_and_keeps_stale_reads() {
     nodes[0].mutate(command(1, 1)).await.unwrap();
     network.isolate(ids[1]);
     network.isolate(ids[2]);
-    let result = nodes[0].mutate(command(2, 2)).await;
+    // Without a quorum nothing moves, so a mutation and a linearizable read wait
+    // (until QUORUM_WAIT) rather than succeed: watched for a while, neither does.
+    let watched = Duration::from_millis(500);
+    let result = switchy_async::time::timeout(watched, nodes[0].mutate(command(2, 2))).await;
     assert!(
         matches!(
             result,
-            Err(ControlServiceError::QuorumUnavailable { .. }
-                | ControlServiceError::NotLeader { .. })
+            Err(_)
+                | Ok(Err(ControlServiceError::QuorumUnavailable { .. }
+                    | ControlServiceError::NotLeader { .. }))
         ),
         "a minority must not authorize a mutation: {result:?}"
     );
     assert_eq!(nodes[0].read_stale_view().unwrap().revision, 1);
-    assert!(nodes[0].linearizable_control_state().await.is_err());
+    let read = switchy_async::time::timeout(watched, nodes[0].linearizable_control_state()).await;
+    assert!(!matches!(read, Ok(Ok(_))), "a minority confirmed a read");
     network.heal(ids[1]);
     network.heal(ids[2]);
     let leader = wait_for_leader(&[&nodes[0], &nodes[1], &nodes[2]]).await;

@@ -25,6 +25,12 @@ const REMOTE_PROTOCOLS: &[(&str, &str, &[&str])] = &[
         "cluster-peer-auth/v1",
         &["challenge", "authenticate"],
     ),
+    // A signed voter change a member forwards to the leader.
+    (
+        "bmux.server_clusters.write",
+        "cluster-peer-voter-change/v1",
+        &["apply"],
+    ),
     // Control writes a member forwards to the leader, signed by that member.
     (
         "bmux.server_clusters.auth",

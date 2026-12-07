@@ -369,14 +369,44 @@ async fn publish_members_impl(
     members.sort_by(|left, right| left.node_id.cmp(&right.node_id));
     for member in members {
         let command = membership_command(member, principal_id)?;
-        let result = if locked {
-            node.mutate_locked(command).await
-        } else {
-            node.mutate(command).await
-        };
-        result.map_err(|error| format!("replicated membership mutation failed: {error:?}"))?;
+        publish_command(&node, command, locked)
+            .await
+            .map_err(|error| format!("replicated membership mutation failed: {error:?}"))?;
     }
     Ok(())
+}
+
+/// Commits one membership record through this node, which must lead: member
+/// records are never forwarded. Refused because it does not lead (nothing was
+/// proposed), it is submitted again, with the same command id, once this node
+/// learns of the next leader, as when the leader that just removed itself has
+/// stepped down. Another node leading for good ends it at [`QUORUM_WAIT`].
+///
+/// [`QUORUM_WAIT`]: crate::consensus_runtime::QUORUM_WAIT
+async fn publish_command(
+    node: &ConsensusNode,
+    command: bmux_cluster_plugin_api::cluster_types::ControlCommand,
+    locked: bool,
+) -> Result<
+    bmux_cluster_plugin_api::cluster_types::ControlResponse,
+    bmux_cluster_plugin_api::cluster_types::ControlServiceError,
+> {
+    let deadline = switchy_async::time::Instant::now() + crate::consensus_runtime::QUORUM_WAIT;
+    loop {
+        let seen = node.status();
+        let result = if locked {
+            node.mutate_locked(command.clone()).await
+        } else {
+            node.mutate(command.clone()).await
+        };
+        if !matches!(
+            result,
+            Err(bmux_cluster_plugin_api::cluster_types::ControlServiceError::NotLeader { .. })
+        ) || !node.await_new_leader(&seen, deadline).await
+        {
+            return result;
+        }
+    }
 }
 
 fn membership_command(

@@ -29,12 +29,15 @@ impl<'a, C: ServiceCaller + ?Sized> EndpointDispatchClient<'a, C> {
         }
     }
 
-    /// Quorum transitions include learner catch-up and committed voter changes;
-    /// their operation budget is not the transport's 8-second connect default.
-    /// Never retry a consumed independent proof automatically.
+    /// Quorum transitions include learner catch-up, committed voter changes and
+    /// waits for a leader, each bounded by the receiver's own progress bound
+    /// ([`crate::consensus_runtime::QUORUM_WAIT`]); a loaded machine stretches
+    /// them, so the transport's budget only guards a hang, and the receiver's
+    /// answer, not the transport, ends the call. Never retry a consumed
+    /// independent proof automatically.
     pub fn for_membership_transition(caller: &'a C, endpoint: impl Into<String>) -> Self {
         Self::new(caller, endpoint).with_options(InvocationOptions {
-            timeout_ms: 30_000,
+            timeout_ms: 120_000,
             max_attempts: 1,
             retry_backoff_ms: 0,
         })

@@ -60,6 +60,7 @@ plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-consensus-vote-types
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-auth/v1 e0b80fcdc33ae2a42fc133a865ed2a6595a1518d7e189c29e687b588bb6a0e6b
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-read/v1 2023843ff8c45c7887e54c427e8bb94a35a9d51a903b69994970f02f45cfd2cd
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-mutate/v1 6e498cb4b0d94eaaf393c57fa65de0ddca0aaa8238bad245dbbee91fa4a239fa
+plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-voter-change/v1 804164d52bef860335b8e412351b252e76bb6305ef624c93e838aa9383696175
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-workspace-types 5d3bd1d3b465a4fa66054d02c158e730cbdd2a4c3f0d4f43b55a0f9eb7c71a3d
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-workspace-command/v1 92b3a43b5911b7e6352d50ab45202a9cf388a0650c227a8f11a84c0131e85133
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-workspace-state/v1 2d0006bd9c8fca46666c62139c9be1bc0021579837522aacd89f6fee44a1a862

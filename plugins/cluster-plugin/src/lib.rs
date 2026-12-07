@@ -344,7 +344,7 @@ async fn ensure_persistent_consensus_runtime(
         // can establish quorum authority; a stale local view is not leadership.
         // A sole voter is its own quorum, so its election always ends; the
         // deadline only bounds a node that never runs one.
-        let deadline = tokio::time::Instant::now() + consensus_runtime::LEADER_ELECTION_WAIT;
+        let deadline = switchy_async::time::Instant::now() + consensus_runtime::QUORUM_WAIT;
         let ready = loop {
             let seen = node.status();
             match node.linearizable_control_state().await {
@@ -358,7 +358,10 @@ async fn ensure_persistent_consensus_runtime(
                 Err(consensus_runtime::ConsensusReadError::QuorumUnavailable(_)) => {
                     let mut status = node.status_watch();
                     let moved = status.wait_for(|now| *now != seen);
-                    if !matches!(tokio::time::timeout_at(deadline, moved).await, Ok(Ok(_))) {
+                    if !matches!(
+                        switchy_async::time::timeout_at(deadline, moved).await,
+                        Ok(Ok(_))
+                    ) {
                         break Err("timed out waiting for initial quorum authority".to_string());
                     }
                 }
@@ -1202,24 +1205,26 @@ fn is_cluster_lifecycle_service(context: &NativeServiceContext) -> bool {
             context.request.service.interface_id.as_str(),
             context.request.operation.as_str()
         ),
-        (
-            "cluster-command/v1",
-            "join"
-                | "leave_prepare"
-                | "leave"
-                | "accept_leave"
-                | "enrollment_token_create"
-                | "enrollment_revoke"
-                | "credential_rotate_prepare"
-                | "credential_rotate_accept"
-                | "credential_rotate_commit"
-                | "member_revoke"
-                | "consensus_reconcile"
-                | "consensus_reconcile_members"
-                | "consensus_remove_voter"
-                | "redeem_enrollment"
-                | "init"
-        ) | ("cluster-workspace-command/v1", "create")
+        ("cluster-peer-voter-change/v1", "apply")
+            | (
+                "cluster-command/v1",
+                "join"
+                    | "leave_prepare"
+                    | "leave"
+                    | "accept_leave"
+                    | "enrollment_token_create"
+                    | "enrollment_revoke"
+                    | "credential_rotate_prepare"
+                    | "credential_rotate_accept"
+                    | "credential_rotate_commit"
+                    | "member_revoke"
+                    | "consensus_reconcile"
+                    | "consensus_reconcile_members"
+                    | "consensus_remove_voter"
+                    | "redeem_enrollment"
+                    | "init"
+            )
+            | ("cluster-workspace-command/v1", "create")
             | ("cluster-workspace-state/v1", "list")
             | (
                 "cluster-query/v1",
@@ -1340,7 +1345,7 @@ fn service_peer_authentication_members(
 
 fn reconcile_consensus_members(
     ctx: &NativeServiceContext,
-    req: bmux_cluster_plugin_api::cluster_command::client::ConsensusReconcileMembersRequest,
+    req: &bmux_cluster_plugin_api::cluster_command::client::ConsensusReconcileMembersRequest,
     nodes: &consensus_network::ConsensusNodeRegistry,
     forwarder: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
 ) -> Result<ClusterMemberList, String> {
@@ -1349,26 +1354,110 @@ fn reconcile_consensus_members(
     {
         return Err("membership reconciliation requires an add authorization".into());
     }
-    apply_signed_voter_transition(ctx, &req.authorization, req.members, nodes, forwarder)
+    apply_signed_voter_transition(ctx, &req.authorization, &req.members, nodes, forwarder)
 }
 
+/// Applies a signed voter transition where Raft requires it: at the leader.
+///
+/// This node applies it when it leads. Otherwise it forwards the transition to
+/// the leader it knows (`cluster-peer-voter-change`, which never forwards
+/// again) as `forwarder`; when it knows none, or the leader it forwarded to no
+/// longer leads, it waits for the next leader and tries again. A transition
+/// refused for want of a leader was not proposed, so trying again is safe.
 fn apply_signed_voter_transition(
     ctx: &NativeServiceContext,
     authorization: &bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
-    proposed: Vec<ClusterMember>,
+    proposed: &[ClusterMember],
     nodes: &consensus_network::ConsensusNodeRegistry,
     forwarder: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
 ) -> Result<ClusterMemberList, String> {
+    use bmux_cluster_plugin_api::cluster_types::ControlServiceError;
     let identity = load_or_create_node_identity(ctx)?;
     let node = nodes
         .clone()
         .active(*identity.node_id())
         .map_err(|error| format!("consensus transition unavailable: {error:?}"))?;
     let handle = tokio::runtime::Handle::try_current().map_err(|error| error.to_string())?;
-    tokio::task::block_in_place(|| {
-        handle.block_on(node.apply_voter_transition(authorization, proposed))
-    })?;
-    authoritative_members_via(ctx, nodes, forwarder)
+    let deadline = switchy_async::time::Instant::now() + consensus_runtime::QUORUM_WAIT;
+    loop {
+        let seen = node.status();
+        let refused = match tokio::task::block_in_place(|| {
+            handle.block_on(node.apply_voter_transition(authorization, proposed.to_vec()))
+        }) {
+            Ok(_) => return authoritative_members_via(ctx, nodes, forwarder),
+            Err(consensus_runtime::VoterTransitionError::Failed(reason)) => return Err(reason),
+            Err(consensus_runtime::VoterTransitionError::NotLeader(not_leader)) => not_leader,
+        };
+        if let (Some(endpoint), Some(forwarder)) = (refused.leader_endpoint.as_deref(), forwarder) {
+            let mut leader = endpoint::EndpointDispatchClient::for_membership_transition(
+                forwarder.as_ref(),
+                endpoint,
+            );
+            let leader_answer = tokio::task::block_in_place(|| {
+                handle.block_on(
+                    bmux_cluster_plugin_api::cluster_peer_voter_change::client::apply(
+                        &mut leader,
+                        proposed.to_vec(),
+                        authorization.clone(),
+                    ),
+                )
+            })
+            .map_err(|error| {
+                format!("forwarding the voter change to the leader failed: {error}")
+            })?;
+            match leader_answer {
+                // Membership is read here: a leader that removed itself no
+                // longer hears who leads next.
+                Ok(_) => return authoritative_members_via(ctx, nodes, Some(forwarder)),
+                // That node stopped leading before it applied the change.
+                Err(ControlServiceError::NotLeader { .. }) => {}
+                Err(error) => {
+                    return Err(format!("the leader refused the voter change: {error:?}"));
+                }
+            }
+        }
+        if !tokio::task::block_in_place(|| handle.block_on(node.await_new_leader(&seen, deadline)))
+        {
+            return Err(refused.to_string());
+        }
+    }
+}
+
+/// `cluster-peer-voter-change` `apply`: a member forwarded a signed voter change
+/// to this node as its leader. Applied here or refused as `NotLeader`; never
+/// forwarded again.
+fn apply_forwarded_voter_transition(
+    ctx: &NativeServiceContext,
+    req: bmux_cluster_plugin_api::cluster_peer_voter_change::client::ApplyRequest,
+    nodes: &consensus_network::ConsensusNodeRegistry,
+) -> Result<
+    bmux_cluster_plugin_api::cluster_types::VoterChangeAck,
+    bmux_cluster_plugin_api::cluster_types::ControlServiceError,
+> {
+    use bmux_cluster_plugin_api::cluster_types::ControlServiceError;
+    let internal = |reason: String| ControlServiceError::Internal { reason };
+    let identity = load_or_create_node_identity(ctx).map_err(internal)?;
+    let node = nodes
+        .clone()
+        .active(*identity.node_id())
+        .map_err(|error| internal(format!("consensus transition unavailable: {error:?}")))?;
+    let handle =
+        tokio::runtime::Handle::try_current().map_err(|error| internal(error.to_string()))?;
+    match tokio::task::block_in_place(|| {
+        handle.block_on(node.apply_voter_transition(&req.authorization, req.members))
+    }) {
+        Ok(applied) => Ok(bmux_cluster_plugin_api::cluster_types::VoterChangeAck {
+            leader_removed_itself: applied
+                == consensus_runtime::VoterTransitionApplied::LeaderRemovedItself,
+        }),
+        Err(consensus_runtime::VoterTransitionError::NotLeader(not_leader)) => {
+            Err(ControlServiceError::NotLeader {
+                leader_node_id: not_leader.leader_id.map(|id| id.to_string()),
+                leader_endpoint: not_leader.leader_endpoint,
+            })
+        }
+        Err(consensus_runtime::VoterTransitionError::Failed(reason)) => Err(internal(reason)),
+    }
 }
 
 fn remove_consensus_voter(
@@ -1386,7 +1475,7 @@ fn remove_consensus_voter(
     let membership = authoritative_members_via(ctx, nodes, activation_caller)?;
     let proposed =
         consensus_membership::removal_plan(&membership.members, &req.authorization.target_node_id)?;
-    apply_signed_voter_transition(ctx, &req.authorization, proposed, nodes, activation_caller)
+    apply_signed_voter_transition(ctx, &req.authorization, &proposed, nodes, activation_caller)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1551,8 +1640,11 @@ fn invoke_cluster_lifecycle_service(
         },
         "cluster-command/v1", "consensus_reconcile_members" => |req: bmux_cluster_plugin_api::cluster_command::client::ConsensusReconcileMembersRequest, ctx| {
             // A peer asks over its remote stream.
-            reconcile_consensus_members(ctx, req, nodes, activation_caller)
+            reconcile_consensus_members(ctx, &req, nodes, activation_caller)
                 .map_err(|error| ServiceResponse::error("consensus_reconcile_failed", error))
+        },
+        "cluster-peer-voter-change/v1", "apply" => |req: bmux_cluster_plugin_api::cluster_peer_voter_change::client::ApplyRequest, ctx| {
+            Ok::<_, ServiceResponse>(apply_forwarded_voter_transition(ctx, req, nodes))
         },
         "cluster-command/v1", "consensus_remove_voter" => |req: bmux_cluster_plugin_api::cluster_command::client::ConsensusRemoveVoterRequest, ctx| {
             remove_consensus_voter(ctx, &req, nodes, activation_caller)
@@ -3678,7 +3770,7 @@ mod tests {
     #[test]
     fn remote_protocols_are_exact_proof_protocols_with_remote_classes() {
         let operations = admission::remote_protocol_operations();
-        assert_eq!(operations.len(), 21);
+        assert_eq!(operations.len(), 22);
         let declarations = plugin_definition().declarations().unwrap().services;
         for (kind, capability, interface, operation) in operations {
             assert!(admission::remote_protocol(

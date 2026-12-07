@@ -599,6 +599,13 @@ interface cluster-types {
         remove,
     }
 
+    // A forwarded voter change the leader applied. A leader that removed itself
+    // stepped down once the change committed (`leader_removed_itself`), so the
+    // forwarding member reads the membership from the next leader.
+    record voter-change-ack {
+        leader_removed_itself: bool,
+    }
+
     record consensus-voter-change-authorization {
         protocol_version: u16,
         membership_epoch: string,
@@ -1168,6 +1175,18 @@ interface cluster-peer-mutate {
     command mutate(request: cluster-types.raft-rpc-request) -> result<cluster-types.control-response, cluster-types.control-service-error>;
 }
 
+// A signed voter change (a join's promotion, a voter's removal) a member
+// forwards to the current leader, where Raft membership changes must be
+// proposed. The voter-change authorization is the proof. The leader applies it
+// and never forwards it again: when it no longer leads it answers `not-leader`,
+// and the forwarding member retries once it learns of the next leader.
+@capability(CLUSTER_WRITE)
+@interface-version(1)
+@access(manage)
+interface cluster-peer-voter-change {
+    command apply(members: list<cluster-types.cluster-member>, authorization: cluster-types.consensus-voter-change-authorization) -> result<cluster-types.voter-change-ack, cluster-types.control-service-error>;
+}
+
 interface cluster-workspace-types {
     record workspace-launch {
         // Member to run the first pane on: its endpoint (node name) or node id.
@@ -1229,6 +1248,7 @@ interface cluster-connection-events {
 world cluster {
     provide cluster-peer-read;
     provide cluster-peer-mutate;
+    provide cluster-peer-voter-change;
     provide cluster-workspace-command;
     provide cluster-workspace-state;
     provide cluster-consensus-rpc@1;

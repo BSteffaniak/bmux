@@ -39,22 +39,73 @@ use std::time::Duration;
 #[cfg(all(test, unix))]
 pub(crate) mod tests;
 
-/// A quorum confirmation that has not completed by now reports quorum loss.
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
-/// A proposal that has not applied by now has an unknown outcome.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
-/// One membership step (learner admission or promotion) must finish by now.
-const MEMBERSHIP_STEP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bounded wait for in-flight calls before durable ownership is released.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the peer credential view is reconciled with local membership.
 const MEMBER_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
-/// How long a control request that found no leader waits for an election.
+/// How long a consensus request waits on a cluster that makes no progress.
 ///
-/// An election with a quorum ends on its own, however long a loaded machine
-/// stretches it; this bounds only a cluster that lost its quorum, where no
-/// leader ever comes.
-pub const LEADER_ELECTION_WAIT: Duration = Duration::from_secs(30);
+/// Reads, writes, membership steps and waits for a leader end on their own
+/// while the cluster has a quorum, however long a loaded machine stretches
+/// them: each waits on the engine's status, and its wait restarts whenever the
+/// commit, the applied position or the leader moves. Only a cluster that lost
+/// its quorum, where nothing ever moves, reaches this bound.
+pub const QUORUM_WAIT: Duration = Duration::from_secs(30);
+
+/// A request's view of cluster progress: the status it last saw, and when it
+/// gives up if nothing moves (see [`QUORUM_WAIT`]).
+struct Progress {
+    seen: Status,
+    deadline: switchy_async::time::Instant,
+}
+
+impl Progress {
+    fn new(node: &ConsensusNode) -> Self {
+        Self {
+            seen: node.status(),
+            deadline: switchy_async::time::Instant::now() + QUORUM_WAIT,
+        }
+    }
+
+    /// Take `now` into account: a commit, an apply or a newly known leader
+    /// restarts the wait. A term alone does not (an election that cannot win
+    /// raises it forever).
+    fn observe(&mut self, now: Status) {
+        if now.commit != self.seen.commit
+            || now.applied != self.seen.applied
+            || (now.leader.is_some() && now.leader != self.seen.leader)
+        {
+            self.deadline = switchy_async::time::Instant::now() + QUORUM_WAIT;
+        }
+        self.seen = now;
+    }
+}
+
+/// A signed voter transition this node applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoterTransitionApplied {
+    Applied,
+    /// This leader removed itself: it stepped down once the change committed,
+    /// and the next leader serves membership.
+    LeaderRemovedItself,
+}
+
+/// Why a signed voter transition was not applied.
+#[derive(Debug)]
+pub enum VoterTransitionError {
+    /// This node does not lead; nothing was proposed.
+    NotLeader(NotLeader),
+    Failed(String),
+}
+
+impl std::fmt::Display for VoterTransitionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotLeader(not_leader) => not_leader.fmt(formatter),
+            Self::Failed(reason) => formatter.write_str(reason),
+        }
+    }
+}
 
 /// The owned store file, under the node's state directory. Its name and
 /// directory identify the owned durable format; nothing else is selected.
@@ -849,12 +900,46 @@ impl ConsensusNode {
     /// the next leader after an election that was under way, or after the one
     /// `seen` named lost its term. Returns `false` at `deadline` or once the
     /// node stops.
-    pub async fn await_new_leader(&self, seen: &Status, deadline: tokio::time::Instant) -> bool {
+    pub async fn await_new_leader(
+        &self,
+        seen: &Status,
+        deadline: switchy_async::time::Instant,
+    ) -> bool {
         let mut status = self.status_watch();
         let elected = status.wait_for(|now| {
             now.leader.is_some() && (now.leader != seen.leader || now.term != seen.term)
         });
-        matches!(tokio::time::timeout_at(deadline, elected).await, Ok(Ok(_)))
+        matches!(
+            switchy_async::time::timeout_at(deadline, elected).await,
+            Ok(Ok(_))
+        )
+    }
+
+    /// Runs `work` while the cluster makes progress (see [`Progress`]): `None`
+    /// once nothing has moved for [`QUORUM_WAIT`].
+    async fn while_progressing<T>(
+        &self,
+        work: impl std::future::Future<Output = T>,
+        progress: &mut Progress,
+    ) -> Option<T> {
+        let mut status = self.status_watch();
+        let now = status.borrow_and_update().clone();
+        progress.observe(now);
+        let mut work = std::pin::pin!(work);
+        loop {
+            switchy_async::select! {
+                output = &mut work => return Some(output),
+                changed = status.changed() => {
+                    if changed.is_err() {
+                        // The engine stopped: the work ends with it.
+                        return Some(work.await);
+                    }
+                    let now = status.borrow_and_update().clone();
+                    progress.observe(now);
+                }
+                () = switchy_async::time::sleep_until(progress.deadline) => return None,
+            }
+        }
     }
 
     #[must_use]
@@ -996,42 +1081,53 @@ impl ConsensusNode {
         let driver = self
             .driver()
             .map_err(|error| ConsensusReadError::Fatal(error.to_string()))?;
-        let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
+        let unconfirmed = || {
+            ConsensusReadError::QuorumUnavailable(
+                "quorum did not confirm leadership while the cluster made no progress".into(),
+            )
+        };
+        let mut progress = Progress::new(self);
         loop {
             let seen = self.status();
-            match tokio::time::timeout_at(deadline, driver.read()).await {
-                Err(_) => {
-                    return Err(ConsensusReadError::QuorumUnavailable(
-                        "quorum did not confirm leadership before the deadline".into(),
-                    ));
-                }
-                Ok(Ok(view)) => return Ok(view),
+            match self.while_progressing(driver.read(), &mut progress).await {
+                None => return Err(unconfirmed()),
+                Some(Ok(view)) => return Ok(view),
                 // A new leader serves reads once its term's first entry commits,
                 // normally within one replication round: read again once the
                 // commit (or the term) moves.
-                Ok(Err(ClientError::Rejected(Rejection::LeaderNotReady)))
-                    if tokio::time::Instant::now() < deadline =>
-                {
+                Some(Err(ClientError::Rejected(Rejection::LeaderNotReady))) => {
                     let mut status = self.status_watch();
-                    let moved =
-                        status.wait_for(|now| now.commit != seen.commit || now.term != seen.term);
-                    let _ = tokio::time::timeout_at(deadline, moved).await;
+                    // Not the watch's borrow: it must not outlive the wait.
+                    let moved = async {
+                        status
+                            .wait_for(|now| now.commit != seen.commit || now.term != seen.term)
+                            .await
+                            .map(|_| ())
+                    };
+                    if self.while_progressing(moved, &mut progress).await.is_none() {
+                        return Err(unconfirmed());
+                    }
                 }
-                Ok(Err(error)) => return Err(self.read_error(error)),
+                Some(Err(error)) => return Err(self.read_error(error)),
             }
         }
     }
 
     async fn propose(&self, bytes: Vec<u8>) -> Result<Vec<u8>, ConsensusWriteError> {
         let driver = self.driver()?;
-        match tokio::time::timeout(WRITE_TIMEOUT, driver.propose(bytes)).await {
-            Err(_) => Err(ConsensusWriteError::QuorumUnavailable(
-                "the proposal did not apply before the deadline; its outcome is unknown, retry \
-                 the same CommandId"
+        // A proposal resolves once it applies, or once another entry takes its
+        // slot: either needs only a cluster that makes progress.
+        match self
+            .while_progressing(driver.propose(bytes), &mut Progress::new(self))
+            .await
+        {
+            None => Err(ConsensusWriteError::QuorumUnavailable(
+                "the proposal did not apply while the cluster made no progress; its outcome is \
+                 unknown, retry the same CommandId"
                     .into(),
             )),
-            Ok(Ok(response)) => Ok(response),
-            Ok(Err(error)) => Err(self.write_error(error)),
+            Some(Ok(response)) => Ok(response),
+            Some(Err(error)) => Err(self.write_error(error)),
         }
     }
 
@@ -1136,25 +1232,36 @@ impl ConsensusNode {
         target: Membership,
         admission_term: u64,
     ) -> Result<(), ConsensusWriteError> {
-        let deadline = tokio::time::Instant::now() + MEMBERSHIP_STEP_TIMEOUT;
+        let mut progress = Progress::new(self);
+        let stalled = |what: &str| {
+            ConsensusWriteError::QuorumUnavailable(format!(
+                "membership change was not {what} while the cluster made no progress"
+            ))
+        };
         let driver = self.driver()?;
         let proposed = loop {
             validate_admission_term(admission_term, self.current_term())?;
-            let attempt =
-                tokio::time::timeout_at(deadline, driver.change_membership(target.clone())).await;
+            let attempt = self
+                .while_progressing(driver.change_membership(target.clone()), &mut progress)
+                .await
+                .ok_or_else(|| stalled("accepted"))?;
             match attempt {
-                Err(_) => {
-                    return Err(ConsensusWriteError::QuorumUnavailable(
-                        "membership change was not accepted before the deadline".into(),
-                    ));
-                }
-                Ok(Ok(identity)) => break identity,
-                Ok(Err(ClientError::Rejected(
+                Ok(identity) => break identity,
+                // Try again on the engine's next step (a learner catches up
+                // through appends and heartbeats).
+                Err(ClientError::Rejected(
                     Rejection::LearnerNotCaughtUp(_) | Rejection::MembershipChangeInProgress,
-                ))) if tokio::time::Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                )) => {
+                    let mut status = self.status_watch();
+                    status.mark_unchanged();
+                    self.while_progressing(status.changed(), &mut progress)
+                        .await
+                        .ok_or_else(|| stalled("accepted"))?
+                        .map_err(|_| {
+                            ConsensusWriteError::Fatal("consensus engine stopped".into())
+                        })?;
                 }
-                Ok(Err(error)) => return Err(self.write_error(error)),
+                Err(error) => return Err(self.write_error(error)),
             }
         };
         let wanted = target.configurations()[0].clone();
@@ -1168,19 +1275,9 @@ impl ConsensusNode {
                 return Ok(());
             }
             validate_admission_term(admission_term, self.current_term())?;
-            if tokio::time::timeout_at(deadline, async {
-                tokio::select! {
-                    () = notified => {}
-                    () = tokio::time::sleep(Duration::from_millis(50)) => {}
-                }
-            })
-            .await
-            .is_err()
-            {
-                return Err(ConsensusWriteError::QuorumUnavailable(
-                    "membership change did not commit before the deadline".into(),
-                ));
-            }
+            self.while_progressing(notified, &mut progress)
+                .await
+                .ok_or_else(|| stalled("committed"))?;
         }
     }
 
@@ -1191,28 +1288,35 @@ impl ConsensusNode {
         &self,
         authorization: &bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
         proposed: Vec<bmux_cluster_plugin_api::cluster_types::ClusterMember>,
-    ) -> Result<(), String> {
+    ) -> Result<VoterTransitionApplied, VoterTransitionError> {
+        let failed = |reason: String| VoterTransitionError::Failed(reason);
         let _submission = self.inner.membership_submission.lock().await;
-        let view = self
-            .confirmed_view()
-            .await
-            .map_err(|error| error.to_string())?;
+        let view = self.confirmed_view().await.map_err(|error| match error {
+            ConsensusReadError::NotLeader(not_leader) => {
+                VoterTransitionError::NotLeader(not_leader)
+            }
+            error => failed(error.to_string()),
+        })?;
         let expected_term = self.current_term();
         let committed = view
             .membership
             .as_ref()
-            .ok_or("committed membership is unavailable")?;
+            .ok_or_else(|| failed("committed membership is unavailable".into()))?;
         let [voters] = committed.membership.configurations() else {
-            return Err("a membership transition is already in progress".into());
+            return Err(failed(
+                "a membership transition is already in progress".into(),
+            ));
         };
         if !voters
             .iter()
             .any(|id| id.to_string() == authorization.actor_node_id)
         {
-            return Err("voter-change signer is not a current committed voter".into());
+            return Err(failed(
+                "voter-change signer is not a current committed voter".into(),
+            ));
         }
-        let epoch =
-            membership_epoch(committed).ok_or("committed membership epoch is unavailable")?;
+        let epoch = membership_epoch(committed)
+            .ok_or_else(|| failed("committed membership epoch is unavailable".into()))?;
         let current = view.state.members.values().cloned().collect::<Vec<_>>();
         crate::consensus_membership::verify_voter_change_authorization(
             authorization,
@@ -1220,7 +1324,8 @@ impl ConsensusNode {
             &epoch,
             &current,
             &proposed,
-        )?;
+        )
+        .map_err(failed)?;
         if authorization.current_members_digest == authorization.proposed_members_digest {
             // Successful join retry: quorum and signature were checked above.
             // A metadata entry alone is insufficient evidence of promotion.
@@ -1228,26 +1333,51 @@ impl ConsensusNode {
                 .iter()
                 .any(|id| id.to_string() == authorization.target_node_id)
             {
-                return Err("acknowledged target is not a committed voter".into());
+                return Err(failed(
+                    "acknowledged target is not a committed voter".into(),
+                ));
             }
-            return Ok(());
+            return Ok(VoterTransitionApplied::Applied);
         }
-        let plan =
-            crate::consensus_membership::validate_membership_transition(&current, &proposed)?;
+        let plan = crate::consensus_membership::validate_membership_transition(&current, &proposed)
+            .map_err(failed)?;
         crate::consensus_membership::preflight_publication(
             view.state.clone(),
             &authorization.actor_node_id,
             &proposed,
-        )?;
+        )
+        .map_err(failed)?;
+        let removes_self = !plan.voters.contains_key(&self.inner.node_id);
         self.change_voters_locked(plan.voters, Some(expected_term))
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| match error {
+                // Refused before anything was proposed: the caller may retry
+                // at the leader.
+                ConsensusWriteError::NotLeader(not_leader) => {
+                    VoterTransitionError::NotLeader(not_leader)
+                }
+                error => failed(error.to_string()),
+            })?;
+        if removes_self {
+            // A leader that removes itself steps down once the final
+            // configuration commits (Raft's leader removal), so it can no
+            // longer publish. The departing record is committed by the step
+            // that follows a removal, which repeats it exactly (`accept_leave`
+            // for a leave, `member_revoke` for a revocation) at the next leader.
+            switchy_log::info!(
+                node_id = %self.inner.node_id,
+                "this leader removed itself from the voters; the next leader publishes its record"
+            );
+            return Ok(VoterTransitionApplied::LeaderRemovedItself);
+        }
         crate::consensus_membership::publish_members_locked(
             self.clone(),
             &authorization.actor_node_id,
             proposed,
         )
         .await
+        .map_err(failed)?;
+        Ok(VoterTransitionApplied::Applied)
     }
 
     /// Executes a generated control mutation and returns its typed response.
