@@ -1143,6 +1143,42 @@ async fn deletion_moves_attachments_that_showed_the_tab_within_their_own_views()
     );
 }
 
+#[switchy_async::test]
+async fn a_refresh_before_the_deletion_is_reconciled_keeps_the_deleted_tab_shown() {
+    let fixture = Fixture::new(3);
+    fixture.host.attach(client(1), Some(principal(1)), tab(2));
+    fixture.refresh().await;
+
+    // The contexts plugin removed t2 and silently reselected t1 for the
+    // client; a refresh runs before the tabs plugin reconciles the deletion.
+    // The binding still says the client shows t2, so the deletion moves it to
+    // its view's neighbour, not to the contexts plugin's choice.
+    fixture.remove_tab(tab(2));
+    fixture.host.select(client(1), tab(1));
+    fixture.refresh().await;
+    let failures = fixture
+        .attachments
+        .reconcile_deleted(&fixture.env(&fixture.storage), tab(2))
+        .await;
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(fixture.host.take_moved(), [(client(1), Some(tab(3)))]);
+
+    // Once pruned from the view, the binding follows the selection again.
+    fixture.repo().prune_deleted_context(tab(2)).unwrap();
+    fixture.host.select(client(1), tab(1));
+    fixture.refresh().await;
+    let view = fixture.repo().default_view(owner(1)).unwrap();
+    assert_eq!(
+        fixture
+            .attachments
+            .binding(client(1))
+            .unwrap()
+            .unwrap()
+            .selected_member,
+        Some(fixture.member(owner(1), view.view_id, tab(1)))
+    );
+}
+
 /// The latest projection published to `client` in `published`.
 fn latest(published: &[(Uuid, PersonalViewProjection)], client: Uuid) -> PersonalViewProjection {
     published

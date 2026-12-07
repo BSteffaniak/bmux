@@ -291,6 +291,28 @@ fn selected_member_of(
         .map(|member| member.member_id)
 }
 
+/// The member an attachment shows after reading its selection: `found`
+/// (from its current selection), unless the member it showed, `shown`, still
+/// references a tab of `view` that is no longer live. That tab was deleted and
+/// its deletion not yet reconciled: the attachment still shows it, whatever
+/// replacement the contexts plugin chose meanwhile, and
+/// [`Attachments::reconcile_deleted`] moves it to the view's neighbour. Once
+/// the deleted tab is pruned from the view, `found` applies again.
+fn shown_member(
+    view: &PersonalView,
+    is_live: impl Fn(Uuid) -> bool,
+    shown: Option<Uuid>,
+    found: Option<Uuid>,
+) -> Option<Uuid> {
+    let deleted = shown.is_some_and(|shown| {
+        view.workspaces
+            .iter()
+            .flat_map(|arrangement| &arrangement.members)
+            .any(|member| member.member_id == shown && !is_live(member.context_id))
+    });
+    if deleted { shown } else { found }
+}
+
 /// Build one attachment's projection of `view`. Members whose tab is not live,
 /// or no longer in the arrangement's workspace, are omitted (absent and
 /// dangling references are retained in the view, never shown).
@@ -490,7 +512,9 @@ impl Attachments {
             .and_then(|id| contexts.iter().find(|context| context.id == id))
             .map_or_else(Uuid::nil, workspace_of);
         let member = selected_member_of(&view, workspace, selected);
+        let is_live = |tab: Uuid| contexts.iter().any(|context| context.id == tab);
         let binding = self.commit(client, &binding, |current| {
+            let member = shown_member(&view, is_live, current.selected_member, member);
             current.update(view.view_id, member);
         })?;
         Ok((client, binding))
@@ -771,7 +795,12 @@ impl Attachments {
         {
             view = Self::initialize(env, binding.owner, view, active_workspace).await?;
         }
-        let member = selected_member_of(&view, active_workspace, selected);
+        let member = shown_member(
+            &view,
+            |tab| live.contains_key(&tab),
+            binding.selected_member,
+            selected_member_of(&view, active_workspace, selected),
+        );
         let mut updated = binding.clone();
         updated.update(view.view_id, member);
         let payload = encode(&project(
@@ -1227,7 +1256,18 @@ impl Attachments {
                 failures.push(format!(
                     "moving {client} off deleted tab {deleted}: {reason}"
                 ));
+                continue;
             }
+            // The deletion is reconciled for this attachment: it shows the
+            // neighbour (or nothing) now.
+            let shown = displacement
+                .neighbour
+                .and_then(|tab| selected_member_of(&view, workspace, Some(tab)));
+            self.with_binding(client, |current| {
+                if current.view_id == binding.view_id && current.selected_member == Some(member) {
+                    current.update(current.view_id, shown);
+                }
+            });
         }
         self.schedule();
         failures
