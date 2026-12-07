@@ -146,7 +146,6 @@ pub(super) async fn close_retired_console<T: Send + 'static>(console: T) -> bmux
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
     use switchy_thread::sync::mpsc;
 
     struct ReplyWriter(mpsc::SyncSender<Vec<u8>>);
@@ -171,7 +170,7 @@ mod tests {
                 2 => {
                     let reply = self
                         .replies
-                        .recv_timeout(Duration::from_secs(1))
+                        .recv_timeout(bmux_test_support::wait::HANG_GUARD)
                         .map_err(io::Error::other)?;
                     assert_eq!(reply, REPLY);
                     b"program-started\r\n\x1b[6n"
@@ -224,14 +223,16 @@ mod tests {
             fn drop(&mut self) {
                 self.close_started.send(()).unwrap();
                 self.drain_finished
-                    .recv_timeout(Duration::from_secs(1))
+                    .recv_timeout(bmux_test_support::wait::HANG_GUARD)
                     .unwrap();
             }
         }
         let (started, read_close) = mpsc::sync_channel(1);
         let (drained, read_drain) = mpsc::sync_channel(1);
         let reader = switchy_thread::thread::spawn(move || {
-            read_close.recv_timeout(Duration::from_secs(1)).unwrap();
+            read_close
+                .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+                .unwrap();
             // The real read owner, not the close operation, reports drain.
             drained.send(()).unwrap();
         });

@@ -1811,7 +1811,7 @@ mod tests {
         // Parser publication does not need the capture gate or a new raw read.
         execution.commit_projection().unwrap();
         done_rx
-            .recv_timeout(std::time::Duration::from_secs(1))
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
             .unwrap();
         thread.join().unwrap();
     }
@@ -2150,7 +2150,7 @@ mod tests {
         });
         drop(caller);
         owner.block_on(async {
-            switchy_async::time::timeout(std::time::Duration::from_secs(2), receiver)
+            switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, receiver)
                 .await
                 .unwrap()
                 .unwrap();

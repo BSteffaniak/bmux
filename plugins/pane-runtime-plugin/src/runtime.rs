@@ -15405,7 +15405,7 @@ mod tests {
                 exited,
             })
             .unwrap();
-        let event = switchy_async::time::timeout(Duration::from_secs(1), async {
+        let event = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 let event = events.recv().await.unwrap();
                 if matches!(&*event, PaneEvent::Exited { session_id: sid, pane_id: pid, .. }
@@ -15535,7 +15535,7 @@ mod tests {
             pane.input_tx
                 .send(PaneRuntimeCommand::Input(b"printf DIRECT_INPUT\n".to_vec()))
                 .unwrap();
-            switchy_async::time::timeout(Duration::from_secs(5), async {
+            switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
                 while execution.output_watermark.load(Ordering::SeqCst) < 12 {
                     switchy_async::time::sleep(Duration::from_millis(10)).await;
                 }
@@ -15546,7 +15546,7 @@ mod tests {
             assert!(!pane.exited.load(Ordering::SeqCst));
             let removed = manager.remove_runtime(session_id).unwrap();
             switchy_async::time::timeout(
-                Duration::from_secs(5),
+                bmux_test_support::wait::HANG_GUARD,
                 shutdown_runtime_handle(host, removed),
             )
             .await
@@ -15598,15 +15598,18 @@ mod tests {
                 .execution,
         );
         let _cleanup = ExecutionTestCleanup(Arc::clone(&execution));
-        switchy_async::time::timeout(Duration::from_secs(5), prepared.wait_until_ready())
-            .await
-            .expect("ConPTY cursor negotiation must not block program startup")
-            .unwrap();
+        switchy_async::time::timeout(
+            bmux_test_support::wait::HANG_GUARD,
+            prepared.wait_until_ready(),
+        )
+        .await
+        .expect("ConPTY cursor negotiation must not block program startup")
+        .unwrap();
         manager
             .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
-        switchy_async::time::timeout(Duration::from_secs(5), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !execution.output_drained.load(Ordering::SeqCst)
                 || !pane.exited.load(Ordering::SeqCst)
                 || !execution.terminal_owner_retired.load(Ordering::SeqCst)
@@ -15678,7 +15681,7 @@ mod tests {
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
         let _cleanup = ExecutionTestCleanup(Arc::clone(&pane.execution));
-        switchy_async::time::timeout(Duration::from_secs(5), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !pane.execution.output_drained.load(Ordering::SeqCst)
                 || !pane.exited.load(Ordering::SeqCst)
             {
@@ -15743,7 +15746,7 @@ mod tests {
             let foreground = Arc::clone(&foreground);
             async move {
                 let started = Instant::now();
-                switchy_async::time::timeout(Duration::from_secs(10), async {
+                switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
                     while !done(&foreground.current().1) {
                         switchy_async::time::sleep(Duration::from_millis(5)).await;
                     }
@@ -15819,7 +15822,7 @@ mod tests {
             .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
-        switchy_async::time::timeout(Duration::from_secs(5), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while pane.cleanup.borrow().is_none() {
                 switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
@@ -15885,7 +15888,7 @@ mod tests {
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
         assert!(execution.session.lock().unwrap().is_some());
-        let drained = switchy_async::time::timeout(Duration::from_secs(5), async {
+        let drained = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !execution.output_drained.load(Ordering::SeqCst)
                 || !pane.exited.load(Ordering::SeqCst)
             {
@@ -15907,7 +15910,7 @@ mod tests {
         );
         assert_eq!(execution.outcome.lock().unwrap().0, Some(0));
         assert!(!execution.group_kill_issued.load(Ordering::SeqCst));
-        switchy_async::time::timeout(Duration::from_secs(5), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while pane.cleanup.borrow().is_none() {
                 switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
@@ -15963,7 +15966,7 @@ mod tests {
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
         assert!(execution.session.lock().unwrap().is_some());
-        let drained = switchy_async::time::timeout(Duration::from_secs(5), async {
+        let drained = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while execution.output_watermark.load(Ordering::SeqCst) != 40 * 8192 + 4
                 || !pane.exited.load(Ordering::SeqCst)
             {
@@ -15987,7 +15990,7 @@ mod tests {
         // Conventional owner retirement must yield natural EOF without Sweep.
         // Completion is the reader watermark, never target exit or tcdrain.
         assert!(!execution.group_kill_issued.load(Ordering::SeqCst));
-        switchy_async::time::timeout(Duration::from_secs(5), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !execution.output_drained.load(Ordering::SeqCst)
                 || pane.cleanup.borrow().is_none()
             {
@@ -16002,7 +16005,7 @@ mod tests {
         );
         assert_eq!(execution.outcome.lock().unwrap().0, Some(0));
         assert!(pane.cleanup.borrow().as_ref().unwrap().is_ok());
-        switchy_async::time::timeout(Duration::from_secs(5), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while pane.cleanup.borrow().is_none() {
                 switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
@@ -16145,7 +16148,7 @@ exit 7"#
             .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
-        switchy_async::time::timeout(Duration::from_secs(5), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !pane.exited.load(Ordering::SeqCst) {
                 switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
@@ -16174,7 +16177,7 @@ exit 7"#
         };
         // Retiring the exact owner must not depend on a descendant closing the
         // PTY. Neither retirement nor session end is a capture EOF receipt.
-        switchy_async::time::timeout(Duration::from_secs(5), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !pane.execution.terminal_owner_retired.load(Ordering::SeqCst) {
                 switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
@@ -16198,7 +16201,7 @@ exit 7"#
         );
         assert_eq!(process_start_identity_for_pid(descendant), Some(identity));
         std::fs::write(witness.path().join("probe"), b"").unwrap();
-        switchy_async::time::timeout(Duration::from_secs(5), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !witness.path().join("late-result").exists() {
                 switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
@@ -16224,7 +16227,7 @@ exit 7"#
         );
         assert_eq!(process_start_identity_for_pid(descendant), Some(identity));
         std::fs::write(witness.path().join("release"), b"").unwrap();
-        switchy_async::time::timeout(Duration::from_secs(5), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !witness.path().join("released").exists()
                 || !matches!(&*pane.cleanup.borrow(), Some(Ok(())))
             {
@@ -16307,7 +16310,7 @@ exit 7"#
             .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
-        switchy_async::time::timeout(Duration::from_secs(5), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while pane.cleanup.borrow().is_none() {
                 switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
@@ -18631,7 +18634,7 @@ exit 7"#
             });
         }
         switchy_async::time::timeout(
-            Duration::from_secs(2),
+            bmux_test_support::wait::HANG_GUARD,
             shutdown_removed_runtimes(host, removed),
         )
         .await
@@ -18656,7 +18659,7 @@ exit 7"#
         old.abort();
         let _ = old.await;
         let error = switchy_async::time::timeout(
-            Duration::from_secs(2),
+            bmux_test_support::wait::HANG_GUARD,
             shutdown_panes_result(host, vec![pane]),
         )
         .await
@@ -18668,7 +18671,7 @@ exit 7"#
             "cleanup owner dropped before reaper settled"
         );
         finish.send(()).unwrap();
-        switchy_async::time::timeout(Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while execution.upgrade().is_some() {
                 switchy_async::task::yield_now().await;
             }
@@ -18738,9 +18741,12 @@ exit 7"#
             let _ = old.await;
             panes.push(pane);
         }
-        switchy_async::time::timeout(Duration::from_secs(2), shutdown_panes(host, panes))
-            .await
-            .expect("serial shutdown deadlocks at the pane barrier");
+        switchy_async::time::timeout(
+            bmux_test_support::wait::HANG_GUARD,
+            shutdown_panes(host, panes),
+        )
+        .await
+        .expect("serial shutdown deadlocks at the pane barrier");
     }
 
     #[switchy_async::test]
@@ -18775,7 +18781,7 @@ exit 7"#
             "cancellation dropped cleanup ownership"
         );
         finish.send(()).unwrap();
-        switchy_async::time::timeout(Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while execution.upgrade().is_some() {
                 switchy_async::task::yield_now().await;
             }
@@ -18859,20 +18865,28 @@ exit 7"#
     fn slow_inspection_probe_is_killed_and_reaped() {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let pidfile = root.path().join("pid");
-        let error = bounded_probe_output(
-            std::process::Command::new("/bin/sh")
-                .args(["-c", "echo $$ > \"$1\"; while :; do :; done", "probe"])
-                .arg(&pidfile),
-            Duration::from_millis(100),
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-        let pid: i32 = std::fs::read_to_string(pidfile)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
+        // On a loaded machine the probe can be killed before the shell has
+        // written its pid; that run proves nothing about reaping, so probe
+        // again until one shell got that far. Each probe must time out.
+        let pid: i32 = loop {
+            let error = bounded_probe_output(
+                std::process::Command::new("/bin/sh")
+                    .args([
+                        "-c",
+                        "echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; while :; do :; done",
+                        "probe",
+                    ])
+                    .arg(&pidfile),
+                Duration::from_millis(100),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+            if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+                break pid.trim().parse().unwrap();
+            }
+            assert!(Instant::now() < deadline, "no probe shell ever started");
+        };
         loop {
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
             // WNOWAIT observes without stealing the retained reaper's child.
@@ -18910,7 +18924,7 @@ exit 7"#
             .spawn()
             .unwrap();
         let group = i32::try_from(child.id()).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         let observed = loop {
             let observed = inspect_process_group_command_and_cwd(Some(group), None, "/bin/zsh");
             if observed
@@ -19305,12 +19319,12 @@ exit 7"#
             "cancelled request".into(),
             &acknowledgement,
         ));
-        switchy_async::time::timeout(Duration::from_secs(3), cleanup.changed())
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, cleanup.changed())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(*cleanup.borrow(), Some(Ok(())));
-        let deadline = switchy_async::time::Instant::now() + Duration::from_secs(3);
+        let deadline = switchy_async::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         while process_start_identity_for_pid(pid) == Some(identity) {
             assert!(
                 switchy_async::time::Instant::now() < deadline,
@@ -19341,7 +19355,7 @@ exit 7"#
         ready.await.unwrap();
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
-        let deadline = switchy_async::time::Instant::now() + Duration::from_secs(3);
+        let deadline = switchy_async::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         while process_start_identity_for_pid(pid) == Some(identity) {
             assert!(
                 switchy_async::time::Instant::now() < deadline,
@@ -19366,7 +19380,7 @@ exit 7"#
         switchy_thread::thread::spawn(move || drop(guard))
             .join()
             .unwrap();
-        let deadline = switchy_async::time::Instant::now() + Duration::from_secs(3);
+        let deadline = switchy_async::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         while process_start_identity_for_pid(pid) == Some(identity) {
             assert!(
                 switchy_async::time::Instant::now() < deadline,
@@ -19421,7 +19435,7 @@ exit 7"#
         );
         assert_eq!(ACTIVE.load(Ordering::SeqCst), 1);
         release.send(()).unwrap();
-        let deadline = switchy_time::Instant::now() + Duration::from_secs(2);
+        let deadline = switchy_time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         while ACTIVE.load(Ordering::SeqCst) != 0 {
             assert!(
                 switchy_time::Instant::now() < deadline,
@@ -21331,7 +21345,7 @@ exit 7"#
             });
             // Resolving the pane clones its grid handle before attempting the
             // grid lock held above, establishing the race without a sleep.
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
             while Arc::strong_count(&grid) == initial_handles && Instant::now() < deadline {
                 switchy_thread::thread::yield_now();
             }
@@ -22407,7 +22421,9 @@ exit 7"#
                 Err(switchy_thread::sync::mpsc::RecvTimeoutError::Timeout)
             ));
             assert_eq!(width_during_output, 10);
-            finished_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            finished_rx
+                .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+                .unwrap();
         });
         assert_eq!(*pane.last_requested_size.lock().unwrap(), (4, 20));
         let grid = pane.terminal_grid.lock().unwrap();
@@ -22440,7 +22456,9 @@ exit 7"#
                 Err(switchy_thread::sync::mpsc::RecvTimeoutError::Timeout)
             ));
             assert_eq!(width_during_capture, 10);
-            finished_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            finished_rx
+                .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+                .unwrap();
         });
         assert_eq!(*pane.last_requested_size.lock().unwrap(), (4, 20));
     }
@@ -24330,7 +24348,7 @@ exit 7"#
         drop(prepared);
         // No spawned child exists in this preparation: the gated startup owner
         // wakes on cancellation. Wait boundedly for actual cleanup ownership.
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
         while !managed_idle::admissions_settled_for_test(host) {
             assert!(
                 Instant::now() < deadline,
@@ -24375,7 +24393,11 @@ exit 7"#
         let thread = switchy_thread::thread::spawn(move || result.send(waiter.wait()).unwrap());
         assert!(receive.try_recv().is_err());
         publication.decide(true);
-        assert!(receive.recv_timeout(Duration::from_secs(2)).unwrap());
+        assert!(
+            receive
+                .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+                .unwrap()
+        );
         thread.join().unwrap();
         publication.decide(false);
         assert!(publication.wait());
@@ -24507,9 +24529,10 @@ exit 7"#
         // leave a blocking reaper hanging during runtime teardown.
         *exited.0.lock().unwrap() = true;
         exited.1.notify_all();
-        let (reason, result) = switchy_async::time::timeout(Duration::from_secs(2), waiter)
-            .await
-            .unwrap();
+        let (reason, result) =
+            switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, waiter)
+                .await
+                .unwrap();
         assert!(still_owned);
         assert_eq!(reason, "injected startup failure");
         assert!(result.is_ok(), "elapsed time alone is not cleanup failure");
@@ -24560,7 +24583,7 @@ exit 7"#
             .cleanup
             .clone();
         drop(prepared);
-        switchy_async::time::timeout(Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 if let Some(result) = cleanup.borrow_and_update().clone() {
                     result.expect("unlaunched resource cleanup must be acknowledged");
@@ -24618,7 +24641,7 @@ exit 7"#
             panic!("dead startup must not transfer ownership");
         };
         assert!(error.to_string().contains("exited before launch"));
-        switchy_async::time::timeout(Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !task.is_finished() {
                 switchy_async::task::yield_now().await;
             }
@@ -24643,7 +24666,7 @@ exit 7"#
             runtime: Some(runtime),
             launch: None,
         });
-        switchy_async::time::timeout(Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while finished.iter().any(|task| !task.is_finished()) {
                 switchy_async::task::yield_now().await;
             }
@@ -24679,7 +24702,7 @@ exit 7"#
         switchy_async::task::yield_now().await;
         assert!(!marker.exists());
         drop(prepared);
-        switchy_async::time::timeout(Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while tasks.iter().any(|task| !task.is_finished()) {
                 switchy_async::task::yield_now().await;
             }
@@ -24947,7 +24970,8 @@ exit 7"#
                     // validation; it must not re-enter the manager.
                     assert!(adapter.inner.try_lock().is_err());
                     assert!(adapter.pane_input_index.read().unwrap().is_empty());
-                    let deadline = switchy_time::Instant::now() + Duration::from_secs(5);
+                    let deadline =
+                        switchy_time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
                     while !ready.exists() && switchy_time::Instant::now() < deadline {
                         switchy_thread::thread::sleep(Duration::from_millis(5));
                     }
@@ -25057,7 +25081,7 @@ exit 7"#
             .remove_runtime(session)
             .unwrap();
         switchy_async::time::timeout(
-            Duration::from_secs(5),
+            bmux_test_support::wait::HANG_GUARD,
             shutdown_runtime_handle(&host, removed),
         )
         .await
@@ -25070,7 +25094,7 @@ exit 7"#
         directory: &Path,
     ) -> Result<std::path::PathBuf> {
         let mut startup = pane.startup.clone();
-        switchy_async::time::timeout(Duration::from_secs(5), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 if let Some(result) = startup.borrow_and_update().clone() {
                     break result.map_err(bmux_error::Error::msg);
@@ -25087,7 +25111,7 @@ exit 7"#
         pane.input_tx
             .send(PaneRuntimeCommand::Input(b"pwd -P > actual-cwd\n".to_vec()))
             .unwrap();
-        let result = switchy_async::time::timeout(Duration::from_secs(5), async {
+        let result = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 if let Ok(value) = std::fs::read_to_string(directory.join("actual-cwd"))
                     && !value.trim().is_empty()

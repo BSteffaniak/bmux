@@ -426,7 +426,7 @@ mod tests {
         drop(owner);
         switchy_async::task::yield_now().await;
         release.send(()).unwrap();
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), finished)
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, finished)
             .await
             .unwrap()
             .unwrap();

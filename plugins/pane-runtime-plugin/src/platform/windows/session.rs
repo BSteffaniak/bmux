@@ -317,7 +317,7 @@ mod tests {
         let mut child = preparation.spawn(&pair.slave, &long_running()).unwrap();
         let leader = child.process_id().unwrap();
         let session = Session::adopt(preparation, leader, &pair.master).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
         while session.with_job(active_processes).unwrap() < 2 {
             assert!(Instant::now() < deadline, "ping never started");
             switchy_thread::thread::sleep(Duration::from_millis(10));
@@ -355,7 +355,7 @@ mod tests {
         let session =
             Session::adopt(preparation, child.process_id().unwrap(), &pair.master).unwrap();
         session.release();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
         while child.try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline, "kill-on-close did not fire");
             switchy_thread::thread::sleep(Duration::from_millis(10));

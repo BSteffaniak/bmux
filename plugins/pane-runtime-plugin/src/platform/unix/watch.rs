@@ -220,7 +220,7 @@ mod tests {
         let (mut child, told) = watched(std::process::Command::new("sleep").arg("30"));
         assert!(told.recv_timeout(Duration::from_millis(200)).is_err());
         child.kill().unwrap();
-        told.recv_timeout(Duration::from_secs(10))
+        told.recv_timeout(bmux_test_support::wait::HANG_GUARD)
             .expect("the exit was told");
         let _ = child.wait();
         // A process that is gone is not watched.
@@ -239,7 +239,7 @@ mod tests {
                 .stdin(std::process::Stdio::piped()),
         );
         child.stdin.take().unwrap().write_all(b"go\n").unwrap();
-        told.recv_timeout(Duration::from_secs(10))
+        told.recv_timeout(bmux_test_support::wait::HANG_GUARD)
             .expect("the exec was told");
         assert_eq!(child.try_wait().unwrap(), None, "it still runs");
         let _ = child.kill();

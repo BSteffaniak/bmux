@@ -448,16 +448,21 @@ mod tests {
         }
         let mut child = leader.spawn().unwrap();
         let sid = i32::try_from(child.id()).unwrap();
-        let ready = Instant::now() + Duration::from_secs(5);
-        while members(sid, Instant::now() + SWEEP_BUDGET).unwrap().len() < 3 {
+        let ready = Instant::now() + bmux_test_support::wait::HANG_GUARD;
+        while members(sid, Instant::now() + bmux_test_support::wait::HANG_GUARD)
+            .unwrap()
+            .len()
+            < 3
+        {
             assert!(Instant::now() < ready, "session never populated");
             switchy_thread::thread::sleep(Duration::from_millis(10));
         }
-        let groups: BTreeSet<i32> = members(sid, Instant::now() + SWEEP_BUDGET)
-            .unwrap()
-            .iter()
-            .map(|member| member.group)
-            .collect();
+        let groups: BTreeSet<i32> =
+            members(sid, Instant::now() + bmux_test_support::wait::HANG_GUARD)
+                .unwrap()
+                .iter()
+                .map(|member| member.group)
+                .collect();
         assert!(
             groups.len() >= 2,
             "the job runs in its own group: {groups:?}"

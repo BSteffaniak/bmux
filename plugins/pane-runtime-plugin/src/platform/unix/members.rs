@@ -282,7 +282,7 @@ mod tests {
             .spawn()
             .unwrap();
         let group = i32::try_from(child.id()).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         let members = loop {
             let members = foreground_group_members(group).unwrap();
             // The forked child shows the shell's command line until it
@@ -308,7 +308,7 @@ mod tests {
         );
         assert!(commands.contains(&"sleep 30"), "{commands:?}");
         assert!(members.iter().all(|member| member.pgid == group));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         while !foreground_group_members(group).unwrap().is_empty() {
             assert!(
                 std::time::Instant::now() < deadline,
