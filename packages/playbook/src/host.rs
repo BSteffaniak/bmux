@@ -45,9 +45,11 @@ pub trait RealAttach: Send + Sync {
     fn prefix_chord(&self) -> &str;
     fn ensure_input_resolved(&self) -> Result<()>;
     fn wait_until_ready(&self) -> HostFuture<'_, ()>;
-    fn resize(&self, cols: u16, rows: u16) -> Result<()>;
+    /// Resize the terminal and deliver the resize as acknowledged input.
+    fn resize(&self, cols: u16, rows: u16, deadline: Instant) -> HostFuture<'_, Uuid>;
     fn attached_session_id(&self) -> Option<Uuid>;
-    fn rendered_text(&self, rows: u16) -> Result<String>;
+    /// The text of the screen as it is now, row by row.
+    fn rendered_text(&self) -> Result<String>;
     fn drain_output(&self) -> Vec<Vec<u8>>;
     fn output_byte_count(&self) -> usize;
     fn detach(self: Box<Self>) -> HostFuture<'static, ()>;
@@ -201,8 +203,9 @@ impl RealAttachRuntime {
     pub(crate) async fn send_event(&self, event: Event, deadline: Instant) -> Result<Uuid> {
         self.0.send_event(event, deadline).await
     }
-    pub(crate) fn resize(&self, cols: u16, rows: u16) -> Result<()> {
-        self.0.resize(cols, rows)
+    pub(crate) async fn resize(&self, cols: u16, rows: u16, deadline: Instant) -> Result<Uuid> {
+        self.wait_until_ready().await?;
+        self.0.resize(cols, rows, deadline).await
     }
     pub(crate) fn record_pending_output(
         &self,

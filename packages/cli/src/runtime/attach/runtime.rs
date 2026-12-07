@@ -1591,6 +1591,9 @@ pub struct HeadlessAttachTerminalHandle {
     scrollback: Arc<Mutex<bool>>,
     #[cfg(test)]
     screen: Arc<Mutex<bmux_terminal_grid::TerminalGridStream>>,
+    /// Test input. A playbook delivers all input through its own
+    /// acknowledged channel instead.
+    #[cfg(test)]
     event_tx: switchy_async::sync::mpsc::UnboundedSender<Event>,
     geometry: Arc<Mutex<TerminalGeometry>>,
     output: Arc<Mutex<HeadlessTerminalOutput>>,
@@ -1615,13 +1618,25 @@ impl HeadlessAttachTerminalHandle {
             .expect("headless scrollback lock poisoned")
     }
 
+    #[cfg(test)]
     pub fn send_event(&self, event: Event) -> Result<()> {
         self.event_tx
             .send(event)
             .map_err(|_| bmux_error::err!("headless attach terminal event receiver closed"))
     }
 
+    /// Resize the terminal and tell the attachment, as a host terminal's
+    /// resize signal does.
+    #[cfg(test)]
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        self.resize_screen(cols, rows)?;
+        self.send_event(Event::Resize(cols, rows))
+    }
+
+    /// Resize the terminal only. Output written from here on lands on the
+    /// resized screen, even a frame the attachment rendered for the old size
+    /// before it learned of the resize, which the caller delivers itself.
+    pub fn resize_screen(&self, cols: u16, rows: u16) -> Result<()> {
         let mut output = self
             .output
             .lock()
@@ -1641,7 +1656,7 @@ impl HeadlessAttachTerminalHandle {
             .resizes
             .push((offset, TerminalGeometry { cols, rows }));
         drop(output);
-        self.send_event(Event::Resize(cols, rows))
+        Ok(())
     }
 
     #[must_use]
@@ -1730,6 +1745,7 @@ pub struct HeadlessAttachTerminal {
     #[cfg(test)]
     screen: Arc<Mutex<bmux_terminal_grid::TerminalGridStream>>,
     geometry: Arc<Mutex<TerminalGeometry>>,
+    #[cfg(test)]
     event_rx: switchy_async::sync::mpsc::UnboundedReceiver<Event>,
     output: Arc<Mutex<HeadlessTerminalOutput>>,
     pending_output_chunks: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -1740,6 +1756,7 @@ pub struct HeadlessAttachTerminal {
 impl HeadlessAttachTerminal {
     #[must_use]
     pub fn new(cols: u16, rows: u16) -> (Self, HeadlessAttachTerminalHandle) {
+        #[cfg(test)]
         let (event_tx, event_rx) = switchy_async::sync::mpsc::unbounded_channel();
         #[cfg(test)]
         let scrollback = Arc::new(Mutex::new(false));
@@ -1766,6 +1783,7 @@ impl HeadlessAttachTerminal {
                 #[cfg(test)]
                 screen: Arc::clone(&screen),
                 geometry: Arc::clone(&geometry),
+                #[cfg(test)]
                 event_rx,
                 pointer_terminal: bmux_attach_pipeline::terminal::TerminalIo::new(
                     HeadlessPointerWriter {
@@ -1782,6 +1800,7 @@ impl HeadlessAttachTerminal {
                 scrollback,
                 #[cfg(test)]
                 screen,
+                #[cfg(test)]
                 event_tx,
                 geometry,
                 output,
@@ -1898,7 +1917,14 @@ impl AttachTerminal for HeadlessAttachTerminal {
     }
 
     fn next_event(&mut self) -> AttachTerminalEventFuture<'_> {
-        Box::pin(async move { Ok(self.event_rx.recv().await) })
+        // Outside tests it has no input of its own: its owner delivers input
+        // around it (the playbook's acknowledged channel).
+        #[cfg(test)]
+        let event: AttachTerminalEventFuture<'_> =
+            Box::pin(async move { Ok(self.event_rx.recv().await) });
+        #[cfg(not(test))]
+        let event: AttachTerminalEventFuture<'_> = Box::pin(std::future::pending());
+        event
     }
 
     fn restore_after_attach_ui(&mut self) -> Result<()> {

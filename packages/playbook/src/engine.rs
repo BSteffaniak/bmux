@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use crate::host::{HostAdapter, KeyProcessor, RealAttachRuntime as RealAttachPlaybookRuntime};
 use crate::transport::ExecutionClient as BmuxClient;
-use bmux_error::{Context, Result, bail, ensure};
 use bmux_appearance::RuntimeAppearance;
 use bmux_attach_layout_protocol::{PaneSelector, PaneSplitDirection};
 use bmux_attach_pipeline::render::render_attach_scene_with_stats_and_trace;
@@ -19,6 +18,7 @@ use bmux_attach_pipeline::{
 use bmux_client::{AttachLayoutState, BmuxClient as RawClient};
 use bmux_config::BmuxConfig;
 use bmux_contexts_plugin_api::contexts_state;
+use bmux_error::{Context, Result, bail, ensure};
 use bmux_ipc::InvokeServiceKind;
 use bmux_keyboard::{KeyCode as BmuxKeyCode, KeyStroke};
 use bmux_performance_plugin_api::{performance_commands, performance_state};
@@ -39,9 +39,9 @@ use bmux_terminal::event::{
     Event as TermEvent, KeyCode as TermKeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
 };
 use std::sync::Arc;
+use switchy_log::{debug, info, warn};
 use switchy_regex::Regex;
 use switchy_uuid::Uuid;
-use switchy_log::{debug, info, warn};
 
 use super::RunOptions;
 use super::parse_dsl::parse_action_line;
@@ -2346,7 +2346,9 @@ async fn run_playbook_inner(
             control.action(step.action.name(), total_steps);
             control.publish("running", step_position, session_id, false, None)?;
             if let Err(error) = switchy_async::time::timeout_at(
-                switchy_async::time::Instant::from_std(deadline + super::pacing::overhead(&pacing_credit)),
+                switchy_async::time::Instant::from_std(
+                    deadline + super::pacing::overhead(&pacing_credit),
+                ),
                 control.permission(),
             )
             .await
@@ -3904,7 +3906,9 @@ async fn execute_step_paced(
                 client
                     .pane_direct_input(sid, pane_id, resolved_keys.clone())
                     .await
-                    .map_err(|e| bmux_error::err!("send-keys to pane {target_index} failed: {e}"))?;
+                    .map_err(|e| {
+                        bmux_error::err!("send-keys to pane {target_index} failed: {e}")
+                    })?;
             } else {
                 client
                     .attach_input(sid, resolved_keys)
@@ -4228,9 +4232,13 @@ async fn execute_step_paced(
             }
             inspector.update_viewport(*cols, *rows);
             if let Some(real_attach) = real_attach_runtime {
-                real_attach
-                    .resize(*cols, *rows)
+                // Return once the attachment has taken the new size: reads
+                // after this step never see a frame it rendered for the old one.
+                let target = real_attach
+                    .resize(*cols, *rows, deadline)
+                    .await
                     .map_err(|e| bmux_error::err!("real-attach resize failed: {e}"))?;
+                reconcile_real_attach_target(target, client, session_id, runtime_vars).await?;
             }
             if let Some(ref mut dt) = *display_track {
                 let _ = dt.record_resize(*cols, *rows);
@@ -4256,7 +4264,7 @@ async fn execute_step_paced(
                 runtime.ensure_input_resolved()?;
                 if runtime
                     .0
-                    .rendered_text(*viewport_rows)
+                    .rendered_text()
                     .is_ok_and(|text| text.contains(&expected))
                 {
                     if let Some(target) = runtime.0.attached_session_id() {
@@ -4489,7 +4497,7 @@ async fn execute_step_paced(
         Action::AssertRendered { contains, matches } => {
             let runtime =
                 real_attach_runtime.context("assert-rendered requires an attach driver")?;
-            let text = runtime.0.rendered_text(*viewport_rows)?;
+            let text = runtime.0.rendered_text()?;
             if let Some(expected) = contains {
                 let expected = runtime_vars.resolve_opt(expected);
                 ensure!(
@@ -4512,7 +4520,7 @@ async fn execute_step_paced(
         Action::Locate { id, text } if real_attach_runtime.is_some() => {
             let runtime = real_attach_runtime.context("locate requires an attach driver")?;
             let text = runtime_vars.resolve_opt(text);
-            let rendered = runtime.0.rendered_text(*viewport_rows)?;
+            let rendered = runtime.0.rendered_text()?;
             let location = locate_rendered_text(&rendered, &text)
                 .with_context(|| format!("could not locate '{text}' in:\n{rendered}"))?;
             for (field, value) in [

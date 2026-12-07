@@ -548,16 +548,18 @@ impl AttachTerminal for PlaybookAttachTerminal {
     }
 
     fn next_event(&mut self) -> AttachTerminalEventFuture<'_> {
+        // All input, resizes included, arrives acknowledged.
         Box::pin(async move {
-            switchy_async::select! {
-                event = self.events.recv() => {
-                    let Some(event) = event else { return Ok(None); };
-                    self.action = event.action;
-                    *self.pending.lock().map_err(|_| bmux_error::err!("attach acknowledgment lock poisoned"))? = Some(event.completed);
-                    Ok(Some(event.event))
-                }
-                event = self.inner.next_event() => event,
-            }
+            let Some(event) = self.events.recv().await else {
+                return Ok(None);
+            };
+            self.action = event.action;
+            *self
+                .pending
+                .lock()
+                .map_err(|_| bmux_error::err!("attach acknowledgment lock poisoned"))? =
+                Some(event.completed);
+            Ok(Some(event.event))
         })
     }
 
@@ -696,8 +698,16 @@ impl RealAttachPlaybookRuntime {
         .context("real attachment readiness timed out")?
     }
 
-    fn resize(&self, cols: u16, rows: u16) -> Result<()> {
-        self.terminal.resize(cols, rows)
+    /// Resize the terminal, then deliver the resize as acknowledged input.
+    /// A frame the attachment rendered for the old size may still land on
+    /// the resized screen; once the attachment has taken the resize, only
+    /// frames for the new size follow, so later reads never see an old-size
+    /// frame replace a new one.
+    async fn resize(&self, cols: u16, rows: u16, deadline: Instant) -> Result<Uuid> {
+        self.ensure_input_resolved()?;
+        self.terminal.resize_screen(cols, rows)?;
+        self.send_event(TermEvent::Resize(cols, rows), deadline)
+            .await
     }
 
     async fn detach(self) {
@@ -884,13 +894,13 @@ impl RealAttach for RealAttachPlaybookRuntime {
     fn wait_until_ready(&self) -> HostFuture<'_, ()> {
         Box::pin(Self::wait_until_ready(self))
     }
-    fn resize(&self, cols: u16, rows: u16) -> Result<()> {
-        Self::resize(self, cols, rows)
+    fn resize(&self, cols: u16, rows: u16, deadline: Instant) -> HostFuture<'_, Uuid> {
+        Box::pin(Self::resize(self, cols, rows, deadline))
     }
     fn attached_session_id(&self) -> Option<Uuid> {
         self.terminal.attached_session_id()
     }
-    fn rendered_text(&self, rows: u16) -> Result<String> {
+    fn rendered_text(&self) -> Result<String> {
         if let Some(observer) = &self.observer {
             let snapshot = observer
                 .latest()
@@ -904,15 +914,16 @@ impl RealAttach for RealAttachPlaybookRuntime {
             );
             let buffer = snapshot.prepared.buffer();
             return Ok((buffer.area().y..buffer.area().bottom())
-                .take(usize::from(rows))
                 .filter_map(|row| buffer.row_symbols(row))
                 .collect::<Vec<_>>()
                 .join("\n"));
         }
         let grid = self.terminal.output_grid()?;
+        // The screen only: rows scrolled off it are not rendered output.
+        let grid = grid.grid();
         Ok(bmux_playbook::screen::terminal_grid_to_text(
-            grid.grid(),
-            usize::from(rows),
+            grid,
+            grid.height(),
         ))
     }
     fn drain_output(&self) -> Vec<Vec<u8>> {
@@ -1162,6 +1173,40 @@ mod tests {
     }
 
     #[switchy_async::test]
+    async fn resize_returns_once_the_attachment_took_the_new_size() {
+        let (mut terminal, runtime) = acknowledged_test_runtime();
+        let target = Uuid::new_v4();
+        terminal.set_attached_session_id(target);
+        let resize = runtime.resize(20, 5, Instant::now() + HANG_GUARD);
+        switchy_async::pin!(resize);
+        assert!(matches!(
+            switchy_async::poll!(&mut resize),
+            std::task::Poll::Pending
+        ));
+        // The screen is resized at once, as a host terminal's is ...
+        assert_eq!(
+            terminal.geometry(),
+            crate::runtime::attach::input::TerminalGeometry { cols: 20, rows: 5 }
+        );
+        // ... but the step lasts until the attachment has taken the resize:
+        // a frame it rendered for the old size may still land before that,
+        // never after.
+        assert!(matches!(
+            terminal.next_event().await.unwrap(),
+            Some(TermEvent::Resize(20, 5))
+        ));
+        assert!(matches!(
+            switchy_async::poll!(&mut resize),
+            std::task::Poll::Pending
+        ));
+        terminal.set_attached_session_id(target);
+        assert_eq!(resize.await.unwrap(), target);
+        // Delivered once, through the acknowledged path only.
+        assert!(switchy_async::future::FutureExt::now_or_never(terminal.next_event()).is_none());
+        runtime.task.abort();
+    }
+
+    #[switchy_async::test]
     async fn action_completion_requires_its_own_delivery_boundary() {
         let (mut terminal, runtime) = acknowledged_test_runtime();
         let first = Uuid::new_v4();
@@ -1373,7 +1418,7 @@ mod tests {
             control.open_attach_stream_info(&grant).await?;
             control.attach_input(session, b"printf '\\033[2J\\033[HMAIN_RETAINED\\n\\033[?1049h\\033[2J\\033[HALT_ACTIVE'; read answer; printf '\\033[?1049l'; read answer\r".to_vec()).await?;
             wait_for_replication_screens(&first, &second, "ALT_ACTIVE", (80, 24)).await?;
-            first.resize(90, 26)?;
+            first.resize(90, 26, Instant::now() + HANG_GUARD).await?;
             wait_for_replication_screens(&first, &second, "ALT_ACTIVE", (90, 26)).await?;
             control.attach_input(session, b"\r".to_vec()).await?;
             wait_for_replication_screens(&first, &second, "MAIN_RETAINED", (90, 26)).await?;
