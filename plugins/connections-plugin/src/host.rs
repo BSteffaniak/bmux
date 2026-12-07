@@ -199,11 +199,7 @@ impl Host {
             source: self.source(preference(&self.state_dir).ok().flatten()),
             endpoint_id: self.key.public().to_string(),
             bound_addrs,
-            relay_mode: match self.settings.relay {
-                RelayPolicy::Default => "default",
-                RelayPolicy::Disabled => "disabled",
-                RelayPolicy::Custom { .. } => "custom",
-            },
+            relay_mode: self.settings.relay.name(),
             relay: relay.url,
             relay_connected: relay.connected,
             relay_latency: relay.latency,
@@ -481,13 +477,8 @@ impl Host {
             .relay_urls()
             .next()
             .map(ToString::to_string)
-            .or_else(|| {
-                // Not connected to the relay yet: hint the configured one.
-                match &self.settings.relay {
-                    RelayPolicy::Custom { urls } => urls.first().cloned(),
-                    RelayPolicy::Default | RelayPolicy::Disabled => None,
-                }
-            });
+            // Not connected to the relay yet: hint the configured one.
+            .or_else(|| self.settings.relay.fixed_relays().into_iter().next());
         (addrs, relay)
     }
 

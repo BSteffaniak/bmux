@@ -48,6 +48,11 @@ pub enum RelayMode {
     Disabled,
     /// Only these relays, without address lookup.
     Custom { urls: Vec<String> },
+    /// The library's default relays and address lookup, adding these
+    /// relays when the default ones fail the endpoint: when it has had no
+    /// home relay for a while, or a relay refuses it (which drops that
+    /// relay).
+    Fallback { urls: Vec<String> },
 }
 
 /// QUIC transport limits; unset fields keep the library defaults.

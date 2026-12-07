@@ -27,7 +27,7 @@ pub struct RemoteSettings {
 impl Default for RemoteSettings {
     fn default() -> Self {
         Self {
-            relay: RelayPolicy::Default,
+            relay: RelayPolicy::Auto,
             startup_wait_ms: 5_000,
             allow_full_runtime_ingress: None,
             bind_addr: None,
@@ -139,7 +139,7 @@ mod tests {
     fn defaults_and_supported_policies() {
         let defaults = RemoteSettings::load(None).unwrap();
         assert_eq!(defaults.startup_wait_ms, 5_000);
-        assert!(matches!(defaults.relay, RelayPolicy::Default));
+        assert!(matches!(defaults.relay, RelayPolicy::Auto));
         for mode in ["default", "disabled"] {
             assert!(load(&format!("[remote.relay]\nmode = '{mode}'")).is_ok());
         }

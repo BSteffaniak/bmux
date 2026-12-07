@@ -185,8 +185,10 @@ about pairing, devices or Iroh.
   by device. Revoking a device, changing its role, or disabling hosting closes that
   device's connections and rejects reconnects immediately. The 250 ms per-stream
   re-validation and the thread-per-validation bridge are deleted.
-- **Relay.** The public Iroh relay is the default. Self-hosting uses `mode = "custom"`;
-  `disabled` is for direct-only setups and tests.
+- **Relay.** `auto` is the default: iroh's public relays (n0), with bmux's own relay
+  (`infra/iroh-relay`) joining when they fail an endpoint (no home relay for 30 s, or
+  one refuses it). `n0` and `bmux` use one set alone; your own relays use
+  `mode = "custom"`; `disabled` is for direct-only setups and tests.
 - **Resilience.**
   - QUIC connection migration keeps the session across address changes (for example,
     switching Wi-Fi).

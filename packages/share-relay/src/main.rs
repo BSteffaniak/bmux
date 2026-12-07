@@ -64,8 +64,9 @@ struct Cli {
     #[arg(long)]
     blocked: Option<PathBuf>,
     /// iroh relays machines may reach the relay through when their UDP
-    /// doesn't: `default` (iroh's public relays), `none`, or relay URLs.
-    #[arg(long, value_delimiter = ',', default_value = "default")]
+    /// doesn't: `auto` (iroh's public relays, then bmux's), `n0` (iroh's
+    /// public relays), `bmux`, `none`, or relay URLs.
+    #[arg(long, value_delimiter = ',', default_value = "auto")]
     iroh_relays: Vec<String>,
 }
 
@@ -89,8 +90,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let relays = match cli.iroh_relays.as_slice() {
-        [only] if only == "default" => RelayPolicy::Default,
-        [only] if only == "none" => RelayPolicy::Disabled,
+        [only] if RelayPolicy::named(only).is_some() => {
+            RelayPolicy::named(only).unwrap_or_default()
+        }
         urls => RelayPolicy::Custom {
             urls: urls.to_vec(),
         },

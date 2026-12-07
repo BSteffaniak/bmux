@@ -272,12 +272,9 @@ impl Endpoint {
     async fn bind_local(config: &EndpointConfig) -> io::Result<EndpointInner> {
         #[cfg(bmux_quic_local)]
         {
-            let builder = quic_local::builder(&config.wire())?;
-            builder
-                .bind()
+            quic_local::bind(&config.wire())
                 .await
                 .map(EndpointInner::Local)
-                .map_err(|error| quic_local::other(format_args!("{error:#}")))
         }
         #[cfg(not(bmux_quic_local))]
         {

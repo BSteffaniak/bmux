@@ -85,21 +85,31 @@ pub(crate) fn transport_config(
     Some(builder.build())
 }
 
+fn relay_urls(urls: &[String]) -> io::Result<Vec<iroh::RelayUrl>> {
+    urls.iter()
+        .map(|url| url.parse::<iroh::RelayUrl>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))
+}
+
 pub(crate) fn builder(config: &BindConfig) -> io::Result<iroh::endpoint::Builder> {
     let secret = iroh::SecretKey::from_bytes(&config.secret.0);
     let mut builder = iroh::Endpoint::builder(iroh::endpoint::presets::N0).secret_key(secret);
     builder = match &config.relay {
         RelayMode::Default => builder,
+        // The fallback relays join only once the default ones fail
+        // ([`bind`]); checked here so a bad URL fails the bind.
+        RelayMode::Fallback { urls } => {
+            relay_urls(urls)?;
+            builder
+        }
         RelayMode::Disabled => builder.clear_address_lookup().clear_relay_transports(),
         RelayMode::Custom { urls } => {
-            let urls = urls
-                .iter()
-                .map(|url| url.parse::<iroh::RelayUrl>())
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
             builder
                 .clear_address_lookup()
-                .relay_mode(iroh::RelayMode::Custom(iroh::RelayMap::from_iter(urls)))
+                .relay_mode(iroh::RelayMode::Custom(iroh::RelayMap::from_iter(
+                    relay_urls(urls)?,
+                )))
         }
     };
     if let Some(addr) = config.bind_addr {
@@ -118,6 +128,121 @@ pub(crate) fn builder(config: &BindConfig) -> io::Result<iroh::endpoint::Builder
         builder = builder.transport_config(transport);
     }
     Ok(builder)
+}
+
+/// Bind an endpoint as `config` says, watching its relays when it has
+/// fallback ones ([`RelayMode::Fallback`]).
+pub(crate) async fn bind(config: &BindConfig) -> io::Result<iroh::Endpoint> {
+    let endpoint = builder(config)?
+        .bind()
+        .await
+        .map_err(|error| other(format_args!("{error:#}")))?;
+    if let RelayMode::Fallback { urls } = &config.relay {
+        let urls = relay_urls(urls)?;
+        let watched = endpoint.clone();
+        drop(switchy_async::task::spawn(async move {
+            fall_back(&watched, urls, FALLBACK_AFTER).await;
+        }));
+    }
+    Ok(endpoint)
+}
+
+/// How long an endpoint may go without a connected home relay before its
+/// fallback relays join.
+const FALLBACK_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether the home relays fail the endpoint: none is connected.
+fn unserved(relays: &[iroh::endpoint::RelayStatus]) -> bool {
+    !relays.iter().any(iroh::endpoint::RelayStatus::is_connected)
+}
+
+/// Whether a home relay refuses the endpoint.
+fn refused(relays: &[iroh::endpoint::RelayStatus]) -> bool {
+    relays
+        .iter()
+        .any(|relay| relay.auth_denied_reason().is_some())
+}
+
+/// Add `fallback` to `endpoint`'s relays once its own fail it (it has had
+/// no connected home relay for `after`, or one refuses it), and drop each
+/// relay that refuses it; until the endpoint closes.
+///
+/// iroh makes the relay it measures as nearest its home among those that
+/// answer, so with the fallback relays added it moves to them while the
+/// default ones are unreachable, and may stay there after they return. A
+/// relay that refuses the endpoint still answers its latency probes, so it
+/// is dropped rather than outranked.
+async fn fall_back(
+    endpoint: &iroh::Endpoint,
+    fallback: Vec<iroh::RelayUrl>,
+    after: std::time::Duration,
+) {
+    let mut status = endpoint.home_relay_status();
+    let mut added = false;
+    // Relays that refused the endpoint, each reported once.
+    let mut refusing = std::collections::BTreeSet::new();
+    loop {
+        let relays = status.get();
+        for relay in &relays {
+            let Some(reason) = relay.auth_denied_reason() else {
+                continue;
+            };
+            if !refusing.insert(relay.url().clone()) {
+                continue;
+            }
+            switchy_log::warn!(relay = %relay.url(), reason, "quic.relay.refused");
+            if !fallback.contains(relay.url()) {
+                endpoint.remove_relay(relay.url()).await;
+            }
+        }
+        // Unreachable relays get a while to come back first.
+        if !added
+            && (refused(&relays) || (unserved(&relays) && !served_within(&mut status, after).await))
+        {
+            if endpoint.is_closed() {
+                return;
+            }
+            for url in &fallback {
+                let mut config = iroh::RelayConfig::from(url.clone());
+                // Fallback relays need not run QUIC address discovery.
+                config.quic = None;
+                endpoint
+                    .insert_relay(url.clone(), std::sync::Arc::new(config))
+                    .await;
+            }
+            added = true;
+            switchy_log::info!(relays = ?fallback, "quic.relay.fallback");
+            continue;
+        }
+        if status.updated().await.is_err() {
+            // The endpoint closed.
+            return;
+        }
+    }
+}
+
+/// Whether a home relay connects within `after`; `false` as soon as one
+/// refuses the endpoint, or the endpoint closes.
+async fn served_within(
+    status: &mut impl iroh::Watcher<Value = Vec<iroh::endpoint::RelayStatus>>,
+    after: std::time::Duration,
+) -> bool {
+    switchy_async::time::timeout(after, async {
+        loop {
+            let relays = status.get();
+            if refused(&relays) {
+                return false;
+            }
+            if !unserved(&relays) {
+                return true;
+            }
+            if status.updated().await.is_err() {
+                return false;
+            }
+        }
+    })
+    .await
+    .unwrap_or(false)
 }
 
 pub(crate) fn endpoint_addr(addr: &WireAddr) -> Result<iroh::EndpointAddr, String> {
@@ -225,5 +350,121 @@ pub(crate) fn stopped_outcome(
         Err(error) => Err(CloseReason::Other {
             message: error.to_string(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iroh_relay::server::{
+        Access, AccessControl, ClientRequest, RelayConfig, Server, ServerConfig,
+    };
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// A relay that refuses everyone.
+    #[derive(Debug)]
+    struct Refuse;
+
+    impl AccessControl for Refuse {
+        async fn on_connect(&self, _request: &ClientRequest) -> Access {
+            Access::Deny {
+                reason: Some("over the limit".to_owned()),
+            }
+        }
+    }
+
+    async fn relay(refuse: bool) -> (Server, iroh::RelayUrl) {
+        let mut relay = RelayConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+        if refuse {
+            relay.access = Arc::new(Refuse);
+        }
+        let mut config = ServerConfig::default();
+        config.relay = Some(relay);
+        let server = Server::spawn(config).await.unwrap();
+        let url = format!("http://{}", server.http_addr().unwrap())
+            .parse()
+            .unwrap();
+        (server, url)
+    }
+
+    /// An endpoint whose own relays are `relays`, watched with `fallback`
+    /// joining after `after` without one.
+    async fn endpoint(
+        relays: Vec<iroh::RelayUrl>,
+        fallback: &iroh::RelayUrl,
+        after: Duration,
+    ) -> iroh::Endpoint {
+        let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
+            .clear_address_lookup()
+            .relay_mode(iroh::RelayMode::Custom(iroh::RelayMap::from_iter(relays)))
+            .bind()
+            .await
+            .unwrap();
+        let watched = endpoint.clone();
+        let fallback = vec![fallback.clone()];
+        drop(switchy_async::task::spawn(async move {
+            fall_back(&watched, fallback, after).await;
+        }));
+        endpoint
+    }
+
+    async fn home(endpoint: &iroh::Endpoint) -> Vec<String> {
+        switchy_async::time::timeout(Duration::from_secs(20), endpoint.online())
+            .await
+            .expect("a home relay");
+        endpoint
+            .home_relay_status()
+            .get()
+            .iter()
+            .map(|relay| relay.url().to_string())
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refusing_relay_is_dropped_for_the_fallback() {
+        let (_refusing, refusing_url) = relay(true).await;
+        let (_fallback, fallback_url) = relay(false).await;
+        // Refused: no waiting, however long the wait for an unreachable one.
+        let endpoint = endpoint(
+            vec![refusing_url.clone()],
+            &fallback_url,
+            Duration::from_secs(600),
+        )
+        .await;
+        assert_eq!(home(&endpoint).await, [fallback_url.to_string()]);
+        // Gone from its relays (removing it finds nothing).
+        assert!(endpoint.remove_relay(&refusing_url).await.is_none());
+        endpoint.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unreachable_relays_get_a_while_then_the_fallback_joins() {
+        let (_fallback, fallback_url) = relay(false).await;
+        // Nothing listens there.
+        let dead: iroh::RelayUrl = "http://127.0.0.1:9".parse().unwrap();
+        let endpoint = endpoint(vec![dead.clone()], &fallback_url, Duration::from_secs(1)).await;
+        assert_eq!(home(&endpoint).await, [fallback_url.to_string()]);
+        // Kept: it may come back.
+        assert!(endpoint.remove_relay(&dead).await.is_some());
+        endpoint.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_serving_relay_keeps_the_fallback_out() {
+        let (_own, own_url) = relay(false).await;
+        let (_fallback, fallback_url) = relay(false).await;
+        // Longer than an endpoint takes to find its first home relay.
+        let after = Duration::from_secs(5);
+        let bound = std::time::Instant::now();
+        let endpoint = endpoint(vec![own_url.clone()], &fallback_url, after).await;
+        assert_eq!(home(&endpoint).await, [own_url.to_string()]);
+        switchy_async::time::sleep(
+            (after + Duration::from_secs(1)).saturating_sub(bound.elapsed()),
+        )
+        .await;
+        assert!(endpoint.remove_relay(&fallback_url).await.is_none());
+        endpoint.close().await;
     }
 }

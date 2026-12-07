@@ -7,7 +7,7 @@
 //! `open` enters. An endpoint's secret key lives only inside its Iroh
 //! endpoint, which drops it when the object is closed.
 use super::super::quic_local::{
-    builder, close_reason, connect, connecting_error, incoming_addr, other, paths, relay_info,
+    bind, builder, close_reason, connect, connecting_error, incoming_addr, paths, relay_info,
     stopped_outcome, varint, wire_addr,
 };
 use super::super::quic_wire::{IncomingAddr, QuicInfo};
@@ -151,14 +151,12 @@ impl PlugRtHost {
     pub(super) fn open_quic(&self, scope: u64, request: OpenRequest) -> io::Result<Step> {
         Ok(match request {
             OpenRequest::QuicBind(config) => {
-                let builder = builder(&config)?;
-                drop(config);
+                // A bad configuration fails the open, not the bind.
+                drop(builder(&config)?);
                 Step::Opening(Box::pin(async move {
-                    builder
-                        .bind()
+                    bind(&config)
                         .await
                         .map(|endpoint| Object::Quic(Box::new(QuicObject::Endpoint(endpoint))))
-                        .map_err(|error| other(format_args!("{error:#}")))
                 }))
             }
             OpenRequest::QuicAccept { endpoint } => {

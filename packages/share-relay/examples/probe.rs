@@ -46,7 +46,7 @@ async fn main() {
         .scoped(quic::Endpoint::bind(
             &bmux_remote_transport::transport::config(
                 &quic::SecretKey::generate(),
-                &bmux_remote_transport::relay::RelayPolicy::Default,
+                &bmux_remote_transport::relay::RelayPolicy::N0,
                 None,
                 &[],
             ),

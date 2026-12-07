@@ -1,0 +1,19 @@
+# iroh-relay settings for bmux's relay (use1.relay.bmux.io). Fly terminates
+# TLS and hands the relay plain HTTP, so the relay itself has no `tls`
+# section, and no QUIC address discovery (which needs it); iroh measures
+# its latency to the relay over HTTPS instead.
+enable_relay = true
+http_bind_addr = "[::]:8080"
+enable_quic_addr_discovery = false
+enable_metrics = false
+
+# Open to every endpoint (bmux machines reach it without an account), so
+# each client's sending is limited: the relay only carries a connection
+# until a direct path works, and a steady flood is not bmux traffic.
+[limits]
+accept_conn_limit = 20.0
+accept_conn_burst = 100
+
+[limits.client.rx]
+bytes_per_second = 4194304
+max_burst_bytes = 16777216

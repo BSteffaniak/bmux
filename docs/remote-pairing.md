@@ -68,10 +68,10 @@ shared by every client in a process.
 
 ## Roles and devices (on the host)
 
-| Role | Can |
-| --- | --- |
-| `full` | observe, type, and change the runtime (acts as the host user) |
-| `view-only` | observe only |
+| Role        | Can                                                           |
+| ----------- | ------------------------------------------------------------- |
+| `full`      | observe, type, and change the runtime (acts as the host user) |
+| `view-only` | observe only                                                  |
 
 Owner-local operations (pairing, enabling or disabling hosting, revoking,
 changing roles, plugin and configuration management, stopping the server) are
@@ -123,15 +123,15 @@ estimate lags on a connection that has been mostly idle. iroh uses a working
 direct path even when the relay's RTT is lower. It stops at the first failure
 and names it:
 
-| Failure | Meaning |
-| --- | --- |
-| `unknown_host` | no saved host by that name (`bmux remote hosts`) |
-| `host_offline` | nothing answered: the host is off, unreachable, or has remote access disabled |
-| `relay_unreachable` | this device reaches no relay and the host's direct addresses did not answer |
-| `host_key_changed` | the host presents a different key than the pinned one |
-| `device_revoked` | the host revoked this device; pair again |
-| `device_not_paired` | the host does not know this device |
-| `incompatible_version` | the host speaks a different remote protocol; update bmux on both machines |
+| Failure                | Meaning                                                                       |
+| ---------------------- | ----------------------------------------------------------------------------- |
+| `unknown_host`         | no saved host by that name (`bmux remote hosts`)                              |
+| `host_offline`         | nothing answered: the host is off, unreachable, or has remote access disabled |
+| `relay_unreachable`    | this device reaches no relay and the host's direct addresses did not answer   |
+| `host_key_changed`     | the host presents a different key than the pinned one                         |
+| `device_revoked`       | the host revoked this device; pair again                                      |
+| `device_not_paired`    | the host does not know this device                                            |
+| `incompatible_version` | the host speaks a different remote protocol; update bmux on both machines     |
 
 It exits non-zero on a failure, needs no local server, and changes nothing.
 
@@ -177,7 +177,10 @@ In `bmux.toml`, under the connections plugin:
 # auto_start = false
 
 [plugins.settings."bmux.connections".remote.relay]
-mode = "default"          # the public Iroh relays
+mode = "auto"             # iroh's public relays (n0), moving to bmux's relay
+                          # (use1.relay.bmux.io) when they fail this machine
+# mode = "n0"             # iroh's public relays only ("default" also means this)
+# mode = "bmux"           # bmux's relay only, without n0's address lookup
 # mode = "custom"         # your own relays (HTTPS; plain HTTP only on 127.0.0.0/8 or ::1)
 # urls = ["https://relay.example.com"]
 # mode = "disabled"       # direct connections only
