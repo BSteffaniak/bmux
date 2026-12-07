@@ -54,6 +54,7 @@ pub mod declaration {
     }
 }
 
+mod bridge;
 mod facets;
 mod server;
 mod settings;
@@ -67,6 +68,7 @@ use bmux_plugin::prompt::{
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::prelude::*;
+use bmux_plugin_sdk::rt;
 use declaration::provides::feedback_commands;
 
 /// The application id feedback from bmux carries in Bcode, and the namespace of its tools.
@@ -84,6 +86,9 @@ pub struct FeedbackPlugin {
     /// The frontend activation's prompt and action ports (an attachment's
     /// kept instance, which runs `give`).
     frontend: bmux_plugin::activation_ports::ActivationPorts,
+    /// Open feedback prompts: plug-rt tasks waiting for the person's answer, stopped with
+    /// the frontend activation.
+    prompts: Mutex<Vec<rt::JoinHandle<()>>>,
 }
 
 impl FeedbackPlugin {
@@ -115,53 +120,51 @@ impl FeedbackPlugin {
         Ok(())
     }
 
-    /// `give`: open a draft now, then ask for the feedback without blocking the attach loop.
-    fn give(&self, context: &NativeCommandContext) -> author::Result<i32> {
+    /// `give`: open a draft now, then ask for the feedback on a plug-rt task, so the attach
+    /// loop is not blocked while the person writes.
+    async fn open(&self, cx: &Call, context: &NativeCommandContext) -> author::Result<i32> {
         let ports = self.frontend.ports().map_err(|error| {
             PluginCommandError::unavailable(format!(
                 "feedback needs an attachment's prompt host: {}",
                 error.message
             ))
         })?;
+        if !rt::runtime_available() {
+            return Err(PluginCommandError::unavailable(
+                "feedback needs the attach client's runtime",
+            ));
+        }
+        let host = cx.require_host(&context.command)?;
         let opened_epoch_ms = server::epoch_millis();
-        let facets = facets::collect(context);
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-        let draft = bmux_plugin::block_on_typed_dispatch(feedback_commands::client::begin(
-            &mut client,
-            opened_epoch_ms,
-            facets,
-        ))
-        .map_err(|error| {
-            PluginCommandError::unavailable(format!("feedback is unavailable: {error}"))
-        })?;
-        let handle = tokio::runtime::Handle::try_current().map_err(|_| {
-            PluginCommandError::unavailable("feedback needs the attach client's runtime")
-        })?;
+        let facets = facets::collect(host, context).await;
+        let draft = feedback_commands::v1::Client::remote(host.clone())
+            .begin(opened_epoch_ms, facets)
+            .await
+            .map_err(|error| {
+                PluginCommandError::unavailable(format!("feedback is unavailable: {error}"))
+            })?;
         // The prompt answers after this command returns, when its host route is gone, so the
         // answer is sent as a command of its own.
-        handle.spawn(ask(ports, draft));
+        let mut prompts = self.prompts.lock().unwrap_or_else(PoisonError::into_inner);
+        prompts.retain(|prompt| !prompt.is_finished());
+        prompts.push(rt::spawn_named("feedback-prompt", ask(ports, draft)));
+        drop(prompts);
         Ok(EXIT_OK)
     }
 
     /// `submit --draft N --text T` and `discard --draft N`.
-    fn finish(context: &NativeCommandContext) -> author::Result<i32> {
+    async fn finish(cx: &Call, context: &NativeCommandContext) -> author::Result<i32> {
         let draft = option_value(&context.arguments, "draft")
             .and_then(|draft| draft.parse::<u64>().ok())
             .ok_or_else(|| PluginCommandError::invalid_arguments("--draft takes a draft id"))?;
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
+        let client =
+            feedback_commands::v1::Client::remote(cx.require_host(&context.command)?.clone());
         let known = if context.command == "submit" {
             let text = option_value(&context.arguments, "text")
                 .ok_or_else(|| PluginCommandError::invalid_arguments("--text is required"))?;
-            bmux_plugin::block_on_typed_dispatch(feedback_commands::client::submit(
-                &mut client,
-                draft,
-                text,
-            ))
+            client.submit(draft, text).await
         } else {
-            bmux_plugin::block_on_typed_dispatch(feedback_commands::client::discard(
-                &mut client,
-                draft,
-            ))
+            client.discard(draft).await
         }
         .map_err(|error| {
             PluginCommandError::unavailable(format!("feedback is unavailable: {error}"))
@@ -277,23 +280,26 @@ impl feedback_commands::v1::FeedbackCommands for FeedbackPlugin {
     }
 }
 
+impl declaration::Commands for FeedbackPlugin {
+    async fn give(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        self.open(cx, &context).await
+    }
+
+    async fn submit(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        Self::finish(cx, &context).await
+    }
+
+    async fn discard(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        Self::finish(cx, &context).await
+    }
+}
+
 impl Plugin for FeedbackPlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn feedback_commands::v1::FeedbackCommands>();
-        d.native_command(
-            "give",
-            |plugin: &Self, _cx: &Call, context: NativeCommandContext| {
-                std::future::ready(plugin.give(&context))
-            },
-        );
-        for command in ["submit", "discard"] {
-            d.native_command(
-                command,
-                |_: &Self, _cx: &Call, context: NativeCommandContext| {
-                    std::future::ready(Self::finish(&context))
-                },
-            );
-        }
+        d.commands::<dyn declaration::Commands>();
+        // The installed Bcode's session bridge is a child process.
+        d.host_io(rt::io::HostIo::Process);
     }
 
     fn activate(
@@ -303,31 +309,32 @@ impl Plugin for FeedbackPlugin {
         std::future::ready(self.serve(cx))
     }
 
-    fn deactivate(
-        &self,
-        cx: &mut Deactivation,
-    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
-        let frontend = if cx.lifecycle().scope.role == ComponentRole::Frontend {
-            self.frontend
-                .close(cx.lifecycle())
-                .and_then(|()| self.frontend.drained(cx.lifecycle()))
-        } else {
-            Ok(())
-        };
+    async fn deactivate(&self, cx: &mut Deactivation) -> author::Result<()> {
+        let frontend = cx.lifecycle().scope.role == ComponentRole::Frontend;
+        if frontend {
+            self.frontend.close(cx.lifecycle())?;
+        }
+        let prompts =
+            std::mem::take(&mut *self.prompts.lock().unwrap_or_else(PoisonError::into_inner));
+        for prompt in prompts {
+            prompt.abort();
+            let _ = prompt.await;
+        }
         let served = self
             .server
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        async move {
-            // An embedded Bcode releases its sessions and plugins before the server exits.
-            #[cfg(feature = "embedded-bcode")]
-            if served.is_some() {
-                bcode_session_bridge_embedded::shutdown(EMBEDDED_STOP_WAIT).await;
-            }
-            drop(served);
-            frontend
+        // An embedded Bcode releases its sessions and plugins before the server exits.
+        #[cfg(feature = "embedded-bcode")]
+        if served.is_some() {
+            bcode_session_bridge_embedded::shutdown(EMBEDDED_STOP_WAIT).await;
         }
+        drop(served);
+        if frontend {
+            self.frontend.drained(cx.lifecycle())?;
+        }
+        Ok(())
     }
 }
 

@@ -44,6 +44,14 @@ pub(crate) fn enter(scope: Current) -> ScopeGuard {
     ScopeGuard { previous }
 }
 
+/// A guard that leaves the scope entered on this thread as it is.
+#[cfg(bmux_plugin_dylib)]
+pub(crate) fn keep() -> ScopeGuard {
+    ScopeGuard {
+        previous: current(),
+    }
+}
+
 pub(crate) fn current() -> Option<Current> {
     CURRENT
         .try_with(|current| current.borrow().clone())

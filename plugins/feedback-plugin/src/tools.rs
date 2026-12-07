@@ -4,10 +4,10 @@ use bcode_session_bridge::models::bcode_feedback_models::{
     AttachFeedbackRequest, FeedbackId, FeedbackItem,
 };
 use bcode_session_bridge::models::{ToolDescriptor, ToolInvocation, ToolOutcome, ToolPolicy};
-use bcode_session_bridge::{BridgeClient, BridgeClientError};
 use bmux_plugin_sdk::PluginHostServices;
 use serde::Deserialize;
 
+use crate::bridge::{Bridge, RequestError};
 use crate::declaration::requires::{recording_commands, recording_state};
 use crate::server::{OPENED_FACET, epoch_millis};
 use crate::settings::Settings;
@@ -84,13 +84,9 @@ fn descriptors(max_capture_seconds: u64) -> Vec<ToolDescriptor> {
 ///
 /// # Errors
 /// Bcode's refusal or a transport failure.
-pub async fn register(client: &BridgeClient, settings: &Settings) -> Result<(), BridgeClientError> {
+pub async fn register(client: &Bridge, settings: &Settings) -> Result<(), RequestError> {
     client
-        .register_tools(
-            crate::APP_ID,
-            descriptors(settings.max_capture_seconds),
-            Vec::new(),
-        )
+        .register_tools(crate::APP_ID, descriptors(settings.max_capture_seconds))
         .await
 }
 
@@ -98,7 +94,7 @@ pub async fn register(client: &BridgeClient, settings: &Settings) -> Result<(), 
 pub async fn answer(
     host: PluginHostServices,
     settings: Settings,
-    client: BridgeClient,
+    client: Bridge,
     call: ToolInvocation,
 ) {
     let outcome = match call.tool_name.as_str() {
@@ -142,7 +138,7 @@ fn arguments<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, ToolOutcom
 }
 
 /// The bmux feedback item `id` names.
-async fn item(client: &BridgeClient, id: &str) -> Result<FeedbackItem, ToolOutcome> {
+async fn item(client: &Bridge, id: &str) -> Result<FeedbackItem, ToolOutcome> {
     let id: FeedbackId = id
         .parse()
         .map_err(|_| failure("invalid_arguments", format!("{id} is not a feedback id")))?;
@@ -183,7 +179,7 @@ async fn available(host: &PluginHostServices) -> Result<(u64, u64), String> {
     Ok((active.started_epoch_ms.max(window_start), now))
 }
 
-async fn timeline(host: &PluginHostServices, client: &BridgeClient, json: &str) -> Answer {
+async fn timeline(host: &PluginHostServices, client: &Bridge, json: &str) -> Answer {
     let args: TimelineArgs = arguments(json)?;
     let item = item(client, &args.feedback_id).await?;
     let recording = match available(host).await {
@@ -226,7 +222,7 @@ fn check_span(start: u64, end: u64, now: u64, max_seconds: u64) -> Result<(), St
 async fn capture(
     host: &PluginHostServices,
     settings: &Settings,
-    client: &BridgeClient,
+    client: &Bridge,
     json: &str,
 ) -> Answer {
     let args: CaptureArgs = arguments(json)?;

@@ -67,8 +67,11 @@ impl Settings {
                 configured: self.bcode.clone(),
             },
             naming_hint: NAMING_HINT.to_owned(),
+            // The embedded Bcode's in-process bridge is reached through Bcode's own client,
+            // which needs the Tokio runtime of a bundled build.
             #[cfg(feature = "embedded-bcode")]
-            embedded: Some(bcode_session_bridge_embedded::embedded()),
+            embedded: (!bmux_plugin_sdk::rt::is_dynamic_build())
+                .then(bcode_session_bridge_embedded::embedded),
             ..RuntimeOptions::new(crate::APP_ID)
         }
     }

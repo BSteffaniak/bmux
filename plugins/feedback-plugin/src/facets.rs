@@ -1,36 +1,36 @@
 //! Facts about where feedback was given, gathered in the attach client when it starts.
 
-use bmux_plugin_sdk::NativeCommandContext;
+use bmux_plugin_sdk::{NativeCommandContext, PluginHostServices};
 
 use crate::declaration::provides::feedback_commands::Facet;
 use crate::declaration::requires::{clients_state, contexts_state, pane_runtime_state};
 
-/// The bmux version, the selected session and tab, and the focused pane. Each fact is best
-/// effort: one that cannot be read is left out.
-pub fn collect(context: &NativeCommandContext) -> Vec<Facet> {
+/// The bmux version, the selected session and tab, and the focused pane, read through the
+/// calling attachment's `host`. Each fact is best effort: one that cannot be read is left out.
+pub async fn collect(host: &PluginHostServices, context: &NativeCommandContext) -> Vec<Facet> {
     let mut facets = vec![facet("bmux.version", &context.host.product_version)];
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    if let Ok(Some(tab)) =
-        bmux_plugin::block_on_typed_dispatch(contexts_state::client::current_context(&mut client))
+    if let Ok(Some(tab)) = contexts_state::v1::Client::remote(host.clone())
+        .current_context()
+        .await
     {
         facets.push(facet("bmux.tab", tab.name.as_deref().unwrap_or("")));
         facets.push(facet("bmux.tab_id", &tab.id.to_string()));
     }
-    let session =
-        bmux_plugin::block_on_typed_dispatch(clients_state::client::current_client(&mut client))
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|client| client.selected_session_id);
+    let session = clients_state::v1::Client::remote(host.clone())
+        .current_client()
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|client| client.selected_session_id);
     let Some(session) = session else {
         return facets;
     };
     facets.push(facet("bmux.session_id", &session.to_string()));
-    let panes = bmux_plugin::block_on_typed_dispatch(pane_runtime_state::client::list_panes(
-        &mut client,
-        Some(session),
-    ))
-    .ok()
-    .and_then(Result::ok);
+    let panes = pane_runtime_state::v1::Client::remote(host.clone())
+        .list_panes(Some(session))
+        .await
+        .ok()
+        .and_then(Result::ok);
     if let Some(pane) = panes.and_then(|list| list.panes.into_iter().find(|pane| pane.focused)) {
         facets.push(facet("bmux.pane_id", &pane.id.to_string()));
         if let Some(name) = pane.name {

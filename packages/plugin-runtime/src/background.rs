@@ -147,8 +147,22 @@ impl BackgroundTasks {
     }
 
     /// Enter this scope on the current thread: plug-rt spawns join it.
+    ///
+    /// Inside a dynamic plugin, plug-rt reaches the host through the instance scope the host
+    /// entered, which owns spawned work and holds the plugin's host IO grant. A scope created
+    /// in the library has neither, so entering one there keeps the instance scope: work
+    /// spawned under it (`HostAsyncHandle::spawn`, say) still joins the activation and may
+    /// use the host IO its plugin declared.
+    #[cfg_attr(bmux_plugin_dylib, allow(clippy::unused_self))]
     pub fn enter(&self) -> rt::ScopeGuard {
-        rt::scope::enter(rt::scope::Current::Local(self.clone()))
+        #[cfg(bmux_plugin_dylib)]
+        {
+            rt::scope::keep()
+        }
+        #[cfg(not(bmux_plugin_dylib))]
+        {
+            rt::scope::enter(rt::scope::Current::Local(self.clone()))
+        }
     }
 
     /// Wrap `future` so every poll runs inside this scope.
@@ -410,10 +424,12 @@ impl BackgroundTasks {
         };
         // Blocking jobs cannot be aborted: wait for them within the same
         // deadline, then report (never unload) any that are still running.
-        let blocking_settled =
-            switchy_async::time::timeout_at(deadline, self.wait_until(|state| state.blocking.is_empty()))
-                .await
-                .is_ok();
+        let blocking_settled = switchy_async::time::timeout_at(
+            deadline,
+            self.wait_until(|state| state.blocking.is_empty()),
+        )
+        .await
+        .is_ok();
         if !blocking_settled {
             let stragglers = self.blocking_names();
             switchy_log::warn!(

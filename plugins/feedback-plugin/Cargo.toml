@@ -11,8 +11,6 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-# Tokio's runtime (switchy_async's Tokio backend), which this crate's Tokio-based libraries
-# need; it takes precedence over the native runtime in any build that links this crate.
 bcode_bundled_plugins         = { workspace = true, optional = true }
 bcode_session_bridge          = { workspace = true }
 bcode_session_bridge_embedded = { workspace = true, optional = true }
@@ -29,29 +27,42 @@ bmux_tab_bar_plugin_api       = { workspace = true }
 bmux_toml                     = { workspace = true }
 serde                         = { workspace = true, features = ["derive", "std"] }
 serde_json                    = { workspace = true, features = ["std"] }
-switchy_async                 = { workspace = true, features = ["tokio"] }
+switchy_async                 = { workspace = true, features = ["io", "macros", "sync"] }
 switchy_log                   = { workspace = true }
 switchy_uuid                  = { workspace = true }
-tokio                         = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [package.metadata.cargo-machete]
 # The BPDL bindings of the imported interfaces name bmux_ipc types; the embedded
-# Bcode's plugins are chosen by enabling bcode_bundled_plugins' features. switchy_async is
-# linked only to select its Tokio backend (see [dependencies]).
-ignored = ["bcode_bundled_plugins", "bmux_ipc", "switchy_async"]
+# Bcode's plugins are chosen by enabling bcode_bundled_plugins' features.
+ignored = ["bcode_bundled_plugins", "bmux_ipc"]
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+bmux_plugin_test      = { workspace = true }
+bmux_recording_plugin = { workspace = true }
+bmux_test_tmp         = { workspace = true }
+switchy_async         = { workspace = true, features = ["rt-multi-thread", "time"] }
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["tokio"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
 # plugin packager enables these, together with `--cfg bmux_plugin_dylib`.
 dynamic-backend  = []
 dynamic-frontend = []
-# Host Bcode inside the bmux server, so feedback works without an installed Bcode.
+# Host Bcode inside the bmux server, so feedback works without an installed Bcode. Its
+# in-process bridge is reached through Bcode's Tokio-based client, which needs the host to run
+# switchy_async's Tokio backend (it takes precedence over the native one in any build that
+# links this feature); it is never part of a dynamic library.
 embedded-bcode = [
     "bcode_bundled_plugins/static-bundled-plugins",
     "dep:bcode_session_bridge_embedded",
+    "switchy_async/tokio",
 ]
 fail-on-warnings = [
     "bcode_bundled_plugins?/fail-on-warnings",

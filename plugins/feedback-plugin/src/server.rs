@@ -9,15 +9,15 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bcode_session_bridge::FeedbackSubmission;
 use bcode_session_bridge::models::BridgeEvent;
 use bcode_session_bridge::models::bcode_feedback_models::{
     Facet, MAX_FACET_VALUE_BYTES, MAX_FACETS, RecordFeedbackRequest, TriageDispatchState,
 };
-use bcode_session_bridge::{BridgeClient, BridgeEvents, FeedbackSubmission};
-use bmux_plugin_sdk::PluginHostServices;
-use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use bmux_plugin_sdk::{PluginHostServices, rt};
+use switchy_async::sync::mpsc;
 
+use crate::bridge::{self, Bridge, Events};
 use crate::declaration::provides::feedback_commands;
 use crate::declaration::requires::{notifications, recording_commands};
 use crate::settings::Settings;
@@ -170,9 +170,9 @@ pub async fn mark_opened(host: &PluginHostServices, draft: u64, opened_epoch_ms:
 
 /// The open connection to Bcode.
 struct Connection {
-    client: BridgeClient,
-    events: BridgeEvents,
-    runtime: String,
+    client: Bridge,
+    events: Events,
+    runtime: &'static str,
 }
 
 /// Send queued feedback to Bcode and answer the intake agent's tool calls, until the
@@ -183,9 +183,11 @@ pub async fn run(
     mut jobs: mpsc::UnboundedReceiver<Submission>,
 ) {
     let mut connection: Option<Connection> = None;
-    let mut calls = JoinSet::new();
+    // Tool calls being answered; each is a plug-rt task in the activation's scope.
+    let mut calls: Vec<rt::JoinHandle<()>> = Vec::new();
     loop {
-        tokio::select! {
+        calls.retain(|call| !call.is_finished());
+        switchy_async::select! {
             job = jobs.recv() => {
                 let Some(job) = job else { break };
                 submit(&host, &settings, &mut connection, job).await;
@@ -193,11 +195,9 @@ pub async fn run(
             event = next_event(connection.as_mut()) => match event {
                 Some(BridgeEvent::ToolInvoke(call)) => {
                     if let Some(open) = &connection {
-                        calls.spawn(tools::answer(
-                            host.clone(),
-                            settings.clone(),
-                            open.client.clone(),
-                            call,
+                        calls.push(rt::spawn_named(
+                            "feedback-tool-call",
+                            tools::answer(host.clone(), settings.clone(), open.client.clone(), call),
                         ));
                     }
                 }
@@ -215,8 +215,10 @@ pub async fn run(
                     connection = None;
                 }
             },
-            Some(_) = calls.join_next(), if !calls.is_empty() => {}
         }
+    }
+    for call in calls {
+        call.abort();
     }
 }
 
@@ -268,11 +270,11 @@ async fn deliver(
     };
     match open
         .client
-        .feedback_submit(item, Some(tools::INSTRUCTIONS.to_owned()), true)
+        .feedback_submit(item, Some(tools::INSTRUCTIONS.to_owned()))
         .await
     {
         Ok(submission) => {
-            let notice = Notice::of(&submission, &open.runtime);
+            let notice = Notice::of(&submission, open.runtime);
             if notice.severity != Severity::Success {
                 switchy_log::info!(
                     id = %submission.item.id,
@@ -385,22 +387,19 @@ impl Notice {
 }
 
 async fn connect(settings: &Settings) -> Result<Connection, String> {
-    let attached = bcode_session_bridge_runtime::attach(&settings.runtime_options())
-        .await
-        .map_err(|error| error.to_string())?;
-    let runtime = attached.runtime().label().to_owned();
+    let attached = bridge::attach(&settings.runtime_options()).await?;
     switchy_log::info!(
-        runtime = %runtime,
-        reason = %attached.reason(),
+        runtime = attached.runtime,
+        reason = %attached.reason,
         "bmux.feedback: connected to Bcode"
     );
-    tools::register(&attached.client, settings)
+    tools::register(&attached.bridge, settings)
         .await
         .map_err(|error| format!("Bcode refused bmux's recording tools: {error}"))?;
     Ok(Connection {
-        client: attached.client,
+        client: attached.bridge,
         events: attached.events,
-        runtime,
+        runtime: attached.runtime,
     })
 }
 

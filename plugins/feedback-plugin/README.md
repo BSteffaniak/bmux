@@ -39,6 +39,8 @@ default it
 runs inside the bmux server (the `embedded-bcode` feature) and keeps sessions in
 the user's
 Bcode store; an installed Bcode is used instead when one is named or selected.
+Loaded as a dynamic library, the plugin has no embedded Bcode and uses an
+installed one, whose session bridge it runs as a child process.
 Settings:
 
 ```toml
