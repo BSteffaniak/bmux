@@ -124,16 +124,45 @@ pub async fn start_node_as(
     node
 }
 
-/// Wait until one of `nodes` leads with a quorum-confirmed read.
+/// Bounds a wait for something that must happen; reaching it means a hang.
+const HANG_GUARD: Duration = Duration::from_secs(120);
+
+/// Resolves once any of `watches` sees a status newer than the one it last saw.
+async fn any_status_change(watches: &[tokio::sync::watch::Receiver<Status>]) {
+    let (changed, mut any) = tokio::sync::mpsc::channel(watches.len().max(1));
+    let tasks: Vec<_> = watches
+        .iter()
+        .map(|watch| {
+            let (mut watch, changed) = (watch.clone(), changed.clone());
+            tokio::spawn(async move {
+                if watch.changed().await.is_ok() {
+                    let _ = changed.send(()).await;
+                }
+            })
+        })
+        .collect();
+    drop(changed);
+    let _ = any.recv().await;
+    for task in tasks {
+        task.abort();
+    }
+}
+
+/// Wait until one of `nodes` leads with a quorum-confirmed read: look again each time any
+/// of them changes status.
 pub async fn wait_for_leader(nodes: &[&ConsensusNode]) -> NodeId {
-    tokio::time::timeout(Duration::from_secs(15), async {
+    let mut watches: Vec<_> = nodes.iter().map(|node| node.status_watch()).collect();
+    tokio::time::timeout(HANG_GUARD, async {
         loop {
+            for watch in &mut watches {
+                watch.borrow_and_update();
+            }
             for node in nodes {
                 if node.is_leader() && node.linearizable_control_state().await.is_ok() {
                     return node.node_id();
                 }
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            any_status_change(&watches).await;
         }
     })
     .await
@@ -158,13 +187,60 @@ pub fn command(id: u128, workspace: u128) -> ControlCommand {
 }
 
 async fn wait_for_revision(node: &ConsensusNode, revision: u64) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while node.control_revision() < revision {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("revision should replicate");
+    let mut applied = node.revision_watch();
+    let replicated = applied.wait_for(|applied| *applied >= revision);
+    assert!(
+        matches!(
+            tokio::time::timeout(HANG_GUARD, replicated).await,
+            Ok(Ok(_))
+        ),
+        "revision should replicate"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_waits_for_the_next_leader_and_gives_up_without_a_quorum() {
+    let network = MemoryNetwork::default();
+    let roots = [
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    ];
+    let ids = [NodeId::from(21), NodeId::from(22), NodeId::from(23)];
+    let mut nodes = Vec::new();
+    for index in 0..3 {
+        nodes.push(start_node(roots[index].path(), ids[index], &network, index == 0).await);
+    }
+    assert_eq!(wait_for_leader(&[&nodes[0]]).await, ids[0]);
+    nodes[0]
+        .change_voters(ids.iter().map(|id| (*id, endpoint(*id))).collect())
+        .await
+        .unwrap();
+    nodes[0].mutate(command(1, 1)).await.unwrap();
+    wait_for_revision(&nodes[1], 1).await;
+
+    // The leader drops off: the follower waits out the election, however long it takes,
+    // and learns of a leader it did not know.
+    let seen = nodes[1].status();
+    assert_eq!(seen.leader, Some(ids[0]));
+    network.isolate(ids[0]);
+    let deadline = tokio::time::Instant::now() + HANG_GUARD;
+    assert!(nodes[1].await_new_leader(&seen, deadline).await);
+    let elected = nodes[1].status();
+    assert!(
+        elected.leader.is_some() && elected.term > seen.term,
+        "{elected:?}"
+    );
+
+    // No quorum is left to elect anyone: the wait ends at its deadline.
+    let seen = nodes[1].status();
+    network.isolate(ids[1]);
+    network.isolate(ids[2]);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    assert!(!nodes[1].await_new_leader(&seen, deadline).await);
+    for node in &nodes {
+        node.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

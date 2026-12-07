@@ -1261,15 +1261,35 @@ where
                     },
             });
         }
-        match self.active()?.mutate(request.clone()).await {
-            Err(ControlServiceError::NotLeader {
-                leader_node_id: Some(leader_node_id),
-                leader_endpoint: Some(endpoint),
-            }) => {
-                self.forward_mutation(&leader_node_id, &endpoint, request)
+        // A mutation refused for want of a leader was not proposed (one the
+        // leader forwarded to refuses was not either): submit it again, with the
+        // same command id, once this node learns of the next leader.
+        let deadline = tokio::time::Instant::now() + crate::consensus_runtime::LEADER_ELECTION_WAIT;
+        loop {
+            let node = self.active()?;
+            let seen = node.status();
+            let unsubmitted = match node.mutate(request.clone()).await {
+                Err(ControlServiceError::NotLeader {
+                    leader_node_id: Some(leader_node_id),
+                    leader_endpoint: Some(endpoint),
+                }) => match self
+                    .forward_mutation(&leader_node_id, &endpoint, request.clone())
                     .await
+                {
+                    Err(error @ ControlServiceError::NotLeader { .. }) => error,
+                    result => return result,
+                },
+                Err(
+                    error @ ControlServiceError::NotLeader {
+                        leader_node_id: None,
+                        leader_endpoint: None,
+                    },
+                ) => error,
+                result => return result,
+            };
+            if !node.await_new_leader(&seen, deadline).await {
+                return Err(unsubmitted);
             }
-            result => result,
         }
     }
 
@@ -1411,23 +1431,33 @@ where
     pub(crate) async fn read_linearizable_or_forward(
         &self,
     ) -> Result<ControlStateView, ControlServiceError> {
-        // Elections and membership changes can briefly leave the local node
-        // without a leader hint. Wait for discovery without weakening the
-        // linearizable read; other errors remain immediately visible.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        // Elections and membership changes can leave the local node without a
+        // leader hint, and the leader a read was forwarded to may have lost
+        // its term. Neither read was served, so read again once this node
+        // learns of the next leader, without weakening the linearizable read;
+        // other errors remain immediately visible.
+        let deadline = tokio::time::Instant::now() + crate::consensus_runtime::LEADER_ELECTION_WAIT;
         loop {
-            match self.active()?.read_linearizable_view().await {
+            let node = self.active()?;
+            let seen = node.status();
+            let unserved = match node.read_linearizable_view().await {
                 Err(ControlServiceError::NotLeader {
                     leader_endpoint: Some(endpoint),
                     ..
-                }) => return self.forward_linearizable_read(&endpoint).await,
-                Err(ControlServiceError::NotLeader {
-                    leader_node_id: None,
-                    leader_endpoint: None,
-                }) if tokio::time::Instant::now() < deadline => {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
+                }) => match self.forward_linearizable_read(&endpoint).await {
+                    Err(error @ ControlServiceError::NotLeader { .. }) => error,
+                    result => return result,
+                },
+                Err(
+                    error @ ControlServiceError::NotLeader {
+                        leader_node_id: None,
+                        leader_endpoint: None,
+                    },
+                ) => error,
                 result => return result,
+            };
+            if !node.await_new_leader(&seen, deadline).await {
+                return Err(unserved);
             }
         }
     }

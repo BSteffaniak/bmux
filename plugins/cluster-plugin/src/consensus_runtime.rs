@@ -49,6 +49,12 @@ const MEMBERSHIP_STEP_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the peer credential view is reconciled with local membership.
 const MEMBER_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
+/// How long a control request that found no leader waits for an election.
+///
+/// An election with a quorum ends on its own, however long a loaded machine
+/// stretches it; this bounds only a cluster that lost its quorum, where no
+/// leader ever comes.
+pub const LEADER_ELECTION_WAIT: Duration = Duration::from_secs(30);
 
 /// The owned store file, under the node's state directory. Its name and
 /// directory identify the owned durable format; nothing else is selected.
@@ -838,6 +844,19 @@ impl ConsensusNode {
         self.inner.status.clone()
     }
 
+    /// Waits until this node knows a leader other than the one `seen` named
+    /// (any leader when it named none), or the same node leading a later term:
+    /// the next leader after an election that was under way, or after the one
+    /// `seen` named lost its term. Returns `false` at `deadline` or once the
+    /// node stops.
+    pub async fn await_new_leader(&self, seen: &Status, deadline: tokio::time::Instant) -> bool {
+        let mut status = self.status_watch();
+        let elected = status.wait_for(|now| {
+            now.leader.is_some() && (now.leader != seen.leader || now.term != seen.term)
+        });
+        matches!(tokio::time::timeout_at(deadline, elected).await, Ok(Ok(_)))
+    }
+
     #[must_use]
     pub fn current_term(&self) -> u64 {
         self.status().term.0
@@ -979,6 +998,7 @@ impl ConsensusNode {
             .map_err(|error| ConsensusReadError::Fatal(error.to_string()))?;
         let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
         loop {
+            let seen = self.status();
             match tokio::time::timeout_at(deadline, driver.read()).await {
                 Err(_) => {
                     return Err(ConsensusReadError::QuorumUnavailable(
@@ -987,11 +1007,15 @@ impl ConsensusNode {
                 }
                 Ok(Ok(view)) => return Ok(view),
                 // A new leader serves reads once its term's first entry commits,
-                // normally within one replication round.
+                // normally within one replication round: read again once the
+                // commit (or the term) moves.
                 Ok(Err(ClientError::Rejected(Rejection::LeaderNotReady)))
                     if tokio::time::Instant::now() < deadline =>
                 {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    let mut status = self.status_watch();
+                    let moved =
+                        status.wait_for(|now| now.commit != seen.commit || now.term != seen.term);
+                    let _ = tokio::time::timeout_at(deadline, moved).await;
                 }
                 Ok(Err(error)) => return Err(self.read_error(error)),
             }

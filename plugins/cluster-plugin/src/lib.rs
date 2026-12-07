@@ -342,23 +342,29 @@ async fn ensure_persistent_consensus_runtime(
         // The founding membership is durable before the first election
         // finishes. Do not publish the first control mutation until this node
         // can establish quorum authority; a stale local view is not leadership.
-        let ready = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            loop {
-                match node.linearizable_control_state().await {
-                    Ok(_) => return Ok(()),
-                    Err(
-                        consensus_runtime::ConsensusReadError::NotLeader(_)
-                        | consensus_runtime::ConsensusReadError::QuorumUnavailable(_),
-                    ) => {
-                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        // A sole voter is its own quorum, so its election always ends; the
+        // deadline only bounds a node that never runs one.
+        let deadline = tokio::time::Instant::now() + consensus_runtime::LEADER_ELECTION_WAIT;
+        let ready = loop {
+            let seen = node.status();
+            match node.linearizable_control_state().await {
+                Ok(_) => break Ok(()),
+                Err(consensus_runtime::ConsensusReadError::NotLeader(_)) => {
+                    if !node.await_new_leader(&seen, deadline).await {
+                        break Err("timed out waiting for initial quorum authority".to_string());
                     }
-                    Err(error) => return Err(format!("initial quorum read failed: {error:?}")),
                 }
+                // Not confirmed yet: read again once the engine moves on.
+                Err(consensus_runtime::ConsensusReadError::QuorumUnavailable(_)) => {
+                    let mut status = node.status_watch();
+                    let moved = status.wait_for(|now| *now != seen);
+                    if !matches!(tokio::time::timeout_at(deadline, moved).await, Ok(Ok(_))) {
+                        break Err("timed out waiting for initial quorum authority".to_string());
+                    }
+                }
+                Err(error) => break Err(format!("initial quorum read failed: {error:?}")),
             }
-        })
-        .await
-        .map_err(|_| "timed out waiting for initial quorum authority".to_string())
-        .and_then(std::convert::identity);
+        };
         if let Err(error) = ready {
             node.shutdown()
                 .await
