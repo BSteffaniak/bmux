@@ -81,6 +81,9 @@ pub unsafe fn install(table: *const PlugRtV1, guest: *mut PlugRtGuestV1) -> RtSt
         };
         let installed = INSTALLED.get_or_init(|| client.clone());
         if std::ptr::eq(installed.table, client.table) {
+            // This image's records go to the host's logger. Another
+            // subscriber installed first (by the library itself) keeps them.
+            let _ = switchy_log::set_global_default(super::log::HostLog { client: installed });
             RT_READY
         } else {
             RT_INCOMPATIBLE
@@ -321,6 +324,19 @@ impl Client {
     pub fn scope_events_bound(&'static self, scope: u64) -> bool {
         let status = unsafe { (self.table.scope_events_bound)(self.table.host, scope) };
         status == RT_READY
+    }
+
+    /// Whether the host's logger wants a record (see [`super::log`]).
+    #[must_use]
+    pub fn log_enabled(&'static self, level: u32, target: RtStr, module_path: RtStr) -> bool {
+        let status =
+            unsafe { (self.table.log_enabled)(self.table.host, level, target, module_path) };
+        status == RT_READY
+    }
+
+    /// Write one encoded record through the host's logger.
+    pub fn log_event(&'static self, record: &[u8]) {
+        unsafe { (self.table.log_event)(self.table.host, record.as_ptr(), record.len()) };
     }
 
     /// Whether the activation of instance scope `scope` serves `name`.

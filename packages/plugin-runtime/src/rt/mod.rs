@@ -30,6 +30,7 @@ mod host_io;
 pub use host_io::HostDuplex;
 pub mod io;
 pub mod linked;
+pub mod log;
 pub mod net;
 pub mod process;
 #[cfg(feature = "quic")]

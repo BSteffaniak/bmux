@@ -203,6 +203,8 @@ impl Sandbox {
         let stderr = std::fs::File::create(self.env.root().join("server.stderr")).unwrap();
         let child = self
             .command(&["server", "start", "--foreground-internal"])
+            // Plugins' `info` records reach the server's logger.
+            .env("BMUX_LOG_LEVEL", "info")
             .stdout(stdout)
             .stderr(stderr)
             .spawn()
@@ -221,6 +223,43 @@ impl Sandbox {
             std::thread::sleep(POLL);
         }
         panic!("server not ready: {}", self.evidence());
+    }
+
+    /// Everything the server logged: its stderr and its log files.
+    fn server_logs(&self) -> String {
+        let mut logs = self.server_log("server.stderr");
+        let mut pending = vec![self.env.log_dir.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if let Ok(text) = std::fs::read_to_string(&path) {
+                    logs.push_str(&text);
+                }
+            }
+        }
+        logs
+    }
+
+    /// Poll the server's logs until one line holds every expected part.
+    fn wait_for_log_line(&self, parts: &[&str]) {
+        let deadline = Instant::now() + READY_TIMEOUT;
+        loop {
+            if self
+                .server_logs()
+                .lines()
+                .any(|line| parts.iter().all(|part| line.contains(part)))
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "server never logged a line with {parts:?}: {}",
+                self.evidence()
+            );
+            std::thread::sleep(POLL);
+        }
     }
 
     /// Poll the server's stderr until every expected line appears.
@@ -283,6 +322,22 @@ fn generated_clients_reach_a_generated_provider_across_dylibs() {
         "watcher: activation bumped to 5, read back 5",
         "watcher: activation followed 2 streamed values to 7",
     ]);
+
+    // The watcher's log records, made inside its dynamic library, reach the
+    // server's logger with their level, target and fields, attributed to the
+    // plugin; its `trace` record is filtered out as a bundled one would be.
+    sandbox.wait_for_log_line(&[
+        "INFO",
+        "bmux_example_watcher_plugin",
+        "watcher.activation.bumped",
+        "bumped=5",
+        "example.watcher",
+    ]);
+    assert!(
+        !sandbox.server_logs().contains("watcher.activation.traced"),
+        "{}",
+        sandbox.evidence()
+    );
 
     // A fresh CLI invocation runs the command, not the watcher's service lifecycle.
     let watch = sandbox.run(&["plugin", "run", "example.watcher", "watch", "--by", "4"]);

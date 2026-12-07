@@ -325,6 +325,13 @@ pub struct PlugRtV1 {
     /// an event bus to its activation), `RT_UNSUPPORTED` otherwise. A host
     /// without a bus answers the same way a bundled plugin sees no bus.
     pub scope_events_bound: unsafe extern "C" fn(*const c_void, u64) -> RtStatus,
+    /// Whether the host's logger wants a record of this level (see
+    /// `rt::log`), target and module path (empty: none). Answers `RT_READY`
+    /// when it does, `RT_CLOSED` when it does not.
+    pub log_enabled: unsafe extern "C" fn(*const c_void, u32, RtStr, RtStr) -> RtStatus,
+    /// Write one encoded `rt::log::LogRecord` through the host's logger,
+    /// attributed to this table's plugin.
+    pub log_event: unsafe extern "C" fn(*const c_void, *const u8, usize),
 }
 // SAFETY: the table is immutable after installation and its functions are
 // thread-safe; `host` is only interpreted by the host.

@@ -179,6 +179,10 @@ impl Plugin for Watcher {
             match watch(&commands, &state, by).await {
                 Ok((bumped, read)) => {
                     eprintln!("watcher: activation bumped to {bumped}, read back {read}");
+                    // A log record reaches the host's logger in either
+                    // packaging mode, filtered by the host's directives.
+                    switchy_log::info!(bumped, by, "watcher.activation.bumped");
+                    switchy_log::trace!(bumped, "watcher.activation.traced");
                 }
                 Err(error) => eprintln!("watcher: activation call failed: {}", error.message),
             }

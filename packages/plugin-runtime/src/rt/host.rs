@@ -141,6 +141,8 @@ impl PlugRtHost {
                 scope_service_open: host_scope_service_open,
                 scope_service_provided: host_scope_service_provided,
                 scope_events_bound: host_scope_events_bound,
+                log_enabled: host_log_enabled,
+                log_event: host_log_event,
             },
             label: label.into(),
             runtime,
@@ -1126,4 +1128,33 @@ unsafe extern "C" fn host_service_stream_cancel(host: *const c_void, id: u64) {
             close_stream(&stream);
         }
     });
+}
+
+unsafe extern "C" fn host_log_enabled(
+    _host: *const c_void,
+    level: u32,
+    target: RtStr,
+    module_path: RtStr,
+) -> RtStatus {
+    catch_unwind(AssertUnwindSafe(|| {
+        let target = unsafe { target.as_str() };
+        let module_path = (!module_path.ptr.is_null()).then(|| unsafe { module_path.as_str() });
+        if super::log::host_enabled(level, target, module_path) {
+            RT_READY
+        } else {
+            RT_CLOSED
+        }
+    }))
+    .unwrap_or(RT_PANICKED)
+}
+
+unsafe extern "C" fn host_log_event(host: *const c_void, bytes: *const u8, len: usize) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if bytes.is_null() {
+            return;
+        }
+        let host = unsafe { host_ref(host) };
+        let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+        super::log::host_event(&host.label, bytes);
+    }));
 }
