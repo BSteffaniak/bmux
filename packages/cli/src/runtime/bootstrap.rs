@@ -1408,7 +1408,7 @@ pub(super) fn init_logging(
     }
 
     let mut log_config = moosicbox_log_runtime::switchy_init::InitConfig::new(&paths);
-    log_config.default_env_filter = Some(format!("bmux={runtime_level}"));
+    log_config.default_env_filter = Some(default_log_filter(runtime_level));
     log_config.sinks.file = match mode {
         DiagnosticLogMode::Segmented => unreachable!("segmented mode handled above"),
         DiagnosticLogMode::Unified => Some(moosicbox_log_runtime::sinks::FileSinkConfig {
@@ -1539,7 +1539,7 @@ fn init_segmented_logging(
         subject_id: None,
     })?;
     let (non_blocking_writer, guard) = moosicbox_log_runtime::writer::non_blocking(writer);
-    let filter = Filter::try_new(&format!("bmux={runtime_level}"))?;
+    let filter = Filter::try_new(&default_log_filter(runtime_level))?;
     let mut layers: Vec<Box<dyn Layer>> = vec![Box::new(FmtLayer::new(non_blocking_writer))];
     if let Some(level) = stderr_level {
         layers.push(Box::new(stderr_layer(level)));
@@ -1573,6 +1573,13 @@ fn resolve_logging_paths() -> moosicbox_log_runtime::LogRuntimePaths {
     paths
 }
 
+/// The log filter when `RUST_LOG` names none: bmux's own targets, plus
+/// `switchy_p2p`'s, whose relay refusals and fallbacks (`p2p.iroh.relay.*`)
+/// tell why remote connections reach a host the way they do.
+fn default_log_filter(runtime_level: &str) -> String {
+    format!("bmux={runtime_level},switchy_p2p={runtime_level}")
+}
+
 #[cfg(test)]
 mod tests {
     #[allow(clippy::wildcard_imports)]
@@ -1581,6 +1588,32 @@ mod tests {
     use bmux_client::ClientError;
     use bmux_ipc::ErrorCode;
     use bmux_ipc::transport::IpcTransportError;
+
+    #[test]
+    fn the_default_log_filter_keeps_relay_refusals_and_fallbacks() {
+        let filter = Filter::try_new(&default_log_filter("info")).unwrap();
+        let event = |target, level| {
+            switchy_log::Metadata::new(
+                "event",
+                target,
+                level,
+                Some(target),
+                None,
+                None,
+                &[],
+                switchy_log::Kind::Event,
+            )
+        };
+        for (target, level) in [
+            ("switchy_p2p::iroh::fallback", Level::WARN),
+            ("switchy_p2p::iroh::fallback", Level::INFO),
+            ("bmux_cli::runtime", Level::INFO),
+        ] {
+            assert!(filter.enabled(&event(target, level)), "{target} {level:?}");
+        }
+        assert!(!filter.enabled(&event("switchy_p2p::iroh", Level::DEBUG)));
+        assert!(!filter.enabled(&event("iroh::endpoint", Level::WARN)));
+    }
 
     #[test]
     fn command_logs_reach_stderr_only_as_warnings_unless_a_level_is_asked_for() {
