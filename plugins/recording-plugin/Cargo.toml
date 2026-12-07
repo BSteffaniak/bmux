@@ -56,9 +56,10 @@ switchy_uuid = { workspace = true, features = ["native", "serde"] }
 ttf-parser = { workspace = true }
 
 [dev-dependencies]
-bmux_plugin_test = { workspace = true }
-bmux_test_tmp    = { workspace = true }
-switchy_fs       = { workspace = true, features = ["std"] }
+bmux_plugin_test  = { workspace = true }
+bmux_test_support = { workspace = true }
+bmux_test_tmp     = { workspace = true }
+switchy_fs        = { workspace = true, features = ["std"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

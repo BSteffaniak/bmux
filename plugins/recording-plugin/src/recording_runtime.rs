@@ -857,6 +857,7 @@ fn writer_loop(
     progress.send_modify(|state| state.ready = raw.is_some());
     let mut raw_watermark = 0_u64;
     let mut flush_deadline: Option<Instant> = None;
+    let mut written_seq = 0_u64;
 
     loop {
         let received = receive_writer_event(rx, rolling_window_ms.is_some(), flush_deadline);
@@ -870,6 +871,7 @@ fn writer_loop(
                     &mut flush_deadline,
                     progress,
                 )?;
+                written_seq = event.seq;
                 let payload_sz = payload_size(&event.payload);
                 event_count.fetch_add(1, Ordering::SeqCst);
                 payload_bytes.fetch_add(payload_sz, Ordering::SeqCst);
@@ -881,8 +883,7 @@ fn writer_loop(
 
                 // Periodic flush + manifest update.
                 if event.seq % 128 == 0 {
-                    writer.flush()?;
-                    writer.get_ref().sync_all()?;
+                    flush_segment(&mut writer, progress, written_seq)?;
                     flush_deadline = None;
                     write_writer_checkpoint(manifest_path, &mut summary, counters)?;
                 }
@@ -896,8 +897,7 @@ fn writer_loop(
                 });
 
                 if rotate_by_size || rotate_by_age {
-                    writer.flush()?;
-                    writer.get_ref().sync_all()?;
+                    flush_segment(&mut writer, progress, written_seq)?;
                     flush_deadline = None;
                     drop(writer);
 
@@ -934,6 +934,7 @@ fn writer_loop(
                     &mut closed_segments,
                     rolling_window_ms,
                 )?;
+                writer_ack::durable(progress, written_seq);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
@@ -949,6 +950,19 @@ fn writer_loop(
         manifest_path,
     )?;
     Ok(summary)
+}
+
+/// Flushes the open segment to disk and publishes that every event up to
+/// `seq` is in it.
+fn flush_segment(
+    writer: &mut BufWriter<std::fs::File>,
+    progress: &writer_ack::WriterPublisher,
+    seq: u64,
+) -> Result<()> {
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
+    writer_ack::durable(progress, seq);
+    Ok(())
 }
 
 fn write_writer_checkpoint(
@@ -1004,8 +1018,7 @@ fn persist_event_and_acknowledge_output(
         && event.kind == RecordingEventKind::PaneOutputRaw
         && let RecordingPayload::Bytes { data } = &event.payload
     {
-        writer.flush()?;
-        writer.get_ref().sync_all()?;
+        flush_segment(writer, progress, event.seq)?;
         *flush_deadline = None;
         *raw_watermark = raw_watermark
             .checked_add(u64::try_from(data.len())?)
@@ -1670,6 +1683,21 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
     use switchy_uuid::Uuid;
+
+    /// Waits until every event recorded so far is flushed to the rolling
+    /// segments a cut reads, as the writer publishes it.
+    fn wait_until_cuttable(runtime: &RecordingRuntime) {
+        let recorded = runtime
+            .active
+            .as_ref()
+            .expect("an active recording")
+            .seq
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let (_, acknowledgment) = runtime.writer_ack.as_ref().expect("a writer");
+        bmux_test_support::wait::until("the writer to flush every recorded event", || {
+            acknowledgment.borrow().durable_seq >= recorded
+        });
+    }
 
     fn temp_dir() -> PathBuf {
         // Nextest runs these fixtures in separate processes: wall-clock samples
@@ -2574,7 +2602,7 @@ mod tests {
             )
             .expect("rolling event should be accepted");
 
-        std::thread::sleep(Duration::from_millis(1200));
+        wait_until_cuttable(&runtime);
 
         let cut = runtime
             .cut(&cut_root, super::CutWindow::LastSeconds(None), None, false)
@@ -2708,7 +2736,7 @@ mod tests {
         let end = super::epoch_millis_now();
         std::thread::sleep(Duration::from_millis(50));
         record(b"after");
-        std::thread::sleep(Duration::from_millis(1200));
+        wait_until_cuttable(&runtime);
 
         let cut = runtime
             .cut(
@@ -2760,7 +2788,7 @@ mod tests {
                 },
             )
             .expect("rolling event should be accepted");
-        std::thread::sleep(Duration::from_millis(1200));
+        wait_until_cuttable(&runtime);
 
         let cut = runtime
             .cut(
@@ -2805,7 +2833,7 @@ mod tests {
                 .record(kind, RecordingPayload::Bytes { data }, meta())
                 .expect("rolling event should be accepted");
         }
-        std::thread::sleep(Duration::from_millis(1200));
+        wait_until_cuttable(&runtime);
 
         let with_input = runtime
             .cut(&cut_root, super::CutWindow::LastSeconds(None), None, false)

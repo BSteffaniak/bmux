@@ -8,6 +8,9 @@ use switchy_async::sync::watch;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WriterProgress {
     pub(crate) watermark: u64,
+    /// Sequence number of the last event flushed to its segment file, so a
+    /// reader of the segments (a cut) can wait for an event to be readable.
+    pub(crate) durable_seq: u64,
     pub(crate) ready: bool,
     pub(crate) closed: bool,
     pub(crate) error: Option<String>,
@@ -18,6 +21,17 @@ pub(super) type WriterPublisher = watch::Sender<WriterProgress>;
 
 pub(super) fn channel() -> (WriterPublisher, WriterAck) {
     watch::channel(WriterProgress::default())
+}
+
+/// Publishes that every event up to `seq` is flushed to its segment file.
+pub(super) fn durable(publisher: &WriterPublisher, seq: u64) {
+    publisher.send_if_modified(|state| {
+        let advanced = seq > state.durable_seq;
+        if advanced {
+            state.durable_seq = seq;
+        }
+        advanced
+    });
 }
 
 pub(super) fn fail(publisher: &WriterPublisher, reason: &str) {
@@ -123,7 +137,7 @@ mod tests {
     #[switchy_async::test]
     async fn progress_between_check_and_wait_is_not_lost() {
         let (publisher, acknowledgment) = channel();
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
         let waiter = wait_for_watermark(acknowledgment, 4, deadline);
         let producer = async {
             switchy_async::task::yield_now().await;
@@ -179,7 +193,7 @@ mod tests {
     #[switchy_async::test]
     async fn multiple_waiters_share_retained_progress() {
         let (publisher, acknowledgment) = channel();
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
         let first = wait_for_watermark(acknowledgment.clone(), 3, deadline);
         let second = wait_for_watermark(acknowledgment, 5, deadline);
         let producer = async {

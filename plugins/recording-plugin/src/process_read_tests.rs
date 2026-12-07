@@ -31,7 +31,7 @@ mod tests {
         crate::recording_runtime::writer_ack::wait_for_watermark(
             acknowledgment.clone(),
             7,
-            switchy_async::time::Instant::now() + std::time::Duration::from_secs(2),
+            switchy_async::time::Instant::now() + bmux_test_support::wait::HANG_GUARD,
         )
         .await
         .unwrap();
