@@ -6,27 +6,23 @@
 @env-mode clean
 new-session
 send-keys keys='printf "\\e[2J\\e[H"; seq 1 10000\r'
-wait-for pattern='10000' timeout=60000
+# The command line itself shows 10000; wait for seq's own last line.
+wait-for pattern='(?m)^10000 *$' timeout=60000
 send-attach key='ctrl+a ['
-sleep ms=1500
+wait-rendered contains='SCROLL' timeout=60000
 send-attach key='ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e'
-sleep ms=300
-assert-rendered contains='10000 '
+wait-rendered contains='10000 ' timeout=60000
 assert-rendered contains='SCROLL'
 send-attach key='ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e'
-sleep ms=300
-assert-rendered contains='10000 '
+wait-rendered contains='10000 ' timeout=60000
 assert-rendered contains='SCROLL'
 send-attach key='ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e'
-sleep ms=300
-assert-rendered contains='10000 '
+wait-rendered contains='10000 ' timeout=60000
 assert-rendered contains='SCROLL'
 send-attach key='ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e'
-sleep ms=300
-assert-rendered contains='10000 '
+wait-rendered contains='10000 ' timeout=60000
 assert-rendered contains='SCROLL'
 send-attach key='ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+y ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e ctrl+e'
-sleep ms=300
-assert-rendered contains='10000 '
+wait-rendered contains='10000 ' timeout=60000
 assert-rendered contains='SCROLL'
 send-attach key='escape'

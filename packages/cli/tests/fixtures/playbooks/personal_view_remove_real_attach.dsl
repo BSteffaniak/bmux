@@ -52,10 +52,13 @@ send-attach key='7'
 send-attach key='7'
 send-attach key='7'
 send-attach key='enter'
-sleep ms=1000
 # Undo restores alpha and resumes input there; nothing typed while the view
-# was empty arrived.
+# was empty arrived. Input typed after the undo travels the same path, so
+# once alpha has run it, any earlier input that reached alpha would show.
 send-attach key='alt+u'
 wait-rendered contains='<active:alpha>' timeout=60000
+paste-attach text='echo AFTER_UNDO_$((40+2))'
+send-attach key='enter'
+wait-for pattern='(?m)^AFTER_UNDO_42' timeout=60000
 assert-screen contains='ALPHA_READY'
 assert-screen not_contains='7777'

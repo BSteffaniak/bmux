@@ -14,11 +14,11 @@ screen
 assert-screen matches='paneoneabcdefghijkl\nmnopqrstuvwxyz01234\n56789' pane=1
 assert-screen contains='panetwo-ready' pane=2
 send-attach key='ctrl+a z'
-sleep ms=250
+wait-for pattern='panetwo-ready' pane=1 timeout=60000
 screen
 assert-screen contains='panetwo-ready' pane=1
 send-attach key='ctrl+a z'
-sleep ms=250
+wait-for pattern='paneoneabcdefghijkl\nmnopqrstuvwxyz01234\n56789' pane=1 timeout=60000
 screen
 assert-screen matches='paneoneabcdefghijkl\nmnopqrstuvwxyz01234\n56789' pane=1
 assert-screen contains='panetwo-ready' pane=2

@@ -6,95 +6,72 @@
 @env-mode clean
 new-session
 send-keys keys='printf "\\e[2J\\e[H"; seq 1 50\r'
-wait-for pattern='50' timeout=60000
+# The command line itself shows 50; wait for seq's own last line.
+wait-for pattern='(?m)^50 *$' timeout=60000
 send-attach key='ctrl+a ['
-sleep ms=300
+wait-rendered contains='SCROLL' timeout=60000
 send-attach key='g'
-sleep ms=150
-assert-rendered contains='│1 '
+wait-rendered contains='│1 ' timeout=60000
 send-attach key='shift+g'
-sleep ms=150
 send-attach key='ctrl+y'
-sleep ms=150
 send-attach key='ctrl+e'
-sleep ms=150
+# Line 50 is not on the top page: only a frame after these keys shows it.
+wait-rendered contains='│50 ' timeout=60000
 assert-rendered contains='SCROLL'
-assert-rendered contains='│50 '
 send-attach key='g'
-sleep ms=150
-assert-rendered contains='│1 '
+wait-rendered contains='│1 ' timeout=60000
 send-attach key='shift+g'
-sleep ms=150
 send-attach key='ctrl+y'
-sleep ms=150
 send-attach key='ctrl+e'
-sleep ms=150
+# Line 50 is not on the top page: only a frame after these keys shows it.
+wait-rendered contains='│50 ' timeout=60000
 assert-rendered contains='SCROLL'
-assert-rendered contains='│50 '
 send-attach key='g'
-sleep ms=150
-assert-rendered contains='│1 '
+wait-rendered contains='│1 ' timeout=60000
 send-attach key='shift+g'
-sleep ms=150
 send-attach key='ctrl+y'
-sleep ms=150
 send-attach key='ctrl+e'
-sleep ms=150
+# Line 50 is not on the top page: only a frame after these keys shows it.
+wait-rendered contains='│50 ' timeout=60000
 assert-rendered contains='SCROLL'
-assert-rendered contains='│50 '
 send-attach key='g'
-sleep ms=150
-assert-rendered contains='│1 '
+wait-rendered contains='│1 ' timeout=60000
 send-attach key='shift+g'
-sleep ms=150
 send-attach key='ctrl+y'
-sleep ms=150
 send-attach key='ctrl+e'
-sleep ms=150
+# Line 50 is not on the top page: only a frame after these keys shows it.
+wait-rendered contains='│50 ' timeout=60000
 assert-rendered contains='SCROLL'
-assert-rendered contains='│50 '
 send-attach key='g'
-sleep ms=150
-assert-rendered contains='│1 '
+wait-rendered contains='│1 ' timeout=60000
 send-attach key='shift+g'
-sleep ms=150
 send-attach key='ctrl+y'
-sleep ms=150
 send-attach key='ctrl+e'
-sleep ms=150
+# Line 50 is not on the top page: only a frame after these keys shows it.
+wait-rendered contains='│50 ' timeout=60000
 assert-rendered contains='SCROLL'
-assert-rendered contains='│50 '
 send-attach key='g'
-sleep ms=150
-assert-rendered contains='│1 '
+wait-rendered contains='│1 ' timeout=60000
 send-attach key='shift+g'
-sleep ms=150
 send-attach key='ctrl+y'
-sleep ms=150
 send-attach key='ctrl+e'
-sleep ms=150
+# Line 50 is not on the top page: only a frame after these keys shows it.
+wait-rendered contains='│50 ' timeout=60000
 assert-rendered contains='SCROLL'
-assert-rendered contains='│50 '
 send-attach key='g'
-sleep ms=150
-assert-rendered contains='│1 '
+wait-rendered contains='│1 ' timeout=60000
 send-attach key='shift+g'
-sleep ms=150
 send-attach key='ctrl+y'
-sleep ms=150
 send-attach key='ctrl+e'
-sleep ms=150
+# Line 50 is not on the top page: only a frame after these keys shows it.
+wait-rendered contains='│50 ' timeout=60000
 assert-rendered contains='SCROLL'
-assert-rendered contains='│50 '
 send-attach key='g'
-sleep ms=150
-assert-rendered contains='│1 '
+wait-rendered contains='│1 ' timeout=60000
 send-attach key='shift+g'
-sleep ms=150
 send-attach key='ctrl+y'
-sleep ms=150
 send-attach key='ctrl+e'
-sleep ms=150
+# Line 50 is not on the top page: only a frame after these keys shows it.
+wait-rendered contains='│50 ' timeout=60000
 assert-rendered contains='SCROLL'
-assert-rendered contains='│50 '
 send-attach key='escape'
