@@ -4628,6 +4628,9 @@ dependencies = [
 name = "bmux_attach_token_state"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_plugin",
+ "bmux_plugin_runtime",
+ "bmux_plugin_sdk",
  "bmux_session_models",
  "serde",
  "switchy_uuid",

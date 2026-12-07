@@ -19,8 +19,8 @@ pub(crate) mod session_control;
 mod shell_callback;
 #[cfg(feature = "simulator")]
 pub mod simulation;
-pub(crate) mod viewport_owner;
 mod startup_capture;
+pub(crate) mod viewport_owner;
 
 use crate::platform::{
     ProcessEntry, ProcessStartIdentity, process_start_identity as process_start_identity_for_pid,
@@ -183,6 +183,8 @@ pub(crate) struct PaneRuntimeHost {
     wire_sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
     /// The principals the host bound to its clients, when it offered them.
     principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
+    /// The host's attach tokens, when it offered them.
+    attach_tokens: Option<bmux_attach_token_state::AttachTokenPort>,
     /// This activation's output-push subscriptions.
     output_push: Arc<crate::handlers::output_push::OutputPushState>,
     /// This activation's readiness, published once at activation.
@@ -241,6 +243,7 @@ impl PaneRuntimeHost {
             focus_revision: Arc::new(AtomicU64::new(0)),
             wire_sink: None,
             principals: None,
+            attach_tokens: None,
             output_push: Arc::default(),
             readiness: Arc::default(),
             private_input: Arc::default(),
@@ -510,7 +513,13 @@ impl PaneRuntimeHost {
             .map(bmux_plugin::wire_events::WireEventPort::into_sink);
         self.principals =
             bmux_plugin::connection_principals::PrincipalPort::for_activation(capabilities);
+        self.attach_tokens = bmux_attach_token_state::AttachTokenPort::for_activation(capabilities);
         self
+    }
+
+    /// The host's attach tokens, when it offered them.
+    pub(crate) const fn attach_tokens(&self) -> Option<&bmux_attach_token_state::AttachTokenPort> {
+        self.attach_tokens.as_ref()
     }
 
     /// The host's wire-event sink, when it offered one.
@@ -6765,8 +6774,7 @@ fn translate_attach_scene(scene: &mut AttachScene, dx: i32, dy: i32) {
     }
     let shift = |rect: &mut AttachRect| {
         let moved = |value: u16, by: i32| {
-            u16::try_from((i32::from(value) + by).clamp(0, i32::from(u16::MAX)))
-                .unwrap_or(u16::MAX)
+            u16::try_from((i32::from(value) + by).clamp(0, i32::from(u16::MAX))).unwrap_or(u16::MAX)
         };
         rect.x = moved(rect.x, dx);
         rect.y = moved(rect.y, dy);
@@ -7195,7 +7203,11 @@ pub(crate) fn claim_viewport(
 
 /// A client focused or zoomed a pane of the session: it takes the session's
 /// size when it may size it. Ignores clients that are not attached.
-pub(crate) fn note_viewport_claim(host: &PaneRuntimeHost, session_id: SessionId, client_id: ClientId) {
+pub(crate) fn note_viewport_claim(
+    host: &PaneRuntimeHost,
+    session_id: SessionId,
+    client_id: ClientId,
+) {
     if crate::handlers::attach_commands::observer_identity(host, client_id) {
         return;
     }
@@ -15275,10 +15287,20 @@ mod tests {
     async fn two_instances_keep_separate_runtime_and_activation_state() {
         let first = PaneRuntimeHost::detached();
         let second = PaneRuntimeHost::detached();
-        activate_pane_runtime(&first, two_instance_config(), PanePaddingConfig::default(), viewport_owner::ViewportSettings::default())
-            .expect("first activation");
-        activate_pane_runtime(&second, two_instance_config(), PanePaddingConfig::default(), viewport_owner::ViewportSettings::default())
-            .expect("second activation");
+        activate_pane_runtime(
+            &first,
+            two_instance_config(),
+            PanePaddingConfig::default(),
+            viewport_owner::ViewportSettings::default(),
+        )
+        .expect("first activation");
+        activate_pane_runtime(
+            &second,
+            two_instance_config(),
+            PanePaddingConfig::default(),
+            viewport_owner::ViewportSettings::default(),
+        )
+        .expect("second activation");
         let first_manager = first.spawn_runtime_handle().expect("first manager").0;
         let second_manager = second.spawn_runtime_handle().expect("second manager").0;
         assert!(!Arc::ptr_eq(&first_manager, &second_manager));
@@ -17116,11 +17138,17 @@ exit 7"#
                 .rect
         };
         let at_owner = pane_rect(owner);
-        assert_eq!((at_owner.x, at_owner.y, at_owner.w, at_owner.h), (0, 1, 100, 29));
+        assert_eq!(
+            (at_owner.x, at_owner.y, at_owner.w, at_owner.h),
+            (0, 1, 100, 29)
+        );
         // Same size, placed beside the sidebar rather than under it.
         let beside = pane_rect(with_sidebar);
         assert_eq!((beside.x, beside.y, beside.w, beside.h), (30, 0, 100, 29));
-        assert_eq!(manager.client_scene_offset(session_id, with_sidebar), (30, -1));
+        assert_eq!(
+            manager.client_scene_offset(session_id, with_sidebar),
+            (30, -1)
+        );
         assert_eq!(manager.client_scene_offset(session_id, owner), (0, 0));
     }
 

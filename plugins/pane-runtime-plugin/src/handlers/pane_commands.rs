@@ -582,12 +582,8 @@ pub fn close_pane(
         {
             follow_handle.0.clear_selections_for_session(session_id);
         }
-        if let Some(attach_tokens) = host
-            .states()
-            .get::<bmux_attach_token_state::AttachTokenManagerHandle>()
-            .and_then(|arc| arc.read().ok().map(|g| (*g).clone()))
-        {
-            attach_tokens.0.remove_for_session(session_id);
+        if let Some(attach_tokens) = host.attach_tokens() {
+            attach_tokens.remove_for_session(session_id);
         }
 
         if had_attached_clients {
@@ -716,7 +712,12 @@ pub fn move_floating_pane(
     };
     let summary = handle
         .0
-        .move_floating_pane(session_id, req.pane_id, unshift(req.x, dx), unshift(req.y, dy))
+        .move_floating_pane(
+            session_id,
+            req.pane_id,
+            unshift(req.x, dx),
+            unshift(req.y, dy),
+        )
         .map_err(|e| failed_command(e.to_string()))?;
     emit_attach_view_changed_scene_all(host);
     Ok(floating_ack(session_id, summary))
@@ -1182,11 +1183,9 @@ pub fn kill_session_runtime(
         .get::<bmux_context_state::ContextStateHandle>()
         .and_then(|arc| arc.read().ok().map(|g| (*g).clone()))
         .ok_or_else(|| failed_session("context state handle not registered"))?;
-    let attach_token_handle = host
-        .states()
-        .get::<bmux_attach_token_state::AttachTokenManagerHandle>()
-        .and_then(|arc| arc.read().ok().map(|g| (*g).clone()))
-        .ok_or_else(|| failed_session("attach-token manager handle not registered"))?;
+    let attach_tokens = host
+        .attach_tokens()
+        .ok_or_else(|| failed_session("the host offered no attach tokens"))?;
     let follow_handle = host
         .states()
         .get::<bmux_client_state::FollowStateHandle>()
@@ -1216,7 +1215,7 @@ pub fn kill_session_runtime(
     for ending in &endings {
         crate::runtime::reservations::settle_ended(host, ending);
     }
-    attach_token_handle.0.remove_for_session(session_id);
+    attach_tokens.remove_for_session(session_id);
 
     if had_attached_clients {
         host.publish_pane_event(PaneEvent::ClientDetached {

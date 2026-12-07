@@ -1,10 +1,7 @@
 # bmux_attach_token_state
 
-Neutral primitive crate hosting the trait abstractions + registry
-handle for the pane-runtime plugin's attach-token surface.
+A host's attach tokens as an activation port, in both packaging modes.
 
-`AttachTokenManager` itself (the concrete implementation) lives on
-the server so it can be registered during `BmuxServer::new` before
-any plugin activates. Plugins reach it through
-`AttachTokenManagerHandle` looked up from the shared plugin state
-registry — no cross-crate dependency on server internals required.
+The server owns the token manager and offers it to every activation;
+the plugin that runs attach streams takes it with
+`AttachTokenPort::for_activation`.

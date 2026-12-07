@@ -183,7 +183,7 @@ pub fn observer_grant(
     }
     // Same host capability authorization as attach-session. Existing normal
     // attach has no separate read-policy check; do not substitute write policy.
-    let grant = tokens.0.issue(session);
+    let grant = issue_grant(&tokens, session)?;
     observers
         .pending_expiry
         .insert(client, grant.expires_at_epoch_ms);
@@ -214,7 +214,7 @@ pub fn observer_open(
         return Err(AttachCommandError::ExpiredGrant);
     }
     observers.consume_grant(client, req.attach_token, session, || {
-        tokens.0.consume(session, req.attach_token)
+        tokens.consume(session, req.attach_token)
     })?;
     // Keep the absorbing identity fence but destroy the grant binding on use.
     drop(observers);
@@ -576,11 +576,20 @@ fn follow_state(
 
 fn attach_token_handle(
     host: &crate::runtime::PaneRuntimeHost,
-) -> Result<bmux_attach_token_state::AttachTokenManagerHandle, AttachCommandError> {
-    host.states()
-        .get::<bmux_attach_token_state::AttachTokenManagerHandle>()
-        .and_then(|arc| arc.read().ok().map(|g| (*g).clone()))
-        .ok_or_else(|| failed("attach-token manager handle not registered"))
+) -> Result<bmux_attach_token_state::AttachTokenPort, AttachCommandError> {
+    host.attach_tokens()
+        .cloned()
+        .ok_or_else(|| failed("the host offered no attach tokens"))
+}
+
+/// Issue an attach grant for `session` from the host's tokens.
+fn issue_grant(
+    tokens: &bmux_attach_token_state::AttachTokenPort,
+    session: SessionId,
+) -> Result<AttachGrant, AttachCommandError> {
+    tokens
+        .issue(session)
+        .ok_or_else(|| failed("the host did not issue an attach token"))
 }
 
 fn resolve_session_by_selector(
@@ -756,7 +765,7 @@ pub fn attach_session(
     commit_selection(ctx, reservation.revision, selected_context, next_session_id)?;
 
     // Issue the grant with context decoration.
-    let mut grant = tokens.0.issue(next_session_id);
+    let mut grant = issue_grant(&tokens, next_session_id)?;
     grant.context_id = selected_context;
     Ok(to_api_grant(&grant))
 }
@@ -802,7 +811,7 @@ pub fn attach_context(
     manager.0.add_client(next_session_id, client_id);
     commit_selection(ctx, reservation.revision, Some(context.id), next_session_id)?;
 
-    let mut grant = tokens.0.issue(next_session_id);
+    let mut grant = issue_grant(&tokens, next_session_id)?;
     grant.context_id = Some(context.id);
     Ok(to_api_grant(&grant))
 }
@@ -858,7 +867,7 @@ fn open_attach(
         .into());
     }
 
-    match tokens.0.consume(session_id, req.attach_token) {
+    match tokens.consume(session_id, req.attach_token) {
         Ok(()) => {}
         Err(AttachTokenValidationError::NotFound | AttachTokenValidationError::SessionMismatch) => {
             return Err(AttachCommandError::InvalidGrant.into());
@@ -1482,8 +1491,7 @@ pub fn set_client_label(
     ctx: &NativeServiceContext,
 ) -> Result<(), AttachCommandError> {
     let client_id = caller_client_id(ctx)?;
-    crate::runtime::set_client_label(host, client_id, &req.label)
-        .map_err(viewport_owner_error)
+    crate::runtime::set_client_label(host, client_id, &req.label).map_err(viewport_owner_error)
 }
 
 #[cfg(test)]
@@ -1854,4 +1862,3 @@ mod selection_tests {
         ));
     }
 }
-

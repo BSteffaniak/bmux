@@ -5,7 +5,7 @@
 //! Server component for bmux terminal multiplexer.
 
 use bmux_attach_image_protocol::CompressionId;
-use bmux_attach_token_state::AttachGrant;
+use bmux_attach_token_state::{AttachGrant, AttachTokenValidationError};
 use bmux_client_state::FollowStateHandle;
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_context_state::{ContextSelector, ContextStateHandle};
@@ -1406,13 +1406,6 @@ struct AttachTokenEntry {
     expires_at: Instant,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AttachTokenValidationError {
-    NotFound,
-    Expired,
-    SessionMismatch,
-}
-
 impl AttachTokenManager {
     const fn new(ttl: Duration) -> Self {
         Self {
@@ -1480,30 +1473,13 @@ impl AttachTokenManager {
     }
 }
 
-/// Adapter wrapping `Arc<Mutex<AttachTokenManager>>` and implementing
-/// the domain-agnostic [`bmux_attach_token_state::AttachTokenManagerWriter`]
-/// trait. Registered during `BmuxServer::new` so plugins reach the
-/// attach-token manager through [`AttachTokenManagerHandle`] rather
-/// than naming this concrete type.
-struct ServerAttachTokenAdapter {
+/// The server's attach tokens, offered to every activation as the attach
+/// token port ([`BmuxServer::host_port_binder`]).
+struct ServerAttachTokens {
     inner: Arc<Mutex<AttachTokenManager>>,
 }
 
-impl ServerAttachTokenAdapter {
-    const fn new(inner: Arc<Mutex<AttachTokenManager>>) -> Self {
-        Self { inner }
-    }
-}
-
-impl bmux_attach_token_state::AttachTokenManagerReader for ServerAttachTokenAdapter {
-    fn contains(&self, token: Uuid) -> bool {
-        self.inner
-            .lock()
-            .is_ok_and(|guard| guard.tokens.contains_key(&token))
-    }
-}
-
-impl bmux_attach_token_state::AttachTokenManagerWriter for ServerAttachTokenAdapter {
+impl bmux_attach_token_state::AttachTokens for ServerAttachTokens {
     fn issue(&self, session_id: SessionId) -> AttachGrant {
         self.inner.lock().map_or_else(
             |_| AttachGrant {
@@ -1520,33 +1496,16 @@ impl bmux_attach_token_state::AttachTokenManagerWriter for ServerAttachTokenAdap
         &self,
         session_id: SessionId,
         token: Uuid,
-    ) -> std::result::Result<(), bmux_attach_token_state::AttachTokenValidationError> {
-        let Ok(mut guard) = self.inner.lock() else {
-            return Err(bmux_attach_token_state::AttachTokenValidationError::NotFound);
-        };
-        match guard.consume(session_id, token) {
-            Ok(()) => Ok(()),
-            Err(AttachTokenValidationError::NotFound) => {
-                Err(bmux_attach_token_state::AttachTokenValidationError::NotFound)
-            }
-            Err(AttachTokenValidationError::Expired) => {
-                Err(bmux_attach_token_state::AttachTokenValidationError::Expired)
-            }
-            Err(AttachTokenValidationError::SessionMismatch) => {
-                Err(bmux_attach_token_state::AttachTokenValidationError::SessionMismatch)
-            }
-        }
+    ) -> std::result::Result<(), AttachTokenValidationError> {
+        self.inner
+            .lock()
+            .map_err(|_| AttachTokenValidationError::NotFound)?
+            .consume(session_id, token)
     }
 
     fn remove_for_session(&self, session_id: SessionId) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.remove_for_session(session_id);
-        }
-    }
-
-    fn clear(&self) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.clear();
         }
     }
 }
@@ -1770,7 +1729,14 @@ impl BmuxServer {
             bmux_plugin::stream_admission::offer(capabilities, state.stream_ingress.clone())
                 .map_err(protocol)?;
             performance_settings_port::offer(capabilities, &state.performance_settings)
-                .map_err(protocol)
+                .map_err(protocol)?;
+            bmux_attach_token_state::offer(
+                capabilities,
+                Arc::new(ServerAttachTokens {
+                    inner: Arc::clone(&state.attach_tokens),
+                }),
+            )
+            .map_err(protocol)
         })
     }
 
@@ -1832,16 +1798,6 @@ impl BmuxServer {
             queue: ingress_tx,
             shutdown: shutdown_tx.subscribe(),
         }));
-
-        // Register server's `AttachTokenManager` so the pane-runtime
-        // plugin can issue/consume tokens during attach orchestration
-        // without owning its own copy.
-        let attach_token_handle = bmux_attach_token_state::AttachTokenManagerHandle::new(
-            ServerAttachTokenAdapter::new(Arc::clone(&attach_tokens)),
-        );
-        plugin_states.register::<bmux_attach_token_state::AttachTokenManagerHandle>(&Arc::new(
-            std::sync::RwLock::new(attach_token_handle),
-        ));
 
         Self {
             endpoint,
