@@ -16,6 +16,10 @@ pub const EXIT_USAGE: i32 = 64;
 /// Plugin is unavailable (e.g. mutex poisoned, feature disabled).
 pub const EXIT_UNAVAILABLE: i32 = 70;
 
+/// The work did not finish before its caller stopped waiting, and may still
+/// finish: the caller hears a timeout and may retry (`EX_TEMPFAIL`).
+pub const EXIT_TEMPFAIL: i32 = 75;
+
 // ── Plugin command error ─────────────────────────────────────────────────────
 
 /// Error type for plugin command and lifecycle methods.
@@ -66,6 +70,13 @@ impl PluginCommandError {
     #[must_use]
     pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new(EXIT_UNAVAILABLE, message)
+    }
+
+    /// The caller's deadline passed while the work goes on ([`EXIT_TEMPFAIL`]):
+    /// a service provider answers it as a timeout, never a domain rejection.
+    #[must_use]
+    pub fn deadline_exceeded(message: impl Into<String>) -> Self {
+        Self::new(EXIT_TEMPFAIL, message)
     }
 }
 

@@ -195,6 +195,8 @@ pub type RegistrationsFn<P> = fn(&P, &mut ContributionRegistrar) -> crate::Resul
 
 struct Provided<P> {
     descriptor: ServiceInterfaceDescriptor,
+    /// Each call carries the host's service context ([`Call::service_context`]).
+    with_context: bool,
     dispatch: Dispatch<P>,
     dispatch_streaming: DispatchStreaming<P>,
     register: Register<P>,
@@ -282,8 +284,20 @@ impl<P: Send + Sync + 'static> Declarations<P> {
     /// Provide a generated service interface: `provide::<dyn counter_commands::v1::CounterCommands>()`.
     /// Does not compile unless `P` implements it.
     pub fn provide<I: ?Sized + Provides<P>>(&mut self) -> &mut Self {
+        self.provide_interface::<I>(false)
+    }
+
+    /// Like [`provide`](Self::provide), and each call carries the host's
+    /// context of the invocation ([`Call::service_context`]): for a provider
+    /// that checks its caller's authority with it, beyond answering.
+    pub fn provide_with_service_context<I: ?Sized + Provides<P>>(&mut self) -> &mut Self {
+        self.provide_interface::<I>(true)
+    }
+
+    fn provide_interface<I: ?Sized + Provides<P>>(&mut self, with_context: bool) -> &mut Self {
         self.provided.push(Provided {
             descriptor: I::DESCRIPTOR,
+            with_context,
             dispatch: <I as Provides<P>>::dispatch,
             dispatch_streaming: <I as Provides<P>>::dispatch_streaming,
             register: <I as Provides<P>>::register,
@@ -1330,7 +1344,10 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
             let interface = context.request.service.interface_id.clone();
             let execution = call.callback_execution.clone();
             if let Some(entry) = self.provided(&interface) {
-                let cx = Call::from_service(call, &context).with_events(self.emitter());
+                let mut cx = Call::from_service(call, &context).with_events(self.emitter());
+                if entry.with_context {
+                    cx = cx.with_service_context(Arc::new(context.clone()));
+                }
                 return self
                     .within_entry(
                         execution.as_ref(),
@@ -1366,7 +1383,10 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
             let interface = context.service.request.service.interface_id.clone();
             let execution = call.callback_execution.clone();
             if let Some(entry) = self.provided(&interface) {
-                let cx = Call::from_service(call, &context.service).with_events(self.emitter());
+                let mut cx = Call::from_service(call, &context.service).with_events(self.emitter());
+                if entry.with_context {
+                    cx = cx.with_service_context(Arc::new(context.service.clone()));
+                }
                 return self
                     .within_entry(
                         execution.as_ref(),

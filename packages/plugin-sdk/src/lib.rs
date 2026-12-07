@@ -191,8 +191,8 @@ macro_rules! storage_key {
 /// Generic failure class; owned by `bmux_ipc`, re-exported for typed-client callers.
 pub use bmux_ipc::ErrorClass;
 pub use plugin_support::{
-    EXIT_ERROR, EXIT_OK, EXIT_UNAVAILABLE, EXIT_USAGE, HostAsyncHandle, PluginCommandError,
-    TypedServiceRegistrationContext,
+    EXIT_ERROR, EXIT_OK, EXIT_TEMPFAIL, EXIT_UNAVAILABLE, EXIT_USAGE, HostAsyncHandle,
+    PluginCommandError, TypedServiceRegistrationContext,
 };
 pub use process_runtime::{
     PROCESS_RUNTIME_ENV_PERSISTENT_WORKER, PROCESS_RUNTIME_ENV_PLUGIN_ID,

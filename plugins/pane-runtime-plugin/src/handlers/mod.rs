@@ -406,62 +406,6 @@ fn route_authorized(
             Ok::<_, ServiceResponse>(pane_commands::restore_session_runtime())
         },
 
-        // attach-runtime-commands.
-        "attach-runtime-commands", "attach-session" => |req: attach_commands::AttachSessionArgs, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::attach_session(host, &req, ctx))
-        },
-        "attach-runtime-commands", "attach-context" => |req: attach_commands::AttachContextArgs, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::attach_context(host, &req, ctx))
-        },
-        "attach-runtime-commands", "observer-grant" => |req: attach_commands::ObserverGrantArgs, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::observer_grant(host, &req, ctx))
-        },
-        "attach-runtime-commands", "observer-open" => |req: attach_commands::AttachOpenArgs, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::observer_open(host, &req, ctx))
-        },
-        "attach-runtime-commands", "attach-open" => |req: attach_commands::AttachOpenArgs, ctx| {
-            attach_commands::attach_open(host, &req, ctx)
-        },
-        "attach-runtime-commands", "input-producer-barriers-v2" => |_req: serde_json::Value, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::input_producer_barriers(host, ctx))
-        },
-        "attach-runtime-commands", "acknowledge-input-producer-barrier-v2" => |req: attach_commands::AcknowledgeInputProducerBarrierArgs, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::acknowledge_input_producer_barrier(host, &req, ctx))
-        },
-        "attach-runtime-commands", "suppress-pane-input-capture-v1" => |req: attach_commands::SuppressPaneInputCaptureArgs, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::suppress_pane_input_capture(host, &req, ctx))
-        },
-        "attach-runtime-commands", "attach-input" => |req: attach_commands::AttachInputArgs, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::attach_input(host, req, ctx))
-        },
-        "attach-runtime-commands", "attach-output" => |req: attach_commands::AttachOutputArgs, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::attach_output(host, &req, ctx))
-        },
-        "attach-runtime-commands", "observe-viewport" => |req: attach_commands::ObserveViewportArgs, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::observe_viewport(host, &req, ctx))
-        },
-        "attach-runtime-commands", "attach-set-viewport" => |req: attach_commands::AttachSetViewportArgs, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::attach_set_viewport(host, &req, ctx))
-        },
-        "attach-runtime-commands", "attach-retarget-context" => |req: attach_commands::AttachRetargetContextArgs, ctx| {
-            attach_commands::attach_retarget_context(host, &req, ctx)
-        },
-        "attach-viewport-owner-v1", "claim-viewport" => |req: bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::ClaimViewportRequest, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::claim_viewport(host, &req, ctx))
-        },
-        "attach-viewport-owner-v1", "current-viewport-owner" => |req: bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::CurrentViewportOwnerRequest, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::current_viewport_owner(host, &req, ctx))
-        },
-        "attach-viewport-owner-v1", "set-client-label" => |req: bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::SetClientLabelRequest, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::set_client_label(host, &req, ctx))
-        },
-        "attach-runtime-commands", "set-client-attach-policy" => |req: attach_commands::SetClientAttachPolicyArgs, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::set_client_attach_policy(host, req, ctx))
-        },
-        "attach-runtime-commands", "detach" => |_req: attach_commands::DetachArgs, ctx| {
-            Ok::<_, ServiceResponse>(attach_commands::detach(host, ctx))
-        },
-
         // attach-runtime-state queries.
         "attach-runtime-state/v3", "attach-layout-state" => |req: attach_state::AttachLayoutArgs, ctx| {
             Ok::<_, ServiceResponse>(attach_state::attach_layout_state(host, &req, ctx))

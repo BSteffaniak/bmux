@@ -2296,14 +2296,14 @@ fn pane_runtime_plugin_owns_orchestration() {
     let attach_src = std::fs::read_to_string(&attach_commands_path)
         .expect("attach_commands.rs should be readable");
     for handler in [
-        "pub fn attach_session(",
-        "pub fn attach_context(",
-        "pub fn attach_open(",
-        "pub fn attach_input(",
-        "pub fn attach_output(",
-        "pub fn attach_set_viewport(",
-        "pub fn set_client_attach_policy(",
-        "pub fn detach(",
+        "fn attach_session(",
+        "fn attach_context(",
+        "fn attach_open(",
+        "fn attach_input(",
+        "fn attach_output(",
+        "fn attach_set_viewport(",
+        "fn set_client_attach_policy(",
+        "fn detach(",
     ] {
         assert!(
             attach_src.contains(handler),
@@ -4145,7 +4145,7 @@ const LEGACY_PLUGIN_FORM_CEILINGS: &[(&str, usize)] = &[
     ("blocking_activate", 2),
     ("blocking_deactivate", 2),
     ("blocking_events", 0),
-    ("block_on_typed_dispatch", 28),
+    ("block_on_typed_dispatch", 22),
     ("typed_services", 2),
     ("native_services", 0),
     ("bundled_only", 5),

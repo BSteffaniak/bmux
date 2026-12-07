@@ -265,6 +265,10 @@ impl Plugin for PaneRuntimePlugin {
                     )
                 },
             )
+            // Attach commands await the typed services they call; they check
+            // their caller with the invocation's own context, as `route` does.
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_runtime_commands::v1::AttachRuntimeCommands>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::v1::AttachViewportOwnerV1>()
             .blocking_services(Self::invoke_service, None)
             .typed_services(|_, context, registry| {
                 Self::register_typed_services(&context, registry);

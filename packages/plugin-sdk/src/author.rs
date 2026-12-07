@@ -71,6 +71,9 @@ pub struct Call {
     /// The instance a command handler runs on, so synchronous work can enter
     /// the command's callback entry ([`Call::blocking_entered`]).
     instance: Option<crate::LoadedInstanceId>,
+    /// The host's own context of a service invocation, for providers that
+    /// declared they check it ([`Call::service_context`]).
+    service: Option<Arc<NativeServiceContext>>,
 }
 
 /// Command-outcome metadata: generic, host-interpreted keys.
@@ -89,6 +92,7 @@ impl std::fmt::Debug for Call {
             .field("bound_host", &self.bound_host.is_some())
             .field("outcome", &self.outcome.is_some())
             .field("instance", &self.instance)
+            .field("service", &self.service.is_some())
             .finish()
     }
 }
@@ -138,6 +142,25 @@ impl Call {
     pub fn with_outcome(mut self) -> Self {
         self.outcome = Some(Arc::default());
         self
+    }
+
+    /// Carry the host's context of this service invocation
+    /// ([`Self::service_context`]).
+    #[must_use]
+    pub fn with_service_context(mut self, context: Arc<NativeServiceContext>) -> Self {
+        self.service = Some(context);
+        self
+    }
+
+    /// The host's own context of this service invocation (its request,
+    /// deadline, enabled plugins and authority bridge), when the provider
+    /// was declared with
+    /// [`provide_with_service_context`](Declarations::provide_with_service_context)
+    /// and the call came through the host. A provider that keeps checking
+    /// its caller's authority after it answers (queued input, say) holds it.
+    #[must_use]
+    pub const fn service_context(&self) -> Option<&Arc<NativeServiceContext>> {
+        self.service.as_ref()
     }
 
     /// Bind the instance this call runs on, for [`Self::blocking_entered`].
@@ -802,6 +825,9 @@ pub fn client_error(error: crate::TypedServiceClientError) -> Error {
 /// Map an author error to the service response the host returns to callers.
 #[must_use]
 pub fn error_response(error: &Error) -> crate::ServiceResponse {
+    if error.code == crate::EXIT_TEMPFAIL {
+        return crate::ServiceResponse::deadline_exceeded(error.message.clone());
+    }
     crate::ServiceResponse::error("provider_failed", error.message.clone())
 }
 
