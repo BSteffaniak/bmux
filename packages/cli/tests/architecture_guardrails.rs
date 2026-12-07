@@ -4138,16 +4138,16 @@ fn presentations_take_tab_order_from_the_personal_projection() {
 // counts in the same change. Never raise a ceiling: new code uses generated
 // providers, generated command handlers and async generated clients.
 const LEGACY_PLUGIN_FORM_CEILINGS: &[(&str, usize)] = &[
-    ("route_service!", 10),
-    ("blocking_command", 6),
-    ("blocking_services", 4),
-    ("blocking_activate", 3),
-    ("blocking_deactivate", 3),
+    ("route_service!", 8),
+    ("blocking_command", 4),
+    ("blocking_services", 3),
+    ("blocking_activate", 2),
+    ("blocking_deactivate", 2),
     ("blocking_events", 0),
-    ("block_on_typed_dispatch", 37),
-    ("typed_services", 3),
+    ("block_on_typed_dispatch", 28),
+    ("typed_services", 2),
     ("native_services", 0),
-    ("bundled_only", 3),
+    ("bundled_only", 2),
 ];
 
 /// Occurrences of `token` as a whole identifier (a trailing `!` is part of
