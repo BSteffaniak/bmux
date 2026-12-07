@@ -598,16 +598,17 @@ async fn exercise() -> Result<()> {
                 "after deleting work: {remaining:?}"
             );
             // The default view itself cannot be deleted.
+            // The attachment runs bound commands one after another, so once
+            // the label the next key sets shows, the deletion has run.
             a.try_send(key('e', true, false))?;
-            let settle = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < settle {
-                switchy_async::time::sleep(Duration::from_millis(50)).await;
-            }
+            a.try_send(key('m', true, false))?;
+            wait_bar(&frame_a, "a", &["alpha", "beta", "mine"], &["gamma2"]).await?;
             ensure!(
                 views(&mut owner_one).await? == remaining,
                 "the default view was deleted"
             );
-            wait_bar(&frame_a, "a", &["alpha", "beta", "gamma2"], &[]).await?;
+            a.try_send(key('r', true, false))?;
+            wait_bar(&frame_a, "a", &["alpha", "beta", "gamma2"], &["mine"]).await?;
             Ok(())
         }
         .await;
