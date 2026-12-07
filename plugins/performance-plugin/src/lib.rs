@@ -1562,7 +1562,8 @@ mod tests {
     fn consecutive_samples_measure_live_pane_process_tree() {
         use std::os::unix::process::CommandExt as _;
         let child = std::process::Command::new("/bin/sh")
-            .args(["-c", "sleep 30 & (while :; do :; done) & wait"])
+            // The group lives until `ChildGuard` kills it, however long sampling takes.
+            .args(["-c", "sleep 100000 & (while :; do :; done) & wait"])
             .process_group(0)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -1579,15 +1580,24 @@ mod tests {
                 identity(12, Some(u32::MAX - 1)),
             ]
         };
-        let mut latest = sample_metrics(&mut system, Vec::new(), panes());
-        for _ in 0..20 {
+        // The first sample only primes CPU accounting.
+        let _ = sample_metrics(&mut system, Vec::new(), panes());
+        // Sample until the tree is counted and its busy loop has run between
+        // two samples; a loaded machine only delays that. CPU usage needs
+        // time between samples, so this samples at a sampler's pace.
+        let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
+        let latest = loop {
             std::thread::sleep(Duration::from_millis(250));
-            latest = sample_metrics(&mut system, Vec::new(), panes());
+            let latest = sample_metrics(&mut system, Vec::new(), panes());
             let pane = &latest.panes[&switchy_uuid::Uuid::from_u128(10)];
             if pane.process_count >= 3 && pane.cpu_raw_percent > 0.0 {
-                break;
+                break latest;
             }
-        }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the process tree was never measured busy: {pane:?}"
+            );
+        };
         let pane = &latest.panes[&switchy_uuid::Uuid::from_u128(10)];
         assert!(pane.available);
         assert!(pane.process_count >= 3, "tree counted: {pane:?}");

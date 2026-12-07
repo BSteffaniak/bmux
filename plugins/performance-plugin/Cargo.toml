@@ -28,6 +28,7 @@ switchy_uuid                 = { workspace = true }
 sysinfo                      = { workspace = true }
 
 [dev-dependencies]
+bmux_test_support = { workspace = true }
 switchy_async = { workspace = true, features = [
     "io",
     "macros",
