@@ -15,9 +15,13 @@
 #   scripts/android.sh logcat [--all] [--clear]   app's log lines and crashes (all with --all)
 #   scripts/android.sh test [GRADLE_ARGS...]      instrumented tests on the emulator
 #   scripts/android.sh gradle ARGS...             ./gradlew in apps/android, with the ABI
-#   scripts/android.sh host start|stop            an isolated bmux host on this machine
+#   scripts/android.sh share [ABI] | share stop   build a phone APK (default arm64-v8a,
+#                                                 optimized core), serve it on this
+#                                                 machine's LAN and print a QR code
+#   scripts/android.sh host start [--lan]|stop    an isolated bmux host on this machine
 #                                                 (sessions: main), reachable from the
-#                                                 emulator at 10.0.2.2, relay off
+#                                                 emulator at 10.0.2.2, relay off; with
+#                                                 --lan, from a phone (LAN + relay)
 #   scripts/android.sh host pair                  pair the installed app (its data cleared)
 #                                                 with that host as `dev`, approving on it
 #   scripts/android.sh host bmux ARGS...          run bmux against that host
@@ -47,7 +51,7 @@ PACKAGE="io.bmux.android"
 ACTIVITY="$PACKAGE/.MainActivity"
 
 usage() {
-  sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -373,6 +377,46 @@ logcat() {
   fi
 }
 
+# --- installing on a phone ------------------------------------------------------
+
+SHARE_DIR="$STATE_DIR/share"
+SHARE_PORT="${ANDROID_SHARE_PORT:-8000}"
+
+# This machine's address on the network a phone shares with it.
+lan_ip() {
+  ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'
+}
+
+share() {
+  if [[ "${1:-}" == stop ]]; then
+    [[ -f "$SHARE_DIR/server.pid" ]] && kill "$(cat "$SHARE_DIR/server.pid")" 2>/dev/null || true
+    rm -f "$SHARE_DIR/server.pid"
+    echo "stopped serving the APK"
+    return
+  fi
+  local abi="${1:-arm64-v8a}"
+  (cd "$APP_DIR" && ./gradlew --console=plain "-Pbmux.android.abis=$abi" \
+    -Pbmux.android.cargoRelease=true generateUniffiKotlinBindings :app:assembleDebug)
+  mkdir -p "$SHARE_DIR"
+  cp "$APP_DIR/app/build/outputs/apk/debug/app-debug.apk" "$SHARE_DIR/bmux.apk"
+  if [[ ! -f "$SHARE_DIR/server.pid" ]] || ! kill -0 "$(cat "$SHARE_DIR/server.pid")" 2>/dev/null; then
+    nohup python3 -m http.server "$SHARE_PORT" --bind 0.0.0.0 --directory "$SHARE_DIR" \
+      >"$SHARE_DIR/server.log" 2>&1 &
+    echo $! >"$SHARE_DIR/server.pid"
+    sleep 1
+    kill -0 "$(cat "$SHARE_DIR/server.pid")" 2>/dev/null || {
+      tail -1 "$SHARE_DIR/server.log" >&2
+      die "could not serve on port $SHARE_PORT (set ANDROID_SHARE_PORT to a free port the firewall allows)"
+    }
+  fi
+  local url
+  url="http://$(lan_ip):$SHARE_PORT/bmux.apk"
+  echo "APK ($abi, $(du -h "$SHARE_DIR/bmux.apk" | cut -f1)): $url"
+  echo "Scan with the phone's camera (same Wi-Fi), open it in the browser, then allow"
+  echo "installs from the browser when Android asks. '$0 share stop' stops serving."
+  qrencode -t ansiutf8 -m 2 "$url"
+}
+
 # --- the isolated host --------------------------------------------------------
 
 HOST_DIR="$STATE_DIR/host"
@@ -404,6 +448,8 @@ host_running() {
 }
 
 host_start() {
+  local lan=0
+  [[ "${1:-}" == --lan ]] && lan=1
   [[ -x "$BMUX" ]] || die "no bmux at $BMUX; build it first (cargo build --bin bmux)"
   if host_running; then
     echo "host already running (port $HOST_PORT)"
@@ -421,7 +467,21 @@ export PS1='host\$ '
 exec $(command -v bash) --norc --noprofile -i
 SHELL
   chmod 700 "$HOST_DIR/shell"
-  # QUIC on the host's loopback, advertised as 10.0.2.2 (the emulator's name for it).
+  # For the emulator: QUIC on the host's loopback, advertised as 10.0.2.2 (the
+  # emulator's name for it), no relay. For a phone (--lan): every interface,
+  # advertised at the LAN address, with the default relay, which also gets through
+  # a firewall that admits no inbound UDP (it brokers a direct path when it can).
+  local remote
+  if ((lan)); then
+    remote="bind_addr = \"0.0.0.0:$HOST_PORT\"
+external_addrs = [\"$(lan_ip):$HOST_PORT\"]"
+  else
+    remote="bind_addr = \"127.0.0.1:$HOST_PORT\"
+external_addrs = [\"10.0.2.2:$HOST_PORT\"]
+
+[plugins.settings.\"bmux.connections\".remote.relay]
+mode = \"disabled\""
+  fi
   cat >"$HOST_DIR/config/bmux.toml" <<TOML
 [general]
 default_shell = "$HOST_DIR/shell"
@@ -430,11 +490,7 @@ default_shell = "$HOST_DIR/shell"
 restore_last_layout = false
 
 [plugins.settings."bmux.connections".remote]
-bind_addr = "127.0.0.1:$HOST_PORT"
-external_addrs = ["10.0.2.2:$HOST_PORT"]
-
-[plugins.settings."bmux.connections".remote.relay]
-mode = "disabled"
+$remote
 TOML
   host_env nohup "$BMUX" server start --foreground-internal >"$HOST_DIR/server.log" 2>&1 &
   echo $! >"$HOST_DIR/server.pid"
@@ -518,7 +574,7 @@ for device in json.load(sys.stdin)["host"].get("devices") or []:
 
 host() {
   case "${1:-}" in
-    start) host_start ;;
+    start) shift; host_start "$@" ;;
     stop) host_stop ;;
     pair) host_pair ;;
     bmux) shift; host_bmux "$@" ;;
@@ -571,5 +627,6 @@ case "${1:-}" in
   test) shift; run_tests "$@" ;;
   gradle) shift; gradle "$@" ;;
   host) shift; host "$@" ;;
+  share) shift; share "$@" ;;
   *) usage ;;
 esac

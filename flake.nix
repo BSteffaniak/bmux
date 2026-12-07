@@ -138,6 +138,8 @@
           extraInputs = [
             androidSdk
             pkgs.cargo-ndk
+            # QR codes for `scripts/android.sh share` (install on a phone).
+            pkgs.qrencode
           ];
           extraShellHook = ''
             export ANDROID_HOME="${androidSdkRoot}"

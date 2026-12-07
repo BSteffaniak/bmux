@@ -60,6 +60,20 @@ scripts/android.sh host stop
 
 Then open `dev`'s terminal in the app.
 
+On a phone, on the same Wi-Fi as this machine:
+
+```sh
+scripts/android.sh share             # build an arm64 APK, serve it, print a QR code
+scripts/android.sh host start --lan  # a host the phone reaches (LAN, plus the relay)
+scripts/android.sh host bmux remote pair
+```
+
+Scan the first QR code with the phone's camera and install the APK (allow installs
+from the browser when Android asks). Then scan the pairing QR code that
+`remote pair` prints: the app opens with the link filled in. Tap Pair, compare the
+phrases and approve on the host. The download port (8000 by default,
+`ANDROID_SHARE_PORT`) must be open in the machine's firewall.
+
 ## Gradle tasks
 
 Run these inside `nix develop .#android`, from `apps/android`:

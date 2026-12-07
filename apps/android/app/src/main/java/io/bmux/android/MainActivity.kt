@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -29,6 +30,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,15 +60,37 @@ import uniffi.bmux_mobile_ffi.PairingStateFfi
 import uniffi.bmux_mobile_ffi.PairingStatusFfi
 
 class MainActivity : ComponentActivity() {
+    /** A `bmux-pair:` link the app was opened with (a scanned pairing QR code). */
+    private val incomingPairingLink = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        incomingPairingLink.value = pairingLinkOf(intent)
         setContent {
             MaterialTheme {
                 val vm: MainViewModel = viewModel()
+                val link = incomingPairingLink.value
+                LaunchedEffect(link) {
+                    if (link != null) {
+                        vm.closeTerminal()
+                        vm.pairingLink = link
+                        incomingPairingLink.value = null
+                    }
+                }
                 MainScreen(vm)
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        pairingLinkOf(intent)?.let { incomingPairingLink.value = it }
+    }
+
+    private fun pairingLinkOf(intent: Intent?): String? =
+        intent?.takeIf { it.action == Intent.ACTION_VIEW }
+            ?.dataString
+            ?.takeIf { it.startsWith("bmux-pair:") }
 }
 
 /**

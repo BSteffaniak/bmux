@@ -133,6 +133,10 @@ val buildAndroidFfiLibs = tasks.register("buildAndroidFfiLibs") {
             .firstOrNull { it.exists() }
             ?: throw GradleException("ANDROID_NDK_HOME must name the NDK (enter 'nix develop .#android')")
 
+        // -Pbmux.android.cargoRelease=true builds the core optimized, as a phone
+        // install wants it (a debug core is several times larger and slower).
+        val cargoProfileArgs =
+            if ((findProperty("bmux.android.cargoRelease") as String?) == "true") listOf("--release") else emptyList()
         for (target in abis) {
             runChecked(
                 command = listOf(
@@ -147,7 +151,7 @@ val buildAndroidFfiLibs = tasks.register("buildAndroidFfiLibs") {
                     "build",
                     "-p",
                     "bmux_mobile_ffi",
-                ),
+                ) + cargoProfileArgs,
                 workingDir = workspaceRoot,
             )
 
