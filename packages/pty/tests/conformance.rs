@@ -28,10 +28,25 @@ fn now() -> std::time::Instant {
     switchy_time::instant_now()
 }
 
-/// Terminal output, captured stdout and the exit, waiting at most ten seconds.
+/// How long a wait may take before the test fails as hung: far beyond any
+/// realistic time on a loaded machine, so it never decides an outcome (the
+/// bound `bmux_test_support::wait::HANG_GUARD` uses, kept local so the
+/// simulated build links nothing more).
+const HANG_GUARD: Duration = Duration::from_secs(120);
+
+/// Waits until `done` holds, polling on the scenario's clock.
+fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = now() + HANG_GUARD;
+    while !done() {
+        assert!(now() < deadline, "hung waiting for {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Terminal output, captured stdout and the exit, waiting at most [`HANG_GUARD`].
 fn run(command: PtyCommand, size: PtySize) -> (Vec<u8>, Vec<u8>, PtyExit) {
     let mut process = command.spawn(size).unwrap();
-    let deadline = now() + Duration::from_secs(10);
+    let deadline = now() + HANG_GUARD;
     let (mut output, mut stdout) = (Vec::new(), Vec::new());
     loop {
         let left = deadline.saturating_duration_since(now());
@@ -75,6 +90,17 @@ mod world {
 
     pub fn working_directory() -> std::path::PathBuf {
         std::env::temp_dir().canonicalize().unwrap()
+    }
+
+    /// A file a script waits for before it goes on, absent until [`open_gate`].
+    pub fn gate(name: &str) -> std::path::PathBuf {
+        let path = working_directory().join(format!("bmux-pty-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    pub fn open_gate(path: &std::path::Path) {
+        std::fs::write(path, b"").unwrap();
     }
 }
 
@@ -166,8 +192,10 @@ mod world {
             0
         });
         simulator::register_program("background-sleeper", |p: &mut Process| {
-            // As `sleep 30 & wait`: a child in the shell's group, and a shell waiting for it.
+            // As `sleep 30 & echo ready; wait`: a child in the shell's group, and a shell
+            // waiting for it.
             let _ = p.spawn(&["sleep", "30000"], false);
+            let _ = p.write(b"ready\n");
             loop {
                 p.sleep(Duration::from_secs(60));
             }
@@ -228,6 +256,13 @@ mod world {
     pub fn working_directory() -> std::path::PathBuf {
         "/sim/work".into()
     }
+
+    /// Simulated programs wait on the scenario's clock, not on files.
+    pub fn gate(name: &str) -> std::path::PathBuf {
+        working_directory().join(name)
+    }
+
+    pub fn open_gate(_path: &std::path::Path) {}
 }
 
 use world::{alive, scenario};
@@ -301,10 +336,17 @@ fn interrupt_and_kill_reach_everything_the_command_started() {
         for interrupt in [true, false] {
             let started = now();
             // The shell waits on a child; signalling only the shell would leave `sleep` running.
-            let mut process = program("sleep 30 & wait", "background-sleeper", &[])
+            let mut process = program("sleep 30 & echo ready; wait", "background-sleeper", &[])
                 .spawn(PtySize::new(80, 24))
                 .unwrap();
-            thread::sleep(Duration::from_millis(200));
+            // Signal once the background child exists, so the signal must reach it too.
+            let mut output = Vec::new();
+            while !text(&output).contains("ready") {
+                match process.next_event_timeout(HANG_GUARD).unwrap() {
+                    PtyEvent::Output(bytes) => output.extend(bytes),
+                    event => panic!("{event:?}"),
+                }
+            }
             if interrupt {
                 process.interrupt().unwrap();
             } else {
@@ -337,7 +379,7 @@ fn resizing_notifies_the_process() {
         .unwrap();
         let mut output = Vec::new();
         while !text(&output).contains("ready") {
-            match process.next_event_timeout(Duration::from_secs(10)).unwrap() {
+            match process.next_event_timeout(HANG_GUARD).unwrap() {
                 PtyEvent::Output(bytes) => output.extend(bytes),
                 event => panic!("{event:?}"),
             }
@@ -382,17 +424,18 @@ fn output_is_complete_and_ordered_under_backpressure() {
 #[test]
 fn ready_events_is_bounded_and_does_not_wait() {
     scenario(|| {
-        let mut process = program("sleep 5", "sleep", &["5000"])
+        // The program prints nothing for a minute: a call that waited for an event would
+        // take that long.
+        let mut process = program("sleep 60", "sleep", &["60000"])
             .spawn(PtySize::new(80, 24))
             .unwrap();
         let started = now();
         assert!(process.ready_events(10).is_empty());
-        assert!(now() - started < Duration::from_secs(1));
+        assert!(now() - started < Duration::from_secs(30));
         // Dropping a running process kills it.
         let id = process.id();
         drop(process);
-        thread::sleep(Duration::from_millis(200));
-        assert!(!alive(id));
+        eventually("the dropped process to die", || !alive(id));
     });
 }
 
@@ -428,15 +471,22 @@ fn input_is_fed_through_a_pipe_and_closed() {
 fn descendants_keeping_the_terminal_open_are_drained_within_the_grace() {
     world::linux_scenario(|| {
         // The background job ignores the hangup the shell's exit sends (inherited at the fork,
-        // so it cannot lose a race with the exit), and keeps writing.
-        let script = "trap '' HUP; (sleep 0.4; echo late) & echo early";
-        let started = now();
-        let (output, _, exit) = run(program(script, "early-late", &[]), PtySize::new(80, 24));
+        // so it cannot lose a race with the exit), and keeps writing. Natively it writes only
+        // once the test opens its gate, so the grace always ends first: an exit that waited
+        // for it would never return.
+        let gate = world::gate("late");
+        let gated = format!(
+            "trap '' HUP; (while [ ! -e '{}' ]; do sleep 0.01; done; echo late) & echo early",
+            gate.display()
+        );
+        let (output, _, exit) = run(program(&gated, "early-late", &[]), PtySize::new(80, 24));
+        world::open_gate(&gate);
         assert!(!text(&output).contains("late"), "{:?}", text(&output));
         assert!(!exit.output_complete());
-        assert!(now() - started < Duration::from_secs(2));
+        // A grace that outlasts the job: draining ends when it closes the terminal.
+        let script = "trap '' HUP; (sleep 0.4; echo late) & echo early";
         let (output, _, exit) = run(
-            program(script, "early-late", &[]).drain_grace(Duration::from_secs(5)),
+            program(script, "early-late", &[]).drain_grace(HANG_GUARD),
             PtySize::new(80, 24),
         );
         let output = text(&output);
@@ -475,30 +525,33 @@ fn signals_reach_what_keeps_the_terminal_open_after_the_exit() {
             .unwrap();
         assert!(alive(pid));
         process.kill().unwrap();
-        let deadline = now() + Duration::from_secs(5);
-        while alive(pid) {
-            assert!(now() < deadline, "the background process survived");
-            thread::sleep(Duration::from_millis(20));
-        }
+        eventually("the background process to die", || !alive(pid));
     });
 }
 
 #[test]
 fn stopping_output_reports_the_exit_without_waiting_for_the_rest() {
+    const GRACE: Duration = Duration::from_secs(60);
     scenario(|| {
-        let mut process = program("echo first; sleep 0.3; echo second", "first-second", &[])
-            .drain_grace(Duration::from_secs(30))
+        // Natively `second` waits for the test's gate, so it can never arrive with `first`
+        // however slowly the test reads.
+        let gate = world::gate("second");
+        let script = format!(
+            "echo first; while [ ! -e '{}' ]; do sleep 0.01; done; echo second",
+            gate.display()
+        );
+        let mut process = program(&script, "first-second", &[])
+            .drain_grace(GRACE)
             .spawn(PtySize::new(80, 24))
             .unwrap();
         let mut output = Vec::new();
         while !text(&output).contains("first") {
-            if let Some(PtyEvent::Output(bytes)) =
-                process.next_event_timeout(Duration::from_secs(10))
-            {
+            if let Some(PtyEvent::Output(bytes)) = process.next_event_timeout(HANG_GUARD) {
                 output.extend(bytes);
             }
         }
         process.stop_output();
+        world::open_gate(&gate);
         let started = now();
         let mut exit = None;
         for event in process.events() {
@@ -512,7 +565,8 @@ fn stopping_output_reports_the_exit_without_waiting_for_the_rest() {
         assert!(!text(&output).contains("second"), "{:?}", text(&output));
         assert!(!exit.output_complete());
         assert!(exit.success());
-        assert!(now() - started < Duration::from_secs(5));
+        // Not held for the grace the rest of the output would have had.
+        assert!(now() - started < GRACE);
     });
 }
 
@@ -547,7 +601,7 @@ fn the_writer_types_into_the_running_process() {
         let writer = process.writer().unwrap();
         let mut output = Vec::new();
         let mut sent = false;
-        let deadline = now() + Duration::from_secs(10);
+        let deadline = now() + HANG_GUARD;
         loop {
             let left = deadline.saturating_duration_since(now());
             match process
@@ -602,7 +656,7 @@ fn a_control_handle_works_from_another_thread_than_the_reader() {
             }
             (output, exit)
         });
-        ready_seen.recv_timeout(Duration::from_secs(10)).unwrap();
+        ready_seen.recv_timeout(HANG_GUARD).unwrap();
         control.resize(PtySize::new(120, 50)).unwrap();
         assert_eq!(control.size(), PtySize::new(120, 50));
         let (output, exit) = reader.join().unwrap();
@@ -625,7 +679,7 @@ fn typed_lines_are_edited_before_programs_read_them() {
         writer
             .write(&b"abc\x7f\x7fd\rxyz\x15hi\rone two\x17three\rpart\x04\x04"[..])
             .unwrap();
-        let deadline = now() + Duration::from_secs(10);
+        let deadline = now() + HANG_GUARD;
         let mut output = Vec::new();
         let exit = loop {
             let left = deadline.saturating_duration_since(now());
