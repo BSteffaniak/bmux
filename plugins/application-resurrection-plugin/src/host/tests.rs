@@ -66,6 +66,69 @@ fn shell_registration_waits_for_command_boundary_even_after_bind() {
     assert!(!entry.state.lock().unwrap().registration_ready());
 }
 
+/// A handshake waits for its shell's command boundary however late it comes:
+/// a nested shell's start callback is a process that must start first, and on a
+/// loaded host it reached the host more than ten seconds after the
+/// application's hello. The wait ends on the boundary, not on elapsed time.
+#[test]
+fn handshake_waits_for_a_late_command_boundary() {
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let host = Host::new(directory.path().to_owned()).unwrap();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
+    let endpoint = host.prepare(&key, false, true, false).unwrap();
+    host.bind(&key, &endpoint, std::process::id()).unwrap();
+    let entry = host.entry(&key, &endpoint).unwrap();
+    let peer = crate::process::inspect(std::process::id())
+        .unwrap()
+        .identity;
+    let waiter = {
+        let entry = Arc::clone(&entry);
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + HANG_GUARD;
+            wait_for_command_boundary(&entry, peer, deadline)?;
+            registration_target(&entry, peer, deadline)
+        })
+    };
+    host.boundary(&key, &endpoint, true).unwrap(); // initial prompt
+    let invocation = host.boundary_identity(&key, &endpoint, false).unwrap(); // command
+    let Ok((target, _, shell, _)) = waiter.join().unwrap() else {
+        panic!("a late command boundary must not reject the handshake")
+    };
+    assert_eq!(target.to_string(), invocation);
+    assert!(shell);
+}
+
+/// Waiting never outlives the peer: one that exits before its boundary arrives
+/// is rejected at once, without waiting for any bound.
+#[test]
+fn handshake_wait_ends_when_the_peer_exits() {
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let host = Host::new(directory.path().to_owned()).unwrap();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
+    let endpoint = host.prepare(&key, false, true, false).unwrap();
+    host.bind(&key, &endpoint, std::process::id()).unwrap();
+    let entry = host.entry(&key, &endpoint).unwrap();
+    let mut child = std::process::Command::new("sleep")
+        .arg("300")
+        .spawn()
+        .unwrap();
+    let peer = crate::process::inspect(child.id()).unwrap().identity;
+    let waiter = {
+        let entry = Arc::clone(&entry);
+        std::thread::spawn(move || {
+            wait_for_command_boundary(&entry, peer, std::time::Instant::now() + HANG_GUARD)
+        })
+    };
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let Err(Rejection(code, reason)) = waiter.join().unwrap() else {
+        panic!("an exited peer can never own the command")
+    };
+    assert_eq!(code, "ownership_rejected");
+    assert_eq!(reason, "peer exited while awaiting its command boundary");
+    assert!(entry.state.lock().unwrap().claim.is_none());
+}
+
 #[test]
 fn shell_replay_retains_only_initial_prompt_and_command() {
     let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
@@ -533,10 +596,10 @@ fn inspection_failure_returns_a_public_rejection_without_claiming_ownership() {
     let (mut client, server) = UnixStream::pair().unwrap();
     send(&mut client, &serde_json::json!({"protocol": PROTOCOL, "application": "test", "pid": std::process::id(), "accept_restore": true})).unwrap();
     let mut reader = BufReader::new(server);
-    let result = accept_with_inspector(&entry, &mut reader, |_, _, _| {
+    let result = accept_with_inspector(&entry, &mut reader, |_, _, _, _| {
         Err("private OS diagnostic".into())
     });
-    let Err(Rejection(code)) = result else {
+    let Err(Rejection(code, _)) = result else {
         panic!("inspection failure must reject the handshake")
     };
     assert_eq!(code, "ownership_verification_unavailable");

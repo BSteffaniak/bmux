@@ -40,7 +40,11 @@ pub fn try_run() -> Result<Option<u8>, String> {
         .strip_prefix("v1:")
         .ok_or("unsupported application host")?;
     let mut stream = UnixStream::connect(path).map_err(|error| error.to_string())?;
-    let timeout = Some(std::time::Duration::from_secs(2));
+    // The host answers once the boundary's metadata has arrived on its other
+    // paths, which a loaded host can delay many seconds. Wait for that answer:
+    // giving up early drops the boundary (and a nested replay with it). Only a
+    // host past its own hang guard is abandoned.
+    let timeout = Some(crate::host::HANG_GUARD + std::time::Duration::from_secs(30));
     stream
         .set_read_timeout(timeout)
         .map_err(|error| error.to_string())?;

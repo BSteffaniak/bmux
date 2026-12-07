@@ -20,12 +20,15 @@ mod tests;
 
 const PROTOCOL: &str = "application-resurrection/1";
 const LIMIT: u64 = 16_384;
-/// How long a handshake or shell callback waits for launch metadata that is
-/// delivered on another path (pane output OSC hooks, other callbacks). Those
-/// arrive out of order and, on a loaded host, seconds late; a tight bound
-/// turns a late boundary into a spurious ownership rejection. Waiting grants
-/// no authority: ownership is re-verified after every wait.
-const ORDERING_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+/// Bounds every wait of a handshake, shell callback or frame read. Those wait
+/// for launch metadata delivered on another path (pane output OSC hooks, other
+/// callbacks, a shell's job-control handoff), which arrives out of order and,
+/// on a loaded host, many seconds late: callbacks are whole processes that must
+/// start first. Waits end on events (the metadata arrives, the peer or shell
+/// exits, the command boundary moves on, the launch stops), never on elapsed
+/// time; this bound is only a hang guard far beyond any healthy delay. Waiting
+/// grants no authority: ownership is re-verified after every wait.
+pub(super) const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(300);
 
 #[derive(Clone, Copy)]
 pub enum IdentityCheck<'a> {
@@ -501,10 +504,10 @@ fn configure_stream(stream: &UnixStream) -> Result<u32, String> {
         .set_nonblocking(false)
         .map_err(|error| error.to_string())?;
     stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .set_read_timeout(Some(HANG_GUARD))
         .map_err(|e| e.to_string())?;
     stream
-        .set_write_timeout(Some(std::time::Duration::from_secs(2)))
+        .set_write_timeout(Some(HANG_GUARD))
         .map_err(|e| e.to_string())?;
     peer_pid(stream)
 }
@@ -534,10 +537,13 @@ fn wait_until<T>(
     let mut state = entry
         .state
         .lock()
-        .map_err(|_| Rejection("launch_unavailable"))?;
+        .map_err(|_| Rejection("launch_unavailable", "launch state lock poisoned"))?;
     loop {
         if entry.stopped.load(Ordering::SeqCst) {
-            return Err(Rejection("launch_unavailable"));
+            return Err(Rejection(
+                "launch_unavailable",
+                "launch stopped while awaiting ordering",
+            ));
         }
         if let Some(value) = probe(&state)? {
             return Ok(Some(value));
@@ -549,21 +555,30 @@ fn wait_until<T>(
         (state, _) = entry
             .changed
             .wait_timeout(state, remaining.min(std::time::Duration::from_millis(50)))
-            .map_err(|_| Rejection("launch_unavailable"))?;
+            .map_err(|_| Rejection("launch_unavailable", "launch state lock poisoned"))?;
     }
 }
 
-fn wait_for_command_boundary(entry: &Entry, deadline: std::time::Instant) -> Result<(), Rejection> {
+fn wait_for_command_boundary(
+    entry: &Entry,
+    peer: crate::process::Identity,
+    deadline: std::time::Instant,
+) -> Result<(), Rejection> {
     // Bind and shell metadata arrive independently of the application socket.
     // Acknowledge no application state until the shell's command boundary has
     // established its invocation; otherwise a delayed boundary erases that state.
     wait_until(entry, deadline, |state| {
+        peer_alive(peer)?;
         Ok(state.registration_ready().then_some(()))
     })?
-    .ok_or(Rejection("launch_unavailable"))
+    .ok_or(Rejection(
+        "launch_unavailable",
+        "launch has no bound owner in an active command",
+    ))
 }
 
-struct Rejection(&'static str);
+/// A public rejection code and the private reason it was chosen (logged only).
+struct Rejection(&'static str, &'static str);
 
 struct Accepted {
     peer: u32,
@@ -580,10 +595,12 @@ struct Accepted {
 fn accept_with_inspector(
     entry: &Entry,
     reader: &mut BufReader<UnixStream>,
-    inspect: impl FnOnce(u32, crate::process::Identity, bool) -> Result<bool, String>,
+    inspect: impl FnOnce(u32, crate::process::Identity, bool, &dyn Fn() -> bool) -> Result<bool, String>,
 ) -> Result<Accepted, Rejection> {
-    let peer = configure_stream(reader.get_ref()).map_err(|_| Rejection("invalid_handshake"))?;
-    let hello = receive_hello(reader, peer).map_err(|_| Rejection("invalid_handshake"))?;
+    let peer = configure_stream(reader.get_ref())
+        .map_err(|_| Rejection("invalid_handshake", "peer credentials unavailable"))?;
+    let hello = receive_hello(reader, peer)
+        .map_err(|_| Rejection("invalid_handshake", "invalid hello frame"))?;
     accept_hello(entry, peer, hello, inspect)
 }
 
@@ -591,53 +608,78 @@ fn accept_hello(
     entry: &Entry,
     peer: u32,
     hello: Hello,
-    inspect: impl FnOnce(u32, crate::process::Identity, bool) -> Result<bool, String>,
+    inspect: impl FnOnce(u32, crate::process::Identity, bool, &dyn Fn() -> bool) -> Result<bool, String>,
 ) -> Result<Accepted, Rejection> {
     if hello.protocol != PROTOCOL
         || hello.application.is_empty()
         || hello.application.len() > 128
         || hello.pid != peer
     {
-        return Err(Rejection("invalid_handshake"));
+        return Err(Rejection("invalid_handshake", "invalid hello fields"));
     }
-    // One deadline covers every ordering wait of this handshake.
-    let deadline = std::time::Instant::now() + ORDERING_DEADLINE;
-    wait_for_command_boundary(entry, deadline)?;
+    // One hang guard covers every wait of this handshake.
+    let deadline = std::time::Instant::now() + HANG_GUARD;
     let peer_identity = crate::process::inspect(peer)
-        .map_err(|_| Rejection("ownership_verification_unavailable"))?
+        .map_err(|_| {
+            Rejection(
+                "ownership_verification_unavailable",
+                "peer process inspection failed",
+            )
+        })?
         .identity;
-    let (invocation, root, shell, observed_epoch) = registration_target(entry, peer, deadline)?;
+    wait_for_command_boundary(entry, peer_identity, deadline)?;
+    let (invocation, root, shell, observed_epoch) =
+        registration_target(entry, peer_identity, deadline)?;
     // Native inspection must not prevent a command boundary or final snapshot from
     // fencing this invocation. Revalidate the epoch after the probe completes.
-    if !inspect(peer, root, shell).map_err(|_| Rejection("ownership_verification_unavailable"))? {
-        return Err(Rejection("ownership_rejected"));
+    if !inspect(peer, root, shell, &|| {
+        command_current(entry, observed_epoch)
+    })
+    .map_err(|_| {
+        Rejection(
+            "ownership_verification_unavailable",
+            "foreground inspection failed",
+        )
+    })? {
+        return Err(Rejection(
+            "ownership_rejected",
+            "peer is not the shell's foreground child",
+        ));
     }
     let (registration, epoch, offer) = {
         let mut state = entry
             .state
             .lock()
-            .map_err(|_| Rejection("launch_unavailable"))?;
+            .map_err(|_| Rejection("launch_unavailable", "launch state lock poisoned"))?;
         if entry.stopped.load(Ordering::SeqCst)
             || state.epoch != observed_epoch
             || state.command_phase != CommandPhase::Active
         {
-            return Err(Rejection("ownership_rejected"));
+            return Err(Rejection(
+                "ownership_rejected",
+                "command boundary or epoch changed during inspection",
+            ));
         }
         let execution = scopes::execution_mut(&mut state, invocation)
-            .map_err(|_| Rejection("launch_unavailable"))?;
+            .map_err(|_| Rejection("launch_unavailable", "invocation no longer registered"))?;
         let registration = execution
             .register(switchy_uuid::Uuid::new_v4())
-            .map_err(|_| Rejection("launch_unavailable"))?;
+            .map_err(|_| {
+                Rejection(
+                    "launch_unavailable",
+                    "execution unavailable or already owned",
+                )
+            })?;
         let offer = if hello.accept_restore {
             execution
                 .offer(registration)
-                .map_err(|_| Rejection("launch_unavailable"))?
+                .map_err(|_| Rejection("launch_unavailable", "stale registration"))?
                 .map(str::to_owned)
         } else {
             None
         };
         scopes::claim(&mut state, invocation, peer_identity)
-            .map_err(|_| Rejection("ownership_rejected"))?;
+            .map_err(|_| Rejection("ownership_rejected", "invocation already claimed"))?;
         (registration, state.epoch, offer)
     };
     Ok(Accepted {
@@ -654,19 +696,45 @@ fn accept_hello(
 
 fn registration_target(
     entry: &Entry,
-    peer: u32,
+    peer: crate::process::Identity,
     deadline: std::time::Instant,
 ) -> Result<(switchy_uuid::Uuid, crate::process::Identity, bool, u64), Rejection> {
-    // Some shells start a command while its pre-exec callback is still finishing,
-    // and nested-shell boundaries arrive on other sockets. Wait for the
-    // authoritative boundary instead of assigning the outer command.
+    // The root shell's boundaries arrive through pane output and nested shells'
+    // through their own callbacks, in no fixed order with this socket, and a
+    // callback is a whole process that must start first. Wait for the
+    // authoritative boundary, however late, instead of assigning the outer command.
     wait_until(entry, deadline, |state| {
+        peer_alive(peer)?;
         Ok((state.command_phase == CommandPhase::Active)
-            .then(|| scopes::target(state, peer).ok())
+            .then(|| scopes::target(state, peer.pid).ok())
             .flatten()
             .map(|(invocation, root)| (invocation, root, state.shell, state.epoch)))
     })?
-    .ok_or(Rejection("ownership_rejected"))
+    .ok_or(Rejection(
+        "ownership_rejected",
+        "no unclaimed invocation for peer within hang guard",
+    ))
+}
+
+/// Ends a wait for a peer that no longer exists: nothing can make it an owner.
+fn peer_alive(peer: crate::process::Identity) -> Result<(), Rejection> {
+    if crate::process::current(peer) {
+        Ok(())
+    } else {
+        Err(Rejection(
+            "ownership_rejected",
+            "peer exited while awaiting its command boundary",
+        ))
+    }
+}
+
+/// Whether the command observed at `epoch` is still the shell's current one.
+fn command_current(entry: &Entry, epoch: u64) -> bool {
+    !entry.stopped.load(Ordering::SeqCst)
+        && entry
+            .state
+            .lock()
+            .is_ok_and(|state| state.epoch == epoch && state.command_phase == CommandPhase::Active)
 }
 
 fn serve(entry: &Entry, stream: UnixStream) -> Result<(), String> {
@@ -700,6 +768,43 @@ fn serve(entry: &Entry, stream: UnixStream) -> Result<(), String> {
     serve_application(entry, reader, frame)
 }
 
+/// The live ownership check of an accepted handshake (see
+/// [`crate::process::foreground_child`]).
+fn foreground_owner(
+    peer: u32,
+    root: crate::process::Identity,
+    shell: bool,
+    command_current: &dyn Fn() -> bool,
+) -> Result<bool, String> {
+    crate::process::foreground_child(
+        peer,
+        root,
+        shell,
+        std::time::Instant::now() + HANG_GUARD,
+        command_current,
+    )
+}
+
+/// Whether the registered `peer` still owns the command it registered in at
+/// `epoch`, checked again before each update is persisted.
+fn still_owner(
+    entry: &Entry,
+    peer: u32,
+    peer_identity: crate::process::Identity,
+    root: crate::process::Identity,
+    epoch: u64,
+) -> Result<bool, String> {
+    let shell = {
+        let state = entry.state.lock().map_err(|e| e.to_string())?;
+        if state.epoch != epoch || entry.stopped.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        state.shell
+    };
+    Ok(crate::process::current(peer_identity)
+        && foreground_owner(peer, root, shell, &|| command_current(entry, epoch))?)
+}
+
 fn serve_application(
     entry: &Entry,
     mut reader: BufReader<UnixStream>,
@@ -708,7 +813,7 @@ fn serve_application(
     // The first frame has already been authenticated by the accepted socket.
     let hello: Hello = serde_json::from_value(frame).map_err(|error| error.to_string())?;
     let peer = peer_pid(reader.get_ref())?;
-    let accepted = accept_hello(entry, peer, hello, crate::process::foreground_child);
+    let accepted = accept_hello(entry, peer, hello, foreground_owner);
     let Accepted {
         peer,
         peer_identity,
@@ -720,7 +825,8 @@ fn serve_application(
         offer,
     } = match accepted {
         Ok(accepted) => accepted,
-        Err(Rejection(code)) => {
+        Err(Rejection(code, reason)) => {
+            switchy_log::warn!(code, reason, peer, "application handshake rejected");
             // Send a bounded, public reason rather than private paths or raw OS errors.
             let _ = send(
                 reader.get_mut(),
@@ -769,16 +875,7 @@ fn serve_application(
             .map(|value| serde_json::to_string(&value))
             .transpose()
             .map_err(|e| e.to_string())?;
-        let (root, shell) = {
-            let state = entry.state.lock().map_err(|e| e.to_string())?;
-            if state.epoch != epoch || entry.stopped.load(Ordering::SeqCst) {
-                return Err("stale execution".into());
-            }
-            (root, state.shell)
-        };
-        if !crate::process::current(peer_identity)
-            || !crate::process::foreground_child(peer, root, shell)?
-        {
+        if !still_owner(entry, peer, peer_identity, root, epoch)? {
             return Err("stale execution".into());
         }
         let mut state = entry.state.lock().map_err(|e| e.to_string())?;

@@ -48,7 +48,7 @@ pub(super) fn handle(
     boundary: Boundary,
 ) -> Result<Option<String>, super::readiness::Rejection> {
     use super::readiness::{self, Rejection};
-    let deadline = std::time::Instant::now() + super::ORDERING_DEADLINE;
+    let deadline = std::time::Instant::now() + super::HANG_GUARD;
     if boundary.protocol != PROTOCOL
         || !matches!(boundary.operation.as_str(), "prompt" | "start" | "location")
     {

@@ -43,7 +43,7 @@ async fn wait_for(path: &std::path::Path, expected: &str, server: &support::Serv
             "missing {expected}; handshake path={}; contents={:?}; server output: {}",
             path.display(),
             std::fs::read_to_string(path),
-            server.server_output()
+            server.server_output_and_logs()
         );
         switchy_async::time::sleep(Duration::from_millis(50)).await;
     }
@@ -80,7 +80,7 @@ async fn wait_for_restores(path: &std::path::Path, count: usize, server: &suppor
         assert!(
             Instant::now() < deadline,
             "missing restoration {count}: {text}; {}",
-            server.server_output()
+            server.server_output_and_logs()
         );
         switchy_async::time::sleep(Duration::from_millis(50)).await;
     }

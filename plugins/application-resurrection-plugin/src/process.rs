@@ -96,47 +96,75 @@ pub(super) fn ancestor(peer: u32, ancestor: u32) -> Result<Process, String> {
     Err("shell callback ancestry unavailable or exceeds limit".into())
 }
 
-/// Bound on waiting for a shell's job-control (tcsetpgrp) handoff to a child.
-const FOREGROUND_HANDOFF_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
-
-pub(super) fn foreground_child(peer: u32, root: Identity, shell: bool) -> Result<bool, String> {
-    let mut process = inspect(peer)?;
+/// Whether `peer` owns the command of `root`: the launch's own process for an
+/// explicit launch, or a foreground child of the shell `root`.
+///
+/// A shell can start the child before its job-control handoff (tcsetpgrp)
+/// completes, and on a loaded host that handoff can come seconds later. Wait for
+/// it, re-reading the processes, for as long as `command_current` holds (the
+/// shell has not reached another command boundary) and the peer is the same
+/// process. A job left in the background never gets the terminal, but its shell
+/// then returns to its prompt, which ends the wait. `hang_guard` only bounds a
+/// wait that something else has broken; it never decides a healthy peer.
+pub(super) fn foreground_child(
+    peer: u32,
+    root: Identity,
+    shell: bool,
+    hang_guard: std::time::Instant,
+    command_current: &dyn Fn() -> bool,
+) -> Result<bool, String> {
+    let process = inspect(peer)?;
     let owner = inspect(root.pid)?;
-    if shell {
-        // Shells can spawn the child before tcsetpgrp completes. Wait only for
-        // that job-control handoff, retaining the exact process incarnation.
-        // The handoff is the parent shell's next step, but a loaded host can
-        // delay its scheduling well past a few milliseconds.
-        let identity = process.identity;
-        let deadline = std::time::Instant::now() + FOREGROUND_HANDOFF_DEADLINE;
-        while process.group != process.foreground {
-            if std::time::Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            process = inspect(peer)?;
-            if process.identity != identity {
-                return Ok(false);
-            }
-        }
-    }
     if owner.identity != root {
         return Ok(false);
     }
     if !shell {
         return Ok(process.identity == root);
     }
+    // Parentage, session and terminal are set when the shell forks the child;
+    // only the process group and the terminal's foreground change in a handoff.
+    if !shell_relative(process, owner) {
+        return Ok(false);
+    }
+    let Some(process) = await_handoff(process, inspect, hang_guard, command_current)? else {
+        return Ok(false);
+    };
     Ok(shell_member(process, owner) && current(process.identity) && current(root))
 }
 
-fn shell_member(process: Process, owner: Process) -> bool {
+/// Re-read `process` until its group holds the terminal. `None` when the
+/// command stops being current or the process is replaced first.
+fn await_handoff(
+    mut process: Process,
+    mut reread: impl FnMut(u32) -> Result<Process, String>,
+    hang_guard: std::time::Instant,
+    command_current: &dyn Fn() -> bool,
+) -> Result<Option<Process>, String> {
+    let identity = process.identity;
+    while process.group != process.foreground {
+        if !command_current() || std::time::Instant::now() >= hang_guard {
+            return Ok(None);
+        }
+        // No event announces the handoff; poll it.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        process = reread(identity.pid)?;
+        if process.identity != identity {
+            return Ok(None);
+        }
+    }
+    Ok(Some(process))
+}
+
+fn shell_relative(process: Process, owner: Process) -> bool {
     (process.parent == owner.identity.pid || process.identity == owner.identity)
-        && process.group > 0
-        && process.group == process.foreground
         && process.session == owner.session
         && process.terminal != 0
         && process.terminal != -1
         && process.terminal == owner.terminal
+}
+
+fn shell_member(process: Process, owner: Process) -> bool {
+    shell_relative(process, owner) && process.group > 0 && process.group == process.foreground
 }
 
 #[cfg(target_os = "linux")]
@@ -251,6 +279,82 @@ mod tests {
         assert!(parse_linux(42, "42 (truncated) S 12").is_none());
     }
 
+    fn waiting_child() -> Process {
+        Process {
+            identity: Identity {
+                pid: 12,
+                start: (1, 2),
+            },
+            parent: 10,
+            group: 12,
+            foreground: 10,
+            session: 10,
+            terminal: 34818,
+        }
+    }
+
+    /// A shell's job-control handoff is waited for however late it comes.
+    #[test]
+    fn handoff_wait_ends_when_the_child_gets_the_terminal() {
+        let mut reads = 0;
+        let handed = await_handoff(
+            waiting_child(),
+            |_| {
+                reads += 1;
+                Ok(Process {
+                    foreground: if reads == 3 { 12 } else { 10 },
+                    ..waiting_child()
+                })
+            },
+            std::time::Instant::now() + std::time::Duration::from_secs(3600),
+            &|| true,
+        )
+        .unwrap();
+        assert_eq!(reads, 3);
+        assert_eq!(handed.unwrap().foreground, 12);
+    }
+
+    /// A handoff wait ends when the shell's command is no longer current: a
+    /// job left in the background returns its shell to the prompt.
+    #[test]
+    fn handoff_wait_ends_with_the_command() {
+        let checks = std::cell::Cell::new(0);
+        let handed = await_handoff(
+            waiting_child(),
+            |_| Ok(waiting_child()),
+            std::time::Instant::now() + std::time::Duration::from_secs(3600),
+            &|| {
+                checks.set(checks.get() + 1);
+                checks.get() < 3
+            },
+        )
+        .unwrap();
+        assert!(handed.is_none());
+        assert_eq!(checks.get(), 3);
+    }
+
+    /// A replaced process is never mistaken for the waiting child.
+    #[test]
+    fn handoff_wait_ends_when_the_child_is_replaced() {
+        let handed = await_handoff(
+            waiting_child(),
+            |_| {
+                Ok(Process {
+                    identity: Identity {
+                        pid: 12,
+                        start: (9, 9),
+                    },
+                    foreground: 12,
+                    ..waiting_child()
+                })
+            },
+            std::time::Instant::now() + std::time::Duration::from_secs(3600),
+            &|| true,
+        )
+        .unwrap();
+        assert!(handed.is_none());
+    }
+
     #[test]
     fn shell_membership_requires_foreground_same_terminal_and_session() {
         let owner = Process {
@@ -322,12 +426,21 @@ mod tests {
         let pid = std::process::id();
         let process = inspect(pid).unwrap();
         assert!(current(process.identity));
-        assert!(foreground_child(pid, process.identity, false).unwrap());
+        assert!(
+            foreground_child(
+                pid,
+                process.identity,
+                false,
+                std::time::Instant::now(),
+                &|| true
+            )
+            .unwrap()
+        );
         let stale = Identity {
             start: (0, 0),
             ..process.identity
         };
         assert!(!current(stale));
-        assert!(!foreground_child(pid, stale, false).unwrap());
+        assert!(!foreground_child(pid, stale, false, std::time::Instant::now(), &|| true).unwrap());
     }
 }

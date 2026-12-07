@@ -146,5 +146,12 @@ their
 welcome decoding, and newer clients still recognize EOF from older hosts.
 
 Foreground inspection uses bounded native process reads rather than spawning
-`ps`. A bounded grace period permits a newly spawned application to acquire its
-foreground process group. Inspection failure never grants ownership.
+`ps`. A newly spawned application is given its shell's job-control handoff
+however late it comes; the wait ends when the application gets the terminal,
+exits, or its shell reaches another command boundary (a background job returns
+its shell to the prompt). Inspection failure never grants ownership.
+
+Handshakes and shell callbacks wait for metadata that arrives on other paths
+(pane output hooks, other callbacks) on those events too, never on elapsed
+time. A five-minute hang guard bounds only waits something else has broken.
+Rejections are logged with their reason.
