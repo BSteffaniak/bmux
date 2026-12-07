@@ -1677,12 +1677,8 @@ fn plugin_lifecycle_context(
         registered_plugins,
         host: plugin_host_metadata(),
         connection: bmux_plugin_sdk::PluginHost::connection(&host).clone(),
-        settings: config
-            .plugins
-            .settings
-            .get(declaration.id.as_str())
-            .cloned(),
-        plugin_settings_map: config.plugins.settings.clone(),
+        settings: config.plugin_settings(declaration.id.as_str()),
+        plugin_settings_map: config.plugin_settings_map(),
         host_kernel_bridge: Some(bmux_plugin_sdk::HostKernelBridge::from_fn(
             host_kernel_bridge,
         )),
@@ -1730,12 +1726,8 @@ pub(super) fn plugin_command_context(
         active_keybindings,
         host: plugin_host_metadata(),
         connection: bmux_plugin_sdk::PluginHost::connection(&host).clone(),
-        settings: config
-            .plugins
-            .settings
-            .get(declaration.id.as_str())
-            .cloned(),
-        plugin_settings_map: config.plugins.settings.clone(),
+        settings: config.plugin_settings(declaration.id.as_str()),
+        plugin_settings_map: config.plugin_settings_map(),
         caller_client_id,
         invocation_source: if invocation_source
             == bmux_plugin_sdk::NativeCommandInvocationSource::Cli
@@ -1850,7 +1842,7 @@ fn install_typed_service_registry(
         state_dir: paths.state_dir.to_string_lossy().into_owned(),
     };
     let plugin_settings_map: std::collections::BTreeMap<String, bmux_toml::Value> =
-        config.plugins.settings.clone();
+        config.plugin_settings_map();
 
     let mut map: std::collections::BTreeMap<
         bmux_plugin_sdk::TypedServiceKey,

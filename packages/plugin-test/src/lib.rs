@@ -127,15 +127,19 @@ pub struct TestHost {
     states: Option<Arc<bmux_plugin::PluginStateRegistry>>,
     /// Plugin settings by plugin id, as a configuration's `[plugins.settings]`.
     settings: std::collections::BTreeMap<String, bmux_toml::Value>,
-    /// This host's installation data directory, removed with the host.
+    /// This host's installation data directory.
     data_dir: std::path::PathBuf,
+    /// Whether the data directory is this host's own, removed with it.
+    owns_data_dir: bool,
     /// The plugins' shutdown steps, registered by [`TestHost::start`].
     shutdown_steps: Option<bmux_plugin_runtime::shutdown::ShutdownRegistry>,
 }
 
 impl Drop for TestHost {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.data_dir);
+        if self.owns_data_dir {
+            let _ = std::fs::remove_dir_all(&self.data_dir);
+        }
     }
 }
 
@@ -181,7 +185,18 @@ impl TestHost {
     /// Never in practice: a fresh host declares the point once.
     #[must_use]
     pub fn new(mode: Mode) -> Self {
-        let data_dir = fresh_data_dir();
+        let mut host = Self::in_data_dir(mode, fresh_data_dir());
+        host.owns_data_dir = true;
+        host
+    }
+
+    /// An empty host on an existing installation data directory, kept when
+    /// the host goes: a host restarted on another one's data, say.
+    ///
+    /// # Panics
+    /// Never in practice: a fresh host declares the point once.
+    #[must_use]
+    pub fn in_data_dir(mode: Mode, data_dir: std::path::PathBuf) -> Self {
         let extensions = Arc::new(ExtensionPoints::new());
         bmux_plugin::host_lifecycle::declare(&extensions)
             .expect("a fresh host declares the lifecycle point once");
@@ -195,8 +210,15 @@ impl TestHost {
             states: None,
             settings: std::collections::BTreeMap::new(),
             data_dir,
+            owns_data_dir: false,
             shutdown_steps: None,
         }
+    }
+
+    /// This host's installation data directory (plugins' `data_dir`).
+    #[must_use]
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.data_dir
     }
 
     /// Give plugin `plugin_id` these settings when it activates.

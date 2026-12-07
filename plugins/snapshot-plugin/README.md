@@ -2,23 +2,23 @@
 
 Snapshot orchestration plugin for bmux.
 
-Walks the `bmux_snapshot_runtime::StatefulPluginRegistry`, builds a
-combined envelope over every registered `StatefulPlugin` participant,
-debounces dirty marks, and persists the result to a CLI-configured
-file path. Dispatches save/restore/status through the typed
-`snapshot-state` and `snapshot-commands` BPDL-generated services defined
-in `bmux_snapshot_plugin_api`.
-
-The server binds it to explicit host ports
-(`plugin_definition_with_runtime`) and drives startup restore and the final
-snapshot itself. An unbound instance (`plugin_definition()`, or the plugin
-loaded as a dynamic library) hosts itself: it persists nothing unless its
-settings name a file, restores that file at activation before any write and
-saves the final snapshot at deactivation. Its participants are those in the
-state registry its activation was given (a private one as a dynamic library).
+Saves the state of every participant contributed to its participant
+extension point (`bmux.snapshot.participant/v1`, from any plugin, bundled or
+a dynamic library) into one combined envelope at
+`<data dir>/runtime/bmux-snapshot-v1.json`, replaced atomically. Participants
+report changes with `snapshot-changes-v1` `mark-dirty`; the plugin saves
+once a change settles for its debounce window. It restores the saved file
+in its host lifecycle startup step, before the host reports ready, and saves
+the final snapshot in its persist-phase shutdown step. Save, restore and
+status are the typed `snapshot-state` and `snapshot-commands` services of
+`bmux_snapshot_plugin_api`.
 
 ```toml
 [plugins.settings."bmux.snapshot"]
-snapshot-path = "/absolute/path/bmux-snapshot-v1.json"
+enabled = true      # `behavior.restore_last_layout = false` turns it off too
 debounce-ms = 1000
 ```
+
+A managed server names its exact target with `BMUX_MANAGED_TARGET_ID` and
+`BMUX_MANAGED_TARGET_IDENTITY`; its layouts are kept per target in a shared
+catalog beside the snapshot file.

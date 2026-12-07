@@ -1,14 +1,17 @@
 //! bmux snapshot orchestration plugin.
 //!
-//! Walks the `bmux_snapshot_runtime::StatefulPluginRegistry`, builds
-//! a combined envelope over every registered `StatefulPlugin`
-//! participant, debounces dirty marks, and persists the result to a
-//! CLI-configured file path.
+//! Saves the state of every participant contributed to this plugin's own
+//! participant extension point (`bmux.snapshot.participant/v1`) into one
+//! combined envelope under the host's data directory, debounces the change
+//! reports participants send (`snapshot-changes-v1`), restores the saved
+//! file in its host lifecycle startup step and saves the final snapshot in
+//! its persist-phase shutdown step. All of it works the same whether the
+//! plugin, or any participant, is bundled or a dynamic library.
 //!
-//! Consumed through generated `snapshot-state` and `snapshot-commands`
-//! services. The plugin registers a `SnapshotOrchestratorHandle` trait
-//! object in the plugin state registry so server startup/shutdown code
-//! can still drive baseline restore and debounce flushing.
+//! Settings (`[plugins.settings."bmux.snapshot"]`): `enabled` (default
+//! true) and `debounce-ms` (default 1000). A managed server names its exact
+//! target with `BMUX_MANAGED_TARGET_ID` and `BMUX_MANAGED_TARGET_IDENTITY`;
+//! its layouts are kept in a shared catalog beside the snapshot file.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic)]
@@ -28,14 +31,11 @@ mod cli;
 mod managed_catalog;
 mod orchestrator;
 mod participant;
-mod participants;
-mod portable;
-pub use portable::portable_participant;
 
 pub use bmux_snapshot_plugin_api::envelope::{CombinedSnapshotEnvelope, SectionV1};
 pub use orchestrator::BmuxSnapshotOrchestrator;
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use bmux_plugin_sdk::ComponentRole;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
@@ -43,99 +43,50 @@ use bmux_plugin_sdk::host_lifecycle::extension_points::lifecycle_v1 as lifecycle
 use bmux_plugin_sdk::host_lifecycle::host_lifecycle_types::ShutdownPhase;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt;
+use bmux_snapshot_plugin_api::envelope::SectionV1 as Section;
 use bmux_snapshot_plugin_api::snapshot_participant_types_v1::{
     ParticipantError, ParticipantSnapshot,
 };
-use bmux_snapshot_plugin_api::{SnapshotPluginConfig, snapshot_types};
-use bmux_snapshot_runtime::{
-    SnapshotDirtyFlagHandle, SnapshotOrchestratorError, StatefulPluginRegistry,
-};
+use bmux_snapshot_plugin_api::snapshot_types;
+use bmux_snapshot_runtime::SnapshotOrchestratorError;
 use declaration::provides::{
     snapshot_changes_v1, snapshot_commands, snapshot_participant_commands_v1,
     snapshot_participant_state_v1, snapshot_state,
 };
 use switchy_log::{debug, warn};
 
-/// Default debounce window when config doesn't supply one.
+/// The combined snapshot's file (`bmux-snapshot-v1.json`), under the host
+/// data directory's `runtime`.
+pub use bmux_snapshot_plugin_api::SNAPSHOT_FILE_NAME;
+/// Default debounce window between a change report and its save.
 const DEFAULT_DEBOUNCE_MS: u64 = 1_000;
-/// Poll tick for the debounce-flush background thread.
+/// Poll tick of the debounce-flush loop.
 const DEBOUNCE_POLL_MS: u64 = 200;
+/// Most participants one snapshot serves through its participant services.
+const MAX_PARTICIPANTS: usize = 256;
 
-/// Explicit host state port: the registry belongs to one host runtime.
-#[derive(Clone)]
-pub struct SnapshotRuntime {
-    pub state: Arc<bmux_plugin::PluginStateRegistry>,
-    pub progress: bmux_plugin_runtime::shutdown_progress::ShutdownProgress,
-    /// Exact managed target and public identity selected by the host.
-    /// None means explicitly non-managed, never environment fallback.
-    pub managed_target: Option<(String, String)>,
-    /// Host-owned startup admission. False during ordinary live operation.
-    /// The host takes the write lock to close admission and drain restores.
-    pub participant_restore_admitted: Arc<RwLock<bool>>,
-    /// Open only for the owning host's final-snapshot shutdown phase.
-    pub participant_quiesce_admitted: Arc<RwLock<bool>>,
-}
-
-impl SnapshotRuntime {
-    /// Bind production capture and storage to the registry selected by the host.
-    ///
-    /// This must be the same registry receiving `SnapshotPluginConfig`, live
-    /// `StatefulPluginRegistry` participants and `SnapshotDirtyFlagHandle`.
-    /// No registry, path, participant projection or managed identity is inferred
-    /// from process environment. The supplied managed pair is (target, identity).
-    /// Keep a clone to control restore/quiesce admission at host lifecycle edges.
-    ///
-    /// # Errors
-    /// Rejects an empty managed identity or poisoned shared progress state.
-    pub fn from_host_registry(
-        state: Arc<bmux_plugin::PluginStateRegistry>,
-        managed_target: Option<(String, String)>,
-    ) -> std::result::Result<Self, PluginCommandError> {
-        if managed_target
-            .as_ref()
-            .is_some_and(|(target, identity)| target.is_empty() || identity.is_empty())
-        {
-            return Err(PluginCommandError::failed(
-                "snapshot managed target and identity must be nonempty",
-            ));
-        }
-        let progress = state
-            .get_or_insert_with(bmux_plugin_runtime::shutdown_progress::ShutdownProgress::default)
-            .read()
-            .map_err(|_| PluginCommandError::failed("snapshot shutdown progress lock poisoned"))?
-            .clone();
-        Ok(Self {
-            progress,
-            managed_target,
-            ..Self::new(state)
-        })
-    }
-
-    /// Construct isolated ports; production hosts should use `from_host_registry`
-    /// so shutdown progress is shared with the selected lifecycle authority.
-    #[must_use]
-    pub fn new(state: Arc<bmux_plugin::PluginStateRegistry>) -> Self {
-        Self {
-            state,
-            progress: bmux_plugin_runtime::shutdown_progress::ShutdownProgress::default(),
-            managed_target: None,
-            participant_restore_admitted: Arc::new(RwLock::new(false)),
-            participant_quiesce_admitted: Arc::new(RwLock::new(false)),
-        }
-    }
-}
+/// A participant restore or quiesce window: open only while a host
+/// lifecycle step restores or finalizes.
+type Admission = switchy_async::sync::RwLock<bool>;
 
 pub struct SnapshotPlugin {
-    runtime: SnapshotRuntime,
     orchestrator: std::sync::RwLock<Option<Arc<BmuxSnapshotOrchestrator>>>,
-    /// Bound to explicit host ports (`plugin_definition_with_runtime`): the
-    /// host drives startup restore and the final snapshot. Unbound instances
-    /// (`plugin_definition()`, a dynamic library) host themselves.
-    bound: bool,
-    /// The state registry an unbound activation was given: the host's when it
-    /// bound one in process, a private one otherwise (a dynamic library).
-    activated_states: std::sync::RwLock<Option<Arc<bmux_plugin::PluginStateRegistry>>>,
+    /// Participant restores are admitted only during the startup step.
+    restore_admitted: Admission,
+    /// Participant quiesce is admitted only during the shutdown step.
+    quiesce_admitted: Admission,
     client_preflight: Option<fn() -> std::result::Result<(), PluginCommandError>>,
+}
+
+impl Default for SnapshotPlugin {
+    fn default() -> Self {
+        Self {
+            orchestrator: std::sync::RwLock::new(None),
+            restore_admitted: Admission::new(false),
+            quiesce_admitted: Admission::new(false),
+            client_preflight: None,
+        }
+    }
 }
 
 fn slot_mut<T>(
@@ -145,57 +96,56 @@ fn slot_mut<T>(
         .map_err(|_| bmux_plugin_sdk::PluginCommandError::failed("plugin state lock poisoned"))
 }
 
-/// Settings of a self-hosted (unbound) instance. Without `snapshot-path` it
-/// persists nothing; a bound instance is configured by its host instead.
-#[derive(Debug, Default, serde::Deserialize)]
+/// The plugin's settings.
+#[derive(Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-struct SelfHostedSettings {
-    /// Absolute path of the combined snapshot file.
-    snapshot_path: Option<std::path::PathBuf>,
-    /// Debounce window between a dirty mark and its flush.
-    debounce_ms: Option<u64>,
+struct Settings {
+    /// Save and restore at all.
+    enabled: bool,
+    /// Debounce window between a change report and its save.
+    debounce_ms: u64,
 }
 
-impl SelfHostedSettings {
-    fn config(settings: Option<&bmux_toml::Value>) -> author::Result<Option<SnapshotPluginConfig>> {
-        let settings: Self = settings
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            debounce_ms: DEFAULT_DEBOUNCE_MS,
+        }
+    }
+}
+
+impl Settings {
+    fn load(settings: Option<&bmux_toml::Value>) -> author::Result<Self> {
+        settings
             .cloned()
             .map(bmux_toml::from_value)
             .transpose()
             .map_err(|error| {
                 author::Error::invalid_arguments(format!("invalid bmux.snapshot settings: {error}"))
-            })?
-            .unwrap_or_default();
-        settings
-            .snapshot_path
-            .map(|path| {
-                if path.is_absolute() {
-                    Ok(SnapshotPluginConfig::new(
-                        path,
-                        settings.debounce_ms.unwrap_or(DEFAULT_DEBOUNCE_MS),
-                    ))
-                } else {
-                    Err(author::Error::invalid_arguments(
-                        "bmux.snapshot snapshot-path must be absolute",
-                    ))
-                }
             })
-            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+}
+
+/// The exact managed target and public identity this server runs as, when
+/// it is managed: both or neither must be set, and nonempty.
+fn managed_target() -> author::Result<Option<(String, String)>> {
+    match (
+        std::env::var("BMUX_MANAGED_TARGET_ID"),
+        std::env::var("BMUX_MANAGED_TARGET_IDENTITY"),
+    ) {
+        (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => Ok(None),
+        (Ok(target), Ok(identity)) if !target.is_empty() && !identity.is_empty() => {
+            Ok(Some((target, identity)))
+        }
+        _ => Err(author::Error::failed(
+            "snapshot managed target and public identity must both be present, nonempty and UTF-8",
+        )),
     }
 }
 
 impl SnapshotPlugin {
-    #[must_use]
-    pub fn new(runtime: SnapshotRuntime) -> Self {
-        Self {
-            runtime,
-            orchestrator: std::sync::RwLock::new(None),
-            bound: true,
-            activated_states: std::sync::RwLock::new(None),
-            client_preflight: None,
-        }
-    }
-
     fn orchestrator(&self) -> Option<Arc<BmuxSnapshotOrchestrator>> {
         self.orchestrator
             .read()
@@ -212,36 +162,50 @@ impl SnapshotPlugin {
             })
     }
 
-    /// The registry participants are read from: the host's selected one when
-    /// bound, else the one this activation was given.
-    fn states(&self) -> Option<Arc<bmux_plugin::PluginStateRegistry>> {
-        if self.bound {
-            return Some(Arc::clone(&self.runtime.state));
+    /// The participant `id`, for the participant services.
+    async fn participant(&self, id: &str) -> Result<participant::Participant, ParticipantError> {
+        if id.is_empty() || id.len() > 256 {
+            return Err(invalid("invalid participant identity"));
         }
-        self.activated_states
-            .read()
-            .ok()
-            .and_then(|states| states.clone())
-    }
-
-    fn participants(&self) -> Result<participants::Participants, ParticipantError> {
-        self.states()
-            .and_then(|states| states.get::<StatefulPluginRegistry>())
-            .map(participants::Participants)
-            .ok_or_else(|| participants::unavailable("participant registry not registered"))
+        let orchestrator = self
+            .orchestrator()
+            .ok_or_else(|| unavailable("participant registry not registered"))?;
+        orchestrator
+            .participants()
+            .await
+            .map_err(|error| unavailable(&error.to_string()))?
+            .into_iter()
+            .find(|participant| participant.id == id)
+            .ok_or_else(|| unavailable("participant not registered"))
     }
 }
 
-impl Default for SnapshotPlugin {
-    fn default() -> Self {
-        Self {
-            runtime: SnapshotRuntime::new(Arc::new(bmux_plugin::PluginStateRegistry::new())),
-            orchestrator: std::sync::RwLock::new(None),
-            bound: false,
-            activated_states: std::sync::RwLock::new(None),
-            client_preflight: None,
-        }
+fn unavailable(message: &str) -> ParticipantError {
+    ParticipantError::Unavailable {
+        message: message.into(),
     }
+}
+
+fn invalid(message: &str) -> ParticipantError {
+    ParticipantError::Invalid {
+        message: message.into(),
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)] // Used as `map_err(failed)` on owned errors.
+fn failed(message: String) -> ParticipantError {
+    ParticipantError::Failed { message }
+}
+
+fn section(snapshot: ParticipantSnapshot) -> Result<Section, ParticipantError> {
+    if snapshot.payload.len() > 16 * 1024 * 1024 {
+        return Err(invalid("snapshot payload capacity exceeded"));
+    }
+    Ok(Section {
+        id: snapshot.participant_id,
+        version: snapshot.schema_version,
+        bytes: snapshot.payload,
+    })
 }
 
 impl Plugin for SnapshotPlugin {
@@ -264,35 +228,24 @@ impl Plugin for SnapshotPlugin {
         if self.client_preflight.is_some() {
             return Ok(());
         }
+        // Only a backend instance serves snapshots; an instance made to run
+        // one CLI command only runs it.
+        let scope = &cx.lifecycle().scope;
+        if scope.role != ComponentRole::Backend || scope.cli_command.is_some() {
+            return Ok(());
+        }
         if self.orchestrator().is_some() {
             return Err(author::Error::unavailable(
                 "snapshot runtime already activated",
             ));
         }
+        let settings = Settings::load(cx.settings())?;
+        let managed = managed_target()?;
+        let data_dir = cx.native().connection.data_dir.clone();
         // This plugin's own participant point, in either packaging mode.
         let contributions = bmux_plugin::owned_extensions::take(cx.capabilities());
-        if self.bound {
-            let runtime = self.runtime.clone();
-            let orchestrator = author::blocking("snapshot-activate", move || {
-                activate_bound(&runtime, contributions)
-            })
-            .await??;
-            *slot_mut(&self.orchestrator)? = Some(Arc::clone(&orchestrator));
-            start_debounce(&orchestrator)?;
-            return Ok(());
-        }
-        // Self-hosted: only a backend instance serves snapshots; an instance
-        // made to run one CLI command only runs it.
-        let scope = &cx.lifecycle().scope;
-        if scope.role != ComponentRole::Backend || scope.cli_command.is_some() {
-            return Ok(());
-        }
-        let config = SelfHostedSettings::config(cx.settings())?;
-        let states = bmux_plugin::activation_state_registry(&cx.native_with_capabilities());
-        *slot_mut(&self.activated_states)? = Some(Arc::clone(&states));
-        let progress = self.runtime.progress.clone();
         let orchestrator = author::blocking("snapshot-activate", move || {
-            build_orchestrator(&states, config, None, progress, contributions).map(Arc::new)
+            build_orchestrator(&settings, &data_dir, managed, contributions).map(Arc::new)
         })
         .await??;
         *slot_mut(&self.orchestrator)? = Some(Arc::clone(&orchestrator));
@@ -315,22 +268,13 @@ impl Plugin for SnapshotPlugin {
 
 /// Hold `admission` open while `work` runs: the participant restore (or
 /// quiesce) window of a host lifecycle step.
-async fn admitted<T>(
-    admission: &Arc<RwLock<bool>>,
-    work: impl std::future::Future<Output = T>,
-) -> author::Result<T> {
-    let set = |open: bool| {
-        admission
-            .write()
-            .map(|mut admitted| *admitted = open)
-            .map_err(|_| author::Error::failed("snapshot participant admission poisoned"))
-    };
-    set(true)?;
+async fn admitted<T>(admission: &Admission, work: impl std::future::Future<Output = T>) -> T {
+    *admission.write().await = true;
     let result = work.await;
     // Closing takes the write lock: it drains participant calls admitted in
     // the window before the step reports done.
-    set(false)?;
-    Ok(result)
+    *admission.write().await = false;
+    result
 }
 
 impl lifecycle::Behavior for SnapshotPlugin {
@@ -341,11 +285,7 @@ impl lifecycle::Behavior for SnapshotPlugin {
         let Some(orchestrator) = self.orchestrator() else {
             return Ok(());
         };
-        let restored = admitted(
-            &self.runtime.participant_restore_admitted,
-            orchestrator.restore_if_present(),
-        )
-        .await?;
+        let restored = admitted(&self.restore_admitted, orchestrator.restore_if_present()).await;
         match restored {
             Ok(Some(summary)) => switchy_log::info!(
                 "bmux snapshot restored: {} plugins ok, {} failed",
@@ -373,11 +313,7 @@ impl lifecycle::Behavior for SnapshotPlugin {
             .await
             .map_err(author::Error::failed)?;
         let writes_allowed = orchestrator.writes_allowed().unwrap_or(false);
-        let finalized = admitted(
-            &self.runtime.participant_quiesce_admitted,
-            orchestrator.finalize(),
-        )
-        .await?;
+        let finalized = admitted(&self.quiesce_admitted, orchestrator.finalize()).await;
         match finalized {
             Ok(_) => Ok(()),
             // A failed startup restore blocked writes to keep the source file.
@@ -390,71 +326,22 @@ impl lifecycle::Behavior for SnapshotPlugin {
     }
 }
 
-/// Activate under explicit host ports: register the orchestrator handle.
-fn activate_bound(
-    runtime: &SnapshotRuntime,
-    contributions: Option<bmux_plugin::owned_extensions::OwnedExtensions>,
-) -> std::result::Result<Arc<BmuxSnapshotOrchestrator>, PluginCommandError> {
-    let registry = &runtime.state;
-    // Pull the CLI-registered config if present; otherwise activate
-    // in disabled mode (orchestrator ops return Ok(None) / Disabled).
-    let config: Option<SnapshotPluginConfig> = registry
-        .get::<SnapshotPluginConfig>()
-        .map(|handle| {
-            handle
-                .read()
-                .map(|g| (*g).clone())
-                .map_err(|_| PluginCommandError::failed("snapshot configuration lock poisoned"))
-        })
-        .transpose()?;
-    let orchestrator = Arc::new(build_orchestrator(
-        registry,
-        config,
-        runtime.managed_target.as_ref(),
-        runtime.progress.clone(),
-        contributions,
-    )?);
-    Ok(orchestrator)
-}
-
-/// Build the orchestrator over `registry`'s participants and dirty flag
-/// (registering both when absent), persisting to `config`'s path.
+/// Build the orchestrator: it persists to `<data_dir>/runtime` (into the
+/// managed catalog there for a managed target) unless disabled.
 fn build_orchestrator(
-    registry: &bmux_plugin::PluginStateRegistry,
-    config: Option<SnapshotPluginConfig>,
-    managed_target: Option<&(String, String)>,
-    progress: bmux_plugin_runtime::shutdown_progress::ShutdownProgress,
+    settings: &Settings,
+    data_dir: &str,
+    managed_target: Option<(String, String)>,
     contributions: Option<bmux_plugin::owned_extensions::OwnedExtensions>,
 ) -> std::result::Result<BmuxSnapshotOrchestrator, PluginCommandError> {
-    // Ensure a shared dirty flag exists and is registered so every
-    // server mutation site can flip it without needing to look the
-    // orchestrator up on the hot path.
-    let dirty_handle_entry = bmux_snapshot_runtime::get_or_init_stateful_dirty_flag(
-        || registry.get(),
-        |fresh| {
-            registry.register_communal::<SnapshotDirtyFlagHandle>(fresh);
-        },
-    );
-    let dirty_flag_arc = {
-        let guard = dirty_handle_entry
-            .read()
-            .map_err(|_| PluginCommandError::failed("snapshot dirty flag handle lock poisoned"))?;
-        Arc::clone(&guard.0)
-    };
-
-    // Ensure the stateful registry exists (plugins that activated
-    // earlier will have populated it; we register a fresh empty
-    // one as a no-op fallback in headless tests).
-    let stateful_registry = bmux_snapshot_runtime::get_or_init_stateful_registry(
-        || registry.get::<StatefulPluginRegistry>(),
-        |fresh| {
-            registry.register_communal::<StatefulPluginRegistry>(fresh);
-        },
-    );
-
-    let managed_catalog = match (&config, managed_target) {
-        (Some(config), Some((target, identity))) => Some(
-            managed_catalog::ManagedCatalog::new(&config.snapshot_path, target.clone(), identity)
+    let path = (settings.enabled && !data_dir.is_empty()).then(|| {
+        std::path::Path::new(data_dir)
+            .join("runtime")
+            .join(SNAPSHOT_FILE_NAME)
+    });
+    let managed_catalog = match (&path, managed_target) {
+        (Some(path), Some((target, identity))) => Some(
+            managed_catalog::ManagedCatalog::new(path, target, &identity)
                 .map_err(|error| PluginCommandError::failed(error.to_string()))?,
         ),
         _ => None,
@@ -465,16 +352,17 @@ fn build_orchestrator(
             .map_err(|error| PluginCommandError::failed(error.to_string()))?;
         switchy_log::warn!(%discovery, "managed snapshot layout ownership and discovery");
     }
-    let debounce_ms = config.as_ref().map(|config| config.debounce_ms);
-    Ok(BmuxSnapshotOrchestrator::new(
-        config.map(|config| config.snapshot_path),
-        dirty_flag_arc,
-        stateful_registry,
-    )
-    .with_debounce_ms(debounce_ms.map(|ms| if ms == 0 { DEFAULT_DEBOUNCE_MS } else { ms }))
-    .with_managed_catalog(managed_catalog)
-    .with_contributions(contributions)
-    .with_progress(progress))
+    let debounce_ms = path.as_ref().map(|_| {
+        if settings.debounce_ms == 0 {
+            DEFAULT_DEBOUNCE_MS
+        } else {
+            settings.debounce_ms
+        }
+    });
+    Ok(BmuxSnapshotOrchestrator::new(path)
+        .with_debounce_ms(debounce_ms)
+        .with_managed_catalog(managed_catalog)
+        .with_contributions(contributions))
 }
 
 fn error_response(code: &str, err: &SnapshotOrchestratorError) -> snapshot_types::SnapshotError {
@@ -482,15 +370,6 @@ fn error_response(code: &str, err: &SnapshotOrchestratorError) -> snapshot_types
         code: code.to_string(),
         message: err.to_string(),
     }
-}
-
-/// Run synchronous orchestrator work (participants and durable file IO) on
-/// the host's blocking pool.
-async fn on_blocking_pool<T: Send + 'static>(
-    name: &str,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> author::Result<T> {
-    author::blocking(name, work).await
 }
 
 impl snapshot_state::v1::SnapshotState for SnapshotPlugin {
@@ -503,7 +382,7 @@ impl snapshot_state::v1::SnapshotState for SnapshotPlugin {
             Ok(orchestrator) => orchestrator,
             Err(error) => return Ok(Err(error)),
         };
-        let report = on_blocking_pool("snapshot-status", move || orchestrator.status()).await?;
+        let report = author::blocking("snapshot-status", move || orchestrator.status()).await?;
         Ok(Ok(snapshot_types::SnapshotStatusPayload {
             enabled: report.enabled,
             path: report.path,
@@ -590,11 +469,22 @@ impl snapshot_participant_state_v1::v1::SnapshotParticipantStateV1 for SnapshotP
         &self,
         _cx: &Call,
     ) -> author::Result<Result<Vec<String>, ParticipantError>> {
-        let port = match self.participants() {
-            Ok(port) => port,
-            Err(error) => return Ok(Err(error)),
+        let Some(orchestrator) = self.orchestrator() else {
+            return Ok(Err(unavailable("participant registry not registered")));
         };
-        on_blocking_pool("snapshot-participants", move || port.ids()).await
+        Ok(orchestrator
+            .participants()
+            .await
+            .map_err(|error| unavailable(&error.to_string()))
+            .and_then(|participants| {
+                if participants.len() > MAX_PARTICIPANTS {
+                    return Err(unavailable("participant capacity exceeded"));
+                }
+                Ok(participants
+                    .into_iter()
+                    .map(|participant| participant.id)
+                    .collect())
+            }))
     }
 
     async fn restore_dependencies(
@@ -602,14 +492,10 @@ impl snapshot_participant_state_v1::v1::SnapshotParticipantStateV1 for SnapshotP
         _cx: &Call,
         participant_id: String,
     ) -> author::Result<Result<Vec<String>, ParticipantError>> {
-        let port = match self.participants() {
-            Ok(port) => port,
-            Err(error) => return Ok(Err(error)),
-        };
-        on_blocking_pool("snapshot-participant-dependencies", move || {
-            port.dependencies(&participant_id)
+        Ok(match self.participant(&participant_id).await {
+            Ok(participant) => participant.dependencies().await.map_err(failed),
+            Err(error) => Err(error),
         })
-        .await
     }
 
     async fn snapshot(
@@ -617,14 +503,18 @@ impl snapshot_participant_state_v1::v1::SnapshotParticipantStateV1 for SnapshotP
         _cx: &Call,
         participant_id: String,
     ) -> author::Result<Result<ParticipantSnapshot, ParticipantError>> {
-        let port = match self.participants() {
-            Ok(port) => port,
-            Err(error) => return Ok(Err(error)),
-        };
-        on_blocking_pool("snapshot-participant-snapshot", move || {
-            port.snapshot(&participant_id)
+        Ok(match self.participant(&participant_id).await {
+            Ok(participant) => participant
+                .snapshot()
+                .await
+                .map(|section| ParticipantSnapshot {
+                    participant_id: section.id,
+                    schema_version: section.version,
+                    payload: section.bytes,
+                })
+                .map_err(failed),
+            Err(error) => Err(error),
         })
-        .await
     }
 
     async fn validate(
@@ -632,14 +522,14 @@ impl snapshot_participant_state_v1::v1::SnapshotParticipantStateV1 for SnapshotP
         _cx: &Call,
         snapshot: ParticipantSnapshot,
     ) -> author::Result<Result<(), ParticipantError>> {
-        let port = match self.participants() {
-            Ok(port) => port,
+        let participant = match self.participant(&snapshot.participant_id).await {
+            Ok(participant) => participant,
             Err(error) => return Ok(Err(error)),
         };
-        on_blocking_pool("snapshot-participant-validate", move || {
-            port.validate(snapshot)
+        Ok(match section(snapshot) {
+            Ok(section) => participant.validate(&section).await.map_err(failed),
+            Err(error) => Err(error),
         })
-        .await
     }
 }
 
@@ -649,25 +539,20 @@ impl snapshot_participant_commands_v1::v1::SnapshotParticipantCommandsV1 for Sna
         _cx: &Call,
         participant_id: String,
     ) -> author::Result<Result<(), ParticipantError>> {
-        let port = match self.participants() {
-            Ok(port) => port,
-            Err(error) => return Ok(Err(error)),
+        // Hold the window open through the call: the shutdown step closes it
+        // with the write lock and so drains admitted calls first.
+        let admitted = self.quiesce_admitted.read().await;
+        if !*admitted {
+            return Ok(Err(unavailable(
+                "participant quiesce requires host shutdown admission",
+            )));
+        }
+        let result = match self.participant(&participant_id).await {
+            Ok(participant) => participant.quiesce().await.map_err(failed),
+            Err(error) => Err(error),
         };
-        let admission = Arc::clone(&self.runtime.participant_quiesce_admitted);
-        on_blocking_pool("snapshot-participant-quiesce", move || {
-            let admitted = admission
-                .read()
-                .map_err(|_| participants::unavailable("participant quiesce admission poisoned"))?;
-            if !*admitted {
-                return Err(participants::unavailable(
-                    "participant quiesce requires host shutdown admission",
-                ));
-            }
-            let result = port.quiesce(&participant_id);
-            drop(admitted);
-            result
-        })
-        .await
+        drop(admitted);
+        Ok(result)
     }
 
     async fn restore(
@@ -675,27 +560,26 @@ impl snapshot_participant_commands_v1::v1::SnapshotParticipantCommandsV1 for Sna
         _cx: &Call,
         snapshot: ParticipantSnapshot,
     ) -> author::Result<Result<(), ParticipantError>> {
-        let port = match self.participants() {
-            Ok(port) => port,
-            Err(error) => return Ok(Err(error)),
+        // Hold the window open through validation and application: the
+        // startup step closes it with the write lock and drains restores.
+        let admitted = self.restore_admitted.read().await;
+        if !*admitted {
+            return Ok(Err(unavailable(
+                "participant restore requires host startup admission",
+            )));
+        }
+        let result = match self.participant(&snapshot.participant_id).await {
+            Ok(participant) => match section(snapshot) {
+                Ok(section) => match participant.validate(&section).await {
+                    Ok(()) => participant.restore(section).await.map_err(failed),
+                    Err(error) => Err(failed(error)),
+                },
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
         };
-        let admission = Arc::clone(&self.runtime.participant_restore_admitted);
-        on_blocking_pool("snapshot-participant-restore", move || {
-            let admitted = admission
-                .read()
-                .map_err(|_| participants::unavailable("participant restore admission poisoned"))?;
-            if !*admitted {
-                return Err(participants::unavailable(
-                    "participant restore requires host startup admission",
-                ));
-            }
-            // Keep the read guard through validation/application. Closing
-            // startup admission takes the write lock and drains restores.
-            let result = port.restore(snapshot);
-            drop(admitted);
-            result
-        })
-        .await
+        drop(admitted);
+        Ok(result)
     }
 }
 
@@ -751,23 +635,6 @@ fn start_debounce(
         .map_err(PluginCommandError::failed)
 }
 
-/// Build one host-scoped definition. All instances created from it use the
-/// explicitly selected host ports, while retaining separate implementation state.
-///
-/// # Panics
-/// Panics if the embedded manifest is rejected, including invalid contract declarations.
-#[must_use]
-pub fn plugin_definition_with_runtime(
-    runtime: SnapshotRuntime,
-) -> bmux_plugin_sdk::definition::PluginDefinition {
-    bmux_plugin_sdk::author::definition::<SnapshotPlugin>(
-        crate::declaration::PLUGIN_MANIFEST,
-        crate::declaration::SERVICE_CONTRACTS,
-        move |_| Ok(SnapshotPlugin::new(runtime.clone())),
-    )
-    .expect("embedded snapshot declaration must be valid")
-}
-
 /// A one-command client: never creates an orchestrator or starts a debounce task.
 ///
 /// # Panics
@@ -794,66 +661,9 @@ pub fn client_definition(
     .expect("embedded snapshot declaration must be valid")
 }
 
-// Unbound (and dynamic library) instances host themselves: they persist
-// nothing unless their settings name a snapshot path, and read participants
-// from the state registry their activation was given.
+// Every instance hosts itself through its activation: participants come
+// from its own extension point and the host runs its lifecycle steps.
 bmux_plugin_sdk::plugin!(SnapshotPlugin);
-
-#[cfg(test)]
-mod scoped_runtime_tests {
-    use super::*;
-
-    #[test]
-    fn production_ports_retain_selected_authority_and_target() {
-        let state = Arc::new(bmux_plugin::PluginStateRegistry::new());
-        let participants = state.get_or_insert_with(StatefulPluginRegistry::new);
-        let config = state.get_or_insert_with(|| SnapshotPluginConfig {
-            snapshot_path: std::path::PathBuf::from("selected-host/snapshot.json"),
-            debounce_ms: 1000,
-        });
-        let dirty = state.get_or_insert_with(SnapshotDirtyFlagHandle::new);
-        let runtime = SnapshotRuntime::from_host_registry(
-            Arc::clone(&state),
-            Some(("selected-target".into(), "selected-identity".into())),
-        )
-        .unwrap();
-        assert!(Arc::ptr_eq(&runtime.state, &state));
-        assert!(Arc::ptr_eq(
-            &runtime.state.get::<StatefulPluginRegistry>().unwrap(),
-            &participants
-        ));
-        assert!(Arc::ptr_eq(
-            &runtime.state.get::<SnapshotPluginConfig>().unwrap(),
-            &config
-        ));
-        assert!(Arc::ptr_eq(
-            &runtime.state.get::<SnapshotDirtyFlagHandle>().unwrap(),
-            &dirty
-        ));
-        assert_eq!(
-            runtime.managed_target,
-            Some(("selected-target".into(), "selected-identity".into()))
-        );
-        assert!(!*runtime.participant_restore_admitted.read().unwrap());
-        assert!(!*runtime.participant_quiesce_admitted.read().unwrap());
-        assert!(
-            SnapshotRuntime::from_host_registry(state, Some((String::new(), "identity".into())),)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn host_ports_are_explicit_and_lifecycle_admission_defaults_closed() {
-        let a = SnapshotRuntime::new(Arc::new(bmux_plugin::PluginStateRegistry::new()));
-        let b = SnapshotRuntime::new(Arc::new(bmux_plugin::PluginStateRegistry::new()));
-        assert!(!Arc::ptr_eq(&a.state, &b.state));
-        assert!(!*a.participant_restore_admitted.read().unwrap());
-        assert!(!*a.participant_quiesce_admitted.read().unwrap());
-        *a.participant_restore_admitted.write().unwrap() = true;
-        assert!(!*b.participant_restore_admitted.read().unwrap());
-        assert!(!SnapshotPlugin::default().bound);
-    }
-}
 
 #[cfg(test)]
 mod definition_contract_tests {
@@ -863,11 +673,6 @@ mod definition_contract_tests {
         let manifest =
             bmux_plugin::PluginManifest::from_toml_str(crate::declaration::PLUGIN_MANIFEST)
                 .unwrap();
-        let injected = super::plugin_definition_with_runtime(super::SnapshotRuntime::new(
-            std::sync::Arc::new(bmux_plugin::PluginStateRegistry::new()),
-        ));
-        injected.validate().unwrap();
-        assert_eq!(injected.metadata, definition.metadata);
         definition.validate().unwrap();
         assert_eq!(definition.metadata.plugin_id, manifest.id);
         assert_eq!(definition.metadata.version, manifest.version);

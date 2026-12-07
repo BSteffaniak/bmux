@@ -1,7 +1,7 @@
 [package]
 authors     = { workspace = true }
 categories  = ["development-tools"]
-description = "Neutral primitive crate: snapshot-orchestration traits + registry + dirty flag for the bmux.snapshot plugin surface"
+description = "Neutral primitive crate: snapshot dirty flag, orchestration errors and participant serving for the bmux.snapshot plugin surface"
 edition     = { workspace = true }
 keywords    = ["bmux", "snapshot", "runtime", "primitive"]
 license     = { workspace = true }
@@ -15,23 +15,12 @@ bmux_plugin_sdk        = { workspace = true }
 bmux_snapshot_protocol = { workspace = true }
 # Atomics and the clock a simulation controls (std's natively).
 switchy_error_derive = { workspace = true }
-switchy_thread = { workspace = true, features = ["std"] }
-switchy_time   = { workspace = true, features = ["std"] }
+switchy_thread       = { workspace = true, features = ["std"] }
+switchy_time         = { workspace = true, features = ["std"] }
 
-[dev-dependencies]
-
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 [features]
 default = []
 fail-on-warnings = [
     "bmux_plugin_sdk/fail-on-warnings",
     "bmux_snapshot_protocol/fail-on-warnings",
 ]
-
-# The native runtime, except on Windows, which keeps the Tokio backend until the native
-# Windows driver is verified on Windows.
-[target.'cfg(not(windows))'.dev-dependencies]
-switchy_async = { workspace = true, features = ["native"] }
-
-[target.'cfg(windows)'.dev-dependencies]
-switchy_async = { workspace = true, features = ["test-util", "tokio"] }

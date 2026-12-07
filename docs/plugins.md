@@ -403,8 +403,8 @@ handle into the process-wide \[`bmux_plugin::PluginStateRegistry`\].
 Server code never names the concrete plugin-owned types — it reads +
 writes through the registered `*Handle` trait objects
 (`FollowStateHandle`, `ContextStateHandle`, `SessionManagerHandle`,
-`PerformanceSettingsHandle`, `RecordingSinkHandle`,
-`SnapshotOrchestratorHandle`, etc.) defined in neutral primitive
+`PerformanceSettingsHandle`, `RecordingSinkHandle`, etc.) defined in neutral
+primitive
 crates (`packages/client-state`, `packages/context-state`,
 `packages/session-state`, `packages/recording-runtime`,
 `packages/performance-state`, `packages/snapshot-runtime`).
@@ -470,9 +470,11 @@ state registry.
 ## Persistence
 
 Snapshot persistence (save/restore across server restarts) is owned
-by the `bmux.snapshot` plugin. Core crates never name the snapshot
-schema — they dispatch through a `SnapshotOrchestratorHandle` trait
-object registered in the plugin state registry.
+by the `bmux.snapshot` plugin, bundled or a dynamic library. Core crates
+never name the snapshot schema or the snapshot plugin: the server runs
+plugins' host lifecycle steps (`bmux.host.lifecycle/v1`) generically, and
+participants reach the snapshot plugin through its own extension point and
+typed services.
 
 ### Combined envelope format
 
@@ -495,12 +497,15 @@ The file lives at
 versioned (`v1`) so the envelope format never silently overwrites a
 legacy monolithic `server-snapshot-v2.json`.
 
-### `StatefulPlugin` participants
+### Participants
 
-Each participant implements
-\[`bmux_plugin_sdk::StatefulPlugin`\] and pushes its
-`StatefulPluginHandle` into a shared
-`bmux_snapshot_runtime::StatefulPluginRegistry` during `activate`:
+Each participant implements \[`bmux_plugin_sdk::StatefulPlugin`\], keeps
+its handle in a `bmux_snapshot_runtime::OwnParticipants`, and contributes
+its id to the snapshot plugin's participant extension point
+(`bmux.snapshot.participant/v1`), served with
+`bmux_snapshot_runtime::serve_own_participants!`. The snapshot plugin
+reads the contributions through its owned-extensions port
+(`bmux_plugin::owned_extensions`), in either packaging mode:
 
 | Participant id                   | Owner                 | Payload type             |
 | -------------------------------- | --------------------- | ------------------------ |
@@ -508,48 +513,40 @@ Each participant implements
 | `bmux.contexts/context-state`    | `contexts-plugin`     | `ContextStateSnapshot`   |
 | `bmux.sessions/session-manager`  | `sessions-plugin`     | `SessionManagerSnapshot` |
 | `bmux.pane_runtime/pane-runtime` | `pane-runtime-plugin` | `PaneRuntimeSnapshotV1`  |
+| `bmux.workspaces/catalog`        | `workspaces-plugin`   | workspace records        |
+| `bmux.tabs/arrangements`         | `tabs-plugin`         | arrangement state        |
+| `bmux.tabs/personal-views`       | `tabs-plugin`         | personal view documents  |
 
 Each participant serializes its own section independently (serde-JSON
-inside the opaque `bytes` field). Sections are decoded + routed back
-by `id` on restore. Unknown ids are logged + skipped; sections whose
-`restore_snapshot` returns `Err` are counted as failures but never
-abort the rest of the restore (see `restore_gracefully_skips_*` test).
+inside the opaque `bytes` field). Sections are validated and routed back
+by `id` on restore, in dependency order. Unknown ids are logged + skipped;
+sections whose restore fails are counted as failures but never abort the
+rest of the restore, and a partial restore keeps writes blocked so it
+cannot replace the source file.
 
-### Orchestrator
+### Orchestrator and lifecycle
 
 `BmuxSnapshotOrchestrator` in `plugins/snapshot-plugin/src/orchestrator.rs`
-implements the `bmux_snapshot_runtime::SnapshotOrchestrator` trait.
-It owns:
+persists to `<data dir>/runtime/bmux-snapshot-v1.json` (or a managed
+target's entry in the shared catalog beside it) with an fsynced atomic
+replace on the host's blocking pool. One lifecycle lock serializes
+collection, replacement and finalization.
 
-- `path: Option<PathBuf>` — snapshot file location (None = disabled).
-- `dirty_flag: Arc<SnapshotDirtyFlag>` — atomic bit flipped by server
-  on every state change.
-- `stateful_registry: Arc<RwLock<StatefulPluginRegistry>>` — the
-  process-wide registry of participants.
+- Participants that change saved state report it with the typed
+  `snapshot-changes-v1` `mark-dirty` command (coalesced on their side by
+  `bmux_plugin::coalesced_report::CoalescedReport`). A plug-rt task saves
+  once a change has settled for `debounce-ms` (1000 by default).
+- The plugin's host lifecycle startup step restores the saved file after
+  every plugin is active and before the server reports ready; participant
+  restores are admitted only during that step.
+- Its persist-phase shutdown step quiesces every participant and saves the
+  final snapshot, then seals writes; participant quiesce is admitted only
+  during that step.
 
-On `activate`, the snapshot plugin spawns a dedicated OS thread that
-polls the dirty flag every 200ms. When the flag has been set for at
-least `debounce_ms` (1000ms by default), the thread calls
-`save_now_blocking()` to atomically rewrite the envelope file.
-
-Server marks dirty via `snapshot_dirty_flag().mark_dirty()` at every
-persistence-worthy state change (7 call sites). Server does not
-spawn its own flush task — the plugin's debounce thread replaces it.
-
-### IPC wiring
-
-Four IPC variants (`Request::{ServerStatus, ServerSave, ServerRestoreDryRun,
-ServerRestoreApply}`)
-stay on the wire for CLI-facing operations. Their server handlers
-delegate to the orchestrator through
-`snapshot_orchestrator_handle().as_dyn().save_now_boxed().await`
-(and similar for the other three). Server never names the snapshot
-schema, never reads or writes the envelope file directly.
-
-On `BmuxServer::run_impl`, after every plugin has activated and the
-pane-runtime plugin has registered its `PaneRuntimeStateful`
-participant, server awaits `restore_if_present_boxed()` to populate
-the participant slices from the on-disk envelope in a single pass.
+Settings: `[plugins.settings."bmux.snapshot"]` `enabled` (default true;
+`behavior.restore_last_layout = false` implies `enabled = false`) and
+`debounce-ms`. A managed server names its exact target with
+`BMUX_MANAGED_TARGET_ID` and `BMUX_MANAGED_TARGET_IDENTITY`.
 
 ### Offline path (`offline_kill_sessions`)
 
@@ -573,18 +570,18 @@ timeout + 50ms retry backoff) serializes concurrent mutations.
 
 The persistence boundary is closed:
 
-- `packages/server` carries zero snapshot-schema types. Every
-  persistence interaction is one trait-object dispatch through
-  `SnapshotOrchestratorHandle`.
+- `packages/server` carries no snapshot types or dependency on
+  `bmux_snapshot_runtime`; it runs plugins' startup and shutdown steps
+  generically.
 - `packages/server/src/persistence.rs` does not exist; the whole
   legacy `SnapshotV4` + `SnapshotManager` pipeline was deleted.
-- Plugin-api crates own the wire format (envelope + sections) and
-  the offline utility. Plugin impl crates own the orchestrator, the
-  debounce thread, and the atomic file I/O.
-- CLI drives both paths: online via the `SnapshotOrchestratorHandle`
-  IPC dispatch, offline via the `offline_snapshot` module.
+- The CLI bootstrap has no snapshot special case: the plugin configures
+  itself from its settings and the host's data directory.
+- Plugin-api crates own the wire format (envelope + sections), the
+  participant point and the offline utility. The plugin impl crate owns
+  the orchestrator, the debounce task and the atomic file I/O.
 
-Enforced at test time by four architecture guardrails
+Enforced at test time by architecture guardrails
 (`server_does_not_define_snapshot_schema`, `snapshot_plugin_exists`,
 `state_plugins_implement_stateful_plugin`,
 `pane_runtime_plugin_implements_stateful`).

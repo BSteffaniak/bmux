@@ -2403,13 +2403,8 @@ impl ProviderRoute {
             plugin_search_roots: self.plugin_search_roots.clone(),
             host: self.host.clone(),
             connection: self.connection.clone(),
-            settings: self
-                .config
-                .plugins
-                .settings
-                .get(declaration.id.as_str())
-                .cloned(),
-            plugin_settings_map: self.config.plugins.settings.clone(),
+            settings: self.config.plugin_settings(declaration.id.as_str()),
+            plugin_settings_map: self.config.plugin_settings_map(),
             // A host-issued context acts for no connected client; providers
             // must not mistake its synthetic id for one.
             caller_client_id: invoke_context.connected_client_id().map(|client| client.0),

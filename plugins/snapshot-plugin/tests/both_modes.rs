@@ -1,18 +1,21 @@
-//! The snapshot plugin's generated providers, run in both packaging modes by
-//! `TestHost`: the durable save, the dry run and the restore of a real
-//! snapshot file.
+//! The snapshot plugin, run in both packaging modes by `TestHost`: the
+//! durable save, the dry run and the restore of a real snapshot file, with
+//! another plugin's state captured through the participant point.
 //!
-//! The test host binds no host state registry, so the plugin's settings name
-//! the snapshot file. As in a server, the plugin restores that file in its
-//! host lifecycle startup step, before any write, and saves the final
-//! snapshot in its shutdown step. Its participants are the ones its activation's
-//! registry holds, none here, so a section no participant owns is skipped.
+//! As in a server, the plugin saves to `<data dir>/runtime/bmux-snapshot-v1.json`,
+//! restores that file in its host lifecycle startup step, before any write,
+//! and saves the final snapshot in its shutdown step. The workspaces plugin
+//! contributes its catalog to the snapshot plugin's participant point; a
+//! host restarted on the same data directory restores it.
 
 use std::path::{Path, PathBuf};
 
-use bmux_plugin_sdk::author;
+use bmux_contexts_plugin_api::contexts_state::{
+    self, ContextQueryError, ContextSelector, ContextSummary,
+};
+use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_test::{Mode, TestHost, both_modes};
-use bmux_snapshot_plugin::{CombinedSnapshotEnvelope, SectionV1};
+use bmux_snapshot_plugin::{CombinedSnapshotEnvelope, SNAPSHOT_FILE_NAME, SectionV1};
 use bmux_snapshot_plugin_api::snapshot_participant_commands_v1;
 use bmux_snapshot_plugin_api::snapshot_participant_state_v1;
 use bmux_snapshot_plugin_api::snapshot_participant_types_v1::{
@@ -20,16 +23,39 @@ use bmux_snapshot_plugin_api::snapshot_participant_types_v1::{
 };
 use bmux_snapshot_plugin_api::snapshot_types::SnapshotError;
 use bmux_snapshot_plugin_api::{snapshot_changes_v1, snapshot_commands, snapshot_state};
+use bmux_workspaces_plugin_api::workspaces_commands;
+use bmux_workspaces_plugin_api::workspaces_state::{self, WorkspaceSelector};
 
 const PLUGIN: &str = "bmux.snapshot";
+const CATALOG: &str = "bmux.workspaces/catalog";
 
 fn failed(mode: Mode, what: &str) -> author::Error {
     author::Error::failed(format!("{mode:?}: {what}"))
 }
 
-/// A fresh directory for one host's snapshot file, outside the host's own
-/// data directory so the file outlives the host.
-fn snapshot_dir() -> switchy_fs::standard::temp_dir::TempDir {
+/// A host without tabs: the workspaces plugin lists workspaces against it.
+struct NoContexts;
+
+impl contexts_state::v1::ContextsState for NoContexts {
+    async fn list_contexts(&self, _cx: &Call) -> author::Result<Vec<ContextSummary>> {
+        Ok(Vec::new())
+    }
+
+    async fn get_context(
+        &self,
+        _cx: &Call,
+        _selector: ContextSelector,
+    ) -> author::Result<Result<ContextSummary, ContextQueryError>> {
+        Ok(Err(ContextQueryError::NotFound))
+    }
+
+    async fn current_context(&self, _cx: &Call) -> author::Result<Option<ContextSummary>> {
+        Ok(None)
+    }
+}
+
+/// A fresh installation data directory, kept across host restarts.
+fn data_dir() -> switchy_fs::standard::temp_dir::TempDir {
     std::env::var_os("BMUX_TEST_TMP_ROOT").map_or_else(
         || switchy_fs::standard::temp_dir::tempdir().unwrap(),
         |root| {
@@ -39,19 +65,24 @@ fn snapshot_dir() -> switchy_fs::standard::temp_dir::TempDir {
     )
 }
 
-fn settings(path: &Path) -> bmux_toml::Value {
-    bmux_toml::from_str(&format!(
-        "snapshot-path = {:?}\ndebounce-ms = 50\n",
-        path.display().to_string()
-    ))
-    .unwrap()
+fn snapshot_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("runtime").join(SNAPSHOT_FILE_NAME)
 }
 
-/// A started host: the plugin restored `path` in its startup step.
-async fn host(mode: Mode, path: &Path) -> author::Result<TestHost> {
-    TestHost::new(mode)
-        .settings(PLUGIN, settings(path))
+fn settings(text: &str) -> bmux_toml::Value {
+    bmux_toml::from_str(text).unwrap()
+}
+
+/// A started host on `data_dir` with the snapshot plugin and the workspaces
+/// plugin (a participant): the snapshot plugin restored the saved file in
+/// its startup step.
+async fn host(mode: Mode, data_dir: &Path) -> author::Result<TestHost> {
+    TestHost::in_data_dir(mode, data_dir.to_path_buf())
+        .fake::<dyn contexts_state::v1::ContextsState, _>(NoContexts)?
+        .settings(PLUGIN, settings("debounce-ms = 50\n"))
         .load(bmux_snapshot_plugin::plugin_crate())
+        .await?
+        .load(bmux_workspaces_plugin::plugin_crate())
         .await?
         .start()
         .await
@@ -64,10 +95,28 @@ fn read_envelope(path: &Path) -> CombinedSnapshotEnvelope {
     envelope
 }
 
+fn section_ids(envelope: &CombinedSnapshotEnvelope) -> Vec<&str> {
+    envelope
+        .sections
+        .iter()
+        .map(|section| section.id.as_str())
+        .collect()
+}
+
+async fn workspace_names(host: &TestHost) -> author::Result<Vec<String>> {
+    Ok(host
+        .remote::<workspaces_state::v1::Client>()
+        .list_workspaces()
+        .await?
+        .into_iter()
+        .map(|workspace| workspace.name)
+        .collect())
+}
+
 async fn save_and_restore(mode: Mode) -> author::Result<()> {
-    let dir = snapshot_dir();
-    let path: PathBuf = dir.path().join("runtime").join("bmux-snapshot-v1.json");
-    let host = host(mode, &path).await?;
+    let dir = data_dir();
+    let path = snapshot_path(dir.path());
+    let host = host(mode, dir.path()).await?;
     let state = host.remote::<snapshot_state::v1::Client>();
     let commands = host.remote::<snapshot_commands::v1::Client>();
 
@@ -85,34 +134,48 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
         .map_err(|_| failed(mode, "dry run"))?;
     assert!(!dry_run.ok, "{mode:?}: no snapshot file to validate");
 
+    // Another plugin's state is a section, reached through the point.
+    let participants = host.remote::<snapshot_participant_state_v1::v1::Client>();
+    assert_eq!(
+        participants.participants().await?,
+        Ok(vec![CATALOG.to_owned()])
+    );
+    host.remote::<workspaces_commands::v1::Client>()
+        .rename_workspace(
+            WorkspaceSelector {
+                id: None,
+                name: Some(workspace_names(&host).await?[0].clone()),
+            },
+            "saved".into(),
+        )
+        .await?
+        .map_err(|error| failed(mode, &format!("rename: {error:?}")))?;
+
     // A save publishes the file atomically, creating its directory.
     let saved = commands
         .save_now()
         .await?
         .map_err(|error| failed(mode, &format!("save: {error:?}")))?;
     assert_eq!(saved.path.as_deref(), Some(path.to_str().unwrap()));
-    assert!(read_envelope(&path).sections.is_empty());
+    assert_eq!(section_ids(&read_envelope(&path)), [CATALOG]);
     let status = state.status().await?.map_err(|_| failed(mode, "status"))?;
     assert!(status.snapshot_exists && status.last_write_epoch_ms.is_some());
 
-    // The saved file reads back and restores.
+    // The saved file validates with its participant and restores.
     let dry_run = state
         .restore_dry_run()
         .await?
         .map_err(|_| failed(mode, "dry run"))?;
-    assert!(dry_run.ok, "{mode:?}: {}", dry_run.message);
     assert!(
-        dry_run.message.starts_with("0 sections"),
-        "{}",
+        dry_run.ok && dry_run.message.starts_with("1 sections, 1 registered"),
+        "{mode:?}: {}",
         dry_run.message
     );
     let applied = commands
         .restore_apply()
         .await?
         .map_err(|error| failed(mode, &format!("restore: {error:?}")))?;
-    assert_eq!((applied.restored_plugins, applied.failed_plugins), (0, 0));
-    let status = state.status().await?.map_err(|_| failed(mode, "status"))?;
-    assert!(status.last_restore_epoch_ms.is_some() && status.last_restore_error.is_none());
+    assert_eq!((applied.restored_plugins, applied.failed_plugins), (1, 0));
 
     // A reported change is saved once it settles for the debounce window.
     let before = state
@@ -138,16 +201,14 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
         "{mode:?}: the debounce saved the reported change"
     );
 
-    // Participants come from the activation's registry; restoring one needs
-    // the host's startup admission, which a self-hosted instance never opens.
-    let participants = host.remote::<snapshot_participant_state_v1::v1::Client>();
-    assert_eq!(participants.participants().await?, Ok(Vec::new()));
+    // Restoring a participant needs the host's startup admission, which is
+    // open only while the startup step restores.
     let refused = host
         .remote::<snapshot_participant_commands_v1::v1::Client>()
         .restore(ParticipantSnapshot {
-            participant_id: "test.owner".into(),
+            participant_id: CATALOG.into(),
             schema_version: 1,
-            payload: vec![1],
+            payload: b"[]".to_vec(),
         })
         .await?;
     assert!(
@@ -155,7 +216,22 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
         "{mode:?}: {refused:?}"
     );
 
-    // A file another writer left, with a section no participant here owns.
+    // The shutdown step saves the final snapshot.
+    host.shutdown().await?;
+    assert_eq!(section_ids(&read_envelope(&path)), [CATALOG]);
+
+    // A host restarted on the same installation restores the catalog
+    // before anything writes.
+    let host = self::host(mode, dir.path()).await?;
+    assert_eq!(workspace_names(&host).await?, ["saved"], "{mode:?}");
+    let status = host
+        .remote::<snapshot_state::v1::Client>()
+        .status()
+        .await?
+        .map_err(|_| failed(mode, "status"))?;
+    assert!(status.last_restore_epoch_ms.is_some() && status.last_restore_error.is_none());
+
+    // A section no participant owns is skipped.
     let foreign = CombinedSnapshotEnvelope::build(vec![SectionV1 {
         id: "test.other".into(),
         version: 3,
@@ -163,40 +239,21 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
     }])
     .unwrap();
     std::fs::write(&path, serde_json::to_vec(&foreign).unwrap()).unwrap();
-    let dry_run = state
-        .restore_dry_run()
-        .await?
-        .map_err(|_| failed(mode, "dry run"))?;
-    assert!(
-        dry_run.ok && dry_run.message.contains("[test.other]"),
-        "{mode:?}: {}",
-        dry_run.message
-    );
-    let applied = commands
+    let applied = host
+        .remote::<snapshot_commands::v1::Client>()
         .restore_apply()
         .await?
         .map_err(|_| failed(mode, "restore"))?;
     assert_eq!((applied.restored_plugins, applied.failed_plugins), (0, 0));
-
-    // The shutdown step saves the final snapshot of what this host owns.
-    host.shutdown().await?;
-    assert!(read_envelope(&path).sections.is_empty());
-    let closed = std::fs::read(&path).unwrap();
-
-    // A restarted host restores that file before it writes again.
-    let host = self::host(mode, &path).await?;
-    let state = host.remote::<snapshot_state::v1::Client>();
-    let status = state.status().await?.map_err(|_| failed(mode, "status"))?;
-    assert!(status.snapshot_exists && status.last_restore_epoch_ms.is_some());
-    assert_eq!(std::fs::read(&path).unwrap(), closed);
     host.shutdown().await
 }
 
 async fn unreadable_snapshot_is_never_replaced(mode: Mode) -> author::Result<()> {
-    let dir = snapshot_dir();
-    let path = dir.path().join("bmux-snapshot-v1.json");
+    let dir = data_dir();
+    let path = snapshot_path(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"not a snapshot").unwrap();
-    let host = host(mode, &path).await?;
+    let host = host(mode, dir.path()).await?;
     let state = host.remote::<snapshot_state::v1::Client>();
     let commands = host.remote::<snapshot_commands::v1::Client>();
 
@@ -222,8 +279,9 @@ async fn unreadable_snapshot_is_never_replaced(mode: Mode) -> author::Result<()>
     Ok(())
 }
 
-async fn persists_nothing_without_a_snapshot_path(mode: Mode) -> author::Result<()> {
+async fn disabled_snapshot_persists_nothing(mode: Mode) -> author::Result<()> {
     let host = TestHost::new(mode)
+        .settings(PLUGIN, settings("enabled = false\n"))
         .load(bmux_snapshot_plugin::plugin_crate())
         .await?
         .start()
@@ -244,7 +302,10 @@ async fn persists_nothing_without_a_snapshot_path(mode: Mode) -> author::Result<
         state.restore_dry_run().await?,
         Err(SnapshotError::Failed { .. })
     ));
-    host.shutdown().await
+    let data_dir = host.data_dir().to_path_buf();
+    host.shutdown().await?;
+    assert!(!snapshot_path(&data_dir).exists());
+    Ok(())
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
@@ -260,8 +321,8 @@ async fn unreadable_snapshot_is_never_replaced_in_both_modes() {
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-async fn snapshot_without_a_path_persists_nothing_in_both_modes() {
-    both_modes(persists_nothing_without_a_snapshot_path)
+async fn disabled_snapshot_persists_nothing_in_both_modes() {
+    both_modes(disabled_snapshot_persists_nothing)
         .await
         .unwrap();
 }

@@ -1627,20 +1627,6 @@ fn session_runtime_handle(
         .unwrap_or_else(bmux_pane_runtime_state::SessionRuntimeManagerHandle::noop)
 }
 
-/// Look up the shared snapshot dirty flag from the plugin state
-/// registry. Returns a fresh detached flag when the snapshot plugin
-/// isn't loaded or hasn't registered one yet — flipping it is a
-/// harmless no-op in that case.
-fn snapshot_dirty_flag(
-    registry: &bmux_plugin::PluginStateRegistry,
-) -> std::sync::Arc<bmux_snapshot_runtime::SnapshotDirtyFlag> {
-    use bmux_snapshot_runtime::{SnapshotDirtyFlag, SnapshotDirtyFlagHandle};
-    registry
-        .get::<SnapshotDirtyFlagHandle>()
-        .and_then(|arc| arc.read().ok().map(|guard| std::sync::Arc::clone(&guard.0)))
-        .unwrap_or_else(|| std::sync::Arc::new(SnapshotDirtyFlag::new()))
-}
-
 // `ContextState` / `RuntimeContext` are owned by the contexts plugin.
 // The types live in
 // `bmux_contexts_plugin::context_state`; the runtime handle is
@@ -1805,9 +1791,8 @@ impl BmuxServer {
         server_control_principal_id: Uuid,
     ) -> Self {
         // `snapshot_manager` is retained on the API for backward
-        // compatibility but is ignored: snapshot persistence is owned
-        // by `bmux_snapshot_plugin` via `SnapshotPluginConfig`
-        // registered by CLI bootstrap.
+        // compatibility but is ignored: snapshot persistence belongs to
+        // plugins.
         let _ = snapshot_manager;
 
         let config = BmuxConfig::load().unwrap_or_default();
@@ -2616,10 +2601,6 @@ impl BmuxServer {
         if let Some(tx) = ready_tx.take() {
             let _ = tx.send(Ok(()));
         }
-        // Snapshot debounce + flush loop is owned by the snapshot
-        // plugin's activate (see `plugins/snapshot-plugin/src/lib.rs`).
-        // Server no longer spawns its own tokio flush task.
-
         // Admit before spawning: overload must not create an unbounded set of
         // waiting handler tasks, each with its own frame queue and encoder.
         let transport_admission = Arc::clone(&self.state.transport_admission);
@@ -3891,7 +3872,6 @@ async fn handle_connection(
             .map_err(|_| bmux_error::err!("client principal map lock poisoned"))?;
         principals.remove(&client_id);
     }
-    mark_snapshot_dirty(&state);
     unsubscribe_events(&state, client_id)?;
 
     request_result
@@ -4474,10 +4454,6 @@ fn disconnect_follow_state(state: &ServerState, client_id: ClientId) {
         .disconnect_client(client_id);
 }
 
-fn mark_snapshot_dirty(state: &Arc<ServerState>) {
-    snapshot_dirty_flag(&state.plugin_states).mark_dirty();
-}
-
 /// Bring a connection's selected session in step with the follow state (see
 /// `sync_selected_target_from_follow_state`) and move its session membership
 /// with it.
@@ -4959,19 +4935,11 @@ async fn dispatch_request(
     // in response to session/context/client events on the event bus.
     // Server no longer emits catalog-changed directly.
 
-    if response_requires_snapshot(&response) {
-        mark_snapshot_dirty(state);
-    }
-
     Ok(response)
 }
 
 const fn request_requires_exclusive(request: &Request) -> bool {
     matches!(request, Request::ServerStop)
-}
-
-const fn response_requires_snapshot(_response: &Response) -> bool {
-    false
 }
 
 /// How a nested call is named in diagnostics: a service call by its

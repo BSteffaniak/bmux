@@ -46,9 +46,8 @@ const CLIENTS_SECTION_ID: &str = "bmux.clients/follow-state";
 /// `plugins/pane-runtime-plugin/src/snapshot.rs`.
 const PANE_RUNTIME_SECTION_ID: &str = "bmux.pane_runtime/pane-runtime";
 
-/// Default snapshot file name. Must match the value registered by
-/// CLI bootstrap into `SnapshotPluginConfig.snapshot_path.file_name`.
-const DEFAULT_SNAPSHOT_FILENAME: &str = "bmux-snapshot-v1.json";
+/// The snapshot plugin's file name.
+const DEFAULT_SNAPSHOT_FILENAME: &str = crate::SNAPSHOT_FILE_NAME;
 
 // ── Public API ──────────────────────────────────────────────────────
 

@@ -1806,10 +1806,11 @@ fn server_does_not_define_snapshot_schema() {
          handle",
     );
     assert!(
-        server_source.contains("bmux_snapshot_runtime::"),
-        "packages/server/src/lib.rs must import from \
-         `bmux_snapshot_runtime` (the neutral primitive crate \
-         hosting `SnapshotOrchestratorHandle` + `SnapshotDirtyFlag`)",
+        !server_source.contains("bmux_snapshot_runtime")
+            && !server_source.contains("snapshot_dirty")
+            && !include_str!("../../server/Cargo.toml").contains("bmux_snapshot_runtime"),
+        "packages/server must not depend on snapshot primitives: \
+         participants report changes to the snapshot plugin themselves",
     );
 }
 
@@ -1881,21 +1882,22 @@ fn snapshot_plugin_exists() {
          concrete `BmuxSnapshotOrchestrator`",
     );
 
-    // CLI bootstrap must register the config before plugin activation.
+    // The plugin configures itself from its settings and the host's data
+    // directory; the CLI bootstrap has no snapshot special case.
     let cli_bootstrap = include_str!("../src/runtime/bootstrap.rs");
     assert!(
-        cli_bootstrap.contains("register_snapshot_plugin_config"),
-        "packages/cli/src/runtime/bootstrap.rs must call \
-         `register_snapshot_plugin_config` to install the \
-         `SnapshotPluginConfig` before `activate_loaded_plugins` \
-         so the snapshot plugin can read its path",
+        !cli_bootstrap.contains("snapshot_plugin")
+            && !cli_bootstrap.contains("SnapshotRuntime")
+            && !cli_bootstrap.contains("SnapshotPluginConfig"),
+        "packages/cli/src/runtime/bootstrap.rs must not bind or configure \
+         the snapshot plugin specially",
     );
     assert!(
-        cli_bootstrap.contains("bmux-snapshot-v1.json"),
-        "packages/cli/src/runtime/bootstrap.rs must reference the \
-         versioned `bmux-snapshot-v1.json` filename so the new \
-         combined-envelope format never silently overwrites a legacy \
-         `server-snapshot-v2.json`",
+        include_str!("../../../plugins/snapshot-plugin-api/src/lib.rs")
+            .contains("\"bmux-snapshot-v1.json\""),
+        "plugins/snapshot-plugin-api/src/lib.rs must name the versioned \
+         `bmux-snapshot-v1.json` filename so the combined-envelope format \
+         never silently overwrites a legacy `server-snapshot-v2.json`",
     );
 }
 

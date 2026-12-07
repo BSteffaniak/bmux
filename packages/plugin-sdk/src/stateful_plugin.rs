@@ -1,18 +1,16 @@
 //! `StatefulPlugin` — per-plugin snapshot and restore hooks.
 //!
 //! Plugins that participate in server-level persistence implement
-//! this trait + push a `StatefulPluginHandle` into a shared
-//! `StatefulPluginRegistry`. A dedicated snapshot-orchestration
-//! plugin walks every handle in the registry and drives the
-//! save/restore cycle.
+//! this trait and serve their `StatefulPluginHandle`s to a
+//! snapshot-orchestration plugin (through its extension point), which
+//! drives the save/restore cycle.
 //!
 //! The trait produces opaque bytes representing "everything this
 //! plugin needs to restore itself" and consumes those bytes on
 //! server restart. The opaque-bytes shape keeps the orchestration
 //! (which plugins get snapshotted, in what order, with what storage
-//! backend) out of core — the server only names
-//! `SnapshotOrchestratorHandle` (from `bmux_snapshot_runtime`), not
-//! any participant's concrete schema.
+//! backend) out of core: the host names no participant's concrete
+//! schema.
 
 use std::sync::Arc;
 

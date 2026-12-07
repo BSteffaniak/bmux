@@ -624,15 +624,9 @@ async fn run_server_start_inner(
         &effective_rolling_settings.event_kinds,
         pane_shell_integration_override,
     );
-    #[cfg(any(
-        feature = "bundled-plugin-snapshot",
-        feature = "bundled-plugin-recording"
-    ))]
+    #[cfg(feature = "bundled-plugin-recording")]
     let mut provider_definitions = std::collections::BTreeMap::new();
-    #[cfg(not(any(
-        feature = "bundled-plugin-snapshot",
-        feature = "bundled-plugin-recording"
-    )))]
+    #[cfg(not(feature = "bundled-plugin-recording"))]
     let provider_definitions = std::collections::BTreeMap::new();
     #[cfg(feature = "bundled-plugin-recording")]
     provider_definitions.insert(
@@ -649,29 +643,6 @@ async fn run_server_start_inner(
             server.plugin_event_bus(),
         ),
     );
-    #[cfg(feature = "bundled-plugin-snapshot")]
-    {
-        register_snapshot_plugin_config(&server.plugin_state_registry(), &config, &paths);
-        let managed = match (
-            std::env::var("BMUX_MANAGED_TARGET_ID"),
-            std::env::var("BMUX_MANAGED_TARGET_IDENTITY"),
-        ) {
-            (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => None,
-            (Ok(target), Ok(identity)) => Some((target, identity)),
-            _ => bmux_error::bail!(
-                "snapshot managed target and public identity must both be present and UTF-8"
-            ),
-        };
-        let runtime = bmux_snapshot_plugin::SnapshotRuntime::from_host_registry(
-            server.plugin_state_registry(),
-            managed,
-        )
-        .map_err(|error| bmux_error::Error::msg(error.message))?;
-        provider_definitions.insert(
-            "bmux.snapshot".to_string(),
-            bmux_snapshot_plugin::plugin_definition_with_runtime(runtime),
-        );
-    }
     switchy_log::info!("server.startup.plugins.load.begin");
     let loaded_plugins = std::sync::Arc::new(load_enabled_plugins(
         &config,
@@ -693,7 +664,6 @@ async fn run_server_start_inner(
         &effective_rolling_settings,
         startup_recording,
     )?;
-    register_snapshot_plugin_config(&server.plugin_state_registry(), &config, &paths);
     register_pane_runtime_plugin_config(
         &server.plugin_state_registry(),
         &config,
@@ -1112,32 +1082,6 @@ fn startup_recording_from_env() -> Result<Option<ManualRecordingStartOptions>> {
     serde_json::from_str(&value)
         .map(Some)
         .context("failed to decode startup recording config")
-}
-
-/// Register the snapshot plugin's startup config (file path +
-/// debounce window) into the plugin state registry. Called between
-/// `load_enabled_plugins` and `activate_loaded_plugins` so the
-/// snapshot plugin's `activate` callback can read it and construct
-/// its orchestrator. The file name is versioned (`bmux-snapshot-v1.json`)
-/// so the new combined-envelope format never silently overwrites an
-/// older monolithic snapshot. Managed targets keep this legacy locator visible
-/// while the snapshot plugin coordinates exact-target entries in a shared durable
-/// catalog beside it; they never restore another target's retained runtime.
-fn register_snapshot_plugin_config(
-    registry: &bmux_plugin::PluginStateRegistry,
-    config: &BmuxConfig,
-    paths: &ConfigPaths,
-) {
-    use bmux_snapshot_plugin_api::SnapshotPluginConfig;
-    if !config.behavior.restore_last_layout {
-        return;
-    }
-    let plugin_config = SnapshotPluginConfig {
-        snapshot_path: paths.data_dir.join("runtime").join("bmux-snapshot-v1.json"),
-        debounce_ms: 1_000,
-    };
-    let handle = std::sync::Arc::new(std::sync::RwLock::new(plugin_config));
-    registry.register::<SnapshotPluginConfig>(&handle);
 }
 
 fn register_pane_runtime_plugin_config(

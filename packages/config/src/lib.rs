@@ -2667,6 +2667,33 @@ pub enum BellAction {
 }
 
 impl BmuxConfig {
+    /// Every plugin's settings as plugins receive them: `plugins.settings`,
+    /// plus the plugin settings older top-level options imply when the
+    /// plugin's own table does not set them (`behavior.restore_last_layout
+    /// = false` disables the snapshot plugin, `bmux.snapshot`'s `enabled`).
+    #[must_use]
+    pub fn plugin_settings_map(&self) -> BTreeMap<String, bmux_toml::Value> {
+        let mut settings = self.plugins.settings.clone();
+        if !self.behavior.restore_last_layout {
+            let snapshot = settings
+                .entry("bmux.snapshot".to_owned())
+                .or_insert_with(|| bmux_toml::Value::Table(bmux_toml::Table::new()));
+            if let bmux_toml::Value::Table(table) = snapshot {
+                table
+                    .entry("enabled".to_owned())
+                    .or_insert(bmux_toml::Value::Boolean(false));
+            }
+        }
+        settings
+    }
+
+    /// One plugin's settings as it receives them; see
+    /// [`Self::plugin_settings_map`].
+    #[must_use]
+    pub fn plugin_settings(&self, plugin_id: &str) -> Option<bmux_toml::Value> {
+        self.plugin_settings_map().remove(plugin_id)
+    }
+
     const fn is_env_var_start(ch: char) -> bool {
         ch == '_' || ch.is_ascii_alphabetic()
     }
