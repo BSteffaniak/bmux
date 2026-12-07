@@ -302,7 +302,8 @@ exemption.
 
   The three simulations scan with 0 findings. `SWITCHY_CARGO_SHOW_UNREACHED=1` lists the
   source files no `mod` reaches: tests, other platforms, feature-gated code, and one dead
-  file (`plugins/pane-runtime-plugin/src/runtime/terminal_session.rs`, declared nowhere).
+  file (`plugins/pane-runtime-plugin/src/runtime/terminal_session.rs`, declared nowhere; since
+  deleted).
 - **Evidence for audits.** `switchy_cargo --scan-external` scans every external crate by the
   shared rules, with the simulations' features (252 crates in about 11 s). 55 baseline crates
   scanned clean. 51 of them are now `pure`, with that as their reason. Four stay
