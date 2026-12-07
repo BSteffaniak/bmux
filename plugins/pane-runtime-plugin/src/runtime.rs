@@ -4617,18 +4617,21 @@ const fn shell_integration_nested_nu() -> &'static str {
     r"# Install once per Nushell process, like the Bash and Zsh integrations: an
 # inherited XDG_DATA_DIRS can list more than one bmux share directory, and
 # duplicate hooks would report every lifecycle boundary twice.
+# Every callback's output is consumed: Nushell does not wait for an external
+# command whose output a hook leaves unused, and a boundary must reach the host
+# before the shell reads its next command or runs this one.
 if (($env.APPLICATION_RESURRECTION_HOST? | default '') != '') and (($env.BMUX_SHELL_CALLBACK? | default '') != '') and (($env.__BMUX_NESTED_PID? | default '') != ($nu.pid | into string)) {
   $env.__BMUX_NESTED_PID = ($nu.pid | into string)
   $env.config = ($env.config
     | upsert hooks.pre_prompt (($env.config.hooks.pre_prompt? | default []) | append {||
         let cwd = (^$env.BMUX_SHELL_CALLBACK __shell-invocation location $nu.current-exe ($nu.pid | into string) '' ($env.PWD | into string))
         if (($cwd | str length) > 0) { cd $cwd }
-        ^$env.BMUX_SHELL_CALLBACK __shell-invocation prompt $nu.current-exe ($nu.pid | into string) '' ($env.PWD | into string)
+        print --no-newline (^$env.BMUX_SHELL_CALLBACK __shell-invocation prompt $nu.current-exe ($nu.pid | into string) '' ($env.PWD | into string))
       })
     | upsert hooks.pre_execution (($env.config.hooks.pre_execution? | default []) | append {||
         let text = (commandline)
         if (($text | str trim | str length) > 0) {
-          ^$env.BMUX_SHELL_CALLBACK __shell-invocation start $nu.current-exe ($nu.pid | into string) $text ($env.PWD | into string)
+          let started = (^$env.BMUX_SHELL_CALLBACK __shell-invocation start $nu.current-exe ($nu.pid | into string) $text ($env.PWD | into string))
         }
       }))
 }
@@ -23830,6 +23833,18 @@ exit 7"#
             config.contains("($env.__BMUX_NESTED_PID? | default '') != ($nu.pid | into string)")
         );
         assert!(config.contains("$env.__BMUX_NESTED_PID = ($nu.pid | into string)"));
+    }
+
+    #[test]
+    fn nested_nu_integration_waits_for_every_callback() {
+        // Nushell runs an external command whose output a hook leaves unused
+        // without waiting for it: the start callback then raced the command it
+        // announces (and the prompt callback the next command), and on a loaded
+        // host the application's handshake reached the host first.
+        let config = shell_integration_nested_nu();
+        let calls = config.matches("^$env.BMUX_SHELL_CALLBACK").count();
+        assert_eq!(calls, 3);
+        assert_eq!(config.matches("(^$env.BMUX_SHELL_CALLBACK").count(), calls);
     }
 
     #[test]
