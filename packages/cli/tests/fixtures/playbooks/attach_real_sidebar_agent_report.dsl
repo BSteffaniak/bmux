@@ -19,7 +19,8 @@ send-keys keys='set +H\r'
 # says so with its message (assembled here, so it is never typed).
 send-keys keys='a=app; M=$(printf ${a}rove | base64); R="\\033]633;bmux;$BMUX_SHELL_MARKER;agent;blocked;;$M\\007"; export R; echo RE""ADY\r'
 wait-for pattern='READY' timeout=60000
-send-keys keys='sh -c "printf %b \$R; sleep 8"\r'
+# The job keeps running (reading the terminal) for the rest of the playbook.
+send-keys keys='sh -c "printf %b \$R; read _"\r'
 wait-rendered contains='needs input' timeout=60000
 assert-rendered matches='(?m)^.{0,30}needs input'
 wait-rendered contains='approve' timeout=60000

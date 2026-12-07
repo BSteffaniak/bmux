@@ -5,9 +5,11 @@
 @env-mode clean
 
 new-session
-send-keys keys='printf "SHELL_BEFORE\\n"; printf "\\e[?1049h\\e[2J\\e[HALT_ACTIVE"; sleep 1; printf "\\e[?1049l"; printf "SHELL_RETURNED\\n"\r'
+# The alternate screen stays up until the line after the resize releases it.
+send-keys keys='printf "SHELL_BEFORE\\n"; printf "\\e[?1049h\\e[2J\\e[HALT_ACTIVE"; read _; printf "\\e[?1049l"; printf "SHELL_RETURNED\\n"\r'
 wait-for pattern='ALT_ACTIVE' timeout=60000
 resize-viewport cols=80 rows=24
+send-keys keys='\r'
 wait-for pattern='SHELL_RETURNED' timeout=60000
 send-keys keys='printf "PANE_STILL_ALIVE\\n"\r'
 wait-for pattern='PANE_STILL_ALIVE' timeout=60000

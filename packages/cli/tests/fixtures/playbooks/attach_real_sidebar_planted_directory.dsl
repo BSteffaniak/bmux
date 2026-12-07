@@ -17,10 +17,12 @@ wait-rendered contains='TABS' timeout=60000
 send-keys keys='d=$(mktemp -d)/plant""ed; mkdir -p "$d" && git -C "$d" init -q && git -C "$d" config core.fsmonitor "touch $d/../RAN; false" && echo RE""ADY\r'
 wait-for pattern='READY' timeout=60000
 # Output names it with OSC 7 without the shell entering it: the sidebar may
-# show it while the command runs, but must never run git there.
-send-keys keys='printf "\\033]7;file://localhost%s\\007" "$d"; sleep 4; echo DO""NE\r'
+# show it while the command runs (until the next line ends it), but must
+# never run git there.
+send-keys keys='printf "\\033]7;file://localhost%s\\007" "$d"; read _; echo DO""NE\r'
 wait-rendered contains='planted' timeout=60000
 assert-rendered matches='(?m)^.{0,30}planted'
+send-keys keys='\r'
 wait-for pattern='DONE' timeout=60000
 send-keys keys='test -e "$d/../RAN" && echo LE""AKED || echo SA""FE\r'
 wait-for pattern='SAFE' timeout=60000
