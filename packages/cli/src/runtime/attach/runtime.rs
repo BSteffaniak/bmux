@@ -12823,6 +12823,15 @@ fn resolve_host_left_right_margins(
     probed.unwrap_or_else(env_fallback)
 }
 
+/// What the host terminal shows beyond colors (styled and colored underlines), detected once
+/// from the client's environment: a pane's curly or colored underline reaches the host as is,
+/// or as a plain underline where the host is not known to show it.
+fn host_output_features() -> bmux_tui::capabilities::TerminalOutputFeatures {
+    static FEATURES: std::sync::OnceLock<bmux_tui::capabilities::TerminalOutputFeatures> =
+        std::sync::OnceLock::new();
+    *FEATURES.get_or_init(bmux_tui::capabilities::TerminalOutputFeatures::detect)
+}
+
 /// Whether the host terminal implements left/right margins, so a pane narrower than the screen
 /// can be scrolled in place (detected once from the client's environment).
 fn host_left_right_margins() -> bool {
@@ -13861,6 +13870,7 @@ fn render_attach_frame_inner(
     };
     // Every client presents through its terminal presenter; the frame is painted into it.
     let mut presenter = std::mem::take(&mut view_state.terminal_presenter);
+    presenter.set_output_features(host_output_features());
     #[cfg(any(
         feature = "image-sixel",
         feature = "image-kitty",

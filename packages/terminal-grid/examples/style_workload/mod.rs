@@ -58,6 +58,7 @@ fn mixed(n: usize, seed: u64) -> Vec<Style> {
                 dim: flags & 384 == 384,
                 strike: flags & 1536 == 1536,
                 hidden: flags & 6144 == 6144,
+                ..Style::default()
             }
         })
         .collect()

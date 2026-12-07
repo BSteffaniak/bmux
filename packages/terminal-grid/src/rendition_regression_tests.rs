@@ -1,4 +1,4 @@
-use crate::{Color, GridLimits, Style, TerminalGridStream};
+use crate::{Color, GridLimits, Style, TerminalGridStream, UnderlineStyle};
 
 fn style_at(stream: &TerminalGridStream, col: usize) -> Style {
     let rows = stream.grid().viewport_rows();
@@ -20,11 +20,24 @@ fn rendition_operations_are_atomic_across_every_chunk_boundary() {
             b"\x1b[4:3mX",
             Style {
                 underline: true,
+                underline_style: UnderlineStyle::Curly,
                 ..Style::default()
             },
         ),
-        (b"\x1b[58;2;1;4;9mX", Style::default()),
-        (b"\x1b[58:2::1:4:9mX", Style::default()),
+        (
+            b"\x1b[58;2;1;4;9mX",
+            Style {
+                underline_color: Some(Color::Rgb { r: 1, g: 4, b: 9 }),
+                ..Style::default()
+            },
+        ),
+        (
+            b"\x1b[58:2::1:4:9mX",
+            Style {
+                underline_color: Some(Color::Rgb { r: 1, g: 4, b: 9 }),
+                ..Style::default()
+            },
+        ),
         (
             b"\x1b[38:2::255:0:0mX",
             Style {
@@ -64,6 +77,7 @@ fn rendition_operations_are_atomic_across_every_chunk_boundary() {
             b"\x1b[58;5;4;31mX",
             Style {
                 fg: Some(Color::Indexed(1)),
+                underline_color: Some(Color::Indexed(4)),
                 ..Style::default()
             },
         ),
@@ -143,4 +157,96 @@ fn legacy_extended_colors_take_exactly_their_operands() {
             String::from_utf8_lossy(bytes)
         );
     }
+}
+
+/// Every underline form: `SGR 4` and `4:0`..`4:5` (colon), `21` (double), `24` (none), and the
+/// underline color in each encoding, `58:5:n`, `58:2::r:g:b`, `58:2:r:g:b`, `58;5;n`,
+/// `58;2;r;g;b`, reset by `59` and by `0`.
+#[test]
+fn underline_styles_and_colors_parse_in_every_form() {
+    let underline = |underline_style| Style {
+        underline: true,
+        underline_style,
+        ..Style::default()
+    };
+    let colored = |color| Style {
+        underline_color: Some(color),
+        ..Style::default()
+    };
+    let cases: &[(&[u8], Style)] = &[
+        (b"\x1b[4mX", underline(UnderlineStyle::Single)),
+        (b"\x1b[4:1mX", underline(UnderlineStyle::Single)),
+        (b"\x1b[4:2mX", underline(UnderlineStyle::Double)),
+        (b"\x1b[4:3mX", underline(UnderlineStyle::Curly)),
+        (b"\x1b[4:4mX", underline(UnderlineStyle::Dotted)),
+        (b"\x1b[4:5mX", underline(UnderlineStyle::Dashed)),
+        (b"\x1b[21mX", underline(UnderlineStyle::Double)),
+        // A later underline replaces the style; `4:0` and `24` remove it whole.
+        (b"\x1b[4:3;4mX", underline(UnderlineStyle::Single)),
+        (b"\x1b[4:3m\x1b[4:0mX", Style::default()),
+        (b"\x1b[21;24mX", Style::default()),
+        // Unknown underline styles change nothing.
+        (b"\x1b[4:3m\x1b[4:6mX", underline(UnderlineStyle::Curly)),
+        (b"\x1b[58:5:9mX", colored(Color::Indexed(9))),
+        (b"\x1b[58;5;9mX", colored(Color::Indexed(9))),
+        (
+            b"\x1b[58:2::255:0:0mX",
+            colored(Color::Rgb { r: 255, g: 0, b: 0 }),
+        ),
+        (
+            b"\x1b[58:2:255:0:0mX",
+            colored(Color::Rgb { r: 255, g: 0, b: 0 }),
+        ),
+        (
+            b"\x1b[58;2;255;0;0mX",
+            colored(Color::Rgb { r: 255, g: 0, b: 0 }),
+        ),
+        // The color's operands are never read as attributes of their own.
+        (
+            b"\x1b[58;5;1;3mX",
+            Style {
+                italic: true,
+                ..colored(Color::Indexed(1))
+            },
+        ),
+        (b"\x1b[58;5;9;59mX", Style::default()),
+        (b"\x1b[58:5:9m\x1b[mX", Style::default()),
+        (
+            b"\x1b[4:3;58:2::255:0:0mX",
+            Style {
+                underline_color: Some(Color::Rgb { r: 255, g: 0, b: 0 }),
+                ..underline(UnderlineStyle::Curly)
+            },
+        ),
+    ];
+    for (bytes, expected) in cases {
+        let mut stream = TerminalGridStream::new(8, 2, GridLimits::default()).unwrap();
+        stream.process(bytes);
+        assert_eq!(
+            style_at(&stream, 0),
+            *expected,
+            "{}",
+            String::from_utf8_lossy(bytes).escape_debug()
+        );
+    }
+}
+
+/// Underline styles and colors survive a soft reset's absence, are cleared by DECSTR and RIS,
+/// and are not carried into erased cells (BCE keeps only the background).
+#[test]
+fn underline_styles_and_colors_reset_and_do_not_erase_fill() {
+    let mut stream = TerminalGridStream::new(8, 2, GridLimits::default()).unwrap();
+    stream.process(b"\x1b[4:3;58:5:1;41m\x1b[K");
+    let erased = style_at(&stream, 3);
+    assert_eq!(
+        erased,
+        Style {
+            bg: Some(Color::Indexed(1)),
+            ..Style::default()
+        }
+    );
+    stream.process(b"\x1b[!pX");
+    assert_eq!(style_at(&stream, 0), Style::default());
+    stream.process(b"\x1b[4:2;58:5:1m\x1bcX");
+    assert_eq!(style_at(&stream, 0), Style::default());
 }

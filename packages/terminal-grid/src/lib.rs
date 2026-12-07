@@ -65,4 +65,4 @@ pub use snapshot::{
     CellRunSnapshot, CursorSnapshot, GridSnapshot, RowSnapshot, ScrollRegionSnapshot,
     TerminalStateSnapshot,
 };
-pub use style::{Color, Style, StyleId, StylePalette};
+pub use style::{Color, Style, StyleId, StylePalette, UnderlineStyle};

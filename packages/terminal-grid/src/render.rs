@@ -166,8 +166,10 @@ fn style_sgr(style: Style) -> String {
     if style.italic {
         parts.push("3".to_string());
     }
-    if style.underline {
-        parts.push("4".to_string());
+    match style.underline_kind() {
+        None => {}
+        Some(crate::UnderlineStyle::Single) => parts.push("4".to_string()),
+        Some(kind) => parts.push(format!("4:{}", kind.sgr())),
     }
     if style.inverse {
         parts.push("7".to_string());
@@ -180,6 +182,11 @@ fn style_sgr(style: Style) -> String {
     }
     push_color_sgr(&mut parts, style.fg, true);
     push_color_sgr(&mut parts, style.bg, false);
+    match style.underline_color {
+        None => {}
+        Some(Color::Indexed(index)) => parts.push(format!("58:5:{index}")),
+        Some(Color::Rgb { r, g, b }) => parts.push(format!("58:2::{r}:{g}:{b}")),
+    }
     format!("\x1b[{}m", parts.join(";"))
 }
 
@@ -252,6 +259,23 @@ mod tests {
         assert!(repaint_text.contains("\x1b[1;1H"));
         assert!(repaint_text.contains("1;3;4;9;38;2;1;2;3;48;5;4"));
         assert!(repaint_text.contains('A'));
+    }
+
+    #[test]
+    fn repaint_preserves_underline_styles_and_colors() {
+        let mut grid = test_grid(8, 2);
+        grid.process(b"\x1b[4:3;58:2::255:0:0mA\x1b[0;21;58;5;3mB\x1b[0;4mC");
+        let bytes = full_screen_repaint_bytes(grid.grid());
+        let mut replay = test_grid(8, 2);
+        replay.process(&bytes);
+        for col in 0..3 {
+            let style = |stream: &TerminalGridStream| {
+                let rows = stream.grid().viewport_rows();
+                stream.grid().palette().get(rows[0].cells()[col].style())
+            };
+            assert_eq!(style(&replay), style(&grid), "column {col}");
+        }
+        assert!(String::from_utf8_lossy(&bytes).contains("4:3;39;49;58:2::255:0:0"));
     }
 
     #[test]

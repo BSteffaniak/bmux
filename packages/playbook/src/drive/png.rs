@@ -269,8 +269,15 @@ pub fn render_png(snapshot: &GridSnapshot) -> Result<Vec<u8>> {
                     );
                 });
             }
-            if style.underline {
-                canvas.fill(PADDING + col * cell_w, top + cell_h - 2, cell_w, 1, fg);
+            if let Some(kind) = style.underline_kind() {
+                // Styled underlines are drawn single (double as two), in their own color.
+                let line = style
+                    .underline_color
+                    .map_or(fg, |color| resolve(Some(color), fg));
+                canvas.fill(PADDING + col * cell_w, top + cell_h - 2, cell_w, 1, line);
+                if kind == bmux_terminal_grid::UnderlineStyle::Double {
+                    canvas.fill(PADDING + col * cell_w, top + cell_h - 4, cell_w, 1, line);
+                }
             }
             if style.strike {
                 canvas.fill(PADDING + col * cell_w, top + cell_h / 2, cell_w, 1, fg);

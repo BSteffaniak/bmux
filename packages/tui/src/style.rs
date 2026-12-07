@@ -98,6 +98,36 @@ impl Easing {
     }
 }
 
+/// How an underline is drawn (`SGR 4:x`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum UnderlineKind {
+    /// `SGR 4:1`.
+    #[default]
+    Single,
+    /// `SGR 4:2`.
+    Double,
+    /// `SGR 4:3`.
+    Curly,
+    /// `SGR 4:4`.
+    Dotted,
+    /// `SGR 4:5`.
+    Dashed,
+}
+
+impl UnderlineKind {
+    /// The `SGR 4:x` sub-parameter.
+    #[must_use]
+    pub const fn sgr(self) -> u8 {
+        match self {
+            Self::Single => 1,
+            Self::Double => 2,
+            Self::Curly => 3,
+            Self::Dotted => 4,
+            Self::Dashed => 5,
+        }
+    }
+}
+
 /// Text style modifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -122,6 +152,60 @@ impl Modifier {
     pub const HIDDEN: Self = Self(1 << 6);
     /// Crossed-out text.
     pub const CROSSED_OUT: Self = Self(1 << 7);
+    /// Double underline (`SGR 4:2`), with [`Self::UNDERLINE`].
+    pub const UNDERLINE_DOUBLE: Self = Self(1 << 8);
+    /// Curly underline (`SGR 4:3`), with [`Self::UNDERLINE`].
+    pub const UNDERLINE_CURLY: Self = Self(1 << 9);
+    /// Dotted underline (`SGR 4:4`), with [`Self::UNDERLINE`].
+    pub const UNDERLINE_DOTTED: Self = Self(1 << 10);
+    /// Dashed underline (`SGR 4:5`), with [`Self::UNDERLINE`].
+    pub const UNDERLINE_DASHED: Self = Self(1 << 11);
+    /// Every underline style bit. At most one is set, and only with [`Self::UNDERLINE`]; none
+    /// is a single underline, so renderers that know only [`Self::UNDERLINE`] draw a single one.
+    pub const UNDERLINE_STYLES: Self = Self(0xf << 8);
+    /// Every modifier bit defined.
+    pub const ALL: Self = Self(0xfff);
+
+    /// The underline drawn, if any.
+    #[must_use]
+    pub const fn underline_kind(self) -> Option<UnderlineKind> {
+        if !self.contains(Self::UNDERLINE) {
+            return None;
+        }
+        Some(if self.contains(Self::UNDERLINE_DOUBLE) {
+            UnderlineKind::Double
+        } else if self.contains(Self::UNDERLINE_CURLY) {
+            UnderlineKind::Curly
+        } else if self.contains(Self::UNDERLINE_DOTTED) {
+            UnderlineKind::Dotted
+        } else if self.contains(Self::UNDERLINE_DASHED) {
+            UnderlineKind::Dashed
+        } else {
+            UnderlineKind::Single
+        })
+    }
+
+    /// These modifiers with underline `kind`, or none.
+    #[must_use]
+    pub const fn with_underline(self, kind: Option<UnderlineKind>) -> Self {
+        let rest = self.difference(Self::UNDERLINE.union(Self::UNDERLINE_STYLES));
+        match kind {
+            None => rest,
+            Some(kind) => rest.union(Self::UNDERLINE).union(match kind {
+                UnderlineKind::Single => Self::EMPTY,
+                UnderlineKind::Double => Self::UNDERLINE_DOUBLE,
+                UnderlineKind::Curly => Self::UNDERLINE_CURLY,
+                UnderlineKind::Dotted => Self::UNDERLINE_DOTTED,
+                UnderlineKind::Dashed => Self::UNDERLINE_DASHED,
+            }),
+        }
+    }
+
+    /// The raw bits.
+    #[must_use]
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
 
     /// Return true when all supplied modifier bits are present.
     #[must_use]
@@ -133,6 +217,12 @@ impl Modifier {
     #[must_use]
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
+    }
+
+    /// Return the bits present in both sets.
+    #[must_use]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
     }
 
     /// Return a modifier set with the supplied bits removed.
@@ -172,6 +262,9 @@ pub struct Style {
     pub bg: Option<Color>,
     /// Text modifiers.
     pub modifiers: Modifier,
+    /// The underline's own color (`SGR 58`); `None` underlines in the foreground color.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub underline_color: Option<Color>,
 }
 
 impl Style {
@@ -182,7 +275,24 @@ impl Style {
             fg: None,
             bg: None,
             modifiers: Modifier::EMPTY,
+            underline_color: None,
         }
+    }
+
+    /// Set the underline color.
+    #[must_use]
+    pub const fn underline_color(mut self, color: Color) -> Self {
+        self.underline_color = Some(color);
+        self
+    }
+
+    /// The style without what only terminals with styled underlines (`SGR 4:x`, `SGR 58`)
+    /// show: underlines become single, in the foreground color.
+    #[must_use]
+    pub const fn plain_underline(mut self) -> Self {
+        self.modifiers = self.modifiers.difference(Modifier::UNDERLINE_STYLES);
+        self.underline_color = None;
+        self
     }
 
     /// Set the foreground color.
@@ -227,7 +337,19 @@ impl Style {
             } else {
                 self.bg
             },
-            modifiers: self.modifiers.union(other.modifiers),
+            modifiers: if other.modifiers.contains(Modifier::UNDERLINE) {
+                // The patch's underline replaces this style's, so one style bit stays.
+                self.modifiers
+                    .difference(Modifier::UNDERLINE_STYLES)
+                    .union(other.modifiers)
+            } else {
+                self.modifiers.union(other.modifiers)
+            },
+            underline_color: if other.underline_color.is_some() {
+                other.underline_color
+            } else {
+                self.underline_color
+            },
         }
     }
 
@@ -241,6 +363,9 @@ impl Style {
             fg: self.fg.and_then(|color| color.quantized(depth)),
             bg: self.bg.and_then(|color| color.quantized(depth)),
             modifiers: self.modifiers,
+            underline_color: self
+                .underline_color
+                .and_then(|color| color.quantized(depth)),
         }
     }
 }

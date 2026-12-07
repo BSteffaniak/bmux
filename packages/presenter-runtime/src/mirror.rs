@@ -575,6 +575,8 @@ fn native_style(cell: &WireCell) -> bmux_tui::style::Style {
         fg: cell.fg.as_ref().map(native_color),
         bg: cell.bg.as_ref().map(native_color),
         modifiers,
+        // The mirror wire carries single underlines only.
+        underline_color: None,
     }
 }
 

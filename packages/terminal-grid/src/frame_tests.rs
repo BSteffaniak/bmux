@@ -59,10 +59,13 @@ fn burst(rng: &mut Rng, out: &mut Vec<u8>) {
             }
         }
         8 => out.extend_from_slice(format!("\x1b[{}m", rng.below(108)).as_bytes()),
+        // With underline styles and colors: extended styles replicate as the rest do.
         9 => out.extend_from_slice(
             format!(
-                "\x1b[38;5;{}m\x1b[48;2;{};9;9m",
+                "\x1b[38;5;{}m\x1b[48;2;{};9;9m\x1b[4:{};58:5:{}m",
                 rng.below(256),
+                rng.below(256),
+                rng.below(6),
                 rng.below(256)
             )
             .as_bytes(),

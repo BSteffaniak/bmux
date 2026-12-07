@@ -6,10 +6,10 @@ pub use log::AnsiLog;
 use std::io::{self, Write};
 
 use crate::buffer::Buffer;
-use crate::capabilities::TerminalColorDepth;
+use crate::capabilities::{AnsiOutput, TerminalColorDepth};
 use crate::frame::Cursor;
 use crate::geometry::Point;
-use crate::style::{Color, Modifier, Style};
+use crate::style::{Color, Modifier, Style, UnderlineKind};
 use crate::text::{Line, Span};
 use crate::text_width::display_width;
 
@@ -41,8 +41,9 @@ pub fn write_ansi_frame_with_color_depth(
     writer: &mut impl Write,
     buffer: &Buffer,
     cursor: Option<Cursor>,
-    depth: TerminalColorDepth,
+    depth: impl Into<AnsiOutput>,
 ) -> io::Result<()> {
+    let depth: AnsiOutput = depth.into();
     let area = buffer.area();
     let mut active_style = Style::new();
     write!(writer, "\x1b[?25l")?;
@@ -80,8 +81,9 @@ pub fn write_ansi_inline_frame(writer: &mut impl Write, buffer: &Buffer) -> io::
 pub fn write_ansi_inline_frame_with_color_depth(
     writer: &mut impl Write,
     buffer: &Buffer,
-    depth: TerminalColorDepth,
+    depth: impl Into<AnsiOutput>,
 ) -> io::Result<()> {
+    let depth: AnsiOutput = depth.into();
     let area = buffer.area();
     let mut style = Style::new();
     write_ansi_style(writer, style, depth)?;
@@ -130,8 +132,9 @@ pub fn write_ansi_inline_frame_diff_with_color_depth(
     writer: &mut impl Write,
     previous: &Buffer,
     current: &Buffer,
-    depth: TerminalColorDepth,
+    depth: impl Into<AnsiOutput>,
 ) -> io::Result<()> {
+    let depth: AnsiOutput = depth.into();
     if previous.area() != current.area() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -205,8 +208,9 @@ pub fn write_ansi_frame_diff_with_color_depth(
     previous: &Buffer,
     current: &Buffer,
     cursor: Option<Cursor>,
-    depth: TerminalColorDepth,
+    depth: impl Into<AnsiOutput>,
 ) -> io::Result<AnsiFrameDiffStats> {
+    let depth: AnsiOutput = depth.into();
     if previous.area() != current.area() {
         write_ansi_frame_with_color_depth(writer, current, cursor, depth)?;
         return Ok(AnsiFrameDiffStats {
@@ -225,7 +229,7 @@ pub(crate) fn write_ansi_frame_diff_within(
     previous: &Buffer,
     current: &Buffer,
     cursor: Option<Cursor>,
-    depth: TerminalColorDepth,
+    depth: AnsiOutput,
     scope: Option<&[crate::geometry::Rect]>,
 ) -> io::Result<AnsiFrameDiffStats> {
     if previous.area() != current.area() {
@@ -291,10 +295,11 @@ pub fn write_ansi_frame_scroll_diff_with_color_depth(
     previous: &Buffer,
     current: &Buffer,
     cursor: Option<Cursor>,
-    depth: TerminalColorDepth,
+    depth: impl Into<AnsiOutput>,
     region: crate::geometry::Rect,
     rows: i64,
 ) -> io::Result<AnsiScrollDiffStats> {
+    let depth: AnsiOutput = depth.into();
     let mut model = Buffer::empty(crate::geometry::Rect::new(0, 0, 0, 0));
     scroll_diff(
         writer,
@@ -336,10 +341,11 @@ pub fn write_ansi_frame_margin_scroll_diff_with_color_depth(
     previous: &Buffer,
     current: &Buffer,
     cursor: Option<Cursor>,
-    depth: TerminalColorDepth,
+    depth: impl Into<AnsiOutput>,
     region: crate::geometry::Rect,
     rows: i64,
 ) -> io::Result<AnsiScrollDiffStats> {
+    let depth: AnsiOutput = depth.into();
     let mut model = Buffer::empty(crate::geometry::Rect::new(0, 0, 0, 0));
     scroll_diff(
         writer,
@@ -363,7 +369,7 @@ pub(crate) struct ScrollFrames<'a> {
     pub(crate) previous: &'a Buffer,
     pub(crate) current: &'a Buffer,
     pub(crate) cursor: Option<Cursor>,
-    pub(crate) depth: TerminalColorDepth,
+    pub(crate) depth: AnsiOutput,
     /// The only cells that may differ between `previous` and `current` (`None`: any), so the
     /// only ones compared, with the scrolled region.
     pub(crate) scope: Option<&'a [crate::geometry::Rect]>,
@@ -562,7 +568,7 @@ fn write_ansi_cells_diff(
     previous: &Buffer,
     current: &Buffer,
     cursor: Option<Cursor>,
-    depth: TerminalColorDepth,
+    depth: AnsiOutput,
     scope: Option<&[crate::geometry::Rect]>,
 ) -> io::Result<AnsiFrameDiffStats> {
     let area = current.area();
@@ -620,7 +626,7 @@ fn emit_sparse_row_span(
     y: u16,
     span: std::ops::Range<u16>,
     active_style: &mut Style,
-    depth: TerminalColorDepth,
+    depth: AnsiOutput,
 ) -> io::Result<usize> {
     let mut start = span.start;
     let mut x = start;
@@ -723,7 +729,7 @@ pub(crate) fn emit_row_span(
     start: u16,
     end: u16,
     active_style: &mut Style,
-    depth: TerminalColorDepth,
+    depth: AnsiOutput,
 ) -> io::Result<()> {
     if start >= end {
         return Ok(());
@@ -785,7 +791,7 @@ fn emit_row_cells(
     start: u16,
     end: u16,
     active_style: &mut Style,
-    depth: TerminalColorDepth,
+    depth: AnsiOutput,
     reanchor_absolute: bool,
 ) -> io::Result<()> {
     let area = buffer.area();
@@ -985,14 +991,16 @@ fn apply_sgr(style: &mut Style, sequence: &str) {
             1 => style.modifiers |= Modifier::BOLD,
             2 => style.modifiers |= Modifier::DIM,
             3 => style.modifiers |= Modifier::ITALIC,
-            4 => style.modifiers |= Modifier::UNDERLINE,
+            4 => style.modifiers = style.modifiers.with_underline(Some(UnderlineKind::Single)),
             5 => style.modifiers |= Modifier::SLOW_BLINK,
             7 => style.modifiers |= Modifier::REVERSED,
             8 => style.modifiers |= Modifier::HIDDEN,
             9 => style.modifiers |= Modifier::CROSSED_OUT,
             22 => style.modifiers = style.modifiers.difference(Modifier::BOLD | Modifier::DIM),
             23 => style.modifiers = style.modifiers.difference(Modifier::ITALIC),
-            24 => style.modifiers = style.modifiers.difference(Modifier::UNDERLINE),
+            21 => style.modifiers = style.modifiers.with_underline(Some(UnderlineKind::Double)),
+            24 => style.modifiers = style.modifiers.with_underline(None),
+            59 => style.underline_color = None,
             25 => style.modifiers = style.modifiers.difference(Modifier::SLOW_BLINK),
             27 => style.modifiers = style.modifiers.difference(Modifier::REVERSED),
             28 => style.modifiers = style.modifiers.difference(Modifier::HIDDEN),
@@ -1028,15 +1036,16 @@ fn apply_sgr_subparameters(style: &mut Style, parameter: &str) {
         Some(4) => {
             let kind = parts.next().and_then(|part| sgr_number(part, false));
             if parts.next().is_none() {
-                match kind {
-                    Some(0) => {
-                        style.modifiers = style.modifiers.difference(Modifier::UNDERLINE);
-                    }
-                    // The text model has only basic underline; preserve that
-                    // fallback for double, curly, dotted and dashed underline.
-                    Some(1..=5) => style.modifiers |= Modifier::UNDERLINE,
-                    _ => {}
-                }
+                let kind = match kind {
+                    Some(0) => None,
+                    Some(1) => Some(UnderlineKind::Single),
+                    Some(2) => Some(UnderlineKind::Double),
+                    Some(3) => Some(UnderlineKind::Curly),
+                    Some(4) => Some(UnderlineKind::Dotted),
+                    Some(5) => Some(UnderlineKind::Dashed),
+                    _ => return,
+                };
+                style.modifiers = style.modifiers.with_underline(kind);
             }
         }
         Some(code @ (38 | 48 | 58)) => {
@@ -1083,8 +1092,7 @@ const fn apply_sgr_color(style: &mut Style, code: u16, color: Option<Color>) {
         match code {
             38 => set_style_color(style, ColorRole::Foreground, color),
             48 => set_style_color(style, ColorRole::Background, color),
-            // Underline color is unsupported, but its operands are consumed.
-            _ => {}
+            _ => style.underline_color = Some(color),
         }
     }
 }
@@ -1148,9 +1156,9 @@ fn write_ansi_style_change(
     writer: &mut impl Write,
     from: Style,
     to: Style,
-    depth: TerminalColorDepth,
+    depth: AnsiOutput,
 ) -> io::Result<()> {
-    let (from, to) = (from.quantized(depth), to.quantized(depth));
+    let (from, to) = (depth.reduce(from), depth.reduce(to));
     // Most changes between runs are of colors alone, to colors shown. The difference's codes are
     // then the reset's less its `0`: always the shorter, so written directly.
     let shown = |color: Option<Color>| color.filter(|color| *color != Color::Default);
@@ -1158,6 +1166,7 @@ fn write_ansi_style_change(
         |from: Option<Color>, to: Option<Color>| (shown(from) != shown(to)).then(|| shown(to));
     if from != Style::new()
         && from.modifiers == to.modifiers
+        && from.underline_color == to.underline_color
         && set(from.fg, to.fg).is_none_or(|color| color.is_some())
         && set(from.bg, to.bg).is_none_or(|color| color.is_some())
     {
@@ -1216,6 +1225,12 @@ fn write_style_difference(writer: &mut impl Write, from: Style, to: Style) -> io
             None => codes.write_all(b";49")?,
         }
     }
+    if shown(from.underline_color) != shown(to.underline_color) {
+        match shown(to.underline_color) {
+            Some(color) => write_underline_color(&mut codes, color)?,
+            None => codes.write_all(b";59")?,
+        }
+    }
     let len = usize::try_from(codes.position()).unwrap_or(0);
     if len == 0 {
         return Ok(());
@@ -1234,12 +1249,20 @@ fn write_modifier_difference(
 ) -> io::Result<()> {
     let removed = from.difference(to);
     let mut added = to.difference(from);
+    // A changed underline style is written whole (`4:x` replaces any underline).
+    if to.contains(Modifier::UNDERLINE)
+        && from.intersection(Modifier::UNDERLINE_STYLES)
+            != to.intersection(Modifier::UNDERLINE_STYLES)
+    {
+        added = added.union(Modifier::UNDERLINE);
+    }
     // One code turns off both bold and dim; whichever stays is turned back on.
     if removed.contains(Modifier::BOLD) || removed.contains(Modifier::DIM) {
         codes.write_all(b";22")?;
         added = added.union(
             to.difference(Modifier::ITALIC)
                 .difference(Modifier::UNDERLINE)
+                .difference(Modifier::UNDERLINE_STYLES)
                 .difference(Modifier::SLOW_BLINK)
                 .difference(Modifier::REVERSED)
                 .difference(Modifier::HIDDEN)
@@ -1264,9 +1287,9 @@ fn write_modifier_difference(
 pub(crate) fn write_ansi_style(
     writer: &mut impl Write,
     style: Style,
-    depth: TerminalColorDepth,
+    depth: AnsiOutput,
 ) -> io::Result<()> {
-    write_quantized_style(writer, style.quantized(depth))
+    write_quantized_style(writer, depth.reduce(style))
 }
 
 fn write_quantized_style(writer: &mut impl Write, style: Style) -> io::Result<()> {
@@ -1278,7 +1301,39 @@ fn write_quantized_style(writer: &mut impl Write, style: Style) -> io::Result<()
     if let Some(bg) = style.bg {
         write_ansi_color(writer, bg, ColorRole::Background)?;
     }
+    if let Some(color) = style.underline_color {
+        write_underline_color(writer, color)?;
+    }
     writer.write_all(b"m")
+}
+
+/// The `SGR 58` code for underline color `color`, after a `;`, in the colon form terminals
+/// with styled underlines read (`58:5:n`, `58:2::r:g:b`); named colors as their palette index.
+fn write_underline_color(writer: &mut impl Write, color: Color) -> io::Result<()> {
+    match color {
+        Color::Default => Ok(()),
+        Color::Rgb(red, green, blue) => {
+            writer.write_all(b";58:2::")?;
+            write_decimal(writer, red)?;
+            writer.write_all(b":")?;
+            write_decimal(writer, green)?;
+            writer.write_all(b":")?;
+            write_decimal(writer, blue)
+        }
+        Color::Indexed(index) => {
+            writer.write_all(b";58:5:")?;
+            write_decimal(writer, index)
+        }
+        named => {
+            let index = Color::ANSI_16
+                .iter()
+                .position(|ansi| *ansi == named)
+                .and_then(|index| u8::try_from(index).ok())
+                .unwrap_or(0);
+            writer.write_all(b";58:5:")?;
+            write_decimal(writer, index)
+        }
+    }
 }
 
 fn write_ansi_modifier(writer: &mut impl Write, modifiers: Modifier) -> io::Result<()> {
@@ -1291,8 +1346,13 @@ fn write_ansi_modifier(writer: &mut impl Write, modifiers: Modifier) -> io::Resu
     if modifiers.contains(Modifier::ITALIC) {
         writer.write_all(b";3")?;
     }
-    if modifiers.contains(Modifier::UNDERLINE) {
-        writer.write_all(b";4")?;
+    match modifiers.underline_kind() {
+        None => {}
+        Some(UnderlineKind::Single) => writer.write_all(b";4")?,
+        Some(kind) => {
+            writer.write_all(b";4:")?;
+            write_decimal(writer, kind.sgr())?;
+        }
     }
     if modifiers.contains(Modifier::SLOW_BLINK) {
         writer.write_all(b";5")?;
@@ -1405,11 +1465,14 @@ const fn bright_color_base(role: ColorRole) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{ansi_to_lines, write_ansi_frame, write_ansi_frame_diff};
+    use super::{
+        AnsiOutput, TerminalColorDepth, ansi_to_lines, write_ansi_frame, write_ansi_frame_diff,
+        write_ansi_frame_with_color_depth,
+    };
     use crate::buffer::Buffer;
     use crate::frame::Cursor;
     use crate::geometry::{Point, Rect};
-    use crate::style::{Color, Modifier, Style};
+    use crate::style::{Color, Modifier, Style, UnderlineKind};
     use crate::text::Line;
 
     /// A style change writes exactly what choosing the shorter of a reset and a difference
@@ -1436,7 +1499,12 @@ mod tests {
         for fg in colors {
             for bg in colors {
                 for modifiers in modifiers {
-                    styles.push(Style { fg, bg, modifiers });
+                    styles.push(Style {
+                        fg,
+                        bg,
+                        modifiers,
+                        underline_color: None,
+                    });
                 }
             }
         }
@@ -1449,7 +1517,7 @@ mod tests {
             for &from in &styles {
                 for &to in &styles {
                     let mut written = Vec::new();
-                    write_ansi_style_change(&mut written, from, to, depth).unwrap();
+                    write_ansi_style_change(&mut written, from, to, depth.into()).unwrap();
                     let mut shorter = Vec::new();
                     write_shorter_style_change(
                         &mut shorter,
@@ -1578,7 +1646,7 @@ mod tests {
                     start,
                     end,
                     &mut style,
-                    super::TerminalColorDepth::TrueColor,
+                    super::TerminalColorDepth::TrueColor.into(),
                 )
                 .unwrap();
             }
@@ -1586,7 +1654,7 @@ mod tests {
         super::write_ansi_style(
             &mut wire,
             Style::new(),
-            super::TerminalColorDepth::TrueColor,
+            super::TerminalColorDepth::TrueColor.into(),
         )
         .unwrap();
         wire
@@ -1634,7 +1702,7 @@ mod tests {
                 0,
                 8,
                 &mut style,
-                super::TerminalColorDepth::TrueColor,
+                super::TerminalColorDepth::TrueColor.into(),
                 true,
             )
             .unwrap();
@@ -1671,16 +1739,36 @@ mod tests {
 
     #[test]
     fn ansi_sgr_underline_subparameters_preserve_other_styles() {
-        for kind in 1..=5 {
+        let kinds = [
+            UnderlineKind::Single,
+            UnderlineKind::Double,
+            UnderlineKind::Curly,
+            UnderlineKind::Dotted,
+            UnderlineKind::Dashed,
+        ];
+        for (kind, expected) in (1..=5).zip(kinds) {
             let lines = ansi_to_lines(&format!("\x1b[1;31;44m\x1b[4:{kind}mX"));
+            let style = lines[0].spans[0].style;
+            assert_eq!(style.modifiers.underline_kind(), Some(expected));
             assert_eq!(
-                lines[0].spans[0].style,
+                style,
                 Style::new()
                     .fg(Color::Red)
                     .bg(Color::Blue)
-                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINE)
+                    .add_modifier(Modifier::BOLD.with_underline(Some(expected)))
             );
         }
+        let lines = ansi_to_lines("\x1b[4:3m\x1b[21mX");
+        assert_eq!(
+            lines[0].spans[0].style.modifiers.underline_kind(),
+            Some(UnderlineKind::Double)
+        );
+        let lines = ansi_to_lines("\x1b[4:3m\x1b[4mX");
+        assert_eq!(
+            lines[0].spans[0].style.modifiers,
+            Modifier::UNDERLINE,
+            "a plain underline replaces a styled one"
+        );
         for off in ["4:0", "24"] {
             let lines = ansi_to_lines(&format!("\x1b[1;3;4;31;44m\x1b[{off}mX"));
             assert_eq!(
@@ -1719,13 +1807,13 @@ mod tests {
     }
 
     #[test]
-    fn ansi_sgr_unsupported_underline_color_consumes_operands() {
-        for color in [
-            "58;2;0;3;4",
-            "58:2::0:3:4",
-            "58:2:0:3:4",
-            "58;5;0",
-            "58:5:3",
+    fn ansi_sgr_underline_color_consumes_operands() {
+        for (color, expected) in [
+            ("58;2;0;3;4", Color::Rgb(0, 3, 4)),
+            ("58:2::0:3:4", Color::Rgb(0, 3, 4)),
+            ("58:2:0:3:4", Color::Rgb(0, 3, 4)),
+            ("58;5;0", Color::Indexed(0)),
+            ("58:5:3", Color::Indexed(3)),
         ] {
             let lines = ansi_to_lines(&format!("\x1b[1;31;44m\x1b[{color};4mX"));
             assert_eq!(
@@ -1733,10 +1821,104 @@ mod tests {
                 Style::new()
                     .fg(Color::Red)
                     .bg(Color::Blue)
+                    .underline_color(expected)
                     .add_modifier(Modifier::BOLD | Modifier::UNDERLINE),
                 "{color}"
             );
         }
+        let lines = ansi_to_lines("\x1b[4;58:5:3m\x1b[59mX");
+        assert_eq!(lines[0].spans[0].style.underline_color, None);
+    }
+
+    /// A styled, colored underline reaches a host that shows them as `4:x` and `58`, and one
+    /// that does not as a plain `4`; both read back as what they show.
+    #[test]
+    fn styled_underlines_are_written_only_for_hosts_that_show_them() {
+        use crate::capabilities::TerminalOutputFeatures;
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 1));
+        let curly = Style::new()
+            .add_modifier(Modifier::EMPTY.with_underline(Some(UnderlineKind::Curly)))
+            .underline_color(Color::Rgb(255, 0, 0));
+        let double = Style::new()
+            .add_modifier(Modifier::EMPTY.with_underline(Some(UnderlineKind::Double)))
+            .underline_color(Color::Indexed(4));
+        buffer.set_cell(Point::new(0, 0), "A", curly);
+        buffer.set_cell(Point::new(1, 0), "B", double);
+        buffer.set_cell(
+            Point::new(2, 0),
+            "C",
+            Style::new().add_modifier(Modifier::UNDERLINE),
+        );
+        let encode = |features| {
+            let mut out = Vec::new();
+            write_ansi_frame_with_color_depth(
+                &mut out,
+                &buffer,
+                None,
+                AnsiOutput {
+                    color_depth: TerminalColorDepth::TrueColor,
+                    features,
+                },
+            )
+            .unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let capable = encode(TerminalOutputFeatures::ALL);
+        assert!(
+            capable.contains("\x1b[0;4:3;58:2::255:0:0mA"),
+            "{capable:?}"
+        );
+        assert!(capable.contains("\x1b[4:2;58:5:4mB"), "{capable:?}");
+        assert!(capable.contains("\x1b[0;4mC"), "{capable:?}");
+        let lines = ansi_to_lines(&capable);
+        let styles: Vec<_> = lines[0].spans.iter().map(|span| span.style).collect();
+        assert_eq!(
+            &styles[..3],
+            &[
+                curly,
+                double,
+                Style::new().add_modifier(Modifier::UNDERLINE)
+            ]
+        );
+
+        let plain = encode(TerminalOutputFeatures::default());
+        assert!(!plain.contains("4:") && !plain.contains("58"), "{plain:?}");
+        assert!(plain.contains("\x1b[0;4mABC"), "{plain:?}");
+        // Color depth reduces underline colors as it does the others.
+        let mut out = Vec::new();
+        write_ansi_frame_with_color_depth(
+            &mut out,
+            &buffer,
+            None,
+            AnsiOutput {
+                color_depth: TerminalColorDepth::Ansi256,
+                features: TerminalOutputFeatures::ALL,
+            },
+        )
+        .unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("58:5:196"));
+    }
+
+    #[test]
+    fn host_features_are_detected_conservatively() {
+        use crate::capabilities::TerminalOutputFeatures;
+        let detect = |vars: &[(&str, &str)]| {
+            TerminalOutputFeatures::detect_with(|name| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            })
+            .styled_underlines
+        };
+        assert!(detect(&[("TERM", "xterm-kitty")]));
+        assert!(detect(&[("TERM_PROGRAM", "WezTerm")]));
+        assert!(detect(&[
+            ("TERM", "xterm-256color"),
+            ("VTE_VERSION", "7600")
+        ]));
+        assert!(!detect(&[("TERM", "xterm-256color")]));
+        assert!(!detect(&[("TERM", "xterm-kitty"), ("TMUX", "/tmp/tmux")]));
+        assert!(!detect(&[("TERM", "xterm-kitty"), ("BMUX_PANE", "1")]));
     }
 
     #[test]

@@ -8,6 +8,10 @@
 //! most [`PROBES`] slots from its home, and one finding no room there goes to an ordered
 //! overflow map. Colliding styles cost a bounded probe and a logarithmic lookup, never a scan of
 //! the palette.
+//!
+//! Extended styles ([`Style::is_extended`]: an underline style other than single, an underline
+//! color) do not fit the key; they are rare, and keep their first ids in an ordered map of their
+//! own, keyed losslessly by [`extended_key`].
 
 use super::{Color, Style};
 use std::collections::BTreeMap;
@@ -60,6 +64,25 @@ pub(super) fn key(style: &Style) -> u64 {
         | u64::from(style.hidden) << 6;
     fg | bg << 26 | flags << 52
 }
+
+/// An extended style's lossless key: its [`key`] and the attributes past it.
+#[inline]
+pub(super) fn extended_key(style: &Style) -> ExtendedKey {
+    let underline_color = match style.underline_color {
+        None => 0,
+        Some(Color::Indexed(index)) => 1 << 24 | u64::from(index),
+        Some(Color::Rgb { r, g, b }) => {
+            2 << 24 | u64::from(r) << 16 | u64::from(g) << 8 | u64::from(b)
+        }
+    };
+    (
+        key(style),
+        style.underline_style as u64 | underline_color << 3,
+        0,
+    )
+}
+
+pub(super) type ExtendedKey = (u64, u64, u64);
 
 /// A key's hash: fixed, so the same in every process and on every platform.
 #[inline]
@@ -129,6 +152,8 @@ pub(super) struct StyleIndex {
     occupied: usize,
     /// Keys whose probe found no room, with their ids.
     overflow: Option<Arc<BTreeMap<u64, u32>>>,
+    /// Extended styles' first ids.
+    extended: Option<Arc<BTreeMap<ExtendedKey, u32>>>,
 }
 
 impl Default for StyleIndex {
@@ -139,6 +164,7 @@ impl Default for StyleIndex {
             table: None,
             occupied: 0,
             overflow: None,
+            extended: None,
         }
     }
 }
@@ -209,6 +235,10 @@ impl StyleIndex {
     pub(super) fn cover(&mut self, styles: &[Style]) {
         while self.covered < styles.len() {
             let id = self.covered;
+            if styles[id].is_extended() {
+                self.insert_extended(id, &styles[id]);
+                continue;
+            }
             let key = key(&styles[id]);
             if self.table.is_none()
                 && let Some(small) = self.small.get_mut(id)
@@ -223,6 +253,24 @@ impl StyleIndex {
                 Err(vacancy) => self.insert(id + 1, key, vacancy),
             }
         }
+    }
+
+    /// The first id of an extended style, if indexed.
+    #[cold]
+    pub(super) fn find_extended(&self, style: &Style) -> Option<u32> {
+        self.extended
+            .as_ref()
+            .and_then(|map| map.get(&extended_key(style)).copied())
+    }
+
+    /// Index extended style `style` at `id`, the palette's next uncovered style, unless an
+    /// earlier id holds it.
+    #[cold]
+    pub(super) fn insert_extended(&mut self, id: usize, style: &Style) {
+        self.covered = id + 1;
+        Arc::make_mut(self.extended.get_or_insert_default())
+            .entry(extended_key(style))
+            .or_insert_with(|| u32::try_from(id).unwrap_or(u32::MAX));
     }
 
     /// Index the palette's last style, with `key`, which no earlier style has, now that the
@@ -368,6 +416,7 @@ mod tests {
                         dim: flags & 16 != 0,
                         strike: flags & 32 != 0,
                         hidden: flags & 64 != 0,
+                        ..Style::default()
                     };
                     let key = key(&style);
                     assert!(key < 1 << 59);
@@ -377,6 +426,36 @@ mod tests {
         }
         assert_eq!(key(&Style::default()), 0);
         assert_eq!(seen.len(), colors.len() * colors.len() * 128);
+    }
+
+    /// Extended keys tell apart every underline style and color, and the style they extend.
+    #[test]
+    fn extended_keys_are_lossless() {
+        use super::super::UnderlineStyle;
+        let colors = [None, Some(Color::Indexed(0)), rgb(0, 0, 0), rgb(1, 2, 3)];
+        let kinds = [
+            UnderlineStyle::Single,
+            UnderlineStyle::Double,
+            UnderlineStyle::Curly,
+            UnderlineStyle::Dotted,
+            UnderlineStyle::Dashed,
+        ];
+        let mut seen = std::collections::HashMap::new();
+        for fg in colors {
+            for underline_color in colors {
+                for underline_style in kinds {
+                    let style = Style {
+                        fg,
+                        underline: true,
+                        underline_style,
+                        underline_color,
+                        ..Style::default()
+                    };
+                    assert_eq!(seen.insert(extended_key(&style), style), None, "{style:?}");
+                }
+            }
+        }
+        assert_eq!(seen.len(), colors.len() * colors.len() * kinds.len());
     }
 
     /// The hash is fixed: the same in every process and on every platform.

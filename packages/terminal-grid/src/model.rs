@@ -3,7 +3,7 @@ mod content;
 mod frame;
 
 use crate::snapshot::{GridSnapshot, RowSnapshot, TerminalStateSnapshot};
-use crate::style::{Color, Style, StyleId, StylePalette};
+use crate::style::{Color, Style, StyleId, StylePalette, UnderlineStyle};
 pub use content::{
     ContentAnchor, ContentBudget, ContentCursor, ContentPosition, ContentProjection,
     ContentRowSource, ContentRows, ContentSelectionRow, ScreenRowSource, ScreenRows,
@@ -2415,7 +2415,12 @@ impl TerminalGrid {
                 1 => self.current_style.bold = true,
                 2 => self.current_style.dim = true,
                 3 => self.current_style.italic = true,
-                4 => self.current_style.underline = true,
+                4 => self.set_underline(Some(UnderlineStyle::Single)),
+                21 => self.set_underline(Some(UnderlineStyle::Double)),
+                // `sgr_underline_code(1..=5)`.
+                code @ -15..=-11 => self.set_underline(UnderlineStyle::from_sgr(
+                    u16::try_from(SGR_UNDERLINE_BASE - code).unwrap_or_default(),
+                )),
                 7 => self.current_style.inverse = true,
                 8 => self.current_style.hidden = true,
                 9 => self.current_style.strike = true,
@@ -2424,7 +2429,7 @@ impl TerminalGrid {
                     self.current_style.dim = false;
                 }
                 23 => self.current_style.italic = false,
-                24 => self.current_style.underline = false,
+                24 => self.set_underline(None),
                 27 => self.current_style.inverse = false,
                 28 => self.current_style.hidden = false,
                 29 => self.current_style.strike = false,
@@ -2434,13 +2439,13 @@ impl TerminalGrid {
                 49 => self.current_style.bg = None,
                 90..=97 => self.current_style.fg = indexed_color(params[i] - 90 + 8),
                 100..=107 => self.current_style.bg = indexed_color(params[i] - 100 + 8),
-                38 | 48 => {
-                    let target_fg = params[i] == 38;
+                59 => self.current_style.underline_color = None,
+                code @ (38 | 48 | 58) => {
                     if let Some((color, consumed)) = parse_extended_color(&params[i + 1..]) {
-                        if target_fg {
-                            self.current_style.fg = Some(color);
-                        } else {
-                            self.current_style.bg = Some(color);
+                        match code {
+                            38 => self.current_style.fg = Some(color),
+                            48 => self.current_style.bg = Some(color),
+                            _ => self.current_style.underline_color = Some(color),
                         }
                         i += consumed;
                     }
@@ -2450,6 +2455,16 @@ impl TerminalGrid {
             i += 1;
         }
         self.bump_revision();
+    }
+
+    /// Underline in `style`, or none: a style without an underline keeps the default style, so
+    /// it equals one that never had one.
+    const fn set_underline(&mut self, style: Option<UnderlineStyle>) {
+        self.current_style.underline = style.is_some();
+        self.current_style.underline_style = match style {
+            Some(style) => style,
+            None => UnderlineStyle::Single,
+        };
     }
 
     #[must_use]
@@ -4925,6 +4940,14 @@ fn collect_projected_line_reversed(
 fn indexed_color(index: i64) -> Option<Color> {
     Some(Color::Indexed(u8::try_from(index).ok()?))
 }
+
+/// The normalized SGR code for `SGR 4:kind` (`kind` 1 to 5): below any code a program can
+/// send (parameters are unsigned) and the parser's ignored-operation marker, -1.
+pub(crate) const fn sgr_underline_code(kind: u16) -> i64 {
+    SGR_UNDERLINE_BASE - kind as i64
+}
+
+const SGR_UNDERLINE_BASE: i64 = -10;
 
 fn parse_extended_color(params: &[i64]) -> Option<(Color, usize)> {
     match params {

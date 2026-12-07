@@ -74,6 +74,101 @@ impl TerminalCapabilities {
     }
 }
 
+/// What a host terminal shows beyond colors, so encoders keep it or degrade it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TerminalOutputFeatures {
+    /// Styled and colored underlines: `SGR 4:2`..`4:5` (double, curly, dotted, dashed) and
+    /// `SGR 58`/`59`. Without them an encoder writes a single underline (`SGR 4`) in the
+    /// foreground color.
+    pub styled_underlines: bool,
+}
+
+impl TerminalOutputFeatures {
+    /// Every feature: for hosts known to show them all.
+    pub const ALL: Self = Self {
+        styled_underlines: true,
+    };
+
+    /// Detect features from the current process environment.
+    #[must_use]
+    pub fn detect() -> Self {
+        Self::detect_with(|name| std::env::var(name).ok())
+    }
+
+    /// Detect features from an explicit environment lookup.
+    ///
+    /// A conservative allowlist, as for left/right margins: a terminal that does not know
+    /// `SGR 4:x` may take `4:3` for `SGR 4` and `3` (italic), or `58` for an unknown color and
+    /// garble what follows. True only for terminals identified directly (kitty, `WezTerm`,
+    /// foot, Ghostty, iTerm2, Contour, Alacritty, and VTE 0.52 or later) and never inside a
+    /// multiplexer, which presents its own screen.
+    #[must_use]
+    pub fn detect_with(mut value: impl FnMut(&str) -> Option<String>) -> Self {
+        let term = value("TERM").unwrap_or_default().to_ascii_lowercase();
+        if value("TMUX").is_some()
+            || value("STY").is_some()
+            || value("BMUX_PANE").is_some()
+            || value("ZELLIJ").is_some()
+            || term.starts_with("screen")
+            || term.starts_with("tmux")
+        {
+            return Self::default();
+        }
+        let program = value("TERM_PROGRAM")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let vte = value("VTE_VERSION")
+            .and_then(|version| version.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        let styled_underlines = matches!(
+            program.as_str(),
+            "iterm.app" | "ghostty" | "wezterm" | "foot" | "contour" | "kitty"
+        ) || value("KITTY_WINDOW_ID").is_some()
+            || value("WEZTERM_PANE").is_some()
+            || value("ALACRITTY_WINDOW_ID").is_some()
+            || matches!(
+                term.as_str(),
+                "xterm-kitty" | "xterm-ghostty" | "wezterm" | "alacritty" | "contour"
+            )
+            || term.starts_with("foot")
+            || vte >= 5200;
+        Self { styled_underlines }
+    }
+}
+
+/// How an ANSI encoder writes styles: colors reduced to a depth, and the features the host
+/// shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AnsiOutput {
+    /// Colors are reduced to this depth.
+    pub color_depth: TerminalColorDepth,
+    /// Features beyond colors.
+    pub features: TerminalOutputFeatures,
+}
+
+impl From<TerminalColorDepth> for AnsiOutput {
+    /// Colors reduced to `color_depth`, and no feature beyond them.
+    fn from(color_depth: TerminalColorDepth) -> Self {
+        Self {
+            color_depth,
+            features: TerminalOutputFeatures::default(),
+        }
+    }
+}
+
+impl AnsiOutput {
+    /// `style` as this output writes it.
+    #[must_use]
+    pub fn reduce(self, style: crate::style::Style) -> crate::style::Style {
+        let style = style.quantized(self.color_depth);
+        if self.features.styled_underlines {
+            style
+        } else {
+            style.plain_underline()
+        }
+    }
+}
+
 impl TerminalCapabilities {
     /// `DECRQM` query for DEC private mode 69 (left/right margin mode, `DECLRMM`).
     ///

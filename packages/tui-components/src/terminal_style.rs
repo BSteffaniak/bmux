@@ -1,8 +1,10 @@
 //! Conversion of terminal grid styles to TUI styles, shared by the terminal components.
 
-use bmux_terminal_grid::{Color as GridColor, PhysicalRow, Style as GridStyle, TerminalGrid};
+use bmux_terminal_grid::{
+    Color as GridColor, PhysicalRow, Style as GridStyle, TerminalGrid, UnderlineStyle,
+};
 use bmux_tui::prelude::{Color, Line, Span, Style};
-use bmux_tui::style::Modifier;
+use bmux_tui::style::{Modifier, UnderlineKind};
 
 /// The TUI style of a terminal grid style. ANSI indexed colors 0-15 map to the named
 /// colors, so they follow the host terminal's palette.
@@ -21,8 +23,17 @@ pub const fn terminal_grid_style(style: GridStyle) -> Style {
     if style.italic {
         output = output.add_modifier(Modifier::ITALIC);
     }
-    if style.underline {
-        output = output.add_modifier(Modifier::UNDERLINE);
+    if let Some(kind) = style.underline_kind() {
+        output.modifiers = output.modifiers.with_underline(Some(match kind {
+            UnderlineStyle::Single => UnderlineKind::Single,
+            UnderlineStyle::Double => UnderlineKind::Double,
+            UnderlineStyle::Curly => UnderlineKind::Curly,
+            UnderlineStyle::Dotted => UnderlineKind::Dotted,
+            UnderlineStyle::Dashed => UnderlineKind::Dashed,
+        }));
+    }
+    if let Some(color) = style.underline_color {
+        output = output.underline_color(terminal_grid_color(color));
     }
     if style.dim {
         output = output.add_modifier(Modifier::DIM);

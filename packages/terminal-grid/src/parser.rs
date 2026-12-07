@@ -1415,29 +1415,33 @@ fn sgr_params(params: &Params, output: &mut ParamValues) {
                 }
                 (&legacy[..consumed], consumed)
             };
-            if code != 58 {
-                let normalized: Option<(u16, &[u16])> = match operands {
-                    [5, value] if *value <= 255 => Some((5, std::slice::from_ref(value))),
-                    [2, rgb @ ..] | [2, 0, rgb @ ..]
-                        if rgb.len() == 3 && rgb.iter().all(|v| *v <= 255) =>
-                    {
-                        Some((2, rgb))
-                    }
-                    _ => None,
-                };
-                if let Some((mode, values)) = normalized {
-                    output.push(i64::from(code));
-                    output.push(i64::from(mode));
-                    for value in values {
-                        output.push(i64::from(*value));
-                    }
+            let normalized: Option<(u16, &[u16])> = match operands {
+                [5, value] if *value <= 255 => Some((5, std::slice::from_ref(value))),
+                [2, rgb @ ..] | [2, 0, rgb @ ..]
+                    if rgb.len() == 3 && rgb.iter().all(|v| *v <= 255) =>
+                {
+                    Some((2, rgb))
+                }
+                _ => None,
+            };
+            if let Some((mode, values)) = normalized {
+                output.push(i64::from(code));
+                output.push(i64::from(mode));
+                for value in values {
+                    output.push(i64::from(*value));
                 }
             }
             index += consumed;
         } else if group.len() == 1 {
             output.push(i64::from(code));
         } else if let [4, kind @ 0..=5] = *group {
-            output.push(if kind == 0 { 24 } else { 4 });
+            // `4:0` is no underline; `4:1`..`4:5` an underline of that style, which the grid
+            // takes as one code below any a program can send.
+            output.push(if kind == 0 {
+                24
+            } else {
+                crate::model::sgr_underline_code(kind)
+            });
         }
         index += 1;
     }

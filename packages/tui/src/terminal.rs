@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use crate::ansi::{AnsiFrameDiffStats, write_ansi_frame_with_color_depth};
 use crate::buffer::Buffer;
-use crate::capabilities::TerminalColorDepth;
+use crate::capabilities::{AnsiOutput, TerminalColorDepth, TerminalOutputFeatures};
 use crate::damage::Damage;
 use crate::event::{Event, FocusEvent};
 use crate::focus::{FocusId, FocusTrap};
@@ -117,7 +117,7 @@ fn encode_frame(
     encoded: &mut Vec<u8>,
     previous: Option<&Buffer>,
     prepared: &PreparedPresentation,
-    depth: TerminalColorDepth,
+    depth: AnsiOutput,
     scrolls: &[AppliedScroll],
     model: &mut Buffer,
 ) -> io::Result<(DrawStats, Vec<AppliedScroll>)> {
@@ -173,7 +173,7 @@ fn encode_painted_over(
     changes: &OverChanges,
     scrolls: &[AppliedScroll],
     cursor: Option<Cursor>,
-    depth: TerminalColorDepth,
+    depth: AnsiOutput,
 ) -> io::Result<DrawStats> {
     let area = buffer.area();
     encoded.extend_from_slice(b"\x1b[?25l");
@@ -218,7 +218,7 @@ fn write_painted_run(
     mut start: u16,
     mut end: u16,
     style: &mut crate::style::Style,
-    depth: TerminalColorDepth,
+    depth: AnsiOutput,
 ) -> io::Result<usize> {
     let area = buffer.area();
     if start > area.x
@@ -338,7 +338,7 @@ pub struct Terminal<W> {
     pointer_capability: PointerShapeCapability,
     pointer_position: Option<Point>,
     pointer_context: PointerContext,
-    color_depth: TerminalColorDepth,
+    output: AnsiOutput,
     scroll_acceleration: ScrollRegionAcceleration,
     committed_damage: Damage,
     applied_scrolls: Vec<AppliedScroll>,
@@ -391,7 +391,12 @@ impl<W: Write> Terminal<W> {
             pointer_capability: PointerShapeCapability::detect(),
             pointer_position: None,
             pointer_context: PointerContext::default(),
-            color_depth: TerminalColorDepth::TrueColor,
+            output: AnsiOutput {
+                color_depth: TerminalColorDepth::TrueColor,
+                features: TerminalOutputFeatures {
+                    styled_underlines: false,
+                },
+            },
             scroll_acceleration: ScrollRegionAcceleration::Off,
             committed_damage: Damage::None,
             applied_scrolls: Vec::new(),
@@ -415,7 +420,7 @@ impl<W: Write> Terminal<W> {
             pointer_capability: self.pointer_capability,
             pointer_position: self.pointer_position,
             pointer_context: self.pointer_context.clone(),
-            color_depth: self.color_depth,
+            output: self.output,
             scroll_acceleration: self.scroll_acceleration,
             committed_damage: self.committed_damage.clone(),
             applied_scrolls: self.applied_scrolls.clone(),
@@ -448,7 +453,7 @@ impl<W: Write> Terminal<W> {
             pointer_capability: self.pointer_capability,
             pointer_position: self.pointer_position,
             pointer_context: self.pointer_context.clone(),
-            color_depth: self.color_depth,
+            output: self.output,
             scroll_acceleration: self.scroll_acceleration,
             committed_damage: self.committed_damage.clone(),
             applied_scrolls: self.applied_scrolls.clone(),
@@ -538,12 +543,25 @@ impl<W: Write> Terminal<W> {
             .map(|changes| FrameChanges { changes })
     }
 
+    /// Features beyond colors frames are encoded with.
+    #[must_use]
+    pub const fn output_features(&self) -> TerminalOutputFeatures {
+        self.output.features
+    }
+
+    /// Encode subsequently encoded frames with `features` (styled underlines and the like), as
+    /// detected for the host ([`TerminalOutputFeatures::detect`]); without one, frames degrade
+    /// it. Changing features does not repaint what is shown.
+    pub const fn set_output_features(&mut self, features: TerminalOutputFeatures) {
+        self.output.features = features;
+    }
+
     /// Color depth frames are reduced to when encoded.
     ///
     /// Defaults to [`TerminalColorDepth::TrueColor`], which emits colors unchanged.
     #[must_use]
     pub const fn color_depth(&self) -> TerminalColorDepth {
-        self.color_depth
+        self.output.color_depth
     }
 
     /// Reduce colors in subsequently encoded frames to `depth`.
@@ -552,7 +570,7 @@ impl<W: Write> Terminal<W> {
     /// detection or an explicit user override. Changing depth does not repaint
     /// cells already on screen; request a full repaint to apply it everywhere.
     pub const fn set_color_depth(&mut self, depth: TerminalColorDepth) {
-        self.color_depth = depth;
+        self.output.color_depth = depth;
     }
 
     /// Host pointer-shape capability (detected from the environment unless
@@ -1029,7 +1047,7 @@ impl<W: Write> Terminal<W> {
             .pointer_output
             .begin_present(self.pointer_capability, shape)
             .map_err(TryDrawError::Io)?;
-        let depth = self.color_depth;
+        let depth = self.output;
         let synchronized = self.synchronized_output;
         let writer = &mut self.writer;
         let encoded = &mut self.encoded;
@@ -1200,7 +1218,7 @@ impl<W: Write> Terminal<W> {
         let writer = &mut self.writer;
         let encoded = &mut self.encoded;
         let scroll_model = &mut self.scroll_model;
-        let depth = self.color_depth;
+        let depth = self.output;
         let synchronized = self.synchronized_output;
         let mut applied = Vec::new();
         let result = self

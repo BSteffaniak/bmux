@@ -7,7 +7,7 @@ use crate::{
 };
 use bmux_tui::{
     presentation::PreparedPresentation,
-    style::{Color, Modifier},
+    style::{Color, Modifier, UnderlineKind},
 };
 use crate::SurfaceTarget;
 use bmux_frontend_runtime::geometry::PhysicalSize;
@@ -587,13 +587,14 @@ impl NativeRenderer {
                             clip,
                         )?;
                     }
-                    if cell.style.modifiers.contains(Modifier::UNDERLINE) {
-                        self.gpu.quad(
-                            [x, y + ch - 2.0 * scale, cell_width, scale],
-                            None,
-                            fg,
-                            clip,
-                        )?;
+                    if let Some(kind) = cell.style.modifiers.underline_kind() {
+                        let line = cell
+                            .style
+                            .underline_color
+                            .map_or(fg, |underline| underline_color(underline, cell.style));
+                        for rect in underline_rects(kind, [x, y, cell_width, ch], scale) {
+                            self.gpu.quad(rect, None, line, clip)?;
+                        }
                     }
                     if cell.style.modifiers.contains(Modifier::CROSSED_OUT) {
                         self.gpu
@@ -791,6 +792,72 @@ fn intersect_clip(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     (right > x && bottom > y).then_some([x, y, right - x, bottom - y])
 }
 
+/// The quads drawing an underline of `kind` under the cell at `[x, y, width, height]`, lines
+/// `scale` thick. Dots, dashes and waves are laid out from the screen's left edge, so they run
+/// on unbroken from cell to cell.
+fn underline_rects(kind: UnderlineKind, cell: [f32; 4], scale: f32) -> Vec<[f32; 4]> {
+    let [x, y, width, height] = cell;
+    let thickness = scale.max(1.0);
+    let base = y + height - 2.0 * scale;
+    // Repeating patterns: each piece `on` wide, every `period`, from the screen's left edge.
+    let pattern = |on: f32, period: f32, top: f32| -> Vec<[f32; 4]> {
+        let mut rects = Vec::new();
+        let mut start = (x / period).floor() * period;
+        while start < x + width {
+            let left = start.max(x);
+            let right = (start + on).min(x + width);
+            if right > left {
+                rects.push([left, top, right - left, thickness]);
+            }
+            start += period;
+        }
+        rects
+    };
+    match kind {
+        UnderlineKind::Single => vec![[x, base, width, thickness]],
+        UnderlineKind::Double => vec![
+            [x, base, width, thickness],
+            [x, base - 2.0 * thickness, width, thickness],
+        ],
+        UnderlineKind::Dotted => pattern(thickness, 2.0 * thickness, base),
+        UnderlineKind::Dashed => pattern(3.0 * thickness, 5.0 * thickness, base),
+        UnderlineKind::Curly => {
+            // A zigzag (a triangle wave, no platform math) one thickness wide per step, two
+            // thicknesses high, rising and falling over eight thicknesses.
+            let amplitude = thickness;
+            let period = 8.0 * thickness;
+            let mut rects = Vec::new();
+            let mut step = (x / thickness).floor() * thickness;
+            while step < x + width {
+                let phase = (step / period).fract().abs();
+                let wave = if phase < 0.5 {
+                    phase * 4.0 - 1.0
+                } else {
+                    3.0 - phase * 4.0
+                };
+                let left = step.max(x);
+                let right = (step + thickness).min(x + width);
+                if right > left {
+                    rects.push([left, base - amplitude * wave, right - left, thickness]);
+                }
+                step += thickness;
+            }
+            rects
+        }
+    }
+}
+
+/// An underline color as drawn: as the foreground would be, dimmed with it.
+fn underline_color(color: Color, style: bmux_tui::style::Style) -> [f32; 4] {
+    let mut rgba = self::color(color, [220, 220, 220]);
+    if style.modifiers.contains(Modifier::DIM) {
+        for value in &mut rgba[..3] {
+            *value *= 0.5;
+        }
+    }
+    rgba
+}
+
 fn colors(fg: Option<Color>, bg: Option<Color>, modifiers: Modifier) -> ([f32; 4], [f32; 4]) {
     let mut fg = color(fg.unwrap_or_default(), [220, 220, 220]);
     let mut bg = color(bg.unwrap_or_default(), [16, 16, 16]);
@@ -866,6 +933,34 @@ fn color(color: Color, default: [u8; 3]) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every underline style stays inside its cell, and styled ones are broken up as drawn: two
+    /// lines, a dot every two pixels, dashes, a wave across rows.
+    #[test]
+    fn underline_styles_lay_out_inside_the_cell() {
+        let cell = [16.0, 20.0, 8.0, 16.0];
+        let inside = |rects: &[[f32; 4]]| {
+            rects.iter().all(|[x, y, w, h]| {
+                *x >= 16.0 && x + w <= 24.0 + f32::EPSILON && *y >= 20.0 && y + h <= 36.0
+            })
+        };
+        let single = underline_rects(UnderlineKind::Single, cell, 1.0);
+        assert_eq!(single, [[16.0, 34.0, 8.0, 1.0]]);
+        let double = underline_rects(UnderlineKind::Double, cell, 1.0);
+        assert_eq!(double.len(), 2);
+        let dotted = underline_rects(UnderlineKind::Dotted, cell, 1.0);
+        assert_eq!(dotted.len(), 4);
+        let dashed = underline_rects(UnderlineKind::Dashed, cell, 1.0);
+        assert!(dashed.len() >= 2 && dashed.iter().any(|rect| rect[2] > 1.0));
+        let curly = underline_rects(UnderlineKind::Curly, cell, 1.0);
+        assert_eq!(curly.len(), 8);
+        let rows: std::collections::BTreeSet<_> =
+            curly.iter().map(|rect| rect[1].to_bits()).collect();
+        assert!(rows.len() > 2, "{curly:?}");
+        for rects in [single, double, dotted, dashed, curly] {
+            assert!(inside(&rects), "{rects:?}");
+        }
+    }
     #[test]
     fn local_image_fit_and_fractional_overlay_clipping_share_metrics() {
         use bmux_tui::image::{

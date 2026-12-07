@@ -307,6 +307,15 @@ impl FramePresenter {
         self.terminal.image_scene().placements().next().is_some()
     }
 
+    /// Select what the host shows beyond colors (styled underlines and the like): frames keep
+    /// it, and degrade what the host lacks (a curly underline to a single one).
+    pub const fn set_output_features(
+        &mut self,
+        features: bmux_tui::capabilities::TerminalOutputFeatures,
+    ) {
+        self.terminal.set_output_features(features);
+    }
+
     /// Select whether frames are wrapped in a synchronized update (DEC mode 2026).
     pub const fn set_synchronized_output(&mut self, enabled: bool) {
         self.terminal.set_synchronized_output(enabled);

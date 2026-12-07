@@ -34,8 +34,8 @@ use std::sync::OnceLock;
 /// Moves kept for replicas behind the grid; one further behind is sent a reset frame.
 const MAX_LOGGED_MOVES: usize = 4096;
 
-/// The frame encoding written and accepted.
-const FRAME_VERSION: u8 = 1;
+/// The frame encoding written and accepted: 2 since styles carry underline styles and colors.
+const FRAME_VERSION: u8 = 2;
 
 const FLAG_RESET: u8 = 1;
 const FLAG_HISTORY_CLEARED: u8 = 2;

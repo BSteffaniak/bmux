@@ -941,7 +941,7 @@ fn history_images(
 }
 
 fn grid_style(style: bmux_terminal_grid::Style) -> bmux_tui::style::Style {
-    use bmux_tui::style::{Color, Modifier, Style};
+    use bmux_tui::style::{Color, Modifier, Style, UnderlineKind};
     let color = |value| match value {
         bmux_terminal_grid::Color::Indexed(index) => Color::Indexed(index),
         bmux_terminal_grid::Color::Rgb { r, g, b } => Color::Rgb(r, g, b),
@@ -960,10 +960,18 @@ fn grid_style(style: bmux_terminal_grid::Style) -> bmux_tui::style::Style {
             modifiers |= modifier;
         }
     }
+    modifiers = modifiers.with_underline(style.underline_kind().map(|kind| match kind {
+        bmux_terminal_grid::UnderlineStyle::Single => UnderlineKind::Single,
+        bmux_terminal_grid::UnderlineStyle::Double => UnderlineKind::Double,
+        bmux_terminal_grid::UnderlineStyle::Curly => UnderlineKind::Curly,
+        bmux_terminal_grid::UnderlineStyle::Dotted => UnderlineKind::Dotted,
+        bmux_terminal_grid::UnderlineStyle::Dashed => UnderlineKind::Dashed,
+    }));
     Style {
         fg: style.fg.map(color),
         bg: style.bg.map(color),
         modifiers,
+        underline_color: style.underline_color.map(color),
     }
 }
 

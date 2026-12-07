@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use bmux_terminal_grid::{Color, GridSnapshot, Style};
+use bmux_terminal_grid::{Color, GridSnapshot, Style, UnderlineStyle};
 use serde::Serialize;
 
 /// The screen at one moment.
@@ -387,6 +387,24 @@ fn describe_difference(style: Style, base: Style) -> String {
         } else if !on && was {
             parts.push(format!("no-{name}"));
         }
+    }
+    if style.underline && style.underline_style != base.underline_style {
+        parts.push(format!(
+            "underline={}",
+            match style.underline_style {
+                UnderlineStyle::Single => "single",
+                UnderlineStyle::Double => "double",
+                UnderlineStyle::Curly => "curly",
+                UnderlineStyle::Dotted => "dotted",
+                UnderlineStyle::Dashed => "dashed",
+            }
+        ));
+    }
+    if style.underline_color != base.underline_color {
+        parts.push(format!(
+            "underline-color={}",
+            color_name(style.underline_color)
+        ));
     }
     if style.fg != base.fg {
         parts.push(format!("fg={}", color_name(style.fg)));

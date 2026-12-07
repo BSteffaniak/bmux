@@ -12,6 +12,54 @@ pub enum Color {
     Rgb { r: u8, g: u8, b: u8 },
 }
 
+/// How underlined text is underlined: the `SGR 4:x` sub-parameter (and `SGR 21`, double).
+///
+/// Only meaningful while [`Style::underline`] is set; a style without an underline keeps the
+/// default, [`UnderlineStyle::Single`], so equal-looking styles stay equal.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+pub enum UnderlineStyle {
+    /// `SGR 4` or `4:1`.
+    #[default]
+    Single,
+    /// `SGR 4:2` or `21`.
+    Double,
+    /// `SGR 4:3`.
+    Curly,
+    /// `SGR 4:4`.
+    Dotted,
+    /// `SGR 4:5`.
+    Dashed,
+}
+
+impl UnderlineStyle {
+    /// The style an `SGR 4:x` sub-parameter selects, from 1 (single) to 5 (dashed).
+    #[must_use]
+    pub const fn from_sgr(subparameter: u16) -> Option<Self> {
+        Some(match subparameter {
+            1 => Self::Single,
+            2 => Self::Double,
+            3 => Self::Curly,
+            4 => Self::Dotted,
+            5 => Self::Dashed,
+            _ => return None,
+        })
+    }
+
+    /// The `SGR 4:x` sub-parameter selecting this style.
+    #[must_use]
+    pub const fn sgr(self) -> u8 {
+        match self {
+            Self::Single => 1,
+            Self::Double => 2,
+            Self::Curly => 3,
+            Self::Dotted => 4,
+            Self::Dashed => 5,
+        }
+    }
+}
+
 /// Interned style identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct StyleId(pub u32);
@@ -36,6 +84,12 @@ pub struct Style {
     /// Conceal glyphs while retaining their occupied cells and background.
     #[serde(default)]
     pub hidden: bool,
+    /// How the underline is drawn while [`Self::underline`] is set (`SGR 4:x`, `21`).
+    #[serde(default)]
+    pub underline_style: UnderlineStyle,
+    /// The underline's own color (`SGR 58`), or the foreground's (`SGR 59`, `None`).
+    #[serde(default)]
+    pub underline_color: Option<Color>,
 }
 
 // Styles are hashed on every interned SGR change: as two words, not field by field.
@@ -56,9 +110,18 @@ impl std::hash::Hash for Style {
             | u64::from(self.inverse) << 3
             | u64::from(self.dim) << 4
             | u64::from(self.strike) << 5
-            | u64::from(self.hidden) << 6;
+            | u64::from(self.hidden) << 6
+            | (self.underline_style as u64) << 7;
         state.write_u64(color(self.fg) | flags << 40);
-        state.write_u64(color(self.bg));
+        // The underline color packed as the palette index packs colors: two tag bits, 24 payload.
+        let underline_color = match self.underline_color {
+            None => 0,
+            Some(Color::Indexed(index)) => 1 << 24 | u64::from(index),
+            Some(Color::Rgb { r, g, b }) => {
+                2 << 24 | u64::from(r) << 16 | u64::from(g) << 8 | u64::from(b)
+            }
+        };
+        state.write_u64(color(self.bg) | underline_color << 34);
     }
 }
 
@@ -91,6 +154,26 @@ impl Style {
             dim: false,
             strike: false,
             hidden: false,
+            underline_style: UnderlineStyle::Single,
+            underline_color: None,
+        }
+    }
+
+    /// Whether the style has an attribute beyond the colors and flags most styles use: an
+    /// underline style other than single or an underline color.
+    #[must_use]
+    #[inline]
+    pub const fn is_extended(&self) -> bool {
+        !matches!(self.underline_style, UnderlineStyle::Single) || self.underline_color.is_some()
+    }
+
+    /// The underline drawn, if any: its style when [`Self::underline`] is set.
+    #[must_use]
+    pub const fn underline_kind(&self) -> Option<UnderlineStyle> {
+        if self.underline {
+            Some(self.underline_style)
+        } else {
+            None
         }
     }
 }
@@ -146,6 +229,9 @@ impl StylePalette {
         if self.index.covered < self.styles.len() {
             self.index.cover(&self.styles);
         }
+        if style.is_extended() {
+            return self.intern_extended(style);
+        }
         let key = index::key(&style);
         let lookup = self.index.find(key);
         if lookup & index::MISSING == 0 {
@@ -157,6 +243,17 @@ impl StylePalette {
         std::sync::Arc::make_mut(&mut self.styles).push(style);
         self.index.insert(self.styles.len(), key, vacancy);
         StyleId(id)
+    }
+
+    #[cold]
+    fn intern_extended(&mut self, style: Style) -> StyleId {
+        if let Some(id) = self.index.find_extended(&style) {
+            return StyleId(id);
+        }
+        let id = self.styles.len();
+        std::sync::Arc::make_mut(&mut self.styles).push(style);
+        self.index.insert_extended(id, &style);
+        StyleId(u32::try_from(id).unwrap_or(u32::MAX))
     }
 
     /// Resolve a style id.
@@ -250,12 +347,23 @@ mod tests {
                 dim: bit == 4,
                 strike: bit == 5,
                 hidden: bit == 6,
+                ..Style::default()
             };
             let mut words = Words::default();
             style.hash(&mut words);
             let flag = if bit == 7 { 0 } else { 1 << (40 + bit) };
             assert_eq!(words.0, [flag | 0x2_0001_0203, 0x1_0000_00ff]);
         }
+        // Underline styles follow the flags; the underline color sits above the background.
+        let curly = Style {
+            underline: true,
+            underline_style: UnderlineStyle::Curly,
+            underline_color: Some(Color::Rgb { r: 4, g: 5, b: 6 }),
+            ..Style::default()
+        };
+        let mut words = Words::default();
+        curly.hash(&mut words);
+        assert_eq!(words.0, [1 << 42 | 2 << 47, 0x204_0506 << 34]);
         let mut words = Words::default();
         Style::default().hash(&mut words);
         assert_eq!(words.0, [0, 0]);
@@ -305,6 +413,17 @@ mod tests {
                 dim: flags & 16 != 0,
                 strike: flags & 32 != 0,
                 hidden: flags & 64 != 0,
+                // Some styles are extended, indexed apart from the rest.
+                underline_style: if flags & 0x700 == 0x700 {
+                    UnderlineStyle::Curly
+                } else {
+                    UnderlineStyle::Single
+                },
+                underline_color: if flags & 0x3800 == 0x3800 {
+                    self.color()
+                } else {
+                    None
+                },
             }
         }
     }
@@ -399,6 +518,57 @@ mod tests {
         assert_eq!(restored.intern(italic), StyleId(4));
         assert_eq!(restored.intern(italic), StyleId(4));
         assert_eq!(restored.get(StyleId(4)), italic);
+    }
+
+    /// Extended styles (underline styles and colors) intern by their first id, apart from the
+    /// styles they extend, and the palette keeps them through serialization.
+    #[test]
+    fn extended_styles_intern_apart_from_the_styles_they_extend() {
+        let underlined = Style {
+            underline: true,
+            ..Style::default()
+        };
+        let styles = [
+            underlined,
+            Style {
+                underline_style: UnderlineStyle::Double,
+                ..underlined
+            },
+            Style {
+                underline_style: UnderlineStyle::Dashed,
+                ..underlined
+            },
+            Style {
+                underline_color: Some(Color::Indexed(1)),
+                ..underlined
+            },
+            Style {
+                underline_color: Some(Color::Rgb { r: 0, g: 0, b: 1 }),
+                ..underlined
+            },
+        ];
+        let mut palette = StylePalette::default();
+        for (n, style) in styles.iter().enumerate() {
+            assert_eq!(
+                palette.intern(*style),
+                StyleId(u32::try_from(n).unwrap() + 1)
+            );
+        }
+        let wire = serde_json::to_string(&palette).unwrap();
+        let mut restored: StylePalette = serde_json::from_str(&wire).unwrap();
+        for (n, style) in styles.iter().enumerate().rev() {
+            assert_eq!(
+                restored.intern(*style),
+                StyleId(u32::try_from(n).unwrap() + 1)
+            );
+        }
+        // Styles serialized before underline styles existed read as single, uncolored.
+        let legacy: Style = serde_json::from_str(
+            r#"{"fg":null,"bg":null,"bold":false,"italic":false,"underline":true,
+                "inverse":false,"dim":false,"strike":false}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy, underlined);
     }
 
     #[test]

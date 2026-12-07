@@ -406,7 +406,8 @@ impl BrowserFrame {
                 | bmux_tui::style::Modifier::SLOW_BLINK
                 | bmux_tui::style::Modifier::REVERSED
                 | bmux_tui::style::Modifier::HIDDEN
-                | bmux_tui::style::Modifier::CROSSED_OUT;
+                | bmux_tui::style::Modifier::CROSSED_OUT
+                | bmux_tui::style::Modifier::UNDERLINE_STYLES;
             if !cell.style.modifiers.difference(known).is_empty() {
                 return Err(DecodeError::Unsupported("style modifier"));
             }

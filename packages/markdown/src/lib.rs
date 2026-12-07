@@ -3741,7 +3741,7 @@ fn render_markdown_projection(
     let html_output = HtmlRenderOutput::default();
     let mut renderer = TerminalMarkdownRenderer::new(
         options.width,
-        options.theme,
+        &options.theme,
         options.syntax,
         table_alignments,
         alert_kinds,
@@ -4339,7 +4339,7 @@ impl Default for TextStyle {
 }
 
 impl TextStyle {
-    fn merge_container(self, container: &Container, theme: MarkdownTheme) -> Self {
+    fn merge_container(self, container: &Container, theme: &MarkdownTheme) -> Self {
         let mut output = self;
         if let Some(style) = semantic_markdown_style(container, theme) {
             output.style = output.style.patch(style);
@@ -4430,7 +4430,7 @@ impl TerminalMarkdownRenderer {
     #[allow(clippy::too_many_arguments)]
     fn new(
         width: u16,
-        theme: MarkdownTheme,
+        theme: &MarkdownTheme,
         syntax: Option<SyntaxPalette>,
         table_alignments: Vec<Vec<Alignment>>,
         alert_kinds: Vec<Option<BlockQuoteKind>>,
@@ -4458,7 +4458,7 @@ impl TerminalMarkdownRenderer {
             next_code_block_index: Rc::new(Cell::new(0)),
             image_reserved_rows: usize::from(image_reserved_rows.max(1)),
             mermaid_reserved_rows: usize::from(mermaid_reserved_rows.max(1)),
-            theme,
+            theme: *theme,
             syntax,
             presentation,
         }
@@ -4600,7 +4600,7 @@ impl TerminalMarkdownRenderer {
     }
 
     fn render_unaligned_container(&mut self, container: &Container, style: TextStyle) {
-        let style = style.merge_container(container, self.theme);
+        let style = style.merge_container(container, &self.theme);
         match &container.element {
             Element::Text { value } | Element::Raw { value } => {
                 self.push_text(value, style);
@@ -4999,7 +4999,12 @@ impl TerminalMarkdownRenderer {
         nested.flush_line();
         let mut code_rows = nested.finish();
         if let Some(language) = language {
-            apply_code_block_syntax_highlighting(language, &mut code_rows, self.theme, self.syntax);
+            apply_code_block_syntax_highlighting(
+                language,
+                &mut code_rows,
+                &self.theme,
+                self.syntax,
+            );
         }
         if code_rows.is_empty() {
             code_rows.push(Line::default());
@@ -5129,7 +5134,7 @@ impl TerminalMarkdownRenderer {
 
     fn render_table(&mut self, container: &Container, style: TextStyle) {
         self.flush_line();
-        let rows = table_rows(container, style, self.theme, &self.presentation);
+        let rows = table_rows(container, style, &self.theme, &self.presentation);
         if rows.is_empty() {
             self.ensure_blank_line();
             return;
@@ -5401,7 +5406,7 @@ struct TableRow {
 fn table_rows(
     container: &Container,
     style: TextStyle,
-    theme: MarkdownTheme,
+    theme: &MarkdownTheme,
     presentation: &Rc<MarkdownPresentation>,
 ) -> Vec<TableRow> {
     let mut rows = Vec::new();
@@ -5412,7 +5417,7 @@ fn table_rows(
 fn collect_table_rows(
     container: &Container,
     style: TextStyle,
-    theme: MarkdownTheme,
+    theme: &MarkdownTheme,
     presentation: &Rc<MarkdownPresentation>,
     in_header: bool,
     rows: &mut Vec<TableRow>,
@@ -5440,7 +5445,7 @@ fn collect_table_rows(
 fn lines_for_table_cell(
     container: &Container,
     style: TextStyle,
-    theme: MarkdownTheme,
+    theme: &MarkdownTheme,
     presentation: &Rc<MarkdownPresentation>,
 ) -> Vec<Vec<Span>> {
     let mut renderer = TerminalMarkdownRenderer::new(
@@ -5587,7 +5592,7 @@ fn strip_alert_marker(rows: &mut Vec<Line>, kind: BlockQuoteKind) {
 fn apply_code_block_syntax_highlighting(
     language: &str,
     code_rows: &mut [Line],
-    theme: MarkdownTheme,
+    theme: &MarkdownTheme,
     syntax: Option<SyntaxPalette>,
 ) {
     let highlighter = syntax.map_or_else(SyntaxHighlighter::new, SyntaxHighlighter::with_palette);
@@ -5629,7 +5634,7 @@ const fn is_block_container(container: &Container) -> bool {
     )
 }
 
-fn semantic_markdown_style(container: &Container, theme: MarkdownTheme) -> Option<Style> {
+fn semantic_markdown_style(container: &Container, theme: &MarkdownTheme) -> Option<Style> {
     if container.classes.iter().any(|class| class == "inline-code") {
         Some(theme.inline_code)
     } else if container

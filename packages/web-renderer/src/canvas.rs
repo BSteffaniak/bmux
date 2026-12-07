@@ -4,7 +4,7 @@ use std::rc::Rc;
 use bmux_tui::{
     geometry::Rect,
     image::{ImagePayload, ImagePixelFormat},
-    style::{Color, Modifier},
+    style::{Color, Modifier, UnderlineKind},
 };
 use js_sys::{Array, Uint8Array};
 use wasm_bindgen::{Clamped, JsCast, JsValue, prelude::wasm_bindgen};
@@ -140,8 +140,17 @@ impl CanvasBackend {
                     1.0
                 });
                 context.fill_text(&cell.symbol, x, y + self.baseline)?;
-                if modifiers.contains(Modifier::UNDERLINE) {
+                if let Some(kind) = modifiers.underline_kind() {
+                    // Styled underlines are drawn as single ones (double as two), in the
+                    // underline color when one is set.
+                    if let Some(underline) = cell.style.underline_color {
+                        context.set_fill_style_str(&color(underline, true));
+                    }
                     context.fill_rect(x, y + self.cell_height - 2.0, width, 1.0);
+                    if kind == UnderlineKind::Double {
+                        context.fill_rect(x, y + self.cell_height - 4.0, width, 1.0);
+                    }
+                    context.set_fill_style_str(&fg);
                 }
                 if modifiers.contains(Modifier::CROSSED_OUT) {
                     context.fill_rect(x, y + self.cell_height * 0.5, width, 1.0);

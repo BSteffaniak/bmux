@@ -1930,6 +1930,24 @@ struct CellStyle {
     inverse: bool,
     strike: bool,
     hidden: bool,
+    /// How `underline` is drawn.
+    underline_kind: bmux_tui::style::UnderlineKind,
+    /// The underline's own color; the default underlines in the foreground's.
+    underline_color: CellColor,
+}
+
+const fn grid_underline_kind(
+    style: bmux_terminal_grid::UnderlineStyle,
+) -> bmux_tui::style::UnderlineKind {
+    use bmux_terminal_grid::UnderlineStyle;
+    use bmux_tui::style::UnderlineKind;
+    match style {
+        UnderlineStyle::Single => UnderlineKind::Single,
+        UnderlineStyle::Double => UnderlineKind::Double,
+        UnderlineStyle::Curly => UnderlineKind::Curly,
+        UnderlineStyle::Dotted => UnderlineKind::Dotted,
+        UnderlineStyle::Dashed => UnderlineKind::Dashed,
+    }
 }
 
 const fn grid_cell_style(style: GridStyle) -> CellStyle {
@@ -1943,6 +1961,8 @@ const fn grid_cell_style(style: GridStyle) -> CellStyle {
         inverse: style.inverse,
         strike: style.strike,
         hidden: style.hidden,
+        underline_kind: grid_underline_kind(style.underline_style),
+        underline_color: grid_color_to_cell_color(style.underline_color),
     }
 }
 
@@ -1973,6 +1993,8 @@ const fn render_style_to_cell_style(style: RenderStyle) -> CellStyle {
         inverse: style.reverse,
         strike: style.strikethrough,
         hidden: style.hidden,
+        underline_kind: bmux_tui::style::UnderlineKind::Single,
+        underline_color: CellColor::Default,
     }
 }
 
@@ -2341,10 +2363,17 @@ fn cell_style_to_tui(value: CellStyle) -> bmux_tui::style::Style {
             modifiers = modifiers.union(flag);
         }
     }
-    Style::new()
+    if value.underline {
+        modifiers = modifiers.with_underline(Some(value.underline_kind));
+    }
+    let style = Style::new()
         .fg(color(value.fg))
         .bg(color(value.bg))
-        .add_modifier(modifiers)
+        .add_modifier(modifiers);
+    match value.underline_color {
+        CellColor::Default => style,
+        underline_color => style.underline_color(color(underline_color)),
+    }
 }
 
 fn before_content_row_cells(
