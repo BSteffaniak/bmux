@@ -59,7 +59,11 @@ def run(command, transcript, timeout, keybind):
                         if not ready:
                             ready = True
                             if keybind:
-                                os.write(master, b'\x01t')
+                                # A bound prefix action that always paints:
+                                # `ctrl+a %` splits the pane. (An unbound key
+                                # paints nothing, so waiting for its paint only
+                                # passed when an unrelated repaint came late.)
+                                os.write(master, b'\x01%')
                                 opened = True
                                 continue
                         elif opened:
