@@ -32,7 +32,6 @@ switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]
 bmux_test_support = { workspace = true }
-tokio             = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [features]
 default = []

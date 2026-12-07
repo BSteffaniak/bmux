@@ -6004,7 +6004,6 @@ dependencies = [
  "switchy_log",
  "switchy_p2p",
  "switchy_uuid",
- "tokio",
 ]
 
 [[package]]
