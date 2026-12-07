@@ -1,0 +1,106 @@
+name: Android
+
+# The Android app (apps/android) over the Rust mobile core, built and tested in the
+# same `nix develop .#android` shell developers use (scripts/android.sh enters it).
+
+on:
+  push:
+    branches: ["master"]
+    paths:
+      - ".github/workflows/android.yml"
+      - "apps/android/**"
+      - "packages/**"
+      - "plugins/**"
+      - "scripts/android.sh"
+      - "flake.nix"
+      - "flake.lock"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "!**/*.md"
+  pull_request:
+    branches: ["master"]
+    paths:
+      - ".github/workflows/android.yml"
+      - "apps/android/**"
+      - "packages/mobile-*/**"
+      - "scripts/android.sh"
+      - "flake.nix"
+      - "flake.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app:
+    name: Build and test the Android app
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The SDK, NDK, emulator and Rust toolchain together take more room than the
+      # runner leaves free.
+      - name: Free disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      # Hardware acceleration for the emulator.
+      - name: Enable KVM
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Lint the mobile core for Android
+        shell: bash
+        run: |
+          nix develop .#android --command cargo ndk -t arm64-v8a -P 29 clippy \
+            -p bmux_mobile_ffi -p bmux_mobile_core -- -D warnings
+
+      - name: Mobile core tests
+        shell: bash
+        run: nix develop .#android --command cargo nextest run -p bmux_mobile_core -p bmux_mobile_ffi
+
+      - name: Start the emulator
+        shell: bash
+        run: scripts/android.sh start
+
+      - name: Install the app
+        shell: bash
+        run: scripts/android.sh install
+
+      - name: Instrumented tests
+        shell: bash
+        run: scripts/android.sh test
+
+      - name: A phone build (arm64, optimized core)
+        shell: bash
+        run: |
+          scripts/android.sh gradle -Pbmux.android.abis=arm64-v8a -Pbmux.android.cargoRelease=true \
+            generateUniffiKotlinBindings :app:assembleDebug
+          ls -la apps/android/app/build/outputs/apk/debug/
+
+      - name: The app's log, on failure
+        if: failure()
+        shell: bash
+        run: scripts/android.sh logcat --all 2>/dev/null | tail -300 || true
+
+      - name: Stop the emulator
+        if: always()
+        shell: bash
+        run: scripts/android.sh stop || true

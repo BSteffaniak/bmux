@@ -211,6 +211,15 @@ panic    = "abort"
 inherits  = "release-lto-no-panic"
 opt-level = "z"
 
+# The Android app's native core (`scripts/android.sh share`, release app builds):
+# whole-program optimization for size, keeping unwinding (UniFFI turns panics
+# into exceptions).
+[profile.mobile]
+codegen-units = 1
+inherits      = "release"
+lto           = "fat"
+opt-level     = "s"
+
 [profile.fast]
 inherits  = "dev"
 opt-level = 0

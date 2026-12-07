@@ -16,7 +16,9 @@ bmux_client = { workspace = true }
 # The full attach client (reducer, plugin UI, retained presentation) as bterm
 # embeds it, with its plugins linked in: a phone cannot load plugin libraries
 # from a user directory. Leaves out the presenter (its Mermaid engine does not
-# build for Android yet) and the feedback plugin's embedded agent.
+# build for Android yet), the feedback plugin's embedded agent, and plugins that
+# only serve CLI commands or a host (recording, playbook, performance, snapshot,
+# application resurrection, ports, broadcast).
 bmux_cli = { workspace = true, features = [
     "bundled-plugin-clients",
     "bundled-plugin-clipboard",
@@ -26,15 +28,10 @@ bmux_cli = { workspace = true, features = [
     "bundled-plugin-contexts",
     "bundled-plugin-control-catalog",
     "bundled-plugin-pane-runtime",
-    "bundled-plugin-ports",
-    "bundled-plugin-performance",
     "bundled-plugin-permissions",
     "bundled-plugin-cli",
     "bundled-plugin-prompted-actions",
-    "bundled-plugin-recording",
     "bundled-plugin-sessions",
-    "bundled-plugin-application-resurrection",
-    "bundled-plugin-snapshot",
     "bundled-plugin-sidebar",
     "bundled-plugin-agents",
     "bundled-plugin-tab-bar",
@@ -42,8 +39,6 @@ bmux_cli = { workspace = true, features = [
     "bundled-plugin-windows",
     "bundled-plugin-workspaces",
     "bundled-plugin-decoration",
-    "bundled-plugin-playbook",
-    "bundled-plugin-broadcast",
     "bundled-plugin-finder",
     "bundled-visual-adapters",
     "bracketed-paste",

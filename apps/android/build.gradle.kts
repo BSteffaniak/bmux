@@ -135,8 +135,11 @@ val buildAndroidFfiLibs = tasks.register("buildAndroidFfiLibs") {
 
         // -Pbmux.android.cargoRelease=true builds the core optimized, as a phone
         // install wants it (a debug core is several times larger and slower).
-        val cargoProfileArgs =
-            if ((findProperty("bmux.android.cargoRelease") as String?) == "true") listOf("--release") else emptyList()
+        // Release app builds always get the optimized core.
+        val cargoRelease = (findProperty("bmux.android.cargoRelease") as String?) == "true" ||
+            gradle.startParameter.taskNames.any { it.contains("Release") }
+        // The `mobile` profile (workspace Cargo.toml): fat LTO, optimized for size.
+        val cargoProfileArgs = if (cargoRelease) listOf("--profile", "mobile") else emptyList()
         for (target in abis) {
             runChecked(
                 command = listOf(

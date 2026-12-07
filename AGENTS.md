@@ -290,6 +290,9 @@ the default shell and never a system or Android Studio SDK; see
 - Drive it: `tap --text T` / `tap --id ID` / `tap X Y`, `type TEXT`, `key BACK`,
   `wait --text T [--gone]`
 - `scripts/android.sh stop` when finished
+- The user's own phone: `phone pair IP:PORT CODE` (once) and `phone connect IP:PORT`
+  from its Wireless debugging screen, then `ANDROID_DEVICE=phone scripts/android.sh
+  install` (or `ui`, `screenshot`, `screen-text`, ...) drives it instead
 
 If a change touches `apps/android/**` or `packages/mobile-ffi/**`, run:
 

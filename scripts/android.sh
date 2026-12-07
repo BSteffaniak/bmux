@@ -16,9 +16,18 @@
 #   scripts/android.sh logcat [--all] [--clear]   app's log lines and crashes (all with --all)
 #   scripts/android.sh test [GRADLE_ARGS...]      instrumented tests on the emulator
 #   scripts/android.sh gradle ARGS...             ./gradlew in apps/android, with the ABI
-#   scripts/android.sh share [ABI] | share stop   build a phone APK (default arm64-v8a,
+#   scripts/android.sh share [--release] [ABI] | share stop
+#                                                 build a phone APK (default arm64-v8a,
 #                                                 optimized core), serve it on this
-#                                                 machine's LAN and print a QR code
+#                                                 machine's LAN and print a QR code;
+#                                                 --release signs it with the keystore
+#   scripts/android.sh phone pair IP:PORT CODE | phone connect IP:PORT | phone disconnect
+#                                                 your phone over wireless debugging;
+#                                                 then ANDROID_DEVICE=phone before any
+#                                                 command (install, ui, screen-text, ...)
+#                                                 drives it instead of the emulator
+#   scripts/android.sh keystore                   make the local release signing key
+#                                                 (once; prints where it lives)
 #   scripts/android.sh host start [--lan]|stop    an isolated bmux host on this machine
 #                                                 (sessions: main), reachable from the
 #                                                 emulator at 10.0.2.2, relay off; with
@@ -48,17 +57,54 @@ API_LEVEL="36"
 SYSTEM_IMAGE="system-images;android-$API_LEVEL;google_apis;$BMUX_ANDROID_ABI"
 PORT="${ANDROID_EMULATOR_PORT:-5580}"
 export ANDROID_SERIAL="emulator-$PORT"
+# ANDROID_DEVICE=phone points every command at the phone `phone connect` reached.
+PHONE_FILE="$STATE_DIR/phone"
+GRADLE_EXTRA=()
+if [[ "${ANDROID_DEVICE:-emulator}" == phone ]]; then
+  [[ -s "$PHONE_FILE" ]] || { echo "error: no phone; run '$0 phone connect ADDRESS' first" >&2; exit 1; }
+  ANDROID_SERIAL="$(cat "$PHONE_FILE")"
+  BMUX_ANDROID_ABI="$(adb -s "$ANDROID_SERIAL" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')"
+  [[ -n "$BMUX_ANDROID_ABI" ]] || { echo "error: phone $ANDROID_SERIAL is not reachable; run '$0 phone connect' again" >&2; exit 1; }
+  # A debug core is several times larger and slower; phones get the optimized one.
+  GRADLE_EXTRA=(-Pbmux.android.cargoRelease=true)
+fi
 PACKAGE="io.bmux.android"
 ACTIVITY="$PACKAGE/.MainActivity"
 
 usage() {
-  sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
 die() {
   echo "error: $*" >&2
   exit 1
+}
+
+# Your own phone over wireless debugging (Developer options > Wireless debugging, same
+# Wi-Fi): `pair` once with the code it shows, then `connect` to the address it shows.
+phone() {
+  case "${1:-}" in
+    pair)
+      [[ $# -eq 3 ]] || die "usage: $0 phone pair IP:PAIRING_PORT CODE"
+      adb pair "$2" "$3"
+      ;;
+    connect)
+      [[ $# -eq 2 ]] || die "usage: $0 phone connect IP:PORT"
+      local out
+      out="$(adb connect "$2" 2>&1)"
+      echo "$out"
+      [[ "$out" == *"connected to"* ]] || die "could not connect to $2"
+      mkdir -p "$STATE_DIR"
+      echo "$2" >"$PHONE_FILE"
+      echo "ANDROID_DEVICE=phone $0 <command> now drives $(adb -s "$2" shell getprop ro.product.model | tr -d '\r')"
+      ;;
+    disconnect)
+      [[ -s "$PHONE_FILE" ]] && adb disconnect "$(cat "$PHONE_FILE")" || true
+      rm -f "$PHONE_FILE"
+      ;;
+    *) die "usage: $0 phone pair IP:PORT CODE | connect IP:PORT | disconnect" ;;
+  esac
 }
 
 booted() {
@@ -70,7 +116,7 @@ require_device() {
 }
 
 gradle() {
-  (cd "$APP_DIR" && ./gradlew --console=plain "-Pbmux.android.abis=$BMUX_ANDROID_ABI" "$@")
+  (cd "$APP_DIR" && ./gradlew --console=plain "-Pbmux.android.abis=$BMUX_ANDROID_ABI" ${GRADLE_EXTRA[@]+"${GRADLE_EXTRA[@]}"} "$@")
 }
 
 start() {
@@ -383,6 +429,29 @@ logcat() {
 SHARE_DIR="$STATE_DIR/share"
 SHARE_PORT="${ANDROID_SHARE_PORT:-8000}"
 
+# The release signing key: outside the repository, readable only by you.
+KEYSTORE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/bmux/android"
+KEYSTORE="$KEYSTORE_DIR/release.jks"
+KEYSTORE_PASSWORD="$KEYSTORE_DIR/release.password"
+
+keystore() {
+  if [[ -f "$KEYSTORE" ]]; then
+    echo "release keystore: $KEYSTORE (password in $KEYSTORE_PASSWORD)"
+    return
+  fi
+  mkdir -p "$KEYSTORE_DIR"
+  chmod 700 "$KEYSTORE_DIR"
+  (umask 077 && head -c 24 /dev/urandom | base64 | tr -d '/+=' >"$KEYSTORE_PASSWORD")
+  local password
+  password="$(cat "$KEYSTORE_PASSWORD")"
+  keytool -genkeypair -keystore "$KEYSTORE" -storetype PKCS12 -alias bmux \
+    -keyalg EC -groupname secp256r1 -validity 10000 -dname "CN=bmux" \
+    -storepass "$password" -keypass "$password" >/dev/null
+  chmod 600 "$KEYSTORE"
+  echo "release keystore: $KEYSTORE (password in $KEYSTORE_PASSWORD)"
+  echo "Back both up: apps signed with this key can only be updated by builds signed with it."
+}
+
 # This machine's address on the network a phone shares with it.
 lan_ip() {
   ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'
@@ -395,11 +464,25 @@ share() {
     echo "stopped serving the APK"
     return
   fi
+  local release=0
+  if [[ "${1:-}" == --release ]]; then
+    release=1
+    shift
+  fi
   local abi="${1:-arm64-v8a}"
-  (cd "$APP_DIR" && ./gradlew --console=plain "-Pbmux.android.abis=$abi" \
-    -Pbmux.android.cargoRelease=true generateUniffiKotlinBindings :app:assembleDebug)
   mkdir -p "$SHARE_DIR"
-  cp "$APP_DIR/app/build/outputs/apk/debug/app-debug.apk" "$SHARE_DIR/bmux.apk"
+  if [[ "$release" == 1 ]]; then
+    [[ -f "$KEYSTORE" ]] || die "no release keystore at $KEYSTORE; run '$0 keystore' first"
+    (cd "$APP_DIR" && BMUX_ANDROID_KEYSTORE="$KEYSTORE" \
+      BMUX_ANDROID_KEYSTORE_PASSWORD="$(cat "$KEYSTORE_PASSWORD")" \
+      ./gradlew --console=plain "-Pbmux.android.abis=$abi" \
+      generateUniffiKotlinBindings :app:assembleRelease)
+    cp "$APP_DIR/app/build/outputs/apk/release/app-release.apk" "$SHARE_DIR/bmux.apk"
+  else
+    (cd "$APP_DIR" && ./gradlew --console=plain "-Pbmux.android.abis=$abi" \
+      -Pbmux.android.cargoRelease=true generateUniffiKotlinBindings :app:assembleDebug)
+    cp "$APP_DIR/app/build/outputs/apk/debug/app-debug.apk" "$SHARE_DIR/bmux.apk"
+  fi
   if [[ ! -f "$SHARE_DIR/server.pid" ]] || ! kill -0 "$(cat "$SHARE_DIR/server.pid")" 2>/dev/null; then
     nohup python3 -m http.server "$SHARE_PORT" --bind 0.0.0.0 --directory "$SHARE_DIR" \
       >"$SHARE_DIR/server.log" 2>&1 &
@@ -635,5 +718,7 @@ case "${1:-}" in
   gradle) shift; gradle "$@" ;;
   host) shift; host "$@" ;;
   share) shift; share "$@" ;;
+  keystore) keystore ;;
+  phone) shift; phone "$@" ;;
   *) usage ;;
 esac

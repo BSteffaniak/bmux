@@ -20,6 +20,27 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Release signing comes from Gradle properties or the environment, never the
+    // repository: bmux.android.keystore / BMUX_ANDROID_KEYSTORE (a keystore file),
+    // bmux.android.keystorePassword / BMUX_ANDROID_KEYSTORE_PASSWORD,
+    // bmux.android.keyAlias / BMUX_ANDROID_KEY_ALIAS and bmux.android.keyPassword /
+    // BMUX_ANDROID_KEY_PASSWORD (defaults to the keystore's). `scripts/android.sh
+    // keystore` makes a local one. Without them a release build is left unsigned.
+    fun signingSetting(property: String, env: String): String? =
+        (findProperty(property) as String?)?.takeIf { it.isNotBlank() }
+            ?: System.getenv(env)?.takeIf { it.isNotBlank() }
+    val releaseKeystore = signingSetting("bmux.android.keystore", "BMUX_ANDROID_KEYSTORE")
+    val releaseSigning = releaseKeystore?.let { path ->
+        val storePassword = signingSetting("bmux.android.keystorePassword", "BMUX_ANDROID_KEYSTORE_PASSWORD")
+            ?: throw GradleException("bmux.android.keystore is set but its password is not")
+        signingConfigs.create("release") {
+            storeFile = file(path)
+            this.storePassword = storePassword
+            keyAlias = signingSetting("bmux.android.keyAlias", "BMUX_ANDROID_KEY_ALIAS") ?: "bmux"
+            keyPassword = signingSetting("bmux.android.keyPassword", "BMUX_ANDROID_KEY_PASSWORD") ?: storePassword
+        }
+    }
+
     buildTypes {
         debug {
             buildConfigField("boolean", "ALPHA_TELEMETRY_ENABLED", "true")
@@ -35,6 +56,7 @@ android {
 
         release {
             isMinifyEnabled = false
+            releaseSigning?.let { signingConfig = it }
             buildConfigField("boolean", "ALPHA_TELEMETRY_ENABLED", "false")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

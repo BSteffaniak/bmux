@@ -87,6 +87,32 @@ from the browser when Android asks). Then scan the pairing QR code that
 phrases and approve on the host. The download port (8000 by default,
 `ANDROID_SHARE_PORT`) must be open in the machine's firewall.
 
+That APK is debug-signed with this machine's debug key, so later `share` builds
+install over it. For a release build, make a signing key once and share with
+`--release`:
+
+```sh
+scripts/android.sh keystore          # ~/.config/bmux/android/release.jks and its password
+scripts/android.sh share --release
+```
+
+Back the keystore up: Android only updates an app with a build signed by the
+same key. Switching a phone between debug and release builds means uninstalling
+first, which forgets its paired hosts. Gradle reads the key from
+`bmux.android.keystore` and `bmux.android.keystorePassword` (or
+`BMUX_ANDROID_KEYSTORE` and `BMUX_ANDROID_KEYSTORE_PASSWORD`); without them a
+release build is unsigned.
+
+To drive the phone from this machine as the emulator is driven, turn on
+Developer options > Wireless debugging on it and:
+
+```sh
+scripts/android.sh phone pair 192.168.1.20:37000 123456   # "Pair device with pairing code"
+scripts/android.sh phone connect 192.168.1.20:41000       # the address on that screen
+ANDROID_DEVICE=phone scripts/android.sh install           # optimized core for the phone
+ANDROID_DEVICE=phone scripts/android.sh screen-text
+```
+
 ## Gradle tasks
 
 Run these inside `nix develop .#android`, from `apps/android`:
@@ -98,7 +124,9 @@ Run these inside `nix develop .#android`, from `apps/android`:
   `libbmux_mobile_ffi.so` into `generated/jniLibs` for the ABIs in
   `-Pbmux.android.abis=...` (default `arm64-v8a`; the script passes the
   emulator's), next to the NDK's `libc++_shared.so`, which C++ in the
-  dependency tree needs.
+  dependency tree needs. Release app builds, and debug builds with
+  `-Pbmux.android.cargoRelease=true`, use Cargo's `mobile` profile (fat LTO,
+  optimized for size).
 - `./gradlew packageInternalAlpha` builds the alpha APK.
 - `./gradlew collectAlphaLogs` writes the `BmuxAlpha` logcat lines to
   `logs/alpha/bmux-alpha-<timestamp>.log`.
