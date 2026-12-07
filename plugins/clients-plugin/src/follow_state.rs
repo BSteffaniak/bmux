@@ -39,9 +39,52 @@ pub struct FollowState {
     pub attach_detach_allowed: BTreeMap<ClientId, bool>,
     /// Clients whose terminal reported losing focus and has not regained it.
     pub unfocused_terminals: BTreeSet<ClientId>,
+    /// Selected-target changes not yet handed to the selection reconciler,
+    /// in the order they were made.
+    changes: Vec<SelectionChange>,
+}
+
+/// A client's selected context and session.
+pub type Target = (Option<Uuid>, Option<SessionId>);
+
+/// One change of a connected client's selected target. The clients plugin
+/// applies each to the plugins that own the selection's effects (the
+/// client's current context, its session membership), in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionChange {
+    pub client: ClientId,
+    pub previous: Target,
+    pub next: Target,
 }
 
 impl FollowState {
+    /// The target recorded for `client` (reservations aside).
+    fn stored_target(&self, client: ClientId) -> Target {
+        (
+            self.selected_contexts.get(&client).copied().flatten(),
+            self.selected_sessions.get(&client).copied().flatten(),
+        )
+    }
+
+    /// Record `client`'s new target, noting the change for the reconciler.
+    pub(crate) fn store_target(&mut self, client: ClientId, next: Target) {
+        let previous = self.stored_target(client);
+        self.selected_contexts.insert(client, next.0);
+        self.selected_sessions.insert(client, next.1);
+        if previous != next {
+            self.changes.push(SelectionChange {
+                client,
+                previous,
+                next,
+            });
+        }
+    }
+
+    /// The selected-target changes made since last taken, in order.
+    pub fn take_changes(&mut self) -> Vec<SelectionChange> {
+        std::mem::take(&mut self.changes)
+    }
+
     /// Mark a client as connected with no initial selection.
     pub fn connect_client(&mut self, client_id: ClientId) {
         self.connected_clients.insert(client_id);
@@ -107,8 +150,7 @@ impl FollowState {
                 return;
             };
             *revision = next_revision;
-            self.selected_contexts.insert(client_id, context_id);
-            self.selected_sessions.insert(client_id, session_id);
+            self.store_target(client_id, (context_id, session_id));
         }
     }
 

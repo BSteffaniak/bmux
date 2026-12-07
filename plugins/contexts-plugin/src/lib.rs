@@ -39,10 +39,12 @@ use bmux_contexts_plugin_api::contexts_state::{
 };
 use bmux_contexts_plugin_api::{
     contexts_activation_v1, contexts_bindings_v1, contexts_client_selection_v1,
-    contexts_creation_order_v1, contexts_spawn_v1, contexts_visits_v1,
+    contexts_creation_order_v1, contexts_selection_record_v1, contexts_spawn_v1,
+    contexts_visits_v1,
 };
 use bmux_plugin::{EventBus, PluginStateRegistry};
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connections;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{
     PluginEventKind, ServiceKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
@@ -515,18 +517,56 @@ impl Plugin for ContextsPlugin {
             .provide::<dyn contexts_commands::v1::ContextsCommands>()
             .provide::<dyn contexts_activation_v1::v1::ContextsActivationV1>()
             .provide::<dyn contexts_client_selection_v1::v1::ContextsClientSelectionV1>()
+            .provide::<dyn contexts_selection_record_v1::v1::ContextsSelectionRecordV1>()
             .provide::<dyn contexts_bindings_v1::v1::ContextsBindingsV1>()
             .provide::<dyn contexts_spawn_v1::v1::ContextsSpawnV1>()
             // The snapshot plugin saves and restores this state through its
             // participant point, in either packaging mode.
             .extend::<participant::Point>(participant::Data {
                 participants: vec![CONTEXTS_STATEFUL_ID.as_str().to_owned()],
+            })
+            // A client whose connection ended loses its selection, in
+            // either packaging mode.
+            .extend::<connections::Point>(connections::Data {
+                connected: false,
+                disconnected: true,
+                attachments: false,
             });
     }
 
     // Activation only registers state and channels; nothing to await.
     fn activate(&self, cx: &mut Activation) -> impl Future<Output = author::Result<()>> + Send {
         std::future::ready(self.activate_with(&cx.native_with_capabilities()))
+    }
+}
+
+// The behaviors are async by signature; dropping a selection is a
+// synchronous state change.
+#[allow(clippy::unused_async_trait_impl)]
+impl connections::Behavior for ContextsPlugin {
+    async fn connected(
+        &self,
+        _cx: &Call,
+        _client: ::switchy_uuid::Uuid,
+        _principal: ::switchy_uuid::Uuid,
+    ) -> author::Result<()> {
+        Ok(())
+    }
+
+    async fn disconnected(&self, _cx: &Call, client: ::switchy_uuid::Uuid) -> author::Result<()> {
+        if let Some(handle) = self
+            .events()
+            .states
+            .get::<ContextStateHandle>()
+            .and_then(|handle| handle.read().ok().map(|handle| handle.clone()))
+        {
+            handle.0.disconnect_client(ClientId(client));
+        }
+        Ok(())
+    }
+
+    async fn attached(&self, _cx: &Call, _client: ::switchy_uuid::Uuid) -> author::Result<bool> {
+        Ok(false)
     }
 }
 
@@ -770,6 +810,24 @@ impl contexts_client_selection_v1::v1::ContextsClientSelectionV1 for ContextsPlu
             &self.events(),
             ClientId(client_id),
         )))
+    }
+}
+
+impl contexts_selection_record_v1::v1::ContextsSelectionRecordV1 for ContextsPlugin {
+    /// Silent: the client already shows the target, so nothing is
+    /// announced, and it is no new visit.
+    fn record_for_client(
+        &self,
+        _cx: &Call,
+        client_id: Uuid,
+        context_id: Uuid,
+    ) -> impl Future<Output = author::Result<bool>> + Send {
+        let recorded = self.events().local_state().is_ok_and(|state| {
+            state
+                .write()
+                .is_ok_and(|mut state| state.record_selection(ClientId(client_id), context_id))
+        });
+        std::future::ready(Ok(recorded))
     }
 }
 

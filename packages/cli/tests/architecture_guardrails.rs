@@ -707,14 +707,14 @@ fn follow_state_is_owned_by_clients_plugin() {
         );
     }
 
-    // Server must reach follow-state through the domain-agnostic
-    // `FollowStateHandle` from `bmux_client_state`, not through the
-    // concrete plugin-owned type. Core must not depend on the plugin
-    // impl crate.
+    // Server never reaches follow state, not even through the neutral
+    // `FollowStateHandle`: plugins learn of connections through
+    // `bmux.host.connections/v1`. Core must not depend on the plugin impl
+    // crate.
     assert!(
-        server_source.contains("FollowStateHandle"),
-        "packages/server/src/lib.rs must reach follow state through \
-         `bmux_client_state::FollowStateHandle`",
+        !server_source.contains("FollowStateHandle"),
+        "packages/server/src/lib.rs must not reach follow state; \
+         connection starts and ends reach plugins through `bmux.host.connections/v1`",
     );
 
     // Clients plugin impl crate hosts the canonical `FollowState` type.
@@ -760,14 +760,14 @@ fn context_state_is_owned_by_contexts_plugin() {
         );
     }
 
-    // Server must reach context-state through the domain-agnostic
-    // `ContextStateHandle` from `bmux_context_state`, not through the
-    // concrete plugin-owned type. Core must not depend on the plugin
-    // impl crate.
+    // Server never reaches context state, not even through the neutral
+    // `ContextStateHandle`: plugins learn of connections through
+    // `bmux.host.connections/v1`. Core must not depend on the plugin impl
+    // crate.
     assert!(
-        server_source.contains("ContextStateHandle"),
-        "packages/server/src/lib.rs must reach context state through \
-         `bmux_context_state::ContextStateHandle`",
+        !server_source.contains("ContextStateHandle"),
+        "packages/server/src/lib.rs must not reach context state; \
+         connection starts and ends reach plugins through `bmux.host.connections/v1`",
     );
 
     // Contexts plugin impl crate hosts the canonical `ContextState` type.
@@ -826,14 +826,14 @@ fn session_manager_is_owned_by_sessions_plugin() {
         );
     }
 
-    // Server must reach session-manager state through the
-    // domain-agnostic `SessionManagerHandle` from `bmux_session_state`,
-    // not through the concrete plugin-owned type. Core must not depend
-    // on the plugin impl crate.
+    // Server never reaches session-manager state, not even through the
+    // neutral `SessionManagerHandle`: plugins learn of connections through
+    // `bmux.host.connections/v1`. Core must not depend on the plugin impl
+    // crate.
     assert!(
-        server_source.contains("SessionManagerHandle"),
-        "packages/server/src/lib.rs must reach session-manager state \
-         through `bmux_session_state::SessionManagerHandle`",
+        !server_source.contains("SessionManagerHandle"),
+        "packages/server/src/lib.rs must not reach session-manager state; \
+         connection starts and ends reach plugins through `bmux.host.connections/v1`",
     );
 
     // Sessions plugin impl crate hosts the canonical `SessionManager` type.

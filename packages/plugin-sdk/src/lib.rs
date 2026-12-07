@@ -105,7 +105,8 @@ pub mod cli_bridge {
 ///
 /// `bmux.host.lifecycle/v1` contributions run at host startup and shutdown;
 /// `bmux.host.remote-access/v1` is consulted for requests on admitted
-/// streams.
+/// streams; `bmux.host.connections/v1` contributions run as client
+/// connections start and end.
 // Generated code: extension points without services leave the generated
 // contract helpers trivial, and their unit-returning behaviors bind `()`.
 #[allow(

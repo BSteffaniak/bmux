@@ -26,11 +26,8 @@ switchy_async = { workspace = true, features = [
 # Internal bmux packages
 bmux_attach_image_protocol = { workspace = true }
 bmux_attach_token_state    = { workspace = true }
-bmux_client_state          = { workspace = true }
 bmux_config                = { workspace = true }
-bmux_context_state         = { workspace = true }
 bmux_ipc                   = { workspace = true }
-bmux_pane_runtime_state    = { workspace = true }
 bmux_perf_telemetry        = { workspace = true }
 bmux_performance_state     = { workspace = true }
 bmux_plugin                = { workspace = true }
@@ -39,7 +36,6 @@ bmux_plugin_sdk            = { workspace = true }
 bmux_recording_protocol    = { workspace = true }
 bmux_recording_runtime     = { workspace = true }
 bmux_session_models        = { workspace = true, features = ["serde"] }
-bmux_session_state         = { workspace = true }
 
 # External dependencies
 bmux_codec   = { workspace = true }
@@ -51,7 +47,7 @@ switchy_uuid = { workspace = true, features = ["native"] }
 
 [dev-dependencies]
 bmux_test_tmp = { workspace = true }
-switchy_fs = { workspace = true, features = ["std"] }
+switchy_fs    = { workspace = true, features = ["std"] }
 
 
 [features]
@@ -68,15 +64,11 @@ fail-on-warnings = [
     "bmux_plugin/fail-on-warnings",
     "bmux_session_models/fail-on-warnings",
     "bmux_attach_token_state/fail-on-warnings",
-    "bmux_client_state/fail-on-warnings",
-    "bmux_context_state/fail-on-warnings",
-    "bmux_pane_runtime_state/fail-on-warnings",
     "bmux_perf_telemetry/fail-on-warnings",
     "bmux_performance_state/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
     "bmux_recording_protocol/fail-on-warnings",
     "bmux_recording_runtime/fail-on-warnings",
-    "bmux_session_state/fail-on-warnings",
 ]
 
 # IPC compression support

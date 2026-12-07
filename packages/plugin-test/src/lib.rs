@@ -181,7 +181,8 @@ fn lifecycle(
 }
 
 impl TestHost {
-    /// An empty host in `mode`, declaring the host lifecycle point.
+    /// An empty host in `mode`, declaring the host lifecycle and
+    /// connections points.
     ///
     /// # Panics
     /// Never in practice: a fresh host declares the point once.
@@ -202,6 +203,8 @@ impl TestHost {
         let extensions = Arc::new(ExtensionPoints::new());
         bmux_plugin::host_lifecycle::declare(&extensions)
             .expect("a fresh host declares the lifecycle point once");
+        bmux_plugin::host_connections::declare(&extensions)
+            .expect("a fresh host declares the connections point once");
         Self {
             mode,
             runtime: PluginRuntimeScopeId::new(),
@@ -337,6 +340,35 @@ impl TestHost {
     /// `E` is not declared.
     pub fn extensions<E: ExtensionPoint>(&self) -> Result<ExtensionSet<E>> {
         self.extensions.set::<E>().map_err(Into::into)
+    }
+
+    /// Tell the loaded plugins `client` connected, bound to `principal`, as
+    /// a server does once a connection's handshake completes
+    /// (`bmux.host.connections/v1`).
+    ///
+    /// # Errors
+    /// The connections point is not declared.
+    pub async fn connect(
+        &self,
+        client: switchy_uuid::Uuid,
+        principal: switchy_uuid::Uuid,
+    ) -> Result<()> {
+        bmux_plugin::host_connections::Connections::new(&self.extensions)?
+            .connected(client, principal)
+            .await;
+        Ok(())
+    }
+
+    /// Tell the loaded plugins `client`'s connection ended, as a server
+    /// does.
+    ///
+    /// # Errors
+    /// The connections point is not declared.
+    pub async fn disconnect(&self, client: switchy_uuid::Uuid) -> Result<()> {
+        bmux_plugin::host_connections::Connections::new(&self.extensions)?
+            .disconnected(client)
+            .await;
+        Ok(())
     }
 
     /// The host's directories (configuration, runtime, state), as every

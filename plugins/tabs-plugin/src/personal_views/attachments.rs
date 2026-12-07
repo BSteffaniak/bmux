@@ -1143,7 +1143,7 @@ impl Attachments {
     /// Before a deleted tab is pruned from the views: move every attachment
     /// that showed it to its neighbour in its own view, or leave it with no
     /// selection when that arrangement has no other live tab. An attachment
-    /// already on another tab of its view stays there. Returns what failed.
+    /// whose binding shows another tab stays there. Returns what failed.
     pub async fn reconcile_deleted<C: Host>(&self, env: &Env<'_, C>, deleted: Uuid) -> Vec<String> {
         let bindings: Vec<(Uuid, Binding)> = match self.bindings.lock() {
             Ok(bindings) => bindings
@@ -1196,20 +1196,10 @@ impl Attachments {
                 });
                 continue;
             }
+            // The binding says the attachment showed the deleted tab. Whatever
+            // replacement the contexts plugin chose when it removed the tab
+            // knows nothing of this view, so the view's neighbour wins.
             if binding.selected_member != Some(member) {
-                continue;
-            }
-            let current = env.host.selected_context(client).await;
-            let arranged_live = |tab: Uuid| {
-                contexts.iter().any(|context| context.id == tab)
-                    && view.workspaces.iter().any(|arrangement| {
-                        arrangement
-                            .members
-                            .iter()
-                            .any(|member| member.context_id == tab)
-                    })
-            };
-            if current.is_some_and(|tab| tab != deleted && arranged_live(tab)) {
                 continue;
             }
             let order = arrangement_order(&view, workspace).unwrap_or_default();

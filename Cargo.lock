@@ -4918,7 +4918,6 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_client_state",
  "bmux_clients_plugin_api",
- "bmux_context_state",
  "bmux_contexts_plugin_api",
  "bmux_ipc",
  "bmux_permissions_plugin_api",
@@ -4927,12 +4926,12 @@ dependencies = [
  "bmux_plugin_sdk",
  "bmux_plugin_test",
  "bmux_session_models",
- "bmux_session_state",
  "bmux_sessions_plugin_api",
  "bmux_snapshot_plugin_api",
  "bmux_snapshot_runtime",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_log",
  "switchy_uuid",
 ]
 
@@ -6545,13 +6544,10 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_attach_token_state",
- "bmux_client_state",
  "bmux_codec",
  "bmux_config",
- "bmux_context_state",
  "bmux_error",
  "bmux_ipc",
- "bmux_pane_runtime_state",
  "bmux_perf_telemetry",
  "bmux_performance_state",
  "bmux_plugin",
@@ -6560,7 +6556,6 @@ dependencies = [
  "bmux_recording_protocol",
  "bmux_recording_runtime",
  "bmux_session_models",
- "bmux_session_state",
  "bmux_test_tmp",
  "serde",
  "serde_json",

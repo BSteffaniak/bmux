@@ -6,9 +6,7 @@
 
 use bmux_attach_image_protocol::CompressionId;
 use bmux_attach_token_state::{AttachGrant, AttachTokenValidationError};
-use bmux_client_state::FollowStateHandle;
 use bmux_config::{BmuxConfig, ConfigPaths};
-use bmux_context_state::{ContextSelector, ContextStateHandle};
 use bmux_error::{Context, Result};
 use bmux_ipc::transport::{ErasedIpcStream, IpcTransportError, LocalIpcListener};
 use bmux_ipc::{
@@ -27,7 +25,6 @@ use bmux_plugin_sdk::RouteAccess;
 use bmux_plugin_sdk::{WireEventSink, WireEventSinkError};
 use bmux_recording_protocol::{RecordingEventKind, RecordingRollingStartOptions};
 use bmux_session_models::{ClientId, SessionId};
-use bmux_session_state::SessionManagerHandle;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -251,6 +248,9 @@ struct ServerState {
     /// The authorizers of requests on admitted streams
     /// (`bmux.host.remote-access/v1`).
     remote_access: bmux_plugin::host_remote_access::RemoteAccess,
+    /// What plugins do as client connections start and end
+    /// (`bmux.host.connections/v1`).
+    connections: bmux_plugin::host_connections::Connections,
     attach_tokens: Arc<Mutex<AttachTokenManager>>,
     performance_settings: PerformanceSettingsStore,
     operation_lock: AsyncMutex<()>,
@@ -761,22 +761,14 @@ impl ServiceInvokeContext {
         {
             bmux_error::bail!("invalid stream provenance");
         }
-        // Selection state is owned by the clients-plugin's FollowState now;
-        // plugins that need the caller's selected session should query it
-        // through the FollowStateHandle rather than relying on
-        // per-invocation locals. We pass an empty selection local here —
-        // any handler that still reads it falls back to FollowState via
-        // sync_selected_target_from_follow_state.
         if let Some(response) = self.execute_attributed_service_request(&request).await {
             return Ok(response);
         }
-        let mut selected_session: Option<SessionId> = None;
-        handle_request(
+        dispatch_request(
             &self.state,
             &self.shutdown_tx,
             self.client_id,
             self.client_principal_id,
-            &mut selected_session,
             request,
         )
         .await
@@ -1530,97 +1522,6 @@ fn epoch_millis_now() -> u64 {
     now.as_millis() as u64
 }
 
-// `FollowState` / `FollowEntry` / `FollowTargetUpdate` are owned by the
-// clients plugin. Server reaches follow-state through the
-// domain-agnostic `FollowStateHandle` registered by the clients
-// plugin's `activate` (or a no-op fallback registered by the server
-// at startup when the plugin is absent). The helper below looks up
-// the handle from the host's plugin state registry.
-fn follow_handle(registry: &bmux_plugin::PluginStateRegistry) -> FollowStateHandle {
-    registry
-        .get::<FollowStateHandle>()
-        .and_then(|arc| arc.read().ok().map(|guard| guard.clone()))
-        .unwrap_or_else(FollowStateHandle::noop)
-}
-
-fn context_handle(registry: &bmux_plugin::PluginStateRegistry) -> ContextStateHandle {
-    registry
-        .get::<ContextStateHandle>()
-        .and_then(|arc| arc.read().ok().map(|guard| guard.clone()))
-        .unwrap_or_else(ContextStateHandle::noop)
-}
-
-fn session_handle(registry: &bmux_plugin::PluginStateRegistry) -> SessionManagerHandle {
-    registry
-        .get::<SessionManagerHandle>()
-        .and_then(|arc| arc.read().ok().map(|guard| guard.clone()))
-        .unwrap_or_else(SessionManagerHandle::noop)
-}
-
-/// Look up the pane-runtime manager handle from the plugin state
-/// registry. Returns the noop manager when the pane-runtime plugin
-/// isn't loaded or its handle isn't registered yet.
-fn session_runtime_handle(
-    registry: &bmux_plugin::PluginStateRegistry,
-) -> bmux_pane_runtime_state::SessionRuntimeManagerHandle {
-    registry
-        .get::<bmux_pane_runtime_state::SessionRuntimeManagerHandle>()
-        .and_then(|arc| arc.read().ok().map(|guard| guard.clone()))
-        .unwrap_or_else(bmux_pane_runtime_state::SessionRuntimeManagerHandle::noop)
-}
-
-// `ContextState` / `RuntimeContext` are owned by the contexts plugin.
-// The types live in
-// `bmux_contexts_plugin::context_state`; the runtime handle is
-// registered into the host's plugin state registry by
-// `bmux_contexts_plugin::ContextsPlugin::activate`. Server code
-// accesses the shared handle through `ServerState::context_state`,
-// which is an `Arc<RwLock<ContextState>>` obtained from the plugin
-// state registry.
-
-fn current_context_session_for_client(
-    state: &Arc<ServerState>,
-    client_id: ClientId,
-) -> Option<SessionId> {
-    let _ = state;
-    context_handle(&state.plugin_states)
-        .0
-        .current_session_for_client(client_id)
-}
-
-/// Register a no-op `FollowStateHandle` in the plugin state registry
-/// **only if** one hasn't already been registered. The clients plugin
-/// typically registers its real adapter during `activate` (which
-/// happens before server construction), so this fallback only fires
-/// in tests or headless scenarios where the plugin is absent.
-fn register_noop_follow_state_handle(registry: &bmux_plugin::PluginStateRegistry) {
-    if registry.get::<FollowStateHandle>().is_some() {
-        return;
-    }
-    let handle = Arc::new(std::sync::RwLock::new(FollowStateHandle::noop()));
-    registry.register::<FollowStateHandle>(&handle);
-}
-
-/// Register a no-op `ContextStateHandle` in the plugin state registry
-/// only if the contexts plugin hasn't already registered its adapter.
-fn register_noop_context_state_handle(registry: &bmux_plugin::PluginStateRegistry) {
-    if registry.get::<ContextStateHandle>().is_some() {
-        return;
-    }
-    let handle = Arc::new(std::sync::RwLock::new(ContextStateHandle::noop()));
-    registry.register::<ContextStateHandle>(&handle);
-}
-
-/// Register a no-op `SessionManagerHandle` in the plugin state registry
-/// only if the sessions plugin hasn't already registered its adapter.
-fn register_noop_session_manager_handle(registry: &bmux_plugin::PluginStateRegistry) {
-    if registry.get::<SessionManagerHandle>().is_some() {
-        return;
-    }
-    let handle = Arc::new(std::sync::RwLock::new(SessionManagerHandle::noop()));
-    registry.register::<SessionManagerHandle>(&handle);
-}
-
 /// The server's performance capture settings, from the static config. The
 /// event-push rate limiter reads them; plugins change them through the
 /// port [`BmuxServer::host_port_binder`] offers.
@@ -1792,13 +1693,6 @@ impl BmuxServer {
         let plugin_states = Arc::new(bmux_plugin::PluginStateRegistry::new());
         let performance_settings = performance_settings_store(&config);
 
-        // Register a no-op FollowStateHandle so server's handle
-        // lookups always succeed. The clients plugin overwrites this
-        // during `activate`.
-        register_noop_follow_state_handle(&plugin_states);
-        register_noop_context_state_handle(&plugin_states);
-        register_noop_session_manager_handle(&plugin_states);
-
         let (event_broadcast_tx, _) =
             switchy_async::sync::broadcast::channel::<Event>(EVENT_PUSH_CHANNEL_CAPACITY);
 
@@ -1809,6 +1703,10 @@ impl BmuxServer {
             .expect("a fresh extension point set declares remote access once");
         let remote_access = bmux_plugin::host_remote_access::RemoteAccess::new(&extension_points)
             .expect("remote access was just declared");
+        bmux_plugin::host_connections::declare(&extension_points)
+            .expect("a fresh extension point set declares connections once");
+        let connections = bmux_plugin::host_connections::Connections::new(&extension_points)
+            .expect("connections were just declared");
         let stream_provenance = bmux_plugin::stream_admission::StreamProvenanceRegistry::default();
         let client_principals: Arc<Mutex<BTreeMap<ClientId, Uuid>>> =
             Arc::new(Mutex::new(BTreeMap::new()));
@@ -1846,6 +1744,7 @@ impl BmuxServer {
                 plugin_events: Arc::new(bmux_plugin::EventBus::new()),
                 extension_points,
                 remote_access,
+                connections,
                 client_principals,
                 server_control_principal_id,
                 handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
@@ -3319,8 +3218,6 @@ async fn handle_connection(
 ) -> Result<()> {
     let client_id = ClientId::new();
     let client_principal_id: Uuid;
-    let selected_session: ConnectionSelection = Arc::new(Mutex::new(None));
-    let mut attached_stream_session: Option<SessionId> = None;
     let supports_service_contract_v2: bool;
     let negotiated_frame_codec: Option<
         std::sync::Arc<dyn bmux_ipc::compression::CompressionCodec>,
@@ -3410,9 +3307,6 @@ async fn handle_connection(
     let _provenance = state
         .stream_provenance
         .record(client_id.0, admitted.clone())?;
-    follow_handle(&state.plugin_states)
-        .0
-        .connect_client(client_id);
     {
         let mut principals = state
             .client_principals
@@ -3420,6 +3314,11 @@ async fn handle_connection(
             .map_err(|_| bmux_error::err!("client principal map lock poisoned"))?;
         principals.insert(client_id, client_principal_id);
     }
+    // Plugins learn of the connection before it runs any request.
+    state
+        .connections
+        .connected(client_id.0, client_principal_id)
+        .await;
 
     // Register only after the handshake has authenticated this connection.
     let retained_registration = state.retained_wire_events.register(client_id.0)?;
@@ -3566,29 +3465,10 @@ async fn handle_connection(
             break;
         }
         let ordering = request.ordering();
-        // The selected session is connection state, synced from the follow
-        // state before each request (the sync also selects the followed
-        // context). It must never run while an ordered request (which may
-        // change the selection itself) runs: ordered and exclusive requests
-        // sync when they start, after the requests before them; concurrent
-        // ones sync here, and only while no ordered request is running.
-        // Otherwise they skip it, reading the selection as it stands.
-        let selection = match ordering {
-            bmux_ipc::RequestOrdering::Ordered | bmux_ipc::RequestOrdering::Exclusive => {
-                Some(Arc::clone(&selected_session))
-            }
-            bmux_ipc::RequestOrdering::Concurrent => {
-                if lanes.ordered_idle() {
-                    sync_shared_connection_selection(&state, client_id, &selected_session)?;
-                }
-                None
-            }
-        };
         let job = request_server.clone().serve(ReceivedRequest {
             request_id: envelope.request_id,
             request,
             deadline,
-            selection,
             read_timing: request_read_timing,
             decode_us: request_decode_us,
         });
@@ -3849,17 +3729,7 @@ async fn handle_connection(
     }
     finish_writer(writer_task, std::time::Duration::from_secs(5)).await;
 
-    let mut selected_session = selected_session
-        .lock()
-        .map(|selected| *selected)
-        .unwrap_or_default();
-    detach_client_state_on_disconnect(
-        &state,
-        client_id,
-        &mut selected_session,
-        &mut attached_stream_session,
-    );
-    disconnect_follow_state(&state, client_id);
+    state.connections.disconnected(client_id.0).await;
     {
         let mut principals = state
             .client_principals
@@ -3890,20 +3760,6 @@ struct ConnectionLanes {
 impl ConnectionLanes {
     fn has_room(&self) -> bool {
         self.in_flight.len() < MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION
-    }
-
-    /// Whether no ordered request is running or queued.
-    fn ordered_idle(&mut self) -> bool {
-        match &mut self.ordered_tail {
-            None => true,
-            Some(tail) => {
-                let finished = matches!(tail.try_recv(), Err(oneshot::error::TryRecvError::Closed));
-                if finished {
-                    self.ordered_tail = None;
-                }
-                finished
-            }
-        }
     }
 
     fn spawn_ordered(&mut self, job: impl Future<Output = Result<()>> + Send + 'static) {
@@ -3970,9 +3826,6 @@ struct ReceivedRequest {
     request: Request,
     /// When the client stops waiting for the reply, if it said.
     deadline: Option<Instant>,
-    /// For ordered and exclusive requests, the connection selection to sync
-    /// when the request starts.
-    selection: Option<ConnectionSelection>,
     read_timing: bmux_ipc::transport::IpcReadTiming,
     decode_us: u128,
 }
@@ -3998,7 +3851,6 @@ impl RequestServer {
             request_id,
             request,
             deadline,
-            selection,
             read_timing,
             decode_us,
         } = received;
@@ -4024,9 +3876,6 @@ impl RequestServer {
                 ),
             })
         } else {
-            if let Some(selection) = &selection {
-                sync_shared_connection_selection(&self.state, client_id, selection)?;
-            }
             request_scope::RequestScope::root(deadline)
                 .run(dispatch_request(
                     &self.state,
@@ -4206,15 +4055,13 @@ async fn select_device_seal_broker_client(state: &Arc<ServerState>) -> Option<Cl
             )
         })
         .collect::<BTreeSet<_>>();
-    let snapshot = follow_handle(&state.plugin_states).0.snapshot();
-    let selected =
-        snapshot
-            .attached_stream_sessions
-            .into_iter()
-            .find_map(|(client_id, session_id)| {
-                (session_id.is_some() && event_push_clients.contains(&client_id))
-                    .then_some(client_id)
-            });
+    let mut selected = None;
+    for client in event_push_clients.iter().copied() {
+        if state.connections.attached(client.0).await {
+            selected = Some(client);
+            break;
+        }
+    }
     if selected.is_none() {
         warn!(
             active_event_push_clients = event_push_clients.len(),
@@ -4383,104 +4230,7 @@ fn unsubscribe_events(state: &Arc<ServerState>, client_id: ClientId) -> Result<(
     Ok(())
 }
 
-#[allow(clippy::unnecessary_wraps)]
-fn sync_selected_target_from_follow_state(
-    state: &Arc<ServerState>,
-    client_id: ClientId,
-    selected_session: &mut Option<SessionId>,
-) -> Result<()> {
-    let follow_selected = follow_handle(&state.plugin_states)
-        .0
-        .selected_target(client_id);
-
-    if let Some((follow_selected_context, follow_selected_session)) = follow_selected {
-        if let Some(context_id) = follow_selected_context {
-            let _ = context_handle(&state.plugin_states)
-                .0
-                .select_for_client(client_id, &ContextSelector::ById(context_id));
-        }
-
-        *selected_session = follow_selected_session
-            .or_else(|| current_context_session_for_client(state, client_id));
-    }
-    Ok(())
-}
-
-#[allow(clippy::unnecessary_wraps)]
-fn reconcile_selected_session_membership(
-    state: &Arc<ServerState>,
-    client_id: ClientId,
-    previous: Option<SessionId>,
-    next: Option<SessionId>,
-) -> Result<()> {
-    if previous == next {
-        return Ok(());
-    }
-
-    let manager = session_handle(&state.plugin_states);
-
-    if let Some(previous_session) = previous {
-        manager.0.remove_client(previous_session, &client_id);
-    }
-
-    if let Some(next_session) = next {
-        manager.0.add_client(next_session, client_id);
-    }
-
-    Ok(())
-}
-
-fn disconnect_follow_state(state: &ServerState, client_id: ClientId) {
-    let _ = follow_handle(&state.plugin_states)
-        .0
-        .disconnect_client(client_id);
-}
-
-/// Bring a connection's selected session in step with the follow state (see
-/// `sync_selected_target_from_follow_state`) and move its session membership
-/// with it.
-fn sync_connection_selection(
-    state: &Arc<ServerState>,
-    client_id: ClientId,
-    selected_session: &mut Option<SessionId>,
-) -> Result<()> {
-    let previous_selected_session = *selected_session;
-    sync_selected_target_from_follow_state(state, client_id, selected_session)?;
-    reconcile_selected_session_membership(
-        state,
-        client_id,
-        previous_selected_session,
-        *selected_session,
-    )
-}
-
-/// The selected session of one connection, shared by the requests it runs.
-type ConnectionSelection = Arc<Mutex<Option<SessionId>>>;
-
-fn sync_shared_connection_selection(
-    state: &Arc<ServerState>,
-    client_id: ClientId,
-    selection: &ConnectionSelection,
-) -> Result<()> {
-    let mut selected = selection
-        .lock()
-        .map_err(|_| bmux_error::err!("connection selection lock poisoned"))?;
-    sync_connection_selection(state, client_id, &mut selected)
-}
-
-async fn handle_request(
-    state: &Arc<ServerState>,
-    shutdown_tx: &watch::Sender<bool>,
-    client_id: ClientId,
-    client_principal_id: Uuid,
-    selected_session: &mut Option<SessionId>,
-    request: Request,
-) -> Result<Response> {
-    sync_connection_selection(state, client_id, selected_session)?;
-    dispatch_request(state, shutdown_tx, client_id, client_principal_id, request).await
-}
-
-/// Run one request whose connection selection is already in step.
+/// Run one request.
 #[allow(clippy::too_many_lines)]
 async fn dispatch_request(
     state: &Arc<ServerState>,
@@ -5225,36 +4975,6 @@ const fn response_payload_kind_name(payload: &ResponsePayload) -> &'static str {
     }
 }
 
-fn detach_client_state_on_disconnect(
-    state: &Arc<ServerState>,
-    client_id: ClientId,
-    selected_session: &mut Option<SessionId>,
-    attached_stream_session: &mut Option<SessionId>,
-) {
-    let previous_selected = selected_session.take();
-    let previous_stream = attached_stream_session.take();
-
-    context_handle(&state.plugin_states)
-        .0
-        .disconnect_client(client_id);
-
-    if previous_selected.is_none() && previous_stream.is_none() {
-        return;
-    }
-
-    if let Some(session_id) = previous_selected {
-        session_handle(&state.plugin_states)
-            .0
-            .remove_client(session_id, &client_id);
-    }
-
-    if let Some(stream_session_id) = previous_stream {
-        session_runtime_handle(&state.plugin_states)
-            .0
-            .end_attach(stream_session_id, client_id);
-    }
-}
-
 fn parse_request(envelope: &Envelope) -> Result<Request> {
     if envelope.kind != EnvelopeKind::Request {
         bmux_error::bail!("expected request envelope kind")
@@ -5621,6 +5341,133 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    /// Records each `bmux.host.connections/v1` call the server makes.
+    #[cfg(unix)]
+    struct ConnectionRecorder(Arc<Mutex<Vec<String>>>);
+
+    #[cfg(unix)]
+    impl bmux_plugin::ExtensionInvoker for ConnectionRecorder {
+        fn invoke(
+            &self,
+            _: &str,
+            payload: Vec<u8>,
+        ) -> bmux_plugin_sdk::definition::PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>>
+        {
+            use bmux_plugin_sdk::host_points::extension_points::connections_v1 as point;
+            let request: point::Request =
+                bmux_plugin_sdk::decode_service_message(&payload).unwrap();
+            let (line, reply) = match request {
+                point::Request::Connected { client, principal } => (
+                    format!("connected:{client}:{principal}"),
+                    bmux_plugin_sdk::encode_service_message(&()),
+                ),
+                point::Request::Disconnected { client } => (
+                    format!("disconnected:{client}"),
+                    bmux_plugin_sdk::encode_service_message(&()),
+                ),
+                point::Request::Attached { client } => (
+                    format!("attached:{client}"),
+                    bmux_plugin_sdk::encode_service_message(&false),
+                ),
+            };
+            self.0.lock().unwrap().push(line);
+            Box::pin(async move { reply })
+        }
+    }
+
+    /// A connection's principal is the one its handshake bound: plugins
+    /// learn it once, a later `Hello` on the same connection is refused and
+    /// announces nothing, and the connection's end is announced once.
+    #[cfg(unix)]
+    #[switchy_async::test]
+    async fn a_connection_announces_one_principal_and_its_end() {
+        use bmux_plugin_sdk::host_points::extension_points::connections_v1 as point;
+        let path = private_socket_path();
+        let endpoint = IpcEndpoint::unix_socket(path.clone());
+        let server = BmuxServer::new(endpoint.clone());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        server
+            .extension_points()
+            .contribute(
+                "test.connections",
+                <point::Point as bmux_plugin_sdk::author::ExtensionPoint>::ID,
+                &bmux_plugin_sdk::encode_service_message(&point::Data {
+                    connected: true,
+                    disconnected: true,
+                    attachments: false,
+                })
+                .unwrap(),
+                Arc::new(ConnectionRecorder(Arc::clone(&calls))),
+            )
+            .unwrap();
+        let listener = LocalIpcListener::bind(&endpoint).unwrap();
+        let mut peer = LocalIpcStream::connect(&endpoint).await.unwrap();
+        let stream = listener.accept().await.unwrap();
+        let pool = Arc::new(switchy_async::sync::Semaphore::new(1));
+        let permit = Arc::new(ConnectionSlot::try_acquire(&pool).unwrap());
+        let task = switchy_async::task::spawn(handle_connection(
+            Arc::clone(&server.state),
+            server.shutdown_tx.clone(),
+            stream.into(),
+            None,
+            permit,
+        ));
+        let hello = |principal_id| Request::Hello {
+            contract: ProtocolContract::current(
+                CORE_PROTOCOL_CAPABILITIES
+                    .iter()
+                    .map(|value| (*value).to_string())
+                    .collect(),
+            ),
+            client_name: "connections-test".into(),
+            principal_id,
+        };
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        retained_transport_request(&mut peer, hello(first)).await;
+        let client = retained_transport_recipient(&server.state, first).await;
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [format!("connected:{client}:{first}")]
+        );
+
+        let envelope = Envelope::new(2, EnvelopeKind::Request, encode(&hello(second)).unwrap());
+        peer.send_envelope(&envelope).await.unwrap();
+        let response = peer.recv_envelope().await.unwrap();
+        assert!(matches!(
+            decode::<Response>(&response.payload).unwrap(),
+            Response::Err(ErrorResponse {
+                code: ErrorCode::InvalidRequest,
+                ..
+            })
+        ));
+        assert_eq!(
+            server
+                .state
+                .client_principals
+                .lock()
+                .unwrap()
+                .get(&ClientId(client)),
+            Some(&first)
+        );
+        assert_eq!(calls.lock().unwrap().len(), 1, "a refused hello announced");
+
+        drop(peer);
+        switchy_async::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the connection ends")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [
+                format!("connected:{client}:{first}"),
+                format!("disconnected:{client}")
+            ]
+        );
+        drop(listener);
+        remove_private_socket(&path).unwrap();
     }
 
     #[test]
@@ -6268,17 +6115,9 @@ mod tests {
             let state = Arc::clone(&server.state);
             let shutdown_tx = server.shutdown_tx.clone();
             async move {
-                let mut selected = None;
-                handle_request(
-                    &state,
-                    &shutdown_tx,
-                    client_id,
-                    Uuid::new_v4(),
-                    &mut selected,
-                    request,
-                )
-                .await
-                .unwrap()
+                dispatch_request(&state, &shutdown_tx, client_id, Uuid::new_v4(), request)
+                    .await
+                    .unwrap()
             }
         };
         let invoked = |caller: &str| {

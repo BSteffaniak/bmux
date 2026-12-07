@@ -73,3 +73,35 @@ extension-point remote-access version 1 {
         query authorize(subject: uuid, access: host-remote-access-types.route-access) -> bool;
     }
 }
+
+// ── Connections ──
+//
+// Work plugins do when a client connects to the host or its connection
+// ends.
+//
+// A host declares this extension point. Once a connection's handshake binds
+// it to a principal, the host awaits every contribution's `connected` (those
+// whose data asks for it) before serving the connection's first request;
+// when the connection ends, it awaits every contribution's `disconnected`.
+// Contributions run one after another, in plugin order. A failure is
+// reported and does not stop the others.
+extension-point connections version 1 {
+    data {
+        /// Call `connected` for each new connection.
+        connected: bool,
+        /// Call `disconnected` for each ended connection.
+        disconnected: bool,
+        /// Answer `attached`: this plugin records which clients show an
+        /// attach stream.
+        attachments: bool,
+    }
+    interface {
+        /// `client` connected; the host bound it to `principal`.
+        command connected(client: uuid, principal: uuid) -> unit;
+        /// `client`'s connection ended.
+        command disconnected(client: uuid) -> unit;
+        /// Whether `client` shows an attach stream. The host asks when it
+        /// picks a connection to show something on.
+        query attached(client: uuid) -> bool;
+    }
+}

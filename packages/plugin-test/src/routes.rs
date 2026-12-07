@@ -220,6 +220,15 @@ impl Routes {
         Ok(())
     }
 
+    /// Whether a loaded plugin or a fake serves `interface`.
+    pub fn serves(&self, interface: &str) -> bmux_plugin_sdk::Result<bool> {
+        Ok(self
+            .providers
+            .lock()
+            .map_err(|_| failure("routes poisoned"))?
+            .contains_key(interface))
+    }
+
     fn provider(&self, interface: &str) -> bmux_plugin_sdk::Result<Provider> {
         self.providers
             .lock()
@@ -490,6 +499,27 @@ impl HostServiceDispatch for Dispatch {
                     request.interface
                 )))
             })
+    }
+
+    /// A provider is present when a loaded plugin or a fake serves the
+    /// interface, as a server's selected registry answers.
+    fn selected_service_availability(
+        &self,
+        _: &bmux_plugin_runtime::InvocationScope,
+        key: bmux_plugin_sdk::typed_dispatch::ServiceAvailabilityKey,
+    ) -> PluginFuture<
+        'static,
+        bmux_plugin_sdk::Result<bmux_plugin_sdk::typed_dispatch::SelectedServiceAvailability>,
+    > {
+        use bmux_plugin_sdk::typed_dispatch::SelectedServiceAvailability;
+        let answer = self.routes.serves(&key.interface_id).map(|serves| {
+            if serves {
+                SelectedServiceAvailability::Present
+            } else {
+                SelectedServiceAvailability::Absent
+            }
+        });
+        Box::pin(async move { answer })
     }
 
     fn invoke_async(

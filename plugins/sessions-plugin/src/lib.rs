@@ -35,6 +35,7 @@ pub use session_manager::SessionManager;
 
 use bmux_plugin::{EventBus, PluginStateRegistry};
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connections;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{
     PluginEventKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
@@ -314,12 +315,48 @@ impl Plugin for SessionsPlugin {
             // participant point, in either packaging mode.
             .extend::<participant::Point>(participant::Data {
                 participants: vec![SESSIONS_STATEFUL_ID.as_str().to_owned()],
+            })
+            // A client whose connection ended leaves every session, in
+            // either packaging mode.
+            .extend::<connections::Point>(connections::Data {
+                connected: false,
+                disconnected: true,
+                attachments: false,
             });
     }
 
     // Activation only registers state and channels; nothing to await.
     fn activate(&self, cx: &mut Activation) -> impl Future<Output = author::Result<()>> + Send {
         std::future::ready(self.activate_with(&cx.native_with_capabilities()))
+    }
+}
+
+// The behaviors are async by signature; leaving the sessions is a
+// synchronous state change.
+#[allow(clippy::unused_async_trait_impl)]
+impl connections::Behavior for SessionsPlugin {
+    async fn connected(
+        &self,
+        _cx: &Call,
+        _client: ::switchy_uuid::Uuid,
+        _principal: ::switchy_uuid::Uuid,
+    ) -> author::Result<()> {
+        Ok(())
+    }
+
+    async fn disconnected(&self, _cx: &Call, client: ::switchy_uuid::Uuid) -> author::Result<()> {
+        let Some(state) = self.states().get::<SessionManager>() else {
+            return Ok(());
+        };
+        state
+            .write()
+            .map_err(|_| author::Error::failed("session manager lock poisoned"))?
+            .remove_client_everywhere(&ClientId(client));
+        Ok(())
+    }
+
+    async fn attached(&self, _cx: &Call, _client: ::switchy_uuid::Uuid) -> author::Result<bool> {
+        Ok(false)
     }
 }
 

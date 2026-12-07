@@ -315,6 +315,18 @@ impl ContextState {
         self.cleared_clients.remove(&client_id);
     }
 
+    /// Record that `client_id` shows context `id`, which it already
+    /// selected elsewhere: no visit and no recency, since nothing new was
+    /// shown. False when the client's selection is cleared or no such
+    /// context exists.
+    pub fn record_selection(&mut self, client_id: ClientId, id: Uuid) -> bool {
+        if self.selection_cleared(client_id) || !self.contexts.contains_key(&id) {
+            return false;
+        }
+        self.set_selection(client_id, id);
+        true
+    }
+
     /// Record `id` as the client's selection. Any selection ends an
     /// explicit clear.
     fn set_selection(&mut self, client_id: ClientId, id: Uuid) {

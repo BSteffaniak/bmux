@@ -177,6 +177,18 @@ interface contexts-client-selection-v1 {
         -> result<bool, contexts-commands.select-context-error>;
 }
 
+// A client's context kept in step with the target its clients plugin
+// selection holds, without announcing it: the client already shows that
+// target, so nothing retargets. Gated like `contexts-client-selection-v1`.
+@capability(CONTEXTS_CLIENT_SELECTION_V1)
+@access(manage)
+interface contexts-selection-record-v1 {
+    // Record `context-id` as `client-id`'s selection, as no new visit.
+    // False, and nothing recorded, while the client's selection is cleared
+    // or when no such context exists.
+    command record-for-client(client-id: uuid, context-id: uuid) -> bool;
+}
+
 // Which session each context runs, and which context each client selected:
 // what other plugins read of context state (in either packaging mode)
 // without calling back into a context mutation.
@@ -248,6 +260,7 @@ world contexts {
     provide contexts-commands;
     provide contexts-activation-v1;
     provide contexts-client-selection-v1;
+    provide contexts-selection-record-v1;
     provide contexts-bindings-v1;
     provide contexts-events capability bmux.contexts.read;
     provide contexts-selection-events capability bmux.contexts.read;

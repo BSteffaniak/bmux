@@ -1105,9 +1105,10 @@ async fn deletion_moves_attachments_that_showed_the_tab_within_their_own_views()
     fixture.refresh().await;
     fixture.sink.take();
 
-    // The tab is closed for everyone. The contexts authority already moved
-    // client 1 to another tab of its view (it stays); client 2 still names
-    // the deleted tab, client 3 lost its selection.
+    // The tab is closed for everyone. The contexts plugin already reselected
+    // client 1 to another tab, knowing nothing of its view: it still moves to
+    // its view's neighbour. Client 2 still names the deleted tab, client 3
+    // lost its selection.
     fixture.remove_tab(tab(2));
     fixture.host.select(client(1), tab(1));
     fixture.host.selected.lock().unwrap().remove(&client(3));
@@ -1118,7 +1119,11 @@ async fn deletion_moves_attachments_that_showed_the_tab_within_their_own_views()
     assert!(failures.is_empty(), "{failures:?}");
     assert_eq!(
         fixture.host.take_moved(),
-        [(client(2), Some(tab(3))), (client(3), Some(tab(1)))]
+        [
+            (client(1), Some(tab(3))),
+            (client(2), Some(tab(3))),
+            (client(3), Some(tab(1)))
+        ]
     );
 
     // A deletion that leaves an attachment's arrangement without live tabs
@@ -1132,7 +1137,10 @@ async fn deletion_moves_attachments_that_showed_the_tab_within_their_own_views()
         .reconcile_deleted(&fixture.env(&fixture.storage), tab(3))
         .await;
     assert!(failures.is_empty(), "{failures:?}");
-    assert_eq!(fixture.host.take_moved(), [(client(2), None)]);
+    assert_eq!(
+        fixture.host.take_moved(),
+        [(client(1), None), (client(2), None)]
+    );
 }
 
 /// The latest projection published to `client` in `published`.

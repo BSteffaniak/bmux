@@ -106,6 +106,14 @@ impl SessionManager {
             Err(bmux_error::err!("Session not found: {session_id}"))
         }
     }
+
+    /// Remove `client_id` from every session it is a member of (its
+    /// connection ended).
+    pub fn remove_client_everywhere(&mut self, client_id: &bmux_session_models::ClientId) {
+        for session in self.sessions.values_mut() {
+            session.remove_client(client_id);
+        }
+    }
 }
 
 #[cfg(test)]

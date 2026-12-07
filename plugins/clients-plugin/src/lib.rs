@@ -23,6 +23,7 @@ pub mod follow_state;
 mod identity;
 mod selection;
 pub use follow_state::FollowState;
+use follow_state::SelectionChange;
 
 use bmux_client_state::{
     ClientSummary as PrimitiveClientSummary, FollowEntry, FollowStateHandle, FollowStateReader,
@@ -39,16 +40,15 @@ use bmux_clients_plugin_api::clients_presence_state_v1::Presence;
 use bmux_clients_plugin_api::clients_selection_commands_v1;
 use bmux_clients_plugin_api::clients_selection_state_v1::{Selection, SelectionError};
 use bmux_clients_plugin_api::clients_state::{ClientQueryError, ClientSummary};
-use bmux_contexts_plugin_api::contexts_state::ContextSelector;
 use bmux_plugin::{EventBus, PluginStateRegistry, ServiceCaller};
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connections;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{
     PluginEventKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
     StatefulPluginResult, StatefulPluginSnapshot, TypedDispatchClient,
 };
 use bmux_session_models::{ClientId, SessionId};
-use bmux_session_state::SessionManagerHandle;
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use declaration::provides::{
     clients_attachment_commands_v1, clients_attachments_v1, clients_commands, clients_follow_v1,
@@ -91,6 +91,15 @@ struct ClientEvents {
     states: Arc<PluginStateRegistry>,
     /// The principals the host bound to its clients, when it offered them.
     principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
+    /// Applies selected-target changes in order, when the activation runs
+    /// tasks.
+    reconciler: Option<Reconciler>,
+    /// The activation's own host services, for reads of the selection's
+    /// owners (sessions, contexts) that must not join the caller's call
+    /// chain: an attach selects through contexts, sessions and the pane
+    /// runtime before it commits here, so those plugins are already on it.
+    /// Each answers from state it reads and releases before replying.
+    owners: Option<PluginHostServices>,
 }
 
 impl Default for ClientEvents {
@@ -105,7 +114,37 @@ impl ClientEvents {
             bus,
             states,
             principals: None,
+            reconciler: None,
+            owners: None,
         }
+    }
+
+    fn with_reconciler(mut self, reconciler: Option<Reconciler>) -> Self {
+        self.reconciler = reconciler;
+        self
+    }
+
+    fn with_owners(mut self, owners: Option<PluginHostServices>) -> Self {
+        self.owners = owners;
+        self
+    }
+
+    /// Hand the selected-target changes made under `state`'s write guard
+    /// to the reconciler, in the order they were made.
+    fn hand_off(&self, state: &mut FollowState) -> Pending {
+        Pending(
+            state
+                .take_changes()
+                .into_iter()
+                .map(|change| {
+                    let settle = self
+                        .reconciler
+                        .as_ref()
+                        .map_or(Settle::Inline, |reconciler| reconciler.queue(change));
+                    (change, settle)
+                })
+                .collect(),
+        )
     }
 
     fn with_principals(
@@ -123,15 +162,161 @@ impl ClientEvents {
     }
 }
 
+// ── Selection reconciler ─────────────────────────────────────────────
+//
+// A client's selected target has effects other plugins own: its current
+// context (contexts) and its session membership (sessions). Every change of
+// a selected target is handed, while the follow state's write guard is
+// still held, to one reconciler task, which applies them through their
+// owners' typed services in the order they were made. No lock is held while
+// it awaits them. A caller that must see its change applied awaits it
+// (`Pending::settled`); a synchronous caller leaves it to the task.
+
+/// One change waiting to be applied, and who learns that it was.
+struct ReconcileJob {
+    change: SelectionChange,
+    done: switchy_async::sync::oneshot::Sender<Result<(), String>>,
+}
+
+/// The queue of this activation's reconciler task.
+#[derive(Clone)]
+struct Reconciler {
+    jobs: switchy_async::sync::mpsc::UnboundedSender<ReconcileJob>,
+}
+
+impl Reconciler {
+    /// Start the reconciler task in `tasks`, applying changes through
+    /// `host`.
+    fn spawn(
+        tasks: &bmux_plugin_sdk::HostAsyncHandle,
+        host: PluginHostServices,
+    ) -> std::result::Result<Self, PluginCommandError> {
+        let (jobs, mut queue) = switchy_async::sync::mpsc::unbounded_channel::<ReconcileJob>();
+        tasks
+            .spawn_background(
+                "clients-selection-reconciler",
+                move |mut cancellation| async move {
+                    loop {
+                        let job = switchy_async::select! {
+                            () = cancellation.cancelled() => return Ok(()),
+                            job = queue.recv() => job,
+                        };
+                        let Some(job) = job else {
+                            return Ok(());
+                        };
+                        let result = apply_change(&host, job.change).await;
+                        let _ = job.done.send(result);
+                    }
+                },
+            )
+            .map_err(PluginCommandError::failed)?;
+        Ok(Self { jobs })
+    }
+
+    fn queue(&self, change: SelectionChange) -> Settle {
+        let (done, applied) = switchy_async::sync::oneshot::channel();
+        if self.jobs.send(ReconcileJob { change, done }).is_err() {
+            return Settle::Inline;
+        }
+        Settle::Queued(applied)
+    }
+}
+
+/// How one handed-off change is applied.
+enum Settle {
+    /// The reconciler task applies it; this learns when.
+    Queued(switchy_async::sync::oneshot::Receiver<Result<(), String>>),
+    /// No reconciler runs: whoever awaits it applies it.
+    Inline,
+}
+
+/// Changes handed off by one state transition, in order.
+#[must_use = "await `settled` when the caller must see the changes applied"]
+struct Pending(Vec<(SelectionChange, Settle)>);
+
+impl Pending {
+    /// Wait until each change was applied, with its outcome. Without a
+    /// reconciler the changes are applied here, in order, through `host`.
+    async fn settled_each(
+        self,
+        host: Option<&impl Host>,
+    ) -> Vec<(SelectionChange, Result<(), String>)> {
+        let mut outcomes = Vec::with_capacity(self.0.len());
+        for (change, settle) in self.0 {
+            let outcome = match settle {
+                Settle::Queued(applied) => applied
+                    .await
+                    .unwrap_or_else(|_| Err("the selection reconciler stopped".to_string())),
+                Settle::Inline => match host {
+                    Some(host) => apply_change(host, change).await,
+                    None => Err("no host to apply the selection through".to_string()),
+                },
+            };
+            outcomes.push((change, outcome));
+        }
+        outcomes
+    }
+
+    /// Wait until every change was applied; the first failure, if any.
+    async fn settled(self, host: Option<&impl Host>) -> Result<(), String> {
+        self.settled_each(host)
+            .await
+            .into_iter()
+            .find_map(|(_, outcome)| outcome.err())
+            .map_or(Ok(()), Err)
+    }
+}
+
+/// Apply one change: record the client's new context as its selection
+/// (silently: the client already shows that target) and move its session
+/// membership. Both are attempted; the first failure is reported. A client
+/// whose context selection was cleared keeps it cleared.
+async fn apply_change(host: &impl Host, change: SelectionChange) -> Result<(), String> {
+    let SelectionChange {
+        client,
+        previous,
+        next,
+    } = change;
+    let selected = match next.0 {
+        Some(context) if next.0 != previous.0 => record_context(host, client.0, context).await,
+        _ => Ok(()),
+    };
+    let moved = if previous.1 == next.1 {
+        Ok(())
+    } else {
+        reconcile_client_membership(
+            host,
+            client.0,
+            previous.1.map(|session| session.0),
+            next.1.map(|session| session.0),
+        )
+        .await
+    };
+    let outcome = selected.and(moved);
+    if let Err(error) = &outcome {
+        switchy_log::warn!(
+            client = %client.0,
+            %error,
+            "a client's selection change was not applied"
+        );
+    }
+    outcome
+}
+
 impl FollowStateAdapter {
     fn with_read<T>(&self, f: impl FnOnce(&FollowState) -> T, fallback: T) -> T {
         self.inner.read().map_or(fallback, |guard| f(&guard))
     }
 
+    /// Change the follow state; the selection changes it makes are handed
+    /// to the reconciler (this synchronous surface does not wait for them).
     fn with_write<T>(&self, f: impl FnOnce(&mut FollowState) -> T, fallback: T) -> T {
-        self.inner
-            .write()
-            .map_or(fallback, |mut guard| f(&mut guard))
+        self.inner.write().map_or(fallback, |mut guard| {
+            let value = f(&mut guard);
+            let _queued = self.events.hand_off(&mut guard);
+            drop(guard);
+            value
+        })
     }
 }
 
@@ -520,6 +705,13 @@ impl Plugin for ClientsPlugin {
             // participant point, in either packaging mode.
             .extend::<participant::Point>(participant::Data {
                 participants: vec![CLIENTS_STATEFUL_ID.as_str().to_owned()],
+            })
+            // The host tells it of every connection and its end, and asks it
+            // which clients show an attach stream, in either packaging mode.
+            .extend::<connections::Point>(connections::Data {
+                connected: true,
+                disconnected: true,
+                attachments: true,
             });
     }
 
@@ -528,13 +720,20 @@ impl Plugin for ClientsPlugin {
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
         let native = cx.native_with_capabilities();
+        // Selection changes are applied by one task, in order.
+        let reconciler = match (cx.tasks(), cx.host()) {
+            (Some(tasks), Ok(host)) => Some(Reconciler::spawn(tasks, host)?),
+            _ => None,
+        };
         *slot_mut(&self.events)? = ClientEvents::new(
             bmux_plugin::activation_event_bus(&native),
             bmux_plugin::activation_state_registry(&native),
         )
         .with_principals(
             bmux_plugin::connection_principals::PrincipalPort::for_activation(&native.capabilities),
-        );
+        )
+        .with_reconciler(reconciler)
+        .with_owners(cx.host().ok());
         let registry = Arc::clone(&self.events().states);
         // Register the follow-state handle on this activation's view of the
         // host registry; core server code and other plugins read it there.
@@ -590,6 +789,41 @@ impl Plugin for ClientsPlugin {
             }
         }
         Ok(())
+    }
+}
+
+impl ClientsPlugin {
+    /// This activation's follow state, as the adapter that announces what
+    /// a change does.
+    fn follow(&self) -> author::Result<FollowStateHandle> {
+        self.events()
+            .states
+            .get::<FollowStateHandle>()
+            .and_then(|handle| handle.read().ok().map(|handle| handle.clone()))
+            .ok_or_else(|| author::Error::unavailable("follow state is not active"))
+    }
+}
+
+// The behaviors are async by signature; each updates or reads the follow
+// state synchronously and awaits nothing.
+#[allow(clippy::unused_async_trait_impl)]
+impl connections::Behavior for ClientsPlugin {
+    async fn connected(&self, _cx: &Call, client: Uuid, _principal: Uuid) -> author::Result<()> {
+        self.follow()?.0.connect_client(ClientId(client));
+        Ok(())
+    }
+
+    async fn disconnected(&self, _cx: &Call, client: Uuid) -> author::Result<()> {
+        let _ = self.follow()?.0.disconnect_client(ClientId(client));
+        Ok(())
+    }
+
+    async fn attached(&self, _cx: &Call, client: Uuid) -> author::Result<bool> {
+        Ok(self
+            .follow()?
+            .0
+            .attached_stream_session(ClientId(client))
+            .is_some())
     }
 }
 
@@ -668,7 +902,6 @@ impl clients_commands::v1::ClientsCommands for ClientsPlugin {
         Ok(set_following_of(
             &self.events(),
             host,
-            caller,
             caller,
             &SetFollowingArgs {
                 target_client_id,
@@ -765,41 +998,44 @@ impl clients_attachments_v1::v1::ClientsAttachmentsV1 for ClientsPlugin {
 #[allow(clippy::unused_async_trait_impl)]
 impl clients_selection_state_v1::v1::ClientsSelectionStateV1 for ClientsPlugin {
     async fn current(&self, cx: &Call) -> author::Result<Result<Selection, SelectionError>> {
-        Ok(selection_operation(
-            &self.events(),
-            cx.caller_client_id(),
-            |state, client| state.selection(client),
-        ))
+        Ok(
+            selection_operation(&self.events(), cx.caller_client_id(), |state, client| {
+                state.selection(client)
+            })
+            .0,
+        )
     }
 }
 
 impl selection_commands::v1::ClientsSelectionCommandsV1 for ClientsPlugin {
-    // Async by signature; a synchronous state transition.
-    #[allow(clippy::unused_async_trait_impl)]
+    /// Recovery clears the selection; it returns once that is applied.
     async fn recover(
         &self,
         cx: &Call,
         expected_revision: u64,
     ) -> author::Result<Result<Selection, SelectionError>> {
-        Ok(selection_operation(
+        Ok(settled_selection_operation(
             &self.events(),
+            cx.host(),
             cx.caller_client_id(),
             |state, client| state.recover_selection(client, expected_revision),
-        ))
+        )
+        .await)
     }
 
-    // Async by signature; a synchronous state transition.
+    // Async by signature; a reservation changes no selected target.
     #[allow(clippy::unused_async_trait_impl)]
     async fn begin(
         &self,
         cx: &Call,
         expected_revision: u64,
     ) -> author::Result<Result<Selection, SelectionError>> {
-        Ok(selection_operation(
-            &self.events(),
-            cx.caller_client_id(),
-            |state, client| state.begin_selection(client, expected_revision),
-        ))
+        Ok(
+            selection_operation(&self.events(), cx.caller_client_id(), |state, client| {
+                state.begin_selection(client, expected_revision)
+            })
+            .0,
+        )
     }
 
     async fn commit(
@@ -922,44 +1158,27 @@ async fn commit_client_selection(
     let client_id = client.ok_or(SelectionError::NoCurrentClient)?;
     if let Some(session) = req.session_id {
         authorize_selection(events, host, client_id, req.context_id, session).await?;
-        let manager = events
-            .states
-            .get::<SessionManagerHandle>()
-            .ok_or(SelectionError::InvalidTarget)?;
-        if !manager
-            .read()
-            .map_err(|_| SelectionError::InvalidTarget)?
-            .0
-            .contains(SessionId(session))
+        if !session_exists(events, host, session)
+            .await
+            .map_err(|reason| SelectionError::Failed { reason })?
         {
             return Err(SelectionError::InvalidTarget);
         }
     }
     if let Some(context_id) = req.context_id {
-        // Read the published reader contract directly. Re-entering contexts
-        // service dispatch here can deadlock behind a waiting plugin writer.
-        let handle = events
-            .states
-            .get::<bmux_context_state::ContextStateHandle>()
-            .ok_or(SelectionError::InvalidTarget)?;
-        let handle = handle
-            .read()
-            .map_err(|_| SelectionError::InvalidTarget)?
-            .clone();
-        let context = handle
-            .0
-            .list()
-            .into_iter()
-            .find(|context| context.id == context_id)
-            .ok_or(SelectionError::InvalidTarget)?;
-        let context = bmux_contexts_plugin_api::contexts_state::ContextSummary {
-            id: context.id,
-            name: context.name,
-            attributes: context.attributes,
-        };
-        validate_selection_binding(context_id, req.session_id, &context)?;
+        // The context must run the committed session. Contexts answers from
+        // a read of its state it drops before replying; no clients lock is
+        // held while this waits.
+        let bound = context_session(events, host, context_id)
+            .await
+            .map_err(|reason| SelectionError::Failed { reason })?;
+        if req.session_id.is_none() || bound != req.session_id {
+            return Err(SelectionError::InvalidTarget);
+        }
     }
-    selection_operation(events, client, |state, client| {
+    // The committed target's context and session membership are applied
+    // before the commit returns.
+    settled_selection_operation(events, Some(host), client, |state, client| {
         state.commit_selection(
             client,
             req.expected_revision,
@@ -967,6 +1186,7 @@ async fn commit_client_selection(
             req.session_id,
         )
     })
+    .await
 }
 
 /// The invocation's host-authenticated origin. A synchronous host query, run
@@ -1050,42 +1270,57 @@ async fn authorize_selection(
     Ok(())
 }
 
-fn validate_selection_binding(
-    context_id: Uuid,
-    session_id: Option<Uuid>,
-    context: &bmux_contexts_plugin_api::contexts_state::ContextSummary,
-) -> Result<(), SelectionError> {
-    let binding = context
-        .attributes
-        .get("bmux.session_id")
-        .and_then(|value| Uuid::parse_str(value).ok());
-    if context.id != context_id || session_id.is_none() || binding != session_id {
-        return Err(SelectionError::InvalidTarget);
-    }
-    Ok(())
-}
-
+/// Run one selection transition for the calling client; the selection
+/// changes it made are handed to the reconciler.
 fn selection_operation(
     events: &ClientEvents,
     client: Option<Uuid>,
     operation: impl FnOnce(&mut FollowState, ClientId) -> Result<Selection, SelectionError>,
+) -> (Result<Selection, SelectionError>, Pending) {
+    let Some(client) = client.map(ClientId) else {
+        return (Err(SelectionError::NoCurrentClient), Pending(Vec::new()));
+    };
+    let Some(state) = events.states.get::<FollowState>() else {
+        return (
+            Err(SelectionError::Failed {
+                reason: "clients state unavailable".into(),
+            }),
+            Pending(Vec::new()),
+        );
+    };
+    let Ok(mut guard) = state.write() else {
+        return (
+            Err(SelectionError::Failed {
+                reason: "clients state poisoned".into(),
+            }),
+            Pending(Vec::new()),
+        );
+    };
+    let result = operation(&mut guard, client);
+    let pending = events.hand_off(&mut guard);
+    drop(guard);
+    (result, pending)
+}
+
+/// A selection transition whose changes the caller sees applied: it
+/// returns once the reconciler applied them. An unapplied change fails the
+/// transition, which still happened.
+async fn settled_selection_operation(
+    events: &ClientEvents,
+    host: Option<&impl Host>,
+    client: Option<Uuid>,
+    operation: impl FnOnce(&mut FollowState, ClientId) -> Result<Selection, SelectionError>,
 ) -> Result<Selection, SelectionError> {
-    let client = ClientId(client.ok_or(SelectionError::NoCurrentClient)?);
-    let state = events
-        .states
-        .get::<FollowState>()
-        .ok_or_else(|| SelectionError::Failed {
-            reason: "clients state unavailable".into(),
-        })?;
-    let mut guard = state.write().map_err(|_| SelectionError::Failed {
-        reason: "clients state poisoned".into(),
-    })?;
-    operation(&mut guard, client)
+    let (result, pending) = selection_operation(events, client, operation);
+    pending
+        .settled(host)
+        .await
+        .map_err(|reason| SelectionError::Failed { reason })?;
+    result
 }
 
 // ── Onward-call helpers ───────────────────────────────────────────────
 
-#[allow(clippy::too_many_lines)]
 async fn set_current_session_local(
     events: &ClientEvents,
     host: &impl Host,
@@ -1100,19 +1335,10 @@ async fn set_current_session_local(
     let self_client_id = ClientId(self_id);
     let next_session = SessionId(session_id);
 
-    let Some(sessions) = events.states.get::<SessionManagerHandle>() else {
-        return Err(SetCurrentSessionError::Denied {
-            reason: "sessions plugin state not registered".to_string(),
-        });
-    };
-    let known = sessions
-        .read()
-        .map_err(|_| SetCurrentSessionError::Denied {
-            reason: "sessions plugin state lock poisoned".to_string(),
-        })?
-        .0
-        .contains(next_session);
-    if !known {
+    if !session_exists(events, host, session_id)
+        .await
+        .map_err(|reason| SetCurrentSessionError::Denied { reason })?
+    {
         return Err(SetCurrentSessionError::NotFound);
     }
 
@@ -1122,7 +1348,7 @@ async fn set_current_session_local(
         });
     };
 
-    let (previous_session, follower_previous_sessions, reservation) = {
+    let reservation = {
         let mut follow_state =
             state_handle
                 .write()
@@ -1133,27 +1359,6 @@ async fn set_current_session_local(
         if !follow_state.connected_clients.contains(&self_client_id) {
             return Err(SetCurrentSessionError::NotFound);
         }
-
-        let previous_session = follow_state
-            .selected_sessions
-            .get(&self_client_id)
-            .copied()
-            .flatten();
-        let follower_previous_sessions = follow_state
-            .follows
-            .iter()
-            .filter(|(_, entry)| entry.leader_client_id == self_client_id && entry.global)
-            .map(|(follower_id, _)| {
-                (
-                    *follower_id,
-                    follow_state
-                        .selected_sessions
-                        .get(follower_id)
-                        .copied()
-                        .flatten(),
-                )
-            })
-            .collect::<Vec<_>>();
 
         let revision = follow_state
             .selection(self_client_id)
@@ -1167,20 +1372,10 @@ async fn set_current_session_local(
                 reason: format!("{error:?}"),
             })?;
         drop(follow_state);
-        (previous_session, follower_previous_sessions, reservation)
+        reservation
     };
 
-    if previous_session != Some(next_session) {
-        reconcile_client_membership(
-            host,
-            self_id,
-            previous_session.map(|s| s.0),
-            Some(session_id),
-        )
-        .await
-        .map_err(|reason| SetCurrentSessionError::Denied { reason })?;
-    }
-
+    // The commit moves the client's session membership before it returns.
     commit_client_selection(
         events,
         host,
@@ -1195,12 +1390,22 @@ async fn set_current_session_local(
     .map_err(|error| SetCurrentSessionError::Denied {
         reason: format!("selection commit failed; input suspended: {error:?}"),
     })?;
-    let follower_updates = state_handle
-        .write()
-        .map_err(|_| SetCurrentSessionError::Denied {
-            reason: "follow state lock poisoned".into(),
-        })?
-        .sync_followers_from_leader(self_client_id, None, Some(next_session));
+    let (follower_updates, followers_moved) = {
+        let mut follow_state =
+            state_handle
+                .write()
+                .map_err(|_| SetCurrentSessionError::Denied {
+                    reason: "follow state lock poisoned".into(),
+                })?;
+        let updates =
+            follow_state.sync_followers_from_leader(self_client_id, None, Some(next_session));
+        let moved = events.hand_off(&mut follow_state);
+        drop(follow_state);
+        (updates, moved)
+    };
+    // A follower that could not move is reported by the reconciler; the
+    // leader's own selection stands.
+    let _ = followers_moved.settled(Some(host)).await;
 
     events.emit(ClientEvent::SessionSelected {
         client_id: self_id,
@@ -1209,22 +1414,6 @@ async fn set_current_session_local(
 
     for update in follower_updates {
         if let Some(update_session) = update.session_id {
-            let previous = follower_previous_sessions
-                .iter()
-                .find_map(|(client_id, previous)| {
-                    (*client_id == update.follower_client_id).then_some(*previous)
-                })
-                .flatten();
-            if previous != Some(update_session) {
-                let _ = reconcile_client_membership(
-                    host,
-                    update.follower_client_id.0,
-                    previous.map(|s| s.0),
-                    Some(update_session.0),
-                )
-                .await;
-            }
-
             events.emit(ClientEvent::FollowTargetChanged {
                 follower_client_id: update.follower_client_id.0,
                 leader_client_id: update.leader_client_id.0,
@@ -1345,7 +1534,7 @@ async fn set_following_for(
     req: &SetFollowingArgs,
 ) -> Result<ClientAck, FollowForError> {
     let follower = resolve_follower(events, caller_client_id, follower)?;
-    set_following_of(events, host, caller_client_id, Some(follower), req)
+    set_following_of(events, host, Some(follower), req)
         .await
         .map_err(|error| match error {
             SetFollowingError::TargetNotFound => FollowForError::TargetNotFound,
@@ -1353,18 +1542,15 @@ async fn set_following_for(
         })
 }
 
-/// Set or stop following for `follower`, on behalf of `invoking_client_id`
-/// (the same client, or another attachment of its principal).
+/// Set or stop following for `follower` (the calling client, or another
+/// attachment of its principal).
 #[allow(clippy::too_many_lines)]
 async fn set_following_of(
     events: &ClientEvents,
     host: &impl Host,
-    invoking_client_id: Option<Uuid>,
     follower_client_id: Option<Uuid>,
     req: &SetFollowingArgs,
 ) -> Result<ClientAck, SetFollowingError> {
-    use bmux_session_models::{ClientId, SessionId};
-
     // Determine self-id for the returned `ClientAck`.
     let Some(self_id) = follower_client_id else {
         return Err(SetFollowingError::Denied {
@@ -1433,45 +1619,18 @@ async fn set_following_of(
     // the follow state's record of it is written only on session changes and
     // can be stale. Prefer the selection authority when it has one.
     let (initial_target_context, initial_target_session) = if req.global {
-        leader_selection(events, leader_client_id)
+        leader_selection(events, host, leader_client_id)
+            .await
             .unwrap_or((initial_target_context, initial_target_session))
     } else {
         (initial_target_context, initial_target_session)
     };
 
-    // For global follow, mirror the leader's selection onto the
-    // follower: select the leader's context and reconcile session
-    // membership. Typed dispatch into contexts-commands +
-    // sessions-commands keeps this plugin ignorant of the other
-    // plugins' internals.
+    // For global follow, mirror the leader's selection onto the follower.
+    // The reconciler selects the leader's context for it and moves its
+    // session membership before this returns.
     if req.global {
-        if let Some(initial_target_context) = initial_target_context {
-            // The follower's own invocation selects for itself; acting for
-            // another attachment selects on its behalf.
-            let _ = if Some(self_id) == invoking_client_id {
-                select_context(host, initial_target_context).await
-            } else {
-                select_for_client(host, self_id, initial_target_context).await
-            };
-        }
-
-        // Determine the follower's previous session, for session
-        // membership reconciliation.
-        let previous_session: Option<SessionId> = {
-            let follow_state = state_handle.read().map_err(|_| SetFollowingError::Denied {
-                reason: "follow state lock poisoned".to_string(),
-            })?;
-            follow_state
-                .selected_sessions
-                .get(&self_client_id)
-                .copied()
-                .flatten()
-        };
-
-        // Update FollowState to point the follower at the leader's
-        // session. `set_selected_target` writes selected_contexts and
-        // selected_sessions atomically.
-        let _ = {
+        let moved = {
             let mut follow_state = state_handle
                 .write()
                 .map_err(|_| SetFollowingError::Denied {
@@ -1482,22 +1641,19 @@ async fn set_following_of(
                 initial_target_context,
                 initial_target_session,
             );
-            follow_state.sync_followers_from_leader(
+            let _ = follow_state.sync_followers_from_leader(
                 leader_client_id,
                 initial_target_context,
                 initial_target_session,
-            )
+            );
+            let moved = events.hand_off(&mut follow_state);
+            drop(follow_state);
+            moved
         };
-
-        // Reconcile session-manager client membership via typed dispatch.
-        if previous_session != initial_target_session {
-            let _ = reconcile_client_membership(
-                host,
-                self_id,
-                previous_session.map(|s| s.0),
-                initial_target_session.map(|s| s.0),
-            )
-            .await;
+        let _ = moved.settled(Some(host)).await;
+        // Announce the follower's new tab so its attach retargets.
+        if let Some(context) = initial_target_context {
+            let _ = select_for_client(host, self_id, context).await;
         }
     }
 
@@ -1525,8 +1681,6 @@ async fn set_following_of(
     Ok(ClientAck { client_id: self_id })
 }
 
-/// The leader's current tab and its session, from the contexts selection
-/// authority's published reader, when it has a selection.
 /// Keep global followers on their leader's tab. Contexts announces every
 /// change of a client's current tab as `session-active-context-changed`
 /// naming that client as initiator (its own tab switch, or a plugin
@@ -1592,7 +1746,10 @@ fn spawn_follow_observer(
         .map_err(PluginCommandError::failed)
 }
 
-/// Move every global follower of `leader` to the leader's new tab.
+/// Move every global follower of `leader` to the leader's new tab: the
+/// reconciler records it and moves the follower's session membership, then
+/// the tab is selected for the follower, announced so its attach retargets.
+/// A follower whose move failed is not announced.
 async fn follow_leader(
     events: &ClientEvents,
     host: &impl Host,
@@ -1603,57 +1760,32 @@ async fn follow_leader(
     let Some(state) = events.states.get::<FollowState>() else {
         return;
     };
-    let (previous_sessions, updates) = {
+    let (updates, moved) = {
         let Ok(mut state) = state.write() else {
             return;
         };
-        let previous_sessions: Vec<(ClientId, Option<SessionId>)> = state
-            .follows
-            .iter()
-            .filter(|(_, entry)| entry.leader_client_id == leader && entry.global)
-            .map(|(follower, _)| {
-                (
-                    *follower,
-                    state.selected_sessions.get(follower).copied().flatten(),
-                )
-            })
-            .collect();
-        if previous_sessions.is_empty() {
-            return;
-        }
         let updates = state.sync_followers_from_leader(leader, Some(context_id), Some(session_id));
-        (previous_sessions, updates)
+        (updates, events.hand_off(&mut state))
     };
+    let failed: Vec<ClientId> = moved
+        .settled_each(Some(host))
+        .await
+        .into_iter()
+        .filter_map(|(change, outcome)| outcome.is_err().then_some(change.client))
+        .collect();
     for update in updates {
         let follower = update.follower_client_id;
-        if let Err(error) = select_for_client(host, follower.0, context_id).await {
-            let request = bmux_plugin_sdk::LogWriteRequest {
-                level: bmux_plugin_sdk::LogWriteLevel::Warn,
-                message: format!(
-                    "follower {} could not follow its leader to tab {context_id}: {error}",
-                    follower.0
-                ),
-                target: Some("bmux.clients.follow".to_string()),
-            };
-            let host = host.clone();
-            let _ = author::blocking("clients-follow-log", move || {
-                bmux_plugin::HostRuntimeApi::log_write(&host, &request)
-            })
-            .await;
+        if failed.contains(&follower) {
             continue;
         }
-        let previous = previous_sessions
-            .iter()
-            .find_map(|(client, previous)| (*client == follower).then_some(*previous))
-            .flatten();
-        if previous != Some(session_id) {
-            let _ = reconcile_client_membership(
-                host,
-                follower.0,
-                previous.map(|session| session.0),
-                Some(session_id.0),
-            )
-            .await;
+        // Announce the follower's new tab so its attach retargets.
+        if let Err(error) = select_for_client(host, follower.0, context_id).await {
+            switchy_log::warn!(
+                follower = %follower.0,
+                %error,
+                "a follower could not follow its leader to tab {context_id}"
+            );
+            continue;
         }
         events.emit(ClientEvent::FollowTargetChanged {
             follower_client_id: follower.0,
@@ -1677,32 +1809,87 @@ async fn select_for_client(
         .map_err(|error| format!("{error:?}"))
 }
 
-fn leader_selection(
+/// The leader's current tab and the session it runs, from the contexts
+/// selection authority, when the leader has selected one.
+async fn leader_selection(
     events: &ClientEvents,
+    host: &impl Host,
     leader: ClientId,
 ) -> Option<(Option<Uuid>, Option<SessionId>)> {
-    let handle = events
-        .states
-        .get::<bmux_context_state::ContextStateHandle>()?
-        .read()
-        .ok()?
-        .clone();
-    let context = handle.0.current_for_client(leader)?;
-    Some((
-        Some(context.id),
-        handle.0.current_session_for_client(leader),
-    ))
+    let selected = match &events.owners {
+        Some(owners) => selected_for_client(owners, leader).await,
+        None => selected_for_client(host, leader).await,
+    };
+    let context = selected.ok()??;
+    let session = context_session(events, host, context).await.ok()?;
+    Some((Some(context), session.map(SessionId)))
 }
 
-async fn select_context(host: &impl Host, context_id: Uuid) -> Result<(), String> {
-    let result = bmux_contexts_plugin_api::contexts_commands::v1::Client::remote(host.clone())
-        .select_context(ContextSelector {
-            id: Some(context_id),
+async fn selected_for_client(host: &impl Host, client: ClientId) -> Result<Option<Uuid>, String> {
+    bmux_contexts_plugin_api::contexts_bindings_v1::v1::Client::remote(host.clone())
+        .selected_for_client(client.0)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Whether the sessions plugin knows session `session`.
+async fn session_exists(
+    events: &ClientEvents,
+    host: &impl Host,
+    session: Uuid,
+) -> Result<bool, String> {
+    match &events.owners {
+        Some(owners) => known_session(owners, session).await,
+        None => known_session(host, session).await,
+    }
+}
+
+async fn known_session(host: &impl Host, session: Uuid) -> Result<bool, String> {
+    match bmux_sessions_plugin_api::sessions_state::v1::Client::remote(host.clone())
+        .get_session(bmux_sessions_plugin_api::sessions_state::SessionSelector {
+            id: Some(session),
             name: None,
         })
         .await
-        .map_err(|err| err.to_string())?;
-    result.map(|_| ()).map_err(|err| format!("{err:?}"))
+        .map_err(|error| error.to_string())?
+    {
+        Ok(_) => Ok(true),
+        Err(bmux_sessions_plugin_api::sessions_state::SessionQueryError::NotFound) => Ok(false),
+        Err(error) => Err(format!("{error:?}")),
+    }
+}
+
+/// The session context `context` runs, if it runs one.
+async fn context_session(
+    events: &ClientEvents,
+    host: &impl Host,
+    context: Uuid,
+) -> Result<Option<Uuid>, String> {
+    match &events.owners {
+        Some(owners) => bound_session(owners, context).await,
+        None => bound_session(host, context).await,
+    }
+}
+
+async fn bound_session(host: &impl Host, context: Uuid) -> Result<Option<Uuid>, String> {
+    Ok(
+        bmux_contexts_plugin_api::contexts_bindings_v1::v1::Client::remote(host.clone())
+            .list_session_bindings()
+            .await
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|binding| binding.context_id == context)
+            .map(|binding| binding.session_id),
+    )
+}
+
+/// Record `context` as `client`'s context selection, without announcing it.
+async fn record_context(host: &impl Host, client: Uuid, context: Uuid) -> Result<(), String> {
+    bmux_contexts_plugin_api::contexts_selection_record_v1::v1::Client::remote(host.clone())
+        .record_for_client(client, context)
+        .await
+        .map(|_recorded| ())
+        .map_err(|error| error.to_string())
 }
 
 async fn reconcile_client_membership(

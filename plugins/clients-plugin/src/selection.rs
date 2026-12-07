@@ -40,8 +40,7 @@ impl FollowState {
             .ok_or_else(|| SelectionError::Failed {
                 reason: "selection revision exhausted".into(),
             })?;
-        self.selected_contexts.insert(client, None);
-        self.selected_sessions.insert(client, None);
+        self.store_target(client, (None, None));
         self.selection_revisions.insert(client, revision);
         self.selection_reservations.remove(&client);
         self.selection(client)
@@ -87,9 +86,7 @@ impl FollowState {
             .ok_or_else(|| SelectionError::Failed {
                 reason: "selection revision exhausted".into(),
             })?;
-        self.selected_contexts.insert(client, context);
-        self.selected_sessions
-            .insert(client, session.map(SessionId));
+        self.store_target(client, (context, session.map(SessionId)));
         self.selection_revisions.insert(client, revision);
         self.selection_reservations.remove(&client);
         self.selection(client)
@@ -169,35 +166,50 @@ mod tests {
     }
 
     #[test]
-    fn commit_validation_rejects_mismatched_and_missing_bindings() {
-        let context_id = Uuid::from_u128(1);
-        let session = Uuid::from_u128(2);
-        let mut context = bmux_contexts_plugin_api::contexts_state::ContextSummary {
-            id: context_id,
-            name: None,
-            attributes: std::collections::BTreeMap::from([(
-                "bmux.session_id".to_string(),
-                session.to_string(),
-            )]),
-        };
-        assert!(crate::validate_selection_binding(context_id, Some(session), &context).is_ok());
-        assert_eq!(
-            crate::validate_selection_binding(context_id, Some(Uuid::from_u128(3)), &context),
-            Err(SelectionError::InvalidTarget)
+    fn every_selected_target_change_is_recorded_once_in_order() {
+        use crate::follow_state::SelectionChange;
+        let mut state = FollowState::default();
+        let client = ClientId(Uuid::from_u128(1));
+        let (context, session) = (
+            Some(Uuid::from_u128(5)),
+            Some(SessionId(Uuid::from_u128(6))),
         );
+        state.connect_client(client);
+        assert_eq!(state.take_changes(), []);
+        state.set_selected_target(client, None, session);
+        // Writing the same target again changes nothing.
+        state.set_selected_target(client, None, session);
+        let reserved = state
+            .begin_selection(client, state.selection(client).unwrap().revision)
+            .unwrap();
+        state
+            .commit_selection(client, reserved.revision, context, session.map(|s| s.0))
+            .unwrap();
+        let reserved = state
+            .begin_selection(client, state.selection(client).unwrap().revision)
+            .unwrap();
+        state.recover_selection(client, reserved.revision).unwrap();
         assert_eq!(
-            crate::validate_selection_binding(Uuid::from_u128(4), Some(session), &context),
-            Err(SelectionError::InvalidTarget)
+            state.take_changes(),
+            [
+                SelectionChange {
+                    client,
+                    previous: (None, None),
+                    next: (None, session),
+                },
+                SelectionChange {
+                    client,
+                    previous: (None, session),
+                    next: (context, session),
+                },
+                SelectionChange {
+                    client,
+                    previous: (context, session),
+                    next: (None, None),
+                },
+            ]
         );
-        context.attributes.clear();
-        assert_eq!(
-            crate::validate_selection_binding(context_id, Some(session), &context),
-            Err(SelectionError::InvalidTarget)
-        );
-        assert_eq!(
-            crate::validate_selection_binding(context_id, None, &context),
-            Err(SelectionError::InvalidTarget)
-        );
+        assert_eq!(state.take_changes(), []);
     }
 
     mod selection_policy_tests {

@@ -37,6 +37,7 @@ mod event_bus;
 mod extension_points;
 pub mod filesystem;
 mod host_builtins;
+pub mod host_connections;
 pub mod host_lifecycle;
 pub mod host_ports;
 pub mod host_remote_access;
