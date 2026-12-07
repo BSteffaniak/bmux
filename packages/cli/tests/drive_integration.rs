@@ -80,19 +80,6 @@ impl Drop for Home {
     }
 }
 
-fn screen_text(report: &serde_json::Value) -> String {
-    report["screen"]["lines"]
-        .as_array()
-        .map(|lines| {
-            lines
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
-}
-
 #[test]
 fn drive_acts_observes_lints_and_replays() {
     let home = Home::new();
@@ -101,17 +88,26 @@ fn drive_acts_observes_lints_and_replays() {
         "start", "--name", "prompt", "--size", "60x10", "--", "sh", "-c", PROGRAM,
     ]);
     assert_eq!(start["ok"], true, "{start:#}");
-    assert!(screen_text(&start).contains("ready>"), "{start:#}");
-    assert_eq!(start["screen"]["alternate_screen"], true);
+    // Each action reports once the program has settled, which is a quiet window, not the
+    // outcome this test needs: on a loaded machine (and without CPU accounting, as on
+    // macOS) the shell may not have drawn yet. Wait for the outcome itself, as the drive
+    // guide tells agents to.
+    let ready = home.json(&["wait", "--text", "ready>"]);
+    assert_eq!(ready["ok"], true, "{ready:#}");
+    assert_eq!(ready["screen"]["alternate_screen"], true, "{ready:#}");
 
     let typed = home.json(&["type", "hello world", "--enter"]);
-    assert!(screen_text(&typed).contains("got hello world"), "{typed:#}");
-    assert!(
-        typed["screen"]["changed_rows"]
+    assert_eq!(typed["ok"], true, "{typed:#}");
+    let got = home.json(&["wait", "--text", "got hello world"]);
+    assert_eq!(got["ok"], true, "{got:#}");
+    // Reports list the rows changed since the previous report: the reply's rows are in
+    // the `type` report, or in the wait's when the shell answered after typing settled.
+    let changed = |report: &serde_json::Value| {
+        report["screen"]["changed_rows"]
             .as_array()
-            .is_some_and(|rows| !rows.is_empty()),
-        "{typed:#}"
-    );
+            .is_some_and(|rows| !rows.is_empty())
+    };
+    assert!(changed(&typed) || changed(&got), "{typed:#}\n{got:#}");
 
     assert!(
         home.drive(&["expect", "--text", "got hello world"])
@@ -121,14 +117,21 @@ fn drive_acts_observes_lints_and_replays() {
     let failed = home.drive(&["expect", "--text", "not on screen"]);
     assert_eq!(failed.status.code(), Some(1));
 
-    let ended = home.json(&["type", "", "--enter"]);
+    let last_line = home.json(&["type", "", "--enter"]);
+    let ended = home.json(&["wait", "--exit"]);
     assert_eq!(ended["settled"]["state"], "exited", "{ended:#}");
     assert_eq!(ended["settled"]["exit_code"], 0, "{ended:#}");
-    let new: Vec<&str> = ended["new_findings"]
-        .as_array()
-        .map(|findings| findings.iter().filter_map(|f| f["id"].as_str()).collect())
-        .unwrap_or_default();
-    assert!(new.contains(&"left-on:alternate screen"), "{ended:#}");
+    // The exit's lint findings come with whichever report first saw the exit.
+    let new: Vec<&str> = [&last_line, &ended]
+        .into_iter()
+        .filter_map(|report| report["new_findings"].as_array())
+        .flatten()
+        .filter_map(|finding| finding["id"].as_str())
+        .collect();
+    assert!(
+        new.contains(&"left-on:alternate screen"),
+        "{last_line:#}\n{ended:#}"
+    );
 
     let stopped = home.json(&["stop"]);
     let script = stopped["script"]
