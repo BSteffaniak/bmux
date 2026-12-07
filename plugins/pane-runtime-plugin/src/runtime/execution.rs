@@ -911,7 +911,7 @@ pub(super) async fn create_reserved_environment(
         .spawn_runtime_handle()
         .ok_or_else(|| failed("pane execution runtime is not registered"))?;
     let records = host.session_records();
-    let owner = handle.1.clone();
+    let owner = persistent_owner(&handle.1)?;
     let host = host.clone();
     let reserved = reserved.cloned();
     let started = owner.spawn(async move {
@@ -994,6 +994,19 @@ pub(super) async fn create_reserved_environment(
     started
         .await
         .map_err(|_| failed("program startup ended before it settled"))?
+}
+
+/// The owner runtime, when it has its own workers to drive a task spawned onto it.
+fn persistent_owner(
+    runtime: &switchy_async::runtime::Handle,
+) -> Result<switchy_async::runtime::Handle, ExecutionError> {
+    if runtime.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread {
+        Ok(runtime.clone())
+    } else {
+        Err(failed(
+            "pane owner requires a persistent multi-thread runtime",
+        ))
+    }
 }
 
 /// Drive plugin-local asynchronous live reads on the persistent owner runtime.
