@@ -717,22 +717,21 @@ impl ProductionPlugin {
     }
 
     /// Offer this instance's activations views of the host event bus and
-    /// plugin state registry, each scoped to the activation. Dynamic
-    /// artifacts receive only the event bus. A process plugin's declared
-    /// publications reach the event bus; it returns `false` because the state
-    /// registry stays in process.
+    /// the host's ports (`ports`), each scoped to the activation, in either
+    /// packaging mode; and, in process only, the plugin state registry (a
+    /// foundational plugin's in-process handles). A process plugin's
+    /// declared publications reach the event bus; it returns `false`
+    /// because the ports and the state registry stay in process.
     pub(in crate::runtime) fn bind_host_handles(
         &self,
         bus: &Arc<bmux_plugin::EventBus>,
         states: &Arc<bmux_plugin::PluginStateRegistry>,
+        ports: &Arc<bmux_plugin::ActivationBinder>,
     ) -> bmux_plugin_sdk::Result<bool> {
         match &self.backend {
-            // In-process and dynamic instances both receive an
-            // activation-scoped event bus (dynamic ones over the serialized
-            // plug-rt port); the state registry carries in-process values
-            // only, so dynamic artifacts activate without it.
             Backend::Scoped(execution) => {
                 execution.bind_event_bus(bus)?;
+                execution.bind_activation_binder(Arc::clone(ports))?;
                 if execution.is_in_process() {
                     execution.bind_activation_binder(
                         bmux_plugin::state_registry_activation_binder(Arc::clone(states)),
@@ -742,7 +741,7 @@ impl ProductionPlugin {
             }
             // A process plugin publishes its declared event kinds through its
             // protocol (`ProcessInvocationResponse::Publish`) onto this bus;
-            // the in-process state registry cannot reach it.
+            // the in-process host objects cannot reach it.
             Backend::Process(plugin) => {
                 plugin.bind_event_bus(Arc::clone(bus));
                 follow_stream_requests(plugin, bus);

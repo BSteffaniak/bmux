@@ -31,10 +31,9 @@ pub struct ThemePlugin {
     preview_sequence: Arc<std::sync::atomic::AtomicU64>,
     events: std::sync::RwLock<Option<Arc<bmux_plugin::EventBus>>>,
     sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
-    /// The activation's view of the host state registry, consulted for the
-    /// host's wire sink when no explicit runtime sink was composed. `None`
-    /// before activation; never a process-wide registry.
-    states: std::sync::RwLock<Option<Arc<bmux_plugin::PluginStateRegistry>>>,
+    /// The wire sink the activation's host offered, used when no explicit
+    /// runtime sink was composed. `None` before activation.
+    host_sink: std::sync::RwLock<Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>>,
     roots: std::sync::RwLock<Option<ActivationRoots>>,
     /// The frontend activation's prompt and action ports (an attachment's
     /// kept instance, which runs the picker).
@@ -66,7 +65,6 @@ struct View {
     /// call running it.
     owner: switchy_uuid::Uuid,
     sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
-    states: Option<Arc<bmux_plugin::PluginStateRegistry>>,
     closed: std::sync::atomic::AtomicBool,
     /// The last appearance delivered; its lock also orders delivery against
     /// [`View::close`], so a closed view is never retained again.
@@ -78,10 +76,6 @@ struct View {
 impl ThemePlugin {
     fn events(&self) -> Option<Arc<bmux_plugin::EventBus>> {
         self.events.read().ok().and_then(|events| events.clone())
-    }
-
-    fn states(&self) -> Option<Arc<bmux_plugin::PluginStateRegistry>> {
-        self.states.read().ok().and_then(|states| states.clone())
     }
 
     /// Supply this runtime's event bus and recipient sink.
@@ -101,7 +95,7 @@ impl ThemePlugin {
     fn selected_sink(&self) -> Option<Arc<dyn bmux_plugin_sdk::WireEventSink>> {
         self.sink
             .clone()
-            .or_else(|| host_wire_sink(self.states().as_deref()))
+            .or_else(|| self.host_sink.read().ok().and_then(|sink| sink.clone()))
     }
 
     /// Stand in for the roots an activation hands the plugin.
@@ -154,7 +148,6 @@ impl ThemePlugin {
                 },
                 owner: client,
                 sink: self.selected_sink(),
-                states: self.states(),
                 closed: std::sync::atomic::AtomicBool::new(false),
                 published: Mutex::new(None),
                 explicit: std::sync::atomic::AtomicBool::new(false),
@@ -314,7 +307,9 @@ impl Plugin for ThemePlugin {
             *slot_mut(&self.events)? = bmux_plugin::activation_event_bus(&context);
         }
         if self.sink.is_none() {
-            *slot_mut(&self.states)? = Some(bmux_plugin::activation_state_registry(&context));
+            *slot_mut(&self.host_sink)? =
+                bmux_plugin::wire_events::WireEventPort::for_activation(&context.capabilities)
+                    .map(bmux_plugin::wire_events::WireEventPort::into_sink);
         }
         *slot_mut(&self.roots)? = Some(ActivationRoots {
             settings: context.settings,
@@ -708,20 +703,9 @@ async fn expire_unattended_previews(
     }
 }
 
-/// The host wire sink published on an activation's registry view, if any.
-fn host_wire_sink(
-    states: Option<&bmux_plugin::PluginStateRegistry>,
-) -> Option<Arc<dyn bmux_plugin_sdk::WireEventSink>> {
-    states?
-        .get::<bmux_plugin_sdk::WireEventSinkHandle>()
-        .and_then(|sink| sink.read().ok().map(|sink| sink.0.clone()))
-}
-
 impl View {
     fn selected_sink(&self) -> Option<Arc<dyn bmux_plugin_sdk::WireEventSink>> {
-        self.sink
-            .clone()
-            .or_else(|| host_wire_sink(self.states.as_deref()))
+        self.sink.clone()
     }
 
     /// Publish the view's appearance, then return `result`, marking the

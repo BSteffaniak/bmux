@@ -373,7 +373,7 @@ fn owners_cannot_see_or_mutate_each_others_views() {
 #[switchy_async::test]
 async fn callers_without_a_principal_get_no_principal_and_write_nothing() {
     let host = MemoryHost::new();
-    let states = Arc::new(PluginStateRegistry::new());
+    let states = Arc::new(TabsHost::default());
     let without = host.client(None);
     let nil = host.client(Some(Uuid::nil()));
     let mut unreachable = host.client(Some(id(1)));
@@ -1076,7 +1076,7 @@ async fn confirmed_deletion_prunes_every_owner_idempotently() {
     let vb = f.initialize(b, &vb, WS);
     let untouched = owner(3);
     f.ensure_default(untouched);
-    let states = Arc::new(PluginStateRegistry::new());
+    let states = Arc::new(TabsHost::default());
 
     assert_eq!(
         prune_deleted_context(&f.host, states.clone(), order[1]).await,
@@ -1115,7 +1115,7 @@ async fn an_index_entry_without_a_document_reads_as_an_owner_with_no_views() {
         Err(PersonalViewError::NotInitialized)
     );
     assert_eq!(
-        prune_deleted_context(&f.host, Arc::new(PluginStateRegistry::new()), id(1)).await,
+        prune_deleted_context(&f.host, Arc::new(TabsHost::default()), id(1)).await,
         Ok(0)
     );
     assert_eq!(f.repo().snapshot_state().unwrap().documents.len(), 0);
@@ -1140,7 +1140,7 @@ async fn a_document_missing_from_the_index_is_reindexed_by_its_next_commit() {
         })
         .unwrap(),
     );
-    let states = Arc::new(PluginStateRegistry::new());
+    let states = Arc::new(TabsHost::default());
     // Until reindexed it is invisible to pruning, but still fully readable.
     assert_eq!(
         prune_deleted_context(&f.host, states.clone(), order[0]).await,
@@ -1200,7 +1200,7 @@ async fn corrupt_or_unknown_state_is_reported_and_never_replaced() {
         Err(PersonalViewError::CorruptState { .. })
     ));
     assert!(
-        prune_deleted_context(&f.host, Arc::new(PluginStateRegistry::new()), id(1))
+        prune_deleted_context(&f.host, Arc::new(TabsHost::default()), id(1))
             .await
             .is_err()
     );
@@ -1278,7 +1278,7 @@ fn snapshots_round_trip_absent_references_and_outcomes() {
 #[switchy_async::test]
 async fn created_tabs_join_the_creators_default_view_once() {
     let host = MemoryHost::new();
-    let states = Arc::new(PluginStateRegistry::new());
+    let states = Arc::new(TabsHost::default());
     let existing = tabs(0..2);
     for tab in &existing {
         host.add_context(*tab, None);
@@ -1357,7 +1357,7 @@ async fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_d
     let host = MemoryHost::new();
     let runtime = crate::TabRuntimeStateHandle::default();
     let a = host.client(Some(id(0xA1)));
-    let states = Arc::new(PluginStateRegistry::new());
+    let states = Arc::new(TabsHost::default());
     let ensure = apply_for_caller(&a, states.clone(), id(1), Command::EnsureDefault)
         .await
         .unwrap();
@@ -1463,7 +1463,7 @@ async fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_d
 #[switchy_async::test]
 async fn live_catalog_seeds_from_the_canonical_shared_order() {
     let host = MemoryHost::new();
-    let states = Arc::new(PluginStateRegistry::new());
+    let states = Arc::new(TabsHost::default());
     let ws = id(0x5_0003);
     let live = tabs(0..3);
     for tab in &live {

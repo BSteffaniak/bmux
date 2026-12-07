@@ -129,6 +129,28 @@ interface clients-follow-v1 {
     ) -> result<clients-commands.client-ack, follow-for-error>;
 }
 
+// Which connected clients hold a live attach stream, and whom each follows:
+// what other plugins read of client state (in either packaging mode).
+@capability(CLIENTS_READ)
+@access(observe)
+interface clients-attachments-v1 {
+    record attachment {
+        client-id: uuid,
+        attached: bool,
+        following-client-id: uuid?,
+    }
+    query list-attachments() -> list<attachment>;
+}
+
+// Record that `client-id`'s attach stream now shows `session-id` (none:
+// it detached). The plugin that runs attach streams reports them here; other
+// plugins read them through `clients-attachments-v1`.
+@capability(CLIENTS_WRITE)
+@access(manage)
+interface clients-attachment-commands-v1 {
+    command set-attached-stream(client-id: uuid, session-id: uuid?) -> unit;
+}
+
 @capability(CLIENTS_READ)
 @access(observe)
 interface clients-selection-state-v1 {
@@ -242,6 +264,8 @@ world clients {
     provide clients-events capability bmux.clients.read;
     provide clients-selection-commands-v1;
     provide clients-selection-state-v1;
+    provide clients-attachments-v1;
+    provide clients-attachment-commands-v1;
     provide clients-presence-state-v1;
     provide clients-presence-commands-v1;
     require capability bmux.contexts.read;
@@ -267,6 +291,7 @@ component {
     name "bmux Clients";
     roles backend;
     execution native-fast;
+    bundled-only "the server reads its follow state in process through the host state registry";
 }
 
 cli-shared-namespace session;

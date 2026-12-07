@@ -1137,7 +1137,6 @@ impl LoadedExecution {
         {
             // Owned by this activation's scope: released when it is unbound.
             crate::activation_ports::serve_dynamic(plug_rt, *handle, &capabilities);
-            crate::stream_admission::serve_dynamic(plug_rt, *handle, &capabilities);
             let host_state = self
                 .host_state
                 .lock()
@@ -1150,6 +1149,7 @@ impl LoadedExecution {
                 host_state.as_deref(),
             );
             crate::owned_extensions::serve_dynamic(plug_rt, *handle, &capabilities);
+            crate::host_ports::serve_dynamic(plug_rt, *handle, &capabilities);
         }
         Ok(capabilities)
     }

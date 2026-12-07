@@ -1,8 +1,7 @@
 //! Local caller identity resolution. This is not federated authentication.
 
-use bmux_client_state::ClientPrincipalHandle;
 use bmux_clients_plugin_api::clients_identity::{IdentityError, LocalPrincipal, StreamProvenance};
-use bmux_session_models::ClientId;
+use bmux_plugin::connection_principals::PrincipalPort;
 use switchy_uuid::Uuid;
 
 /// Foundational facade over the serialized host-bound kernel bridge. Missing or
@@ -32,29 +31,22 @@ pub fn current_stream_provenance(
 
 /// The principal of the host-attributed caller (`Call::caller_client_id`),
 /// bound only at invocation entry, never from a registration-time fallback
-/// connection.
+/// connection, read through the host's principal port.
 pub fn current_principal(
-    registry: &bmux_plugin::PluginStateRegistry,
+    principals: Option<&PrincipalPort>,
     caller_client_id: Option<Uuid>,
 ) -> Result<LocalPrincipal, IdentityError> {
     let caller = caller_client_id.ok_or(IdentityError::NoCurrentClient)?;
-    let handle = registry
-        .get::<ClientPrincipalHandle>()
-        .ok_or(IdentityError::UnsupportedContext)?;
-    let lookup = handle
-        .read()
-        .map_err(|_| IdentityError::PrincipalUnavailable)?
-        .clone();
-    resolve_principal(&lookup, caller)
+    let principals = principals.ok_or(IdentityError::UnsupportedContext)?;
+    resolve_principal(principals, caller)
 }
 
 fn resolve_principal(
-    lookup: &ClientPrincipalHandle,
+    principals: &PrincipalPort,
     caller: Uuid,
 ) -> Result<LocalPrincipal, IdentityError> {
-    let principal_id = lookup
-        .0
-        .get(ClientId(caller))
+    let principal_id = principals
+        .principal(caller)
         .filter(|id| !id.is_nil())
         .ok_or(IdentityError::PrincipalUnavailable)?;
     Ok(LocalPrincipal { principal_id })
@@ -63,24 +55,27 @@ fn resolve_principal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bmux_client_state::ClientPrincipalLookup;
     use std::collections::BTreeMap;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
-    #[derive(Default)]
-    struct Principals(Mutex<BTreeMap<ClientId, Uuid>>);
+    /// The host's principal map, as a test edits it.
+    #[derive(Clone, Default)]
+    struct Principals(Arc<Mutex<BTreeMap<Uuid, Uuid>>>);
 
-    impl ClientPrincipalLookup for Principals {
-        fn get(&self, client_id: ClientId) -> Option<Uuid> {
-            self.0.lock().unwrap().get(&client_id).copied()
+    impl Principals {
+        fn set(&self, client: Uuid, principal: Uuid) {
+            self.0.lock().unwrap().insert(client, principal);
         }
 
-        fn set(&self, client_id: ClientId, principal_id: Uuid) {
-            self.0.lock().unwrap().insert(client_id, principal_id);
+        fn remove(&self, client: Uuid) {
+            self.0.lock().unwrap().remove(&client);
         }
 
-        fn remove(&self, client_id: ClientId) {
-            self.0.lock().unwrap().remove(&client_id);
+        fn port(&self) -> PrincipalPort {
+            let map = Arc::clone(&self.0);
+            PrincipalPort::local(Arc::new(move |client| {
+                map.lock().unwrap().get(&client).copied()
+            }))
         }
     }
 
@@ -172,18 +167,14 @@ mod tests {
     /// attributed to the invocation; nothing in the request chooses it.
     #[switchy_async::test]
     async fn generated_provider_resolves_only_the_host_attributed_caller() {
-        use std::sync::{Arc, RwLock};
-
         let first = Uuid::from_u128(101);
         let second = Uuid::from_u128(102);
         let owner = Uuid::from_u128(103);
         let other_owner = Uuid::from_u128(104);
-        let lookup = ClientPrincipalHandle::new(Principals::default());
-        lookup.0.set(ClientId(first), owner);
-        lookup.0.set(ClientId(second), other_owner);
-        let states = Arc::new(bmux_plugin::PluginStateRegistry::new());
-        states.register(&Arc::new(RwLock::new(lookup.clone())));
-        let plugin = crate::ClientsPlugin::with_states(Arc::clone(&states));
+        let lookup = Principals::default();
+        lookup.set(first, owner);
+        lookup.set(second, other_owner);
+        let plugin = crate::ClientsPlugin::with_principals(lookup.port());
         for (caller, expected) in [(first, owner), (second, other_owner)] {
             assert_eq!(
                 principal_for(&plugin, Some(caller)).await,
@@ -196,7 +187,7 @@ mod tests {
             principal_for(&plugin, None).await,
             Err(IdentityError::NoCurrentClient)
         );
-        lookup.0.remove(ClientId(first));
+        lookup.remove(first);
         assert_eq!(
             principal_for(&plugin, Some(first)).await,
             Err(IdentityError::PrincipalUnavailable)
@@ -306,35 +297,35 @@ mod tests {
     #[test]
     fn missing_caller_is_not_a_default_owner() {
         assert_eq!(
-            current_principal(&bmux_plugin::PluginStateRegistry::new(), None),
+            current_principal(None, None),
             Err(IdentityError::NoCurrentClient)
         );
     }
 
     #[test]
     fn resolves_only_the_current_connection_and_rejects_disconnect() {
-        let lookup = ClientPrincipalHandle::new(Principals::default());
+        let lookup = Principals::default();
         let first = Uuid::from_u128(1);
         let second = Uuid::from_u128(2);
         let owner = Uuid::from_u128(3);
         let other_owner = Uuid::from_u128(4);
-        lookup.0.set(ClientId(first), owner);
-        lookup.0.set(ClientId(second), other_owner);
+        lookup.set(first, owner);
+        lookup.set(second, other_owner);
         assert_eq!(
-            resolve_principal(&lookup, first),
+            resolve_principal(&lookup.port(), first),
             Ok(LocalPrincipal {
                 principal_id: owner
             })
         );
         assert_eq!(
-            resolve_principal(&lookup, second),
+            resolve_principal(&lookup.port(), second),
             Ok(LocalPrincipal {
                 principal_id: other_owner
             })
         );
-        lookup.0.remove(ClientId(first));
+        lookup.remove(first);
         assert_eq!(
-            resolve_principal(&lookup, first),
+            resolve_principal(&lookup.port(), first),
             Err(IdentityError::PrincipalUnavailable)
         );
     }
@@ -343,13 +334,13 @@ mod tests {
     fn missing_and_nil_principals_are_not_durable_owners() {
         let caller = Uuid::from_u128(1);
         assert_eq!(
-            resolve_principal(&ClientPrincipalHandle::noop(), caller),
+            resolve_principal(&Principals::default().port(), caller),
             Err(IdentityError::PrincipalUnavailable)
         );
-        let lookup = ClientPrincipalHandle::new(Principals::default());
-        lookup.0.set(ClientId(caller), Uuid::nil());
+        let lookup = Principals::default();
+        lookup.set(caller, Uuid::nil());
         assert_eq!(
-            resolve_principal(&lookup, caller),
+            resolve_principal(&lookup.port(), caller),
             Err(IdentityError::PrincipalUnavailable)
         );
     }

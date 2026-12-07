@@ -10,12 +10,15 @@
 //!
 //! # Lifecycle
 //!
-//! 1. Plugin's activation code calls [`register_startup_ready_gate`]
-//!    with its own plugin id, a signal name already declared in the
-//!    plugin manifest, and a timeout.
-//! 2. Attach runtime iterates [`registered_startup_ready_gates`] on
-//!    startup; for each gate, it calls the shared `ReadyTracker` to
-//!    await the signal, honoring the per-gate timeout.
+//! 1. The attach runtime offers each frontend activation its registry as a
+//!    [`StartupGatePort`] ([`offer`]); the plugin's activation code
+//!    registers a gate with its own plugin id, a signal name already
+//!    declared in the plugin manifest, and a timeout, in either packaging
+//!    mode.
+//! 2. Attach runtime iterates its registry's
+//!    [`StartupReadyGateRegistry::snapshot`] on startup; for each gate, it
+//!    calls the shared `ReadyTracker` to await the signal, honoring the
+//!    per-gate timeout.
 //! 3. When every gate has fired (or timed out), the first render
 //!    pass begins.
 //!
@@ -77,18 +80,6 @@ impl StartupReadyGateRegistry {
         }
     }
 
-    /// The gate registry shared by everything holding `states` (one per
-    /// host runtime). Plugins register through their activation's view;
-    /// the host reads the same entry from its root.
-    #[must_use]
-    pub fn in_host(states: &crate::PluginStateRegistry) -> Arc<Self> {
-        states
-            .get_or_insert_with(|| Arc::new(Self::new()))
-            .read()
-            .map(|registry| Arc::clone(&registry))
-            .unwrap_or_default()
-    }
-
     /// Snapshot of currently-registered gates.
     #[must_use]
     pub fn snapshot(&self) -> Vec<StartupReadyGate> {
@@ -105,6 +96,104 @@ impl StartupReadyGateRegistry {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// The activation service a dynamic plugin's [`StartupGatePort`] reaches.
+pub const STARTUP_GATES_SERVICE: &str = "bmux.startup-gates";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct GateRequest {
+    plugin_id: String,
+    signal: String,
+    timeout_ms: u64,
+}
+
+struct OfferedGates(Arc<StartupReadyGateRegistry>);
+
+/// Offer `registry` to the activation of `capabilities`.
+///
+/// # Errors
+/// It was already offered.
+pub fn offer(
+    capabilities: &bmux_plugin_sdk::definition::ActivationCapabilities,
+    registry: Arc<StartupReadyGateRegistry>,
+) -> Result<(), bmux_plugin_sdk::PluginCommandError> {
+    crate::host_ports::offer(
+        capabilities,
+        STARTUP_GATES_SERVICE,
+        OfferedGates(Arc::clone(&registry)),
+        Arc::new(HostGates(registry)),
+    )
+}
+
+/// A plugin's route to its host's startup ready gates.
+pub struct StartupGatePort(crate::host_ports::Route<Arc<StartupReadyGateRegistry>>);
+
+impl StartupGatePort {
+    /// The port the host offered this activation, if any (only hosts that
+    /// wait on gates offer one).
+    #[must_use]
+    pub fn for_activation(
+        capabilities: &bmux_plugin_sdk::definition::ActivationCapabilities,
+    ) -> Option<Self> {
+        use crate::host_ports::Route;
+        Some(Self(
+            match crate::host_ports::take::<OfferedGates>(capabilities, STARTUP_GATES_SERVICE)? {
+                Route::Local(OfferedGates(registry)) => Route::Local(registry),
+                Route::Remote { scope } => Route::Remote { scope },
+            },
+        ))
+    }
+
+    /// Register `gate` (see [`StartupReadyGateRegistry::register`]).
+    ///
+    /// # Errors
+    /// The host is unavailable.
+    pub fn register(&self, gate: StartupReadyGate) -> Result<(), String> {
+        match &self.0 {
+            crate::host_ports::Route::Local(registry) => {
+                registry.register(gate);
+                Ok(())
+            }
+            crate::host_ports::Route::Remote { scope } => {
+                let request = GateRequest {
+                    plugin_id: gate.plugin_id,
+                    signal: gate.signal,
+                    timeout_ms: u64::try_from(gate.timeout.as_millis()).unwrap_or(u64::MAX),
+                };
+                let bytes = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+                crate::host_ports::query(*scope, STARTUP_GATES_SERVICE, &bytes)
+                    .map(|_| ())
+                    .ok_or_else(|| "startup gate host unavailable".to_owned())
+            }
+        }
+    }
+}
+
+struct HostGates(Arc<StartupReadyGateRegistry>);
+
+impl bmux_plugin_runtime::rt::services::ScopeServices for HostGates {
+    fn provides(&self, name: &str) -> bool {
+        name == STARTUP_GATES_SERVICE
+    }
+
+    fn open(
+        &self,
+        name: &str,
+        request: Vec<u8>,
+        events: bmux_plugin_runtime::rt::services::StreamEvents,
+    ) -> Option<bmux_plugin_runtime::rt::services::ServiceOutcome> {
+        if name != STARTUP_GATES_SERVICE {
+            return None;
+        }
+        let request = serde_json::from_slice::<GateRequest>(&request).ok()?;
+        self.0.register(StartupReadyGate {
+            plugin_id: request.plugin_id,
+            signal: request.signal,
+            timeout: Duration::from_millis(request.timeout_ms),
+        });
+        Some(crate::host_ports::answer(&events, vec![1]))
     }
 }
 

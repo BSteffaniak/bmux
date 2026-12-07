@@ -73,24 +73,32 @@ impl ClientSelection for FakeHost {
 }
 
 impl AttachmentHost for FakeHost {
-    fn attached_clients(&self) -> Option<Vec<Uuid>> {
-        Some(self.attached.lock().unwrap().iter().copied().collect())
+    fn attached_clients(&self) -> HostFuture<'_, Option<Vec<Uuid>>> {
+        Box::pin(std::future::ready(Some(
+            self.attached.lock().unwrap().iter().copied().collect(),
+        )))
     }
 
-    fn is_attached(&self, client: Uuid) -> bool {
-        self.attached.lock().unwrap().contains(&client)
+    fn is_attached(&self, client: Uuid) -> HostFuture<'_, bool> {
+        Box::pin(std::future::ready(
+            self.attached.lock().unwrap().contains(&client),
+        ))
     }
 
     fn principal(&self, client: Uuid) -> Option<Uuid> {
         self.principals.lock().unwrap().get(&client).copied()
     }
 
-    fn selected_context(&self, client: Uuid) -> Option<Uuid> {
-        self.selected.lock().unwrap().get(&client).copied()
+    fn selected_context(&self, client: Uuid) -> HostFuture<'_, Option<Uuid>> {
+        Box::pin(std::future::ready(
+            self.selected.lock().unwrap().get(&client).copied(),
+        ))
     }
 
-    fn following(&self, client: Uuid) -> Option<Uuid> {
-        self.follows.lock().unwrap().get(&client).copied()
+    fn following(&self, client: Uuid) -> HostFuture<'_, Option<Uuid>> {
+        Box::pin(std::future::ready(
+            self.follows.lock().unwrap().get(&client).copied(),
+        ))
     }
 }
 
@@ -666,7 +674,7 @@ async fn created_tabs_join_the_creating_attachments_bound_view() {
             },
         );
     }
-    let states = Arc::new(PluginStateRegistry::new());
+    let states = Arc::new(TabsHost::default());
     let a = fixture.as_client(Some(1));
     let in_view = |view_id: Uuid, context: Uuid| {
         fixture
@@ -944,7 +952,7 @@ async fn removal_moves_every_attachment_of_the_view_off_the_tab_and_empties_to_n
     remove(tab(2), &mut selected).await;
     assert_eq!(selected, [tab(3)]);
     assert_eq!(fixture.host.take_moved(), [(client(2), Some(tab(3)))]);
-    assert_eq!(fixture.host.selected_context(client(3)), Some(tab(2)));
+    assert_eq!(fixture.host.selected_context(client(3)).await, Some(tab(2)));
 
     // The last member's neighbour is the previous one.
     selected.clear();

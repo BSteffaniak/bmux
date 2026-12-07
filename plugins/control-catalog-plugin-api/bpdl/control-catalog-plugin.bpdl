@@ -87,6 +87,10 @@ world control-catalog {
     require plugin bmux.sessions ">=0.0.1-alpha.0";
     require plugin bmux.contexts ">=0.0.1-alpha.0";
     require plugin bmux.clients ">=0.0.1-alpha.0";
+    // A snapshot reads sessions and context bindings through their owners'
+    // typed services.
+    require capability bmux.sessions.read;
+    require capability bmux.contexts.read;
     publish "bmux.control_catalog/control-catalog-events" forward;
 }
 

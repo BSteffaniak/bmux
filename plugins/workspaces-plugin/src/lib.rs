@@ -18,7 +18,7 @@ mod snapshot;
 
 use bmux_clients_plugin_api::clients_state;
 use bmux_contexts_plugin_api::{contexts_activation_v1, contexts_commands, contexts_state};
-use bmux_plugin::{EventBus, PluginStateRegistry};
+use bmux_plugin::EventBus;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::definition::{PluginFuture, PluginHostServices};
 use bmux_plugin_sdk::{
@@ -150,15 +150,30 @@ impl WorkspaceState {
     }
 }
 
+/// The workspace state one activation installed.
+#[derive(Default)]
+struct StateSlot(RwLock<Option<Arc<RwLock<WorkspaceState>>>>);
+
+impl StateSlot {
+    fn install(&self, state: &Arc<RwLock<WorkspaceState>>) {
+        if let Ok(mut slot) = self.0.write() {
+            *slot = Some(Arc::clone(state));
+        }
+    }
+
+    fn get(&self) -> Option<Arc<RwLock<WorkspaceState>>> {
+        self.0.read().ok().and_then(|slot| slot.clone())
+    }
+}
+
 /// This activation's workspace event publisher. Without a host-supplied bus
 /// (for example a dynamic artifact) events are dropped, never routed to a
 /// process-wide bus.
 #[derive(Clone)]
 struct WorkspaceEvents {
     bus: Option<Arc<EventBus>>,
-    /// This activation's view of the host state registry; an empty private
-    /// registry until activation supplies one, never a process-wide one.
-    states: Arc<PluginStateRegistry>,
+    /// This activation's workspace state; empty until activation.
+    states: Arc<StateSlot>,
     /// Serializes catalog mutations whose persistence is awaited, so two
     /// concurrent writers never persist lists that each miss the other's
     /// change. State queries never take it (they stay re-entrant).
@@ -167,12 +182,12 @@ struct WorkspaceEvents {
 
 impl Default for WorkspaceEvents {
     fn default() -> Self {
-        Self::new(None, Arc::new(PluginStateRegistry::new()))
+        Self::new(None, Arc::default())
     }
 }
 
 impl WorkspaceEvents {
-    fn new(bus: Option<Arc<EventBus>>, states: Arc<PluginStateRegistry>) -> Self {
+    fn new(bus: Option<Arc<EventBus>>, states: Arc<StateSlot>) -> Self {
         Self {
             bus,
             states,
@@ -182,7 +197,7 @@ impl WorkspaceEvents {
 
     fn state(&self) -> Result<Arc<RwLock<WorkspaceState>>, String> {
         self.states
-            .get::<WorkspaceState>()
+            .get()
             .ok_or_else(|| "workspace state is not active".to_string())
     }
 
@@ -241,10 +256,8 @@ impl Plugin for WorkspacesPlugin {
 
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
         let context = cx.native_with_capabilities();
-        let events = WorkspaceEvents::new(
-            bmux_plugin::activation_event_bus(&context),
-            bmux_plugin::activation_state_registry(&context),
-        );
+        let events =
+            WorkspaceEvents::new(bmux_plugin::activation_event_bus(&context), Arc::default());
         *slot_mut(&self.events)? = events.clone();
         let host = cx.host()?;
         let records = load_catalog(&host)
@@ -266,7 +279,7 @@ impl Plugin for WorkspacesPlugin {
         let state = Arc::new(RwLock::new(state));
         self.snapshot
             .install(snapshot::participant(&context, Arc::clone(&state)))?;
-        events.states.register::<WorkspaceState>(&state);
+        events.states.install(&state);
         if let Some(bus) = &events.bus {
             bus.register_channel::<WorkspaceEvent>(workspaces_events::EVENT_KIND);
         }
@@ -1639,8 +1652,8 @@ mod tests {
         }
     }
 
-    fn install_workspace_state(states: &PluginStateRegistry, state: WorkspaceState) {
-        states.register::<WorkspaceState>(&Arc::new(RwLock::new(state)));
+    fn install_workspace_state(states: &StateSlot, state: WorkspaceState) {
+        states.install(&Arc::new(RwLock::new(state)));
     }
 
     #[test]
@@ -1855,7 +1868,7 @@ mod tests {
                 context(103, other),
             ],
         ));
-        let workspace_states = Arc::new(PluginStateRegistry::new());
+        let workspace_states = Arc::new(StateSlot::default());
         install_workspace_state(
             &workspace_states,
             WorkspaceState {
@@ -1916,7 +1929,7 @@ mod tests {
             first_client,
             vec![first_context.clone(), second_context.clone()],
         ));
-        let workspace_states = Arc::new(PluginStateRegistry::new());
+        let workspace_states = Arc::new(StateSlot::default());
         install_workspace_state(
             &workspace_states,
             WorkspaceState {
@@ -1961,7 +1974,7 @@ mod tests {
         assert_eq!(first_ack.selected_context_id, Some(second_context.id));
         assert_eq!(second_ack.selected_context_id, Some(first_context.id));
         let state = workspace_states
-            .get::<WorkspaceState>()
+            .get()
             .expect("workspace state should exist");
         let guard = state.read().expect("workspace state lock should succeed");
         assert_eq!(guard.active_id(first_client), second_workspace);
@@ -1994,7 +2007,7 @@ mod tests {
         ));
         let bus = Arc::new(EventBus::new());
         bus.register_channel::<WorkspaceEvent>(workspaces_events::EVENT_KIND);
-        let workspace_states = Arc::new(PluginStateRegistry::new());
+        let workspace_states = Arc::new(StateSlot::default());
         let kill_events =
             WorkspaceEvents::new(Some(Arc::clone(&bus)), Arc::clone(&workspace_states));
         let mut events = bus
@@ -2047,7 +2060,7 @@ mod tests {
             }
         );
         let state = workspace_states
-            .get::<WorkspaceState>()
+            .get()
             .expect("workspace state should exist");
         let guard = state.read().expect("workspace state lock should succeed");
         assert_eq!(guard.active_id(deleting_client), fallback_workspace);

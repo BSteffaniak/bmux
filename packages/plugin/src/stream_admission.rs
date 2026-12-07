@@ -3,7 +3,7 @@
 //! A transport (for example a plugin's network listener) authenticates its
 //! peer itself, creates a [`StreamAdmissionBinding`] naming the principal, and
 //! hands the stream to the server through the [`StreamIngressHandle`] the
-//! server registered in [`crate::PluginStateRegistry`]. The server serves the
+//! server offered its activation ([`offer`], [`IngressPort`]). The server serves the
 //! stream as an ordinary connection whose provenance is
 //! [`StreamProvenance::Admitted`]. The transport keeps the [`StreamRevocation`]
 //! and calls [`StreamRevocation::revoke`] to end every connection using that
@@ -133,7 +133,7 @@ pub trait StreamIngress: Send + Sync {
     ) -> Result<(), StreamIngressError>;
 }
 
-/// Registered in `PluginStateRegistry` by the server before plugins activate.
+/// The server's ingress, offered to activations ([`offer`]).
 #[derive(Clone)]
 pub struct StreamIngressHandle {
     ingress: Arc<dyn StreamIngress>,
@@ -150,16 +150,6 @@ impl StreamIngressHandle {
     #[must_use]
     pub fn new(ingress: Arc<dyn StreamIngress>) -> Self {
         Self { ingress }
-    }
-
-    /// Resolve the handle the server registered, if any.
-    #[must_use]
-    pub fn from_host_registry(registry: &crate::PluginStateRegistry) -> Option<Self> {
-        registry
-            .get::<Self>()?
-            .read()
-            .ok()
-            .map(|handle| handle.clone())
     }
 
     /// Serve `stream` as one connection whose provenance is `Admitted(binding)`.
@@ -204,19 +194,6 @@ pub struct StreamProvenanceRegistry {
 }
 
 impl StreamProvenanceRegistry {
-    /// Resolve only from the actual host's explicitly supplied registry.
-    /// A library-local global registry is NOT a substitute across cdylib or
-    /// process boundaries. Those runtimes need an explicit generic host-context
-    /// bridge; until supplied, consumers must deny rather than infer locality.
-    #[must_use]
-    pub fn from_host_registry(registry: &crate::PluginStateRegistry) -> Option<Self> {
-        registry
-            .get::<Self>()?
-            .read()
-            .ok()
-            .map(|handle| handle.clone())
-    }
-
     /// Resolve a host-generated stream UUID. A revoked binding is `Invalid`.
     #[must_use]
     pub fn lookup(&self, stream_id: Uuid) -> StreamProvenance {
@@ -422,26 +399,21 @@ pub enum IngressPort {
 }
 
 impl IngressPort {
-    /// The activation's port: the handle the server registered in the host
-    /// state it offered this activation (`capabilities`) when bundled, or the
-    /// admission service the host bound the activation's instance scope
-    /// (entered on this thread) inside a dynamic plugin. `None` when the
-    /// server accepts no admitted streams.
+    /// The activation's port: the server's ingress the host offered this
+    /// activation (`capabilities`) in process, or the admission service the
+    /// host bound the activation's instance scope (entered on this thread)
+    /// inside a dynamic plugin. `None` when the server accepts no admitted
+    /// streams.
     #[must_use]
     pub fn for_activation(
         capabilities: &bmux_plugin_sdk::definition::ActivationCapabilities,
     ) -> Option<Self> {
-        if bmux_plugin_runtime::rt::is_dynamic_build() {
-            let scope = bmux_plugin_runtime::rt::current_instance();
-            bmux_plugin_runtime::rt::services::scope_service_provided(
-                scope,
-                STREAM_ADMISSION_SERVICE,
-            )
-            .then_some(Self::Remote { scope })
-        } else {
-            let registry =
-                crate::plugin_state::take_activation_state_registry(capabilities).ok()?;
-            StreamIngressHandle::from_host_registry(&registry).map(Self::Local)
+        match crate::host_ports::take::<StreamIngressHandle>(
+            capabilities,
+            STREAM_ADMISSION_SERVICE,
+        )? {
+            crate::host_ports::Route::Local(ingress) => Some(Self::Local(ingress)),
+            crate::host_ports::Route::Remote { scope } => Some(Self::Remote { scope }),
         }
     }
 
@@ -682,32 +654,30 @@ async fn remote_admit<H: Send + 'static>(
     }
 }
 
-/// Serve [`STREAM_ADMISSION_SERVICE`] to dynamic instance scope `handle`
-/// when the host registry offered this activation the server's ingress.
-pub(crate) fn serve_dynamic(
-    plug_rt: &'static bmux_plugin_runtime::rt::host::PlugRtHost,
-    handle: u64,
+/// Offer the server's `ingress` to the activation of `capabilities`: taken
+/// in process, served to a dynamic library as [`STREAM_ADMISSION_SERVICE`].
+///
+/// # Errors
+/// It was already offered.
+pub fn offer(
     capabilities: &bmux_plugin_sdk::definition::ActivationCapabilities,
-) {
-    let Ok(registry) = capabilities.take::<crate::plugin_state::ActivationStateRegistry>() else {
-        return;
-    };
-    let ingress = StreamIngressHandle::from_host_registry(&registry.0);
-    // The registry stays an activation capability for in-process users.
-    let _ = capabilities.insert(registry);
-    if let Some(ingress) = ingress {
-        plug_rt.bind_scope_services(
-            handle,
-            STREAM_ADMISSION_SERVICE,
+    ingress: StreamIngressHandle,
+) -> Result<(), bmux_plugin_sdk::PluginCommandError> {
+    let remote = ingress.clone();
+    crate::host_ports::offer_with(
+        capabilities,
+        STREAM_ADMISSION_SERVICE,
+        ingress,
+        Box::new(move |plug_rt, handle| {
             Arc::new(HostAdmission {
                 plug_rt,
                 scope: handle,
-                ingress,
+                ingress: remote,
                 bindings: Arc::default(),
                 next: std::sync::atomic::AtomicU64::new(1),
-            }),
-        );
-    }
+            })
+        }),
+    )
 }
 
 /// One dynamic activation's admissions: its bindings, and the streams made of

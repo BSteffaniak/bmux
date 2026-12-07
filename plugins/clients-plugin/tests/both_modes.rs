@@ -12,7 +12,7 @@ use bmux_clients_plugin_api::{
     clients_selection_state_v1, clients_state,
 };
 use bmux_plugin_sdk::author;
-use bmux_plugin_test::{Mode, TestHost, both_modes};
+use bmux_plugin_test::{Mode, TestHost};
 
 async fn contract(mode: Mode) -> author::Result<()> {
     let host = TestHost::new(mode)
@@ -68,6 +68,19 @@ async fn contract(mode: Mode) -> author::Result<()> {
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-async fn clients_contract_in_both_modes() {
-    both_modes(contract).await.unwrap();
+async fn clients_contract_bundled() {
+    contract(Mode::Bundled).await.unwrap();
+}
+
+/// Until the server stops reading this plugin's state in process, a dynamic
+/// library of it is refused rather than loaded with state the server cannot
+/// see.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dynamic_library_is_refused_as_bundled_only() {
+    let refused = TestHost::new(Mode::Dylib)
+        .load(bmux_clients_plugin::plugin_crate())
+        .await
+        .err()
+        .expect("a bundled-only plugin is refused as a dynamic library");
+    assert!(refused.message.contains("bundled-only"), "{refused:?}");
 }

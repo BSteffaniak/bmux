@@ -514,6 +514,45 @@ action port and the frontend that serves them, and
 queued before the attachment starts open once it does; they fail with
 `OwnerClosed` once it ends.
 
+## Host ports
+
+A host object a plugin needs (not a typed service of another plugin) is a
+host port: one interface with an in-process route and a plug-rt route,
+offered to each activation by the host's activation binder
+(`bmux_plugin::host_ports::offer`). The plugin takes the port from its
+activation's capabilities, in process the host object itself, inside a
+dynamic library the scope service the loader bound for it; a synchronous
+port method is answered while the call opens (`host_ports::query`), so the
+author API is the same in both modes.
+
+| Port                          | Offered by    | Taken with                                             |
+| ----------------------------- | ------------- | ------------------------------------------------------ |
+| Wire events (`WireEventSink`) | the server    | `wire_events::WireEventPort::for_activation`           |
+| Connection principals         | the server    | `connection_principals::PrincipalPort::for_activation` |
+| Stream admission              | the server    | `stream_admission::IngressPort::for_activation`        |
+| Performance capture settings  | the server    | `host_ports::take::<PerformanceSettingsHandle>`        |
+| Startup ready gates           | an attachment | `StartupGatePort::for_activation`                      |
+
+A dynamic library's remote pull source (`register_pull_source`) is read one
+payload ahead: when a woken recipient has nothing waiting on the host, and
+again once the host took what was waiting. State one plugin keeps for
+another is a typed BPDL service of its owner (for example
+`clients-attachments-v1`, `contexts-bindings-v1`), never a shared object.
+
+## Logging
+
+`switchy_log` records a dynamic library makes reach the host's logger. When
+the host installs its plug-rt table, the library's `switchy_log` gets a
+subscriber that asks the host's subscriber whether each record is wanted
+(with the record's own level, target and module path, so `BMUX_LOG_LEVEL`
+and target directives filter it as a bundled plugin's record) and hands it
+over; the host writes it with the same metadata and typed fields, plus
+`plugin_id` (the plugin of the library whose table carried it). The host
+interns field names, at most 4096 distinct names of at most 128 bytes in a
+process; a field beyond that is written as `name=value` text under
+`dylib.field`. Spans opened inside a library are not forwarded: its events
+are written in the host's current span.
+
 ## Streaming service calls
 
 A BPDL operation with `emits T` streams: the provider gets a
@@ -663,6 +702,15 @@ component roles from the same package.
   broadcast plugin therefore refuses terminal observers (their output
   rendezvous is a private named pipe that admits only the observer child),
   as the BMUX client refuses named-pipe endpoints inside a dylib.
+- The host state registry (`PluginStateRegistry`) is in-process only. The
+  sessions, contexts, clients and permissions plugins still hand the server
+  live handles through it (session, context and follow state, the remote
+  access authorizer), so they declare `bundled-only` until the server stops
+  reading their state in process. Every other plugin reaches its host through
+  host ports and typed services in both modes (see [Host ports](#host-ports)).
+- `log` and `tracing` crate records made inside a dynamic library by
+  libraries it links are not forwarded (only `switchy_log`'s), nor are its
+  spans (see [Logging](#logging)).
 - `block_in_place` and private executors have no plug-rt equivalent by
   design: synchronous work goes to `rt::spawn_blocking` (or
   `HostAsyncHandle::run_blocking`), and bodies awaiting it become async.

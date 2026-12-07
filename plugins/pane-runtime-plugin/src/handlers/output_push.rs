@@ -73,9 +73,7 @@ fn frame_subscriptions(
 }
 
 fn sink(host: &crate::runtime::PaneRuntimeHost) -> Option<Arc<dyn WireEventSink>> {
-    host.states()
-        .get::<bmux_plugin_sdk::WireEventSinkHandle>()
-        .and_then(|sink| sink.read().ok().map(|sink| sink.0.clone()))
+    host.wire_sink()
 }
 
 fn barriers_changed(

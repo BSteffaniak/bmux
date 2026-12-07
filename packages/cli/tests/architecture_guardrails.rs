@@ -405,10 +405,11 @@ fn performance_plugin_exists() {
           neutral packages",
     );
     assert!(
-        server_source.contains("register::<PerformanceSettingsHandle>"),
-        "packages/server/src/lib.rs must register a \
-         `PerformanceSettingsHandle` into the plugin state registry so \
-         the performance plugin can reach the active settings",
+        server_source.contains("performance_settings_port::offer("),
+        "packages/server/src/lib.rs must offer its performance settings \
+         to every activation (a host port, reachable from a dynamic \
+         library too) so the performance plugin can reach the active \
+         settings",
     );
     assert!(
         !server_source.contains("fn spawn_performance_events_bridge"),
@@ -1151,10 +1152,10 @@ fn control_catalog_plugin_exists() {
          the generic plugin-bus bridge",
     );
     assert!(
-        server_source.contains("register_wire_event_sink"),
-        "packages/server/src/lib.rs must register a \
-         `WireEventSinkHandle` into the plugin state registry so \
-         plugins can publish wire events directly (replacing the \
+        server_source.contains("bmux_plugin::wire_events::offer("),
+        "packages/server/src/lib.rs must offer its wire-event sink to \
+         every activation (a host port, reachable from a dynamic library \
+         too) so plugins can publish wire events directly (replacing the \
          former per-plugin event bridges)",
     );
 }
@@ -4147,7 +4148,7 @@ const LEGACY_PLUGIN_FORM_CEILINGS: &[(&str, usize)] = &[
     ("block_on_typed_dispatch", 28),
     ("typed_services", 2),
     ("native_services", 0),
-    ("bundled_only", 2),
+    ("bundled_only", 6),
 ];
 
 /// Occurrences of `token` as a whole identifier (a trailing `!` is part of

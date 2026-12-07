@@ -32,6 +32,19 @@ pub struct PerformanceRuntimeSettings {
     pub max_payload_bytes_per_sec: usize,
 }
 
+/// The plug-rt activation service through which a dynamic library reaches
+/// the host's capture settings (the host offers it with the in-process
+/// [`PerformanceSettingsHandle`]).
+pub const PERFORMANCE_SETTINGS_SERVICE: &str = "bmux.performance-settings";
+
+/// One call to [`PERFORMANCE_SETTINGS_SERVICE`]; answered with the
+/// settings now in effect ([`PerformanceRuntimeSettings`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PerformanceSettingsRequest {
+    Get,
+    Set(PerformanceRuntimeSettings),
+}
+
 /// Canonical source identifier for bmux performance custom recording events.
 pub const PERF_RECORDING_SOURCE: &str = "bmux.perf";
 

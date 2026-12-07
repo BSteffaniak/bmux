@@ -38,8 +38,8 @@ use bmux_contexts_plugin_api::contexts_state::{
     self, ContextQueryError, ContextSelector as StateContextSelector, ContextSummary,
 };
 use bmux_contexts_plugin_api::{
-    contexts_activation_v1, contexts_client_selection_v1, contexts_creation_order_v1,
-    contexts_spawn_v1, contexts_visits_v1,
+    contexts_activation_v1, contexts_bindings_v1, contexts_client_selection_v1,
+    contexts_creation_order_v1, contexts_spawn_v1, contexts_visits_v1,
 };
 use bmux_plugin::{EventBus, PluginStateRegistry};
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
@@ -515,6 +515,7 @@ impl Plugin for ContextsPlugin {
             .provide::<dyn contexts_commands::v1::ContextsCommands>()
             .provide::<dyn contexts_activation_v1::v1::ContextsActivationV1>()
             .provide::<dyn contexts_client_selection_v1::v1::ContextsClientSelectionV1>()
+            .provide::<dyn contexts_bindings_v1::v1::ContextsBindingsV1>()
             .provide::<dyn contexts_spawn_v1::v1::ContextsSpawnV1>()
             // The snapshot plugin saves and restores this state through its
             // participant point, in either packaging mode.
@@ -703,6 +704,46 @@ impl contexts_activation_v1::v1::ContextsActivationV1 for ContextsPlugin {
         context_id: Uuid,
     ) -> author::Result<Result<ContextAck, SelectContextError>> {
         Ok(activate_context_exact(&self.events(), cx, cx.caller_client_id(), context_id).await)
+    }
+}
+
+impl contexts_bindings_v1::v1::ContextsBindingsV1 for ContextsPlugin {
+    fn list_session_bindings(
+        &self,
+        _cx: &Call,
+    ) -> impl Future<Output = author::Result<Vec<contexts_bindings_v1::ContextSessionBinding>>> + Send
+    {
+        let bindings = self.events().local_state().and_then(|state| {
+            let state = state
+                .read()
+                .map_err(|_| "context state lock poisoned".to_string())?;
+            Ok(state
+                .session_by_context
+                .iter()
+                .map(
+                    |(context_id, session_id)| contexts_bindings_v1::ContextSessionBinding {
+                        context_id: *context_id,
+                        session_id: session_id.0,
+                    },
+                )
+                .collect())
+        });
+        std::future::ready(bindings.map_err(author::Error::failed))
+    }
+
+    fn selected_for_client(
+        &self,
+        _cx: &Call,
+        client_id: Uuid,
+    ) -> impl Future<Output = author::Result<Option<Uuid>>> + Send {
+        let selected = self.events().local_state().and_then(|state| {
+            Ok(state
+                .read()
+                .map_err(|_| "context state lock poisoned".to_string())?
+                .current_for_client(ClientId(client_id))
+                .map(|context| context.id))
+        });
+        std::future::ready(selected.map_err(author::Error::failed))
     }
 }
 

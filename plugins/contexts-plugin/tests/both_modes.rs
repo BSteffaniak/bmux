@@ -9,7 +9,7 @@ use bmux_clients_plugin_api::clients_state;
 use bmux_contexts_plugin_api::contexts_commands::{self, ContextAck};
 use bmux_contexts_plugin_api::contexts_state::{self, ContextSelector};
 use bmux_plugin_sdk::author::{self, Call};
-use bmux_plugin_test::{Mode, TestHost, both_modes};
+use bmux_plugin_test::{Mode, TestHost};
 use bmux_sessions_plugin_api::sessions_commands::{
     self, KillSessionError, NewSessionError, ReconcileError, RenameSessionError,
     SelectSessionError, SessionAck,
@@ -228,6 +228,19 @@ async fn contract(mode: Mode) -> author::Result<()> {
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-async fn contexts_providers_keep_state_and_reach_dependencies_in_both_modes() {
-    both_modes(contract).await.unwrap();
+async fn contexts_providers_keep_state_and_reach_dependencies_bundled() {
+    contract(Mode::Bundled).await.unwrap();
+}
+
+/// Until the server stops reading this plugin's state in process, a dynamic
+/// library of it is refused rather than loaded with state the server cannot
+/// see.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dynamic_library_is_refused_as_bundled_only() {
+    let refused = TestHost::new(Mode::Dylib)
+        .load(bmux_contexts_plugin::plugin_crate())
+        .await
+        .err()
+        .expect("a bundled-only plugin is refused as a dynamic library");
+    assert!(refused.message.contains("bundled-only"), "{refused:?}");
 }

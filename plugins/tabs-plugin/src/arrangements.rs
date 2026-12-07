@@ -2,7 +2,8 @@
 //! Capture the owner storage, not a live-context projection: temporarily absent
 //! resources must survive export and partial restore.
 use super::{TAB_ORDER_MUTATION, parse_stored_tab_order_value};
-use bmux_plugin::{HostRuntimeApi, PluginStateRegistry};
+use crate::TabsHost;
+use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::{
     PluginEventKind, PluginHostServices, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
     StatefulPluginResult, StatefulPluginSnapshot, StorageGetRequest, StorageSetRequest,
@@ -83,14 +84,14 @@ fn decode(bytes: &[u8]) -> Result<BTreeMap<switchy_uuid::Uuid, Vec<switchy_uuid:
 }
 
 pub fn write(
-    states: &PluginStateRegistry,
+    states: &TabsHost,
     caller: &impl HostRuntimeApi,
     orders: &BTreeMap<switchy_uuid::Uuid, Vec<switchy_uuid::Uuid>>,
 ) -> Result<(), String> {
     let mut state = read_state(caller)?.unwrap_or_default();
     state.orders = orders.clone();
     write_state(caller, &state)?;
-    crate::SnapshotChanges::signal(states);
+    states.signal_snapshot_change();
     Ok(())
 }
 
@@ -104,7 +105,7 @@ pub fn write(
 pub fn activate(
     caller: PluginHostServices,
     data_dir: &str,
-    registry: &PluginStateRegistry,
+    registry: &TabsHost,
     recovery: Arc<switchy_async::sync::Notify>,
 ) -> Result<StatefulPluginHandle, String> {
     {

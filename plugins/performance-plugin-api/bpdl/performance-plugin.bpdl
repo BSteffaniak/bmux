@@ -205,6 +205,8 @@ world performance {
     provide opaque performance-theme-settings: command capability bmux.theme.settings;
 
     provide feature bmux.performance;
+    // The metrics sampler reads the host's pane processes.
+    require capability bmux.pane_runtime.read;
     publish "bmux.performance/performance-events" forward;
 }
 

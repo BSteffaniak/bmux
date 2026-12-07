@@ -69,8 +69,6 @@ pub struct BroadcastPlugin {
     registry: Arc<Mutex<Registry>>,
     authorization: Arc<authorization::Authorization>,
     indicator: Arc<dyn IndicatorPort>,
-    /// Set for the default composition: bound to the activation's fact host.
-    activation_indicator: Option<Arc<indicator::FactIndicator>>,
     /// The frontend activation's prompt and action ports (an attachment's
     /// kept instance, which runs the guided commands an attachment invokes).
     frontend: Arc<ActivationPorts>,
@@ -84,10 +82,10 @@ pub struct BroadcastPlugin {
 }
 impl Default for BroadcastPlugin {
     fn default() -> Self {
-        let indicator = Arc::new(indicator::FactIndicator::default());
-        let mut plugin = Self::with_indicator(indicator.clone());
-        plugin.activation_indicator = Some(indicator);
-        plugin
+        // The backend's indicator answers status queries; an attachment's
+        // presentation mirror publishes the indicator fact where its
+        // presentations read it.
+        Self::with_indicator(Arc::new(indicator::FactIndicator::default()))
     }
 }
 impl BroadcastPlugin {
@@ -108,7 +106,6 @@ impl BroadcastPlugin {
             registry: Arc::new(Mutex::new(Registry::default())),
             authorization: Arc::new(authorization::Authorization::default()),
             indicator,
-            activation_indicator: None,
             frontend: Arc::new(ActivationPorts::default()),
             is_frontend: Arc::new(AtomicBool::new(false)),
             connection: Arc::new(Mutex::new(None)),
@@ -219,10 +216,6 @@ impl Plugin for BroadcastPlugin {
             self.is_frontend.store(true, Ordering::Release);
             self.frontend.activate(cx.lifecycle())
         } else {
-            if let Some(indicator) = &self.activation_indicator {
-                let states = bmux_plugin::activation_state_registry(&cx.native_with_capabilities());
-                indicator.bind(Some(indicator::fact_host(&states)));
-            }
             if let Ok(mut connection) = self.connection.lock() {
                 *connection = Some(cx.native().connection.clone());
             }

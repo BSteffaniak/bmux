@@ -3769,9 +3769,7 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn overlapping_retained_admitted_identities_remain_isolated() {
-        use bmux_plugin::stream_admission::{
-            StreamAdmissionBinding, StreamIngressHandle, StreamRevocation,
-        };
+        use bmux_plugin::stream_admission::{StreamAdmissionBinding, StreamRevocation};
 
         struct AllowAll;
         impl bmux_plugin_sdk::RemoteAccessAuthorizer for AllowAll {
@@ -3812,8 +3810,7 @@ mod tests {
                 operation_access: std::collections::BTreeMap::new(),
             })
             .unwrap();
-        let ingress =
-            StreamIngressHandle::from_host_registry(&server.plugin_state_registry()).unwrap();
+        let ingress = server.stream_ingress();
         let (captured_tx, mut captured_rx) = switchy_async::sync::mpsc::unbounded_channel();
         server
             .register_service_handler(

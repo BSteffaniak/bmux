@@ -143,8 +143,8 @@ pub struct ClusterPlugin {
     observer: std::sync::RwLock<Option<Arc<dyn worker_runtime::ExecutionObserver>>>,
     /// Connections watching the control state (`cluster-control-watch`).
     control_watch: Arc<control_watch::ControlWatch>,
-    /// The activation's plugin state, where the host's push sink is.
-    states: std::sync::RwLock<Option<Arc<bmux_plugin::PluginStateRegistry>>>,
+    /// The push sink the activation's host offered.
+    wire_sink: std::sync::RwLock<Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>>,
     /// Checked adapters of the typed providers registered for this instance,
     /// by exact service key. Wire invocations that no hand route serves reach
     /// the same provider objects in-process callers resolve.
@@ -195,13 +195,7 @@ impl ClusterPlugin {
                 .clone()
                 .get(*identity.node_id())
                 .map_err(internal)?;
-            let sink = self
-                .states
-                .read()
-                .ok()
-                .and_then(|states| states.clone())
-                .and_then(|states| states.get::<bmux_plugin_sdk::WireEventSinkHandle>())
-                .and_then(|sink| sink.read().ok().map(|sink| sink.0.clone()));
+            let sink = self.wire_sink.read().ok().and_then(|sink| sink.clone());
             self.control_watch
                 .watch(client, request.enabled, &node, sink)
                 .map_err(internal)
@@ -634,7 +628,9 @@ impl ClusterPlugin {
         *slot_mut(&self.activation_caller)? = Some(Arc::new(
             bmux_plugin::TypedServiceCaller::from_lifecycle_context(context),
         ));
-        *slot_mut(&self.states)? = Some(bmux_plugin::activation_state_registry(context));
+        *slot_mut(&self.wire_sink)? =
+            bmux_plugin::wire_events::WireEventPort::for_activation(&context.capabilities)
+                .map(bmux_plugin::wire_events::WireEventPort::into_sink);
         let configured_endpoint = configured_consensus_endpoint(context.settings.as_ref())
             .map_err(PluginCommandError::failed)?;
         if let Err(error) =

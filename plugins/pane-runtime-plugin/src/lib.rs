@@ -299,7 +299,8 @@ impl PaneRuntimePlugin {
         // and task reaches the host through them.
         let states = bmux_plugin::activation_state_registry(context);
         let events = bmux_plugin::activation_event_bus(context);
-        *slot_mut(&self.host)? = runtime::PaneRuntimeHost::new(states, events);
+        *slot_mut(&self.host)? =
+            runtime::PaneRuntimeHost::new(states, events).with_ports(&context.capabilities);
         let host = &self.host();
         // Tell the snapshot plugin when saved pane state changes.
         if let Some(services) = context.host_service_port.clone() {
@@ -336,7 +337,6 @@ impl PaneRuntimePlugin {
         // though the map is usually empty at activate time — sessions
         // are created later).
         handlers::publish_focus_state_snapshot(host);
-        handlers::pane_commands::publish_pane_lifecycle_facts(host);
 
         let config = host
             .states()
@@ -377,9 +377,6 @@ impl PaneRuntimePlugin {
             handle
                 .cancel_all_previews()
                 .map_err(|error| PluginCommandError::failed(error.to_string()))?;
-        }
-        if let Ok(service) = host.fact_service().read() {
-            service.registry().remove_producer("bmux.pane_runtime");
         }
         Ok(())
     }

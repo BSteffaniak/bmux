@@ -331,7 +331,11 @@ fn owner_offers_its_event_bus_and_state_registry_to_frontends() {
             OwnedFrontends::new(Arc::new(
                 |_: &ActivationScope, _: &ActivationCapabilities| Ok(()),
             ))
-            .with_host_handles(events.clone(), states),
+            .with_host_handles(
+                events.clone(),
+                states,
+                Arc::new(|_: &ActivationScope, _: &ActivationCapabilities| Ok(())),
+            ),
         );
         let worker_frontends = frontends.clone();
         let worker_state = state;

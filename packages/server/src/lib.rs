@@ -24,7 +24,7 @@ use bmux_plugin::stream_admission::{
     StreamAdmissionBinding, StreamIngress, StreamIngressError, StreamIngressHandle,
 };
 use bmux_plugin_sdk::{RemoteAccessAuthorizerHandle, RouteAccess, authorize_remote_access};
-use bmux_plugin_sdk::{WireEventSink, WireEventSinkError, WireEventSinkHandle};
+use bmux_plugin_sdk::{WireEventSink, WireEventSinkError};
 use bmux_recording_protocol::{RecordingEventKind, RecordingRollingStartOptions};
 use bmux_session_models::{ClientId, SessionId};
 use bmux_session_state::SessionManagerHandle;
@@ -38,11 +38,12 @@ use switchy_log::{Instrument as _, debug, info, warn};
 use switchy_uuid::Uuid;
 
 use bmux_performance_state::{
-    PerformanceEventRateLimiter, PerformanceRecordingLevel, PerformanceSettingsHandle,
-    PerformanceSettingsReader, PerformanceSettingsStore,
+    PerformanceEventRateLimiter, PerformanceRecordingLevel, PerformanceSettingsReader,
+    PerformanceSettingsStore,
 };
 use bmux_recording_runtime::RollingRecordingSettings;
 
+mod performance_settings_port;
 mod request_scope;
 
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -238,6 +239,8 @@ struct ServerState {
     /// Admitted streams handed in through the registered [`StreamIngressHandle`],
     /// taken by the accept loop when it starts.
     admitted_ingress: Mutex<Option<mpsc::UnboundedReceiver<AdmittedConnection>>>,
+    /// Where admitted streams are handed in; offered to every activation.
+    stream_ingress: StreamIngressHandle,
     plugin_states: Arc<bmux_plugin::PluginStateRegistry>,
     /// The host's root plugin event bus. Plugins only ever receive scoped
     /// views of it through their activation capabilities.
@@ -1548,38 +1551,6 @@ impl bmux_attach_token_state::AttachTokenManagerWriter for ServerAttachTokenAdap
     }
 }
 
-/// Adapter wrapping `Arc<Mutex<BTreeMap<ClientId, Uuid>>>` and
-/// implementing [`bmux_client_state::ClientPrincipalLookup`] so
-/// plugin handlers can query the principal for a caller client
-/// when performing session-policy checks.
-struct ServerClientPrincipalAdapter {
-    inner: Arc<Mutex<BTreeMap<ClientId, Uuid>>>,
-}
-
-impl ServerClientPrincipalAdapter {
-    const fn new(inner: Arc<Mutex<BTreeMap<ClientId, Uuid>>>) -> Self {
-        Self { inner }
-    }
-}
-
-impl bmux_client_state::ClientPrincipalLookup for ServerClientPrincipalAdapter {
-    fn get(&self, client_id: ClientId) -> Option<Uuid> {
-        self.inner.lock().ok()?.get(&client_id).copied()
-    }
-
-    fn set(&self, client_id: ClientId, principal_id: Uuid) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.insert(client_id, principal_id);
-        }
-    }
-
-    fn remove(&self, client_id: ClientId) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.remove(&client_id);
-        }
-    }
-}
-
 #[allow(clippy::cast_possible_truncation)]
 fn epoch_millis_now() -> u64 {
     let now = SystemTime::now()
@@ -1679,24 +1650,11 @@ fn register_noop_session_manager_handle(registry: &bmux_plugin::PluginStateRegis
     registry.register::<SessionManagerHandle>(&handle);
 }
 
-/// Register the performance plugin's settings handle into the global
-/// plugin state registry. Server constructs the initial settings from
-/// the static config and shares a `PerformanceSettingsStore` with the
-/// plugin so the plugin's typed `SetSettings` handler mutates the
-/// record server's event-push rate limiter reads.
-///
-/// Returns the `PerformanceSettingsStore` so `ServerState` can hold a
-/// clone directly for hot-path reads.
-fn register_performance_plugin_state(
-    registry: &bmux_plugin::PluginStateRegistry,
-    config: &BmuxConfig,
-) -> PerformanceSettingsStore {
-    let store = PerformanceSettingsStore::from_config(config);
-    let handle = Arc::new(std::sync::RwLock::new(PerformanceSettingsHandle::from_arc(
-        Arc::new(store.clone()),
-    )));
-    registry.register::<PerformanceSettingsHandle>(&handle);
-    store
+/// The server's performance capture settings, from the static config. The
+/// event-push rate limiter reads them; plugins change them through the
+/// port [`BmuxServer::host_port_binder`] offers.
+fn performance_settings_store(config: &BmuxConfig) -> PerformanceSettingsStore {
+    PerformanceSettingsStore::from_config(config)
 }
 
 impl BmuxServer {
@@ -1776,6 +1734,46 @@ impl BmuxServer {
         Arc::clone(&self.state.plugin_states)
     }
 
+    /// The server's stream ingress (hosts and tests that admit streams
+    /// themselves).
+    #[must_use]
+    pub fn stream_ingress(&self) -> StreamIngressHandle {
+        self.state.stream_ingress.clone()
+    }
+
+    /// The host ports this server offers every plugin activation, in either
+    /// packaging mode: its wire-event sink, the principals it bound to
+    /// connected clients, its stream ingress, and its performance capture
+    /// settings.
+    #[must_use]
+    pub fn host_port_binder(&self) -> Arc<bmux_plugin::ActivationBinder> {
+        let state = Arc::clone(&self.state);
+        Arc::new(move |_scope, capabilities| {
+            let protocol = |error: bmux_plugin_sdk::PluginCommandError| {
+                bmux_plugin_sdk::PluginError::ServiceProtocol {
+                    details: error.message,
+                }
+            };
+            bmux_plugin::wire_events::offer(
+                capabilities,
+                Arc::new(ServerWireEventSink {
+                    state: Arc::clone(&state),
+                }),
+            )
+            .map_err(protocol)?;
+            let principals = Arc::clone(&state.client_principals);
+            bmux_plugin::connection_principals::offer(
+                capabilities,
+                Arc::new(move |client| principals.lock().ok()?.get(&ClientId(client)).copied()),
+            )
+            .map_err(protocol)?;
+            bmux_plugin::stream_admission::offer(capabilities, state.stream_ingress.clone())
+                .map_err(protocol)?;
+            performance_settings_port::offer(capabilities, &state.performance_settings)
+                .map_err(protocol)
+        })
+    }
+
     /// The host's root plugin event bus.
     ///
     /// Host code subscribes and relays on it directly; plugin activations
@@ -1804,14 +1802,10 @@ impl BmuxServer {
         // registered `RecordingPluginConfig` before plugin activation
         // so the plugin has the config paths it needs at that time.
 
-        // Register the performance plugin's settings handle into the
-        // plugin state registry. Server's event-push rate limiter
-        // reads the registered handle, and the performance plugin's
-        // `SetSettings` handler writes into it.
         // The host's root plugin state registry. Plugins only ever receive
         // views of it through their activation capabilities.
         let plugin_states = Arc::new(bmux_plugin::PluginStateRegistry::new());
-        let performance_settings = register_performance_plugin_state(&plugin_states, &config);
+        let performance_settings = performance_settings_store(&config);
 
         // Register a no-op FollowStateHandle so server's handle
         // lookups always succeed. The clients plugin overwrites this
@@ -1825,13 +1819,12 @@ impl BmuxServer {
 
         let attach_tokens = Arc::new(Mutex::new(AttachTokenManager::new(ATTACH_TOKEN_TTL)));
         let stream_provenance = bmux_plugin::stream_admission::StreamProvenanceRegistry::default();
-        plugin_states.register(&Arc::new(std::sync::RwLock::new(stream_provenance.clone())));
         let client_principals: Arc<Mutex<BTreeMap<ClientId, Uuid>>> =
             Arc::new(Mutex::new(BTreeMap::new()));
 
         // Remote transports (plugins) hand authenticated streams to this
-        // server through the ingress handle, registered before any plugin
-        // activates. They share the local connection limit.
+        // server through the ingress handle, offered to every activation
+        // ([`Self::host_port_binder`]). They share the local connection limit.
         let transport_admission = Arc::new(switchy_async::sync::Semaphore::new(MAX_CONNECTIONS));
         let (ingress_tx, ingress_rx) = mpsc::unbounded_channel();
         let ingress = StreamIngressHandle::new(Arc::new(ServerStreamIngress {
@@ -1839,7 +1832,6 @@ impl BmuxServer {
             queue: ingress_tx,
             shutdown: shutdown_tx.subscribe(),
         }));
-        plugin_states.register::<StreamIngressHandle>(&Arc::new(std::sync::RwLock::new(ingress)));
 
         // Register server's `AttachTokenManager` so the pane-runtime
         // plugin can issue/consume tokens during attach orchestration
@@ -1849,16 +1841,6 @@ impl BmuxServer {
         );
         plugin_states.register::<bmux_attach_token_state::AttachTokenManagerHandle>(&Arc::new(
             std::sync::RwLock::new(attach_token_handle),
-        ));
-
-        // Register server's per-client principal map so plugin
-        // handlers can look up the principal for the caller client
-        // when performing session-policy checks.
-        let principal_handle = bmux_client_state::ClientPrincipalHandle::new(
-            ServerClientPrincipalAdapter::new(Arc::clone(&client_principals)),
-        );
-        plugin_states.register::<bmux_client_state::ClientPrincipalHandle>(&Arc::new(
-            std::sync::RwLock::new(principal_handle),
         ));
 
         Self {
@@ -1877,6 +1859,7 @@ impl BmuxServer {
                 command_access: Mutex::default(),
                 transport_admission,
                 admitted_ingress: Mutex::new(Some(ingress_rx)),
+                stream_ingress: ingress,
                 stream_provenance,
                 plugin_states,
                 plugin_events: Arc::new(bmux_plugin::EventBus::new()),
@@ -2579,10 +2562,6 @@ impl BmuxServer {
 
         info!("bmux server listening on {:?}", self.endpoint);
         emit_event(&self.state, Event::ServerStarted)?;
-        // Register the wire-event sink so plugins can publish wire
-        // events through the `WireEventSinkHandle` trait object in the
-        // plugin state registry, without depending on `packages/server`.
-        register_wire_event_sink(&self.state);
 
         // Every plugin is active: run the startup steps their owners
         // registered (a restore from saved state, for example) before
@@ -3180,7 +3159,7 @@ mod admission_tests {
                 async move { running.run_with_listener(listener, None).await },
             );
 
-        let ingress = StreamIngressHandle::from_host_registry(&server.state.plugin_states).unwrap();
+        let ingress = server.state.stream_ingress.clone();
         let subject = Uuid::new_v4();
         let (binding, revocation) = StreamAdmissionBinding::new(subject, Uuid::new_v4());
         let (client, host) = switchy_async::io::duplex(1 << 20);
@@ -3237,7 +3216,7 @@ mod admission_tests {
     #[test]
     fn full_server_refuses_admitted_streams() {
         let server = BmuxServer::new(IpcEndpoint::unix_socket("full-server-test"));
-        let ingress = StreamIngressHandle::from_host_registry(&server.state.plugin_states).unwrap();
+        let ingress = server.state.stream_ingress.clone();
         let _held = Arc::clone(&server.state.transport_admission)
             .try_acquire_many_owned(u32::try_from(MAX_CONNECTIONS).unwrap())
             .unwrap();
@@ -4336,19 +4315,6 @@ impl WireEventSink for ServerWireEventSink {
     fn wake(&self, recipient: Uuid) -> std::result::Result<(), WireEventSinkError> {
         self.state.retained_wire_events.wake(recipient)
     }
-}
-
-/// Register the server's wire-event sink into the plugin state
-/// registry. Plugins look up `WireEventSinkHandle` from the registry
-/// and call `publish(event)` to emit cross-process wire events
-/// without depending on the server at all.
-fn register_wire_event_sink(state: &Arc<ServerState>) {
-    let sink = Arc::new(std::sync::RwLock::new(WireEventSinkHandle::new(
-        ServerWireEventSink {
-            state: Arc::clone(state),
-        },
-    )));
-    state.plugin_states.register::<WireEventSinkHandle>(&sink);
 }
 
 fn encode_event_frame(

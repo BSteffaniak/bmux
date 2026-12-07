@@ -11,17 +11,26 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-bmux_clients_plugin_api         = { workspace = true }
-bmux_context_state              = { workspace = true }
-bmux_contexts_plugin_api        = { workspace = true }
+bmux_clients_plugin_api = { workspace = true }
+bmux_contexts_plugin_api = { workspace = true }
 bmux_control_catalog_plugin_api = { workspace = true }
-bmux_plugin                     = { workspace = true }
-bmux_plugin_schema_macros       = { workspace = true }
-bmux_plugin_sdk                 = { workspace = true }
-bmux_session_state              = { workspace = true }
-bmux_sessions_plugin_api        = { workspace = true }
-switchy_log                     = { workspace = true }
+bmux_plugin = { workspace = true }
+bmux_plugin_schema_macros = { workspace = true }
+bmux_plugin_sdk = { workspace = true }
+bmux_sessions_plugin_api = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
+switchy_log = { workspace = true }
 
 [dev-dependencies]
 
@@ -35,10 +44,8 @@ fail-on-warnings = [
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
     "bmux_clients_plugin_api/fail-on-warnings",
-    "bmux_context_state/fail-on-warnings",
     "bmux_contexts_plugin_api/fail-on-warnings",
     "bmux_control_catalog_plugin_api/fail-on-warnings",
-    "bmux_session_state/fail-on-warnings",
     "bmux_sessions_plugin_api/fail-on-warnings",
 ]
 

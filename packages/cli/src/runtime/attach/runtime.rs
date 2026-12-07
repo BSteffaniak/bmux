@@ -716,6 +716,21 @@ fn native_attach<R>(read: impl FnOnce(&NativeAttachScope) -> Option<R>) -> Optio
     NATIVE_ATTACH.try_with(read).ok().flatten()
 }
 
+/// The host ports an attachment offers its frontend activations: the
+/// startup gates it waits on before its first frame.
+fn startup_gate_binder(
+    gates: &std::sync::Arc<bmux_plugin::StartupReadyGateRegistry>,
+) -> std::sync::Arc<bmux_plugin::ActivationBinder> {
+    let gates = std::sync::Arc::clone(gates);
+    std::sync::Arc::new(move |_scope, capabilities| {
+        bmux_plugin::offer_startup_gates(capabilities, std::sync::Arc::clone(&gates)).map_err(
+            |error| bmux_plugin_sdk::PluginError::ServiceProtocol {
+                details: error.message,
+            },
+        )
+    })
+}
+
 fn attach_config_paths() -> ConfigPaths {
     native_attach(|scope| scope.config_paths.clone()).unwrap_or_default()
 }
@@ -6772,13 +6787,20 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // plugin activations and its presentation companions, so state one
     // publishes (presentation facts, for example) is the state the other reads.
     let attach_states = std::sync::Arc::new(bmux_plugin::PluginStateRegistry::new());
+    // The startup gates this attachment's frontends register (in either
+    // packaging mode, through their activations' startup gate port).
+    let startup_gates = std::sync::Arc::new(bmux_plugin::StartupReadyGateRegistry::new());
     let mut frontend_bindings = embedder_frontend_bindings.or_else(|| {
         let (registrar, bindings) = super::frontend_bindings::FrontendBindings::channel();
         // Frontends see this attachment's presentation bus and state
         // registry, never process-wide copies.
         view_state.owned_frontends = Some(std::sync::Arc::new(
             crate::runtime::plugin_runtime::OwnedFrontends::new(registrar.activation_binder())
-                .with_host_handles(presentation_events.clone(), attach_states.clone()),
+                .with_host_handles(
+                    presentation_events.clone(),
+                    attach_states.clone(),
+                    startup_gate_binder(&startup_gates),
+                ),
         ));
         Some(bindings)
     });
@@ -6931,14 +6953,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         }
     }
 
-    // Honour any startup gates plugins in this runtime registered in its
-    // shared state. Attach startup blocks briefly for each gate so
+    // Honour any startup gates this runtime's frontends registered. Attach startup blocks briefly for each gate so
     // subsystems like the decoration renderer have a chance to publish
     // their initial scene before the first frame is painted.
     let ready_tracker = super::super::plugin_runtime::ready_tracker_snapshot();
-    let startup_gates =
-        bmux_plugin::StartupReadyGateRegistry::in_host(&presentation_resources.states).snapshot();
     let startup_gates = startup_gates
+        .snapshot()
         .into_iter()
         .filter(|gate| {
             ready_tracker

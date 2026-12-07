@@ -177,6 +177,21 @@ interface contexts-client-selection-v1 {
         -> result<bool, contexts-commands.select-context-error>;
 }
 
+// Which session each context runs, and which context each client selected:
+// what other plugins read of context state (in either packaging mode)
+// without calling back into a context mutation.
+@capability(CONTEXTS_READ)
+@access(observe)
+interface contexts-bindings-v1 {
+    record context-session-binding {
+        context-id: uuid,
+        session-id: uuid,
+    }
+    query list-session-bindings() -> list<context-session-binding>;
+    // The context `client-id` has selected, if it selected one.
+    query selected-for-client(client-id: uuid) -> uuid?;
+}
+
 @capability(CONTEXTS_WRITE)
 @access(input)
 interface contexts-activation-v1 {
@@ -233,6 +248,7 @@ world contexts {
     provide contexts-commands;
     provide contexts-activation-v1;
     provide contexts-client-selection-v1;
+    provide contexts-bindings-v1;
     provide contexts-events capability bmux.contexts.read;
     provide contexts-selection-events capability bmux.contexts.read;
     provide contexts-spawn-v1;
@@ -261,4 +277,5 @@ component {
     name "bmux Contexts";
     roles backend;
     execution native-fast;
+    bundled-only "the server reads its context state in process through the host state registry";
 }

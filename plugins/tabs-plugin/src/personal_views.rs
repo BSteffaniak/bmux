@@ -54,9 +54,10 @@
 //! reference, which is retained like any merely absent tab: projection filters
 //! references to tabs that are not live (matching `arrangements.rs`), so a
 //! dangling id never becomes an interactive tab.
+use crate::TabsHost;
 use crate::durable_storage::ArrangementMutation;
 use bmux_contexts_plugin_api::contexts_state::ContextSummary;
-use bmux_plugin::{HostRuntimeApi, PluginStateRegistry};
+use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::{
     PluginEventKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
     StatefulPluginResult, StatefulPluginSnapshot, StorageGetRequest, StorageSetRequest,
@@ -946,11 +947,11 @@ fn creation_target_view(document: &OwnerDocument, bound: Option<Uuid>) -> Option
 /// it with an owner resolved elsewhere.
 pub struct Repository<'a, S: ?Sized> {
     storage: &'a S,
-    states: Option<&'a PluginStateRegistry>,
+    states: Option<&'a TabsHost>,
 }
 
 impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
-    pub const fn new(storage: &'a S, states: Option<&'a PluginStateRegistry>) -> Self {
+    pub const fn new(storage: &'a S, states: Option<&'a TabsHost>) -> Self {
         Self { storage, states }
     }
 
@@ -1031,7 +1032,7 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
 
     fn mark_snapshot_dirty(&self) {
         if let Some(states) = self.states {
-            crate::SnapshotChanges::signal(states);
+            states.signal_snapshot_change();
         }
     }
 
@@ -1340,7 +1341,7 @@ fn index_key() -> bmux_plugin_sdk::StorageKey {
 /// The blocking pool could not run `work`.
 pub async fn on_repository<H: crate::Host, T: Send + 'static>(
     caller: &H,
-    states: Option<Arc<PluginStateRegistry>>,
+    states: Option<Arc<TabsHost>>,
     work: impl FnOnce(&Repository<'_, H>) -> T + Send + 'static,
 ) -> std::result::Result<T, String> {
     let caller = caller.clone();
@@ -1386,7 +1387,7 @@ pub async fn default_view_for_caller(caller: &impl crate::Host) -> Result<Person
 /// See [`Repository::apply`].
 pub async fn apply_for_owner<H: crate::Host>(
     caller: &H,
-    states: Option<Arc<PluginStateRegistry>>,
+    states: Option<Arc<TabsHost>>,
     owner: Owner,
     mutation_id: Uuid,
     command: Command,
@@ -1409,7 +1410,7 @@ pub async fn apply_for_owner<H: crate::Host>(
 /// One `tabs-personal-commands` operation for the invoking client's owner.
 pub async fn apply_for_caller(
     caller: &impl crate::Host,
-    states: Arc<PluginStateRegistry>,
+    states: Arc<TabsHost>,
     mutation_id: Uuid,
     command: Command,
 ) -> Result<PersonalAck> {
@@ -1435,7 +1436,7 @@ pub async fn apply_for_caller(
 /// The identity authority was unreachable, or the view update failed.
 pub async fn join_created_tab_for_caller(
     caller: &impl crate::Host,
-    states: Arc<PluginStateRegistry>,
+    states: Arc<TabsHost>,
     context_id: Uuid,
     workspace_id: Uuid,
     bound: Option<(Owner, Uuid)>,
@@ -1462,7 +1463,7 @@ pub async fn join_created_tab_for_caller(
 /// See [`Repository::prune_deleted_context`].
 pub async fn prune_deleted_context(
     caller: &impl crate::Host,
-    states: Arc<PluginStateRegistry>,
+    states: Arc<TabsHost>,
     context_id: Uuid,
 ) -> std::result::Result<usize, String> {
     on_repository(caller, Some(states), move |repository| {

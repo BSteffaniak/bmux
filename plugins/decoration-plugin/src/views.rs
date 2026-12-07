@@ -9,7 +9,6 @@ use std::time::Duration;
 use bmux_decoration_plugin_api::{
     decoration_commands::client as commands, decoration_view_v1::client as view,
 };
-use bmux_plugin_sdk::WireEventSinkHandle;
 use bmux_scene_protocol::scene_protocol::DecorationScene;
 use switchy_uuid::Uuid;
 
@@ -43,7 +42,7 @@ impl Entry {
         });
         self.state.runtime.stopped.send_replace(true);
         clear_scene(
-            self.state.states().as_deref(),
+            self.state.scene_host().as_deref(),
             self.state.runtime.recipient.expect("view recipient"),
         );
     }
@@ -51,47 +50,38 @@ impl Entry {
 
 pub(super) struct ViewRegistry {
     entries: Arc<Mutex<BTreeMap<Uuid, Arc<Mutex<Entry>>>>>,
-    /// The activation's view of the host state registry, through which the
-    /// reaper finds the host wire sink; unset before activation.
-    states: Arc<Mutex<Option<Arc<bmux_plugin::PluginStateRegistry>>>>,
+    /// The activation's scene host, through whose wire sink the reaper
+    /// learns which connections are gone; unset before activation.
+    host: Arc<Mutex<Option<Arc<SceneHost>>>>,
 }
 
 impl Default for ViewRegistry {
     fn default() -> Self {
         let entries = Arc::new(Mutex::new(BTreeMap::<Uuid, Arc<Mutex<Entry>>>::new()));
         let weak = Arc::downgrade(&entries);
-        let states = Arc::new(Mutex::new(None::<Arc<bmux_plugin::PluginStateRegistry>>));
-        let reaper_states = Arc::clone(&states);
+        let host = Arc::new(Mutex::new(None::<Arc<SceneHost>>));
+        let reaper_host = Arc::clone(&host);
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(5));
                 let Some(entries) = weak.upgrade() else {
                     break;
                 };
-                let Some(handle) = reaper_states
-                    .lock()
-                    .ok()
-                    .and_then(|states| states.clone())
-                    .and_then(|states| states.get::<WireEventSinkHandle>())
-                else {
+                let Some(host) = reaper_host.lock().ok().and_then(|host| host.clone()) else {
                     continue;
                 };
-                let sink = match handle.read() {
-                    Ok(handle) => handle.0.clone(),
-                    Err(_) => continue,
-                };
-                reap_disconnected(&entries, |recipient| sink.is_connected(recipient));
+                reap_disconnected(&entries, |recipient| host.sink.is_connected(recipient));
             }
         });
-        Self { entries, states }
+        Self { entries, host }
     }
 }
 
 impl ViewRegistry {
-    /// Bind the activation's registry view, used to reach the host wire sink.
-    pub(super) fn bind_states(&self, states: Arc<bmux_plugin::PluginStateRegistry>) {
-        if let Ok(mut slot) = self.states.lock() {
-            *slot = Some(states);
+    /// Bind the activation's scene host, used to reach the host wire sink.
+    pub(super) fn bind_host(&self, host: Option<Arc<SceneHost>>) {
+        if let Ok(mut slot) = self.host.lock() {
+            *slot = host;
         }
     }
 }
@@ -184,70 +174,66 @@ impl SceneOutbox {
     }
 }
 
-/// The instance's scene outbox, its pull source registered with the host (once), and the host's
-/// sink; an error when the host cannot deliver to connections by pull.
-fn outbox(
-    states: Option<&bmux_plugin::PluginStateRegistry>,
-) -> Result<(Arc<std::sync::RwLock<SceneOutbox>>, WireEventSinkHandle), String> {
-    let states = states.ok_or_else(|| "targeted scene delivery unavailable".to_string())?;
-    let sink = states
-        .get::<WireEventSinkHandle>()
-        .ok_or_else(|| "targeted scene delivery unavailable".to_string())?;
-    let sink = sink
-        .read()
-        .map_err(|_| "scene sink poisoned".to_string())?
-        .clone();
-    let outbox = states.get_or_insert_with(SceneOutbox::default);
-    let registered = *outbox
-        .read()
-        .map_err(|_| "scene outbox poisoned".to_string())?
-        .registered
-        .get_or_init(|| {
-            let source = Arc::downgrade(&outbox);
-            sink.0
+/// Where one activation delivers private scenes: the host's wire sink and
+/// the instance's scene outbox, whose pull source the host reads.
+pub(super) struct SceneHost {
+    sink: Arc<dyn bmux_plugin_sdk::WireEventSink>,
+    outbox: Arc<SceneOutbox>,
+}
+
+impl SceneHost {
+    /// The scene host of the activation of `capabilities`, when its host
+    /// offered a wire sink.
+    pub(super) fn for_activation(
+        capabilities: &bmux_plugin_sdk::definition::ActivationCapabilities,
+    ) -> Option<Arc<Self>> {
+        bmux_plugin::wire_events::WireEventPort::for_activation(capabilities).map(|port| {
+            Arc::new(Self {
+                sink: port.into_sink(),
+                outbox: Arc::default(),
+            })
+        })
+    }
+
+    /// The outbox, its pull source registered with the host (once); an
+    /// error when the host cannot deliver to connections by pull.
+    fn outbox(&self) -> Result<&SceneOutbox, String> {
+        let registered = *self.outbox.registered.get_or_init(|| {
+            let source = Arc::downgrade(&self.outbox);
+            self.sink
                 .register_pull_source(
                     bmux_scene_protocol::DELTA_KIND.to_string(),
-                    Arc::new(move |recipient| {
-                        source
-                            .upgrade()
-                            .and_then(|outbox| outbox.read().ok()?.pull(recipient))
-                    }),
+                    Arc::new(move |recipient| source.upgrade()?.pull(recipient)),
                 )
                 .is_ok()
         });
-    if !registered {
-        return Err("the host cannot deliver scenes by pull".to_string());
+        if !registered {
+            return Err("the host cannot deliver scenes by pull".to_string());
+        }
+        Ok(&self.outbox)
     }
-    Ok((outbox, sink))
 }
 
 /// Make `scene` the latest scene for `recipient`, and ask the host to push it the changes.
-pub(super) fn publish_scene(
-    states: Option<&bmux_plugin::PluginStateRegistry>,
-    recipient: Uuid,
-    scene: &DecorationScene,
-) {
-    let result = outbox(states).and_then(|(outbox, sink)| {
-        outbox
-            .read()
-            .map_err(|_| "scene outbox poisoned".to_string())?
-            .slots()
-            .entry(recipient)
-            .or_default()
-            .latest = Some(Arc::new(scene.clone()));
-        sink.0.wake(recipient).map_err(|error| format!("{error:?}"))
-    });
+pub(super) fn publish_scene(host: Option<&SceneHost>, recipient: Uuid, scene: &DecorationScene) {
+    let result = host
+        .ok_or_else(|| "targeted scene delivery unavailable".to_string())
+        .and_then(|host| {
+            host.outbox()?.slots().entry(recipient).or_default().latest =
+                Some(Arc::new(scene.clone()));
+            host.sink
+                .wake(recipient)
+                .map_err(|error| format!("{error:?}"))
+        });
     if let Err(error) = result {
         switchy_log::warn!(%recipient, %error, "private decoration scene delivery failed; the scene remains queryable");
     }
 }
 
 /// `recipient`'s view stopped: it is sent nothing more, and a later one starts from a whole scene.
-fn clear_scene(states: Option<&bmux_plugin::PluginStateRegistry>, recipient: Uuid) {
-    if let Some(outbox) = states.and_then(bmux_plugin::PluginStateRegistry::get::<SceneOutbox>)
-        && let Ok(outbox) = outbox.read()
-    {
-        outbox.slots().remove(&recipient);
+fn clear_scene(host: Option<&SceneHost>, recipient: Uuid) {
+    if let Some(host) = host {
+        host.outbox.slots().remove(&recipient);
     }
 }
 
@@ -298,7 +284,7 @@ impl ViewRegistry {
                 runtime: Arc::new(DecorationRuntime {
                     recipient: Some(caller),
                     events: Mutex::new(shared.events()),
-                    states: Mutex::new(shared.states()),
+                    scene_host: Mutex::new(shared.scene_host()),
                     scene_revisions: Arc::clone(&shared.runtime.scene_revisions),
                     ..DecorationRuntime::default()
                 }),
@@ -584,13 +570,13 @@ impl ViewRegistry {
         let host_async_handle = entry.state.host_async_handle();
         let async_runtime = entry.state.async_runtime();
         let events = entry.state.events();
-        let states = entry.state.states();
+        let scene_host = entry.state.scene_host();
         let scene_revisions = Arc::clone(&entry.state.runtime.scene_revisions);
         entry.state = SharedState {
             runtime: Arc::new(DecorationRuntime {
                 recipient: Some(caller),
                 events: Mutex::new(events),
-                states: Mutex::new(states),
+                scene_host: Mutex::new(scene_host),
                 scene_revisions,
                 ..DecorationRuntime::default()
             }),

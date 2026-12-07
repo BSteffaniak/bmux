@@ -20,9 +20,10 @@
 //!
 //! Inside an invocation the owner is resolved from the invoking client through
 //! `clients-identity/v1` ([`super::resolve_caller`]). The refresh worker has no
-//! invocation: it learns attached client ids from the host's neutral follow
-//! state (`FollowStateHandle`: connected clients with a live attach stream) and
-//! reads each one's principal from the host's `ClientPrincipalHandle`. The
+//! invocation: it learns attached client ids from the clients plugin
+//! (`clients-attachments-v1`: connected clients with a live attach stream) and
+//! reads each one's principal from the host's principal port
+//! (`bmux_plugin::connection_principals`). The
 //! server writes that map from the connection's own handshake before the
 //! connection can send any request, keyed by the client id the server
 //! assigned, and `clients-identity/v1.current-principal` reads the same map.
@@ -37,8 +38,8 @@
 //! reports the client disconnected.
 use super::{Command, Owner, OwnerResolution, PersonalViewError, resolve_caller};
 use crate::Host;
+use crate::TabsHost;
 use bmux_contexts_plugin_api::contexts_state::ContextSummary;
-use bmux_plugin::PluginStateRegistry;
 use bmux_plugin_sdk::WireEventSink;
 use bmux_tabs_plugin_api::personal_view::{
     PersonalViewFollow, PersonalViewMember, PersonalViewProjection, PersonalViewRemoval,
@@ -59,86 +60,22 @@ pub const MAX_PROJECTION_BYTES: usize = 256 * 1024;
 
 type Result<T> = std::result::Result<T, PersonalAttachmentError>;
 
+/// One answer of an [`AttachmentHost`].
+pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
 /// What the host knows about attached clients, read without an invocation.
 pub trait AttachmentHost: Send + Sync {
     /// Connected clients with a live attach stream, or `None` when the host
     /// cannot tell (then no binding is retired for lack of a stream).
-    fn attached_clients(&self) -> Option<Vec<Uuid>>;
+    fn attached_clients(&self) -> HostFuture<'_, Option<Vec<Uuid>>>;
     /// Whether `client` has a live attach stream.
-    fn is_attached(&self, client: Uuid) -> bool;
+    fn is_attached(&self, client: Uuid) -> HostFuture<'_, bool>;
     /// The principal the server bound to `client` at its handshake.
     fn principal(&self, client: Uuid) -> Option<Uuid>;
     /// The client's selected tab (its contexts selection).
-    fn selected_context(&self, client: Uuid) -> Option<Uuid>;
+    fn selected_context(&self, client: Uuid) -> HostFuture<'_, Option<Uuid>>;
     /// The client `client` follows, when it follows one.
-    fn following(&self, client: Uuid) -> Option<Uuid>;
-}
-
-/// The production host: neutral state handles in the activation's registry.
-pub struct RegistryHost(pub Arc<PluginStateRegistry>);
-
-impl RegistryHost {
-    fn follow(&self) -> Option<bmux_client_state::FollowStateHandle> {
-        self.0
-            .get::<bmux_client_state::FollowStateHandle>()
-            .and_then(|handle| handle.read().ok().map(|handle| handle.clone()))
-    }
-}
-
-impl AttachmentHost for RegistryHost {
-    fn attached_clients(&self) -> Option<Vec<Uuid>> {
-        let follow = self.follow()?;
-        Some(
-            follow
-                .0
-                .list_clients()
-                .into_iter()
-                .map(|client| client.id)
-                .filter(|id| {
-                    follow
-                        .0
-                        .attached_stream_session(bmux_session_models::ClientId(*id))
-                        .is_some()
-                })
-                .collect(),
-        )
-    }
-
-    fn is_attached(&self, client: Uuid) -> bool {
-        self.follow().is_some_and(|follow| {
-            follow
-                .0
-                .attached_stream_session(bmux_session_models::ClientId(client))
-                .is_some()
-        })
-    }
-
-    fn principal(&self, client: Uuid) -> Option<Uuid> {
-        self.0
-            .get::<bmux_client_state::ClientPrincipalHandle>()
-            .and_then(|handle| handle.read().ok().map(|handle| handle.clone()))
-            .and_then(|handle| handle.0.get(bmux_session_models::ClientId(client)))
-            .filter(|principal| !principal.is_nil())
-    }
-
-    fn selected_context(&self, client: Uuid) -> Option<Uuid> {
-        self.0
-            .get::<bmux_context_state::ContextStateHandle>()
-            .and_then(|handle| handle.read().ok().map(|handle| handle.clone()))
-            .and_then(|handle| {
-                handle
-                    .0
-                    .current_for_client(bmux_session_models::ClientId(client))
-            })
-            .map(|context| context.id)
-    }
-
-    fn following(&self, client: Uuid) -> Option<Uuid> {
-        self.follow()?
-            .0
-            .follow_target(bmux_session_models::ClientId(client))
-            .map(|entry| entry.leader_client_id.0)
-    }
+    fn following(&self, client: Uuid) -> HostFuture<'_, Option<Uuid>>;
 }
 
 /// A selection made on an attachment's behalf.
@@ -162,18 +99,11 @@ pub trait ClientSelection: Send + Sync {
     fn clear_for(&self, client: Uuid) -> SelectionFuture<'_>;
 }
 
-/// The host wire sink published on an activation's registry, if any.
-pub fn host_wire_sink(states: &PluginStateRegistry) -> Option<std::sync::Arc<dyn WireEventSink>> {
-    states
-        .get::<bmux_plugin_sdk::WireEventSinkHandle>()
-        .and_then(|sink| sink.read().ok().map(|sink| sink.0.clone()))
-}
-
 /// Everything one binding operation or refresh reads and writes.
 pub struct Env<'a, C> {
     /// Storage, live contexts and the canonical order.
     pub caller: &'a C,
-    pub states: Option<Arc<PluginStateRegistry>>,
+    pub states: Option<Arc<TabsHost>>,
     pub host: &'a dyn AttachmentHost,
     pub selection: &'a dyn ClientSelection,
     pub sink: Option<&'a dyn WireEventSink>,
@@ -533,7 +463,7 @@ impl Attachments {
             OwnerResolution::NoPrincipal => return Err(PersonalAttachmentError::NoPrincipal),
             OwnerResolution::Unavailable(reason) => return Err(unavailable(reason)),
         };
-        if self.binding(client)?.is_none() && !env.host.is_attached(client) {
+        if self.binding(client)?.is_none() && !env.host.is_attached(client).await {
             return Err(PersonalAttachmentError::NoAttachment);
         }
         let binding = self.bind(env, client, owner).await?;
@@ -555,7 +485,7 @@ impl Attachments {
             }
             Err(error) => return Err(view_error(error)),
         };
-        let selected = env.host.selected_context(client);
+        let selected = env.host.selected_context(client).await;
         let workspace = selected
             .and_then(|id| contexts.iter().find(|context| context.id == id))
             .map_or_else(Uuid::nil, workspace_of);
@@ -683,6 +613,7 @@ impl Attachments {
         let active_workspace = env
             .host
             .selected_context(client)
+            .await
             .and_then(|id| contexts.iter().find(|context| context.id == id))
             .map_or_else(Uuid::nil, workspace_of);
         if live_workspace != arrangement || arrangement != active_workspace {
@@ -705,6 +636,7 @@ impl Attachments {
         let attached = env
             .host
             .attached_clients()
+            .await
             .map(|clients| clients.into_iter().collect::<BTreeSet<_>>());
         self.retire(env, attached.as_ref());
         for client in attached.iter().flatten() {
@@ -818,6 +750,7 @@ impl Attachments {
         let selected = env
             .host
             .selected_context(client)
+            .await
             .filter(|id| live.contains_key(id));
         // Without a selection the attachment keeps showing the workspace it
         // was emptied in.
@@ -962,7 +895,7 @@ impl Attachments {
         let Some(client) = client.filter(|id| !id.is_nil()) else {
             return Ok(None);
         };
-        if self.binding(client)?.is_none() && !env.host.is_attached(client) {
+        if self.binding(client)?.is_none() && !env.host.is_attached(client).await {
             let OwnerResolution::Owner(owner) = resolve_caller(env.caller).await else {
                 return Ok(None);
             };
@@ -1075,6 +1008,8 @@ impl Attachments {
             let Some(command) = edit_command(edit, context, &view, &unchanged, member)? else {
                 return Ok(unchanged);
             };
+            let was_selected = edit == ViewEdit::Remove
+                && env.host.selected_context(client).await == Some(context);
             let removal = (edit == ViewEdit::Remove).then(|| Removal {
                 context_id: context,
                 view_id: view.view_id,
@@ -1088,7 +1023,7 @@ impl Attachments {
                     .skip(1)
                     .copied()
                     .find(|tab| live.contains(tab)),
-                was_selected: env.host.selected_context(client) == Some(context),
+                was_selected,
                 removed_at_ms: env.now_ms,
             });
             match env.apply(binding.owner, command, &catalog).await {
@@ -1137,12 +1072,12 @@ impl Attachments {
         displacement: &Displacement,
         select: impl FnOnce(Uuid) -> S,
     ) -> Result<()> {
-        let displaced: Vec<Uuid> = {
+        let candidates: Vec<Uuid> = {
             let mut bindings = self
                 .bindings
                 .lock()
                 .map_err(|_| unavailable("attachment bindings poisoned"))?;
-            let mut displaced = Vec::new();
+            let mut candidates = Vec::new();
             for (client, binding) in bindings.iter_mut().filter(|(_, binding)| {
                 binding.owner == displacement.owner && binding.view_id == displacement.view_id
             }) {
@@ -1152,13 +1087,17 @@ impl Attachments {
                     follow.restore = follow.restore.displaced(displacement);
                     continue;
                 }
-                if env.host.selected_context(*client) == Some(displacement.removed) {
-                    displaced.push(*client);
-                }
+                candidates.push(*client);
             }
             drop(bindings);
-            displaced
+            candidates
         };
+        let mut displaced = Vec::new();
+        for client in candidates {
+            if env.host.selected_context(client).await == Some(displacement.removed) {
+                displaced.push(client);
+            }
+        }
         let mut select = Some(select);
         let mut outcome = Ok(());
         for client in displaced {
@@ -1260,7 +1199,7 @@ impl Attachments {
             if binding.selected_member != Some(member) {
                 continue;
             }
-            let current = env.host.selected_context(client);
+            let current = env.host.selected_context(client).await;
             let arranged_live = |tab: Uuid| {
                 contexts.iter().any(|context| context.id == tab)
                     && view.workspaces.iter().any(|arrangement| {
@@ -1374,13 +1313,13 @@ impl Attachments {
         // The selection is read before the follow: a follow is recorded
         // before it moves the follower's selection, so a selection read
         // while no follow is seen is the attachment's own.
-        let selected = env.host.selected_context(client).and_then(|id| {
+        let selected = env.host.selected_context(client).await.and_then(|id| {
             contexts
                 .iter()
                 .find(|context| context.id == id)
                 .map(|context| (id, workspace_of(context)))
         });
-        match (env.host.following(client), binding.follow) {
+        match (env.host.following(client).await, binding.follow) {
             (Some(leader), None) => self.with_binding(client, |current| {
                 current.follow = Some(FollowOverlay {
                     leader,
@@ -1453,10 +1392,16 @@ impl Attachments {
         env: &Env<'_, C>,
         client: Option<Uuid>,
     ) -> Result<(Owner, Uuid, Option<Uuid>)> {
-        let attached = client.filter(|id| {
-            !id.is_nil()
-                && (self.binding(*id).ok().flatten().is_some() || env.host.is_attached(*id))
-        });
+        let attached = match client {
+            Some(id)
+                if !id.is_nil()
+                    && (self.binding(id).ok().flatten().is_some()
+                        || env.host.is_attached(id).await) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        };
         if let Some(client) = attached {
             let (client, binding) = self.invoking_binding(env, Some(client)).await?;
             return Ok((binding.owner, binding.view_id, Some(client)));
@@ -1593,6 +1538,7 @@ impl Attachments {
         let selected = env
             .host
             .selected_context(client)
+            .await
             .and_then(|id| contexts.iter().find(|context| context.id == id));
         let workspace = selected
             .map(workspace_of)

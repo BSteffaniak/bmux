@@ -24,17 +24,17 @@ pub mod declaration {
 }
 
 use bmux_clients_plugin_api::clients_events::{self, ClientEvent};
-use bmux_context_state::ContextStateHandle;
 use bmux_contexts_plugin_api::contexts_events::{self, ContextEvent};
+use bmux_contexts_plugin_api::{contexts_bindings_v1, contexts_state};
 use bmux_control_catalog_plugin_api::control_catalog_events::{self, CatalogEvent, CatalogScope};
 use bmux_control_catalog_plugin_api::control_catalog_state::{
     ContextRow, ContextSessionBinding, SessionRow, Snapshot,
 };
-use bmux_plugin::{EventBus, PluginStateRegistry};
+use bmux_plugin::EventBus;
 use bmux_plugin_sdk::PluginCommandError;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
-use bmux_session_state::SessionManagerHandle;
 use bmux_sessions_plugin_api::sessions_events::{self, SessionEvent};
+use bmux_sessions_plugin_api::sessions_state;
 use declaration::provides::control_catalog_state::v1::ControlCatalogState;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -89,15 +89,12 @@ impl CatalogState {
 
 pub struct ControlCatalogPlugin {
     catalog: Arc<CatalogState>,
-    /// The registry this instance was composed with or its activation
-    /// received; an empty private one before activation.
-    state: std::sync::RwLock<Arc<PluginStateRegistry>>,
     subscriber: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Default for ControlCatalogPlugin {
     fn default() -> Self {
-        Self::from_parts(None, Arc::new(PluginStateRegistry::new()))
+        Self::from_parts(None)
     }
 }
 
@@ -113,7 +110,6 @@ impl Plugin for ControlCatalogPlugin {
         let context = cx.native_with_capabilities();
         self.catalog
             .adopt_activation_bus(|| bmux_plugin::activation_event_bus(&context));
-        self.adopt_activation_states(|| Some(bmux_plugin::activation_state_registry(&context)));
         self.start_subscriber()
     }
 
@@ -130,8 +126,9 @@ impl ControlCatalogState for ControlCatalogPlugin {
     // Provider methods are `async fn` by signature; a snapshot reads local
     // state only, with nothing to await.
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
-    async fn snapshot(&self, _cx: &Call, since_revision: Option<u64>) -> author::Result<Snapshot> {
-        self.build_snapshot(since_revision)
+    async fn snapshot(&self, cx: &Call, since_revision: Option<u64>) -> author::Result<Snapshot> {
+        self.build_snapshot(cx.host(), since_revision)
+            .await
             .map_err(PluginCommandError::failed)
     }
 }
@@ -139,11 +136,11 @@ impl ControlCatalogState for ControlCatalogPlugin {
 impl ControlCatalogPlugin {
     /// Bind explicit host mechanisms. Shared/native adapters must use this
     /// constructor rather than the legacy process-global default.
-    pub fn with_host(events: Arc<EventBus>, state: Arc<PluginStateRegistry>) -> Self {
-        Self::from_parts(Some(events), state)
+    pub fn with_host(events: Arc<EventBus>) -> Self {
+        Self::from_parts(Some(events))
     }
 
-    fn from_parts(events: Option<Arc<EventBus>>, state: Arc<PluginStateRegistry>) -> Self {
+    fn from_parts(events: Option<Arc<EventBus>>) -> Self {
         Self {
             catalog: Arc::new(CatalogState {
                 revision: AtomicU64::new(1),
@@ -152,28 +149,7 @@ impl ControlCatalogPlugin {
                 composed: events.is_some(),
                 events: std::sync::RwLock::new(events),
             }),
-            state: std::sync::RwLock::new(state),
             subscriber: std::sync::Mutex::new(None),
-        }
-    }
-
-    fn states(&self) -> Arc<PluginStateRegistry> {
-        self.state.read().map_or_else(
-            |_| Arc::new(PluginStateRegistry::new()),
-            |state| Arc::clone(&state),
-        )
-    }
-
-    /// Adopt this activation's registry view unless the host composed this
-    /// instance with an explicit one.
-    fn adopt_activation_states(&self, take: impl FnOnce() -> Option<Arc<PluginStateRegistry>>) {
-        if self.catalog.composed {
-            return;
-        }
-        if let Some(states) = take()
-            && let Ok(mut state) = self.state.write()
-        {
-            *state = states;
         }
     }
 
@@ -222,15 +198,20 @@ impl ControlCatalogPlugin {
                         ] {
                             match received {
                                 Ok(()) => catalog.bump(scopes, false),
-                                Err(switchy_async::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                                Err(
+                                    switchy_async::sync::broadcast::error::TryRecvError::Lagged(_),
+                                ) => {
                                     catalog.bump(scopes, true);
                                 }
-                                Err(switchy_async::sync::broadcast::error::TryRecvError::Closed) => {
+                                Err(
+                                    switchy_async::sync::broadcast::error::TryRecvError::Closed,
+                                ) => {
                                     catalog.bump(scopes, true);
                                     catalog.disconnected.store(true, Ordering::Release);
                                     catalog.stop.store(true, Ordering::Release);
                                 }
-                                Err(switchy_async::sync::broadcast::error::TryRecvError::Empty) => {}
+                                Err(switchy_async::sync::broadcast::error::TryRecvError::Empty) => {
+                                }
                             }
                         }
                         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -259,15 +240,25 @@ impl ControlCatalogPlugin {
         join_subscriber(self.take_subscriber()?)
     }
 
-    fn build_snapshot(&self, _since_revision: Option<u64>) -> Result<Snapshot, String> {
+    /// The catalog, read from the sessions and contexts plugins through
+    /// `host` (none: an empty catalog at the current revision).
+    async fn build_snapshot(
+        &self,
+        host: Option<&bmux_plugin_sdk::PluginHostServices>,
+        _since_revision: Option<u64>,
+    ) -> Result<Snapshot, String> {
         if self.catalog.disconnected.load(Ordering::Acquire) {
             return Err("catalog event source disconnected; reactivation required".into());
         }
         let revision = self.catalog.revision.load(Ordering::SeqCst);
-        let states = self.states();
-        let sessions = read_sessions(&states)?;
-        let contexts = read_contexts(&states)?;
-        let context_session_bindings = read_bindings(&states)?;
+        let (sessions, contexts, context_session_bindings) = match host {
+            Some(host) => (
+                read_sessions(host).await?,
+                read_contexts(host).await?,
+                read_bindings(host).await?,
+            ),
+            None => (Vec::new(), Vec::new(), Vec::new()),
+        };
         Ok(Snapshot {
             revision,
             sessions,
@@ -300,58 +291,51 @@ impl Drop for ControlCatalogPlugin {
     }
 }
 
-fn read_sessions(state: &PluginStateRegistry) -> Result<Vec<SessionRow>, String> {
-    let Some(handle) = state.get::<SessionManagerHandle>() else {
-        return Ok(Vec::new());
-    };
-    let guard = handle
-        .read()
-        .map_err(|_| "session manager handle lock poisoned".to_string())?;
-    Ok(guard
-        .0
+async fn read_sessions(
+    host: &bmux_plugin_sdk::PluginHostServices,
+) -> Result<Vec<SessionRow>, String> {
+    let sessions = sessions_state::v1::Client::remote(host.clone())
         .list_sessions()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(sessions
         .into_iter()
-        .map(|info| SessionRow {
-            id: info.id.0,
-            name: info.name,
-            client_count: u32::try_from(info.client_count).unwrap_or(u32::MAX),
+        .map(|session| SessionRow {
+            id: session.id,
+            name: session.name,
+            client_count: session.client_count,
         })
         .collect())
 }
 
-fn read_contexts(state: &PluginStateRegistry) -> Result<Vec<ContextRow>, String> {
-    let Some(handle) = state.get::<ContextStateHandle>() else {
-        return Ok(Vec::new());
-    };
-    let guard = handle
-        .read()
-        .map_err(|_| "context state handle lock poisoned".to_string())?;
-    Ok(guard
-        .0
-        .list()
+async fn read_contexts(
+    host: &bmux_plugin_sdk::PluginHostServices,
+) -> Result<Vec<ContextRow>, String> {
+    let contexts = contexts_state::v1::Client::remote(host.clone())
+        .list_contexts()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(contexts
         .into_iter()
-        .map(|ctx| ContextRow {
-            id: ctx.id,
-            name: ctx.name,
+        .map(|context| ContextRow {
+            id: context.id,
+            name: context.name,
         })
         .collect())
 }
 
-fn read_bindings(state: &PluginStateRegistry) -> Result<Vec<ContextSessionBinding>, String> {
-    let Some(handle) = state.get::<ContextStateHandle>() else {
-        return Ok(Vec::new());
-    };
-    let guard = handle
-        .read()
-        .map_err(|_| "context state handle lock poisoned".to_string())?;
-    Ok(guard
-        .0
-        .snapshot()
-        .session_by_context
+async fn read_bindings(
+    host: &bmux_plugin_sdk::PluginHostServices,
+) -> Result<Vec<ContextSessionBinding>, String> {
+    let bindings = contexts_bindings_v1::v1::Client::remote(host.clone())
+        .list_session_bindings()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(bindings
         .into_iter()
-        .map(|(context_id, session_id)| ContextSessionBinding {
-            context_id,
-            session_id: session_id.0,
+        .map(|binding| ContextSessionBinding {
+            context_id: binding.context_id,
+            session_id: binding.session_id,
         })
         .collect())
 }
@@ -368,17 +352,11 @@ bmux_plugin_sdk::plugin!(ControlCatalogPlugin);
 /// Panics if the embedded plugin declaration is rejected.
 pub fn plugin_definition_with_host(
     events: Arc<EventBus>,
-    state: Arc<PluginStateRegistry>,
 ) -> bmux_plugin_sdk::definition::PluginDefinition {
     bmux_plugin_sdk::author::definition::<ControlCatalogPlugin>(
         crate::declaration::PLUGIN_MANIFEST,
         crate::declaration::SERVICE_CONTRACTS,
-        move |_| {
-            Ok(ControlCatalogPlugin::with_host(
-                Arc::clone(&events),
-                Arc::clone(&state),
-            ))
-        },
+        move |_| Ok(ControlCatalogPlugin::with_host(Arc::clone(&events))),
     )
     .expect("embedded control catalog declaration must be valid")
 }
@@ -387,19 +365,13 @@ pub fn plugin_definition_with_host(
 mod lifecycle_tests {
     use super::*;
 
-    #[test]
-    fn catalog_revisions_do_not_cross_hosts() {
-        let first = ControlCatalogPlugin::with_host(
-            Arc::new(EventBus::new()),
-            Arc::new(PluginStateRegistry::new()),
-        );
-        let second = ControlCatalogPlugin::with_host(
-            Arc::new(EventBus::new()),
-            Arc::new(PluginStateRegistry::new()),
-        );
+    #[switchy_async::test]
+    async fn catalog_revisions_do_not_cross_hosts() {
+        let first = ControlCatalogPlugin::with_host(Arc::new(EventBus::new()));
+        let second = ControlCatalogPlugin::with_host(Arc::new(EventBus::new()));
         first.catalog.bump(vec![CatalogScope::Sessions], false);
-        assert_eq!(first.build_snapshot(None).unwrap().revision, 2);
-        assert_eq!(second.build_snapshot(None).unwrap().revision, 1);
+        assert_eq!(first.build_snapshot(None, None).await.unwrap().revision, 2);
+        assert_eq!(second.build_snapshot(None, None).await.unwrap().revision, 1);
     }
 
     #[test]
@@ -408,7 +380,7 @@ mod lifecycle_tests {
         events.register_channel::<SessionEvent>(sessions_events::EVENT_KIND);
         events.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
         events.register_channel::<ClientEvent>(clients_events::EVENT_KIND);
-        let plugin = ControlCatalogPlugin::with_host(events, Arc::new(PluginStateRegistry::new()));
+        let plugin = ControlCatalogPlugin::with_host(events);
         plugin.start_subscriber().unwrap();
         assert!(plugin.start_subscriber().is_err());
         plugin.stop_subscriber().unwrap();
@@ -419,10 +391,7 @@ mod lifecycle_tests {
 
     #[switchy_async::test]
     async fn snapshot_provider_reports_revision_and_disconnects() {
-        let plugin = ControlCatalogPlugin::with_host(
-            Arc::new(EventBus::new()),
-            Arc::new(PluginStateRegistry::new()),
-        );
+        let plugin = ControlCatalogPlugin::with_host(Arc::new(EventBus::new()));
         let snapshot = plugin.snapshot(&Call::detached(), None).await.unwrap();
         assert_eq!(snapshot.revision, 1);
         assert_eq!(snapshot.sessions.len(), 0);
@@ -434,22 +403,16 @@ mod lifecycle_tests {
         assert!(error.message.contains("disconnected"), "{error:?}");
     }
 
-    #[test]
-    fn disconnected_catalog_is_not_a_healthy_empty_snapshot() {
-        let plugin = ControlCatalogPlugin::with_host(
-            Arc::new(EventBus::new()),
-            Arc::new(PluginStateRegistry::new()),
-        );
+    #[switchy_async::test]
+    async fn disconnected_catalog_is_not_a_healthy_empty_snapshot() {
+        let plugin = ControlCatalogPlugin::with_host(Arc::new(EventBus::new()));
         plugin.catalog.disconnected.store(true, Ordering::Release);
-        assert!(plugin.build_snapshot(None).is_err());
+        assert!(plugin.build_snapshot(None, None).await.is_err());
     }
 
     #[test]
     fn missing_dependency_channel_fails_activation_without_a_task() {
-        let plugin = ControlCatalogPlugin::with_host(
-            Arc::new(EventBus::new()),
-            Arc::new(PluginStateRegistry::new()),
-        );
+        let plugin = ControlCatalogPlugin::with_host(Arc::new(EventBus::new()));
         assert!(plugin.start_subscriber().is_err());
         assert!(plugin.subscriber.lock().unwrap().is_none());
     }

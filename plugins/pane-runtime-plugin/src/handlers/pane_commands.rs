@@ -16,9 +16,6 @@ use bmux_pane_runtime_plugin_api::pane_runtime_events::{AttachViewComponent, Pan
 use bmux_pane_runtime_state::{
     FloatingPaneLayer, FloatingPaneScope, LayoutRect, PaneResizeDirection,
 };
-use bmux_presentation_state::{
-    PresentationEntityRef, PresentationFact, PresentationFactRole, PresentationFactSnapshot,
-};
 use bmux_session_models::{ClientId, SessionId};
 use bmux_sessions_plugin_api::sessions_events::{self, SessionEvent};
 use serde::{Deserialize, Serialize};
@@ -364,54 +361,6 @@ fn publish_session_removed_event(host: &crate::runtime::PaneRuntimeHost, session
     );
 }
 
-pub(crate) fn publish_pane_lifecycle_facts(host: &crate::runtime::PaneRuntimeHost) {
-    let Some(handle) = host.registered_session_runtime() else {
-        return;
-    };
-    let facts = handle
-        .0
-        .active_session_ids()
-        .into_iter()
-        .flat_map(|session_id| handle.0.list_panes(session_id).unwrap_or_default())
-        .map(|pane| PresentationFact {
-            entity: PresentationEntityRef::new("bmux.panes", pane.id.to_string()),
-            key: "lifecycle".to_string(),
-            role: if matches!(pane.state, bmux_attach_layout_protocol::PaneState::Exited) {
-                PresentationFactRole::Error
-            } else {
-                PresentationFactRole::Active
-            },
-            short_text: if matches!(pane.state, bmux_attach_layout_protocol::PaneState::Exited) {
-                "exited".to_string()
-            } else {
-                "running".to_string()
-            },
-            detail_text: pane.state_reason,
-            icon_id: Some(
-                if matches!(pane.state, bmux_attach_layout_protocol::PaneState::Exited) {
-                    "pane.exited"
-                } else {
-                    "pane.running"
-                }
-                .to_string(),
-            ),
-            priority: 100,
-        })
-        .collect();
-    let service = host.fact_service();
-    let Ok(service) = service.read() else {
-        return;
-    };
-    let _ = service.registry().publish_authorized(
-        "bmux.pane_runtime",
-        "bmux.pane_runtime",
-        PresentationFactSnapshot {
-            revision: host.next_fact_revision(),
-            facts,
-        },
-    );
-}
-
 /// Bump a session's attach-view revision and publish the scene
 /// component update. Mirrors the server's
 /// `emit_attach_view_changed_for_layout` helper so plugin-side
@@ -437,7 +386,6 @@ fn emit_attach_view_changed_scene(host: &crate::runtime::PaneRuntimeHost, sessio
         components: vec![AttachViewComponent::Scene],
     });
     super::publish_focus_state_snapshot(host);
-    publish_pane_lifecycle_facts(host);
 }
 
 fn emit_attach_view_changed_scene_all(host: &crate::runtime::PaneRuntimeHost) {

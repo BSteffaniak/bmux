@@ -122,9 +122,11 @@ pub struct TestHost {
     routes: Arc<Routes>,
     extensions: Arc<ExtensionPoints>,
     plugins: Vec<Loaded>,
-    /// Host state offered to every activation, as a server offers its
-    /// handles (a stream ingress, say); in both modes.
+    /// Host state offered to every activation, as a server registers its
+    /// in-process handles, and the services offered by plugin id from it.
     states: Option<Arc<bmux_plugin::PluginStateRegistry>>,
+    /// Host ports offered to every plugin loaded afterwards.
+    ports: Vec<Arc<bmux_plugin::ActivationBinder>>,
     /// Plugin settings by plugin id, as a configuration's `[plugins.settings]`.
     settings: std::collections::BTreeMap<String, bmux_toml::Value>,
     /// This host's installation data directory.
@@ -208,6 +210,7 @@ impl TestHost {
             extensions,
             plugins: Vec::new(),
             states: None,
+            ports: Vec::new(),
             settings: std::collections::BTreeMap::new(),
             data_dir,
             owns_data_dir: false,
@@ -230,17 +233,53 @@ impl TestHost {
 
     /// Accept admitted streams from plugins loaded afterwards, as a server
     /// does: `ingress` receives them, with their bindings. A bundled
-    /// activation finds it in its host state; a dynamic one reaches it
+    /// activation takes it from its host ports; a dynamic one reaches it
     /// through the host's stream admission service.
     #[must_use]
     pub fn stream_ingress(
-        mut self,
+        self,
         ingress: bmux_plugin::stream_admission::StreamIngressHandle,
     ) -> Self {
-        let states = self
-            .states
-            .get_or_insert_with(|| Arc::new(bmux_plugin::PluginStateRegistry::new()));
-        states.register(&Arc::new(std::sync::RwLock::new(ingress)));
+        self.host_port(Arc::new(move |_scope, capabilities| {
+            bmux_plugin::stream_admission::offer(capabilities, ingress.clone()).map_err(|error| {
+                bmux_plugin_sdk::PluginError::ServiceProtocol {
+                    details: error.message,
+                }
+            })
+        }))
+    }
+
+    /// Offer plugins loaded afterwards the host's wire-event `sink`, as a
+    /// server does (see [`bmux_plugin::wire_events`]).
+    #[must_use]
+    pub fn wire_events(self, sink: Arc<dyn bmux_plugin_sdk::WireEventSink>) -> Self {
+        self.host_port(Arc::new(move |_scope, capabilities| {
+            bmux_plugin::wire_events::offer(capabilities, Arc::clone(&sink)).map_err(|error| {
+                bmux_plugin_sdk::PluginError::ServiceProtocol {
+                    details: error.message,
+                }
+            })
+        }))
+    }
+
+    /// Offer plugins loaded afterwards the principals bound to connected
+    /// clients, as a server does (see [`bmux_plugin::connection_principals`]).
+    #[must_use]
+    pub fn principals(self, lookup: bmux_plugin::connection_principals::PrincipalLookup) -> Self {
+        self.host_port(Arc::new(move |_scope, capabilities| {
+            bmux_plugin::connection_principals::offer(capabilities, Arc::clone(&lookup)).map_err(
+                |error| bmux_plugin_sdk::PluginError::ServiceProtocol {
+                    details: error.message,
+                },
+            )
+        }))
+    }
+
+    /// Offer plugins loaded afterwards the host ports `binder` offers each
+    /// activation (see [`bmux_plugin::host_ports`]), in either mode.
+    #[must_use]
+    pub fn host_port(mut self, binder: Arc<bmux_plugin::ActivationBinder>) -> Self {
+        self.ports.push(binder);
         self
     }
 
@@ -372,6 +411,9 @@ impl TestHost {
                 // host state offers its plugin id.
                 execution.bind_host_state(Arc::clone(states))?;
             }
+        }
+        for ports in &self.ports {
+            execution.bind_activation_binder(Arc::clone(ports))?;
         }
         // The plugin owns the extension points under its id, as in a server.
         execution.bind_activation_binder(bmux_plugin::owned_extensions::binder(

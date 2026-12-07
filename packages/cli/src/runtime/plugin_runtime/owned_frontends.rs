@@ -56,6 +56,7 @@ struct Kept {
 struct HostHandles {
     events: Arc<bmux_plugin::EventBus>,
     states: Arc<bmux_plugin::PluginStateRegistry>,
+    ports: Arc<bmux_plugin::ActivationBinder>,
 }
 
 impl OwnedFrontends {
@@ -69,14 +70,19 @@ impl OwnedFrontends {
     }
 
     /// Also offer each frontend activation scoped views of the owner's event
-    /// bus and plugin state registry.
+    /// bus, plugin state registry and host ports (`ports`).
     #[must_use]
     pub fn with_host_handles(
         mut self,
         events: Arc<bmux_plugin::EventBus>,
         states: Arc<bmux_plugin::PluginStateRegistry>,
+        ports: Arc<bmux_plugin::ActivationBinder>,
     ) -> Self {
-        self.host_handles = Some(HostHandles { events, states });
+        self.host_handles = Some(HostHandles {
+            events,
+            states,
+            ports,
+        });
         self
     }
 
@@ -121,7 +127,7 @@ impl OwnedFrontends {
             })?;
         if let Some(handles) = &self.host_handles {
             loaded
-                .bind_host_handles(&handles.events, &handles.states)
+                .bind_host_handles(&handles.events, &handles.states, &handles.ports)
                 .with_context(|| format!("plugin '{id}' cannot receive this host's handles"))?;
         }
         if let Err(error) = loaded.activate_owned(context) {

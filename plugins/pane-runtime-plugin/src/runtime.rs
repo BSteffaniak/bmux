@@ -179,8 +179,10 @@ pub(crate) struct PaneRuntimeHost {
     events: Option<Arc<bmux_plugin::EventBus>>,
     /// Monotonic revision of this activation's focus-state publications.
     focus_revision: Arc<AtomicU64>,
-    /// Monotonic revision of this activation's presentation-fact publications.
-    fact_revision: Arc<AtomicU64>,
+    /// The host's wire-event sink, when it offered one.
+    wire_sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
+    /// The principals the host bound to its clients, when it offered them.
+    principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
     /// This activation's output-push subscriptions.
     output_push: Arc<crate::handlers::output_push::OutputPushState>,
     /// This activation's readiness, published once at activation.
@@ -237,7 +239,8 @@ impl PaneRuntimeHost {
             states,
             events,
             focus_revision: Arc::new(AtomicU64::new(0)),
-            fact_revision: Arc::new(AtomicU64::new(0)),
+            wire_sink: None,
+            principals: None,
             output_push: Arc::default(),
             readiness: Arc::default(),
             private_input: Arc::default(),
@@ -496,21 +499,28 @@ impl PaneRuntimeHost {
         &self.output_push
     }
 
-    /// Next presentation-fact revision for this activation.
-    pub(crate) fn next_fact_revision(&self) -> u64 {
-        self.fact_revision
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1)
+    /// Reach the host's wire-event sink and client principals through the
+    /// ports its activation offered.
+    #[must_use]
+    pub(crate) fn with_ports(
+        mut self,
+        capabilities: &bmux_plugin_sdk::definition::ActivationCapabilities,
+    ) -> Self {
+        self.wire_sink = bmux_plugin::wire_events::WireEventPort::for_activation(capabilities)
+            .map(bmux_plugin::wire_events::WireEventPort::into_sink);
+        self.principals =
+            bmux_plugin::connection_principals::PrincipalPort::for_activation(capabilities);
+        self
     }
 
-    /// The host's communal presentation fact service (in core's state registry, so behind
-    /// std's lock).
-    pub(crate) fn fact_service(
-        &self,
-        // simulation-safe: core's state registry type, written only at registration
-    ) -> Arc<std::sync::RwLock<bmux_presentation_state::PresentationFactHostService>> {
-        self.states
-            .get_or_insert_with(bmux_presentation_state::PresentationFactHostService::new)
+    /// The host's wire-event sink, when it offered one.
+    pub(crate) fn wire_sink(&self) -> Option<Arc<dyn bmux_plugin_sdk::WireEventSink>> {
+        self.wire_sink.clone()
+    }
+
+    /// The principal the host bound to `client`, when it offered principals.
+    pub(crate) fn principal(&self, client: bmux_session_models::ClientId) -> Option<Uuid> {
+        self.principals.as_ref()?.principal(client.0)
     }
 
     pub(crate) fn spawn_runtime_handle(&self) -> Option<SpawnRuntimeHandle> {
@@ -14484,7 +14494,6 @@ fn reap_exited_pane(
         host.emit_attach_view_changed_for_layout(session_id);
     }
     crate::handlers::publish_focus_state_snapshot(host);
-    crate::handlers::pane_commands::publish_pane_lifecycle_facts(host);
     host.mark_snapshot_dirty();
 }
 

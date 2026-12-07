@@ -376,7 +376,10 @@ fn start_runtime_by(
     session_id: SessionId,
     deadline: CallerDeadline,
 ) -> Result<bmux_error::Result<()>, AttachStop> {
-    match runtime.0.start_runtime_within(session_id, deadline.remaining()) {
+    match runtime
+        .0
+        .start_runtime_within(session_id, deadline.remaining())
+    {
         Err(error) => match error.downcast::<RuntimeStartPending>() {
             Ok(pending) => Err(AttachStop::StillStarting(pending)),
             Err(error) => Ok(Err(error)),
@@ -417,10 +420,7 @@ fn session_action_allowed(
         return Ok(true);
     }
     let principal_id = host
-        .states()
-        .get::<bmux_client_state::ClientPrincipalHandle>()
-        .and_then(|arc| arc.read().ok().map(|g| (*g).clone()))
-        .and_then(|handle| handle.0.get(client_id))
+        .principal(client_id)
         .ok_or_else(|| failed("session policy principal is unavailable"))?;
 
     let mut client = bmux_plugin::ServiceCallerDispatchClient::new(ctx);

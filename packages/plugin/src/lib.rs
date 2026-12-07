@@ -29,6 +29,7 @@ pub mod coalesced_report;
 pub mod component_render;
 #[cfg(feature = "tui")]
 pub mod component_viewport;
+pub mod connection_principals;
 mod declaration;
 pub mod dependency_version;
 mod discovery;
@@ -37,6 +38,7 @@ mod extension_points;
 pub mod filesystem;
 mod host_builtins;
 pub mod host_lifecycle;
+pub mod host_ports;
 mod host_runtime;
 pub mod layout;
 mod loader;
@@ -58,6 +60,7 @@ pub mod test_support;
 mod text_transform;
 mod typed_dispatch_bridge;
 mod typed_service_caller;
+pub mod wire_events;
 
 pub use attach_alerts::{
     AttachAlert, AttachAlerts, AttachBellPolicy, AttachNotification, attach_alerts,
@@ -147,7 +150,10 @@ pub use service_location::{
     ServiceEndpoint, ServiceEndpointError, ServiceLocation, ServiceLocationMap,
     global_service_locations,
 };
-pub use startup_gate::{StartupReadyGate, StartupReadyGateRegistry};
+pub use startup_gate::{
+    STARTUP_GATES_SERVICE, StartupGatePort, StartupReadyGate, StartupReadyGateRegistry,
+    offer as offer_startup_gates,
+};
 pub use text_transform::{
     PaneTextAction, PaneTextMatch, PaneTextPattern, PaneTextRule, PaneTextRules,
 };

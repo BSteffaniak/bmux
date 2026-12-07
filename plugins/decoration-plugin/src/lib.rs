@@ -130,9 +130,9 @@ struct State {
     recipient: Option<Uuid>,
     /// The bus this activation was handed; `None` publishes nothing.
     events: Option<Arc<bmux_plugin::EventBus>>,
-    /// The activation's view of the host state registry (for the host wire
-    /// sink that delivers private scenes); `None` before activation.
-    states: Option<Arc<bmux_plugin::PluginStateRegistry>>,
+    /// The activation's scene host (the host wire sink that delivers
+    /// private scenes); `None` before activation or without one.
+    scene_host: Option<Arc<views::SceneHost>>,
     /// Revision source shared by every view runtime of one plugin instance,
     /// so a connection's replacement lifetime never reuses a revision.
     scene_revisions: Arc<std::sync::atomic::AtomicU64>,
@@ -308,8 +308,8 @@ struct DecorationRuntime {
     async_runtime: Mutex<Option<bmux_plugin_sdk::rt::RuntimeContext>>,
     /// This activation's event bus, set at activation.
     events: Mutex<Option<Arc<bmux_plugin::EventBus>>>,
-    /// This activation's view of the host state registry, set at activation.
-    states: Mutex<Option<Arc<bmux_plugin::PluginStateRegistry>>>,
+    /// This activation's scene host, set at activation.
+    scene_host: Mutex<Option<Arc<views::SceneHost>>>,
     /// Private-scene revision source shared with this instance's views.
     scene_revisions: Arc<std::sync::atomic::AtomicU64>,
     recipient: Option<Uuid>,
@@ -334,7 +334,7 @@ impl Default for DecorationRuntime {
             host_async_handle: Mutex::new(None),
             async_runtime: Mutex::new(None),
             events: Mutex::new(None),
-            states: Mutex::new(None),
+            scene_host: Mutex::new(None),
             scene_revisions: Arc::default(),
             recipient: None,
             hook_scope: next_hook_scope(),
@@ -415,15 +415,15 @@ impl SharedState {
         }
     }
 
-    fn set_states(&self, states: Option<Arc<bmux_plugin::PluginStateRegistry>>) {
-        if let Ok(mut guard) = self.runtime.states.lock() {
-            *guard = states;
+    fn set_scene_host(&self, host: Option<Arc<views::SceneHost>>) {
+        if let Ok(mut guard) = self.runtime.scene_host.lock() {
+            *guard = host;
         }
     }
 
-    fn states(&self) -> Option<Arc<bmux_plugin::PluginStateRegistry>> {
+    fn scene_host(&self) -> Option<Arc<views::SceneHost>> {
         self.runtime
-            .states
+            .scene_host
             .lock()
             .ok()
             .and_then(|guard| guard.clone())
@@ -1646,7 +1646,7 @@ fn publish_scene_if_changed(state: &mut State) -> bool {
             + 1;
         scene.revision = state.scene_revision;
         state.last_published_scene = Some(scene.clone());
-        views::publish_scene(state.states.as_deref(), recipient, &scene);
+        views::publish_scene(state.scene_host.as_deref(), recipient, &scene);
     } else if let Some(bus) = &state.events {
         let _ = bus.publish_state(&bmux_scene_protocol::scene_protocol::STATE_KIND, scene);
     }
@@ -2974,6 +2974,13 @@ fn resolve_decoration_script(
     None
 }
 
+/// The host ports one activation took (on its own thread, where a dynamic
+/// library's instance scope is entered).
+struct ActivationHostPorts {
+    scene_host: Option<Arc<views::SceneHost>>,
+    gates: Option<bmux_plugin::StartupGatePort>,
+}
+
 /// Bind one activation's host mechanisms, publish the initial scene and start
 /// the event subscribers. Synchronous (engine round trips), so activation runs
 /// it on the blocking pool.
@@ -2981,19 +2988,21 @@ fn activate_instance(
     state: &SharedState,
     views: &views::ViewRegistry,
     context: &NativeLifecycleContext,
+    ports: ActivationHostPorts,
 ) {
-    let states = bmux_plugin::activation_state_registry(context);
-    if let Some(timeout) = startup_ready_gate_timeout(context.settings.as_ref()) {
-        bmux_plugin::StartupReadyGateRegistry::in_host(&states).register(
-            bmux_plugin::StartupReadyGate {
-                plugin_id: context.plugin_id.clone(),
-                signal: SCENE_PUBLISHED_SIGNAL.to_string(),
-                timeout,
-            },
-        );
+    // Only a host that waits on startup gates (an attachment) offers them.
+    if let (Some(gates), Some(timeout)) = (
+        ports.gates,
+        startup_ready_gate_timeout(context.settings.as_ref()),
+    ) && let Err(error) = gates.register(bmux_plugin::StartupReadyGate {
+        plugin_id: context.plugin_id.clone(),
+        signal: SCENE_PUBLISHED_SIGNAL.to_string(),
+        timeout,
+    }) {
+        switchy_log::warn!(%error, "decoration startup gate not registered");
     }
-    views.bind_states(Arc::clone(&states));
-    state.set_states(Some(states));
+    views.bind_host(ports.scene_host.clone());
+    state.set_scene_host(ports.scene_host);
     // Every channel below lives on the bus this activation was handed (the
     // host's, over plug-rt, in a dynamic library); without one the plugin
     // decorates but publishes nothing.
@@ -3072,10 +3081,14 @@ impl Plugin for DecorationPlugin {
         self.state
             .set_async_runtime(bmux_plugin_sdk::rt::RuntimeContext::capture());
         let context = cx.native_with_capabilities();
+        let ports = ActivationHostPorts {
+            scene_host: views::SceneHost::for_activation(&context.capabilities),
+            gates: bmux_plugin::StartupGatePort::for_activation(&context.capabilities),
+        };
         let state = self.state.clone();
         let views = Arc::clone(&self.views);
         author::blocking("decoration-activate", move || {
-            activate_instance(&state, &views, &context);
+            activate_instance(&state, &views, &context, ports);
         })
         .await
     }

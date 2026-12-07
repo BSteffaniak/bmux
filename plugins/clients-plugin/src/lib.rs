@@ -51,9 +51,9 @@ use bmux_session_models::{ClientId, SessionId};
 use bmux_session_state::SessionManagerHandle;
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use declaration::provides::{
-    clients_commands, clients_follow_v1, clients_identity, clients_presence_commands_v1,
-    clients_presence_state_v1, clients_selection_commands_v1 as selection_commands,
-    clients_selection_state_v1, clients_state,
+    clients_attachment_commands_v1, clients_attachments_v1, clients_commands, clients_follow_v1,
+    clients_identity, clients_presence_commands_v1, clients_presence_state_v1,
+    clients_selection_commands_v1 as selection_commands, clients_selection_state_v1, clients_state,
 };
 use std::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
@@ -89,6 +89,8 @@ struct ClientEvents {
     /// This activation's view of the host state registry; an empty private
     /// registry until activation supplies one, never a process-wide one.
     states: Arc<PluginStateRegistry>,
+    /// The principals the host bound to its clients, when it offered them.
+    principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
 }
 
 impl Default for ClientEvents {
@@ -99,7 +101,19 @@ impl Default for ClientEvents {
 
 impl ClientEvents {
     const fn new(bus: Option<Arc<EventBus>>, states: Arc<PluginStateRegistry>) -> Self {
-        Self { bus, states }
+        Self {
+            bus,
+            states,
+            principals: None,
+        }
+    }
+
+    fn with_principals(
+        mut self,
+        principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
+    ) -> Self {
+        self.principals = principals;
+        self
     }
 
     fn emit(&self, event: ClientEvent) {
@@ -435,12 +449,15 @@ fn slot_mut<T>(
 }
 
 impl ClientsPlugin {
-    /// An instance bound to an explicit host state registry, as activation
-    /// would bind it.
+    /// An instance bound to explicit host principals, as activation would
+    /// bind them.
     #[cfg(test)]
-    const fn with_states(states: Arc<PluginStateRegistry>) -> Self {
+    fn with_principals(principals: bmux_plugin::connection_principals::PrincipalPort) -> Self {
         Self {
-            events: std::sync::RwLock::new(ClientEvents::new(None, states)),
+            events: std::sync::RwLock::new(
+                ClientEvents::new(None, Arc::new(PluginStateRegistry::new()))
+                    .with_principals(Some(principals)),
+            ),
             snapshot: bmux_snapshot_runtime::OwnParticipants::new(),
         }
     }
@@ -493,6 +510,8 @@ impl Plugin for ClientsPlugin {
             .provide::<dyn clients_commands::v1::ClientsCommands>()
             .provide::<dyn clients_follow_v1::v1::ClientsFollowV1>()
             .provide::<dyn clients_selection_state_v1::v1::ClientsSelectionStateV1>()
+            .provide::<dyn clients_attachments_v1::v1::ClientsAttachmentsV1>()
+            .provide::<dyn clients_attachment_commands_v1::v1::ClientsAttachmentCommandsV1>()
             .provide::<dyn selection_commands::v1::ClientsSelectionCommandsV1>()
             .provide::<dyn clients_presence_state_v1::v1::ClientsPresenceStateV1>()
             .provide::<dyn clients_presence_commands_v1::v1::ClientsPresenceCommandsV1>()
@@ -512,6 +531,9 @@ impl Plugin for ClientsPlugin {
         *slot_mut(&self.events)? = ClientEvents::new(
             bmux_plugin::activation_event_bus(&native),
             bmux_plugin::activation_state_registry(&native),
+        )
+        .with_principals(
+            bmux_plugin::connection_principals::PrincipalPort::for_activation(&native.capabilities),
         );
         let registry = Arc::clone(&self.events().states);
         // Register the follow-state handle on this activation's view of the
@@ -600,7 +622,7 @@ impl clients_identity::v1::ClientsIdentity for ClientsPlugin {
         cx: &Call,
     ) -> author::Result<Result<LocalPrincipal, IdentityError>> {
         Ok(identity::current_principal(
-            &self.events().states,
+            self.events().principals.as_ref(),
             cx.caller_client_id(),
         ))
     }
@@ -677,6 +699,64 @@ impl clients_follow_v1::v1::ClientsFollowV1 for ClientsPlugin {
             },
         )
         .await)
+    }
+}
+
+// A provider method is `async fn` by signature; this body updates
+// plugin-owned state synchronously and awaits nothing.
+#[allow(clippy::unused_async_trait_impl)]
+impl clients_attachment_commands_v1::v1::ClientsAttachmentCommandsV1 for ClientsPlugin {
+    async fn set_attached_stream(
+        &self,
+        _cx: &Call,
+        client_id: Uuid,
+        session_id: Option<Uuid>,
+    ) -> author::Result<()> {
+        let follow = self
+            .events()
+            .states
+            .get::<FollowStateHandle>()
+            .and_then(|handle| handle.read().ok().map(|handle| handle.clone()))
+            .ok_or_else(|| author::Error::unavailable("follow state is not active"))?;
+        follow
+            .0
+            .set_attached_stream_session(ClientId(client_id), session_id.map(SessionId));
+        Ok(())
+    }
+}
+
+// A provider method is `async fn` by signature; this body reads plugin-owned
+// state synchronously and awaits nothing.
+#[allow(clippy::unused_async_trait_impl)]
+impl clients_attachments_v1::v1::ClientsAttachmentsV1 for ClientsPlugin {
+    async fn list_attachments(
+        &self,
+        _cx: &Call,
+    ) -> author::Result<Vec<clients_attachments_v1::Attachment>> {
+        let Some(follow) = self
+            .events()
+            .states
+            .get::<FollowStateHandle>()
+            .and_then(|handle| handle.read().ok().map(|handle| handle.clone()))
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(follow
+            .0
+            .list_clients()
+            .into_iter()
+            .map(|client| {
+                let id = ClientId(client.id);
+                clients_attachments_v1::Attachment {
+                    client_id: client.id,
+                    attached: follow.0.attached_stream_session(id).is_some(),
+                    following_client_id: follow
+                        .0
+                        .follow_target(id)
+                        .map(|entry| entry.leader_client_id.0),
+                }
+            })
+            .collect())
     }
 }
 
@@ -938,12 +1018,7 @@ async fn authorize_selection(
             }),
         };
     }
-    let principal = events
-        .states
-        .get::<bmux_client_state::ClientPrincipalHandle>()
-        .and_then(|handle| handle.read().ok().map(|value| value.clone()))
-        .and_then(|handle| handle.0.get(ClientId(client)))
-        .unwrap_or_else(Uuid::nil);
+    let principal = client_principal(events, ClientId(client)).unwrap_or_else(Uuid::nil);
     let decision =
         match bmux_permissions_plugin_api::session_policy_state::v1::Client::remote(host.clone())
             .check(
@@ -1199,11 +1274,7 @@ fn current_client_local(
 
 /// The principal a client connected as, when the host recorded one.
 fn client_principal(events: &ClientEvents, client: ClientId) -> Option<Uuid> {
-    events
-        .states
-        .get::<bmux_client_state::ClientPrincipalHandle>()
-        .and_then(|handle| handle.read().ok().map(|value| value.clone()))
-        .and_then(|handle| handle.0.get(client))
+    events.principals.as_ref()?.principal(client.0)
 }
 
 /// The client `set-following-for` acts on: `requested`, which must be the
@@ -1832,42 +1903,26 @@ mod presence_tests {
 #[cfg(test)]
 mod follow_for_tests {
     use super::*;
-    use bmux_client_state::{ClientPrincipalHandle, ClientPrincipalLookup};
     use std::collections::BTreeMap;
-    use std::sync::Mutex;
-
-    #[derive(Default)]
-    struct Principals(Mutex<BTreeMap<ClientId, Uuid>>);
-
-    impl ClientPrincipalLookup for Principals {
-        fn get(&self, client_id: ClientId) -> Option<Uuid> {
-            self.0.lock().unwrap().get(&client_id).copied()
-        }
-        fn set(&self, client_id: ClientId, principal_id: Uuid) {
-            self.0.lock().unwrap().insert(client_id, principal_id);
-        }
-        fn remove(&self, client_id: ClientId) {
-            self.0.lock().unwrap().remove(&client_id);
-        }
-    }
 
     /// Clients as `(id, principal, attached)`.
     fn events_with(clients: &[(Uuid, Uuid, bool)]) -> ClientEvents {
         let states = Arc::new(PluginStateRegistry::new());
         let mut follow = FollowState::default();
-        let principals = Principals::default();
+        let mut principals = BTreeMap::new();
         for (client, principal, attached) in clients {
             follow.connect_client(ClientId(*client));
             if *attached {
                 follow.set_attached_stream_session(ClientId(*client), Some(SessionId(*client)));
             }
-            principals.set(ClientId(*client), *principal);
+            principals.insert(*client, *principal);
         }
         states.register::<FollowState>(&Arc::new(RwLock::new(follow)));
-        states.register::<ClientPrincipalHandle>(&Arc::new(RwLock::new(
-            ClientPrincipalHandle::new(principals),
-        )));
-        ClientEvents::new(None, states)
+        ClientEvents::new(None, states).with_principals(Some(
+            bmux_plugin::connection_principals::PrincipalPort::local(Arc::new(move |client| {
+                principals.get(&client).copied()
+            })),
+        ))
     }
 
     /// A command line acts for its principal's only attachment, refuses to

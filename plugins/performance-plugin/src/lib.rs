@@ -34,13 +34,9 @@ use bmux_performance_plugin_api::{
 use bmux_performance_state::{
     PerformanceCaptureSettings, PerformanceRuntimeSettings, PerformanceSettingsHandle,
 };
-use bmux_plugin::{EventBus, PluginStateRegistry};
+use bmux_plugin::EventBus;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
-use bmux_presentation_state::{
-    PresentationEntityRef, PresentationFact, PresentationFactHostService, PresentationFactRole,
-    PresentationFactSnapshot,
-};
 use declaration::provides::performance_commands::v1::PerformanceCommands;
 use declaration::provides::performance_state::v1::PerformanceState;
 use std::collections::{BTreeMap, BTreeSet};
@@ -132,21 +128,27 @@ pub trait PerformanceHost: Send + Sync {
         &self,
         settings: &PerformanceRuntimeSettings,
     ) -> Result<PerformanceRuntimeSettings, String>;
-    /// # Errors
-    /// Reports unavailable selected pane-process observations.
-    fn pane_processes(&self) -> Result<Vec<bmux_pane_runtime_state::PaneProcessIdentity>, String>;
+    /// The processes of the host's panes. Resolves to an error when the
+    /// selected pane-process observations are unavailable.
+    fn pane_processes(&self) -> PaneProcesses<'_>;
     /// # Errors
     /// Reports rejected or unavailable retained metrics publication.
     fn publish_metrics(&self, snapshot: &MetricsSnapshot) -> Result<(), String>;
-    /// # Errors
-    /// Reports rejected or unavailable presentation-fact publication.
-    fn publish_facts(&self, snapshot: PresentationFactSnapshot) -> Result<(), String>;
 }
+
+/// The pane processes a [`PerformanceHost`] observes, once resolved.
+pub type PaneProcesses<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<Vec<bmux_pane_runtime_state::PaneProcessIdentity>, String>,
+            > + Send
+            + 'a,
+    >,
+>;
 
 pub struct PerformancePlugin {
     host: Arc<dyn PerformanceHost>,
     metrics: Arc<Mutex<MetricsState>>,
-    fact_revision: Arc<std::sync::atomic::AtomicU64>,
     worker_error: Arc<Mutex<Option<String>>>,
     worker: Arc<Mutex<Option<MetricsWorker>>>,
     cleanup_pending: Arc<std::sync::atomic::AtomicBool>,
@@ -158,7 +160,8 @@ pub struct PerformancePlugin {
 }
 struct MetricsWorker {
     stop: Arc<std::sync::atomic::AtomicBool>,
-    task: std::thread::JoinHandle<()>,
+    wake: Arc<switchy_async::sync::Notify>,
+    task: bmux_plugin_sdk::rt::JoinHandle<()>,
 }
 impl Default for PerformancePlugin {
     fn default() -> Self {
@@ -173,7 +176,6 @@ impl PerformancePlugin {
         Self {
             host,
             metrics: Arc::new(Mutex::new(MetricsState::default())),
-            fact_revision: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             worker_error: Arc::new(Mutex::new(None)),
             worker: Arc::new(Mutex::new(None)),
             cleanup_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -190,12 +192,23 @@ impl PerformancePlugin {
         }
     }
 
-    fn adopt_activation_states(&self, take: impl FnOnce() -> Option<Arc<PluginStateRegistry>>) {
-        if let Some(host) = &self.activation_host
-            && let Some(states) = take()
-            && let Ok(mut slot) = host.states.write()
-        {
-            *slot = states;
+    /// Adopt the activation's host services and settings port (the default
+    /// composition only).
+    fn adopt_activation_host(
+        &self,
+        host: Option<bmux_plugin_sdk::PluginHostServices>,
+        capabilities: &bmux_plugin_sdk::definition::ActivationCapabilities,
+    ) {
+        if let Some(activation) = &self.activation_host {
+            if let Ok(mut slot) = activation.host.write() {
+                *slot = host;
+            }
+            if let Ok(mut slot) = activation.settings.write() {
+                *slot = bmux_plugin::host_ports::take::<PerformanceSettingsHandle>(
+                    capabilities,
+                    bmux_performance_state::PERFORMANCE_SETTINGS_SERVICE,
+                );
+            }
         }
     }
     fn activate_owner(&self) -> Result<(), PluginCommandError> {
@@ -237,15 +250,19 @@ impl PerformancePlugin {
             .store(false, std::sync::atomic::Ordering::Release);
     }
 
+    /// Stop the sampler without waiting for it (it ends at its next
+    /// suspension point).
     fn stop_worker(&self) -> Result<(), PluginCommandError> {
         self.begin_cleanup()?;
-        join_metrics_worker(take_metrics_worker(&self.worker)?)?;
+        if let Some(worker) = take_metrics_worker(&self.worker)? {
+            worker.task.abort();
+        }
         self.end_cleanup();
         Ok(())
     }
 }
 
-/// Signal the sampler to stop and take its thread for joining.
+/// Signal the sampler to stop and take its task for joining.
 fn take_metrics_worker(
     slot: &Mutex<Option<MetricsWorker>>,
 ) -> Result<Option<MetricsWorker>, PluginCommandError> {
@@ -257,17 +274,21 @@ fn take_metrics_worker(
         worker
             .stop
             .store(true, std::sync::atomic::Ordering::Release);
-        worker.task.thread().unpark();
+        worker.wake.notify_one();
     }
     Ok(worker)
 }
 
-fn join_metrics_worker(worker: Option<MetricsWorker>) -> Result<(), PluginCommandError> {
-    if let Some(worker) = worker {
-        worker
-            .task
-            .join()
-            .map_err(|_| PluginCommandError::failed("metrics worker panicked"))?;
+/// Wait for the sampler to end. A sampler the host already ended (its
+/// activation's background tasks drain before deactivation) ended cleanly.
+async fn join_metrics_worker(worker: Option<MetricsWorker>) -> Result<(), PluginCommandError> {
+    if let Some(worker) = worker
+        && let Err(error) = worker.task.await
+        && error.is_panic()
+    {
+        return Err(PluginCommandError::failed(format!(
+            "metrics worker panicked: {error}"
+        )));
     }
     Ok(())
 }
@@ -289,17 +310,14 @@ impl Plugin for PerformancePlugin {
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
         let context = cx.native_with_capabilities();
         self.adopt_activation_bus(|| bmux_plugin::activation_event_bus(&context));
-        self.adopt_activation_states(|| Some(bmux_plugin::activation_state_registry(&context)));
+        self.adopt_activation_host(cx.host().ok(), &context.capabilities);
         self.activate_owner()
     }
 
     async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
         self.begin_cleanup()?;
         let worker = take_metrics_worker(&self.worker)?;
-        author::blocking("performance-stop-metrics", move || {
-            join_metrics_worker(worker)
-        })
-        .await??;
+        join_metrics_worker(worker).await?;
         self.end_cleanup();
         Ok(())
     }
@@ -913,75 +931,86 @@ impl PerformancePlugin {
         }
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
+        let wake = Arc::new(switchy_async::sync::Notify::new());
+        let woken = Arc::clone(&wake);
         let host = Arc::clone(&self.host);
         let metrics = Arc::clone(&self.metrics);
-        let revision = Arc::clone(&self.fact_revision);
         let errors = Arc::clone(&self.worker_error);
-        let task = thread::Builder::new()
-            .name("bmux-performance-metrics".into())
-            .spawn(move || {
-                let mut system = match primed_system() {
-                    Ok(system) => system,
-                    Err(error) => {
-                        if let Ok(mut slot) = errors.lock() {
-                            *slot = Some(error);
-                        }
-                        return;
-                    }
-                };
-                while !stopped.load(std::sync::atomic::Ordering::Acquire) {
-                    let interval = metrics.lock().map_or(DEFAULT_SAMPLE_INTERVAL, |state| {
-                        sample_interval(state.watches.values())
-                    });
-                    thread::park_timeout(interval);
-                    if stopped.load(std::sync::atomic::Ordering::Acquire) {
-                        break;
-                    }
-                    // A panic while sampling must not end sampling for the
-                    // rest of the server's life with the last snapshot still
-                    // served as current: report it and try again next period.
-                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        sample_and_publish(host.as_ref(), &metrics, &revision, &mut system)
-                    }))
-                    .unwrap_or_else(|_| Err("metrics sampling panicked".to_string()));
-                    if let Ok(mut error) = errors.lock() {
-                        *error = outcome.err();
-                    }
+        let report = move |outcome: Result<(), String>| {
+            if let Ok(mut error) = errors.lock() {
+                *error = outcome.err();
+            }
+        };
+        // Sampling reads the host's pane processes through a typed service,
+        // so the sampler is a plug-rt task (sysinfo's blocking refresh runs
+        // on the blocking pool).
+        let task = bmux_plugin_sdk::rt::spawn_named("bmux-performance-metrics", async move {
+            let mut system = None;
+            while !stopped.load(std::sync::atomic::Ordering::Acquire) {
+                let interval = metrics.lock().map_or(DEFAULT_SAMPLE_INTERVAL, |state| {
+                    sample_interval(state.watches.values())
+                });
+                switchy_async::select! {
+                    () = bmux_plugin_sdk::rt::time::sleep(interval) => {}
+                    () = woken.notified() => {}
                 }
-            })
-            .map_err(|error| PluginCommandError::failed(error.to_string()))?;
-        *worker = Some(MetricsWorker { stop, task });
+                if stopped.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
+                // A panic while sampling must not end sampling for the rest
+                // of the server's life with the last snapshot still served as
+                // current: report it and try again next period (with a newly
+                // primed system).
+                let (sampled, outcome) =
+                    sample_and_publish(host.as_ref(), &metrics, system.take()).await;
+                system = sampled;
+                report(outcome);
+            }
+        });
+        *worker = Some(MetricsWorker { stop, wake, task });
         Ok(())
     }
 }
 /// Take one sample and publish it. The retained metrics state is published
 /// before presentation facts so a fact rejection cannot freeze the readout.
-fn sample_and_publish(
+/// Sample once with `system` (primed first when there is none) and publish
+/// the snapshot; returns the system to sample with next time (none after a
+/// failed sample).
+async fn sample_and_publish(
     host: &dyn PerformanceHost,
     metrics: &Mutex<MetricsState>,
-    revision: &std::sync::atomic::AtomicU64,
-    system: &mut System,
-) -> Result<(), String> {
-    let watches = metrics
+    system: Option<System>,
+) -> (Option<System>, Result<(), String>) {
+    let watches = match metrics.lock() {
+        Ok(state) => state.watches.values().cloned().collect::<Vec<_>>(),
+        Err(_) => return (system, Err("metrics lock poisoned".into())),
+    };
+    let panes = match host.pane_processes().await {
+        Ok(panes) => panes,
+        Err(error) => return (system, Err(error)),
+    };
+    let sampled = bmux_plugin_sdk::rt::spawn_blocking(move || {
+        let mut system = match system {
+            Some(system) => system,
+            None => primed_system()?,
+        };
+        let snapshot = sample_metrics(&mut system, watches, panes);
+        Ok::<_, String>((system, snapshot))
+    })
+    .await;
+    let (system, snapshot) = match sampled {
+        Ok(Ok(sampled)) => sampled,
+        Ok(Err(error)) => return (None, Err(error)),
+        Err(_) => return (None, Err("metrics sampling panicked".to_string())),
+    };
+    let stored = metrics
         .lock()
-        .map_err(|_| "metrics lock poisoned")?
-        .watches
-        .values()
-        .cloned()
-        .collect();
-    let panes = host.pane_processes()?;
-    let snapshot = sample_metrics(system, watches, panes);
-    metrics
-        .lock()
-        .map_err(|_| "metrics lock poisoned")?
-        .snapshot = snapshot.clone();
-    host.publish_metrics(&snapshot)?;
-    host.publish_facts(performance_facts(
-        &snapshot,
-        revision
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            .wrapping_add(1),
-    ))
+        .map(|mut state| state.snapshot = snapshot.clone())
+        .map_err(|_| "metrics lock poisoned".to_string());
+    (
+        Some(system),
+        stored.and_then(|()| host.publish_metrics(&snapshot)),
+    )
 }
 
 impl Drop for PerformancePlugin {
@@ -991,33 +1020,6 @@ impl Drop for PerformancePlugin {
             switchy_log::warn!(%error, "metrics sampler cleanup failed");
         }
     }
-}
-
-fn performance_facts(snapshot: &MetricsSnapshot, revision: u64) -> PresentationFactSnapshot {
-    let facts = snapshot
-        .panes
-        .values()
-        .filter(|pane| pane.available)
-        .map(|pane| PresentationFact {
-            entity: PresentationEntityRef::new("bmux.panes", pane.pane_id.to_string()),
-            key: "resource-usage".to_string(),
-            role: if pane.cpu_percent >= 90.0 {
-                PresentationFactRole::Warning
-            } else if pane.cpu_percent > 0.0 {
-                PresentationFactRole::Active
-            } else {
-                PresentationFactRole::Idle
-            },
-            short_text: format!("cpu {:.0}%", pane.cpu_percent),
-            detail_text: Some(format!(
-                "memory {} bytes; {} process(es)",
-                pane.memory_bytes, pane.process_count
-            )),
-            icon_id: Some("metrics.cpu".to_string()),
-            priority: 10,
-        })
-        .collect();
-    PresentationFactSnapshot { revision, facts }
 }
 
 fn sample_metrics(
@@ -1205,31 +1207,55 @@ impl ProcessTree {
 }
 
 /// Default composition: events go to the bus the current activation
-/// received. Without one (for example a dynamic artifact) events are dropped,
-/// never routed to a process-wide bus.
+/// received, settings to the host's settings port, and pane processes come
+/// from the pane runtime's typed service, through the activation's host
+/// services. Without a bus events are dropped, never routed to a
+/// process-wide bus.
+#[derive(Default)]
 struct ActivationPerformanceHost {
     events: std::sync::RwLock<Option<Arc<EventBus>>>,
-    /// The activation's view of the host state registry; an empty private
-    /// one before activation, never a process-wide one.
-    states: std::sync::RwLock<Arc<PluginStateRegistry>>,
-}
-impl Default for ActivationPerformanceHost {
-    fn default() -> Self {
-        Self {
-            events: std::sync::RwLock::new(None),
-            states: std::sync::RwLock::new(Arc::new(PluginStateRegistry::new())),
-        }
-    }
+    host: std::sync::RwLock<Option<bmux_plugin_sdk::PluginHostServices>>,
+    settings: std::sync::RwLock<Option<bmux_plugin::host_ports::Route<PerformanceSettingsHandle>>>,
 }
 impl ActivationPerformanceHost {
     fn events(&self) -> Option<Arc<EventBus>> {
         self.events.read().ok().and_then(|events| events.clone())
     }
-    fn states(&self) -> Arc<PluginStateRegistry> {
-        self.states.read().map_or_else(
-            |_| Arc::new(PluginStateRegistry::new()),
-            |states| Arc::clone(&states),
-        )
+
+    /// Ask the host's settings port; `request` sets new settings first.
+    fn settings_port(
+        &self,
+        request: &bmux_performance_state::PerformanceSettingsRequest,
+    ) -> Result<PerformanceRuntimeSettings, String> {
+        use bmux_performance_state::PerformanceSettingsRequest;
+        use bmux_plugin::host_ports::Route;
+        let port = self
+            .settings
+            .read()
+            .map_err(|_| "performance settings poisoned")?
+            .clone()
+            .ok_or("performance settings missing")?;
+        match port {
+            Route::Local(handle) => {
+                if let PerformanceSettingsRequest::Set(settings) = request {
+                    handle
+                        .0
+                        .set(PerformanceCaptureSettings::from_runtime_settings(settings));
+                }
+                Ok(handle.0.current().to_runtime_settings())
+            }
+            Route::Remote { scope } => {
+                let request = bmux_plugin_sdk::encode_service_message(request)
+                    .map_err(|error| error.to_string())?;
+                let answer = bmux_plugin::host_ports::query(
+                    scope,
+                    bmux_performance_state::PERFORMANCE_SETTINGS_SERVICE,
+                    &request,
+                )
+                .ok_or("performance settings missing")?;
+                bmux_plugin_sdk::decode_service_message(&answer).map_err(|error| error.to_string())
+            }
+        }
     }
 }
 impl PerformanceHost for ActivationPerformanceHost {
@@ -1243,33 +1269,16 @@ impl PerformanceHost for ActivationPerformanceHost {
         Ok(())
     }
     fn settings(&self) -> Result<PerformanceRuntimeSettings, String> {
-        let handle = self
-            .states()
-            .get::<PerformanceSettingsHandle>()
-            .ok_or("performance settings missing")?;
-        let settings = handle
-            .read()
-            .map_err(|_| "performance settings poisoned")?
-            .0
-            .current()
-            .to_runtime_settings();
-        Ok(settings)
+        self.settings_port(&bmux_performance_state::PerformanceSettingsRequest::Get)
     }
     fn set_settings(
         &self,
         requested: &PerformanceRuntimeSettings,
     ) -> Result<PerformanceRuntimeSettings, String> {
         let capture = PerformanceCaptureSettings::from_runtime_settings(requested);
-        let settings = capture.to_runtime_settings();
-        let handle = self
-            .states()
-            .get::<PerformanceSettingsHandle>()
-            .ok_or("performance settings missing")?;
-        handle
-            .read()
-            .map_err(|_| "performance settings poisoned")?
-            .0
-            .set(capture);
+        let settings = self.settings_port(
+            &bmux_performance_state::PerformanceSettingsRequest::Set(capture.to_runtime_settings()),
+        )?;
         if let Some(events) = self.events() {
             let _ = events.emit(
                 &EVENT_KIND,
@@ -1280,17 +1289,27 @@ impl PerformanceHost for ActivationPerformanceHost {
         }
         Ok(settings)
     }
-    fn pane_processes(&self) -> Result<Vec<bmux_pane_runtime_state::PaneProcessIdentity>, String> {
-        let handle = self
-            .states()
-            .get::<bmux_pane_runtime_state::SessionRuntimeManagerHandle>()
-            .ok_or("pane process source missing")?;
-        let processes = handle
-            .read()
-            .map_err(|_| "pane process source poisoned")?
-            .0
-            .list_pane_processes();
-        Ok(processes)
+    fn pane_processes(&self) -> PaneProcesses<'_> {
+        let host = self.host.read().ok().and_then(|host| host.clone());
+        Box::pin(async move {
+            let host = host.ok_or("pane process source missing")?;
+            let processes =
+                bmux_pane_runtime_plugin_api::pane_runtime_state::v1::Client::remote(host)
+                    .list_pane_processes()
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| format!("pane process source unavailable: {error:?}"))?;
+            Ok(processes
+                .panes
+                .into_iter()
+                .map(|pane| bmux_pane_runtime_state::PaneProcessIdentity {
+                    session_id: bmux_session_models::SessionId(pane.session_id),
+                    pane_id: pane.pane_id,
+                    pid: pane.pid,
+                    process_group_id: pane.process_group_id,
+                })
+                .collect())
+        })
     }
     fn publish_metrics(&self, snapshot: &MetricsSnapshot) -> Result<(), String> {
         let Some(events) = self.events() else {
@@ -1306,19 +1325,6 @@ impl PerformanceHost for ActivationPerformanceHost {
             },
         );
         Ok(())
-    }
-    fn publish_facts(&self, snapshot: PresentationFactSnapshot) -> Result<(), String> {
-        // Facts are communal per host: every producer and consumer of this
-        // host shares one service on its registry.
-        let facts = self
-            .states()
-            .get_or_insert_with(PresentationFactHostService::new);
-        let facts = facts.read().map_err(|_| "presentation facts poisoned")?;
-        facts
-            .registry()
-            .publish_authorized("bmux.performance", "bmux.performance", snapshot)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
     }
 }
 
@@ -1378,15 +1384,10 @@ mod tests {
         ) -> Result<PerformanceRuntimeSettings, String> {
             Err("selected settings unavailable".into())
         }
-        fn pane_processes(
-            &self,
-        ) -> Result<Vec<bmux_pane_runtime_state::PaneProcessIdentity>, String> {
-            Ok(Vec::new())
+        fn pane_processes(&self) -> PaneProcesses<'_> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
         }
         fn publish_metrics(&self, _snapshot: &MetricsSnapshot) -> Result<(), String> {
-            Ok(())
-        }
-        fn publish_facts(&self, _snapshot: PresentationFactSnapshot) -> Result<(), String> {
             Ok(())
         }
     }
@@ -1436,8 +1437,8 @@ mod tests {
         let plugin = PerformancePlugin::with_host(Arc::new(Host));
         assert!(plugin.handle_get_settings().is_err());
     }
-    #[test]
-    fn metrics_state_and_worker_are_instance_owned() {
+    #[switchy_async::test]
+    async fn metrics_state_and_worker_are_instance_owned() {
         let first = PerformancePlugin::with_host(Arc::new(Host));
         let second = PerformancePlugin::with_host(Arc::new(Host));
         first.handle_stop_watch(&MetricWatch::default().normalized().id);
@@ -1449,34 +1450,6 @@ mod tests {
         first.stop_worker().unwrap();
         assert!(first.worker.lock().unwrap().is_none());
     }
-    #[test]
-    fn performance_snapshot_projects_bounded_pane_facts() {
-        let pane_id = switchy_uuid::Uuid::from_u128(42);
-        let snapshot = MetricsSnapshot {
-            sampled_at_epoch_ms: 1,
-            panes: BTreeMap::from([(
-                pane_id,
-                PaneMetricsSnapshot {
-                    pane_id,
-                    session_id: None,
-                    pid: None,
-                    process_group_id: None,
-                    cpu_percent: 95.0,
-                    cpu_raw_percent: 95.0,
-                    cpu_normalized_percent: 95.0,
-                    memory_bytes: 4096,
-                    process_count: 2,
-                    available: true,
-                },
-            )]),
-            ..MetricsSnapshot::default()
-        };
-        let facts = performance_facts(&snapshot, 1);
-        assert_eq!(facts.facts.len(), 1);
-        assert_eq!(facts.facts[0].role, PresentationFactRole::Warning);
-        assert_eq!(facts.facts[0].short_text, "cpu 95%");
-    }
-
     #[test]
     fn process_tree_aggregates_descendants() {
         let tree = ProcessTree {
@@ -1626,11 +1599,11 @@ mod tests {
         }
     }
 
-    /// A failed fact publication must not keep the metrics readout frozen.
-    #[test]
-    fn metrics_publish_even_when_fact_publication_fails() {
-        struct FactsRejected(Mutex<Vec<u64>>);
-        impl PerformanceHost for FactsRejected {
+    /// Each sample publishes metrics and keeps the system it sampled with.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_sample_publishes_metrics() {
+        struct Published(Mutex<Vec<u64>>);
+        impl PerformanceHost for Published {
             fn activate_channels(&self, _initial: MetricsSnapshot) -> Result<(), String> {
                 Ok(())
             }
@@ -1643,25 +1616,22 @@ mod tests {
             ) -> Result<PerformanceRuntimeSettings, String> {
                 Err("unused".into())
             }
-            fn pane_processes(
-                &self,
-            ) -> Result<Vec<bmux_pane_runtime_state::PaneProcessIdentity>, String> {
-                Ok(Vec::new())
+            fn pane_processes(&self) -> PaneProcesses<'_> {
+                Box::pin(std::future::ready(Ok(Vec::new())))
             }
             fn publish_metrics(&self, snapshot: &MetricsSnapshot) -> Result<(), String> {
                 self.0.lock().unwrap().push(snapshot.sampled_at_epoch_ms);
                 Ok(())
             }
-            fn publish_facts(&self, _snapshot: PresentationFactSnapshot) -> Result<(), String> {
-                Err("facts rejected".into())
-            }
         }
-        let host = FactsRejected(Mutex::new(Vec::new()));
+        let host = Published(Mutex::new(Vec::new()));
         let metrics = Mutex::new(MetricsState::default());
-        let revision = std::sync::atomic::AtomicU64::new(0);
-        let mut system = primed_system().expect("system metrics");
+        let mut system = None;
         for _ in 0..2 {
-            assert!(sample_and_publish(&host, &metrics, &revision, &mut system).is_err());
+            let (sampled, outcome) = sample_and_publish(&host, &metrics, system.take()).await;
+            outcome.unwrap();
+            system = sampled;
+            assert!(system.is_some());
         }
         assert_eq!(host.0.lock().unwrap().len(), 2);
         assert_ne!(metrics.lock().unwrap().snapshot.sampled_at_epoch_ms, 0);

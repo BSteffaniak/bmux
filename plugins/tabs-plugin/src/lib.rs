@@ -341,6 +341,84 @@ async fn close_context(
 /// invoking one (`contexts-client-selection-v1`).
 struct ContextsClientSelection<C>(C);
 
+/// What the host knows about attached clients, from the clients and
+/// contexts plugins' typed services and the host's principal port.
+struct ServiceAttachmentHost<C> {
+    caller: C,
+    principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
+}
+
+impl<C: Host> ServiceAttachmentHost<C> {
+    /// Every connected client's attachment, or `None` when the clients
+    /// plugin cannot tell.
+    async fn attachments(
+        &self,
+    ) -> Option<Vec<bmux_clients_plugin_api::clients_attachments_v1::Attachment>> {
+        let mut dispatch = dispatch_client(&self.caller);
+        bmux_clients_plugin_api::clients_attachments_v1::client::list_attachments(&mut dispatch)
+            .await
+            .ok()
+    }
+}
+
+impl<C: Host> personal_views::attachments::AttachmentHost for ServiceAttachmentHost<C> {
+    fn attached_clients(&self) -> personal_views::attachments::HostFuture<'_, Option<Vec<Uuid>>> {
+        Box::pin(async move {
+            Some(
+                self.attachments()
+                    .await?
+                    .into_iter()
+                    .filter(|attachment| attachment.attached)
+                    .map(|attachment| attachment.client_id)
+                    .collect(),
+            )
+        })
+    }
+
+    fn is_attached(&self, client: Uuid) -> personal_views::attachments::HostFuture<'_, bool> {
+        Box::pin(async move {
+            self.attachments().await.is_some_and(|attachments| {
+                attachments
+                    .iter()
+                    .any(|attachment| attachment.client_id == client && attachment.attached)
+            })
+        })
+    }
+
+    fn principal(&self, client: Uuid) -> Option<Uuid> {
+        self.principals
+            .as_ref()?
+            .principal(client)
+            .filter(|principal| !principal.is_nil())
+    }
+
+    fn selected_context(
+        &self,
+        client: Uuid,
+    ) -> personal_views::attachments::HostFuture<'_, Option<Uuid>> {
+        Box::pin(async move {
+            let mut dispatch = dispatch_client(&self.caller);
+            bmux_contexts_plugin_api::contexts_bindings_v1::client::selected_for_client(
+                &mut dispatch,
+                client,
+            )
+            .await
+            .ok()
+            .flatten()
+        })
+    }
+
+    fn following(&self, client: Uuid) -> personal_views::attachments::HostFuture<'_, Option<Uuid>> {
+        Box::pin(async move {
+            self.attachments()
+                .await?
+                .into_iter()
+                .find(|attachment| attachment.client_id == client)
+                .and_then(|attachment| attachment.following_client_id)
+        })
+    }
+}
+
 impl<C: Host> personal_views::attachments::ClientSelection for ContextsClientSelection<C> {
     fn select_for(
         &self,
@@ -1337,16 +1415,16 @@ struct TabRuntimeState {
     /// The bus this activation received. `None` (a host that supplied no
     /// bus) drops tab events and snapshots; there is no process-wide bus.
     events: Option<Arc<bmux_plugin::EventBus>>,
-    /// This activation's view of the host state registry; an empty private
-    /// one before activation, never a process-wide one.
-    states: Arc<bmux_plugin::PluginStateRegistry>,
+    /// This activation's host ports and snapshot-change report; empty before
+    /// activation.
+    states: Arc<TabsHost>,
 }
 
 type TabRuntimeStateHandle = Arc<Mutex<TabRuntimeState>>;
 
-fn tab_states(runtime_state: &TabRuntimeStateHandle) -> Arc<bmux_plugin::PluginStateRegistry> {
+fn tab_states(runtime_state: &TabRuntimeStateHandle) -> Arc<TabsHost> {
     runtime_state.lock().map_or_else(
-        |_| Arc::new(bmux_plugin::PluginStateRegistry::new()),
+        |_| Arc::new(TabsHost::default()),
         |state| Arc::clone(&state.states),
     )
 }
@@ -1382,17 +1460,31 @@ pub struct TabsPlugin {
 
 type StatusBoardHandle = Arc<Mutex<status::StatusBoard>>;
 
-/// Reports to the snapshot plugin that saved tab state changed (registered
-/// on the activation's state registry, read by storage writers).
-pub(crate) struct SnapshotChanges(bmux_plugin::coalesced_report::CoalescedReport);
+/// What one activation reaches of its host: the report of saved-state
+/// changes to the snapshot plugin, the host's recipient-scoped wire sink and
+/// the principals it bound to clients (each absent when not offered).
+#[derive(Default)]
+pub(crate) struct TabsHost {
+    changes: Option<bmux_plugin::coalesced_report::CoalescedReport>,
+    sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
+    principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
+}
 
-impl SnapshotChanges {
-    /// Signal the change found in `states`, if this activation reports any.
-    pub(crate) fn signal(states: &bmux_plugin::PluginStateRegistry) {
-        if let Some(changes) = states.get::<Self>()
-            && let Ok(changes) = changes.read()
-        {
-            changes.0.signal();
+impl std::fmt::Debug for TabsHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TabsHost")
+            .field("reports_changes", &self.changes.is_some())
+            .field("sink", &self.sink.is_some())
+            .field("principals", &self.principals.is_some())
+            .finish()
+    }
+}
+
+impl TabsHost {
+    /// Report that saved tab state changed, if this activation reports any.
+    pub(crate) fn signal_snapshot_change(&self) {
+        if let Some(changes) = &self.changes {
+            changes.signal();
         }
     }
 }
@@ -1459,12 +1551,16 @@ impl Plugin for TabsPlugin {
         // The activation's bus: in-process, or the host's over plug-rt as a
         // dynamic library; both serve the typed channels below.
         let events = bmux_plugin::activation_event_bus(&native);
-        let states = bmux_plugin::activation_state_registry(&native);
         // Tell the snapshot plugin when saved tab state changes, in either
-        // packaging mode.
-        states.register::<SnapshotChanges>(&Arc::new(std::sync::RwLock::new(SnapshotChanges(
-            snapshot_changes(&host),
-        ))));
+        // packaging mode, and reach the host's ports.
+        let states = Arc::new(TabsHost {
+            changes: Some(snapshot_changes(&host)),
+            sink: bmux_plugin::wire_events::WireEventPort::for_activation(&native.capabilities)
+                .map(bmux_plugin::wire_events::WireEventPort::into_sink),
+            principals: bmux_plugin::connection_principals::PrincipalPort::for_activation(
+                &native.capabilities,
+            ),
+        });
         {
             let mut runtime_state = self
                 .runtime_state
@@ -1592,18 +1688,21 @@ fn register_channels(events: &bmux_plugin::EventBus) {
 /// selection authority.
 struct AttachmentScope<H> {
     caller: H,
-    states: Arc<bmux_plugin::PluginStateRegistry>,
-    host: personal_views::attachments::RegistryHost,
+    states: Arc<TabsHost>,
+    host: ServiceAttachmentHost<H>,
     selection: ContextsClientSelection<H>,
     sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
 }
 
 impl<H: Host> AttachmentScope<H> {
-    fn new(caller: &H, states: Arc<bmux_plugin::PluginStateRegistry>) -> Self {
+    fn new(caller: &H, states: Arc<TabsHost>) -> Self {
         Self {
             caller: caller.clone(),
-            host: personal_views::attachments::RegistryHost(Arc::clone(&states)),
-            sink: personal_views::attachments::host_wire_sink(&states),
+            host: ServiceAttachmentHost {
+                caller: caller.clone(),
+                principals: states.principals.clone(),
+            },
+            sink: states.sink.clone(),
             selection: ContextsClientSelection(caller.clone()),
             states,
         }
@@ -2106,7 +2205,7 @@ static TAB_TRANSFER_MUTATION: durable_storage::ArrangementMutation =
     durable_storage::ArrangementMutation::transfer();
 
 async fn complete_tab_placement(
-    states: &Arc<bmux_plugin::PluginStateRegistry>,
+    states: &Arc<TabsHost>,
     caller: &impl Host,
     context_id: Uuid,
     workspace_id: Uuid,
@@ -2139,10 +2238,7 @@ async fn complete_tab_placement(
     .await
 }
 
-async fn recover_tab_placements(
-    states: &Arc<bmux_plugin::PluginStateRegistry>,
-    caller: &impl Host,
-) -> Result<(), String> {
+async fn recover_tab_placements(states: &Arc<TabsHost>, caller: &impl Host) -> Result<(), String> {
     let _transfer = TAB_TRANSFER_MUTATION.lock().await?;
     let Some(state) = storage(caller, arrangements::read_state).await? else {
         return Ok(());
@@ -2163,7 +2259,7 @@ static TAB_ORDER_MUTATION: durable_storage::ArrangementMutation =
     durable_storage::ArrangementMutation::new();
 
 async fn append_context_to_workspace_order(
-    states: &Arc<bmux_plugin::PluginStateRegistry>,
+    states: &Arc<TabsHost>,
     caller: &impl Host,
     workspace_id: Uuid,
     context_id: Uuid,
@@ -2193,7 +2289,7 @@ async fn append_context_to_workspace_order(
 }
 
 async fn remove_context_from_all_workspace_orders(
-    states: &Arc<bmux_plugin::PluginStateRegistry>,
+    states: &Arc<TabsHost>,
     caller: &impl Host,
     context_id: Uuid,
 ) -> Result<(), String> {
@@ -4758,7 +4854,7 @@ async fn stored_tab_order(caller: &impl Host, workspace_id: Uuid) -> Result<Vec<
 
 /// Store a workspace's order, written on the blocking pool.
 async fn store_tab_order(
-    states: &Arc<bmux_plugin::PluginStateRegistry>,
+    states: &Arc<TabsHost>,
     caller: &impl Host,
     workspace_id: Uuid,
     order_ids: Vec<Uuid>,
@@ -4807,7 +4903,7 @@ fn parse_stored_tab_order_value(value: Vec<u8>) -> Result<Vec<Uuid>, String> {
 }
 
 fn set_stored_tab_order_ids_for_workspace(
-    states: &bmux_plugin::PluginStateRegistry,
+    states: &TabsHost,
     caller: &impl HostRuntimeApi,
     workspace_id: Uuid,
     order_ids: &[Uuid],
@@ -6280,7 +6376,7 @@ mod tests {
         );
         let reversed: Vec<_> = original.into_iter().rev().collect();
         set_stored_tab_order_ids_for_workspace(
-            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            &Arc::new(TabsHost::default()),
             &host,
             Uuid::nil(),
             &reversed,
@@ -6304,14 +6400,14 @@ mod tests {
         let second = contexts[1].id;
         let third = contexts[2].id;
         set_stored_tab_order_ids_for_workspace(
-            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            &Arc::new(TabsHost::default()),
             &host,
             Uuid::nil(),
             &[third, first],
         )
         .unwrap();
         set_stored_tab_order_ids_for_workspace(
-            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            &Arc::new(TabsHost::default()),
             &host,
             workspace,
             &[second],
@@ -6339,7 +6435,7 @@ mod tests {
         let host = MockHost::with_sessions(sessions.clone());
         let ids: Vec<_> = sessions.iter().rev().map(|session| session.id).collect();
         set_stored_tab_order_ids_for_workspace(
-            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            &Arc::new(TabsHost::default()),
             &host,
             Uuid::nil(),
             &ids,
@@ -6363,12 +6459,7 @@ mod tests {
         let absent = Uuid::from_u128(999);
         let workspace = Uuid::from_u128(42);
         let orders = BTreeMap::from([(workspace, vec![absent]), (Uuid::nil(), vec![])]);
-        arrangements::write(
-            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
-            &host,
-            &orders,
-        )
-        .unwrap();
+        arrangements::write(&Arc::new(TabsHost::default()), &host, &orders).unwrap();
         set_stored_tab_order_ids(&host, &[Uuid::from_u128(1)]).unwrap();
         assert_eq!(
             get_stored_tab_order_ids_for_workspace(&host, Uuid::nil()).unwrap(),
@@ -6376,12 +6467,7 @@ mod tests {
         );
         assert_eq!(arrangements::read(&host).unwrap(), Some(orders));
         let replacement = BTreeMap::from([(workspace, vec![Uuid::from_u128(1000), absent])]);
-        arrangements::write(
-            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
-            &host,
-            &replacement,
-        )
-        .unwrap();
+        arrangements::write(&Arc::new(TabsHost::default()), &host, &replacement).unwrap();
         assert_eq!(arrangements::read(&host).unwrap(), Some(replacement));
     }
 
@@ -6396,7 +6482,7 @@ mod tests {
         };
         arrangements::write_state(&host, &state).unwrap();
         set_stored_tab_order_ids_for_workspace(
-            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            &Arc::new(TabsHost::default()),
             &host,
             Uuid::nil(),
             &[],
@@ -6406,7 +6492,7 @@ mod tests {
         assert_eq!(restored.pending, state.pending);
         assert_eq!(restored.orders[&workspace], vec![context]);
         // Missing resources during restore leave durable intent untouched.
-        recover_tab_placements(&Arc::new(bmux_plugin::PluginStateRegistry::new()), &host)
+        recover_tab_placements(&Arc::new(TabsHost::default()), &host)
             .await
             .unwrap();
         assert_eq!(
@@ -6420,18 +6506,14 @@ mod tests {
         let host = MockHost::with_sessions(sample_sessions());
         let id = Uuid::from_u128(99);
         arrangements::write(
-            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            &Arc::new(TabsHost::default()),
             &host,
             &BTreeMap::from([(Uuid::from_u128(42), vec![id])]),
         )
         .unwrap();
-        remove_context_from_all_workspace_orders(
-            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
-            &host,
-            id,
-        )
-        .await
-        .unwrap();
+        remove_context_from_all_workspace_orders(&Arc::new(TabsHost::default()), &host, id)
+            .await
+            .unwrap();
         assert_eq!(
             arrangements::read(&host).unwrap().unwrap()[&Uuid::from_u128(42)],
             Vec::<Uuid>::new()
@@ -8249,7 +8331,7 @@ mod tests {
         };
         let host =
             MockHost::reporting_creation_order(vec![tab(first, "first"), tab(second, "second")]);
-        let states = Arc::new(bmux_plugin::PluginStateRegistry::new());
+        let states = Arc::new(TabsHost::default());
 
         for created in [first, second] {
             append_context_to_workspace_order(&states, &host, Uuid::nil(), created)
@@ -8316,7 +8398,7 @@ mod tests {
         assert_eq!(migrated, legacy);
 
         set_stored_tab_order_ids_for_workspace(
-            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            &Arc::new(TabsHost::default()),
             &host,
             Uuid::nil(),
             &migrated,
@@ -8336,14 +8418,14 @@ mod tests {
         let first_order = [Uuid::from_u128(10), Uuid::from_u128(11)];
         let second_order = [Uuid::from_u128(20)];
         set_stored_tab_order_ids_for_workspace(
-            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            &Arc::new(TabsHost::default()),
             &host,
             first_workspace,
             &first_order,
         )
         .expect("first workspace order should persist");
         set_stored_tab_order_ids_for_workspace(
-            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            &Arc::new(TabsHost::default()),
             &host,
             second_workspace,
             &second_order,
