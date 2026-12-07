@@ -19,7 +19,10 @@
 //!   serialization) in [`Mode::Bundled`] and the codec in [`Mode::Dylib`];
 //! - [`TestHost::subscribe`] records a plugin's contract events from the
 //!   host bus;
-//! - [`TestHost::fake`] serves an interface from an in-test provider.
+//! - [`TestHost::fake`] serves an interface from an in-test provider;
+//! - each plugin owns the extension points under its id and reads them
+//!   through its activation's port (`bmux_plugin::owned_extensions`), as in
+//!   a server (load an owner before the plugins contributing to its points);
 //!
 //! ```ignore
 //! #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
@@ -115,7 +118,7 @@ pub struct TestHost {
     runtime: PluginRuntimeScopeId,
     bus: Arc<EventBus>,
     routes: Arc<Routes>,
-    extensions: ExtensionPoints,
+    extensions: Arc<ExtensionPoints>,
     plugins: Vec<Loaded>,
     /// Host state offered to every activation, as a server offers its
     /// handles (a stream ingress, say); in both modes.
@@ -172,12 +175,13 @@ impl TestHost {
     #[must_use]
     pub fn new(mode: Mode) -> Self {
         let data_dir = fresh_data_dir();
+        let extensions = Arc::new(ExtensionPoints::new());
         Self {
             mode,
             runtime: PluginRuntimeScopeId::new(),
             bus: Arc::new(EventBus::new()),
             routes: Arc::new(Routes::new(data_dir.clone())),
-            extensions: ExtensionPoints::new(),
+            extensions,
             plugins: Vec::new(),
             states: None,
             settings: std::collections::BTreeMap::new(),
@@ -337,6 +341,12 @@ impl TestHost {
                 execution.bind_host_state(Arc::clone(states))?;
             }
         }
+        // The plugin owns the extension points under its id, as in a server.
+        execution.bind_activation_binder(bmux_plugin::owned_extensions::binder(
+            Arc::clone(&self.extensions),
+            metadata.plugin_id.clone(),
+        ))?;
+        self.extensions.adopt_owner(&metadata.plugin_id);
         let id = execution.begin_activation(
             lifecycle(
                 &metadata.plugin_id,

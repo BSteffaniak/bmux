@@ -708,7 +708,11 @@ async fn run_server_start_inner(
     super::dispatch::startup_future_marker("plugins.before_activate", 0);
     let plugin_events = server.plugin_event_bus();
     let plugin_states = server.plugin_state_registry();
+    // Plugins own the extension points under their ids; each reads its own
+    // (a snapshot owner its participants) in either packaging mode.
+    let extension_points = std::sync::Arc::new(bmux_plugin::ExtensionPoints::new());
     for plugin in loaded_plugins.iter() {
+        plugin.bind_owned_extensions(&extension_points);
         plugin.bind_lifecycle_authority(server.host_service_context())?;
         if !plugin.bind_host_handles(&plugin_events, &plugin_states)? {
             switchy_log::info!(
@@ -731,6 +735,17 @@ async fn run_server_start_inner(
         runtime_owner.as_ref(),
     )?;
     Box::pin(activate_loaded_plugins(&loaded_plugins, &config, &paths)).await?;
+    for plugin in loaded_plugins.iter() {
+        plugin
+            .contribute_extensions(&extension_points)
+            .await
+            .map_err(|error| {
+                bmux_error::err!(
+                    "plugin '{}' extension contributions: {error}",
+                    plugin.declaration.id.as_str()
+                )
+            })?;
+    }
     super::dispatch::startup_future_marker("plugins.after_activate", 0);
     dispatch_loaded_plugin_event(&loaded_plugins, &plugin_system_event("server_starting"))?;
     // Spawn a plugin-bus → streaming-client forwarder task for every

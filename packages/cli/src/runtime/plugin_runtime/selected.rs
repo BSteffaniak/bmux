@@ -860,6 +860,51 @@ impl ProductionPlugin {
             }
         }
     }
+    /// Let this plugin own the extension points under its id in `points`,
+    /// and offer each of its activations the port to read them (in process,
+    /// or over plug-rt for a dynamic library). Process plugins own none.
+    pub(in crate::runtime) fn bind_owned_extensions(
+        &self,
+        points: &Arc<bmux_plugin::ExtensionPoints>,
+    ) {
+        let Backend::Scoped(execution) = &self.backend else {
+            return;
+        };
+        // A dynamic artifact without a plug-rt table cannot be served the
+        // port; it owns no points.
+        if let Err(error) = execution.bind_activation_binder(bmux_plugin::owned_extensions::binder(
+            Arc::clone(points),
+            self.declaration.id.as_str().to_owned(),
+        )) {
+            switchy_log::debug!(
+                plugin_id = self.declaration.id.as_str(),
+                %error,
+                "plugin owns no extension points"
+            );
+            return;
+        }
+        points.adopt_owner(self.declaration.id.as_str());
+    }
+
+    /// Hand `points` the extension contributions of this active instance;
+    /// each one calls back into the instance across its packaging boundary.
+    pub(in crate::runtime) async fn contribute_extensions(
+        &self,
+        points: &bmux_plugin::ExtensionPoints,
+    ) -> bmux_plugin_sdk::Result<()> {
+        let Backend::Scoped(execution) = &self.backend else {
+            return Ok(());
+        };
+        let id = execution.begin(NativeOperation::Registrations)?;
+        let NativeOutcome::Registrations(registrations) = Self::observe(execution, id).await?
+        else {
+            return Err(failure("unexpected registrations outcome"));
+        };
+        let invoker: Arc<dyn bmux_plugin::ExtensionInvoker> =
+            Arc::new(InstanceExtensions(Arc::downgrade(execution)));
+        points.contribute_registrations(self.declaration.id.as_str(), &registrations, &invoker)
+    }
+
     pub(in crate::runtime) fn collect_typed_services(
         &self,
         context: TypedServiceRegistrationContext<'_>,
@@ -1371,4 +1416,32 @@ fn follow_stream_request(
             }
         }
     });
+}
+
+/// One loaded instance's contribution behaviors, called through its
+/// extension port (in process or across the dylib boundary).
+struct InstanceExtensions(std::sync::Weak<bmux_plugin::LoadedExecution>);
+
+impl bmux_plugin::ExtensionInvoker for InstanceExtensions {
+    fn invoke(
+        &self,
+        extension_point: &str,
+        payload: Vec<u8>,
+    ) -> bmux_plugin_sdk::definition::PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
+        let execution = self.0.upgrade();
+        let contract = extension_point.to_owned();
+        Box::pin(async move {
+            let execution =
+                execution.ok_or_else(|| failure("the contributing instance is gone"))?;
+            let id = execution.begin(NativeOperation::Extension {
+                invocation_id: bmux_plugin_sdk::PluginInvocationId::new(),
+                contract,
+                payload,
+            })?;
+            match ProductionPlugin::observe(&execution, id).await? {
+                NativeOutcome::Bytes(bytes) => Ok(bytes),
+                other => Err(failure(format!("unexpected extension outcome {other:?}"))),
+            }
+        })
+    }
 }

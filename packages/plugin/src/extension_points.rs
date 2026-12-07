@@ -9,12 +9,20 @@
 //! [`ExtensionSet`]: a sorted snapshot plus a change stream, whose entries
 //! call the contributor's behavior through the instance's extension port.
 //!
+//! A plugin may own points too: a host adopts a loaded plugin as an owner
+//! ([`ExtensionPoints::adopt_owner`]), and every point whose id lies under
+//! that plugin's id (`<plugin-id>.<name>/v<version>`) is then the plugin's
+//! own. It needs no host declaration, and only its owner reads it
+//! ([`ExtensionPoints::owned`]); the host serves that read to the owner's
+//! activation in both packaging modes (`crate::owned_extensions`).
+//!
 //! Nothing here knows what any point means. Ordering uses the point's
-//! `order` with the plugin id as a stable tiebreak. A contribution to an
-//! undeclared point, data that does not decode, and a duplicate key are
-//! rejected, and the error names the plugins involved.
+//! `order` with the plugin id as a stable tiebreak (a plugin-owned point,
+//! whose data type only its owner knows, orders by plugin id). A
+//! contribution to an undeclared point, data that does not decode, and a
+//! duplicate key are rejected, and the error names the plugins involved.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
@@ -59,14 +67,56 @@ struct Entry {
 
 struct Declared {
     version: u32,
-    inspect: Inspect,
+    /// The point's data type, when the host knows it (host-declared points).
+    inspect: Option<Inspect>,
+    /// The plugin that owns the point; `None` for host-declared points.
+    owner: Option<String>,
     entries: watch::Sender<Arc<[Entry]>>,
 }
 
 /// The extension points a host declares, and their contributions.
 #[derive(Default)]
 pub struct ExtensionPoints {
-    points: Mutex<BTreeMap<&'static str, Declared>>,
+    points: Mutex<BTreeMap<String, Declared>>,
+    /// Plugins whose own points accept contributions.
+    owners: Mutex<BTreeSet<String>>,
+}
+
+/// One contribution to a plugin-owned point, as its owner reads it: the
+/// contributor, its encoded data, and its behavior.
+#[derive(Clone)]
+pub struct OwnedContribution {
+    pub plugin_id: String,
+    pub data: Vec<u8>,
+    invoker: Arc<dyn ExtensionInvoker>,
+}
+
+impl std::fmt::Debug for OwnedContribution {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OwnedContribution")
+            .field("plugin_id", &self.plugin_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OwnedContribution {
+    /// Run one encoded behavior request against the contribution.
+    pub fn invoke(
+        &self,
+        extension_point: &str,
+        payload: Vec<u8>,
+    ) -> PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
+        self.invoker.invoke(extension_point, payload)
+    }
+}
+
+/// The plugin a point id lies under: `<plugin-id>.<name>/v<version>`.
+fn under_owner(owner: &str, point: &str) -> bool {
+    point
+        .strip_prefix(owner)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .is_some_and(|name| !name.is_empty() && !name.contains('.') && name.contains("/v"))
 }
 
 impl ExtensionPoints {
@@ -91,15 +141,69 @@ impl ExtensionPoints {
             )));
         }
         points.insert(
-            E::ID,
+            E::ID.to_owned(),
             Declared {
                 version: E::VERSION,
-                inspect: inspect::<E>,
+                inspect: Some(inspect::<E>),
+                owner: None,
                 entries: watch::channel(Arc::from(Vec::new())).0,
             },
         );
         drop(points);
         Ok(())
+    }
+
+    /// Let `plugin_id` own the points under its id: contributions to them
+    /// are accepted, and only it reads them ([`Self::owned`]).
+    pub fn adopt_owner(&self, plugin_id: &str) {
+        if let Ok(mut owners) = self.owners.lock() {
+            owners.insert(plugin_id.to_owned());
+        }
+    }
+
+    /// The adopted plugin that owns point `id`, if any.
+    fn owner_of(&self, id: &str) -> Option<String> {
+        self.owners
+            .lock()
+            .ok()?
+            .iter()
+            .find(|owner| under_owner(owner, id))
+            .cloned()
+    }
+
+    /// The contributions to `owner`'s own point `extension_point`, in order.
+    /// Empty while nothing contributes.
+    ///
+    /// # Errors
+    /// `extension_point` is not a point of `owner`, or `owner` was not
+    /// adopted: no plugin reads another's point or a host-declared one.
+    pub fn owned(
+        &self,
+        owner: &str,
+        extension_point: &str,
+    ) -> bmux_plugin_sdk::Result<Vec<OwnedContribution>> {
+        if self.owner_of(extension_point).as_deref() != Some(owner) {
+            return Err(failure(format!(
+                "plugin '{owner}' does not own extension point '{extension_point}'"
+            )));
+        }
+        let points = self
+            .points
+            .lock()
+            .map_err(|_| failure("extension points poisoned"))?;
+        let Some(point) = points.get(extension_point) else {
+            return Ok(Vec::new());
+        };
+        let entries = point.entries.borrow().clone();
+        drop(points);
+        Ok(entries
+            .iter()
+            .map(|entry| OwnedContribution {
+                plugin_id: entry.plugin_id.clone(),
+                data: entry.data.clone(),
+                invoker: Arc::clone(&entry.invoker),
+            })
+            .collect())
     }
 
     /// Whether `id` is a declared extension point.
@@ -122,21 +226,39 @@ impl ExtensionPoints {
         data: &[u8],
         invoker: Arc<dyn ExtensionInvoker>,
     ) -> bmux_plugin_sdk::Result<()> {
-        let points = self
+        let owner = self.owner_of(extension_point);
+        let mut points = self
             .points
             .lock()
             .map_err(|_| failure("extension points poisoned"))?;
+        if !points.contains_key(extension_point)
+            && let Some(owner) = owner
+        {
+            // A plugin's own point exists once something contributes to it.
+            points.insert(
+                extension_point.to_owned(),
+                Declared {
+                    version: 0,
+                    inspect: None,
+                    owner: Some(owner),
+                    entries: watch::channel(Arc::from(Vec::new())).0,
+                },
+            );
+        }
         let point = points.get(extension_point).ok_or_else(|| {
             failure(format!(
                 "plugin '{plugin_id}' contributes to '{extension_point}', which this host does not declare"
             ))
         })?;
-        let (order, key) = (point.inspect)(data).map_err(|error| {
-            failure(format!(
-                "plugin '{plugin_id}' contributes data to '{extension_point}' (v{}) that does not decode: {error}",
-                point.version
-            ))
-        })?;
+        let (order, key) = match point.inspect {
+            Some(inspect) => inspect(data).map_err(|error| {
+                failure(format!(
+                    "plugin '{plugin_id}' contributes data to '{extension_point}' (v{}) that does not decode: {error}",
+                    point.version
+                ))
+            })?,
+            None => (0, None),
+        };
         let current = point.entries.borrow().clone();
         if let Some(key) = &key
             && let Some(holder) = current.iter().find(|entry| entry.key.as_ref() == Some(key))
@@ -221,6 +343,7 @@ impl ExtensionPoints {
             .map_err(|_| failure("extension points poisoned"))?;
         let point = points
             .get(E::ID)
+            .filter(|point| point.owner.is_none())
             .ok_or_else(|| failure(format!("extension point '{}' is not declared", E::ID)))?;
         let receiver = point.entries.subscribe();
         drop(points);
@@ -414,5 +537,60 @@ mod tests {
         assert_eq!(reply, "c@host.item/v1");
         points.withdraw("c.plugin");
         assert_eq!(set.snapshot().unwrap().len(), 2);
+    }
+
+    #[switchy_async::test]
+    async fn only_the_owner_reads_its_own_points() {
+        let points = ExtensionPoints::new();
+        let own = "own.plugin.participant/v1";
+        // Before adoption nothing may contribute to a plugin's point.
+        assert!(
+            points
+                .contribute("a.plugin", own, b"one", Arc::new(Echo("a")))
+                .is_err()
+        );
+        points.adopt_owner("own.plugin");
+        assert!(points.owned("own.plugin", own).unwrap().is_empty());
+        points
+            .contribute("b.plugin", own, b"two", Arc::new(Echo("b")))
+            .unwrap();
+        points
+            .contribute("a.plugin", own, b"one", Arc::new(Echo("a")))
+            .unwrap();
+        let owned = points.owned("own.plugin", own).unwrap();
+        assert_eq!(
+            owned
+                .iter()
+                .map(|entry| (entry.plugin_id.as_str(), entry.data.as_slice()))
+                .collect::<Vec<_>>(),
+            [("a.plugin", &b"one"[..]), ("b.plugin", &b"two"[..])]
+        );
+        let reply: String = bmux_plugin_sdk::decode_service_message(
+            &owned[1].invoke(own, Vec::new()).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reply, "b@own.plugin.participant/v1");
+        // Nobody else reads it, the owner reads no other point, and a
+        // host-declared view of it does not exist.
+        assert!(points.owned("a.plugin", own).is_err());
+        assert!(
+            points
+                .owned("own.plugin", "other.plugin.participant/v1")
+                .is_err()
+        );
+        assert!(points.owned("own.plugin", Point::ID).is_err());
+        assert!(!points.declares("own.plugin.x/v1"));
+        assert!(
+            points
+                .contribute(
+                    "a.plugin",
+                    "own.plugin.nested.x/v1",
+                    b"",
+                    Arc::new(Echo("a"))
+                )
+                .is_err()
+        );
+        points.withdraw("a.plugin");
+        assert_eq!(points.owned("own.plugin", own).unwrap().len(), 1);
     }
 }

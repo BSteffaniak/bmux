@@ -1149,6 +1149,7 @@ impl LoadedExecution {
                 &artifact.plugin_id,
                 host_state.as_deref(),
             );
+            crate::owned_extensions::serve_dynamic(plug_rt, *handle, &capabilities);
         }
         Ok(capabilities)
     }

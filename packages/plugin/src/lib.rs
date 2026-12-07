@@ -39,6 +39,7 @@ mod host_runtime;
 pub mod layout;
 mod loader;
 mod manifest;
+pub mod owned_extensions;
 mod plugin_state;
 pub mod prompt;
 mod registry;
@@ -91,7 +92,9 @@ pub use event_bus::{
     activation_binder as event_bus_activation_binder, activation_event_bus,
     remote::subscribe_payloads as subscribe_event_payloads, take_activation_event_bus,
 };
-pub use extension_points::{Extension, ExtensionInvoker, ExtensionPoints, ExtensionSet};
+pub use extension_points::{
+    Extension, ExtensionInvoker, ExtensionPoints, ExtensionSet, OwnedContribution,
+};
 pub use host_builtins::InvocationHostBuiltins;
 pub use host_runtime::{
     HostRuntimeApi, InvocationKernelDispatch, InvocationKernelPort, ServiceCaller,
