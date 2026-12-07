@@ -842,7 +842,7 @@ mod tests {
     }
 
     async fn wait_started(started: &std::sync::atomic::AtomicBool) {
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !started.load(std::sync::atomic::Ordering::Acquire) {
                 switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
             }
@@ -916,7 +916,7 @@ mod tests {
                 .any(|bytes| bytes == b"\x1b]22;default\x1b\\")
         );
         presenter
-            .restore_pointer(std::time::Duration::from_secs(1))
+            .restore_pointer(bmux_test_support::wait::HANG_GUARD)
             .await
             .unwrap();
     }

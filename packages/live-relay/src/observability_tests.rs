@@ -247,7 +247,7 @@ async fn lost_viewer_ack_disconnects_instead_of_queuing_and_has_reason() {
     let mut viewer = fixture.viewer().await;
     let _ = binary(&mut viewer).await;
     // Continue transport liveness but deliberately lose the application ACK.
-    timeout(IO_TIMEOUT + Duration::from_secs(2), async {
+    timeout(IO_TIMEOUT + bmux_test_support::wait::HANG_GUARD, async {
         loop {
             match viewer.next().await {
                 Some(Ok(ClientMessage::Ping(bytes))) => {

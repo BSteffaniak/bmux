@@ -27,6 +27,8 @@ tokio = { workspace = true, features = [
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]
+# Shared waits on test conditions (a deadline is only a hang guard).
+bmux_test_support = { workspace = true }
 bmux_tui = { workspace = true }
 
 [package.metadata.cargo-machete]

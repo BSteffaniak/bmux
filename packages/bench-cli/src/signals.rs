@@ -195,7 +195,7 @@ mod unix {
                     .env(CHILD, "1")
                     .spawn()
                     .unwrap();
-                let deadline = std::time::Instant::now() + Duration::from_secs(15);
+                let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
                 loop {
                     if let Some(status) = child.try_wait().unwrap() {
                         assert!(status.success(), "signal subprocess failed: {status}");
@@ -240,11 +240,9 @@ mod unix {
                 assert!(error.contains("samples"));
                 // SAFETY: our scoped handler is installed for this signal.
                 assert_eq!(unsafe { libc::raise(signal) }, 0);
-                let deadline = std::time::Instant::now() + Duration::from_secs(1);
-                while !target.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                assert!(target.load(Ordering::Relaxed));
+                bmux_test_support::wait::until("the signal to reach its target", || {
+                    target.load(Ordering::Relaxed)
+                });
                 guard.restore().unwrap();
                 drop(guard);
                 for (signal, _, expected) in &originals {

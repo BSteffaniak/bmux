@@ -23,7 +23,9 @@ fn private_cache_files_lock_and_publish_without_overwrite() {
     });
     assert!(receive.recv_timeout(Duration::from_millis(50)).is_err());
     drop(lock);
-    receive.recv_timeout(Duration::from_secs(3)).unwrap();
+    receive
+        .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+        .unwrap();
     waiter.join().unwrap();
     let stage = cache.join("stage");
     private_directory(&stage).unwrap();

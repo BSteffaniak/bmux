@@ -136,7 +136,7 @@ fn independent_text_interoperability(wayland: bool) {
         .unwrap()
         .write_all(text.as_bytes())
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
     let result = loop {
         match native_text::read() {
             Ok(Some(value)) if value == text => break true,
@@ -199,7 +199,7 @@ fn independent_text_interoperability(wayland: bool) {
         .unwrap()
         .write_all(&external_png)
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
     let result = loop {
         let result = read_payload(true).map(|payload| match payload {
             ClipboardPayload::ImagePng(bytes) => decode_pixels(&bytes),

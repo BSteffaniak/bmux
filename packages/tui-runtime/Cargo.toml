@@ -37,6 +37,8 @@ required-features = ["terminal-io"]
 
 [dev-dependencies]
 bmux_text_edit = { workspace = true }
+# Shared waits on test conditions (a deadline is only a hang guard).
+bmux_test_support = { workspace = true }
 bmux_tui_components = { workspace = true, features = [
     "button",
     "text-input",

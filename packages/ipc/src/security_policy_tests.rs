@@ -134,7 +134,7 @@ async fn peer_policy_applies_to_both_connect_and_accept() {
         .await
         .unwrap();
     assert!(
-        switchy_async::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, listener.accept())
             .await
             .expect("live mismatched peer must be rejected, not skipped")
             .is_err()

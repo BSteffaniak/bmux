@@ -1274,7 +1274,7 @@ mod tests {
         // Dropping a Tokio pipe whose overlapped connect is still pending closes
         // its handle only once that operation completes on the I/O driver, so
         // the name is released shortly after, not at the drop.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         let rebound = loop {
             match LocalIpcListener::bind(&endpoint) {
                 Ok(listener) => break listener,

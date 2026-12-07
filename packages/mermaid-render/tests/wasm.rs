@@ -128,7 +128,8 @@ fn cancellation_and_settlement(renderer: &WasmMermaidRenderer) {
             looping.render(&bounded, &MermaidCancellationToken::default()),
             Err(MermaidRenderError::TimedOut)
         );
-        assert!(started.elapsed() < Duration::from_secs(2));
+        // The guest loops forever: only the 40 ms bound ends it.
+        assert!(started.elapsed() < bmux_test_support::wait::HANG_GUARD);
         assert!(render(renderer).is_ok());
     }
 

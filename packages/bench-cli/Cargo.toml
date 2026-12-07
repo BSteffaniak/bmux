@@ -32,6 +32,10 @@ serde_json = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+[dev-dependencies]
+# Shared waits on test conditions (a deadline is only a hang guard).
+bmux_test_support = { workspace = true }
+
 [features]
 default = ["internal"]
 fail-on-warnings = [

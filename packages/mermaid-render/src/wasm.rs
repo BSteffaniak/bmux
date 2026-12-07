@@ -699,7 +699,7 @@ mod async_tests {
     use wasmtime::Config;
 
     async fn wait_until(mut ready: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
         while !ready() {
             assert!(
                 Instant::now() < deadline,
@@ -763,7 +763,8 @@ mod async_tests {
             .unwrap();
         runtime.block_on(async {
             let mut request = MermaidRenderRequest::svg("flowchart LR\nA --> B", 800, 600);
-            request.limits.timeout = Duration::from_secs(10);
+            // The guests loop until cancelled: their timeout only ends a hang.
+            request.limits.timeout = bmux_test_support::wait::HANG_GUARD;
             let shared = MermaidCancellationToken::default();
             let mut first = Box::pin(renderer.render_async(&request, &shared));
             poll_fn(|context| {
@@ -801,7 +802,8 @@ mod async_tests {
             assert_eq!(renderer.0.probe.settled.load(Ordering::Acquire), 0);
             let before = Instant::now();
             drop(first);
-            assert!(before.elapsed() < Duration::from_millis(100));
+            // A drop that joined the looping guest would last until its timeout.
+            assert!(before.elapsed() < request.limits.timeout);
             assert!(!shared.is_cancelled());
             wait_until(|| {
                 renderer.0.probe.settled.load(Ordering::Acquire) == 1

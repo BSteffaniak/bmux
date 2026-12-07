@@ -139,7 +139,7 @@ async fn published_share_reaches_its_app() {
     // Shares go offline with their host's connection.
     session.publish("api", &secret).await.unwrap().unwrap();
     session.close();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
     while !relay.is_empty() {
         assert!(
             std::time::Instant::now() < deadline,

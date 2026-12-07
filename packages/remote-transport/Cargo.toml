@@ -40,6 +40,8 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# Shared waits on test conditions (a deadline is only a hang guard).
+bmux_test_support = { workspace = true }
 proptest = { workspace = true }
 switchy_fs = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = [

@@ -72,3 +72,5 @@ ignored = ["switchy_async"]
 [dev-dependencies]
 # Tests read the gzip responses back.
 bmux_deflate = { workspace = true }
+# Shared waits on test conditions (a deadline is only a hang guard).
+bmux_test_support = { workspace = true }

@@ -23,6 +23,8 @@ wayland-protocols-wlr = { workspace = true, features = ["client"] }
 x11rb                 = { workspace = true }
 
 [dev-dependencies]
+# Shared waits on test conditions (a deadline is only a hang guard).
+bmux_test_support = { workspace = true }
 switchy_fs = { workspace = true, features = ["std"] }
 
 [features]

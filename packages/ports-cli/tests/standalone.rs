@@ -54,10 +54,10 @@ fn serve_body(listener: TcpListener, body: &'static str) {
 }
 
 /// `GET /` for `host` through the gateway on `port`, retried until it
-/// answers `expected` or thirty seconds pass (a loaded machine starts the
+/// answers `expected` or the hang guard passes (a loaded machine starts the
 /// apps slowly); the last response.
 fn get_until(port: u16, host: &str, expected: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
     loop {
         let response = TcpStream::connect(("127.0.0.1", port))
             .and_then(|mut stream| {

@@ -1026,11 +1026,12 @@ mod async_tests {
             assert_eq!(commits.recv().await, Some(2), "coalesce to latest frame");
             handle.send(99).await.expect("quit");
         };
-        let (result, ()) = switchy_async::time::timeout(Duration::from_secs(3), async {
-            switchy_async::join!(Box::pin(runtime.run()), drive)
-        })
-        .await
-        .expect("bounded runtime");
+        let (result, ()) =
+            switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+                switchy_async::join!(Box::pin(runtime.run()), drive)
+            })
+            .await
+            .expect("bounded runtime");
         assert!(result.is_ok());
         assert_eq!(alive.load(Ordering::SeqCst), 0);
         assert!(count.load(Ordering::SeqCst) <= 3);
@@ -1169,7 +1170,7 @@ mod async_tests {
         );
         let boundary = bytes.lock().unwrap().len();
         presenter
-            .cleanup_images(Duration::from_secs(1))
+            .cleanup_images(bmux_test_support::wait::HANG_GUARD)
             .await
             .unwrap();
         let mut output = bytes.lock().unwrap();
@@ -1368,7 +1369,7 @@ mod async_tests {
         let unmatched = crate::input::OpaqueInputQueue::default();
         let mut accepted = false;
         let mut key = false;
-        switchy_async::time::timeout(Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !accepted || !key {
                 match input.recv().await.unwrap().unwrap() {
                     RawInputPacket::Opaque(frame) => {
@@ -1406,7 +1407,7 @@ mod async_tests {
         let lease = shm_path(upload_command);
         assert_eq!(std::fs::read(&lease).unwrap(), [17, 34, 51, 255].repeat(4));
         presenter
-            .cleanup_images(Duration::from_secs(1))
+            .cleanup_images(bmux_test_support::wait::HANG_GUARD)
             .await
             .unwrap();
         let cleanup = read_wire(&mut master);
@@ -1446,7 +1447,7 @@ mod async_tests {
         assert!(direct.contains("a=t"));
         assert!(!direct.contains("t=s"));
         fallback
-            .cleanup_images(Duration::from_secs(1))
+            .cleanup_images(bmux_test_support::wait::HANG_GUARD)
             .await
             .unwrap();
     }
@@ -1504,10 +1505,13 @@ mod async_tests {
         assert!(other.begin_shared_memory_probe(now).await.unwrap());
         assert!(!other.handle_shared_memory_reply(ack.as_bytes(), now + Duration::from_secs(10)));
         presenter
-            .cleanup_images(Duration::from_secs(1))
+            .cleanup_images(bmux_test_support::wait::HANG_GUARD)
             .await
             .unwrap();
-        other.cleanup_images(Duration::from_secs(1)).await.unwrap();
+        other
+            .cleanup_images(bmux_test_support::wait::HANG_GUARD)
+            .await
+            .unwrap();
     }
 
     #[cfg(feature = "image-kitty")]
@@ -1563,7 +1567,9 @@ mod async_tests {
             interrupted: Arc::clone(&interrupted),
         });
         let mut delivery = crate::presenter::Delivery::start(&mut output, Vec::new()).unwrap();
-        observed.recv_timeout(Duration::from_secs(2)).unwrap();
+        observed
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         assert!(!exited.load(Ordering::Acquire));
         let _reclaimed = delivery.reclaim().unwrap();
         assert!(
@@ -1662,11 +1668,12 @@ mod async_tests {
                 release.store(true, Ordering::SeqCst);
             }
         };
-        let (result, ()) = switchy_async::time::timeout(Duration::from_secs(3), async {
-            switchy_async::join!(Box::pin(runtime.run()), drive)
-        })
-        .await
-        .expect("bounded cancellation");
+        let (result, ()) =
+            switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+                switchy_async::join!(Box::pin(runtime.run()), drive)
+            })
+            .await
+            .expect("bounded cancellation");
         if unblock_cleanup {
             assert!(result.is_ok());
         } else {

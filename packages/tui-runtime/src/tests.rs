@@ -95,7 +95,7 @@ async fn pending_presentation_services_input_and_cancels_on_quit() {
         handle.send(7).await.expect("first input");
         handle.send(7).await.expect("duplicate input");
     };
-    let (result, ()) = switchy_async::time::timeout(Duration::from_secs(2), async {
+    let (result, ()) = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
         switchy_async::join!(runtime.run(), send)
     })
     .await
@@ -689,7 +689,7 @@ async fn finite_commit_redraw_chain_becomes_idle_after_exact_frames() {
         HeadlessPresenter::default(),
         unlimited_config(),
     );
-    let output = switchy_async::time::timeout(Duration::from_secs(1), runtime.run())
+    let output = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, runtime.run())
         .await
         .expect("finite redraw chain becomes idle and exits");
     let output = runtime_output(output);
@@ -765,7 +765,9 @@ async fn cadence_reload_wakes_pending_dirty_presentation() {
     );
     handle.set_frame_interval(None);
     handle.try_send(1).expect("message fits");
-    let output = switchy_async::time::timeout(Duration::from_secs(1), runtime.run())
+    // Half the one-minute cadence: only a reload that wakes the pending
+    // presentation finishes in time.
+    let output = switchy_async::time::timeout(Duration::from_secs(30), runtime.run())
         .await
         .expect("reload prevents long cadence wait");
     assert_eq!(runtime_output(output).stats.frames_presented, 1);

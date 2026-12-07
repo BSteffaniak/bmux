@@ -50,7 +50,7 @@ fn frame(revision: u64) -> BrowserFrame {
 }
 async fn message(client: &mut Client) -> ClientMessage {
     loop {
-        let value = timeout(Duration::from_secs(2), client.next())
+        let value = timeout(bmux_test_support::wait::HANG_GUARD, client.next())
             .await
             .unwrap()
             .unwrap()
@@ -365,7 +365,7 @@ async fn pause_fences_an_already_connected_publisher() {
         .send(ClientMessage::Binary(encode_binary(&frame(1)).unwrap()))
         .await
         .unwrap();
-    let response = timeout(Duration::from_secs(2), publisher.next())
+    let response = timeout(bmux_test_support::wait::HANG_GUARD, publisher.next())
         .await
         .unwrap();
     assert!(!matches!(response, Some(Ok(ClientMessage::Text(ref text))) if text.contains("ack")));
@@ -414,7 +414,7 @@ async fn stop_and_expiry_revoke_socket_and_notify_viewer() {
         let state: Value = serde_json::from_str(&state).unwrap();
         assert_eq!(state["state"], "offline");
         assert_eq!(state["lease_remaining_ms"], 0);
-        let disconnected = timeout(Duration::from_secs(2), async {
+        let disconnected = timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 match publisher.next().await {
                     Some(Ok(ClientMessage::Ping(bytes))) => {
@@ -443,7 +443,7 @@ async fn publisher_reconnect_requires_new_full_even_with_retained_baseline() {
         .unwrap();
     let _ = message(&mut publisher).await;
     publisher.close(None).await.unwrap();
-    timeout(Duration::from_secs(2), async {
+    timeout(bmux_test_support::wait::HANG_GUARD, async {
         while fixture.app.publisher.available_permits() == 0 {
             tokio::task::yield_now().await;
         }
@@ -506,7 +506,7 @@ async fn one_cell_bmwp4_patch_is_forwarded_unchanged_and_tiny() {
 }
 
 async fn expect_throttled_disconnect(client: &mut Client) {
-    timeout(Duration::from_secs(2), async {
+    timeout(bmux_test_support::wait::HANG_GUARD, async {
         loop {
             match client.next().await {
                 Some(Ok(ClientMessage::Ping(bytes))) => {
@@ -594,10 +594,13 @@ async fn http_status(fixture: &Fixture, request: String) -> u16 {
     let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut response = Vec::new();
-    timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
-        .await
-        .unwrap()
-        .unwrap();
+    timeout(
+        bmux_test_support::wait::HANG_GUARD,
+        stream.read_to_end(&mut response),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     String::from_utf8_lossy(&response)[9..12].parse().unwrap()
 }
 

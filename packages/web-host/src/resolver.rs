@@ -648,7 +648,7 @@ mod tests {
             let address = listener.local_addr().unwrap();
             std::thread::scope(|scope| {
                 scope.spawn(move || {
-                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
                     let mut socket = loop {
                         match listener.accept() {
                             Ok((socket, _)) => break socket,
