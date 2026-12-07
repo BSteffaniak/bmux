@@ -897,17 +897,16 @@ mod tests {
         master
             .write_all(b"\x1b[97;1:1u\x1b[97;1:2u\x1b[97;1:3u")
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(1);
         let mut kinds = Vec::new();
-        while kinds.len() < 3 {
+        bmux_test_support::wait::until("three key events", || {
             if let Some(packet) = reader.read_ready(Instant::now()).unwrap()
                 && let Some(CEvent::Key(key)) = packet.into_terminal_event()
             {
                 assert_eq!(key.code, CCode::Char('a'));
                 kinds.push(key.kind);
             }
-            assert!(Instant::now() < deadline);
-        }
+            kinds.len() == 3
+        });
         assert_eq!(kinds, vec![Kind::Press, Kind::Repeat, Kind::Release]);
     }
 
@@ -991,15 +990,21 @@ mod tests {
         );
 
         // A mouse report flushed in two writes is one event, never Esc
-        // followed by typed text.
-        let writer = std::thread::spawn(move || {
-            master.write_all(b"\x1b").unwrap();
-            std::thread::sleep(Duration::from_millis(5));
-            master.write_all(b"[<67;115;17M").unwrap();
-            master
+        // followed by typed text. The decoder reads at one fixed instant, so
+        // the Escape window cannot pass between the writes however late the
+        // second one comes.
+        let at = Instant::now();
+        master.write_all(b"\x1b").unwrap();
+        bmux_test_support::wait::until("the decoder to hold the lone ESC", || {
+            assert_eq!(reader.read_ready(at).unwrap(), None);
+            reader.decoder.deadline(at).is_some()
         });
-        let packet = reader.wait().unwrap();
-        let mut master = writer.join().unwrap();
+        master.write_all(b"[<67;115;17M").unwrap();
+        let mut packet = None;
+        bmux_test_support::wait::until("the completed mouse report", || {
+            packet = reader.read_ready(at).unwrap();
+            packet.is_some()
+        });
         assert!(
             matches!(packet, Some(RawInputPacket::Event(Event::Mouse(mouse))) if mouse.position == Point::new(114, 16)),
             "{packet:?}"
@@ -1053,17 +1058,14 @@ mod tests {
         }
         master.write_all(b"K\x1b\\q").unwrap();
         let mut packets = Vec::new();
-        for _ in 0..100 {
+        bmux_test_support::wait::until("the opaque packet and the key", || {
             if let Some(packet) = reader.read_ready(Instant::now()).unwrap()
                 && !matches!(packet, RawInputPacket::Event(Event::Resize(_)))
             {
                 packets.push(packet);
             }
-            if packets.len() == 2 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
+            packets.len() == 2
+        });
         assert_eq!(
             packets[0],
             RawInputPacket::Opaque(b"\x1b_Gi=42;OK\x1b\\".to_vec())
@@ -1083,16 +1085,15 @@ mod tests {
         reader.drain_and_reset().unwrap();
         assert_eq!(reader.decoder.pending, [] as [u8; 0]);
         master.write_all(b"z").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(1);
-        loop {
+        bmux_test_support::wait::until("the fresh key", || {
             if let Some(RawInputPacket::Event(Event::Key(key))) =
                 reader.read_ready(Instant::now()).unwrap()
             {
                 assert_eq!(key.key, KeyCode::Char('z'));
-                break;
+                return true;
             }
-            assert!(Instant::now() < deadline);
-        }
+            false
+        });
         assert_pty_key_kinds(&mut master, &mut reader);
         let size = libc::winsize {
             ws_row: 41,

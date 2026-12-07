@@ -30,6 +30,10 @@ libc = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-time = { workspace = true }
 
+[dev-dependencies]
+# Shared waits on test conditions (a deadline is only a hang guard).
+bmux_test_support = { workspace = true }
+
 [features]
 default = []
 fail-on-warnings = [

@@ -408,16 +408,10 @@ mod tests {
         master
             .write_all(b"\x1b[200~synthetic-private-canary")
             .unwrap();
-        let mut consumed = false;
-        for _ in 0..100 {
+        bmux_test_support::wait::until("the reader to consume the canary", || {
             assert!(reader.next_event().unwrap().is_none());
-            if reader.decoder.len > 0 {
-                consumed = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        assert!(consumed);
+            reader.decoder.len > 0
+        });
         let prior_epoch = reader.epoch();
         reader.pause();
         master.write_all(b"late-private-canary\x1b[201~").unwrap();
@@ -431,18 +425,13 @@ mod tests {
         }
         assert!(reader.next_event().unwrap().is_none());
         master.write_all(b"\x1b[999u").unwrap();
-        let mut failed = false;
-        for _ in 0..100 {
+        bmux_test_support::wait::until("the unsupported protocol to be refused", || {
             match reader.next_event() {
-                Err(LinuxInputError::Protocol) => {
-                    failed = true;
-                    break;
-                }
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(1)),
+                Err(LinuxInputError::Protocol) => true,
+                Ok(None) => false,
                 _ => panic!("unsupported protocol was admitted"),
             }
-        }
-        assert!(failed);
+        });
         assert!(matches!(reader.next_event(), Err(LinuxInputError::Paused)));
         assert!(reader.decoder.bytes.iter().all(|b| *b == 0));
     }
