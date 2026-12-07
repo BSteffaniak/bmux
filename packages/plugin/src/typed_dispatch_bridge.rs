@@ -228,6 +228,7 @@ impl AsyncServiceClient {
 pub mod remote_route;
 
 thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static ASYNC_COMMAND_ROUTE: std::cell::RefCell<Option<AsyncServiceClient>> = const { std::cell::RefCell::new(None) };
 }
 

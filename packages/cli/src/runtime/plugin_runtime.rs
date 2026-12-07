@@ -49,7 +49,9 @@ pub struct RuntimeCommandState {
 }
 
 thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static RUNTIME_COMMAND_STATE_CACHE: RefCell<Option<RuntimeCommandState>> = const { RefCell::new(None) };
+    #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static LOADED_PLUGIN_CACHE: RefCell<BTreeMap<String, Rc<ProductionPlugin>>> = const { RefCell::new(BTreeMap::new()) };
 }
 

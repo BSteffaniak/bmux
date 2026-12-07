@@ -4,14 +4,15 @@ use bmux_error::Result;
 pub use crate::runtime::attach::frontend_bindings::{
     EmbedderFrontend, FrontendBindingRegistrar, FrontendBindings,
 };
+pub use bmux_plugin::EventBus;
 pub use bmux_plugin::action_dispatch::ActionDispatchPort;
 pub use bmux_plugin::prompt::PromptPort;
 
 pub use crate::runtime::attach::runtime::{
     NativeAttachEvent, NativeAttachHandle, NativeAttachHost, NativeClipboardRequest,
     NativePanePointer, NativePaneZoomRefresh, NativePaneZoomRequestReceipt,
-    NativePaneZoomRequestStatus, NativePaneZoomTarget, QueueLatencySnapshot, QueueMetricsSnapshot,
-    run_native_with_client,
+    NativePaneZoomRequestStatus, NativePaneZoomTarget, PresentationEventsTap, QueueLatencySnapshot,
+    QueueMetricsSnapshot, run_native_with_client,
 };
 
 /// Install the same configured client plugin adapters as the standalone CLI.

@@ -79,6 +79,7 @@ pub struct PresentationTiming {
 
 type Observer = (u64, std::rc::Rc<dyn Fn(PresentationTiming)>);
 thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static OBSERVER: std::cell::RefCell<Option<Observer>> = const { std::cell::RefCell::new(None) };
 }
 

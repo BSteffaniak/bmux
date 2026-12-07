@@ -435,6 +435,9 @@ impl PluginCallbackExecution for Executor {
     }
 }
 thread_local! {
+    // The initializer is const already; on Android, whose `thread_local!` uses the
+    // OS-keyed implementation, clippy still reports it as one that can be made const.
+    #[allow(clippy::missing_const_for_thread_local)]
     static ENTERED_PORT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 

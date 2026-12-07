@@ -185,6 +185,7 @@ impl ProcessObservation {
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
+            let _ = self;
             bmux_error::bail!(
                 "identity-safe local shutdown observation is unavailable on this platform"
             )

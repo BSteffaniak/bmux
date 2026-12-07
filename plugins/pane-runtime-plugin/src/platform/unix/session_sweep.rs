@@ -125,6 +125,7 @@ fn session_of(pid: i32) -> io::Result<Option<i32>> {
     Err(error)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn check_deadline(deadline: Instant) -> io::Result<()> {
     if Instant::now() >= deadline {
         return Err(io::Error::new(

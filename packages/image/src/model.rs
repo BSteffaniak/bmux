@@ -72,6 +72,7 @@ pub(crate) mod test_work {
     }
 
     thread_local! {
+        #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
         static COUNTS: Cell<Counts> = const { Cell::new(Counts {
             hash_bytes: 0,
             equality_bytes: 0,

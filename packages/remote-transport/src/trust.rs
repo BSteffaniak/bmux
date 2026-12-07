@@ -214,8 +214,8 @@ impl TrustStore {
     ///
     /// # Errors
     ///
-    /// Fails when `key` is already an active device, another device that isn't
-    /// revoked is named `name`, or the database write fails.
+    /// Fails when `key` is already an active device or the database write fails.
+    /// A `name` another device holds becomes the first free `name-2`, `name-3`, ...
     pub fn stage_pending(&self, key: &str, name: &str, role: Role) -> Result<Device> {
         self.stage_pending_as(key, name, role, Uuid::new_v4())
     }
@@ -237,16 +237,12 @@ impl TrustStore {
         {
             bail!("this device is already paired; revoke it first to pair again");
         }
-        if self.read().values().any(|device| {
-            device.name == name && device.key != key && device.state != DeviceState::Revoked
-        }) {
-            bail!("a paired device is already named '{name}'");
-        }
+        let name = self.free_name(key, name);
         let revision = self.get(key).map_or(1, |device| device.revision + 1);
         let device = Device {
             key: key.to_owned(),
             principal,
-            name: name.to_owned(),
+            name,
             state: DeviceState::Pending,
             role,
             revision,
@@ -255,6 +251,28 @@ impl TrustStore {
         };
         self.commit(key, Some(device.clone()))?;
         Ok(device)
+    }
+
+    /// `name`, or when another device that isn't revoked holds it (a phone paired
+    /// again after its data was cleared, two phones of the same model), the first
+    /// free `name-2`, `name-3`, ...
+    fn free_name(&self, key: &str, name: &str) -> String {
+        let devices = self.read();
+        let taken = |candidate: &str| {
+            devices.values().any(|device| {
+                device.name == candidate
+                    && device.key != key
+                    && device.state != DeviceState::Revoked
+            })
+        };
+        if !taken(name) {
+            return name.to_owned();
+        }
+        // One of the first `devices.len() + 1` numbers is free.
+        (2..=devices.len() + 2)
+            .map(|n| format!("{name}-{n}"))
+            .find(|candidate| !taken(candidate))
+            .unwrap_or_else(|| name.to_owned())
     }
 
     /// Step 3 of approval: the grant is committed, so the device becomes usable.
@@ -436,10 +454,30 @@ mod tests {
                 .stage_pending(&key(1), "again", Role::Full)
                 .is_err()
         );
-        assert!(
+        // Another device asking for a taken name gets the next free one.
+        assert_eq!(
             reopened
                 .stage_pending(&key(2), "laptop", Role::Full)
-                .is_err()
+                .unwrap()
+                .name,
+            "laptop-2"
+        );
+        reopened.activate(&key(2)).unwrap();
+        assert_eq!(
+            reopened
+                .stage_pending(&key(3), "laptop", Role::Full)
+                .unwrap()
+                .name,
+            "laptop-3"
+        );
+        // A revoked device's name is free again.
+        reopened.revoke(&key(1)).unwrap();
+        assert_eq!(
+            reopened
+                .stage_pending(&key(4), "laptop", Role::Full)
+                .unwrap()
+                .name,
+            "laptop"
         );
     }
 

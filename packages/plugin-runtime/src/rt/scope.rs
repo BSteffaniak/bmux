@@ -21,6 +21,9 @@ pub(crate) enum Current {
 }
 
 thread_local! {
+    // The initializer is const already; on Android, whose `thread_local!` uses the
+    // OS-keyed implementation, clippy still reports it as one that can be made const.
+    #[allow(clippy::missing_const_for_thread_local)]
     static CURRENT: RefCell<Option<Current>> = const { RefCell::new(None) };
 }
 

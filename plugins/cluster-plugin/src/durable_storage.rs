@@ -96,6 +96,7 @@ thread_local! {
     // lookup), and a nested request for a different store is rejected.
     // Rc retains the actual fence until the last nested guard drops, even when
     // callers explicitly release guards out of lexical order.
+    #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static ACTIVE: RefCell<Weak<MutationLease>> = const { RefCell::new(Weak::new()) };
 }
 

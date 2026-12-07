@@ -10,6 +10,7 @@
 //! without a surface are kept, and the newest is drawn when a surface returns.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -19,8 +20,8 @@ use std::{
 };
 
 use bmux_cli::attach::{
-    ActionDispatchPort, EmbedderFrontend, NativeAttachEvent, NativeAttachHandle, NativeAttachHost,
-    NativeClipboardRequest, NativePanePointer,
+    ActionDispatchPort, EmbedderFrontend, EventBus, NativeAttachEvent, NativeAttachHandle,
+    NativeAttachHost, NativeClipboardRequest, NativePanePointer,
 };
 use bmux_config::{BmuxConfig, ConfigPaths, MouseSelectionReleaseBehavior};
 use bmux_frontend_runtime::{
@@ -31,6 +32,11 @@ use bmux_frontend_runtime::{
     presentation::PreparedDelivery,
 };
 use bterm_native_renderer::{NativeRenderer, PhysicalSize, RendererOptions, SurfaceTarget};
+
+use bmux_tabs_plugin_api::{
+    personal_view::PersonalViewProjection, tabs_local_view::TabSelection, tabs_state::TabEntry,
+};
+use switchy_uuid::Uuid;
 
 use crate::{MobileCoreError, PairedHostStore, Result, paired_host::runtime};
 
@@ -133,6 +139,15 @@ pub struct NativeTerminalView {
     /// The app's own frontend in the attachment: actions it dispatches act on
     /// this view (switch tab, split, zoom), as a plugin frontend's would.
     actions: Arc<Mutex<Option<ActionDispatchPort>>>,
+    /// This client's own tab view, as the attachment's tab bar shows it.
+    view: Arc<Mutex<Option<ViewFeed>>>,
+}
+
+/// This attachment's tab view, and its local tab selection (newer than the view's
+/// `active` flags), as its tab bar follows them.
+struct ViewFeed {
+    view: switchy_async::sync::watch::Receiver<Arc<PersonalViewProjection>>,
+    selection: Option<switchy_async::sync::watch::Receiver<Arc<TabSelection>>>,
 }
 
 struct Shared {
@@ -215,6 +230,7 @@ impl NativeTerminalView {
             label: Mutex::new(None),
             clipboard: Mutex::new(None),
             actions: Arc::new(Mutex::new(None)),
+            view: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -290,27 +306,29 @@ impl NativeTerminalView {
         port.dispatch(action).map_err(backend)
     }
 
-    /// Every tab on the host, in workspace order, from the tabs catalog.
+    /// The tabs in this attachment's own view, in its order, the one it shows
+    /// marked active: what its tab bar lists. Before the view arrives, every tab
+    /// on the host.
     ///
     /// # Errors
     /// Returns an error when the host is unreachable or the catalog fails.
     pub fn list_tabs(&self) -> Result<Vec<NativeTab>> {
-        runtime().block_on(async {
+        let catalog = runtime().block_on(async {
             let mut client = self.hosts.open_client(&self.alias).await?;
-            let tabs = bmux_tabs_plugin_api::tabs_catalog_v1::client::list_tabs(&mut client)
+            bmux_tabs_plugin_api::tabs_catalog_v1::client::list_tabs(&mut client)
                 .await
                 .map_err(backend)?
-                .map_err(backend)?;
-            Ok(tabs
-                .into_iter()
-                .map(|tab| NativeTab {
-                    id: tab.id,
-                    name: tab.name,
-                    active: tab.active,
-                    workspace: tab.workspace,
-                })
-                .collect())
-        })
+                .map_err(backend)
+        })?;
+        let (view, selected) = lock(&self.view).as_ref().map_or((None, None), |feed| {
+            (
+                Some(Arc::clone(&feed.view.borrow())),
+                feed.selection
+                    .as_ref()
+                    .and_then(|selection| selection.borrow().context_id),
+            )
+        });
+        Ok(view_tabs(catalog, view.as_deref(), selected))
     }
 
     /// Call this device `label` in other clients' "sized by" hints (the name it
@@ -700,6 +718,10 @@ impl NativeTerminalView {
         let target = self.session.clone().unwrap_or_default();
         let paths = self.paths.clone();
         let actions = Arc::clone(&self.actions);
+        let view = Arc::clone(&self.view);
+        host.set_presentation_events_tap(move |events| {
+            *lock(&view) = follow_view(&events);
+        });
         let worker = std::thread::Builder::new()
             .name("bmux-native-attach".into())
             .spawn(move || {
@@ -767,6 +789,78 @@ fn attach(
         switchy_log::debug!(%error, "mobile.native_view.frontend_retire_failed");
     }
     outcome
+}
+
+/// This attachment's tab view, from the state its tab bar follows.
+fn follow_view(events: &EventBus) -> Option<ViewFeed> {
+    let kind = &bmux_tabs_plugin_api::personal_view::STATE_KIND;
+    let selection = events
+        .subscribe_state::<TabSelection>(&bmux_tabs_plugin_api::tabs_local_view::STATE_KIND)
+        .ok()
+        .map(|(_, feed)| feed);
+    if let Ok((_, view)) = events.subscribe_state::<PersonalViewProjection>(kind) {
+        return Some(ViewFeed { view, selection });
+    }
+    events.register_state_channel(
+        kind.clone(),
+        PersonalViewProjection {
+            view_id: Uuid::nil(),
+            name: String::new(),
+            is_default: true,
+            view_revision: 0,
+            binding_revision: 0,
+            active_workspace_id: Uuid::nil(),
+            workspaces: Vec::new(),
+            last_removed: None,
+            following: None,
+        },
+    );
+    events
+        .subscribe_state::<PersonalViewProjection>(kind)
+        .ok()
+        .map(|(_, view)| ViewFeed { view, selection })
+}
+
+/// The catalog's tabs that are in `view`, in its order, with the attachment's
+/// `selected` tab (else the view's) active; the whole catalog while there is no
+/// view yet.
+fn view_tabs(
+    catalog: Vec<TabEntry>,
+    view: Option<&PersonalViewProjection>,
+    selected: Option<Uuid>,
+) -> Vec<NativeTab> {
+    let members: Vec<_> = view
+        .into_iter()
+        .flat_map(|view| &view.workspaces)
+        .flat_map(|workspace| &workspace.members)
+        .collect();
+    if members.is_empty() {
+        return catalog
+            .into_iter()
+            .map(|tab| NativeTab {
+                id: tab.id,
+                name: tab.name,
+                active: tab.active,
+                workspace: tab.workspace,
+            })
+            .collect();
+    }
+    let workspaces: BTreeMap<String, String> = catalog
+        .into_iter()
+        .map(|tab| (tab.id, tab.workspace))
+        .collect();
+    members
+        .into_iter()
+        .map(|member| {
+            let id = member.context_id.to_string();
+            NativeTab {
+                workspace: workspaces.get(&id).cloned().unwrap_or_default(),
+                id,
+                name: member.name.clone(),
+                active: selected.map_or(member.active, |id| id == member.context_id),
+            }
+        })
+        .collect()
 }
 
 fn draw(
@@ -884,5 +978,56 @@ mod tests {
         };
         assert!(grid_for(size, [0.0, 40.0]).is_err());
         assert!(grid_for(size, [f32::NAN, 40.0]).is_err());
+    }
+
+    #[test]
+    fn the_drawer_lists_this_clients_view_with_its_active_tab() {
+        use bmux_tabs_plugin_api::personal_view::{PersonalViewMember, PersonalViewWorkspace};
+        let tab = |n: u128, name: &str| TabEntry {
+            id: Uuid::from_u128(n).to_string(),
+            name: name.into(),
+            // Another client's selection: not this one's.
+            active: n == 1,
+            workspace: "work".into(),
+            workspace_id: Uuid::from_u128(9),
+        };
+        let catalog = vec![tab(1, "main"), tab(2, "agents"), tab(3, "logs")];
+        let member = |n: u128, name: &str, active: bool| PersonalViewMember {
+            member_id: Uuid::from_u128(100 + n),
+            context_id: Uuid::from_u128(n),
+            name: name.into(),
+            label: None,
+            active,
+        };
+        let view = PersonalViewProjection {
+            view_id: Uuid::from_u128(50),
+            name: "default".into(),
+            is_default: true,
+            view_revision: 1,
+            binding_revision: 1,
+            active_workspace_id: Uuid::from_u128(9),
+            workspaces: vec![PersonalViewWorkspace {
+                workspace_id: Uuid::from_u128(9),
+                members: vec![member(3, "logs", false), member(2, "my agents", true)],
+            }],
+            last_removed: None,
+            following: None,
+        };
+        let tabs = view_tabs(catalog.clone(), Some(&view), None);
+        assert_eq!(
+            tabs.iter()
+                .map(|tab| (tab.name.as_str(), tab.active, tab.workspace.as_str()))
+                .collect::<Vec<_>>(),
+            [("logs", false, "work"), ("my agents", true, "work")]
+        );
+        assert_eq!(tabs[1].id, Uuid::from_u128(2).to_string());
+        // The attachment's own selection is newer than the view's flags.
+        let tabs = view_tabs(catalog.clone(), Some(&view), Some(Uuid::from_u128(3)));
+        assert_eq!(
+            tabs.iter().map(|tab| tab.active).collect::<Vec<_>>(),
+            [true, false]
+        );
+        // No view yet: every tab.
+        assert_eq!(view_tabs(catalog, None, None).len(), 3);
     }
 }

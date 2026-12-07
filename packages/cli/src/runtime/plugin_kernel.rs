@@ -43,10 +43,15 @@ const HOST_CALLER_PLUGIN_ID: &str = "bmux.core";
 thread_local! {
     // A caller-process command can borrow the invoking transport through a
     // bounded request pump. Never substitute a fresh connection on this route.
+    #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static INVOKING_TRANSPORT: RefCell<Option<switchy_async::sync::mpsc::BoundedSender<InvokingTransportRequest>>> = const { RefCell::new(None) };
+    #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static SERVICE_KERNEL_CONTEXT: RefCell<Option<ServiceInvokeContext>> = const { RefCell::new(None) };
+    #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static HOST_KERNEL_CONNECTION: RefCell<Option<HostConnectionInfo>> = const { RefCell::new(None) };
+    #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static HOST_KERNEL_CLIENT_FACTORY: RefCell<Option<KernelClientFactory>> = const { RefCell::new(None) };
+    #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static HOST_KERNEL_RESPONSE_REPLAY: RefCell<Option<(u64, Vec<u8>)>> = const { RefCell::new(None) };
 }
 
@@ -754,9 +759,11 @@ impl Drop for CancelProviderOnDrop {
 
 thread_local! {
     // Execution-location guard only, never a kernel eligibility grant or origin.
+    #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static IN_BLOCKING_PLUGIN_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // Set only at persistent host-thread startup, never by a callback guard.
     // These threads execute synchronous jobs and never poll Tokio futures.
+    #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static ON_HOST_CALLBACK_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 

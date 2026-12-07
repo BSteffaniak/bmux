@@ -174,7 +174,7 @@ impl PrivateDirectory {
         }
     }
 
-    /// Android forbids apps hard links in their data directories (SELinux denies
+    /// Android forbids apps hard links in their data directories (`SELinux` denies
     /// `link`), so move the temporary into place instead, as atomically and with the
     /// same EEXIST when a concurrent winner got there first.
     #[cfg(target_os = "android")]

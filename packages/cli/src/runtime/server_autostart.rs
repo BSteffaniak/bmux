@@ -97,6 +97,13 @@ impl Platform {
     }
 }
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", windows, test)),
+    allow(
+        dead_code,
+        reason = "only the systemd, launchd and Task Scheduler backends run commands"
+    )
+)]
 #[derive(Debug)]
 struct CommandResult {
     success: bool,
@@ -106,6 +113,13 @@ struct CommandResult {
 }
 
 trait CommandRunner {
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos", windows, test)),
+        allow(
+            dead_code,
+            reason = "only the systemd, launchd and Task Scheduler backends run commands"
+        )
+    )]
     fn run(&self, program: &OsStr, arguments: &[OsString]) -> Result<CommandResult>;
 }
 
@@ -126,6 +140,13 @@ impl CommandRunner for NativeCommandRunner {
     }
 }
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", windows, test)),
+    allow(
+        dead_code,
+        reason = "only the systemd, launchd and Task Scheduler backends run commands"
+    )
+)]
 fn decode_command_output(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xff, 0xfe]) {
         let units = bytes[2..]
@@ -1713,6 +1734,13 @@ fn manager_status_windows(
     )
 }
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", windows, test)),
+    allow(
+        dead_code,
+        reason = "only the systemd, launchd and Task Scheduler backends run commands"
+    )
+)]
 fn run_checked(
     runner: &dyn CommandRunner,
     program: &str,
@@ -1727,10 +1755,24 @@ fn run_checked(
     }
 }
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", windows, test)),
+    allow(
+        dead_code,
+        reason = "only the systemd, launchd and Task Scheduler backends run commands"
+    )
+)]
 fn os_args(arguments: &[&str]) -> Vec<OsString> {
     arguments.iter().map(OsString::from).collect()
 }
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", windows, test)),
+    allow(
+        dead_code,
+        reason = "only the systemd, launchd and Task Scheduler backends run commands"
+    )
+)]
 fn command_error(result: &CommandResult) -> String {
     if result.stderr.is_empty() {
         format!("exit status {:?}: {}", result.code, result.stdout)

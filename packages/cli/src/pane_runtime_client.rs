@@ -4287,6 +4287,10 @@ pub trait BmuxPaneRuntimeClientExt {
         left_inset: u16,
     ) -> impl Future<Output = ClientResult<AttachOpenInfo>> + Send;
 
+    #[cfg_attr(
+        not(any(test, feature = "bundled-plugin-playbook")),
+        allow(dead_code, reason = "playbooks open attach streams by grant")
+    )]
     fn open_attach_stream_info(
         &mut self,
         grant: &AttachGrant,

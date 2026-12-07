@@ -202,6 +202,9 @@ trait AttachHost {
     fn take_frontend_bindings(&mut self) -> Option<super::frontend_bindings::FrontendBindings> {
         None
     }
+    fn take_presentation_events_tap(&mut self) -> Option<PresentationEventsTap> {
+        None
+    }
     fn take_embedder_frontend(&mut self) -> Option<super::frontend_bindings::EmbedderFrontend> {
         None
     }
@@ -780,7 +783,12 @@ pub struct NativeAttachHost {
     client_label: Option<String>,
     embedder_frontend: Option<super::frontend_bindings::EmbedderFrontend>,
     reconnect: Option<super::reconnect::AttachReconnect>,
+    presentation_events_tap: Option<PresentationEventsTap>,
 }
+
+/// Receives an attachment's presentation event bus once it exists.
+pub type PresentationEventsTap = Box<dyn FnOnce(Arc<bmux_plugin::EventBus>) + Send>;
+
 impl NativeAttachHost {
     /// Install bounded activation-owned prompt/action receivers before running.
     pub fn set_frontend_bindings(&mut self, bindings: super::frontend_bindings::FrontendBindings) {
@@ -819,6 +827,16 @@ impl NativeAttachHost {
     /// attachment ended. Call before starting attach.
     pub fn set_embedder_frontend(&mut self, frontend: super::frontend_bindings::EmbedderFrontend) {
         self.embedder_frontend = Some(frontend);
+    }
+
+    /// Hand `tap` this attachment's presentation event bus once it exists, so the
+    /// embedding application can follow the forwarded state its plugin companions
+    /// follow (this client's own tab view, for one). Call before starting attach.
+    pub fn set_presentation_events_tap(
+        &mut self,
+        tap: impl FnOnce(Arc<bmux_plugin::EventBus>) + Send + 'static,
+    ) {
+        self.presentation_events_tap = Some(Box::new(tap));
     }
 
     /// Reconnect a lost attachment with clients from `connect`, the way the
@@ -922,6 +940,7 @@ impl NativeAttachHost {
                 client_label: None,
                 embedder_frontend: None,
                 reconnect: None,
+                presentation_events_tap: None,
             },
         ))
     }
@@ -938,6 +957,9 @@ impl AttachHost for NativeAttachHost {
     }
     fn take_embedder_frontend(&mut self) -> Option<super::frontend_bindings::EmbedderFrontend> {
         self.embedder_frontend.take()
+    }
+    fn take_presentation_events_tap(&mut self) -> Option<PresentationEventsTap> {
+        self.presentation_events_tap.take()
     }
     fn attachment_committed(&mut self) {
         if let Some(callback) = self.attach_committed.take() {
@@ -6890,6 +6912,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             context_id: view_state.attached_context_id,
         },
     );
+    if let Some(tap) = terminal.take_presentation_events_tap() {
+        tap(view_state.presentation_events.clone());
+    }
     // What plugins post for this terminal, and which panes' bells reach it.
     let attach_alerts = bmux_plugin::attach_alerts(&attach_states);
     view_state.attach_alerts = Some(attach_alerts.clone());
@@ -14586,6 +14611,7 @@ pub fn effective_attach_keybindings_from(
     entries
 }
 
+#[cfg(any(test, feature = "bundled-plugin-playbook"))] // The playbook simulator's.
 pub fn build_attach_help_lines(config: &BmuxConfig) -> Vec<String> {
     build_attach_help_lines_from(config, &filtered_attach_keybindings(config))
 }
@@ -18394,6 +18420,7 @@ const fn mouse_button_name(button: MouseButton) -> &'static str {
 
 /// The key name a plugin UI receives for `key` (a key event of the terminal
 /// library), as [`attach_input_key_name`] names terminal key events.
+#[cfg(any(test, feature = "bundled-plugin-playbook"))] // The playbook simulator's.
 pub fn help_key_name(key: &KeyEvent) -> Option<String> {
     if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
         return None;
@@ -22998,7 +23025,12 @@ mod tests {
                 // the last step), then the frame. Nothing else marks the
                 // frame dirty: the row's own change must.
                 let now = if step == 2 { start + ttl } else { start };
-                publish_attach_local_rows(state, TerminalGeometry { cols: 80, rows: 24 }, None, now);
+                publish_attach_local_rows(
+                    state,
+                    TerminalGeometry { cols: 80, rows: 24 },
+                    None,
+                    now,
+                );
                 assert_eq!(state.transient_status.as_deref(), status);
                 let mut bytes = Vec::new();
                 render_attach_frame_to_writer(
