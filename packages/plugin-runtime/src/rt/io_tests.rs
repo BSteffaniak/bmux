@@ -4,7 +4,7 @@
 use super::guest::Client;
 use super::host::PlugRtHost;
 use super::io::{HostIo, HostIoSet};
-use super::net::{TcpListener, TcpStream};
+use super::net::{TcpListener, TcpStream, UdpSocket};
 use super::process::{Command, HostIoRoute, Stdio};
 use crate::background::BackgroundTasks;
 use std::{
@@ -240,6 +240,79 @@ async fn unix_sockets_round_trip_bundled_and_through_the_boundary() {
     exchange(listener, route.unix_connect(&path), &path).await;
     host.unbind_scope(45);
     std::fs::remove_file(&path).unwrap();
+}
+
+/// A bound socket echoes what a connected one sends, both ways at once:
+/// datagrams keep their boundaries, and each side reports its addresses.
+async fn udp_echo(
+    server: UdpSocket,
+    connect: impl std::future::Future<Output = io::Result<UdpSocket>>,
+) {
+    let address = server.local_addr().unwrap();
+    let echo = switchy_async::task::spawn(async move {
+        let mut buffer = vec![0; 70_000];
+        for _ in 0..3 {
+            let (length, peer) = server.recv_from(&mut buffer).await.unwrap();
+            server.send_to(&buffer[..length], peer).await.unwrap();
+        }
+        server
+    });
+    let client = connect.await.unwrap();
+    assert_eq!(client.peer_addr().unwrap(), address);
+    // macOS sends at most 9216 bytes per datagram by default.
+    let large = vec![9_u8; 9_000];
+    for datagram in [&b"one"[..], b"two", &large] {
+        client.send(datagram).await.unwrap();
+    }
+    let mut buffer = vec![0; 70_000];
+    for datagram in [&b"one"[..], b"two", &large] {
+        let length = client.recv(&mut buffer).await.unwrap();
+        assert_eq!(&buffer[..length], datagram);
+    }
+    // A short buffer takes the start of a datagram.
+    let server = echo.await.unwrap();
+    server
+        .send_to(b"truncated", client.local_addr().unwrap())
+        .await
+        .unwrap();
+    let mut short = [0; 5];
+    assert_eq!(client.recv(&mut short).await.unwrap(), 5);
+    assert_eq!(&short, b"trunc");
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn udp_sockets_exchange_datagrams_bundled_and_through_the_boundary() {
+    let refused = UdpSocket::bind("127.0.0.1:0").await.unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+    let tasks = BackgroundTasks::new().with_host_io(all());
+    {
+        let _scope = tasks.enter();
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = server.local_addr().unwrap();
+        udp_echo(server, UdpSocket::connect(address)).await;
+    }
+
+    let (host, client) = dynamic(false);
+    host.bind_scope(47, BackgroundTasks::new().with_host_io(all()));
+    let route = client.host_io(47);
+    let server = route.udp_bind("127.0.0.1:0").await.unwrap();
+    let address = server.local_addr().unwrap();
+    udp_echo(server, route.udp_connect(address)).await;
+    host.unbind_scope(47);
+
+    let (host, client) = dynamic(true);
+    host.bind_scope(
+        49,
+        BackgroundTasks::new().with_host_io([HostIo::TcpConnect].iter().collect()),
+    );
+    let denied = client
+        .host_io(49)
+        .udp_bind("127.0.0.1:0")
+        .await
+        .unwrap_err();
+    assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+    assert!(denied.to_string().contains("udp"), "{denied}");
+    host.unbind_scope(49);
 }
 
 /// Spawn, pipe, wait, try_wait, kill and capture output, either through the

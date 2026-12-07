@@ -14188,7 +14188,7 @@ Commands:
   expose    Name a port on this machine so it is reachable by name
   unexpose  Stop reaching a port named with expose
   open      Open an app in this machine's browser
-  forward   Reach an app over any TCP protocol on a local port
+  forward   Reach an app over any TCP protocol, or UDP, on a local port
   trust     Trust the gateway's HTTPS certificates on this machine
   share     Share an app through a public link
   unshare   Stop an app's public link
@@ -14214,7 +14214,7 @@ Commands:
   expose    Name a port on this machine so it is reachable by name
   unexpose  Stop reaching a port named with expose
   open      Open an app in this machine's browser
-  forward   Reach an app over any TCP protocol on a local port
+  forward   Reach an app over any TCP protocol, or UDP, on a local port
   trust     Trust the gateway's HTTPS certificates on this machine
   share     Share an app through a public link
   unshare   Stop an app's public link
@@ -14240,7 +14240,7 @@ Commands:
   expose    Name a port on this machine so it is reachable by name
   unexpose  Stop reaching a port named with expose
   open      Open an app in this machine's browser
-  forward   Reach an app over any TCP protocol on a local port
+  forward   Reach an app over any TCP protocol, or UDP, on a local port
   trust     Trust the gateway's HTTPS certificates on this machine
   share     Share an app through a public link
   unshare   Stop an app's public link
@@ -14452,7 +14452,7 @@ Options:
 
 $ bmux ports forward --help
 exit 0 stdout
-Reach an app over any TCP protocol on a local port
+Reach an app over any TCP protocol, or UDP, on a local port
 
 Usage: bmux ports forward [OPTIONS] <NAME[.WORKSPACE][.HOST]>
 
@@ -14463,13 +14463,14 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
   -l, --listen <PORT>               The local port to listen on (default: any free one)
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --udp                         Relay UDP datagrams to an app exposed with --udp
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux ports forward -h
 exit 0 stdout
-Reach an app over any TCP protocol on a local port
+Reach an app over any TCP protocol, or UDP, on a local port
 
 Usage: bmux ports forward [OPTIONS] <NAME[.WORKSPACE][.HOST]>
 
@@ -14480,13 +14481,14 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
   -l, --listen <PORT>               The local port to listen on (default: any free one)
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --udp                         Relay UDP datagrams to an app exposed with --udp
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux help ports forward
 exit 0 stdout
-Reach an app over any TCP protocol on a local port
+Reach an app over any TCP protocol, or UDP, on a local port
 
 Usage: bmux ports forward [OPTIONS] <NAME[.WORKSPACE][.HOST]>
 
@@ -14497,6 +14499,7 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
   -l, --listen <PORT>               The local port to listen on (default: any free one)
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --udp                         Relay UDP datagrams to an app exposed with --udp
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help

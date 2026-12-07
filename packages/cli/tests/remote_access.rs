@@ -1058,6 +1058,65 @@ fn gate11_apps_on_a_paired_host_are_reached_through_the_gateway() {
     let _ = forward.kill();
     let _ = forward.wait();
     assert!(raw.ends_with("hello from node a"), "{raw}");
+
+    // UDP: an app exposed with --udp on node A, forwarded with --udp from
+    // node B; each datagram keeps its boundary and the reply comes back.
+    let udp_app = serve_udp_reversed();
+    node_a.ok(
+        &[
+            "ports",
+            "expose",
+            &udp_app.to_string(),
+            "--name",
+            "dns",
+            "--udp",
+        ],
+        "expose the UDP app on node a",
+    );
+    let mut forward = node_b
+        .command(&["ports", "forward", "dns.node-a", "--udp"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start bmux ports forward --udp");
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(forward.stdout.take().expect("forward stdout")),
+        &mut line,
+    )
+    .expect("forward prints its port");
+    let address = line
+        .split_whitespace()
+        .find_map(|word| word.parse::<std::net::SocketAddr>().ok())
+        .unwrap_or_else(|| panic!("no address in {line:?}"));
+    let client = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind a UDP client");
+    client.set_read_timeout(Some(STEP)).expect("read timeout");
+    let mut replies = Vec::new();
+    for datagram in [&b"abc"[..], b"hello"] {
+        client.send_to(datagram, address).expect("send a datagram");
+        let mut buffer = [0; 64];
+        let (length, _) = client.recv_from(&mut buffer).expect("a reply");
+        replies.push(buffer[..length].to_vec());
+    }
+    let _ = forward.kill();
+    let _ = forward.wait();
+    assert_eq!(replies, [b"cba".to_vec(), b"olleh".to_vec()]);
+}
+
+/// A UDP service on loopback answering each datagram with it, reversed.
+#[cfg(feature = "bundled-plugin-ports")]
+fn serve_udp_reversed() -> u16 {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind the UDP app");
+    let port = socket.local_addr().expect("UDP app address").port();
+    std::thread::spawn(move || {
+        let mut buffer = [0; 2048];
+        while let Ok((length, peer)) = socket.recv_from(&mut buffer) {
+            let mut reply = buffer[..length].to_vec();
+            reply.reverse();
+            let _ = socket.send_to(&reply, peer);
+        }
+    });
+    port
 }
 
 // ---------------------------------------------------------------------------------------

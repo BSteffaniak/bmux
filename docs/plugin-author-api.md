@@ -414,12 +414,12 @@ Plugins never build a runtime or reach Tokio's runtime-bound APIs
 (`bmux_plugin_sdk::rt`), one API
 in both packaging modes:
 
-| Module           | Types                                                                                                                                                                                                                                                                                                                | Capability                    |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| `rt::net`        | `TcpStream::connect`, `TcpListener::bind`/`accept`/`poll_accept`, `local_addr`, `peer_addr`                                                                                                                                                                                                                          | `tcp-connect`, `tcp-listen`   |
-| `rt::net` (Unix) | `UnixStream::connect`, `UnixListener::bind`/`accept`, paths as `Option<PathBuf>`, `UnixStream::peer_uid`                                                                                                                                                                                                             | `unix-connect`, `unix-listen` |
-| `rt::process`    | `Command` (`args`, `env*`, `current_dir`, `stdin`/`stdout`/`stderr`, `kill_on_drop`, `spawn`, `output`, `status`, `get_program`/`get_args`/`get_envs`), `Child` (`stdin`/`stdout`/`stderr` fields, `id`, `wait`, `try_wait`, `start_kill`, `kill`, `wait_with_output`), `Stdio` (`inherit`, `piped`, `null`, `file`) | `process`                     |
-| `rt::signal`     | `Signal::new(SignalKind)`, `recv`/`poll_recv`, `ctrl_c()` (interrupt, terminate, hangup, Unix suspend, Windows logoff and shutdown)                                                                                                                                                                                  | `signal`                      |
+| Module           | Types                                                                                                                                                                                                                                                                                                                | Capability                         |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| `rt::net`        | `TcpStream::connect`, `TcpListener::bind`/`accept`/`poll_accept`, `UdpSocket::bind`/`connect` (`send`/`recv`, `send_to`/`recv_from`), `local_addr`, `peer_addr`                                                                                                                                                      | `tcp-connect`, `tcp-listen`, `udp` |
+| `rt::net` (Unix) | `UnixStream::connect`, `UnixListener::bind`/`accept`, paths as `Option<PathBuf>`, `UnixStream::peer_uid`                                                                                                                                                                                                             | `unix-connect`, `unix-listen`      |
+| `rt::process`    | `Command` (`args`, `env*`, `current_dir`, `stdin`/`stdout`/`stderr`, `kill_on_drop`, `spawn`, `output`, `status`, `get_program`/`get_args`/`get_envs`), `Child` (`stdin`/`stdout`/`stderr` fields, `id`, `wait`, `try_wait`, `start_kill`, `kill`, `wait_with_output`), `Stdio` (`inherit`, `piped`, `null`, `file`) | `process`                          |
+| `rt::signal`     | `Signal::new(SignalKind)`, `recv`/`poll_recv`, `ctrl_c()` (interrupt, terminate, hangup, Unix suspend, Windows logoff and shutdown)                                                                                                                                                                                  | `signal`                           |
 
 Streams and pipes implement Tokio's runtime-agnostic `AsyncRead` and
 `AsyncWrite`, so `tokio::io::{split, copy, AsyncReadExt, AsyncWriteExt}`,
@@ -457,9 +457,10 @@ to their listener's or child's grant.
   belong to the instance scope and close when it is unbound (a
   `kill_on_drop` child is then killed).
 
-`Child::wait` closes stdin first, as Tokio does. UDP is not proxied: no BMUX
-plugin opens UDP sockets itself (Iroh owns its own sockets and runtime, see
-Known gaps). Windows named pipes are not proxied either.
+`Child::wait` closes stdin first, as Tokio does. `UdpSocket` is proxied for
+datagrams a plugin relays itself (forwarded UDP apps); Iroh still owns its
+own sockets and runtime (see Known gaps). Windows named pipes are not
+proxied.
 
 ### Libraries linked into plugins
 

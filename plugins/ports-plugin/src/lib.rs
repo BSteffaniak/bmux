@@ -353,6 +353,7 @@ impl Plugin for PortsPlugin {
             .commands::<dyn declaration::Commands>()
             .host_io(HostIo::TcpListen)
             .host_io(HostIo::TcpConnect)
+            .host_io(HostIo::Udp)
             .host_io(HostIo::Process);
     }
 

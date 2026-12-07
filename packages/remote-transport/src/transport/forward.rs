@@ -264,7 +264,7 @@ async fn serve_stream(
     };
     let address = match resolve(target).await {
         Ok(Target::Tcp(address)) => address,
-        Ok(Target::Udp(address)) => return serve_datagrams(send, address).await,
+        Ok(Target::Udp(address)) => return serve_datagrams(send, recv, address).await,
         Err(refusal) => return refuse(&mut send, &refusal).await,
     };
     let service = match rt::time::timeout(CONNECT_TIMEOUT, rt::net::TcpStream::connect(address))
@@ -304,17 +304,67 @@ async fn join(
     switchy_async::try_join!(inbound, outbound).map(|_| ())
 }
 
-/// Join a stream to the UDP service at `address`.
-///
-/// Plugins have no UDP sockets on the host runtime yet (plug-rt), so for
-/// now a UDP target is refused as unavailable. The protocol is fixed
-/// ([`OPEN_DATAGRAMS`], [`encode_datagram`]), so devices already understand
-/// the answer a host that can relay UDP will give.
-async fn serve_datagrams(mut send: quic::SendStream, address: SocketAddr) -> Result<()> {
-    let reason = Refusal::Unavailable(format!(
-        "{address} is a UDP service, and this host can't relay UDP yet"
-    ));
-    refuse(&mut send, &reason).await
+/// Join a stream to the UDP service at `address`: datagrams the device
+/// sends go to the service from a socket bound for this stream alone, and
+/// what the service sends back to that socket comes back on the stream.
+/// The device finishing the stream ends it.
+async fn serve_datagrams(
+    mut send: quic::SendStream,
+    mut recv: quic::RecvStream,
+    address: SocketAddr,
+) -> Result<()> {
+    let socket = match rt::net::UdpSocket::connect(address).await {
+        Ok(socket) => socket,
+        Err(error) => {
+            let reason = Refusal::Unavailable(format!("can't send to it ({error})"));
+            return refuse(&mut send, &reason).await;
+        }
+    };
+    send.write_all(&[OPEN_DATAGRAMS]).await?;
+    let inbound = async {
+        while let Some(datagram) = read_datagram(&mut recv).await? {
+            // A datagram the service can't take now is lost, as UDP's are.
+            if let Err(error) = socket.send(&datagram).await
+                && !transient(&error)
+            {
+                return Err(error);
+            }
+        }
+        Ok(())
+    };
+    let outbound = async {
+        let mut buffer = vec![0; MAX_DATAGRAM];
+        loop {
+            let length = match socket.recv(&mut buffer).await {
+                Ok(length) => length,
+                Err(error) if transient(&error) => continue,
+                Err(error) => return Err(error),
+            };
+            let frame = encode_datagram(&buffer[..length]).expect("a UDP datagram fits a frame");
+            send.write_all(&frame).await?;
+        }
+    };
+    // The service never ends the exchange; the device does, or a failure.
+    let ended: std::io::Result<()> = switchy_async::select! {
+        ended = inbound => ended,
+        ended = outbound => ended,
+    };
+    ended.context("forwarded datagrams")?;
+    send.finish()?;
+    Ok(())
+}
+
+/// Whether a UDP send or receive failure is one datagram's, not the
+/// socket's: a connected socket reports the service refusing a datagram
+/// (nothing listening yet, or a restart) on its next call.
+fn transient(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::Interrupted
+    )
 }
 
 async fn read_request(recv: &mut quic::RecvStream) -> Result<String> {
@@ -437,10 +487,12 @@ mod tests {
     use crate::transport::manager::{ClientTransport, ConnectionManager, HostRoute};
     use crate::trust::{DeviceState, Role};
 
-    /// `echo` reaches a TCP echo service, `secret` is forbidden, `down` is a
-    /// port nothing listens on, and anything else does not exist.
+    /// `echo` reaches a TCP echo service, `udp-echo` a UDP one, `secret` is
+    /// forbidden, `down` is a port nothing listens on, and anything else
+    /// does not exist.
     struct Fixed {
         echo: SocketAddr,
+        udp_echo: SocketAddr,
         down: SocketAddr,
     }
 
@@ -449,6 +501,7 @@ mod tests {
             Box::pin(async move {
                 match target {
                     "echo" => Ok(Target::Tcp(self.echo)),
+                    "udp-echo" => Ok(Target::Udp(self.udp_echo)),
                     "down" => Ok(Target::Tcp(self.down)),
                     "secret" => Err(Refusal::Forbidden),
                     _ => Err(Refusal::NotFound),
@@ -467,6 +520,21 @@ mod tests {
                     let _ = tokio::io::copy(&mut read, &mut write).await;
                     let _ = write.shutdown().await;
                 });
+            }
+        });
+        address
+    }
+
+    /// A UDP service answering each datagram with it, reversed.
+    async fn udp_echo_service() -> SocketAddr {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0; MAX_DATAGRAM];
+            while let Ok((length, peer)) = socket.recv_from(&mut buffer).await {
+                let mut reply = buffer[..length].to_vec();
+                reply.reverse();
+                let _ = socket.send_to(&reply, peer).await;
             }
         });
         address
@@ -499,6 +567,7 @@ mod tests {
         };
         let resolver: Arc<dyn Resolver> = Arc::new(Fixed {
             echo: echo_service().await,
+            udp_echo: udp_echo_service().await,
             down: closed_port().await,
         });
         let streams = Arc::new(switchy_async::sync::Semaphore::new(permits));
@@ -567,6 +636,40 @@ mod tests {
                 assert_eq!(echoed, message);
             }
             assert_eq!(manager.live_connections().await, 1);
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_udp_target_carries_datagrams_with_their_boundaries() {
+        crate::host_scope(async move {
+            let (secret, manager) = manager();
+            let route = host(secret.public(), 8).await;
+            let forwarded = manager
+                .open_forward(&route, "udp-echo", TIMEOUT)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(forwarded.datagrams);
+            let mut stream = forwarded.stream;
+            // Two datagrams written at once arrive as two, each answered.
+            let mut frames = encode_datagram(b"abc").unwrap();
+            frames.extend(encode_datagram(b"hello").unwrap());
+            stream.write_all(&frames).await.unwrap();
+            for expected in [&b"cba"[..], b"olleh"] {
+                let reply = rt::time::timeout(TIMEOUT, read_datagram(&mut stream))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(reply.as_deref(), Some(expected));
+            }
+            // Finishing our side ends the exchange; the host finishes its own.
+            stream.shutdown().await.unwrap();
+            let end = rt::time::timeout(TIMEOUT, read_datagram(&mut stream))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(end, None);
         })
         .await;
     }

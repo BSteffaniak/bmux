@@ -13,6 +13,7 @@ use super::abi::{
 };
 use super::host::{PlugRtHost, host_ref, lock};
 use super::io::{ObjectInfo, OpenRequest, SpawnRequest, denied, write_error};
+use super::net;
 use super::signal::NativeSignal;
 use super::waker;
 use std::{
@@ -77,6 +78,48 @@ enum Stream {
     QuicRecv(iroh::endpoint::RecvStream),
     /// Each delivery reads as one byte; end of stream once closed.
     Signal(NativeSignal),
+    /// A connected socket: each read is one datagram, each write sends one.
+    Udp(switchy_async::net::UdpSocket),
+    /// A bound socket: each datagram read or written carries its peer in a
+    /// [`net::PEER_HEADER`] ahead of it.
+    UdpBound(Box<UdpBound>),
+}
+
+struct UdpBound {
+    socket: switchy_async::net::UdpSocket,
+    /// Where a datagram lands before its header is put in front.
+    scratch: Vec<u8>,
+}
+
+impl UdpBound {
+    fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let mut scratch = ReadBuf::new(&mut self.scratch);
+        let peer = match self.socket.poll_recv_from(cx, &mut scratch) {
+            Poll::Ready(Ok(peer)) => peer,
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Pending => return Poll::Pending,
+        };
+        let payload = scratch.filled();
+        if buf.remaining() < net::PEER_HEADER + payload.len() {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the read buffer is too small for a datagram and its peer",
+            )));
+        }
+        let mut header = [0; net::PEER_HEADER];
+        net::put_peer(&mut header, peer);
+        buf.put_slice(&header);
+        buf.put_slice(payload);
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_write(&self, cx: &mut Context<'_>, frame: &[u8]) -> Poll<io::Result<usize>> {
+        let peer = net::peer_of(frame)?;
+        let payload = frame.get(net::PEER_HEADER..).unwrap_or_default();
+        self.socket
+            .poll_send_to(cx, payload, peer)
+            .map_ok(|_| frame.len())
+    }
 }
 
 fn unsupported(what: &str) -> io::Error {
@@ -109,6 +152,8 @@ impl Stream {
                 Poll::Pending => Poll::Pending,
             },
             Self::Stdin(_) => Poll::Ready(Err(unsupported("reading"))),
+            Self::Udp(socket) => socket.poll_recv(cx, buf),
+            Self::UdpBound(socket) => socket.poll_read(cx, buf),
         }
     }
     fn poll_write(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
@@ -117,6 +162,8 @@ impl Stream {
             #[cfg(unix)]
             Self::Unix(stream) => Pin::new(stream).poll_write(cx, data),
             Self::Stdin(pipe) => Pin::new(pipe).poll_write(cx, data),
+            Self::Udp(socket) => socket.poll_send(cx, data),
+            Self::UdpBound(socket) => socket.poll_write(cx, data),
             #[cfg(bmux_quic_local)]
             Self::QuicSend(stream) => AsyncWrite::poll_write(Pin::new(stream), cx, data),
             #[cfg(bmux_quic_local)]
@@ -132,6 +179,8 @@ impl Stream {
             #[cfg(unix)]
             Self::Unix(stream) => Pin::new(stream).poll_flush(cx),
             Self::Stdin(pipe) => Pin::new(pipe).poll_flush(cx),
+            // Datagrams leave as they are written.
+            Self::Udp(_) | Self::UdpBound(_) => Poll::Ready(Ok(())),
             #[cfg(bmux_quic_local)]
             Self::QuicSend(stream) => Pin::new(stream).poll_flush(cx),
             #[cfg(bmux_quic_local)]
@@ -147,6 +196,7 @@ impl Stream {
             #[cfg(unix)]
             Self::Unix(stream) => Pin::new(stream).poll_shutdown(cx),
             Self::Stdin(pipe) => Pin::new(pipe).poll_shutdown(cx),
+            Self::Udp(_) | Self::UdpBound(_) => Poll::Ready(Ok(())),
             #[cfg(bmux_quic_local)]
             Self::QuicSend(stream) => Pin::new(stream).poll_shutdown(cx),
             #[cfg(bmux_quic_local)]
@@ -187,6 +237,15 @@ impl Object {
                 local_path: stream.local_addr().ok().as_ref().and_then(unix_path),
                 peer_path: stream.peer_addr().ok().as_ref().and_then(unix_path),
                 peer_uid: stream.peer_cred().ok().map(|credentials| credentials.uid()),
+                ..ObjectInfo::default()
+            },
+            Self::Stream(Stream::Udp(socket)) => ObjectInfo {
+                local: text(socket.local_addr()),
+                peer: text(socket.peer_addr()),
+                ..ObjectInfo::default()
+            },
+            Self::Stream(Stream::UdpBound(socket)) => ObjectInfo {
+                local: text(socket.socket.local_addr()),
                 ..ObjectInfo::default()
             },
             Self::Stream(_) => ObjectInfo::default(),
@@ -307,6 +366,24 @@ impl PlugRtHost {
                     switchy_async::net::TcpListener::bind(addr.as_str())
                         .await
                         .map(Object::TcpListener)
+                });
+                Ok((self.insert_io(scope, State::Opening(opening)), false))
+            }
+            OpenRequest::UdpBind { addr } => {
+                let opening: Opening = Box::pin(async move {
+                    let socket = switchy_async::net::UdpSocket::bind(addr.as_str()).await?;
+                    Ok(Object::Stream(Stream::UdpBound(Box::new(UdpBound {
+                        socket,
+                        scratch: vec![0; 65_535],
+                    }))))
+                });
+                Ok((self.insert_io(scope, State::Opening(opening)), false))
+            }
+            OpenRequest::UdpConnect { addr } => {
+                let opening: Opening = Box::pin(async move {
+                    net::connect_native(addr)
+                        .await
+                        .map(|socket| Object::Stream(Stream::Udp(socket)))
                 });
                 Ok((self.insert_io(scope, State::Opening(opening)), false))
             }

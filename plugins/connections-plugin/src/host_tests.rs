@@ -20,8 +20,11 @@ type Accepted = (ErasedIpcStream, Arc<StreamAdmissionBinding>);
 /// The host IO a host process grants its own dialing; this test is the host.
 fn host_grant() -> bmux_plugin_runtime::background::BackgroundTasks {
     use bmux_plugin_runtime::rt::io::HostIo;
-    bmux_plugin_runtime::background::BackgroundTasks::new()
-        .with_host_io([HostIo::Quic, HostIo::TcpConnect].iter().collect())
+    bmux_plugin_runtime::background::BackgroundTasks::new().with_host_io(
+        [HostIo::Quic, HostIo::TcpConnect, HostIo::Udp]
+            .iter()
+            .collect(),
+    )
 }
 
 fn host_scope<F: std::future::Future>(future: F) -> impl std::future::Future<Output = F::Output> {
@@ -882,16 +885,14 @@ async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
         assert_eq!(&echoed, b"pong");
         drop(local);
         relay.await.unwrap();
-        // A UDP target is refused, with why, until plug-rt relays UDP.
+        // A UDP target opens a datagram stream.
         let udp = manager
             .open_forward(&route, "udp-echo", Duration::from_secs(10))
             .await
             .unwrap()
-            .err();
-        assert!(
-            matches!(&udp, Some(Refusal::Unavailable(reason)) if reason.contains("UDP")),
-            "{udp:?}"
-        );
+            .unwrap();
+        assert!(udp.datagrams);
+        drop(udp);
         // Forwarded streams never reach the server.
         assert!(fixture.accepted.try_recv().is_err());
 

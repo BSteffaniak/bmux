@@ -188,9 +188,10 @@ impl Plugin for ConnectionsInstance {
     fn declare(d: &mut Declarations<Self>) {
         d.require::<declaration::requires::forward_targets::v1::Client>()
             .require::<declaration::requires::share_targets::v1::Client>();
-        // Remote access: QUIC endpoints, and TCP to forwarded streams' targets.
+        // Remote access: QUIC endpoints, and TCP and UDP to forwarded streams' targets.
         d.host_io(bmux_plugin_sdk::rt::io::HostIo::Quic)
             .host_io(bmux_plugin_sdk::rt::io::HostIo::TcpConnect)
+            .host_io(bmux_plugin_sdk::rt::io::HostIo::Udp)
             // Forward tunnels offer a loopback port.
             .host_io(bmux_plugin_sdk::rt::io::HostIo::TcpListen);
         d.provide::<dyn connections_commands::v1::ConnectionsCommands>()

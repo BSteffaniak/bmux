@@ -495,6 +495,22 @@ impl HostIoRoute {
         super::net::TcpListener::bind_via(self.0, &addr.host_addr()).await
     }
     /// # Errors
+    /// As [`super::net::UdpSocket::bind`].
+    pub async fn udp_bind(
+        self,
+        addr: impl super::net::HostAddr,
+    ) -> io::Result<super::net::UdpSocket> {
+        super::net::UdpSocket::bind_via(self.0, addr.host_addr()).await
+    }
+    /// # Errors
+    /// As [`super::net::UdpSocket::connect`].
+    pub async fn udp_connect(
+        self,
+        addr: std::net::SocketAddr,
+    ) -> io::Result<super::net::UdpSocket> {
+        super::net::UdpSocket::connect_via(self.0, addr).await
+    }
+    /// # Errors
     /// As [`super::net::UnixStream::connect`].
     #[cfg(unix)]
     pub async fn unix_connect(self, path: impl AsRef<Path>) -> io::Result<super::net::UnixStream> {

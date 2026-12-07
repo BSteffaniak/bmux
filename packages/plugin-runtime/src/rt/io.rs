@@ -12,7 +12,7 @@
 use super::abi::{RT_IO_ERROR_MESSAGE, RtIoError};
 use super::quic_wire::{BindConfig, TransportLimits, WireAddr};
 use serde::{Deserialize, Serialize};
-use std::{ffi::OsString, io};
+use std::{ffi::OsString, io, net::SocketAddr};
 
 /// One kind of host IO a plugin may declare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -34,9 +34,11 @@ pub enum HostIo {
     /// Process signals and console control events delivered to the host
     /// process ([`super::signal::Signal`], [`super::signal::ctrl_c`]).
     Signal,
+    /// UDP sockets, bound or connected ([`super::net::UdpSocket`]).
+    Udp,
 }
 impl HostIo {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::TcpConnect,
         Self::TcpListen,
         Self::UnixConnect,
@@ -44,6 +46,7 @@ impl HostIo {
         Self::Process,
         Self::Quic,
         Self::Signal,
+        Self::Udp,
     ];
     const fn bit(self) -> u32 {
         1 << (self as u32)
@@ -58,6 +61,7 @@ impl HostIo {
             Self::Process => "process",
             Self::Quic => "quic",
             Self::Signal => "signal",
+            Self::Udp => "udp",
         }
     }
 }
@@ -180,6 +184,14 @@ pub(crate) enum OpenRequest {
     UnixBind {
         path: OsString,
     },
+    /// A socket bound to `addr`, receiving from and sending to anyone.
+    UdpBind {
+        addr: String,
+    },
+    /// A socket on an ephemeral port, connected to `addr`.
+    UdpConnect {
+        addr: SocketAddr,
+    },
     Spawn(SpawnRequest),
     // QUIC (see `quic_wire`). Every id names an object of the opening scope.
     QuicBind(BindConfig),
@@ -247,6 +259,7 @@ impl OpenRequest {
             Self::TcpBind { .. } => HostIo::TcpListen,
             Self::UnixConnect { .. } => HostIo::UnixConnect,
             Self::UnixBind { .. } => HostIo::UnixListen,
+            Self::UdpBind { .. } | Self::UdpConnect { .. } => HostIo::Udp,
             Self::Spawn(_) => HostIo::Process,
             Self::QuicBind(_)
             | Self::QuicAccept { .. }

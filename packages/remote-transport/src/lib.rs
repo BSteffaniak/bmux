@@ -41,6 +41,10 @@ pub(crate) fn host_scope<F: std::future::Future>(
 ) -> impl std::future::Future<Output = F::Output> {
     use bmux_plugin_runtime::rt::io::HostIo;
     bmux_plugin_runtime::background::BackgroundTasks::new()
-        .with_host_io([HostIo::Quic, HostIo::TcpConnect].iter().collect())
+        .with_host_io(
+            [HostIo::Quic, HostIo::TcpConnect, HostIo::Udp]
+                .iter()
+                .collect(),
+        )
         .scoped(future)
 }

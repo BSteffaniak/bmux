@@ -225,13 +225,14 @@ cli-command open "Open an app in this machine's browser" {
     positional 0 name: string required value-name "NAME" summary "The app's name";
 }
 
-cli-command forward "Reach an app over any TCP protocol on a local port" {
+cli-command forward "Reach an app over any TCP protocol, or UDP, on a local port" {
     path ports forward;
     execution caller-process;
     positional 0 target: string required value-name "NAME[.WORKSPACE][.HOST]"
         summary "The app, here or on a saved host (db, db.work, db.desk, db.work.desk)";
     option listen: integer short "l" value-name "PORT"
         summary "The local port to listen on (default: any free one)";
+    option udp: boolean summary "Relay UDP datagrams to an app exposed with --udp";
 }
 
 cli-command trust "Trust the gateway's HTTPS certificates on this machine" {

@@ -1,4 +1,4 @@
-//! TCP and Unix-domain sockets on the host runtime, the same API in both
+//! TCP, UDP and Unix-domain sockets on the host runtime, the same API in both
 //! packaging modes.
 //!
 //! Bundled builds wrap Tokio's sockets directly (no copy, no indirection
@@ -391,6 +391,208 @@ impl TcpListener {
             Listener::Remote(object) => parse_addr(object.info()?.local),
         }
     }
+}
+
+// ---- UDP --------------------------------------------------------------------
+
+/// Bytes ahead of each datagram an unconnected host socket reads or writes:
+/// the peer's address as text, its length first, then padding. Connected
+/// sockets carry bare datagrams.
+pub(crate) const PEER_HEADER: usize = 64;
+
+/// Write `peer` into the first [`PEER_HEADER`] bytes of `frame`.
+pub(crate) fn put_peer(frame: &mut [u8], peer: SocketAddr) {
+    let text = peer.to_string();
+    let length = text.len().min(PEER_HEADER - 1);
+    frame[0] = u8::try_from(length).unwrap_or(0);
+    frame[1..=length].copy_from_slice(&text.as_bytes()[..length]);
+    frame[length + 1..PEER_HEADER].fill(0);
+}
+
+/// The peer a frame's [`PEER_HEADER`] names.
+pub(crate) fn peer_of(frame: &[u8]) -> io::Result<SocketAddr> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid datagram peer header");
+    let length = usize::from(*frame.first().ok_or_else(invalid)?);
+    let text = frame.get(1..=length).ok_or_else(invalid)?;
+    std::str::from_utf8(text)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .ok_or_else(invalid)
+}
+
+/// The largest datagram UDP carries.
+const MAX_DATAGRAM: usize = 65_535;
+
+enum Socket {
+    #[cfg(not(bmux_plugin_dylib))]
+    Local(switchy_async::net::UdpSocket),
+    Remote(RemoteObject),
+}
+
+/// A UDP socket: bound ([`Self::bind`]) to receive from and send to anyone,
+/// or connected ([`Self::connect`]) to exchange datagrams with one peer.
+///
+/// Every method takes `&self`, so one task can receive while another sends.
+pub struct UdpSocket {
+    inner: Socket,
+}
+impl fmt::Debug for UdpSocket {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("UdpSocket").finish_non_exhaustive()
+    }
+}
+
+impl UdpSocket {
+    /// Bind `addr` (resolved by the host). Needs [`super::io::HostIo::Udp`].
+    ///
+    /// # Errors
+    /// Undeclared use, resolution or bind failures.
+    pub async fn bind(addr: impl HostAddr) -> io::Result<Self> {
+        Self::bind_via(Route::current()?, addr.host_addr()).await
+    }
+
+    pub(crate) async fn bind_via(route: Route, addr: String) -> io::Result<Self> {
+        let inner = match route {
+            #[cfg(not(bmux_plugin_dylib))]
+            Route::Local => {
+                super::io::check_local(super::io::HostIo::Udp)?;
+                Socket::Local(switchy_async::net::UdpSocket::bind(addr.as_str()).await?)
+            }
+            Route::Remote { .. } => {
+                Socket::Remote(route.open(&OpenRequest::UdpBind { addr }).await?)
+            }
+        };
+        Ok(Self { inner })
+    }
+
+    /// A socket on an ephemeral port of `addr`'s family, connected to
+    /// `addr`: it sends there and receives only from there. Needs
+    /// [`super::io::HostIo::Udp`].
+    ///
+    /// # Errors
+    /// Undeclared use, bind or connect failures.
+    pub async fn connect(addr: SocketAddr) -> io::Result<Self> {
+        Self::connect_via(Route::current()?, addr).await
+    }
+
+    pub(crate) async fn connect_via(route: Route, addr: SocketAddr) -> io::Result<Self> {
+        let inner = match route {
+            #[cfg(not(bmux_plugin_dylib))]
+            Route::Local => {
+                super::io::check_local(super::io::HostIo::Udp)?;
+                Socket::Local(connect_native(addr).await?)
+            }
+            Route::Remote { .. } => {
+                Socket::Remote(route.open(&OpenRequest::UdpConnect { addr }).await?)
+            }
+        };
+        Ok(Self { inner })
+    }
+
+    /// Send `data` as one datagram to the connected peer.
+    ///
+    /// # Errors
+    /// The socket is not connected, or the send failed.
+    pub async fn send(&self, data: &[u8]) -> io::Result<usize> {
+        match &self.inner {
+            #[cfg(not(bmux_plugin_dylib))]
+            Socket::Local(socket) => socket.send(data).await,
+            Socket::Remote(object) => std::future::poll_fn(|cx| object.poll_write(cx, data)).await,
+        }
+    }
+
+    /// Receive one datagram from the connected peer into `buf`, returning its
+    /// length; a longer datagram is cut to `buf`.
+    ///
+    /// # Errors
+    /// The socket is not connected, or the receive failed.
+    pub async fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
+        match &self.inner {
+            #[cfg(not(bmux_plugin_dylib))]
+            Socket::Local(socket) => socket.recv(buf).await,
+            Socket::Remote(object) => {
+                let mut whole = vec![0; MAX_DATAGRAM];
+                let mut read = ReadBuf::new(&mut whole);
+                std::future::poll_fn(|cx| object.poll_read(cx, &mut read)).await?;
+                let length = read.filled().len().min(buf.len());
+                buf[..length].copy_from_slice(&read.filled()[..length]);
+                Ok(length)
+            }
+        }
+    }
+
+    /// Send `data` as one datagram to `target`.
+    ///
+    /// # Errors
+    /// The socket is connected, or the send failed.
+    pub async fn send_to(&self, data: &[u8], target: SocketAddr) -> io::Result<usize> {
+        match &self.inner {
+            #[cfg(not(bmux_plugin_dylib))]
+            Socket::Local(socket) => socket.send_to(data, target).await,
+            Socket::Remote(object) => {
+                let mut frame = vec![0; PEER_HEADER + data.len()];
+                put_peer(&mut frame, target);
+                frame[PEER_HEADER..].copy_from_slice(data);
+                std::future::poll_fn(|cx| object.poll_write(cx, &frame)).await?;
+                Ok(data.len())
+            }
+        }
+    }
+
+    /// Receive one datagram into `buf`, returning its length and sender; a
+    /// longer datagram is cut to `buf`.
+    ///
+    /// # Errors
+    /// The socket is connected, or the receive failed.
+    pub async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        match &self.inner {
+            #[cfg(not(bmux_plugin_dylib))]
+            Socket::Local(socket) => socket.recv_from(buf).await,
+            Socket::Remote(object) => {
+                let mut whole = vec![0; PEER_HEADER + MAX_DATAGRAM];
+                let mut read = ReadBuf::new(&mut whole);
+                std::future::poll_fn(|cx| object.poll_read(cx, &mut read)).await?;
+                let frame = read.filled();
+                let peer = peer_of(frame)?;
+                let payload = frame.get(PEER_HEADER..).unwrap_or_default();
+                let length = payload.len().min(buf.len());
+                buf[..length].copy_from_slice(&payload[..length]);
+                Ok((length, peer))
+            }
+        }
+    }
+
+    /// # Errors
+    /// The socket is closed.
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        match &self.inner {
+            #[cfg(not(bmux_plugin_dylib))]
+            Socket::Local(socket) => socket.local_addr(),
+            Socket::Remote(object) => parse_addr(object.info()?.local),
+        }
+    }
+
+    /// # Errors
+    /// The socket is closed or not connected.
+    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
+        match &self.inner {
+            #[cfg(not(bmux_plugin_dylib))]
+            Socket::Local(socket) => socket.peer_addr(),
+            Socket::Remote(object) => parse_addr(object.info()?.peer),
+        }
+    }
+}
+
+/// A native socket on an ephemeral port of `addr`'s family, connected to it.
+pub(crate) async fn connect_native(addr: SocketAddr) -> io::Result<switchy_async::net::UdpSocket> {
+    let any: IpAddr = if addr.is_ipv4() {
+        Ipv4Addr::UNSPECIFIED.into()
+    } else {
+        Ipv6Addr::UNSPECIFIED.into()
+    };
+    let socket = switchy_async::net::UdpSocket::bind(SocketAddr::new(any, 0)).await?;
+    socket.connect(addr).await?;
+    Ok(socket)
 }
 
 // ---- Unix domain -------------------------------------------------------------
