@@ -17,8 +17,8 @@ uniffi::setup_scaffolding!();
 
 mod native_view;
 pub use native_view::{
-    NativeKeyFfi, NativeModifiersFfi, NativePointerActionFfi, NativeTerminalViewFfi,
-    NativeViewSnapshotFfi, NativeViewStatusFfi,
+    NativeClipboardFfi, NativeKeyFfi, NativeModifiersFfi, NativePointerActionFfi,
+    NativeTerminalViewFfi, NativeViewSnapshotFfi, NativeViewStatusFfi,
 };
 
 #[derive(Debug, Error, uniffi::Error)]

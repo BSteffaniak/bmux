@@ -43,6 +43,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.bmux.android.terminal.AndroidClipboard
 import io.bmux.android.terminal.NativeTerminalScreen
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -357,7 +358,10 @@ private class MobileGateway(application: Application) {
 
     fun openNativeTerminal(host: String, session: String?): Result<NativeTerminalViewFfi> =
         runGatewayCall {
-            client().openNativeTerminal(host, session, NATIVE_FONT_SIZE).also { it.setLabel(deviceLabel()) }
+            client().openNativeTerminal(host, session, NATIVE_FONT_SIZE).also {
+                it.setLabel(deviceLabel())
+                it.setClipboard(AndroidClipboard(context))
+            }
         }
 
     fun startReconnectService(host: String, session: String?) {

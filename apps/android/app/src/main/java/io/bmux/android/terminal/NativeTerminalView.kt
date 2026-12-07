@@ -4,6 +4,7 @@ import android.content.Context
 import android.text.InputType
 import android.util.Log
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
@@ -52,6 +53,9 @@ class NativeTerminalView(
     /** Told whenever [sticky] changes (the extra-keys row shows it). */
     var onStickyChanged: (NativeModifiersFfi) -> Unit = {}
 
+    /** A long press started a selection: the finger's moves drag it until it lifts. */
+    private var selecting = false
+
     private val gestures = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
@@ -64,6 +68,13 @@ class NativeTerminalView(
                 pointer(e.x, e.y, NativePointerActionFfi.Release)
                 showKeyboard()
                 return true
+            }
+
+            // A long press starts selecting text from that cell; lifting copies it.
+            override fun onLongPress(e: MotionEvent) {
+                selecting = true
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                pointer(e.x, e.y, NativePointerActionFfi.Press)
             }
 
             // A drag scrolls; a finger moving down shows earlier content.
@@ -121,7 +132,22 @@ class NativeTerminalView(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_UP) performClick()
+        if (selecting) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> pointer(event.x, event.y, NativePointerActionFfi.Drag)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    pointer(event.x, event.y, NativePointerActionFfi.Release)
+                    selecting = false
+                }
+            }
+            return true
+        }
         return gestures.onTouchEvent(event) || super.onTouchEvent(event)
+    }
+
+    /** Paste the clipboard into the session. */
+    fun paste() {
+        runCatching { terminal.paste() }.onFailure { Log.w(TAG, "paste failed", it) }
     }
 
     fun showKeyboard() {

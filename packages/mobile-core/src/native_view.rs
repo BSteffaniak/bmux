@@ -19,9 +19,10 @@ use std::{
 };
 
 use bmux_cli::attach::{
-    NativeAttachEvent, NativeAttachHandle, NativeAttachHost, NativePanePointer,
+    NativeAttachEvent, NativeAttachHandle, NativeAttachHost, NativeClipboardRequest,
+    NativePanePointer,
 };
-use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_config::{BmuxConfig, ConfigPaths, MouseSelectionReleaseBehavior};
 use bmux_frontend_runtime::{
     input::{
         ImeEvent, InputEvent, KeyEvent, KeyPhase, LogicalKey, Modifiers, NamedKey, PhysicalKey,
@@ -74,6 +75,19 @@ pub enum NativeKey {
     Function(u8),
 }
 
+/// The platform's clipboard. Called on the attachment's thread; each call
+/// returns once the platform finished (or refused) it.
+pub trait NativeClipboard: Send + Sync {
+    /// # Errors
+    /// The platform refused the write.
+    fn write_text(&self, text: String) -> std::result::Result<(), String>;
+    /// The clipboard's text, if it holds any.
+    ///
+    /// # Errors
+    /// The platform refused the read.
+    fn read_text(&self) -> std::result::Result<Option<String>, String>;
+}
+
 /// What a touch (or mouse) did at a point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NativePointerAction {
@@ -104,6 +118,7 @@ pub struct NativeTerminalView {
     engaged: Arc<AtomicBool>,
     /// This device's name in other clients' "sized by" hints.
     label: Mutex<Option<String>>,
+    clipboard: Mutex<Option<Arc<dyn NativeClipboard>>>,
 }
 
 struct Shared {
@@ -182,6 +197,7 @@ impl NativeTerminalView {
             worker: Mutex::new(None),
             engaged: Arc::new(AtomicBool::new(false)),
             label: Mutex::new(None),
+            clipboard: Mutex::new(None),
         }
     }
 
@@ -227,6 +243,21 @@ impl NativeTerminalView {
                 viewport_generation: generation,
             })
         }
+    }
+
+    /// Copy and paste through `clipboard` (bmux copies a selection when a drag
+    /// that made it lifts). Takes effect when the attachment starts.
+    pub fn set_clipboard(&self, clipboard: Arc<dyn NativeClipboard>) {
+        *lock(&self.clipboard) = Some(clipboard);
+    }
+
+    /// Paste the clipboard into the session, as a terminal paste.
+    ///
+    /// # Errors
+    /// Returns an error when the attachment is not running.
+    pub fn paste(&self) -> Result<()> {
+        self.engage()?;
+        self.send(NativeAttachEvent::PasteFromClipboard)
     }
 
     /// Call this device `label` in other clients' "sized by" hints (the name it
@@ -535,6 +566,18 @@ impl NativeTerminalView {
         if let Some(label) = label {
             host.set_client_label(label);
         }
+        let clipboard = lock(&self.clipboard).clone();
+        if let Some(clipboard) = clipboard {
+            host.set_clipboard(move |request| match request {
+                NativeClipboardRequest::WriteText(text) => clipboard
+                    .write_text(text)
+                    .map(|()| None)
+                    .map_err(|error| bmux_error::err!("{error}")),
+                NativeClipboardRequest::ReadText => clipboard
+                    .read_text()
+                    .map_err(|error| bmux_error::err!("{error}")),
+            });
+        }
         *lock(&self.handle) = Some(handle);
         *lock(&self.shared.status) = NativeViewStatus::Connecting;
 
@@ -582,7 +625,9 @@ fn attach(
     ] {
         std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     }
-    let config = BmuxConfig::default();
+    let mut config = BmuxConfig::default();
+    // A touch selection is copied when the finger lifts: a phone has no copy key.
+    config.behavior.mouse.selection_release = MouseSelectionReleaseBehavior::Copy;
     bmux_cli::attach::initialize_native_runtime_state(&config, paths)
         .map_err(|error| format!("{error:#}"))?;
     runtime().block_on(async {

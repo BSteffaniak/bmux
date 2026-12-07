@@ -127,6 +127,7 @@ fun NativeTerminalScreen(
         ExtraKeys(
             sticky = sticky,
             onKey = { key -> view?.pressKey(key) },
+            onPaste = { view?.paste() },
             onText = { text -> view?.typeText(text) },
             onToggleControl = { view?.let { it.sticky = it.sticky.copy(control = !it.sticky.control) } },
             onToggleAlt = { view?.let { it.sticky = it.sticky.copy(alt = !it.sticky.alt) } },
@@ -139,6 +140,7 @@ fun NativeTerminalScreen(
 private fun ExtraKeys(
     sticky: NativeModifiersFfi,
     onKey: (NativeKeyFfi) -> Unit,
+    onPaste: () -> Unit,
     onText: (String) -> Unit,
     onToggleControl: () -> Unit,
     onToggleAlt: () -> Unit,
@@ -156,6 +158,7 @@ private fun ExtraKeys(
         FilterChip(selected = sticky.control, onClick = onToggleControl, label = { Text("Ctrl") })
         FilterChip(selected = sticky.alt, onClick = onToggleAlt, label = { Text("Alt") })
         KeyButton("Tab") { onKey(NativeKeyFfi.Tab) }
+        KeyButton("Paste") { onPaste() }
         KeyButton("←") { onKey(NativeKeyFfi.Left) }
         KeyButton("↓") { onKey(NativeKeyFfi.Down) }
         KeyButton("↑") { onKey(NativeKeyFfi.Up) }

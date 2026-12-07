@@ -12,7 +12,9 @@ use std::{
 };
 
 use bmux_frontend_runtime::input::Modifiers;
-use bmux_mobile_core::{NativeKey, NativePointerAction, NativeTerminalView, NativeViewStatus};
+use bmux_mobile_core::{
+    NativeClipboard, NativeKey, NativePointerAction, NativeTerminalView, NativeViewStatus,
+};
 
 use crate::{MobileApiFfi, MobileFfiError};
 
@@ -152,6 +154,22 @@ impl NativeTerminalViewFfi {
         self.id
     }
 
+    /// Copy and paste through the app's clipboard. Takes effect when the
+    /// attachment starts, with the first surface.
+    pub fn set_clipboard(&self, clipboard: Arc<dyn NativeClipboardFfi>) {
+        self.view
+            .set_clipboard(Arc::new(ForeignClipboard(clipboard)));
+    }
+
+    /// Paste the clipboard into the session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the attachment is not running.
+    pub fn paste(&self) -> Result<(), MobileFfiError> {
+        self.view.paste().map_err(MobileFfiError::from)
+    }
+
     /// Call this device `label` (its name) in other clients' "sized by" hints.
     /// Takes effect when the attachment starts, with the first surface.
     pub fn set_label(&self, label: String) {
@@ -285,6 +303,31 @@ impl NativeTerminalViewFfi {
         if let Ok(mut views) = views().lock() {
             views.remove(&self.id);
         }
+    }
+}
+
+/// The platform clipboard, implemented by the app (Android's `ClipboardManager`).
+#[uniffi::export(with_foreign)]
+pub trait NativeClipboardFfi: Send + Sync {
+    /// Put `text` on the clipboard; false when the platform refused.
+    fn write_text(&self, text: String) -> bool;
+    /// The clipboard's text, if it holds any.
+    fn read_text(&self) -> Option<String>;
+}
+
+struct ForeignClipboard(Arc<dyn NativeClipboardFfi>);
+
+impl NativeClipboard for ForeignClipboard {
+    fn write_text(&self, text: String) -> Result<(), String> {
+        if self.0.write_text(text) {
+            Ok(())
+        } else {
+            Err("the clipboard refused the copy".into())
+        }
+    }
+
+    fn read_text(&self) -> Result<Option<String>, String> {
+        Ok(self.0.read_text())
     }
 }
 
