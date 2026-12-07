@@ -26,7 +26,7 @@ use super::{
     history_cells_bytes,
 };
 use crate::snapshot::{CursorSnapshot, ScrollRegionSnapshot, TerminalStateSnapshot};
-use crate::style::{Style, StyleId, StylePalette};
+use crate::style::{Hyperlink, LinkId, Style, StyleId, StylePalette};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::OnceLock;
@@ -40,6 +40,8 @@ const FRAME_VERSION: u8 = 2;
 const FLAG_RESET: u8 = 1;
 const FLAG_HISTORY_CLEARED: u8 = 2;
 const FLAG_PENDING_HISTORY: u8 = 4;
+/// The frame's new styles name hyperlinks, sent after them.
+const FLAG_LINKS: u8 = 8;
 
 const LINE_COMPACT: u8 = 0;
 const LINE_CELLS: u8 = 1;
@@ -386,13 +388,18 @@ impl TerminalGrid {
             .chain(self.alt_rows.iter())
             .filter(|row| row.stamp > since)
             .count();
+        // The hyperlinks the new styles name: a replica holds every link its styles name, as
+        // the grid does.
+        let styles = &self.palette.styles()[if reset { 0 } else { base.styles as usize }..];
+        let links = frame_links(&self.palette, styles);
         out.clear();
         out.reserve(512 + (changed + history + usize::from(pending)) * (self.width + 16));
         out.push(FRAME_VERSION);
         out.push(
             (u8::from(reset) * FLAG_RESET)
                 | (u8::from(history_cleared) * FLAG_HISTORY_CLEARED)
-                | (u8::from(pending) * FLAG_PENDING_HISTORY),
+                | (u8::from(pending) * FLAG_PENDING_HISTORY)
+                | (u8::from(!links.is_empty()) * FLAG_LINKS),
         );
         for cursor in [base, next] {
             put(out, cursor.epoch);
@@ -403,8 +410,10 @@ impl TerminalGrid {
         put(out, self.content_revision);
         put(out, self.width as u64);
         put(out, self.height as u64);
-        let styles = &self.palette.styles()[if reset { 0 } else { base.styles as usize }..];
         put_blob(out, &styles);
+        if !links.is_empty() {
+            put_blob(out, &links);
+        }
 
         let mut moves = 0;
         let moves_at = out.len();
@@ -596,6 +605,12 @@ impl TerminalGrid {
             }
             for style in styles {
                 self.palette.push(style);
+            }
+        }
+        if flags & FLAG_LINKS != 0 {
+            let links: Vec<Hyperlink> = input.blob()?;
+            for link in links {
+                self.palette.add_link(link);
             }
         }
         let palette = self.palette.len();
@@ -1029,6 +1044,19 @@ fn patch(out: &mut [u8], at: usize, count: usize) {
 }
 
 /// Append `value` as a positional `bmux_codec` blob after its length (four bytes).
+/// The hyperlinks `styles` name that `palette` holds, each once.
+fn frame_links<'a>(palette: &'a StylePalette, styles: &[Style]) -> Vec<&'a Hyperlink> {
+    if styles.iter().all(|style| style.link.is_none()) {
+        return Vec::new();
+    }
+    let named: std::collections::BTreeSet<LinkId> =
+        styles.iter().filter_map(|style| style.link).collect();
+    named
+        .into_iter()
+        .filter_map(|id| palette.link(id))
+        .collect()
+}
+
 fn put_blob<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) {
     let at = out.len();
     put_placeholder(out);

@@ -651,13 +651,16 @@ impl<const N: usize> Parser<N> {
         // Retain even the first '2': a snapshot can split the selector.
         let pointer_prefix = self.osc_args == 0
             && (self.osc_len == 0 || b"22".starts_with(&self.osc[..self.osc_len]));
-        if !self.is_pointer_osc() && !pointer_prefix {
+        // A hyperlink is retained too: losing its close would leave a link open.
+        let hyperlink =
+            self.is_hyperlink_osc() || (self.osc_args == 0 && self.osc[..self.osc_len] == *b"8");
+        if !self.is_pointer_osc() && !pointer_prefix && !hyperlink {
             // Its selector already rules out OSC 22: a bare introducer would let the bytes
             // after the prefix choose another selector than they do here.
             prefix.push(NON_POINTER_OSC_SELECTOR);
         } else if self.osc_overflow {
             // Recreate discard state, never a valid retained prefix.
-            prefix.extend_from_slice(b"22;");
+            prefix.extend_from_slice(if hyperlink { b"8;" } else { b"22;" });
             prefix.resize(prefix.len() + N + 1, b'x');
         } else {
             let mut start = 0;
@@ -772,11 +775,21 @@ impl<const N: usize> Parser<N> {
         self.osc_args != 0 && self.osc_ends[0] == 2 && self.osc[..2] == *b"22"
     }
 
+    /// An OSC 8 hyperlink: one the buffer cut short (or holding a control) must close the open
+    /// link, never open a truncated one or leave the previous one open.
+    fn is_hyperlink_osc(&self) -> bool {
+        self.osc_args != 0 && self.osc_ends[0] == 1 && self.osc[0] == b'8'
+    }
+
     fn end_string<P: Perform>(&mut self, performer: &mut P, bell: bool) {
         match self.state {
             State::DcsData => performer.unhook(),
             State::Osc | State::OscEscape => {
                 if self.is_pointer_osc() && self.osc_overflow {
+                    return;
+                }
+                if self.is_hyperlink_osc() && self.osc_overflow {
+                    performer.osc_dispatch(&[b"8", b"", b""], bell);
                     return;
                 }
                 if self.osc_args < 16 {
@@ -889,7 +902,7 @@ impl<const N: usize> Parser<N> {
                     self.state = State::Text;
                 }
                 0x00..=0x1f => {
-                    if self.is_pointer_osc() {
+                    if self.is_pointer_osc() || self.is_hyperlink_osc() {
                         self.osc_overflow = true;
                     }
                 }

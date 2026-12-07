@@ -81,12 +81,15 @@ pub struct TerminalOutputFeatures {
     /// `SGR 58`/`59`. Without them an encoder writes a single underline (`SGR 4`) in the
     /// foreground color.
     pub styled_underlines: bool,
+    /// OSC 8 hyperlinks. Without them an encoder writes linked cells unlinked.
+    pub hyperlinks: bool,
 }
 
 impl TerminalOutputFeatures {
     /// Every feature: for hosts known to show them all.
     pub const ALL: Self = Self {
         styled_underlines: true,
+        hyperlinks: true,
     };
 
     /// Detect features from the current process environment.
@@ -100,19 +103,24 @@ impl TerminalOutputFeatures {
     /// A conservative allowlist, as for left/right margins: a terminal that does not know
     /// `SGR 4:x` may take `4:3` for `SGR 4` and `3` (italic), or `58` for an unknown color and
     /// garble what follows. True only for terminals identified directly (kitty, `WezTerm`,
-    /// foot, Ghostty, iTerm2, Contour, Alacritty, and VTE 0.52 or later) and never inside a
-    /// multiplexer, which presents its own screen.
+    /// foot, Ghostty, iTerm2, Contour, Alacritty, and VTE 0.52 or later; for hyperlinks also VTE
+    /// 0.50 and Windows Terminal) and never inside another multiplexer, which presents its own
+    /// screen. A bmux pane (`BMUX_PANE`) shows them all: its grid keeps them, and its client
+    /// degrades them for its own host (a bmux too old to keep them reads `4:x` as `4` and
+    /// ignores `58` and OSC 8).
     #[must_use]
     pub fn detect_with(mut value: impl FnMut(&str) -> Option<String>) -> Self {
         let term = value("TERM").unwrap_or_default().to_ascii_lowercase();
         if value("TMUX").is_some()
             || value("STY").is_some()
-            || value("BMUX_PANE").is_some()
             || value("ZELLIJ").is_some()
             || term.starts_with("screen")
             || term.starts_with("tmux")
         {
             return Self::default();
+        }
+        if value("BMUX_PANE").is_some() {
+            return Self::ALL;
         }
         let program = value("TERM_PROGRAM")
             .unwrap_or_default()
@@ -132,39 +140,59 @@ impl TerminalOutputFeatures {
             )
             || term.starts_with("foot")
             || vte >= 5200;
-        Self { styled_underlines }
+        let hyperlinks = styled_underlines || vte >= 5000 || value("WT_SESSION").is_some();
+        Self {
+            styled_underlines,
+            hyperlinks,
+        }
     }
 }
 
-/// How an ANSI encoder writes styles: colors reduced to a depth, and the features the host
-/// shows.
+/// How an ANSI encoder writes styles: colors reduced to a depth, the features the host shows,
+/// and the hyperlinks the cells name.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AnsiOutput {
+pub struct AnsiOutput<'links> {
     /// Colors are reduced to this depth.
     pub color_depth: TerminalColorDepth,
     /// Features beyond colors.
     pub features: TerminalOutputFeatures,
+    /// The targets of the hyperlinks cells name; a cell naming one it lacks is written
+    /// unlinked.
+    pub links: Option<&'links crate::link::LinkTable>,
 }
 
-impl From<TerminalColorDepth> for AnsiOutput {
+impl From<TerminalColorDepth> for AnsiOutput<'_> {
     /// Colors reduced to `color_depth`, and no feature beyond them.
     fn from(color_depth: TerminalColorDepth) -> Self {
         Self {
             color_depth,
             features: TerminalOutputFeatures::default(),
+            links: None,
         }
     }
 }
 
-impl AnsiOutput {
+impl<'links> AnsiOutput<'links> {
     /// `style` as this output writes it.
     #[must_use]
     pub fn reduce(self, style: crate::style::Style) -> crate::style::Style {
-        let style = style.quantized(self.color_depth);
-        if self.features.styled_underlines {
-            style
+        let mut style = style.quantized(self.color_depth);
+        if !self.features.styled_underlines {
+            style = style.plain_underline();
+        }
+        if style.link.is_some_and(|key| self.link(key).is_none()) {
+            style.link = None;
+        }
+        style
+    }
+
+    /// The hyperlink `key` names, when the host shows hyperlinks.
+    #[must_use]
+    pub fn link(self, key: crate::link::LinkKey) -> Option<&'links crate::link::Hyperlink> {
+        if self.features.hyperlinks {
+            self.links?.get(key)
         } else {
-            style.plain_underline()
+            None
         }
     }
 }

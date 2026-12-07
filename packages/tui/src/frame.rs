@@ -75,6 +75,8 @@ pub struct Frame<'buffer> {
     images_declared: bool,
     selection: SelectionScene,
     semantics: SemanticScene,
+    /// The targets of the hyperlinks painted cells name.
+    links: crate::link::LinkTable,
     damage: Vec<Rect>,
     scroll_hints: Vec<(Rect, i64)>,
     moves: Vec<(Rect, i64)>,
@@ -378,6 +380,7 @@ impl<'buffer> Frame<'buffer> {
             images_declared: false,
             selection: SelectionScene::new(),
             semantics: SemanticScene::new(),
+            links: crate::link::LinkTable::new(),
             damage: Vec::new(),
             scroll_hints: Vec::new(),
             moves: Vec::new(),
@@ -683,6 +686,23 @@ impl<'buffer> Frame<'buffer> {
 
     pub(crate) fn push_semantic(&mut self, region: SemanticRegion) {
         self.semantics.push(region);
+    }
+
+    /// Register the hyperlink to `uri` with `id`, returning the key cells name it by; see
+    /// [`crate::link::LinkTable::insert`].
+    pub fn link(&mut self, uri: &str, id: Option<&str>) -> Option<crate::link::LinkKey> {
+        self.links.insert(uri, id)
+    }
+
+    /// Take the hyperlinks registered for this frame's cells.
+    pub(crate) fn take_links(&mut self) -> crate::link::LinkTable {
+        std::mem::take(&mut self.links)
+    }
+
+    /// The hyperlinks registered for this frame's cells.
+    #[must_use]
+    pub const fn links(&self) -> &crate::link::LinkTable {
+        &self.links
     }
 
     /// Keep scroll hints that do not overlap, largest first: a hint overlapping others replaces

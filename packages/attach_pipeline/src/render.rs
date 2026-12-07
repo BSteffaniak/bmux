@@ -2129,6 +2129,57 @@ struct GridRowRenderContext<'a> {
     text_spans: &'a [text_transform::RowTextSpan],
 }
 
+/// The style a pane cell is painted in: its grid style, selected or not, with the content
+/// effects, linked to the key its hyperlink was registered with (see [`register_row_links`]).
+fn pane_cell_style(
+    context: &GridRowRenderContext<'_>,
+    links: &[(bmux_terminal_grid::LinkId, bmux_tui::link::LinkKey)],
+    cell: Option<&bmux_terminal_grid::Cell>,
+    selected: bool,
+) -> bmux_tui::style::Style {
+    let grid_style = cell.map(|cell| context.palette.get(cell.style()));
+    let mut style = grid_style.map_or_else(CellStyle::default, grid_cell_style);
+    if selected {
+        style = selected_style(style);
+    }
+    let mut style = cell_style_to_tui(apply_content_effects(style, context.runtime_appearance));
+    if let Some(link) = grid_style.and_then(|style| style.link) {
+        style.link = links
+            .iter()
+            .find_map(|(id, key)| (*id == link).then_some(*key));
+    }
+    style
+}
+
+/// Register with the frame the OSC 8 hyperlinks of `context`'s row, returning the key each
+/// grid link is painted with: none when the palette holds no link (most rows), and a link the
+/// frame cannot hold is painted unlinked.
+fn register_row_links(
+    canvas: &mut Canvas<'_, '_, '_>,
+    context: &GridRowRenderContext<'_>,
+) -> Vec<(bmux_terminal_grid::LinkId, bmux_tui::link::LinkKey)> {
+    let mut links = Vec::new();
+    if context.palette.link_count() == 0 {
+        return links;
+    }
+    let mut last = None;
+    for cell in context.row.cells() {
+        let Some(id) = context.palette.get(cell.style()).link else {
+            continue;
+        };
+        if last == Some(id) || links.iter().any(|(held, _)| *held == id) {
+            continue;
+        }
+        last = Some(id);
+        if let Some(link) = context.palette.link(id)
+            && let Some(key) = canvas.cx().link(&link.uri, link.id.as_deref())
+        {
+            links.push((id, key));
+        }
+    }
+    links
+}
+
 /// Paint columns `0..width` of `context`'s row, as the pane shows them, from column `x` of row
 /// `y`: whole, straight from the grid (each cell borrows the grid's text), with nothing copied
 /// on the way. The host's terminal writes only the cells that change.
@@ -2140,14 +2191,9 @@ fn paint_pane_row(
     width: u16,
 ) {
     let row = context.row;
+    let links = register_row_links(canvas, context);
     let style_of = |cell: Option<&bmux_terminal_grid::Cell>, selected: bool| {
-        let mut style = cell.map_or_else(CellStyle::default, |cell| {
-            grid_cell_style(context.palette.get(cell.style()))
-        });
-        if selected {
-            style = selected_style(style);
-        }
-        cell_style_to_tui(apply_content_effects(style, context.runtime_appearance))
+        pane_cell_style(context, &links, cell, selected)
     };
     let width = paint_blank_tail(canvas, context, x, y, width, style_of(None, false));
     // Consecutive cells mostly share a style: resolve each grid style once while it repeats.

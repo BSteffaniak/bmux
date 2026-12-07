@@ -265,6 +265,10 @@ pub struct Style {
     /// The underline's own color (`SGR 58`); `None` underlines in the foreground color.
     #[cfg_attr(feature = "serde", serde(default))]
     pub underline_color: Option<Color>,
+    /// The OSC 8 hyperlink the cell belongs to, its target in the frame's link table
+    /// ([`crate::link`]).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub link: Option<crate::link::LinkKey>,
 }
 
 impl Style {
@@ -276,7 +280,15 @@ impl Style {
             bg: None,
             modifiers: Modifier::EMPTY,
             underline_color: None,
+            link: None,
         }
+    }
+
+    /// Link the style's cells to the hyperlink `link` names.
+    #[must_use]
+    pub const fn link(mut self, link: crate::link::LinkKey) -> Self {
+        self.link = Some(link);
+        self
     }
 
     /// Set the underline color.
@@ -350,6 +362,11 @@ impl Style {
             } else {
                 self.underline_color
             },
+            link: if other.link.is_some() {
+                other.link
+            } else {
+                self.link
+            },
         }
     }
 
@@ -366,6 +383,7 @@ impl Style {
             underline_color: self
                 .underline_color
                 .and_then(|color| color.quantized(depth)),
+            link: self.link,
         }
     }
 }

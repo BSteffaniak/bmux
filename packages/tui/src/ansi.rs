@@ -37,13 +37,13 @@ pub fn write_ansi_frame(
 /// # Errors
 ///
 /// Returns any I/O error reported by `writer`.
-pub fn write_ansi_frame_with_color_depth(
+pub fn write_ansi_frame_with_color_depth<'links>(
     writer: &mut impl Write,
     buffer: &Buffer,
     cursor: Option<Cursor>,
-    depth: impl Into<AnsiOutput>,
+    depth: impl Into<AnsiOutput<'links>>,
 ) -> io::Result<()> {
-    let depth: AnsiOutput = depth.into();
+    let depth: AnsiOutput<'links> = depth.into();
     let area = buffer.area();
     let mut active_style = Style::new();
     write!(writer, "\x1b[?25l")?;
@@ -78,12 +78,12 @@ pub fn write_ansi_inline_frame(writer: &mut impl Write, buffer: &Buffer) -> io::
 ///
 /// # Errors
 /// Returns any writer error.
-pub fn write_ansi_inline_frame_with_color_depth(
+pub fn write_ansi_inline_frame_with_color_depth<'links>(
     writer: &mut impl Write,
     buffer: &Buffer,
-    depth: impl Into<AnsiOutput>,
+    depth: impl Into<AnsiOutput<'links>>,
 ) -> io::Result<()> {
-    let depth: AnsiOutput = depth.into();
+    let depth: AnsiOutput<'links> = depth.into();
     let area = buffer.area();
     let mut style = Style::new();
     write_ansi_style(writer, style, depth)?;
@@ -128,13 +128,13 @@ pub fn write_ansi_inline_frame_diff(
 ///
 /// # Errors
 /// Returns a writer error or invalid input for differently sized buffers.
-pub fn write_ansi_inline_frame_diff_with_color_depth(
+pub fn write_ansi_inline_frame_diff_with_color_depth<'links>(
     writer: &mut impl Write,
     previous: &Buffer,
     current: &Buffer,
-    depth: impl Into<AnsiOutput>,
+    depth: impl Into<AnsiOutput<'links>>,
 ) -> io::Result<()> {
-    let depth: AnsiOutput = depth.into();
+    let depth: AnsiOutput<'links> = depth.into();
     if previous.area() != current.area() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -203,14 +203,14 @@ pub fn write_ansi_frame_diff(
 /// # Errors
 ///
 /// Returns any I/O error reported by `writer`.
-pub fn write_ansi_frame_diff_with_color_depth(
+pub fn write_ansi_frame_diff_with_color_depth<'links>(
     writer: &mut impl Write,
     previous: &Buffer,
     current: &Buffer,
     cursor: Option<Cursor>,
-    depth: impl Into<AnsiOutput>,
+    depth: impl Into<AnsiOutput<'links>>,
 ) -> io::Result<AnsiFrameDiffStats> {
-    let depth: AnsiOutput = depth.into();
+    let depth: AnsiOutput<'links> = depth.into();
     if previous.area() != current.area() {
         write_ansi_frame_with_color_depth(writer, current, cursor, depth)?;
         return Ok(AnsiFrameDiffStats {
@@ -229,7 +229,7 @@ pub(crate) fn write_ansi_frame_diff_within(
     previous: &Buffer,
     current: &Buffer,
     cursor: Option<Cursor>,
-    depth: AnsiOutput,
+    depth: AnsiOutput<'_>,
     scope: Option<&[crate::geometry::Rect]>,
 ) -> io::Result<AnsiFrameDiffStats> {
     if previous.area() != current.area() {
@@ -290,16 +290,16 @@ pub struct AnsiScrollDiffStats {
 /// # Errors
 ///
 /// Returns any I/O error reported by `writer`.
-pub fn write_ansi_frame_scroll_diff_with_color_depth(
+pub fn write_ansi_frame_scroll_diff_with_color_depth<'links>(
     writer: &mut impl Write,
     previous: &Buffer,
     current: &Buffer,
     cursor: Option<Cursor>,
-    depth: impl Into<AnsiOutput>,
+    depth: impl Into<AnsiOutput<'links>>,
     region: crate::geometry::Rect,
     rows: i64,
 ) -> io::Result<AnsiScrollDiffStats> {
-    let depth: AnsiOutput = depth.into();
+    let depth: AnsiOutput<'links> = depth.into();
     let mut model = Buffer::empty(crate::geometry::Rect::new(0, 0, 0, 0));
     scroll_diff(
         writer,
@@ -336,16 +336,16 @@ pub fn write_ansi_frame_scroll_diff_with_color_depth(
 /// # Errors
 ///
 /// Returns any I/O error reported by `writer`.
-pub fn write_ansi_frame_margin_scroll_diff_with_color_depth(
+pub fn write_ansi_frame_margin_scroll_diff_with_color_depth<'links>(
     writer: &mut impl Write,
     previous: &Buffer,
     current: &Buffer,
     cursor: Option<Cursor>,
-    depth: impl Into<AnsiOutput>,
+    depth: impl Into<AnsiOutput<'links>>,
     region: crate::geometry::Rect,
     rows: i64,
 ) -> io::Result<AnsiScrollDiffStats> {
-    let depth: AnsiOutput = depth.into();
+    let depth: AnsiOutput<'links> = depth.into();
     let mut model = Buffer::empty(crate::geometry::Rect::new(0, 0, 0, 0));
     scroll_diff(
         writer,
@@ -369,7 +369,7 @@ pub(crate) struct ScrollFrames<'a> {
     pub(crate) previous: &'a Buffer,
     pub(crate) current: &'a Buffer,
     pub(crate) cursor: Option<Cursor>,
-    pub(crate) depth: AnsiOutput,
+    pub(crate) depth: AnsiOutput<'a>,
     /// The only cells that may differ between `previous` and `current` (`None`: any), so the
     /// only ones compared, with the scrolled region.
     pub(crate) scope: Option<&'a [crate::geometry::Rect]>,
@@ -568,7 +568,7 @@ fn write_ansi_cells_diff(
     previous: &Buffer,
     current: &Buffer,
     cursor: Option<Cursor>,
-    depth: AnsiOutput,
+    depth: AnsiOutput<'_>,
     scope: Option<&[crate::geometry::Rect]>,
 ) -> io::Result<AnsiFrameDiffStats> {
     let area = current.area();
@@ -626,7 +626,7 @@ fn emit_sparse_row_span(
     y: u16,
     span: std::ops::Range<u16>,
     active_style: &mut Style,
-    depth: AnsiOutput,
+    depth: AnsiOutput<'_>,
 ) -> io::Result<usize> {
     let mut start = span.start;
     let mut x = start;
@@ -729,7 +729,7 @@ pub(crate) fn emit_row_span(
     start: u16,
     end: u16,
     active_style: &mut Style,
-    depth: AnsiOutput,
+    depth: AnsiOutput<'_>,
 ) -> io::Result<()> {
     if start >= end {
         return Ok(());
@@ -791,7 +791,7 @@ fn emit_row_cells(
     start: u16,
     end: u16,
     active_style: &mut Style,
-    depth: AnsiOutput,
+    depth: AnsiOutput<'_>,
     reanchor_absolute: bool,
 ) -> io::Result<()> {
     let area = buffer.area();
@@ -1156,9 +1156,22 @@ fn write_ansi_style_change(
     writer: &mut impl Write,
     from: Style,
     to: Style,
-    depth: AnsiOutput,
+    depth: AnsiOutput<'_>,
 ) -> io::Result<()> {
-    let (from, to) = (depth.reduce(from), depth.reduce(to));
+    let (mut from, to) = (depth.reduce(from), depth.reduce(to));
+    // A hyperlink is not rendition: it opens and closes on its own.
+    if from.link != to.link {
+        match to.link.and_then(|key| depth.link(key)) {
+            Some(link) => link.write_open(writer)?,
+            None => writer.write_all(crate::link::Hyperlink::CLOSE)?,
+        }
+        from.link = to.link;
+    }
+    // Styles that differ only in what this output drops (an unknown link) look the same; a
+    // change from the default still resets, as below.
+    if from == to && from != Style::new() {
+        return Ok(());
+    }
     // Most changes between runs are of colors alone, to colors shown. The difference's codes are
     // then the reset's less its `0`: always the shorter, so written directly.
     let shown = |color: Option<Color>| color.filter(|color| *color != Color::Default);
@@ -1287,9 +1300,17 @@ fn write_modifier_difference(
 pub(crate) fn write_ansi_style(
     writer: &mut impl Write,
     style: Style,
-    depth: AnsiOutput,
+    depth: AnsiOutput<'_>,
 ) -> io::Result<()> {
-    write_quantized_style(writer, depth.reduce(style))
+    let style = depth.reduce(style);
+    // The link a writer left open is unknown here: close it, and open this style's.
+    if depth.features.hyperlinks {
+        match style.link.and_then(|key| depth.link(key)) {
+            Some(link) => link.write_open(writer)?,
+            None => writer.write_all(crate::link::Hyperlink::CLOSE)?,
+        }
+    }
+    write_quantized_style(writer, style)
 }
 
 fn write_quantized_style(writer: &mut impl Write, style: Style) -> io::Result<()> {
@@ -1504,6 +1525,7 @@ mod tests {
                         bg,
                         modifiers,
                         underline_color: None,
+                        link: None,
                     });
                 }
             }
@@ -1858,6 +1880,7 @@ mod tests {
                 AnsiOutput {
                     color_depth: TerminalColorDepth::TrueColor,
                     features,
+                    links: None,
                 },
             )
             .unwrap();
@@ -1893,10 +1916,60 @@ mod tests {
             AnsiOutput {
                 color_depth: TerminalColorDepth::Ansi256,
                 features: TerminalOutputFeatures::ALL,
+                links: None,
             },
         )
         .unwrap();
         assert!(String::from_utf8(out).unwrap().contains("58:5:196"));
+    }
+
+    /// Linked cells reach a host that shows hyperlinks as OSC 8 around them, closed before the
+    /// frame ends, and one that does not as plain cells; a key the table lacks links nothing.
+    #[test]
+    fn hyperlinks_are_written_only_for_hosts_that_show_them() {
+        use crate::capabilities::TerminalOutputFeatures;
+        use crate::link::{LinkKey, LinkTable};
+        let mut links = LinkTable::new();
+        let a = links.insert("https://a", Some("x")).unwrap();
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 5, 1));
+        buffer.set_cell(Point::new(0, 0), "A", Style::new().link(a));
+        buffer.set_cell(
+            Point::new(1, 0),
+            "B",
+            Style::new().link(a).add_modifier(Modifier::BOLD),
+        );
+        buffer.set_cell(Point::new(2, 0), "C", Style::new());
+        buffer.set_cell(
+            Point::new(3, 0),
+            "D",
+            Style::new().link(LinkKey::of("https://b", None)),
+        );
+        let encode = |features, links| {
+            let mut out = Vec::new();
+            write_ansi_frame_with_color_depth(
+                &mut out,
+                &buffer,
+                None,
+                AnsiOutput {
+                    color_depth: TerminalColorDepth::TrueColor,
+                    features,
+                    links,
+                },
+            )
+            .unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let capable = encode(TerminalOutputFeatures::ALL, Some(&links));
+        assert!(
+            capable.contains("\x1b]8;id=x;https://a\x1b\\A\x1b[1mB\x1b]8;;\x1b\\\x1b[0mC\x1b[0mD"),
+            "{capable:?}"
+        );
+        assert_eq!(capable.matches("\x1b]8;").count(), 3, "{capable:?}");
+        assert!(capable.ends_with("\x1b]8;;\x1b\\\x1b[0m"), "{capable:?}");
+        let plain = encode(TerminalOutputFeatures::default(), Some(&links));
+        assert!(!plain.contains("\x1b]8"), "{plain:?}");
+        let unlisted = encode(TerminalOutputFeatures::ALL, None);
+        assert!(!unlisted.contains("https://"), "{unlisted:?}");
     }
 
     #[test]
@@ -1918,7 +1991,10 @@ mod tests {
         ]));
         assert!(!detect(&[("TERM", "xterm-256color")]));
         assert!(!detect(&[("TERM", "xterm-kitty"), ("TMUX", "/tmp/tmux")]));
-        assert!(!detect(&[("TERM", "xterm-kitty"), ("BMUX_PANE", "1")]));
+        assert!(!detect(&[("TERM", "xterm-kitty"), ("STY", "1.pts")]));
+        // A bmux pane keeps them, and its own client degrades them for its host.
+        assert!(detect(&[("TERM", "xterm-256color"), ("BMUX_PANE", "1")]));
+        assert!(!detect(&[("BMUX_PANE", "1"), ("TMUX", "/tmp/tmux")]));
     }
 
     #[test]

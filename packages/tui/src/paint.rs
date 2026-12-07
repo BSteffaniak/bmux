@@ -806,6 +806,13 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         );
     }
 
+    /// Register the OSC 8 hyperlink to `uri` with `id` for cells painted in this frame,
+    /// returning the key their style names it by ([`crate::style::Style::link`]), or `None`
+    /// when it cannot be linked (see [`crate::link::LinkTable::insert`]).
+    pub fn link(&mut self, uri: &str, id: Option<&str>) -> Option<crate::link::LinkKey> {
+        self.frame.link(uri, id)
+    }
+
     /// Register a local semantic region after translation and clipping.
     pub fn push_semantic(&mut self, region: SemanticRegion) {
         let area = LocalRect::terminal(region.area);

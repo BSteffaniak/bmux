@@ -3,7 +3,7 @@ mod content;
 mod frame;
 
 use crate::snapshot::{GridSnapshot, RowSnapshot, TerminalStateSnapshot};
-use crate::style::{Color, Style, StyleId, StylePalette, UnderlineStyle};
+use crate::style::{Color, Hyperlink, LinkId, Style, StyleId, StylePalette, UnderlineStyle};
 pub use content::{
     ContentAnchor, ContentBudget, ContentCursor, ContentPosition, ContentProjection,
     ContentRowSource, ContentRows, ContentSelectionRow, ScreenRowSource, ScreenRows,
@@ -1013,6 +1013,8 @@ pub struct TerminalGrid {
     pub(crate) characters: crate::CharacterState,
     pub(crate) saved_characters: crate::CharacterState,
     current_style: Style,
+    /// The OSC 8 hyperlink open, which `current_style.link` names.
+    open_link: Option<Hyperlink>,
     pub(crate) terminal_state: TerminalStateSnapshot,
     palette: StylePalette,
     /// Palette length threshold at which automatic compaction next runs.
@@ -1419,6 +1421,7 @@ impl TerminalGrid {
             saved_characters: crate::CharacterState::default(),
             terminal_state: TerminalStateSnapshot::default(),
             current_style: Style::default(),
+            open_link: None,
             palette: StylePalette::default(),
             palette_compact_after: PALETTE_COMPACT_THRESHOLD,
             revision: 0,
@@ -1464,7 +1467,10 @@ impl TerminalGrid {
         snapshot
             .validate_terminal_state()
             .map_err(TerminalGridError::InvalidSnapshot)?;
-        let palette = StylePalette::from_styles(snapshot.styles.clone());
+        let mut palette = StylePalette::from_styles(snapshot.styles.clone());
+        for link in &snapshot.links {
+            palette.add_link(link.clone());
+        }
         let main_snapshot_rows = match mode {
             GridMode::Main => snapshot.rows.as_slice(),
             GridMode::Alternate => snapshot.main_rows.as_deref().unwrap_or_default(),
@@ -1520,6 +1526,7 @@ impl TerminalGrid {
             saved_characters: snapshot.saved_characters,
             terminal_state: snapshot.terminal_state.clone(),
             current_style: snapshot.current_style,
+            open_link: snapshot.open_link.clone(),
             palette_compact_after: next_palette_compact_after(palette.len()),
             palette,
             revision: snapshot.revision,
@@ -1903,6 +1910,7 @@ impl TerminalGrid {
         self.autowrap = true;
         self.scroll_region = None;
         self.current_style = Style::default();
+        self.open_link = None;
         self.characters = crate::CharacterState::default();
         self.saved_cursor = Cursor::default();
         self.saved_characters = crate::CharacterState::default();
@@ -2411,7 +2419,13 @@ impl TerminalGrid {
         let mut i = 0;
         while i < params.len() {
             match params[i] {
-                0 => self.current_style = Style::default(),
+                // An open hyperlink is not rendition: it stays open.
+                0 => {
+                    self.current_style = Style {
+                        link: self.current_style.link,
+                        ..Style::default()
+                    };
+                }
                 1 => self.current_style.bold = true,
                 2 => self.current_style.dim = true,
                 3 => self.current_style.italic = true,
@@ -2878,11 +2892,44 @@ impl TerminalGrid {
         self.intern_style(fill)
     }
 
-    fn intern_style(&mut self, style: Style) -> StyleId {
+    fn intern_style(&mut self, mut style: Style) -> StyleId {
         if self.palette.len() >= self.palette_compact_after {
             let _ = self.compact_palette();
         }
+        if let Some(link) = style.link {
+            self.register_link(link, &mut style);
+        }
         self.palette.intern(style)
+    }
+
+    /// Make the palette hold the hyperlink a style being interned names: the open one, kept
+    /// only once a cell shows it. A style naming a link the grid no longer knows (a saved
+    /// cursor's, restored after its link closed and the palette dropped it) shows no link.
+    #[cold]
+    fn register_link(&mut self, link: LinkId, style: &mut Style) {
+        if self.palette.has_link(link) {
+            return;
+        }
+        match &self.open_link {
+            Some(open) if open.link_id() == link => {
+                self.palette.add_link(open.clone());
+            }
+            _ => style.link = None,
+        }
+    }
+
+    /// Open the OSC 8 hyperlink `link` for the cells printed next, or close the open one
+    /// (`None`).
+    pub(crate) fn set_hyperlink(&mut self, link: Option<Hyperlink>) {
+        self.current_style.link = link.as_ref().map(Hyperlink::link_id);
+        self.open_link = link;
+        self.bump_revision();
+    }
+
+    /// The OSC 8 hyperlink open for the cells printed next.
+    #[must_use]
+    pub const fn open_hyperlink(&self) -> Option<&Hyperlink> {
+        self.open_link.as_ref()
     }
 
     /// Reclaim styles from the palette that are no longer referenced by any live cell
@@ -2965,7 +3012,9 @@ impl TerminalGrid {
             }
         }
 
-        self.palette = StylePalette::from_styles(new_styles);
+        let mut palette = StylePalette::from_styles(new_styles).with_links_of(&self.palette);
+        palette.retain_named_links();
+        self.palette = palette;
         self.interned_style = None;
         self.log_reset();
         old_len - live_count
@@ -4571,8 +4620,9 @@ impl TerminalGrid {
             saved_characters: self.saved_characters,
             terminal_state,
             current_style: self.current_style,
+            open_link: self.open_link.clone(),
             palette_compact_after: next_palette_compact_after(styles.len()),
-            palette: StylePalette::from_styles(styles),
+            palette: StylePalette::from_styles(styles).with_links_of(&self.palette),
             revision: self.revision,
             content_revision: self.content_revision,
             display_erase_revision: self.display_erase_revision,

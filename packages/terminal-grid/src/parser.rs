@@ -1121,6 +1121,13 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
     }
 
     fn apply_osc(&mut self, params: &[&[u8]]) {
+        // OSC 8 ; params ; URI: the URI may itself hold `;`, which split it into parameters.
+        if let [b"8", link_params, uri @ ..] = params {
+            let uri = uri.join(&b';');
+            self.grid
+                .set_hyperlink(crate::Hyperlink::from_osc8(link_params, &uri));
+            return;
+        }
         if let [selector, payload] = params
             && *selector == b"22"
             && let Ok(operation) = parse_pointer_shape(payload)

@@ -1,5 +1,5 @@
 use crate::model::{Cursor, GridMode, PhysicalRow, ProtocolState, TerminalGrid};
-use crate::style::{Style, StyleId};
+use crate::style::{Hyperlink, Style, StyleId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +141,12 @@ pub struct GridSnapshot {
     #[serde(default)]
     pub pending_bytes: Vec<u8>,
     pub styles: Vec<Style>,
+    /// The hyperlinks `styles` name. Absent in snapshots taken before hyperlinks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Hyperlink>,
+    /// The OSC 8 hyperlink open for the cells printed next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_link: Option<Hyperlink>,
     pub rows: Vec<RowSnapshot>,
     /// Bounded main-screen backing rows while the alternate screen is active.
     /// Viewport snapshots are also used to resume raw terminal output.
@@ -318,6 +324,8 @@ impl GridSnapshot {
             synchronized_update: grid.synchronized_update(),
             pending_bytes: Vec::new(),
             styles,
+            links: grid.palette().links().cloned().collect(),
+            open_link: grid.open_hyperlink().cloned(),
             rows: selected_rows,
             main_rows,
         })

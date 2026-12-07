@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use bmux_terminal_grid::{Color, GridSnapshot, Style, UnderlineStyle};
+use bmux_terminal_grid::{Color, GridSnapshot, Hyperlink, Style, UnderlineStyle};
 use serde::Serialize;
 
 /// The screen at one moment.
@@ -118,7 +118,7 @@ impl Observation {
                 .unwrap_or_default()
         };
         let base = dominant_style(&cells, &style_of);
-        let spans = styled_spans(&cells, &style_of, base);
+        let spans = styled_spans(&cells, &style_of, base, &snapshot.links);
 
         let row_styles: Vec<u64> = cells
             .iter()
@@ -281,6 +281,7 @@ fn styled_spans(
     cells: &[Vec<(String, u32)>],
     style_of: &impl Fn(u32) -> Style,
     base: Style,
+    links: &[Hyperlink],
 ) -> Vec<Span> {
     let mut spans = Vec::new();
     for (row_index, row) in cells.iter().enumerate() {
@@ -322,7 +323,7 @@ fn styled_spans(
                 col: u16::try_from(first + 1).unwrap_or(u16::MAX),
                 width: u16::try_from(end - first).unwrap_or(u16::MAX),
                 text: trimmed.to_owned(),
-                style: describe_difference(style, base),
+                style: describe_with_link(style, base, links),
                 highlight,
             });
         }
@@ -364,6 +365,28 @@ fn paints_background(style: Style, base: Style) -> bool {
 
 fn effective_bg(style: Style) -> Option<Color> {
     if style.inverse { style.fg } else { style.bg }
+}
+
+/// [`describe_difference`], with the OSC 8 hyperlink the span links to.
+fn describe_with_link(style: Style, base: Style, links: &[Hyperlink]) -> String {
+    let description = describe_difference(style, base);
+    if style.link == base.link {
+        return description;
+    }
+    let link = style.link.map_or_else(
+        || "no-link".to_owned(),
+        |id| {
+            links
+                .iter()
+                .find(|link| link.link_id() == id)
+                .map_or_else(|| "link".to_owned(), |link| format!("link={}", link.uri))
+        },
+    );
+    if description == "default" {
+        link
+    } else {
+        format!("{description} {link}")
+    }
 }
 
 /// A short description of a style: `default`, or its attributes and colors.

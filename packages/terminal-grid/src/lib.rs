@@ -36,6 +36,9 @@ mod state_regression_tests;
 mod rendition_regression_tests;
 
 #[cfg(test)]
+mod hyperlink_tests;
+
+#[cfg(test)]
 mod ecma48_regression_tests;
 
 #[cfg(test)]
@@ -65,4 +68,7 @@ pub use snapshot::{
     CellRunSnapshot, CursorSnapshot, GridSnapshot, RowSnapshot, ScrollRegionSnapshot,
     TerminalStateSnapshot,
 };
-pub use style::{Color, Style, StyleId, StylePalette, UnderlineStyle};
+pub use style::{
+    Color, Hyperlink, LinkId, MAX_LINK_ID_BYTES, MAX_LINK_URI_BYTES, Style, StyleId, StylePalette,
+    UnderlineStyle,
+};

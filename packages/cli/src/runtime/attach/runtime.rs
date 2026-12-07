@@ -7692,7 +7692,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                                 view_state.scrollback_cache.advance(request.pane, total, window.total_scrolled_rows);
                             }
                             view_state.history_prefetch = request.warm_range(&window).into();
-                            publish_scrollback_window(&mut view_state, request.pane, window);
+                            publish_scrollback_window(&mut view_state, request.pane, *window);
                             view_state.dirty.mark_pane_dirty(request.pane, AttachDirtySource::PaneOutput);
                         }
                         result => {

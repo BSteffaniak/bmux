@@ -1025,6 +1025,7 @@ pub fn run() -> Result<()> {
             drag: None,
             scroll_remainder: [0.0; 2],
             modifiers: bmux_frontend_runtime::input::Modifiers::default(),
+            delivered: None,
         },
         WindowOptions {
             decorations,
@@ -1245,6 +1246,11 @@ struct BmuxWorker {
     drag: Option<bmux_frontend_runtime::input::PointerButton>,
     scroll_remainder: [f64; 2],
     modifiers: bmux_frontend_runtime::input::Modifiers,
+    /// The last frame delivered, for the hyperlink under a ctrl-click (cmd-click on macOS).
+    delivered: Option<(
+        PresentationIdentity,
+        std::sync::Arc<bmux_tui::presentation::PreparedPresentation>,
+    )>,
 }
 
 impl AttachWorker for BmuxWorker {
@@ -1627,6 +1633,15 @@ impl AttachWorker for BmuxWorker {
                 modifiers,
             }) => {
                 self.modifiers = modifiers;
+                if button == bmux_frontend_runtime::input::PointerButton::Left
+                    && phase == bmux_frontend_runtime::input::KeyPhase::Press
+                    && link_modifier(modifiers)
+                    && let Some(uri) = self.link_under_pointer(viewport)
+                {
+                    // The click opens the link; the pane never sees it.
+                    open_link(&uri);
+                    return Ok(());
+                }
                 self.drag = if phase == bmux_frontend_runtime::input::KeyPhase::Release {
                     None
                 } else {
@@ -1753,10 +1768,12 @@ impl AttachWorker for BmuxWorker {
     ) {
         self.positioned_sizing
             .observe(delivery.identity, &delivery.prepared);
+        self.delivered = Some((delivery.identity, std::sync::Arc::clone(&delivery.prepared)));
     }
 
     fn invalidate_presentation(&mut self) {
         self.committed_geometry = None;
+        self.delivered = None;
         self.drag = None;
         self.scroll_remainder = [0.0; 2];
     }
@@ -1862,6 +1879,65 @@ fn accumulate_scroll(remainder: &mut [f64; 2], x: f64, y: f64) -> (i16, i16) {
         remainder[axis] = (total - whole).clamp(-1.0, 1.0);
     }
     (steps[0], steps[1])
+}
+
+impl BmuxWorker {
+    /// The URI of the hyperlink under the pointer in the committed frame, if any.
+    fn link_under_pointer(&self, viewport: PresentationViewport) -> Option<String> {
+        let (identity, committed, cell) = self.committed_geometry?;
+        let (delivered, prepared) = self.delivered.as_ref()?;
+        if committed.generation != viewport.generation || *delivered != identity {
+            return None;
+        }
+        let [column, row] = pointer_position(self.pointer?, committed, cell)?;
+        // Within the viewport, so both fit a cell coordinate.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let point = bmux_tui::geometry::Point::new(column.floor() as u16, row.floor() as u16);
+        prepared.link_at(point).map(|link| link.uri.clone())
+    }
+}
+
+/// Whether a click's modifiers ask to open the link under it: cmd on macOS, ctrl elsewhere.
+const fn link_modifier(modifiers: bmux_frontend_runtime::input::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.super_key
+    } else {
+        modifiers.control
+    }
+}
+
+/// Whether bterm opens `uri`: only schemes a browser or mail client handles, never a local
+/// program a terminal application could name.
+fn openable_link(uri: &str) -> bool {
+    let scheme = uri.split_once(':').map_or("", |(scheme, _)| scheme);
+    ["http", "https", "mailto", "ftp", "file"]
+        .iter()
+        .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+}
+
+/// Open `uri` with the desktop's handler, without waiting for it.
+fn open_link(uri: &str) {
+    if !openable_link(uri) {
+        eprintln!("bterm: not opening link {uri:?}: only web, mail and file links open");
+        return;
+    }
+    let mut command = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(windows) {
+        let mut command = std::process::Command::new("rundll32");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    command
+        .arg(uri)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if let Err(error) = command.spawn() {
+        eprintln!("bterm: cannot open link: {error}");
+    }
 }
 
 /// Convert framebuffer pixels to fractional presentation coordinates. Content
@@ -2066,6 +2142,7 @@ mod tests {
             drag: None,
             scroll_remainder: [0.0; 2],
             modifiers: bmux_frontend_runtime::input::Modifiers::default(),
+            delivered: None,
         }
     }
 

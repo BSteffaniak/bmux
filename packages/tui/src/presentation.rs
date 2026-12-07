@@ -173,6 +173,8 @@ pub struct PreparedPresentation {
     selection: SelectionScene,
     selection_text: std::collections::BTreeMap<crate::selection::SelectionContentId, String>,
     semantics: SemanticScene,
+    /// The targets of the hyperlinks the cells name.
+    links: Arc<crate::link::LinkTable>,
     projected_metadata: Option<ProjectedMetadata>,
     metadata_availability: Vec<SurfaceMetadataAvailability>,
     damage: Damage,
@@ -293,6 +295,26 @@ impl PreparedPresentation {
         // The compositor owns focus. Ambiguous producer cursors are not resolved
         // here by arbitrary fragment order into a second focus policy.
         cursors.next().is_none().then_some(cursor)
+    }
+
+    /// The targets of the hyperlinks the cells name ([`crate::style::Style::link`]).
+    #[must_use]
+    pub fn links(&self) -> &crate::link::LinkTable {
+        &self.links
+    }
+
+    /// The OSC 8 hyperlink of the cell at `point` (the right half of a wide character is its
+    /// left half's), for a frontend to open on a tap or click. Grid fragments are not
+    /// searched: their cells are the root buffer's where links are painted.
+    #[must_use]
+    pub fn link_at(&self, point: crate::geometry::Point) -> Option<&crate::link::Hyperlink> {
+        let mut cell = self.buffer.get(point)?;
+        if cell.is_wide_continuation() && point.x > self.buffer.area().x {
+            cell = self
+                .buffer
+                .get(crate::geometry::Point::new(point.x - 1, point.y))?;
+        }
+        self.links.get(cell.style.link?)
     }
 
     /// Local grids in canonical compositor visibility; no independent hit scene.
@@ -900,12 +922,43 @@ pub struct PresentationState {
     selection: SelectionScene,
     selection_text: std::collections::BTreeMap<crate::selection::SelectionContentId, String>,
     semantics: SemanticScene,
+    links: Arc<crate::link::LinkTable>,
     projected_metadata: Option<ProjectedMetadata>,
     metadata_availability: Vec<SurfaceMetadataAvailability>,
     clock: Option<crate::clock::PresentationClock>,
 }
 
 impl PresentationState {
+    /// Links kept before those no cell names are dropped.
+    const RETAINED_LINKS: usize = 1024;
+
+    /// The committed links with those `painted` registered: cells a frame does not repaint keep
+    /// naming the links they were painted with.
+    fn merge_links(
+        committed: &Arc<crate::link::LinkTable>,
+        painted: &crate::link::LinkTable,
+    ) -> Arc<crate::link::LinkTable> {
+        if painted.iter().all(|(key, _)| committed.contains(key)) {
+            return Arc::clone(committed);
+        }
+        let mut links = crate::link::LinkTable::clone(committed);
+        links.extend_from(painted);
+        Arc::new(links)
+    }
+
+    /// Past [`Self::RETAINED_LINKS`], keep only the links `buffer`'s cells name.
+    fn prune_links(links: &mut Arc<crate::link::LinkTable>, buffer: &Buffer) {
+        if links.len() <= Self::RETAINED_LINKS {
+            return;
+        }
+        let named: std::collections::BTreeSet<_> = buffer
+            .cells()
+            .iter()
+            .filter_map(|cell| cell.style.link)
+            .collect();
+        Arc::make_mut(links).retain(|key| named.contains(&key));
+    }
+
     /// Create an empty authority for a caller-bounded viewport.
     #[must_use]
     pub fn new(area: Rect) -> Self {
@@ -925,6 +978,7 @@ impl PresentationState {
             selection: SelectionScene::new(),
             selection_text: std::collections::BTreeMap::new(),
             semantics: SemanticScene::new(),
+            links: Arc::default(),
             projected_metadata: None,
             metadata_availability: Vec::new(),
             clock: None,
@@ -1076,9 +1130,27 @@ impl PresentationState {
 
     /// Commit cells painted in place over the committed ones, and the cursor they show; every
     /// other piece of committed state stays as it was.
-    pub(crate) fn install_painted_over(&mut self, buffer: Buffer, cursor: Option<Cursor>) {
+    pub(crate) fn install_painted_over(
+        &mut self,
+        buffer: Buffer,
+        cursor: Option<Cursor>,
+        links: Arc<crate::link::LinkTable>,
+    ) {
         self.previous = Some(Arc::new(buffer));
         self.cursor = cursor;
+        self.links = links;
+    }
+
+    /// The committed links with those a frame painted over the committed cells registered,
+    /// pruned to those `buffer` names once there are many.
+    pub(crate) fn painted_over_links(
+        &self,
+        painted: &crate::link::LinkTable,
+        buffer: &Buffer,
+    ) -> Arc<crate::link::LinkTable> {
+        let mut links = Self::merge_links(&self.links, painted);
+        Self::prune_links(&mut links, buffer);
+        links
     }
 
     /// Commit the image set a frame painted over the committed one declared, with the scene and
@@ -1342,6 +1414,7 @@ impl PresentationState {
         let scroll_hints;
         let moves;
         let painted;
+        let mut links;
         let (
             cursor,
             hits,
@@ -1391,6 +1464,7 @@ impl PresentationState {
             }
             scroll_hints = frame.scroll_hints().to_vec();
             moves = frame.moves().to_vec();
+            links = Self::merge_links(&self.links, frame.links());
             let metadata = PresentationPhase::MetadataExtract.measure(
                 || {
                     // Modal transitions still replace the complete interaction tree.
@@ -1500,6 +1574,7 @@ impl PresentationState {
                 metadata.7,
             )
         };
+        Self::prune_links(&mut links, &buffer);
         let damage = PresentationPhase::RetainedCellRepair.measure(
             || {
                 self.restore_retained_cells(
@@ -1547,6 +1622,7 @@ impl PresentationState {
                     selection,
                     selection_text: std::collections::BTreeMap::new(),
                     semantics,
+                    links,
                     projected_metadata: None,
                     metadata_availability,
                     damage,
@@ -1683,6 +1759,7 @@ impl PresentationState {
                 self.selection = prepared.selection;
                 self.selection_text = prepared.selection_text;
                 self.semantics = prepared.semantics;
+                self.links = prepared.links;
                 self.projected_metadata = prepared.projected_metadata;
                 self.metadata_availability = prepared.metadata_availability;
             },
@@ -1695,6 +1772,44 @@ impl PresentationState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frontend asks a prepared frame which link a cell shows (a wide character's right
+    /// half is its left half's); cells a later frame does not repaint keep their link.
+    #[test]
+    fn prepared_frames_answer_which_link_a_cell_shows() {
+        use crate::geometry::Point;
+        let mut state = PresentationState::new(Rect::new(0, 0, 6, 1));
+        let prepared = state.prepare(Damage::Full, |cx| {
+            let key = cx.link("https://example.com", None).unwrap();
+            cx.set_cell(0, 0, "a", Style::new().link(key));
+            cx.set_cell(1, 0, "界", Style::new().link(key));
+            cx.set_cell(4, 0, "b", Style::new());
+        });
+        let prepared = prepared.unwrap();
+        let uri = |prepared: &PreparedPresentation, x| {
+            prepared
+                .link_at(Point::new(x, 0))
+                .map(|link| link.uri.clone())
+        };
+        for x in 0..3 {
+            assert_eq!(
+                uri(&prepared, x).as_deref(),
+                Some("https://example.com"),
+                "{x}"
+            );
+        }
+        assert_eq!(uri(&prepared, 4), None);
+        assert_eq!(uri(&prepared, 9), None);
+        state
+            .present_prepared(Some(prepared), |_, _| Ok::<(), ()>(()))
+            .unwrap();
+        let next = state
+            .prepare(Damage::Regions(vec![Rect::new(4, 0, 1, 1)]), |cx| {
+                cx.set_cell(4, 0, "c", Style::new());
+            })
+            .unwrap();
+        assert_eq!(uri(&next, 0).as_deref(), Some("https://example.com"));
+    }
     use crate::geometry::Point;
     use crate::hit::HitRegion;
     use crate::paint::LocalRect;

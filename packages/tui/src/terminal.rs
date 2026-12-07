@@ -117,10 +117,14 @@ fn encode_frame(
     encoded: &mut Vec<u8>,
     previous: Option<&Buffer>,
     prepared: &PreparedPresentation,
-    depth: AnsiOutput,
+    depth: AnsiOutput<'_>,
     scrolls: &[AppliedScroll],
     model: &mut Buffer,
 ) -> io::Result<(DrawStats, Vec<AppliedScroll>)> {
+    let depth = AnsiOutput {
+        links: Some(prepared.links()),
+        ..depth
+    };
     let Some(previous) = previous else {
         write_ansi_frame_with_color_depth(encoded, prepared.buffer(), prepared.cursor(), depth)?;
         return Ok((DrawStats::full(prepared.buffer().cells().len()), Vec::new()));
@@ -173,7 +177,7 @@ fn encode_painted_over(
     changes: &OverChanges,
     scrolls: &[AppliedScroll],
     cursor: Option<Cursor>,
-    depth: AnsiOutput,
+    depth: AnsiOutput<'_>,
 ) -> io::Result<DrawStats> {
     let area = buffer.area();
     encoded.extend_from_slice(b"\x1b[?25l");
@@ -218,7 +222,7 @@ fn write_painted_run(
     mut start: u16,
     mut end: u16,
     style: &mut crate::style::Style,
-    depth: AnsiOutput,
+    depth: AnsiOutput<'_>,
 ) -> io::Result<usize> {
     let area = buffer.area();
     if start > area.x
@@ -338,7 +342,7 @@ pub struct Terminal<W> {
     pointer_capability: PointerShapeCapability,
     pointer_position: Option<Point>,
     pointer_context: PointerContext,
-    output: AnsiOutput,
+    output: AnsiOutput<'static>,
     scroll_acceleration: ScrollRegionAcceleration,
     committed_damage: Damage,
     applied_scrolls: Vec<AppliedScroll>,
@@ -395,7 +399,9 @@ impl<W: Write> Terminal<W> {
                 color_depth: TerminalColorDepth::TrueColor,
                 features: TerminalOutputFeatures {
                     styled_underlines: false,
+                    hyperlinks: false,
                 },
+                links: None,
             },
             scroll_acceleration: ScrollRegionAcceleration::Off,
             committed_damage: Damage::None,
@@ -951,7 +957,7 @@ impl<W: Write> Terminal<W> {
                 .map_err(TryDrawError::Io);
         };
         let area = buffer.area();
-        let (outcome, mut changes, cursor, declared_images) = {
+        let (outcome, mut changes, cursor, declared_images, painted_links) = {
             let mut frame = Frame::new(&mut buffer);
             frame.set_clock(self.state.clock());
             frame.track_over(self.over_storage.take());
@@ -963,6 +969,7 @@ impl<W: Write> Terminal<W> {
             // A frame changes the image scene when it declares its image set or contributes to it.
             let declared_images = (declared || !contributions.is_empty() || !occlusions.is_empty())
                 .then_some((contributions, occlusions, declared));
+            let painted_links = frame.take_links();
             (
                 outcome,
                 frame
@@ -970,8 +977,10 @@ impl<W: Write> Terminal<W> {
                     .unwrap_or_else(|| OverChanges::empty(area)),
                 cursor,
                 declared_images,
+                painted_links,
             )
         };
+        let links = self.state.painted_over_links(&painted_links, &buffer);
         let extra_output = match outcome {
             Ok(extra_output) => extra_output,
             Err(rejection) => {
@@ -1003,7 +1012,8 @@ impl<W: Write> Terminal<W> {
             && cursor == self.state.cursor()
         {
             self.over_storage = Some(changes);
-            self.state.install_painted_over(buffer, cursor);
+            self.state
+                .install_painted_over(buffer, cursor, std::sync::Arc::clone(&links));
             if let Some((images, scene, delta)) = images {
                 self.state.install_painted_images(images, scene, delta);
             }
@@ -1016,7 +1026,8 @@ impl<W: Write> Terminal<W> {
             // Changes are tracked for whoever mirrors the frame; nothing is written.
             let changed_cells = changes.marked_cells();
             self.over_storage = Some(changes);
-            self.state.install_painted_over(buffer, cursor);
+            self.state
+                .install_painted_over(buffer, cursor, std::sync::Arc::clone(&links));
             if let Some((images, scene, delta)) = images {
                 self.state.install_painted_images(images, scene, delta);
             }
@@ -1047,7 +1058,10 @@ impl<W: Write> Terminal<W> {
             .pointer_output
             .begin_present(self.pointer_capability, shape)
             .map_err(TryDrawError::Io)?;
-        let depth = self.output;
+        let depth = AnsiOutput {
+            links: Some(&links),
+            ..self.output
+        };
         let synchronized = self.synchronized_output;
         let writer = &mut self.writer;
         let encoded = &mut self.encoded;
@@ -1101,7 +1115,8 @@ impl<W: Write> Terminal<W> {
         self.over_storage = Some(changes);
         match result {
             Ok(stats) => {
-                self.state.install_painted_over(buffer, cursor);
+                self.state
+                    .install_painted_over(buffer, cursor, std::sync::Arc::clone(&links));
                 if let Some((images, scene, delta)) = images {
                     self.state.install_painted_images(images, scene, delta);
                 }

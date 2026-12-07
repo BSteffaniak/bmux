@@ -1046,8 +1046,8 @@ impl AttachPromptState {
         let mut frame = Frame::new(&mut buffer);
         let cursor_state = {
             let mut cx = PaintCx::new(&mut frame);
-            scaffold::paint_scaffold(&chrome, &scaffold, extension_chrome, theme, &mut cx);
-            let wants_cursor = paint_body(active, &scaffold, theme, form_layout, &mut cx);
+            scaffold::paint_scaffold(&chrome, &scaffold, extension_chrome, &theme, &mut cx);
+            let wants_cursor = paint_body(active, &scaffold, &theme, form_layout, &mut cx);
             wants_cursor
                 .then(|| cx.cursor())
                 .flatten()
@@ -1301,8 +1301,12 @@ impl BodyMeasure for ActiveBody<'_> {
                 PromptWidgetState::TextInput { buffer, error },
             ) => {
                 let state = RefCell::new(TextInputState::new(buffer.clone()));
-                let tree =
-                    text_input_body(&state, placeholder.as_deref(), error.as_deref(), self.theme);
+                let tree = text_input_body(
+                    &state,
+                    placeholder.as_deref(),
+                    error.as_deref(),
+                    &self.theme,
+                );
                 let height = tree
                     .layout(
                         Constraints::for_width(u64::from(width)),
@@ -1318,7 +1322,7 @@ impl BodyMeasure for ActiveBody<'_> {
                 _,
             ) => u16::try_from(options.len().max(1)).unwrap_or(u16::MAX),
             (PromptField::Form { sections, .. }, PromptWidgetState::Form(form_state)) => {
-                form::natural_height(sections, form_state, self.theme, self.layout, width)
+                form::natural_height(sections, form_state, &self.theme, self.layout, width)
             }
             _ => 0,
         }
@@ -1330,7 +1334,7 @@ fn text_input_body<'a>(
     state: &'a RefCell<TextInputState>,
     placeholder: Option<&'a str>,
     error: Option<&str>,
-    theme: PromptTheme,
+    theme: &PromptTheme,
 ) -> Column<'a> {
     let mut input =
         TextInputBoxComponent::new("prompt.text-input", TextInputPolicy::chat_composer(), state)
@@ -1352,7 +1356,7 @@ fn text_input_body<'a>(
 fn paint_body(
     active: &mut ActivePrompt,
     scaffold: &ScaffoldGeometry,
-    theme: PromptTheme,
+    theme: &PromptTheme,
     form_layout: PromptFormLayout,
     cx: &mut PaintCx<'_, '_>,
 ) -> bool {

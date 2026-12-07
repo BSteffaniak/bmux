@@ -2959,13 +2959,13 @@ mod tests {
         picker.handle_event(Rect::new(0, 0, 30, 12), state, event)
     }
 
-    fn render(picker: DatePicker<'_>, state: &DatePickerState) -> Vec<String> {
+    fn render(picker: &DatePicker<'_>, state: &DatePickerState) -> Vec<String> {
         let size = picker.preferred_size();
         let area = Rect::new(0, 0, size.width, size.height);
         let mut buffer = Buffer::empty(area);
         let mut frame = Frame::new(&mut buffer);
         let cell = RefCell::new(state.clone());
-        let component = DatePickerComponent::new("picker", picker, &cell);
+        let component = DatePickerComponent::new("picker", *picker, &cell);
         let layout = component.layout(Constraints::tight(area.size()), &mut LayoutCx::new());
         PaintCx::new(&mut frame).with_child(0, 0, LocalRect::terminal(area), |cx| {
             component.paint(&layout, cx);
@@ -3042,7 +3042,7 @@ mod tests {
         );
         assert_eq!(state.date(), NaiveDate::MAX);
         // The partial grid still renders without panicking.
-        let _ = render(picker, &state);
+        let _ = render(&picker, &state);
     }
 
     #[test]
@@ -3186,7 +3186,7 @@ mod tests {
     fn renders_monday_and_sunday_week_start() {
         let state = DatePickerState::with_today(at(2026, 11, 4, 14, 30, 5), date(2026, 11, 4));
         assert_eq!(
-            render(DatePicker::new(DatePickerMode::Date), &state),
+            render(&DatePicker::new(DatePickerMode::Date), &state),
             [
                 "‹  November 2026   ›",
                 "Mo Tu We Th Fr Sa Su",
@@ -3202,7 +3202,7 @@ mod tests {
             .week_start(WeekStart::Sunday)
             .show_seconds(true);
         assert_eq!(
-            render(sunday, &state),
+            render(&sunday, &state),
             [
                 "‹  November 2026   ›",
                 "Su Mo Tu We Th Fr Sa",
@@ -3217,7 +3217,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            render(DatePicker::new(DatePickerMode::Time), &state),
+            render(&DatePicker::new(DatePickerMode::Time), &state),
             ["14 : 30"]
         );
     }

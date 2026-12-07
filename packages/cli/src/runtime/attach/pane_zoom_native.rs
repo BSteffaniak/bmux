@@ -972,6 +972,8 @@ fn grid_style(style: bmux_terminal_grid::Style) -> bmux_tui::style::Style {
         bg: style.bg.map(color),
         modifiers,
         underline_color: style.underline_color.map(color),
+        // Zoom fragments carry no link table: their cells are drawn unlinked.
+        link: None,
     }
 }
 

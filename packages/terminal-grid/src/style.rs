@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 mod index;
+mod links;
 use index::StyleIndex;
+use links::LinkTable;
+pub use links::{Hyperlink, LinkId, MAX_LINK_ID_BYTES, MAX_LINK_URI_BYTES};
 
 /// Terminal color representation used by the structured grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -90,6 +93,10 @@ pub struct Style {
     /// The underline's own color (`SGR 58`), or the foreground's (`SGR 59`, `None`).
     #[serde(default)]
     pub underline_color: Option<Color>,
+    /// The OSC 8 hyperlink the cell belongs to, resolved by the palette the style is interned
+    /// in ([`StylePalette::link`]). Not an SGR attribute: `SGR 0` keeps it.
+    #[serde(default)]
+    pub link: Option<LinkId>,
 }
 
 // Styles are hashed on every interned SGR change: as two words, not field by field.
@@ -122,6 +129,9 @@ impl std::hash::Hash for Style {
             }
         };
         state.write_u64(color(self.bg) | underline_color << 34);
+        if let Some(link) = self.link {
+            state.write_u64(link.get());
+        }
     }
 }
 
@@ -156,15 +166,18 @@ impl Style {
             hidden: false,
             underline_style: UnderlineStyle::Single,
             underline_color: None,
+            link: None,
         }
     }
 
     /// Whether the style has an attribute beyond the colors and flags most styles use: an
-    /// underline style other than single or an underline color.
+    /// underline style other than single, an underline color or a hyperlink.
     #[must_use]
     #[inline]
     pub const fn is_extended(&self) -> bool {
-        !matches!(self.underline_style, UnderlineStyle::Single) || self.underline_color.is_some()
+        !matches!(self.underline_style, UnderlineStyle::Single)
+            || self.underline_color.is_some()
+            || self.link.is_some()
     }
 
     /// The underline drawn, if any: its style when [`Self::underline`] is set.
@@ -179,9 +192,15 @@ impl Style {
 }
 
 /// Small style interner. The default style is always id 0.
+///
+/// It also keeps the hyperlinks its styles name ([`Style::link`]), so a palette carried with
+/// rows (a frozen window, a snapshot, a frame) carries their links too.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StylePalette {
     styles: std::sync::Arc<Vec<Style>>,
+    /// Hyperlinks the styles name. Absent from palettes serialized before hyperlinks.
+    #[serde(default)]
+    links: LinkTable,
     /// Each style's first id, derived from `styles` and rebuilt for any it does not yet cover
     /// (a deserialized or shared palette starts with none); shared by clones until one inserts.
     #[serde(skip)]
@@ -190,7 +209,7 @@ pub struct StylePalette {
 
 impl PartialEq for StylePalette {
     fn eq(&self, other: &Self) -> bool {
-        self.styles == other.styles
+        self.styles == other.styles && self.links == other.links
     }
 }
 
@@ -219,8 +238,68 @@ impl StylePalette {
         };
         Self {
             styles,
+            links: LinkTable::default(),
             index: StyleIndex::default(),
         }
+    }
+
+    /// The hyperlink `id` names, if this palette holds it.
+    #[must_use]
+    pub fn link(&self, id: LinkId) -> Option<&Hyperlink> {
+        self.links.get(id)
+    }
+
+    /// The hyperlink of the style `id` names, if any: what a frontend opens for a cell.
+    #[must_use]
+    pub fn style_link(&self, id: StyleId) -> Option<&Hyperlink> {
+        let index = usize::try_from(id.0).ok()?;
+        self.links.get(self.styles.get(index)?.link?)
+    }
+
+    /// Whether this palette holds the hyperlink `id` names.
+    #[must_use]
+    pub fn has_link(&self, id: LinkId) -> bool {
+        self.links.contains(id)
+    }
+
+    /// Keep `link`, so styles naming it resolve to it, and return its identity.
+    pub fn add_link(&mut self, link: Hyperlink) -> LinkId {
+        self.links.insert(link)
+    }
+
+    /// Hyperlinks held, in identity order.
+    pub fn links(&self) -> impl Iterator<Item = &Hyperlink> {
+        self.links.iter()
+    }
+
+    /// Hyperlinks held.
+    #[must_use]
+    pub fn link_count(&self) -> usize {
+        self.links.len()
+    }
+
+    /// This palette holding `other`'s hyperlinks too: rows copied with their styles keep
+    /// their links.
+    #[must_use]
+    pub(crate) fn with_links_of(mut self, other: &Self) -> Self {
+        if self.links.is_empty() {
+            self.links = other.links.clone();
+        } else {
+            for link in other.links.iter() {
+                self.links.insert(link.clone());
+            }
+        }
+        self
+    }
+
+    /// Drop every hyperlink no style names.
+    pub(crate) fn retain_named_links(&mut self) {
+        if self.links.is_empty() {
+            return;
+        }
+        let named: std::collections::BTreeSet<LinkId> =
+            self.styles.iter().filter_map(|style| style.link).collect();
+        self.links.retain(|id| named.contains(&id));
     }
 
     /// Return an interned id for `style`: its first id when the palette holds it.
@@ -424,6 +503,8 @@ mod tests {
                 } else {
                     None
                 },
+                link: (flags & 0x1c000 == 0x1c000)
+                    .then(|| LinkId::of(&format!("https://{}", self.byte() % 4), None)),
             }
         }
     }

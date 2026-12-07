@@ -10,7 +10,7 @@
 //! the palette.
 //!
 //! Extended styles ([`Style::is_extended`]: an underline style other than single, an underline
-//! color) do not fit the key; they are rare, and keep their first ids in an ordered map of their
+//! color, a hyperlink) do not fit the key; they are rare, and keep their first ids in an ordered map of their
 //! own, keyed losslessly by [`extended_key`].
 
 use super::{Color, Style};
@@ -78,7 +78,7 @@ pub(super) fn extended_key(style: &Style) -> ExtendedKey {
     (
         key(style),
         style.underline_style as u64 | underline_color << 3,
-        0,
+        style.link.map_or(0, super::LinkId::get),
     )
 }
 

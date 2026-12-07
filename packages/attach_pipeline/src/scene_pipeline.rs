@@ -96,6 +96,15 @@ impl UndecoratedGridPresenter {
         self.synchronized_updates = enabled;
     }
 
+    /// Select what the outer terminal shows beyond colors (styled underlines, hyperlinks):
+    /// frames keep it, and degrade what it lacks.
+    pub const fn set_output_features(
+        &mut self,
+        features: bmux_tui::capabilities::TerminalOutputFeatures,
+    ) {
+        self.presenter.set_output_features(features);
+    }
+
     /// Paint a validated grid, returning false when it is unchanged. Rendering
     /// uses exactly the retained row/damage encoder used by ordinary attach.
     /// Cursor, graphics and row baselines commit only after write and flush.
@@ -751,6 +760,61 @@ mod tests {
             bmux_terminal_grid::visible_text(displayed.grid(), 0, 4),
             bmux_terminal_grid::visible_text(full_display.grid(), 0, 4),
         );
+    }
+
+    /// A pane's styled, colored underlines and hyperlinks reach an outer terminal that shows
+    /// them as the pane has them, and one that does not as plain underlines without links.
+    #[test]
+    fn styled_underlines_and_links_reach_capable_hosts_and_degrade_elsewhere() {
+        use bmux_tui::capabilities::TerminalOutputFeatures;
+        let mut source = TerminalGridStream::new(40, 2, GridLimits::default()).unwrap();
+        source.process(
+            b"\x1b[4:3;58:2::255:0:0mcurly red\x1b[0m \x1b]8;id=k;https://example.com\x1b\\link\x1b]8;;\x1b\\ plain",
+        );
+        let cells =
+            |stream: &TerminalGridStream| -> Vec<(bmux_terminal_grid::Style, Option<String>)> {
+                let grid = stream.grid();
+                let rows = grid.viewport_rows();
+                rows[0].cells()[..20]
+                    .iter()
+                    .map(|cell| {
+                        let style = grid.palette().get(cell.style());
+                        let link = grid
+                            .palette()
+                            .style_link(cell.style())
+                            .map(|link| link.uri.clone());
+                        (
+                            bmux_terminal_grid::Style {
+                                link: None,
+                                ..style
+                            },
+                            link,
+                        )
+                    })
+                    .collect()
+            };
+        let shown = |features| {
+            let mut presenter = UndecoratedGridPresenter::new(40, 2);
+            presenter.set_output_features(features);
+            let mut output = Vec::new();
+            presenter
+                .present(&mut output, &source.snapshot(0, 2))
+                .unwrap();
+            let mut host = TerminalGridStream::new(40, 2, GridLimits::default()).unwrap();
+            host.process(&output);
+            assert_eq!(host.grid().open_hyperlink(), None);
+            cells(&host)
+        };
+        assert_eq!(shown(TerminalOutputFeatures::ALL), cells(&source));
+        let plain = shown(TerminalOutputFeatures::default());
+        assert!(plain.iter().all(|(_, link)| link.is_none()));
+        let first = plain[0].0;
+        assert!(first.underline);
+        assert_eq!(
+            first.underline_style,
+            bmux_terminal_grid::UnderlineStyle::Single
+        );
+        assert_eq!(first.underline_color, None);
     }
 
     #[test]

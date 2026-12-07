@@ -125,6 +125,12 @@ pub fn full_screen_repaint_bytes(grid: &TerminalGrid) -> Vec<u8> {
                 .map(|cell| grid.palette().get(cell.style()))
                 .unwrap_or_default();
             if style != current_style {
+                if style.link != current_style.link {
+                    match style.link.and_then(|link| grid.palette().link(link)) {
+                        Some(link) => link.write_open(&mut bytes),
+                        None => bytes.extend_from_slice(crate::Hyperlink::CLOSE),
+                    }
+                }
                 bytes.extend_from_slice(style_sgr(style).as_bytes());
                 current_style = style;
             }
@@ -136,6 +142,9 @@ pub fn full_screen_repaint_bytes(grid: &TerminalGrid) -> Vec<u8> {
                 bytes.push(b' ');
             }
         }
+    }
+    if current_style.link.is_some() {
+        bytes.extend_from_slice(crate::Hyperlink::CLOSE);
     }
     bytes.extend_from_slice(b"\x1b[0m");
     let cursor = grid.cursor();
@@ -276,6 +285,27 @@ mod tests {
             assert_eq!(style(&replay), style(&grid), "column {col}");
         }
         assert!(String::from_utf8_lossy(&bytes).contains("4:3;39;49;58:2::255:0:0"));
+    }
+
+    #[test]
+    fn repaint_preserves_links() {
+        let mut grid = test_grid(8, 2);
+        grid.process(b"\x1b]8;id=1;https://a\x1b\\ab\x1b]8;;\x1b\\c");
+        let mut replay = test_grid(8, 2);
+        replay.process(&full_screen_repaint_bytes(grid.grid()));
+        let link = |stream: &TerminalGridStream, col: usize| {
+            let rows = stream.grid().viewport_rows();
+            stream
+                .grid()
+                .palette()
+                .style_link(rows[0].cells()[col].style())
+                .cloned()
+        };
+        for col in 0..3 {
+            assert_eq!(link(&replay, col), link(&grid, col), "column {col}");
+        }
+        assert!(link(&replay, 0).is_some());
+        assert_eq!(replay.grid().open_hyperlink(), None);
     }
 
     #[test]

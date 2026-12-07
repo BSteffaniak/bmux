@@ -190,7 +190,7 @@ impl From<&str> for FetchError {
 }
 
 pub(super) enum Outcome {
-    Ready(PaneScrollbackWindow),
+    Ready(Box<PaneScrollbackWindow>),
     Unavailable,
     Failed(String),
 }
@@ -214,7 +214,7 @@ pub(super) async fn fetch(
 ) -> Outcome {
     let mut client = client.with_backpressure();
     match fetch_with_client(&mut client, request, cache).await {
-        Ok(window) => Outcome::Ready(window),
+        Ok(window) => Outcome::Ready(Box::new(window)),
         Err(FetchError::Unavailable) => Outcome::Unavailable,
         Err(FetchError::Failed(error)) => Outcome::Failed(error),
     }

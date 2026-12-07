@@ -1088,7 +1088,7 @@ impl<'a> FormView<'a> {
     pub(super) fn new(
         sections: &'a [PromptFormSection],
         state: &'a FormState,
-        theme: PromptTheme,
+        theme: &PromptTheme,
         layout: PromptFormLayout,
         width: u16,
     ) -> Self {
@@ -1112,7 +1112,7 @@ impl<'a> FormView<'a> {
             state,
             inputs,
             policy: TextInputPolicy::chat_composer(),
-            theme,
+            theme: *theme,
             layout,
             width,
             label_width,
@@ -1143,7 +1143,7 @@ impl<'a> FormView<'a> {
                     TextBlock::new(Text::from_lines([section_rule(
                         &section.title,
                         self.width,
-                        self.theme,
+                        &self.theme,
                     )]))
                     .style(self.theme.background),
                 );
@@ -1414,7 +1414,7 @@ impl<'a> FormView<'a> {
                                 .disabled(field.disabled)
                                 .rows(1, Some(3)),
                         )
-                        .styles(input_box_styles(self.theme));
+                        .styles(input_box_styles(&self.theme));
                         if let Some(placeholder) = placeholder {
                             input = input.placeholder(placeholder);
                         }
@@ -1426,7 +1426,7 @@ impl<'a> FormView<'a> {
     }
 }
 
-pub(super) const fn input_box_styles(theme: PromptTheme) -> TextInputBoxStyles {
+pub(super) const fn input_box_styles(theme: &PromptTheme) -> TextInputBoxStyles {
     TextInputBoxStyles {
         text: theme.text,
         focused_text: theme.text,
@@ -1455,7 +1455,7 @@ fn measure(view: &FormView<'_>) -> u64 {
 pub(super) fn natural_height(
     sections: &[PromptFormSection],
     state: &FormState,
-    theme: PromptTheme,
+    theme: &PromptTheme,
     layout: PromptFormLayout,
     width: u16,
 ) -> u16 {
@@ -1467,7 +1467,7 @@ pub(super) fn natural_height(
 pub(super) fn paint(
     state: &mut FormState,
     sections: &[PromptFormSection],
-    theme: PromptTheme,
+    theme: &PromptTheme,
     layout: PromptFormLayout,
     body: Rect,
     cx: &mut PaintCx<'_, '_>,

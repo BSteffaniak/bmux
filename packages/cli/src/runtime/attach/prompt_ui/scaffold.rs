@@ -286,7 +286,7 @@ pub(super) fn paint_scaffold(
     chrome: &Chrome,
     geometry: &ScaffoldGeometry,
     extension_chrome: bool,
-    theme: PromptTheme,
+    theme: &PromptTheme,
     cx: &mut PaintCx<'_, '_>,
 ) {
     let area = Rect::new(
@@ -323,7 +323,7 @@ pub(super) fn paint_scaffold(
     paint_footer(chrome, geometry.footer, theme, cx);
 }
 
-fn paint_footer(chrome: &Chrome, footer: Rect, theme: PromptTheme, cx: &mut PaintCx<'_, '_>) {
+fn paint_footer(chrome: &Chrome, footer: Rect, theme: &PromptTheme, cx: &mut PaintCx<'_, '_>) {
     if footer.height == 0 || footer.width == 0 {
         return;
     }
@@ -395,7 +395,7 @@ fn paint_footer(chrome: &Chrome, footer: Rect, theme: PromptTheme, cx: &mut Pain
 }
 
 /// Line with `label` followed by a muted rule filling `width`.
-pub(super) fn section_rule(label: &str, width: u16, theme: PromptTheme) -> Line {
+pub(super) fn section_rule(label: &str, width: u16, theme: &PromptTheme) -> Line {
     let used = label.chars().count().saturating_add(1);
     let rule = "─".repeat(usize::from(width).saturating_sub(used));
     Line::from_spans([
