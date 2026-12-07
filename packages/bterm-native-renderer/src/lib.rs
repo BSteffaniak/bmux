@@ -10,6 +10,12 @@ mod renderer;
 pub mod text;
 mod text_cache;
 
+/// What the renderer draws into: any native window that hands out raw window and
+/// display handles (a winit window on desktop, an `ANativeWindow` on Android). Shared,
+/// because a lost surface is recreated from the same target.
+pub type SurfaceTarget = std::sync::Arc<dyn wgpu::DisplayAndWindowHandle>;
+
+pub use bmux_frontend_runtime::geometry::PhysicalSize;
 pub use renderer::{
     FrameTelemetry, NativeRenderer, PresentReport, RenderError, RendererOptions, TelemetrySummary,
 };

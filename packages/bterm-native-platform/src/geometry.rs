@@ -1,18 +1,7 @@
 //! Pixel geometry at the native window boundary. No terminal-cell coordinates live here.
 
-/// A drawable extent in physical framebuffer pixels (zero means minimized).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct PhysicalSize {
-    pub width: u32,
-    pub height: u32,
-}
-
-impl PhysicalSize {
-    #[must_use]
-    pub const fn is_empty(self) -> bool {
-        self.width == 0 || self.height == 0
-    }
-}
+/// Shared with renderers, which never depend on the window system.
+pub use bmux_frontend_runtime::geometry::PhysicalSize;
 
 /// An extent in window-system logical pixels, not execution cells.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -312,7 +312,7 @@ impl Workload {
             let start = Instant::now();
             self.renderer = Some(
                 switchy_async::owned::block_on(NativeRenderer::new(
-                    context.surface_target(),
+                    std::sync::Arc::new(context.surface_target()),
                     RendererOptions {
                         size: metrics.physical_size,
                         scale_factor: metrics.scale_factor as f32,

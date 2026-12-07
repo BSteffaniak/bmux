@@ -559,7 +559,7 @@ impl<W: AttachWorker> Application<W> {
                 let mut renderer = self
                     .runtime
                     .block_on(NativeRenderer::new(
-                        context.surface_target(),
+                        std::sync::Arc::new(context.surface_target()),
                         RendererOptions {
                             size: metrics.physical_size,
                             scale_factor: metrics.scale_factor as f32,

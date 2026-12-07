@@ -4,6 +4,7 @@
 //! Providers own execution and domain policy; hosts own successful presentation.
 
 pub mod driver;
+pub mod geometry;
 pub mod input;
 pub mod presentation;
 pub mod state;

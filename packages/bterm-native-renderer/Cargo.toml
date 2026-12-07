@@ -14,13 +14,17 @@ version     = { workspace = true }
 bmux_fonts            = { workspace = true, features = ["bundled-nerd-fonts"] }
 bmux_raster           = { workspace = true }
 bmux_tui              = { workspace = true }
-bterm_native_platform = { workspace = true, features = ["renderer-adapter"] }
+bmux_frontend_runtime = { workspace = true }
 bytemuck              = { workspace = true, features = ["derive"] }
 fontdb                = { workspace = true }
 swash                 = { workspace = true }
 switchy_async         = { workspace = true, features = ["owned-driver"] }
 switchy_error_derive  = { workspace = true }
 wgpu                  = { workspace = true }
+
+[dev-dependencies]
+# The workload example opens a real window to draw into.
+bterm_native_platform = { workspace = true, features = ["renderer-adapter"] }
 
 [features]
 default          = []

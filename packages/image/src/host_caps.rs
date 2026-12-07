@@ -361,7 +361,7 @@ struct Winsize {
 #[cfg(target_os = "macos")]
 const TIOCGWINSZ: u64 = 0x4008_7468;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const TIOCGWINSZ: u64 = 0x5413;
 
 #[cfg(unix)]

@@ -1,6 +1,7 @@
 //! Private bounded texture upload and a single alpha-blended quad batch.
+use crate::SurfaceTarget;
 use crate::renderer::{FrameTelemetry, RenderError, telemetry::elapsed_ns};
-use bterm_native_platform::{PhysicalSize, SurfaceTarget};
+use bmux_frontend_runtime::geometry::PhysicalSize;
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
@@ -227,9 +228,21 @@ fn retained_target(
     (texture, bind)
 }
 
+/// wgpu's defaults, except that Android never labels GPU objects: the Android
+/// emulator's Vulkan driver crashes in `vkSetDebugUtilsObjectNameEXT`, which wgpu
+/// calls for every label in debug builds. `WGPU_DEBUG=1` still turns labels on.
+fn instance_descriptor() -> wgpu::InstanceDescriptor {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    if cfg!(target_os = "android") {
+        descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
+        descriptor.flags = descriptor.flags.with_env();
+    }
+    descriptor
+}
+
 impl Gpu {
     pub async fn new(target: SurfaceTarget, size: PhysicalSize) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = wgpu::Instance::new(instance_descriptor());
         let surface = instance
             .create_surface(target.clone())
             .map_err(|e| RenderError::Device(e.to_string()))?;

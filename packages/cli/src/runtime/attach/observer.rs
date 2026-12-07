@@ -138,7 +138,7 @@ impl AttachObserver {
     ///
     /// # Errors
     /// Returns an error when the attach publisher has been dropped.
-    #[cfg(feature = "web")]
+    #[cfg(any(feature = "web", feature = "bundled-plugin-playbook"))]
     pub async fn changed(&mut self) -> Result<Arc<AttachSnapshot>, watch::error::RecvError> {
         loop {
             self.receiver.changed().await?;

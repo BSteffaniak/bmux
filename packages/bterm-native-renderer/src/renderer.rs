@@ -9,7 +9,8 @@ use bmux_tui::{
     presentation::PreparedPresentation,
     style::{Color, Modifier},
 };
-use bterm_native_platform::{PhysicalSize, SurfaceTarget};
+use crate::SurfaceTarget;
+use bmux_frontend_runtime::geometry::PhysicalSize;
 use std::collections::HashMap;
 
 #[path = "raster_cache.rs"]
