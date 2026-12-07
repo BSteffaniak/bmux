@@ -28,6 +28,7 @@ use bmux_permissions_plugin_api::session_policy_state::{
 };
 use bmux_plugin::{HostRuntimeApi, ServiceCaller};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::host_points::extension_points::remote_access_v1 as remote_access;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{StorageGetRequest, StorageSetRequest, TypedDispatchClient};
 use declaration::provides::{
@@ -173,23 +174,45 @@ impl Plugin for PermissionsPlugin {
             .provide::<dyn remote_role_state::v1::RemoteRoleState>()
             .provide::<dyn session_policy_state::v1::SessionPolicyState>()
             .provide::<dyn session_policy_commands::v1::SessionPolicyCommands>()
-            .commands::<dyn declaration::Commands>();
+            .commands::<dyn declaration::Commands>()
+            // The host asks remote roles about every request on an admitted
+            // stream, in either packaging mode.
+            .extend::<remote_access::Point>(remote_access::Data {
+                id: "remote-roles".into(),
+            });
     }
 
     /// Load persisted remote roles (a synchronous storage read through the
-    /// activation's context) and register the authorizer.
+    /// activation's context); the plugin then answers remote access.
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
         let native = cx.native_with_capabilities();
         let remote = Arc::clone(&self.remote);
         author::blocking("permissions-activate", move || remote.activate(&native)).await
     }
 
-    // `Plugin::deactivate` is async by signature; withdrawing the authorizer
-    // is synchronous and awaits nothing.
+    // `Plugin::deactivate` is async by signature; withdrawing the grants is
+    // synchronous and awaits nothing.
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
         self.remote.deactivate();
         Ok(())
+    }
+}
+
+// The behavior is async by signature; the answer reads the live role map
+// and never waits.
+#[allow(clippy::unused_async_trait_impl)]
+impl remote_access::Behavior for PermissionsPlugin {
+    async fn authorize(
+        &self,
+        _cx: &Call,
+        subject: Uuid,
+        access: bmux_plugin_sdk::host_points::host_remote_access_types::RouteAccess,
+    ) -> author::Result<bool> {
+        Ok(self.remote.allows(
+            subject,
+            bmux_plugin::host_remote_access::route_access(access),
+        ))
     }
 }
 

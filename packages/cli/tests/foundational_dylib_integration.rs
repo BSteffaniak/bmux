@@ -1,0 +1,155 @@
+//! The foundational plugins (permissions, sessions, contexts, clients) as
+//! dynamic libraries in a real server.
+//!
+//! Each test packages the plugins it names straight from their crates,
+//! selects them with `plugins.sources` dynamic entries in an isolated
+//! server's config, and checks the server serves them across the boundary.
+//! Their contracts run bundled and as dylibs under `TestHost` in each
+//! plugin's `tests/both_modes.rs`; here the host is the real one, with its
+//! own extension points and host ports.
+#![cfg(unix)]
+#[path = "support/packaging.rs"]
+mod packaging;
+#[allow(dead_code)] // Reuse isolated paths and binary selection only.
+mod support;
+
+use bmux_ipc::InvokeServiceKind;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Bounds one provider call: reaching it means the call hung.
+const CALL_GUARD: Duration = support::HANG_GUARD;
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+/// An isolated server whose config loads each `(crate directory, plugin id)`
+/// in `plugins` from its packaged dynamic library.
+fn dynamic_env(label: &str, plugins: &[(&str, &str)]) -> support::ServerEnv {
+    let env = support::ServerEnv::new(label);
+    let mut config = String::new();
+    for (crate_dir, plugin_id) in plugins {
+        let library = packaging::package_plugin_dylib(
+            &workspace_root().join(crate_dir).join("Cargo.toml"),
+            &format!("{label}-{plugin_id}"),
+        );
+        let dir = env.root().join("plugins").join(plugin_id);
+        std::fs::create_dir_all(&dir).expect("create plugin dir");
+        let installed = dir.join(library.file_name().expect("library file name"));
+        std::fs::copy(&library, &installed).expect("copy library");
+        let manifest = dir.join("plugin.toml");
+        std::fs::write(&manifest, packaging::sidecar(&installed)).expect("write sidecar");
+        config.push_str(&format!(
+            "[plugins.sources.\"{plugin_id}\"]\nsource = \"dynamic\"\nmanifest = {:?}\n",
+            manifest.display().to_string()
+        ));
+    }
+    env.write_config(&config);
+    env
+}
+
+/// Whether any server log under `dir` records loading `plugin_id` from its
+/// dynamic library.
+fn loaded_dynamic(dir: &Path, plugin_id: &str) -> bool {
+    let marker = format!(r#"plugin_id="{plugin_id}" backend="dynamic""#);
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                return loaded_dynamic(&path, plugin_id);
+            }
+            std::fs::read_to_string(&path).is_ok_and(|log| {
+                log.contains("server.startup.plugin.load.begin") && log.contains(&marker)
+            })
+        })
+}
+
+async fn invoke<Q: serde::Serialize, R: serde::de::DeserializeOwned>(
+    client: &mut bmux_client::BmuxClient,
+    server: &support::ServerEnv,
+    (capability, kind, interface, operation): (&str, InvokeServiceKind, &str, &str),
+    payload: &Q,
+) -> R {
+    let bytes = bmux_plugin_sdk::encode_service_message(payload).expect("encode request");
+    let response = switchy_async::time::timeout(
+        CALL_GUARD,
+        client.invoke_service_raw(capability, kind, interface, operation, bytes),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "{interface}/{operation} never completed; root={}\n{}",
+            server.root().display(),
+            server.server_output()
+        )
+    })
+    .unwrap_or_else(|error| panic!("{interface}/{operation}: {error}"));
+    bmux_plugin_sdk::decode_service_message(&response).expect("decode response")
+}
+
+async fn connect(server: &support::ServerEnv, name: &str) -> bmux_client::BmuxClient {
+    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    bmux_client::BmuxClient::connect(&endpoint, Duration::from_secs(5), name)
+        .await
+        .expect("connect")
+}
+
+/// The server's remote access point reaches a dynamic permissions plugin's
+/// contribution (the server would not start otherwise), and the owner's
+/// remote roles round-trip through the library.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_real_server_serves_dynamic_permissions() {
+    use bmux_permissions_plugin_api::remote_role_types::{RemoteRole, RemoteRoleAck};
+    let mut server = dynamic_env(
+        "foundational-permissions",
+        &[("plugins/permissions-plugin", "bmux.permissions")],
+    );
+    server.start();
+    let mut client = connect(&server, "foundational-permissions-test").await;
+    let principal = switchy_uuid::Uuid::from_u128(0x5EB);
+    let ack: RemoteRoleAck = invoke(
+        &mut client,
+        &server,
+        (
+            "bmux.permissions.write",
+            InvokeServiceKind::Command,
+            "remote-role-commands",
+            "set-remote-role",
+        ),
+        &bmux_permissions_plugin_api::remote_role_commands::client::SetRemoteRoleRequest {
+            principal_id: principal,
+            role: RemoteRole::ViewOnly,
+        },
+    )
+    .await;
+    assert!(ack.ok, "set-remote-role on the dynamic permissions plugin");
+    let role: Option<RemoteRole> = invoke(
+        &mut client,
+        &server,
+        (
+            "bmux.permissions.read",
+            InvokeServiceKind::Query,
+            "remote-role-state",
+            "remote-role",
+        ),
+        &bmux_permissions_plugin_api::remote_role_state::client::RemoteRoleRequest {
+            principal_id: principal,
+        },
+    )
+    .await;
+    assert_eq!(role, Some(RemoteRole::ViewOnly));
+    assert!(
+        loaded_dynamic(&server.log_dir, "bmux.permissions"),
+        "the server loaded bmux.permissions from its dynamic library"
+    );
+    drop(client);
+    server.finish();
+}

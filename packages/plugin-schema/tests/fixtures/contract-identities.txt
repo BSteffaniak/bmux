@@ -1,6 +1,7 @@
 packages/attach-layout-protocol/bpdl/attach-layout-protocol.bpdl attach-layout-protocol b667cada6683f119f091b35d465d4787ce0fcefff5c88990363411b8b24a5b1f
 packages/plugin-sdk/bpdl/cli-bridge.bpdl cli-command/v1 a833ac048d2a5d88fd39231a9f50db08979bfe744fc2781bc99462b0c4a3f543
-packages/plugin-sdk/bpdl/host-lifecycle.bpdl host-lifecycle-types 51eaa797df027ccedf932364054484441c4b9601f1baa500c7403d275025e197
+packages/plugin-sdk/bpdl/host.bpdl host-lifecycle-types 51eaa797df027ccedf932364054484441c4b9601f1baa500c7403d275025e197
+packages/plugin-sdk/bpdl/host.bpdl host-remote-access-types ff6f4c84c914d9cb130c2d7c53fec12755b849ddb6c7a0860b62f35d093e9ca5
 packages/scene-protocol/bpdl/scene-protocol.bpdl scene-protocol b95c7f9a3cb0d81bb03a8d081079995e79632e1845532f713509d35a3c53f2ab
 packages/scene-protocol/bpdl/scene-protocol.bpdl scene-delta c9d8e427b9b958db5a681a8676dac904a1e757d3dd466dbbb0ba4a56ba015380
 plugins/agents-plugin-api/bpdl/agents-plugin.bpdl agent-states f19a6859dc71b2dea6391a16b0810501624926a502c8acf1442ca0e31790b51c

@@ -5854,6 +5854,7 @@ dependencies = [
  "bmux_plugin_runtime",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_plugin_test",
  "bmux_sessions_plugin_api",
  "serde",
  "serde_json",

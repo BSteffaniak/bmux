@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use bmux_plugin_runtime::shutdown::{ShutdownParticipant, ShutdownPhase, ShutdownRegistry};
 use bmux_plugin_runtime::startup::{StartupRegistry, StartupStep};
-use bmux_plugin_sdk::host_lifecycle::extension_points::lifecycle_v1 as lifecycle;
-use bmux_plugin_sdk::host_lifecycle::host_lifecycle_types::ShutdownPhase as Phase;
+use bmux_plugin_sdk::host_points::extension_points::lifecycle_v1 as lifecycle;
+use bmux_plugin_sdk::host_points::host_lifecycle_types::ShutdownPhase as Phase;
 
 use crate::{Extension, ExtensionPoints};
 

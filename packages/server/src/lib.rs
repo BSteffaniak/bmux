@@ -23,7 +23,7 @@ use bmux_perf_telemetry::{
 use bmux_plugin::stream_admission::{
     StreamAdmissionBinding, StreamIngress, StreamIngressError, StreamIngressHandle,
 };
-use bmux_plugin_sdk::{RemoteAccessAuthorizerHandle, RouteAccess, authorize_remote_access};
+use bmux_plugin_sdk::RouteAccess;
 use bmux_plugin_sdk::{WireEventSink, WireEventSinkError};
 use bmux_recording_protocol::{RecordingEventKind, RecordingRollingStartOptions};
 use bmux_session_models::{ClientId, SessionId};
@@ -245,6 +245,12 @@ struct ServerState {
     /// The host's root plugin event bus. Plugins only ever receive scoped
     /// views of it through their activation capabilities.
     plugin_events: Arc<bmux_plugin::EventBus>,
+    /// The extension points this server declares (its own and those its
+    /// host program adds), and plugins' contributions to them.
+    extension_points: Arc<bmux_plugin::ExtensionPoints>,
+    /// The authorizers of requests on admitted streams
+    /// (`bmux.host.remote-access/v1`).
+    remote_access: bmux_plugin::host_remote_access::RemoteAccess,
     attach_tokens: Arc<Mutex<AttachTokenManager>>,
     performance_settings: PerformanceSettingsStore,
     operation_lock: AsyncMutex<()>,
@@ -973,27 +979,18 @@ fn declared_route_access(
 ///
 /// # Errors
 /// Returns a caller-facing denial.
-fn authorize_admitted_request(
+async fn authorize_admitted_request(
     state: &ServerState,
     binding: &StreamAdmissionBinding,
     request: &Request,
 ) -> std::result::Result<(), String> {
-    let authorizer = state
-        .plugin_states
-        .get::<RemoteAccessAuthorizerHandle>()
-        .and_then(|handle| handle.read().ok().map(|handle| handle.clone()));
-    let subject = binding.subject_id();
-    let check = |access: Option<RouteAccess>, what: &dyn std::fmt::Display| {
-        authorize_remote_access(authorizer.as_ref(), subject, access)
-            .map_err(|denied| format!("remote access denied for {what}: {denied}"))
-    };
     let route = |capability: &str, kind, interface_id: &str, operation: &str, payload| {
         (
             declared_route_access(state, capability, kind, interface_id, operation, payload),
             format!("{interface_id}.{operation}"),
         )
     };
-    match request {
+    let routes: Vec<(Option<RouteAccess>, String)> = match request {
         Request::InvokeService {
             capability,
             kind,
@@ -1008,31 +1005,46 @@ fn authorize_admitted_request(
             operation,
             payload,
             ..
-        } => {
-            let (access, name) = route(capability, *kind, interface_id, operation, Some(payload));
-            check(access, &name)
-        }
-        Request::InvokeServicePipeline { pipeline } => {
-            for step in &pipeline.steps {
+        } => vec![route(
+            capability,
+            *kind,
+            interface_id,
+            operation,
+            Some(payload),
+        )],
+        Request::InvokeServicePipeline { pipeline } => pipeline
+            .steps
+            .iter()
+            .map(|step| {
                 let payload = match &step.payload {
                     bmux_ipc::ServicePipelinePayload::Encoded { payload } => {
                         Some(payload.as_slice())
                     }
                     bmux_ipc::ServicePipelinePayload::JsonTemplate { .. } => None,
                 };
-                let (access, name) = route(
+                route(
                     &step.capability,
                     step.kind,
                     &step.interface_id,
                     &step.operation,
                     payload,
-                );
-                check(access, &name)?;
-            }
-            Ok(())
-        }
-        other => check(kernel_request_access(other), &request_kind_name(other)),
+                )
+            })
+            .collect(),
+        other => vec![(
+            kernel_request_access(other),
+            request_kind_name(other).to_string(),
+        )],
+    };
+    let subject = binding.subject_id();
+    for (access, name) in routes {
+        state
+            .remote_access
+            .authorize(subject, access)
+            .await
+            .map_err(|denied| format!("remote access denied for {name}: {denied}"))?;
     }
+    Ok(())
 }
 
 async fn invoke_service_output(
@@ -1740,6 +1752,13 @@ impl BmuxServer {
         })
     }
 
+    /// The extension points this server declares, which its plugins
+    /// contribute to. The host program declares its own on the same set.
+    #[must_use]
+    pub fn extension_points(&self) -> Arc<bmux_plugin::ExtensionPoints> {
+        Arc::clone(&self.state.extension_points)
+    }
+
     /// The host's root plugin event bus.
     ///
     /// Host code subscribes and relays on it directly; plugin activations
@@ -1784,6 +1803,12 @@ impl BmuxServer {
             switchy_async::sync::broadcast::channel::<Event>(EVENT_PUSH_CHANNEL_CAPACITY);
 
         let attach_tokens = Arc::new(Mutex::new(AttachTokenManager::new(ATTACH_TOKEN_TTL)));
+        // The server consults its own points; a fresh set declares each once.
+        let extension_points = Arc::new(bmux_plugin::ExtensionPoints::new());
+        bmux_plugin::host_remote_access::declare(&extension_points)
+            .expect("a fresh extension point set declares remote access once");
+        let remote_access = bmux_plugin::host_remote_access::RemoteAccess::new(&extension_points)
+            .expect("remote access was just declared");
         let stream_provenance = bmux_plugin::stream_admission::StreamProvenanceRegistry::default();
         let client_principals: Arc<Mutex<BTreeMap<ClientId, Uuid>>> =
             Arc::new(Mutex::new(BTreeMap::new()));
@@ -1819,6 +1844,8 @@ impl BmuxServer {
                 stream_provenance,
                 plugin_states,
                 plugin_events: Arc::new(bmux_plugin::EventBus::new()),
+                extension_points,
+                remote_access,
                 client_principals,
                 server_control_principal_id,
                 handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
@@ -2675,26 +2702,55 @@ impl BmuxServer {
 )]
 mod admission_tests {
     use super::*;
-    use bmux_plugin_sdk::RemoteAccessAuthorizer;
+    use bmux_plugin_sdk::host_points::extension_points::remote_access_v1 as remote_access;
 
     const CAPABILITY: &str = "example.remote";
     const INTERFACE: &str = "remote-test/v1";
 
     /// Allows the listed classes for every subject.
     struct Allow(Vec<RouteAccess>);
-    impl RemoteAccessAuthorizer for Allow {
-        fn allows(&self, _: Uuid, access: RouteAccess) -> bool {
-            self.0.contains(&access)
+    impl bmux_plugin::ExtensionInvoker for Allow {
+        fn invoke(
+            &self,
+            _: &str,
+            payload: Vec<u8>,
+        ) -> bmux_plugin_sdk::definition::PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>>
+        {
+            let request: remote_access::Request =
+                bmux_plugin_sdk::decode_service_message(&payload).unwrap();
+            let remote_access::Request::Authorize { access, .. } = request;
+            let allowed = self
+                .0
+                .contains(&bmux_plugin::host_remote_access::route_access(access));
+            Box::pin(async move { bmux_plugin_sdk::encode_service_message(&allowed) })
         }
     }
 
+    /// Make `allowed` the classes the server's only authorizer grants.
     fn register_authorizer(server: &BmuxServer, allowed: Vec<RouteAccess>) {
-        server
-            .state
-            .plugin_states
-            .register::<RemoteAccessAuthorizerHandle>(&Arc::new(std::sync::RwLock::new(
-                RemoteAccessAuthorizerHandle::new(Arc::new(Allow(allowed))),
-            )));
+        let points = server.extension_points();
+        points.withdraw("test.authorizer");
+        points
+            .contribute(
+                "test.authorizer",
+                <remote_access::Point as bmux_plugin_sdk::author::ExtensionPoint>::ID,
+                &bmux_plugin_sdk::encode_service_message(&remote_access::Data {
+                    id: "test".into(),
+                })
+                .unwrap(),
+                Arc::new(Allow(allowed)),
+            )
+            .unwrap();
+    }
+
+    async fn allowed(
+        server: &BmuxServer,
+        binding: &StreamAdmissionBinding,
+        request: &Request,
+    ) -> bool {
+        authorize_admitted_request(&server.state, binding, request)
+            .await
+            .is_ok()
     }
 
     /// One query interface: `read` (observe, inherited), `write` (input
@@ -3014,8 +3070,8 @@ mod admission_tests {
         assert_eq!(effects.load(std::sync::atomic::Ordering::SeqCst), before);
     }
 
-    #[test]
-    fn plugin_commands_run_through_the_cli_bridge_take_their_declared_class() {
+    #[switchy_async::test]
+    async fn plugin_commands_run_through_the_cli_bridge_take_their_declared_class() {
         let server = BmuxServer::new(IpcEndpoint::unix_socket("remote-command-test"));
         server
             .declare_command_access("example.tabs", "next-tab", RouteAccess::Input)
@@ -3036,21 +3092,25 @@ mod admission_tests {
             }
         };
         let run = bmux_plugin_sdk::CORE_CLI_COMMAND_RUN_PLUGIN_OPERATION_V1;
-        let authorize = |request: &Request| {
-            authorize_admitted_request(&server.state, &binding, request).is_ok()
-        };
 
         register_authorizer(&server, vec![RouteAccess::Observe]);
-        assert!(!authorize(&bridge(run, "next-tab")));
+        assert!(!allowed(&server, &binding, &bridge(run, "next-tab")).await);
         register_authorizer(&server, RouteAccess::ALL.to_vec());
-        assert!(authorize(&bridge(run, "next-tab")));
+        assert!(allowed(&server, &binding, &bridge(run, "next-tab")).await);
         // A command that declares no class never runs for a remote caller.
-        assert!(!authorize(&bridge(run, "kill-everything")));
+        assert!(!allowed(&server, &binding, &bridge(run, "kill-everything")).await);
         // Core CLI paths are never reachable remotely.
-        assert!(!authorize(&bridge(
-            bmux_plugin_sdk::CORE_CLI_COMMAND_RUN_PATH_OPERATION_V1,
-            "next-tab"
-        )));
+        assert!(
+            !allowed(
+                &server,
+                &binding,
+                &bridge(
+                    bmux_plugin_sdk::CORE_CLI_COMMAND_RUN_PATH_OPERATION_V1,
+                    "next-tab"
+                )
+            )
+            .await
+        );
         // A templated pipeline payload names no command before it runs.
         let templated = Request::InvokeServicePipeline {
             pipeline: bmux_ipc::ServicePipelineRequest {
@@ -3067,7 +3127,7 @@ mod admission_tests {
                 }],
             },
         };
-        assert!(!authorize(&templated));
+        assert!(!allowed(&server, &binding, &templated).await);
     }
 
     #[switchy_async::test]
@@ -3281,7 +3341,7 @@ async fn handle_connection(
     let handshake = parse_request(&first_envelope)?;
     // Even the handshake needs the subject's observe grant.
     if let Some(binding) = &admitted
-        && let Err(message) = authorize_admitted_request(&state, binding, &handshake)
+        && let Err(message) = authorize_admitted_request(&state, binding, &handshake).await
     {
         send_error(
             &mut stream,
@@ -3482,7 +3542,7 @@ async fn handle_connection(
         // classed by its route; its plugin attribution is dropped (see
         // `accepted_caller_plugin_attribution`).
         if let Some(binding) = &admitted
-            && let Err(message) = authorize_admitted_request(&state, binding, &request)
+            && let Err(message) = authorize_admitted_request(&state, binding, &request).await
         {
             send_error_via_channel(
                 &frame_tx,

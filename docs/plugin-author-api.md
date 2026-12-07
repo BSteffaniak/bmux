@@ -704,10 +704,9 @@ component roles from the same package.
   rendezvous is a private named pipe that admits only the observer child),
   as the BMUX client refuses named-pipe endpoints inside a dylib.
 - The host state registry (`PluginStateRegistry`) is in-process only. The
-  sessions, contexts, clients and permissions plugins still hand the server
-  live handles through it (session, context and follow state, the remote
-  access authorizer), so they declare `bundled-only` until the server stops
-  reading their state in process. Every other plugin reaches its host through
+  sessions, contexts and clients plugins still hand the server live handles
+  through it (session, context and follow state), so they declare
+  `bundled-only` until the server stops reading their state in process. Every other plugin reaches its host through
   host ports and typed services in both modes (see [Host ports](#host-ports)).
 - `log` and `tracing` crate records made inside a dynamic library by
   libraries it links are not forwarded (only `switchy_log`'s), nor are its

@@ -4148,7 +4148,7 @@ const LEGACY_PLUGIN_FORM_CEILINGS: &[(&str, usize)] = &[
     ("block_on_typed_dispatch", 28),
     ("typed_services", 2),
     ("native_services", 0),
-    ("bundled_only", 6),
+    ("bundled_only", 5),
 ];
 
 /// Occurrences of `token` as a whole identifier (a trailing `!` is part of

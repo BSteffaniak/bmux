@@ -457,13 +457,14 @@ as today.
 
 ```rust
 pub enum RouteAccess { Observe, Input, Manage, OwnerLocal }
-pub trait RemoteAccessAuthorizer: Send + Sync {
-    /// Called for every request on an admitted stream; must not block.
-    fn allows(&self, subject_id: Uuid, access: RouteAccess) -> bool;
-}
-/// Registered in `PluginStateRegistry` by the plugin that owns roles (permissions).
-#[derive(Clone)] pub struct RemoteAccessAuthorizerHandle(Arc<dyn RemoteAccessAuthorizer>);
 ```
+
+The authorizers are the contributions to the host-declared extension point
+`bmux.host.remote-access/v1`
+(`packages/plugin-sdk/bpdl/host.bpdl`):
+each answers `authorize(subject, access) -> bool`, in either packaging mode.
+The permissions plugin contributes its remote roles; access needs at least
+one contribution and every contribution's consent.
 
 In BPDL, `@access(observe|input|manage|owner-local)` on an interface sets its
 class, and
@@ -471,7 +472,7 @@ the same annotation on an operation overrides it. The class travels in the
 generated
 declared contract, so the server knows each route's class. A route with no
 class, or
-with no authorizer registered, is denied on admitted streams. `OwnerLocal` is
+with no authorizer contributed, is denied on admitted streams. `OwnerLocal` is
 denied on
 admitted streams whatever the authorizer says. Local streams are not checked.
 

@@ -675,8 +675,9 @@ async fn run_server_start_inner(
     let plugin_states = server.plugin_state_registry();
     let host_ports = server.host_port_binder();
     // Plugins own the extension points under their ids; each reads its own
-    // (a snapshot owner its participants) in either packaging mode.
-    let extension_points = std::sync::Arc::new(bmux_plugin::ExtensionPoints::new());
+    // (a snapshot owner its participants) in either packaging mode. The
+    // server's own points are already declared on the same set.
+    let extension_points = server.extension_points();
     // Plugins' startup and shutdown steps, run by the server's registries.
     bmux_plugin::host_lifecycle::declare(&extension_points)?;
     for plugin in loaded_plugins.iter() {

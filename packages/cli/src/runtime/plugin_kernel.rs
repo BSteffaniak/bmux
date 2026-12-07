@@ -3770,10 +3770,18 @@ mod tests {
     async fn overlapping_retained_admitted_identities_remain_isolated() {
         use bmux_plugin::stream_admission::{StreamAdmissionBinding, StreamRevocation};
 
+        use bmux_plugin_sdk::host_points::extension_points::remote_access_v1 as remote_access;
+
+        /// Allows every class for every subject.
         struct AllowAll;
-        impl bmux_plugin_sdk::RemoteAccessAuthorizer for AllowAll {
-            fn allows(&self, _: switchy_uuid::Uuid, _: bmux_plugin_sdk::RouteAccess) -> bool {
-                true
+        impl bmux_plugin::ExtensionInvoker for AllowAll {
+            fn invoke(
+                &self,
+                _: &str,
+                _: Vec<u8>,
+            ) -> bmux_plugin_sdk::definition::PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>>
+            {
+                Box::pin(async { bmux_plugin_sdk::encode_service_message(&true) })
             }
         }
 
@@ -3794,10 +3802,17 @@ mod tests {
             })
             .unzip();
         server
-            .plugin_state_registry()
-            .register(&Arc::new(std::sync::RwLock::new(
-                bmux_plugin_sdk::RemoteAccessAuthorizerHandle::new(Arc::new(AllowAll)),
-            )));
+            .extension_points()
+            .contribute(
+                "test.authorizer",
+                <remote_access::Point as bmux_plugin_sdk::author::ExtensionPoint>::ID,
+                &bmux_plugin_sdk::encode_service_message(&remote_access::Data {
+                    id: "test".into(),
+                })
+                .unwrap(),
+                Arc::new(AllowAll),
+            )
+            .unwrap();
         server
             .declare_service_access(&bmux_plugin_sdk::PluginService {
                 capability: bmux_plugin_sdk::HostScope::new("test.overlap").unwrap(),

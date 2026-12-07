@@ -1016,7 +1016,7 @@ async fn remote_roles_are_owner_local_persisted_and_drive_remote_policy() {
     let origin = Arc::new(Mutex::new(StreamProvenance::Local));
     let router = install_authorization_router(Arc::clone(&origin));
     let plugin = PermissionsPlugin::default();
-    let authorizer = plugin.remote.authorizer();
+    let authorizer = &plugin.remote;
     let data_dir = service_test_data_dir();
     let subject = Uuid::new_v4();
     let admitted = || StreamProvenance::Admitted {
@@ -1890,7 +1890,7 @@ async fn peer_grants_come_only_from_host_plugins_and_never_override_the_owner() 
     let origin = Arc::new(Mutex::new(StreamOrigin::HostInternal));
     let router = install_authorization_router(Arc::clone(&origin));
     let plugin = PermissionsPlugin::default();
-    let authorizer = plugin.remote.authorizer();
+    let authorizer = &plugin.remote;
     let data_dir = service_test_data_dir();
     let peer = Uuid::new_v4();
     let owned = Uuid::new_v4();

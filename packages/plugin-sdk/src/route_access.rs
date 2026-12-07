@@ -2,20 +2,19 @@
 //!
 //! Every service route declares a class in BPDL (`@access(...)` on an
 //! interface, optionally overridden per operation). For a request on an
-//! admitted stream the server looks up the route's class and asks the
-//! registered [`RemoteAccessAuthorizerHandle`] whether the stream's subject
-//! may use it. Local streams are never checked.
+//! admitted stream the server looks up the route's class, checks that the
+//! class is reachable remotely at all ([`remote_access_class`]), and asks the
+//! plugins contributing to its `bmux.host.remote-access/v1` extension point
+//! whether the stream's subject may use it. Local streams are never checked.
 //!
-//! A route with no class, or no registered authorizer, is denied on admitted
-//! streams, and [`RouteAccess::OwnerLocal`] is denied whatever the authorizer
-//! says.
+//! A route with no class, or no contributed authorizer, is denied on
+//! admitted streams, and [`RouteAccess::OwnerLocal`] is denied before any
+//! authorizer is asked.
 
 use std::fmt;
 use std::str::FromStr;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use switchy_uuid::Uuid;
 
 /// What a route lets its caller do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -69,58 +68,18 @@ impl FromStr for RouteAccess {
     }
 }
 
-/// Decides whether a remote subject may use a class of routes.
-pub trait RemoteAccessAuthorizer: Send + Sync {
-    /// Called for every request on an admitted stream; must not block.
-    fn allows(&self, subject_id: Uuid, access: RouteAccess) -> bool;
-}
-
-/// Registered in `PluginStateRegistry` by the plugin that owns roles (permissions).
-#[derive(Clone)]
-pub struct RemoteAccessAuthorizerHandle(Arc<dyn RemoteAccessAuthorizer>);
-
-impl fmt::Debug for RemoteAccessAuthorizerHandle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("RemoteAccessAuthorizerHandle(..)")
-    }
-}
-
-impl RemoteAccessAuthorizerHandle {
-    /// Wrap an authorizer for registration.
-    #[must_use]
-    pub fn new(authorizer: Arc<dyn RemoteAccessAuthorizer>) -> Self {
-        Self(authorizer)
-    }
-
-    /// Ask the authorizer. [`RouteAccess::OwnerLocal`] is always denied.
-    #[must_use]
-    pub fn allows(&self, subject_id: Uuid, access: RouteAccess) -> bool {
-        access != RouteAccess::OwnerLocal && self.0.allows(subject_id, access)
-    }
-}
-
-/// The single rule for a request on an admitted stream.
-///
-/// `access` is the route's declared class (`None` when undeclared) and
-/// `authorizer` the registered handle, if any. Returns why it is denied.
+/// The class a request on an admitted stream asks an authorizer about:
+/// `access` is the route's declared class (`None` when undeclared).
 ///
 /// # Errors
-/// Returns a caller-facing denial reason.
-pub fn authorize_remote_access(
-    authorizer: Option<&RemoteAccessAuthorizerHandle>,
-    subject_id: Uuid,
-    access: Option<RouteAccess>,
-) -> Result<(), RemoteAccessDenied> {
+/// The route declares no class, or is owner-local: no authorizer may grant
+/// either.
+pub fn remote_access_class(access: Option<RouteAccess>) -> Result<RouteAccess, RemoteAccessDenied> {
     let access = access.ok_or(RemoteAccessDenied::Undeclared)?;
     if access == RouteAccess::OwnerLocal {
         return Err(RemoteAccessDenied::OwnerLocal);
     }
-    let authorizer = authorizer.ok_or(RemoteAccessDenied::NoAuthorizer)?;
-    if authorizer.allows(subject_id, access) {
-        Ok(())
-    } else {
-        Err(RemoteAccessDenied::NotGranted(access))
-    }
+    Ok(access)
 }
 
 /// Why a request on an admitted stream was denied.
@@ -132,8 +91,8 @@ pub enum RemoteAccessDenied {
     /// The route is owner-local.
     #[error("route is owner-local and not reachable remotely")]
     OwnerLocal,
-    /// No plugin registered a remote access authorizer.
-    #[error("no remote access authorizer is registered")]
+    /// No plugin authorizes remote access.
+    #[error("no remote access authorizer is contributed")]
     NoAuthorizer,
     /// The authorizer refused this class for the subject.
     #[error("remote principal is not granted `{0}` access")]
@@ -143,13 +102,6 @@ pub enum RemoteAccessDenied {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Allow(Vec<RouteAccess>);
-    impl RemoteAccessAuthorizer for Allow {
-        fn allows(&self, _: Uuid, access: RouteAccess) -> bool {
-            self.0.contains(&access)
-        }
-    }
 
     #[test]
     fn spelling_round_trips() {
@@ -164,36 +116,21 @@ mod tests {
     }
 
     #[test]
-    fn rule_denies_undeclared_owner_local_and_missing_authorizer() {
-        let subject = Uuid::new_v4();
-        let everything =
-            RemoteAccessAuthorizerHandle::new(Arc::new(Allow(RouteAccess::ALL.to_vec())));
-        let observe =
-            RemoteAccessAuthorizerHandle::new(Arc::new(Allow(vec![RouteAccess::Observe])));
+    fn undeclared_and_owner_local_routes_are_never_asked_about() {
         assert_eq!(
-            authorize_remote_access(Some(&everything), subject, None),
+            remote_access_class(None),
             Err(RemoteAccessDenied::Undeclared)
         );
         assert_eq!(
-            authorize_remote_access(Some(&everything), subject, Some(RouteAccess::OwnerLocal)),
+            remote_access_class(Some(RouteAccess::OwnerLocal)),
             Err(RemoteAccessDenied::OwnerLocal)
         );
-        assert!(!everything.allows(subject, RouteAccess::OwnerLocal));
-        assert_eq!(
-            authorize_remote_access(None, subject, Some(RouteAccess::Observe)),
-            Err(RemoteAccessDenied::NoAuthorizer)
-        );
-        assert_eq!(
-            authorize_remote_access(Some(&observe), subject, Some(RouteAccess::Observe)),
-            Ok(())
-        );
-        assert_eq!(
-            authorize_remote_access(Some(&observe), subject, Some(RouteAccess::Input)),
-            Err(RemoteAccessDenied::NotGranted(RouteAccess::Input))
-        );
-        assert_eq!(
-            authorize_remote_access(Some(&everything), subject, Some(RouteAccess::Manage)),
-            Ok(())
-        );
+        for access in [
+            RouteAccess::Observe,
+            RouteAccess::Input,
+            RouteAccess::Manage,
+        ] {
+            assert_eq!(remote_access_class(Some(access)), Ok(access));
+        }
     }
 }

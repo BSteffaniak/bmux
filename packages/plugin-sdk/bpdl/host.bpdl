@@ -1,0 +1,75 @@
+// The extension points a host declares, in either packaging mode.
+//
+// ── Lifecycle ──
+//
+// Work a plugin runs at the host's lifecycle edges. A host declares this
+// extension point; a plugin contributes to it and implements its behavior.
+// The host runs every contribution's startup step once its plugins are
+// active and before it reports itself ready, and each contribution's
+// shutdown step in the phase it names, phase by phase (persist, release,
+// clear) before plugins are deactivated.
+plugin bmux.host version 1;
+
+interface host-lifecycle-types {
+    enum shutdown-phase {
+        /// Commit retained state before resources are released.
+        persist,
+        /// Release owned resources.
+        release,
+        /// Clear projections after resource release.
+        clear,
+    }
+}
+
+extension-point lifecycle version 1 {
+    data {
+        /// Run `startup` before the host reports itself ready.
+        startup: bool,
+        /// Run `shutdown` in this phase.
+        shutdown: host-lifecycle-types.shutdown-phase?,
+    }
+    interface {
+        /// Host startup, after every plugin activated. A failure is reported
+        /// and does not stop the host.
+        command startup() -> unit;
+        /// Host shutdown, in the contribution's phase.
+        command shutdown(phase: host-lifecycle-types.shutdown-phase) -> unit;
+    }
+}
+
+// ── Remote access ──
+//
+// Who may use routes from a stream admitted from outside the host.
+//
+// A host declares this extension point and consults it for every request
+// on an admitted stream, after the route's own access class allows remote
+// use at all: an undeclared or owner-local route is refused before any
+// contribution is asked. Access is granted only when at least one plugin
+// contributes and every contribution allows it; with no contribution, an
+// admitted stream reaches nothing.
+interface host-remote-access-types {
+    /// The access class of a route, as BPDL `@access(...)` declares it.
+    enum route-access {
+        /// Read state and receive output.
+        observe,
+        /// Change what runs or what is shown.
+        input,
+        /// Change durable configuration of the runtime.
+        manage,
+        /// Never reachable from an admitted stream.
+        owner-local,
+    }
+}
+
+extension-point remote-access version 1 {
+    data {
+        /// This authorizer's name; one contribution per name.
+        id: string,
+    }
+    interface {
+        /// Whether the admitted stream's subject (its principal) may use
+        /// routes of class `access`. Answered without waiting on anything
+        /// slow: it runs for every request on an admitted stream.
+        query authorize(subject: uuid, access: host-remote-access-types.route-access) -> bool;
+    }
+}

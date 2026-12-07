@@ -510,8 +510,9 @@ by the device's role:
 
 `owner-local` is refused before the permissions plugin is asked, so no
 role or authorizer can grant it. A request on an admitted stream is also
-refused when no remote access authorizer is registered
-(`bmux_plugin_sdk::authorize_remote_access`).
+refused when no plugin contributes to the host's remote access extension
+point (`bmux.host.remote-access/v1`, see `bmux_plugin::host_remote_access`),
+and when any contribution refuses it.
 
 Codegen emits `ACCESS: Option<RouteAccess>` and
 `OPERATION_ACCESS: &[(&str, RouteAccess)]` in each service interface

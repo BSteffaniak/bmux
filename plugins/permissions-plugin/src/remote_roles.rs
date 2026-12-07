@@ -1,15 +1,14 @@
-//! Roles of remote principals (paired devices) and the B2 authorizer the
-//! server consults for every request on an admitted stream.
+//! Roles of remote principals (paired devices), which answer the host's
+//! remote access point (`bmux.host.remote-access/v1`) for every request on
+//! an admitted stream.
 //!
 //! The in-memory map is the authority (the authorizer never blocks); every
 //! change is persisted through plugin storage before it becomes visible.
 use bmux_permissions_plugin_api::remote_role_types::RemoteRole;
 use bmux_plugin::HostRuntimeApi;
-use bmux_plugin_sdk::{
-    RemoteAccessAuthorizer, RemoteAccessAuthorizerHandle, RouteAccess, StorageGetRequest,
-    StorageSetRequest,
-};
+use bmux_plugin_sdk::{RouteAccess, StorageGetRequest, StorageSetRequest};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use switchy_uuid::Uuid;
 
@@ -35,18 +34,6 @@ pub const fn role_allows(role: RemoteRole, access: RouteAccess) -> bool {
     }
 }
 
-struct Authorizer(Roles);
-
-impl RemoteAccessAuthorizer for Authorizer {
-    fn allows(&self, subject_id: Uuid, access: RouteAccess) -> bool {
-        self.0
-            .read()
-            .ok()
-            .and_then(|roles| roles.get(&subject_id).copied())
-            .is_some_and(|role| role_allows(role, access))
-    }
-}
-
 #[derive(Default)]
 pub struct RemoteRoles {
     roles: Roles,
@@ -57,8 +44,8 @@ pub struct RemoteRoles {
     /// Serializes peer-marker changes (role writes have their own lock).
     peer_mutation: Mutex<()>,
     mutation: Mutex<()>,
-    /// The activation's registry view; dropping it withdraws the authorizer.
-    registry: Mutex<Option<Arc<bmux_plugin::PluginStateRegistry>>>,
+    /// Set once the plugin deactivated: it then grants nothing.
+    withdrawn: AtomicBool,
 }
 
 fn decode(bytes: &[u8]) -> Result<BTreeMap<Uuid, RemoteRole>, String> {
@@ -66,13 +53,22 @@ fn decode(bytes: &[u8]) -> Result<BTreeMap<Uuid, RemoteRole>, String> {
 }
 
 impl RemoteRoles {
-    /// The handle the server consults; it reads this instance's live map.
+    /// Whether `subject` may use routes of class `access`: the host's remote
+    /// access answer, from the live map. Unknown principals, owner-local
+    /// routes and a deactivated plugin get nothing.
     #[must_use]
-    pub fn authorizer(&self) -> RemoteAccessAuthorizerHandle {
-        RemoteAccessAuthorizerHandle::new(Arc::new(Authorizer(Arc::clone(&self.roles))))
+    pub fn allows(&self, subject: Uuid, access: RouteAccess) -> bool {
+        !self.withdrawn.load(Ordering::Acquire)
+            && self
+                .roles
+                .read()
+                .ok()
+                .and_then(|roles| roles.get(&subject).copied())
+                .is_some_and(|role| role_allows(role, access))
     }
 
-    /// Load persisted roles, then register the authorizer in the host registry.
+    /// Load persisted roles; the plugin then answers the host's remote
+    /// access point.
     pub fn activate(&self, context: &bmux_plugin_sdk::NativeLifecycleContext) {
         match Self::load(context).and_then(|roles| Ok((roles, Self::load_peers(context)?))) {
             Ok((loaded, peers)) => {
@@ -86,17 +82,12 @@ impl RemoteRoles {
             // Fail closed: without stored roles no remote principal has access.
             Err(error) => switchy_log::warn!("remote roles unavailable: {error}"),
         }
-        let registry = bmux_plugin::activation_state_registry(context);
-        let _previous = registry.register(&Arc::new(RwLock::new(self.authorizer())));
-        if let Ok(mut slot) = self.registry.lock() {
-            *slot = Some(registry);
-        }
+        self.withdrawn.store(false, Ordering::Release);
     }
 
+    /// Stop granting remote access.
     pub fn deactivate(&self) {
-        if let Ok(mut slot) = self.registry.lock() {
-            slot.take();
-        }
+        self.withdrawn.store(true, Ordering::Release);
     }
 
     fn load(caller: &(impl HostRuntimeApi + ?Sized)) -> Result<BTreeMap<Uuid, RemoteRole>, String> {
@@ -292,7 +283,7 @@ mod tests {
     #[test]
     fn authorizer_reads_the_live_map_and_denies_unknown_principals() {
         let roles = RemoteRoles::default();
-        let handle = roles.authorizer();
+        let handle = &roles;
         let principal = Uuid::new_v4();
         assert!(!handle.allows(principal, RouteAccess::Observe));
         roles

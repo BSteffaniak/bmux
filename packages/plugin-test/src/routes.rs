@@ -74,9 +74,17 @@ pub async fn settle(
 /// answers it from the invocation itself (no grant involved). Nothing reaches
 /// a test host over an admitted stream: every invocation is local.
 fn stream_origin(request: &HostServiceOwnedRequest) -> Option<bmux_plugin_sdk::Result<Vec<u8>>> {
-    (request.kind == bmux_plugin_sdk::ServiceKind::Query
-        && request.interface == bmux_plugin_sdk::CORE_INVOCATION_INTERFACE_V1
-        && request.operation == bmux_plugin_sdk::CORE_INVOCATION_STREAM_ORIGIN_OPERATION_V1)
+    stream_origin_of(request.kind, &request.interface, &request.operation)
+}
+
+fn stream_origin_of(
+    kind: ServiceKind,
+    interface: &str,
+    operation: &str,
+) -> Option<bmux_plugin_sdk::Result<Vec<u8>>> {
+    (kind == bmux_plugin_sdk::ServiceKind::Query
+        && interface == bmux_plugin_sdk::CORE_INVOCATION_INTERFACE_V1
+        && operation == bmux_plugin_sdk::CORE_INVOCATION_STREAM_ORIGIN_OPERATION_V1)
         .then(|| bmux_plugin_sdk::encode_service_message(&bmux_plugin::StreamOrigin::Local))
 }
 
@@ -458,6 +466,10 @@ impl HostServiceDispatch for Dispatch {
         _: &bmux_plugin_runtime::InvocationScope,
         request: HostServiceRequest<'_>,
     ) -> bmux_plugin_sdk::Result<Vec<u8>> {
+        // An invocation's own origin is intrinsic, as a server answers it.
+        if let Some(origin) = stream_origin_of(request.kind, request.interface, request.operation) {
+            return origin;
+        }
         if !self.granted.contains(request.capability) {
             return Err(failure(format!(
                 "'{}' does not hold capability '{}'",

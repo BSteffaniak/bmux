@@ -2,7 +2,7 @@ fn main() {
     // Set only by the plugin packager; selects the dylib entry in `plugin!`.
     println!("cargo::rustc-check-cfg=cfg(bmux_plugin_dylib)");
     generate("bpdl/cli-bridge.bpdl", "cli_bridge.rs");
-    generate("bpdl/host-lifecycle.bpdl", "host_lifecycle.rs");
+    generate("bpdl/host.bpdl", "host.rs");
 }
 
 /// Compile one BPDL contract into `OUT_DIR/<output>`.

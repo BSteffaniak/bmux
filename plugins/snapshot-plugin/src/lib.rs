@@ -39,8 +39,8 @@ use std::sync::Arc;
 
 use bmux_plugin_sdk::ComponentRole;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
-use bmux_plugin_sdk::host_lifecycle::extension_points::lifecycle_v1 as lifecycle;
-use bmux_plugin_sdk::host_lifecycle::host_lifecycle_types::ShutdownPhase;
+use bmux_plugin_sdk::host_points::extension_points::lifecycle_v1 as lifecycle;
+use bmux_plugin_sdk::host_points::host_lifecycle_types::ShutdownPhase;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt;
 use bmux_snapshot_plugin_api::envelope::SectionV1 as Section;

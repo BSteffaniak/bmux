@@ -101,18 +101,21 @@ pub mod cli_bridge {
     include!(concat!(env!("OUT_DIR"), "/cli_bridge.rs"));
 }
 
-/// Generated host lifecycle contract: the `bmux.host.lifecycle/v1`
-/// extension point whose contributions run at host startup and shutdown.
-// Generated code: an extension point without services leaves the generated
-// contract helpers trivial, and its unit-returning behaviors bind `()`.
+/// Generated host contract: the extension points a host declares.
+///
+/// `bmux.host.lifecycle/v1` contributions run at host startup and shutdown;
+/// `bmux.host.remote-access/v1` is consulted for requests on admitted
+/// streams.
+// Generated code: extension points without services leave the generated
+// contract helpers trivial, and their unit-returning behaviors bind `()`.
 #[allow(
     unused_variables,
     clippy::derive_partial_eq_without_eq,
     clippy::let_unit_value,
     clippy::missing_const_for_fn
 )]
-pub mod host_lifecycle {
-    include!(concat!(env!("OUT_DIR"), "/host_lifecycle.rs"));
+pub mod host_points {
+    include!(concat!(env!("OUT_DIR"), "/host.rs"));
 }
 
 pub mod service_contract;
@@ -200,8 +203,7 @@ pub use process_runtime::{
 };
 pub use ready::{ReadySignalDecl, ReadyStatus, ReadyTracker};
 pub use route_access::{
-    ParseRouteAccessError, RemoteAccessAuthorizer, RemoteAccessAuthorizerHandle,
-    RemoteAccessDenied, RouteAccess, authorize_remote_access,
+    ParseRouteAccessError, RemoteAccessDenied, RouteAccess, remote_access_class,
 };
 pub use service::{
     BoundedServiceEventSink, CURRENT_SERVICE_PROTOCOL_VERSION, NoPluginContract, PluginContract,

@@ -168,7 +168,6 @@ component {
     name "bmux Permissions";
     roles backend;
     execution native-fast;
-    bundled-only "the server consults its remote access authorizer in process through the host state registry";
 }
 
 cli-command permissions "Permissions provider status" {
