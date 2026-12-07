@@ -763,6 +763,7 @@ pub struct NativeAttachHost {
     clipboard: Option<NativeClipboardCallback>,
     viewport_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     client_label: Option<String>,
+    embedder_frontend: Option<super::frontend_bindings::EmbedderFrontend>,
 }
 impl NativeAttachHost {
     /// Install bounded activation-owned prompt/action receivers before running.
@@ -793,6 +794,15 @@ impl NativeAttachHost {
     /// takes the size the way attaching does. Call before starting attach.
     pub fn set_viewport_guard(&mut self, guard: impl Fn() -> bool + Send + Sync + 'static) {
         self.viewport_guard = Some(Arc::new(guard));
+    }
+
+    /// Serve the embedding application's own frontend from this attachment: the
+    /// actions it dispatches (`plugin:bmux.tabs:switch-tab ID`, ...) act on this
+    /// client's view, as a plugin frontend's would. The application retires it
+    /// ([`super::frontend_bindings::EmbedderFrontend::retirement`]) once the
+    /// attachment ended. Call before starting attach.
+    pub fn set_embedder_frontend(&mut self, frontend: super::frontend_bindings::EmbedderFrontend) {
+        self.embedder_frontend = Some(frontend);
     }
 
     /// Name this client in other clients' "sized by" hints (a device name), instead
@@ -879,6 +889,7 @@ impl NativeAttachHost {
                 clipboard: None,
                 viewport_guard: None,
                 client_label: None,
+                embedder_frontend: None,
             },
         ))
     }
@@ -892,6 +903,9 @@ impl AttachHost for NativeAttachHost {
     }
     fn client_label(&self) -> Option<String> {
         self.client_label.clone()
+    }
+    fn take_embedder_frontend(&mut self) -> Option<super::frontend_bindings::EmbedderFrontend> {
+        self.embedder_frontend.take()
     }
     fn attachment_committed(&mut self) {
         if let Some(callback) = self.attach_committed.take() {

@@ -23,7 +23,7 @@ pub use connection::{
 };
 pub use error::{MobileCoreError, Result};
 pub use native_view::{
-    NativeClipboard, NativeKey, NativePointerAction, NativeSurface, NativeTerminalView,
+    NativeClipboard, NativeKey, NativePointerAction, NativeSurface, NativeTab, NativeTerminalView,
     NativeViewSnapshot, NativeViewStatus,
 };
 pub use paired_host::{

@@ -16,7 +16,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.launch
+import uniffi.bmux_mobile_ffi.NativeTabFfi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -61,7 +73,13 @@ fun NativeTerminalScreen(
         mutableStateOf(NativeModifiersFfi(shift = false, control = false, alt = false, meta = false))
     }
 
-    BackHandler(onBack = onBack)
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    var tabs by remember(host) { mutableStateOf<List<NativeTabFfi>>(emptyList()) }
+    var tabsError by remember(host) { mutableStateOf<String?>(null) }
+
+    // Back closes the drawer first, then leaves the terminal.
+    BackHandler { if (drawer.isOpen) scope.launch { drawer.close() } else onBack() }
 
     val terminal = opened.getOrNull()
     if (terminal == null) {
@@ -98,6 +116,24 @@ fun NativeTerminalScreen(
     }
     if (BuildConfig.DEBUG) ScreenTextDump(terminal)
 
+    fun runAction(action: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) { runCatching { terminal.runAction(action) } }
+                .onFailure { Log.w("BmuxNativeTerminal", "action failed: $action", it) }
+            drawer.close()
+        }
+    }
+
+    // Swiping is off: the terminal's own drags (scroll, select) must never open it.
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        gesturesEnabled = drawer.isOpen,
+        drawerContent = {
+            ModalDrawerSheet {
+                TabsDrawer(tabs = tabs, error = tabsError, onAction = ::runAction)
+            }
+        },
+    ) {
     Column(
         Modifier
             .fillMaxSize()
@@ -109,6 +145,14 @@ fun NativeTerminalScreen(
             modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            TextButton(onClick = {
+                scope.launch {
+                    drawer.open()
+                    val listed = withContext(Dispatchers.IO) { runCatching { terminal.listTabs() } }
+                    tabs = listed.getOrDefault(emptyList())
+                    tabsError = listed.exceptionOrNull()?.message
+                }
+            }) { Text("☰") }
             TextButton(onClick = onBack) { Text("Back") }
             Text(
                 text = surfaceError?.let { "renderer: $it" } ?: status,
@@ -137,7 +181,52 @@ fun NativeTerminalScreen(
             onToggleAlt = { view?.let { it.sticky = it.sticky.copy(alt = !it.sticky.alt) } },
         )
     }
+    }
 }
+
+/** The host's tabs (tap to switch this view to one) and pane actions for this view. */
+@Composable
+private fun TabsDrawer(tabs: List<NativeTabFfi>, error: String?, onAction: (String) -> Unit) {
+    Column(Modifier.fillMaxSize().padding(vertical = 8.dp)) {
+        Text(
+            "Tabs",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+        )
+        error?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 24.dp))
+        }
+        LazyColumn(Modifier.weight(1f)) {
+            items(tabs, key = { it.id }) { tab ->
+                NavigationDrawerItem(
+                    label = { Text(if (tab.workspace.isBlank()) tab.name else "${tab.name}  ·  ${tab.workspace}") },
+                    selected = tab.active,
+                    onClick = { onAction("plugin:bmux.tabs:switch-tab ${tab.id}") },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+            }
+        }
+        HorizontalDivider()
+        for ((label, action) in DRAWER_ACTIONS) {
+            NavigationDrawerItem(
+                label = { Text(label) },
+                selected = false,
+                onClick = { onAction(action) },
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
+        }
+    }
+}
+
+/** Pane and tab actions, as the default keybindings name them. */
+private val DRAWER_ACTIONS = listOf(
+    "New tab" to "plugin:bmux.tabs:new-tab",
+    "Split right" to "plugin:bmux.tabs:split-pane --direction vertical",
+    "Split down" to "plugin:bmux.tabs:split-pane --direction horizontal",
+    "Zoom pane" to "plugin:bmux.tabs:zoom-pane",
+    "Close pane" to "plugin:bmux.tabs:close-active-pane",
+)
 
 /** Keys a phone keyboard lacks, one row above it. Ctrl and Alt latch for the next key. */
 @Composable

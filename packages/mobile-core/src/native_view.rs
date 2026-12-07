@@ -19,8 +19,8 @@ use std::{
 };
 
 use bmux_cli::attach::{
-    NativeAttachEvent, NativeAttachHandle, NativeAttachHost, NativeClipboardRequest,
-    NativePanePointer,
+    ActionDispatchPort, EmbedderFrontend, NativeAttachEvent, NativeAttachHandle, NativeAttachHost,
+    NativeClipboardRequest, NativePanePointer,
 };
 use bmux_config::{BmuxConfig, ConfigPaths, MouseSelectionReleaseBehavior};
 use bmux_frontend_runtime::{
@@ -41,6 +41,16 @@ pub struct NativeSurface {
     pub height: u32,
     /// Physical pixels per logical pixel (Android's display density).
     pub scale: f32,
+}
+
+/// A tab on the host (see [`NativeTerminalView::list_tabs`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeTab {
+    /// Switch to it with the action `plugin:bmux.tabs:switch-tab ID`.
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+    pub workspace: String,
 }
 
 /// Where the attachment is.
@@ -120,6 +130,9 @@ pub struct NativeTerminalView {
     /// This device's name in other clients' "sized by" hints.
     label: Mutex<Option<String>>,
     clipboard: Mutex<Option<Arc<dyn NativeClipboard>>>,
+    /// The app's own frontend in the attachment: actions it dispatches act on
+    /// this view (switch tab, split, zoom), as a plugin frontend's would.
+    actions: Arc<Mutex<Option<ActionDispatchPort>>>,
 }
 
 struct Shared {
@@ -201,6 +214,7 @@ impl NativeTerminalView {
             engaged: Arc::new(AtomicBool::new(false)),
             label: Mutex::new(None),
             clipboard: Mutex::new(None),
+            actions: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -262,6 +276,41 @@ impl NativeTerminalView {
     pub fn paste(&self) -> Result<()> {
         self.engage()?;
         self.send(NativeAttachEvent::PasteFromClipboard)
+    }
+
+    /// Run a bmux action in this view, as a keybinding would
+    /// (`plugin:bmux.tabs:switch-tab ID`, `plugin:bmux.tabs:new-tab`, ...).
+    ///
+    /// # Errors
+    /// Returns an error when the attachment is not running or refuses it.
+    pub fn run_action(&self, action: &str) -> Result<()> {
+        let port = lock(&self.actions)
+            .clone()
+            .ok_or_else(|| backend("the attachment is not running"))?;
+        port.dispatch(action).map_err(backend)
+    }
+
+    /// Every tab on the host, in workspace order, from the tabs catalog.
+    ///
+    /// # Errors
+    /// Returns an error when the host is unreachable or the catalog fails.
+    pub fn list_tabs(&self) -> Result<Vec<NativeTab>> {
+        runtime().block_on(async {
+            let mut client = self.hosts.open_client(&self.alias).await?;
+            let tabs = bmux_tabs_plugin_api::tabs_catalog_v1::client::list_tabs(&mut client)
+                .await
+                .map_err(backend)?
+                .map_err(backend)?;
+            Ok(tabs
+                .into_iter()
+                .map(|tab| NativeTab {
+                    id: tab.id,
+                    name: tab.name,
+                    active: tab.active,
+                    workspace: tab.workspace,
+                })
+                .collect())
+        })
     }
 
     /// Call this device `label` in other clients' "sized by" hints (the name it
@@ -638,10 +687,11 @@ impl NativeTerminalView {
         let alias = self.alias.clone();
         let target = self.session.clone().unwrap_or_default();
         let paths = self.paths.clone();
+        let actions = Arc::clone(&self.actions);
         let worker = std::thread::Builder::new()
             .name("bmux-native-attach".into())
             .spawn(move || {
-                let outcome = attach(&hosts, &alias, &target, &paths, host, &shared);
+                let outcome = attach(&hosts, &alias, &target, &paths, host, &shared, &actions);
                 *lock(&shared.status) = match outcome {
                     Ok(()) => NativeViewStatus::Ended,
                     Err(error) => NativeViewStatus::Failed(error),
@@ -666,8 +716,9 @@ fn attach(
     alias: &str,
     target: &str,
     paths: &ConfigPaths,
-    host: NativeAttachHost,
+    mut host: NativeAttachHost,
     shared: &Shared,
+    actions: &Mutex<Option<ActionDispatchPort>>,
 ) -> std::result::Result<(), String> {
     for dir in [
         &paths.config_dir,
@@ -682,7 +733,12 @@ fn attach(
     config.behavior.mouse.selection_release = MouseSelectionReleaseBehavior::Copy;
     bmux_cli::attach::initialize_native_runtime_state(&config, paths)
         .map_err(|error| format!("{error:#}"))?;
-    runtime().block_on(async {
+    let ((_prompts, action_port), frontend) =
+        EmbedderFrontend::new().map_err(|error| format!("{error:#}"))?;
+    let retirement = frontend.retirement();
+    host.set_embedder_frontend(frontend);
+    *lock(actions) = Some(action_port);
+    let outcome = runtime().block_on(async {
         let client = hosts
             .open_client(alias)
             .await
@@ -692,7 +748,13 @@ fn attach(
             .await
             .map(|_| ())
             .map_err(|error| format!("{error:#}"))
-    })
+    });
+    lock(actions).take();
+    // The attachment ended: its frontend's scope tree goes with it.
+    if let Err(error) = runtime().block_on(retirement.retire()) {
+        switchy_log::debug!(%error, "mobile.native_view.frontend_retire_failed");
+    }
+    outcome
 }
 
 fn draw(

@@ -84,6 +84,16 @@ pub enum NativePointerActionFfi {
     },
 }
 
+/// A tab on the host.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct NativeTabFfi {
+    /// Switch to it with `run_action("plugin:bmux.tabs:switch-tab " + id)`.
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+    pub workspace: String,
+}
+
 #[derive(Clone, Debug, uniffi::Enum)]
 pub enum NativeViewStatusFfi {
     AwaitingSurface,
@@ -163,6 +173,38 @@ impl NativeTerminalViewFfi {
     pub fn set_font_size(&self, font_size: f32) -> Result<f32, MobileFfiError> {
         self.view
             .set_font_size(font_size)
+            .map_err(MobileFfiError::from)
+    }
+
+    /// Run a bmux action in this view, as a keybinding would
+    /// (`plugin:bmux.tabs:switch-tab ID`, `plugin:bmux.tabs:new-tab`, ...).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the attachment is not running or refuses it.
+    pub fn run_action(&self, action: String) -> Result<(), MobileFfiError> {
+        self.view.run_action(&action).map_err(MobileFfiError::from)
+    }
+
+    /// Every tab on the host, in workspace order. Blocks on the network: call it
+    /// off the main thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the host is unreachable or the catalog fails.
+    pub fn list_tabs(&self) -> Result<Vec<NativeTabFfi>, MobileFfiError> {
+        self.view
+            .list_tabs()
+            .map(|tabs| {
+                tabs.into_iter()
+                    .map(|tab| NativeTabFfi {
+                        id: tab.id,
+                        name: tab.name,
+                        active: tab.active,
+                        workspace: tab.workspace,
+                    })
+                    .collect()
+            })
             .map_err(MobileFfiError::from)
     }
 
