@@ -31,7 +31,7 @@ fn root_waits_for_bind_but_not_for_command_start() {
             wait_observed(
                 &entry,
                 identity(),
-                Instant::now() + Duration::from_secs(2),
+                Instant::now() + crate::host::HANG_GUARD,
                 || {
                     if let Some(signal) = signal.take() {
                         signal.send(()).unwrap();
@@ -39,7 +39,7 @@ fn root_waits_for_bind_but_not_for_command_start() {
                 },
             )
         });
-        observed.recv_timeout(Duration::from_secs(1)).unwrap();
+        observed.recv_timeout(crate::host::HANG_GUARD).unwrap();
         host.bind(&key, &endpoint, std::process::id()).unwrap();
         waiter.join().unwrap().unwrap();
     });
@@ -57,7 +57,7 @@ fn failed_startup_and_shutdown_wake_unbound_callbacks() {
             wait_observed(
                 &entry,
                 identity(),
-                Instant::now() + Duration::from_secs(2),
+                Instant::now() + crate::host::HANG_GUARD,
                 || {
                     if let Some(signal) = signal.take() {
                         signal.send(()).unwrap();
@@ -65,7 +65,7 @@ fn failed_startup_and_shutdown_wake_unbound_callbacks() {
                 },
             )
         });
-        observed.recv_timeout(Duration::from_secs(1)).unwrap();
+        observed.recv_timeout(crate::host::HANG_GUARD).unwrap();
         host.close(&key, &endpoint).unwrap();
         assert_eq!(
             waiter.join().unwrap().unwrap_err().code,
@@ -103,7 +103,7 @@ fn owner_exit_while_waiting_is_rejected_without_mutation() {
             wait_observed(
                 &entry,
                 identity(),
-                Instant::now() + Duration::from_secs(2),
+                Instant::now() + crate::host::HANG_GUARD,
                 || {
                     if let Some(signal) = signal.take() {
                         signal.send(()).unwrap();
@@ -111,7 +111,7 @@ fn owner_exit_while_waiting_is_rejected_without_mutation() {
                 },
             )
         });
-        observed.recv_timeout(Duration::from_secs(1)).unwrap();
+        observed.recv_timeout(crate::host::HANG_GUARD).unwrap();
         owner.kill().unwrap();
         owner.wait().unwrap();
         entry.changed.notify_all();
@@ -144,7 +144,7 @@ fn nested_waits_for_authoritative_start_and_rejects_dead_shell() {
             wait_observed(
                 &entry,
                 shell,
-                Instant::now() + Duration::from_secs(2),
+                Instant::now() + crate::host::HANG_GUARD,
                 || {
                     if let Some(signal) = signal.take() {
                         signal.send(()).unwrap();
@@ -152,7 +152,7 @@ fn nested_waits_for_authoritative_start_and_rejects_dead_shell() {
                 },
             )
         });
-        observed.recv_timeout(Duration::from_secs(1)).unwrap();
+        observed.recv_timeout(crate::host::HANG_GUARD).unwrap();
         host.boundary(&key, &endpoint, false).unwrap();
         waiter.join().unwrap().unwrap();
     });

@@ -187,19 +187,18 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
     host.remote::<snapshot_changes_v1::v1::Client>()
         .mark_dirty()
         .await?;
-    let mut saved_again = false;
-    for _ in 0..200 {
+    let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
+    loop {
         let status = state.status().await?.map_err(|_| failed(mode, "status"))?;
         if status.last_write_epoch_ms > before {
-            saved_again = true;
             break;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{mode:?}: the debounce never saved the reported change"
+        );
         switchy_async::time::sleep(std::time::Duration::from_millis(25)).await;
     }
-    assert!(
-        saved_again,
-        "{mode:?}: the debounce saved the reported change"
-    );
 
     // Restoring a participant needs the host's startup admission, which is
     // open only while the startup step restores.

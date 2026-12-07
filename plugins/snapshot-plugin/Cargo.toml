@@ -37,6 +37,7 @@ switchy_log = { workspace = true }
 [dev-dependencies]
 bmux_contexts_plugin_api   = { workspace = true }
 bmux_plugin_test           = { workspace = true }
+bmux_test_support          = { workspace = true }
 bmux_workspaces_plugin     = { workspace = true }
 bmux_workspaces_plugin_api = { workspace = true }
 switchy_fs                 = { workspace = true, features = ["std"] }

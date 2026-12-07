@@ -3908,7 +3908,7 @@ mod tests {
                 .respond(PromptResponse::RejectedBusy)
                 .expect("response");
         };
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             switchy_async::join!(run_theme_picker(picker_context(), ports), host);
         })
         .await
@@ -3961,7 +3961,7 @@ mod tests {
                 .respond(PromptResponse::Cancelled)
                 .expect("response");
         };
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             switchy_async::join!(run_theme_picker(picker_context(), ports), host);
         })
         .await
@@ -4028,7 +4028,7 @@ mod tests {
         )));
         // The user moves to a theme: the picker begins and shows a preview,
         // then waits for the next prompt event.
-        let request = switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        let request = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             switchy_async::select! {
                 () = picker.as_mut() => panic!("the picker ended before its prompt"),
                 request = prompts.recv() => request.expect("prompt"),
@@ -4042,7 +4042,7 @@ mod tests {
                 value: "preset:cyberpunk".into(),
             })
             .expect("event");
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             switchy_async::select! {
                 () = picker.as_mut() => panic!("the picker ended mid-preview"),
                 () = async {
@@ -4143,7 +4143,7 @@ mod tests {
                 )))
                 .expect("response");
         };
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             switchy_async::join!(run_theme_picker(context, ports), host);
         })
         .await
@@ -4232,7 +4232,7 @@ mod tests {
                 )))
                 .expect("response");
         };
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             switchy_async::join!(run_theme_picker(context, ports), host);
         })
         .await
@@ -4643,7 +4643,7 @@ mod tests {
             pending: PendingRestores::default(),
         });
         // Cleanup runs as a task on this runtime once the test yields.
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while cancelled.lock().expect("cancelled").is_empty() {
                 bmux_plugin_sdk::rt::yield_now().await;
             }

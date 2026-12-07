@@ -94,6 +94,7 @@ bmux_cli_schema     = { workspace = true }
 bmux_ipc            = { workspace = true }
 bmux_plugin_runtime = { workspace = true }
 bmux_plugin_test    = { workspace = true }
+bmux_test_support   = { workspace = true }
 # Standalone TLS host tests sign a loopback certificate.
 rcgen      = { workspace = true }
 ttf-parser = { workspace = true }

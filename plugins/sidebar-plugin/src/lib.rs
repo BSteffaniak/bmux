@@ -2956,7 +2956,7 @@ mod tests {
                 },
             )
             .unwrap();
-        switchy_async::time::timeout(std::time::Duration::from_secs(1), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while first_resources
                 .surfaces
                 .owner_snapshot(OWNER)
@@ -3712,7 +3712,7 @@ mod tests {
             .events
             .publish_state(&tabs_list::STATE_KIND, snapshot(2))
             .unwrap();
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while revision(&presentation) != 2 {
                 switchy_async::task::yield_now().await;
             }
@@ -3794,7 +3794,7 @@ mod tests {
                 .emit_from_bytes(&personal_view::STATE_KIND, &payload)
                 .unwrap()
         );
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while listed(&presentation) != ["last-first", "one"] {
                 switchy_async::task::yield_now().await;
             }
@@ -3855,7 +3855,7 @@ mod tests {
                 },
             )
             .unwrap();
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while active(&presentation) != vec![first] {
                 switchy_async::task::yield_now().await;
             }
@@ -3874,7 +3874,7 @@ mod tests {
                 },
             )
             .unwrap();
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 let revision = presentation
                     .ui

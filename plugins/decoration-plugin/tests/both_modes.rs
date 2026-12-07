@@ -34,7 +34,7 @@ async fn contract(mode: Mode) -> author::Result<()> {
     // The retained decoration scene is published on the activation's bus in
     // both modes (over plug-rt as a dylib).
     let mut scenes = host.subscribe::<bmux_scene_protocol::scene_protocol::DecorationScene>()?;
-    let scene = switchy_async::time::timeout(std::time::Duration::from_secs(10), scenes.next())
+    let scene = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, scenes.next())
         .await
         .map_err(|_| author::Error::failed(format!("{mode:?}: no decoration scene")))?
         .expect("the retained scene replays")?;

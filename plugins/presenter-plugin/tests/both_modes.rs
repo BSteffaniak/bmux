@@ -7,6 +7,7 @@
 //! task that polls the file on a plug-rt timer and parses it on the blocking
 //! pool. Stopping it settles the owner and lets the instance retire.
 
+use bmux_test_support::wait::HANG_GUARD;
 use std::{sync::Arc, time::Duration};
 
 use bmux_plugin_sdk::author;
@@ -41,7 +42,7 @@ async fn poll_until(
     participant: &str,
     ready: impl Fn(&presenter_view_v2::Snapshot) -> bool,
 ) -> author::Result<presenter_view_v2::Snapshot> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + HANG_GUARD;
     loop {
         let snapshot = view
             .snapshot(host_id.to_owned(), participant.to_owned())
@@ -324,7 +325,7 @@ async fn retirement_waits_for_managed_hosts_to_stop() {
 // into: the host's own in a bundled build, plug-rt inside the dynamic library.
 // They run until interrupted, as Ctrl-C stops them from a terminal.
 
-const DEADLINE: Duration = Duration::from_secs(20);
+use bmux_test_support::wait::HANG_GUARD as DEADLINE;
 
 /// A loopback port nothing listens on right now.
 fn free_port() -> u16 {
@@ -422,7 +423,7 @@ async fn http_get(port: u16, path: &str) -> std::io::Result<String> {
         .await?;
     let mut response = Vec::new();
     switchy_async::time::timeout(
-        Duration::from_secs(5),
+        DEADLINE,
         (&mut stream).take(1 << 20).read_to_end(&mut response),
     )
     .await
@@ -508,7 +509,7 @@ async fn participant(
             "localhost".into(),
             Arc::clone(&tls),
             4 * 1024 * 1024,
-            Duration::from_secs(5),
+            DEADLINE,
         )
         .await
         {

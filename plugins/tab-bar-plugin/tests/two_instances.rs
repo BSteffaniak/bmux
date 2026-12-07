@@ -63,7 +63,7 @@ fn service_context(operation: &str, interface: &str, payload: Vec<u8>) -> Native
 }
 
 async fn settle(execution: &LoadedExecution, id: u64) -> NativeOutcome {
-    switchy_async::time::timeout(Duration::from_secs(10), async {
+    switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
         loop {
             if let Poll::Ready(outcome) = execution
                 .poll(id, &mut Context::from_waker(Waker::noop()))

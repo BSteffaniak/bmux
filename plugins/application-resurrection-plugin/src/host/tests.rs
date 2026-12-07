@@ -2,9 +2,7 @@ use super::*;
 
 fn connect(endpoint: &str, accept_restore: bool) -> BufReader<UnixStream> {
     let stream = UnixStream::connect(endpoint.strip_prefix("v1:").unwrap()).unwrap();
-    stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
-        .unwrap();
+    stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
     let mut reader = BufReader::new(stream);
     send(reader.get_mut(), &serde_json::json!({"protocol":PROTOCOL,"application":"test","pid":std::process::id(),"accept_restore":accept_restore})).unwrap();
     reader
@@ -251,7 +249,7 @@ fn replacing_endpoint_drains_old_writer_and_stale_close_cannot_remove_successor(
             .prepare(&replacement_key, true, false, false)
             .unwrap()
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + HANG_GUARD;
     while !old.stopped.load(Ordering::SeqCst) {
         assert!(
             std::time::Instant::now() < deadline,
@@ -544,9 +542,7 @@ fn actual_peer_identity_rejects_forged_pid() {
     let endpoint = host.prepare(&key, false, false, false).unwrap();
     host.bind(&key, &endpoint, std::process::id()).unwrap();
     let stream = UnixStream::connect(endpoint.strip_prefix("v1:").unwrap()).unwrap();
-    stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
-        .unwrap();
+    stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
     let mut reader = BufReader::new(stream);
     send(reader.get_mut(), &serde_json::json!({"protocol":PROTOCOL,"application":"test","pid":1,"accept_restore":true})).unwrap();
     let rejection: serde_json::Value = receive(&mut reader).unwrap();

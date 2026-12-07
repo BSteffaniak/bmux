@@ -46,6 +46,7 @@ bmux_decoration_plugin = { workspace = true, features = [
 ] }
 bmux_plugin_runtime = { workspace = true }
 bmux_plugin_test = { workspace = true }
+bmux_test_support = { workspace = true }
 serial_test = { workspace = true }
 
 [package.metadata.cargo-machete]

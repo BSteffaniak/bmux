@@ -429,13 +429,9 @@ fn subscriptions_cancel_on_reapply_empty_clear_and_checkpoint_without_events() {
         services: vec![],
     };
     let wait = || {
-        for _ in 0..1000 {
-            if shared.runtime.active_subscriptions.load(Ordering::SeqCst) == 0 {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        panic!("obsolete subscriptions remain live");
+        bmux_test_support::wait::until("obsolete subscriptions to end", || {
+            shared.runtime.active_subscriptions.load(Ordering::SeqCst) == 0
+        });
     };
     for generation in 1..=12 {
         let access = access.clone();

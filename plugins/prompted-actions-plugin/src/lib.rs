@@ -361,7 +361,7 @@ mod definition_tests {
         let first_ended = flow(&first);
         let mut second_ended = flow(&second);
         drop(first);
-        super::rt::time::timeout(std::time::Duration::from_secs(1), first_ended)
+        super::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, first_ended)
             .await
             .expect("the dropped frontend's flow ends")
             .expect_err("the flow was aborted, not completed");

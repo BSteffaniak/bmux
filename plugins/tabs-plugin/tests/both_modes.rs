@@ -352,7 +352,7 @@ async fn contract(mode: Mode) -> author::Result<()> {
     // fakes publish no catalog events, so it stays the registered snapshot.)
     let mut tab_list = host.subscribe::<tabs_list::TabListSnapshot>()?;
     let replayed =
-        switchy_async::time::timeout(std::time::Duration::from_secs(10), tab_list.next())
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, tab_list.next())
             .await
             .map_err(|_| author::Error::failed(format!("{mode:?}: the tab list did not replay")))?;
     assert!(

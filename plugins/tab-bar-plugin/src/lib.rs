@@ -1914,7 +1914,7 @@ mod tests {
                     },
                 )
                 .unwrap();
-            switchy_async::time::timeout(Duration::from_secs(2), async {
+            switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
                 loop {
                     let snapshot = resources.surfaces.owner_snapshot(OWNER).unwrap();
                     if snapshot.revision > previous_revision && text(&snapshot).contains(label) {
@@ -1928,7 +1928,7 @@ mod tests {
             .unwrap();
         }
         facts.remove_producer("bmux.broadcast");
-        switchy_async::time::timeout(Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 let snapshot = resources.surfaces.owner_snapshot(OWNER).unwrap();
                 if snapshot.revision > previous_revision {
@@ -2309,7 +2309,7 @@ mod tests {
                 },
             )
             .unwrap();
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 if first
                     .read(|companion| companion.snapshot.clone())
@@ -2553,7 +2553,7 @@ mod tests {
         };
         update(&first_resources, "FIRST");
         update(&second_resources, "SECOND");
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 let first_ready = first
                     .read(|companion| companion.local_presentation.clone())
@@ -2575,7 +2575,7 @@ mod tests {
         drop(first);
         update(&first_resources, "STOPPED");
         update(&second_resources, "SURVIVOR");
-        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 if second
                     .read(|companion| companion.local_presentation.clone())
@@ -2634,7 +2634,7 @@ mod tests {
     }
 
     async fn wait_for(mut ready: impl FnMut() -> bool) {
-        switchy_async::time::timeout(std::time::Duration::from_secs(5), async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !ready() {
                 switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
             }

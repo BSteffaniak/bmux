@@ -4723,13 +4723,9 @@ mod tests {
 
         bus.publish_state(&kind, snapshot(42.0, 300, 7))
             .expect("publish metrics");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut seen = header_texts(&plugin, pane);
-        while seen != vec![" CPU 42% MEM 300M P 7 "] && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-            seen = header_texts(&plugin, pane);
-        }
-        assert_eq!(seen, vec![" CPU 42% MEM 300M P 7 "]);
+        bmux_test_support::wait::until("the header to show the published metrics", || {
+            header_texts(&plugin, pane) == vec![" CPU 42% MEM 300M P 7 "]
+        });
     }
 
     // Seeding geometry and activity directly on the shared state lets
@@ -5643,18 +5639,12 @@ mod tests {
     where
         F: Fn(&bmux_scene_protocol::scene_protocol::DecorationScene) -> bool,
     {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let scene = plugin.build_scene();
-            if predicate(&scene) {
-                return scene;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for retained decoration scene update"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let mut scene = plugin.build_scene();
+        bmux_test_support::wait::until("the retained decoration scene update", || {
+            scene = plugin.build_scene();
+            predicate(&scene)
+        });
+        scene
     }
 
     // PR 3: scene-state publication. The decoration plugin publishes a

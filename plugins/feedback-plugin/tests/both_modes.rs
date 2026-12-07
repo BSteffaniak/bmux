@@ -29,7 +29,7 @@ use switchy_uuid::Uuid;
 /// The id the fake Bcode gives every feedback item.
 const ITEM: u64 = 7;
 /// Longest the test waits for the worker; the fake answers at once.
-const WAIT: Duration = Duration::from_mins(1);
+use bmux_test_support::wait::HANG_GUARD as WAIT;
 
 /// The fake installed Bcode: `bcode session-bridge --stdio`.
 const FAKE_BCODE: &str = r#"#!/usr/bin/env python3

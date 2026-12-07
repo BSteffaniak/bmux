@@ -1117,7 +1117,7 @@ mod tests {
         let saving = Arc::clone(&orchestrator);
         let save = switchy_async::task::spawn(async move { saving.save_now().await });
         let entered = switchy_async::task::spawn_blocking(move || {
-            entered_rx.recv_timeout(std::time::Duration::from_secs(5))
+            entered_rx.recv_timeout(bmux_test_support::wait::HANG_GUARD)
         });
         entered.await.unwrap().unwrap();
         // Collection holds the same gate that finalization must acquire.
