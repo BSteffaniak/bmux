@@ -142,15 +142,36 @@ pub(super) async fn current_context(
         .map_err(|error| failed(format!("client context unavailable: {error}")))
 }
 
-/// Whether `client` was left with no input target on purpose.
+/// Whether `client` was left with no input target on purpose. Without a
+/// contexts plugin no selection is ever cleared.
 pub(super) async fn selection_cleared(
     owners: &PluginHostServices,
     client: ClientId,
 ) -> Result<bool, AttachCommandError> {
-    bmux_contexts_plugin_api::contexts_selection_state_v1::v1::Client::remote(owners.clone())
+    use bmux_contexts_plugin_api::contexts_selection_state_v1 as selection_state;
+    use bmux_plugin_sdk::TypedServiceEndpoint as _;
+    use bmux_plugin_sdk::typed_dispatch::{SelectedServiceAvailability, ServiceAvailabilityKey};
+    match selection_state::v1::Client::remote(owners.clone())
         .selection_cleared(client.0)
         .await
-        .map_err(|error| failed(format!("client input target unavailable: {error}")))
+    {
+        Ok(cleared) => Ok(cleared),
+        Err(error) => {
+            let descriptor =
+                selection_state::client::SelectionClearedEndpoint::service_descriptor();
+            let availability = owners
+                .selected_service_availability(ServiceAvailabilityKey {
+                    capability: descriptor.capability.to_string(),
+                    kind: descriptor.kind,
+                    interface_id: descriptor.interface_id.to_string(),
+                })
+                .await;
+            match availability {
+                Ok(SelectedServiceAvailability::Absent) => Ok(false),
+                _ => Err(failed(format!("client input target unavailable: {error}"))),
+            }
+        }
+    }
 }
 
 /// The invocation's host services, which name its caller.

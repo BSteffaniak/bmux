@@ -10,12 +10,13 @@ use bmux_attach_layout_protocol::{
     PaneFocusDirection, PaneLaunchCommand, PaneSelector, PaneSplitDirection,
 };
 use bmux_pane_runtime_plugin_api::pane_runtime_commands::{
-    FloatingPaneAck, PaneAck, PaneCommandError, SessionAck, SessionRuntimeCommandError,
+    self as api, FloatingPaneAck, PaneAck, PaneCommandError, SessionAck, SessionRuntimeCommandError,
 };
 use bmux_pane_runtime_plugin_api::pane_runtime_events::{AttachViewComponent, PaneEvent};
 use bmux_pane_runtime_state::{
     FloatingPaneLayer, FloatingPaneScope, LayoutRect, PaneResizeDirection,
 };
+use bmux_plugin_sdk::author::{self, Call};
 use bmux_session_models::{ClientId, SessionId};
 use bmux_sessions_plugin_api::sessions_events::{self, SessionEvent};
 use serde::{Deserialize, Serialize};
@@ -234,12 +235,6 @@ pub struct NewSessionArgs {
 pub struct KillSessionArgs {
     pub session_id: Uuid,
     pub force_local: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RestoreSessionArgs {
-    pub session_id: Uuid,
-    pub snapshot_payload: Vec<u8>,
 }
 
 // ── Handler bodies ───────────────────────────────────────────────
@@ -872,6 +867,7 @@ pub fn pane_direct_input(
     host: &crate::runtime::PaneRuntimeHost,
     req: PaneDirectInputArgs,
     ctx: &bmux_plugin_sdk::NativeServiceContext,
+    input_target_cleared: bool,
 ) -> Result<PaneAck, PaneCommandError> {
     let handle = host
         .registered_session_runtime()
@@ -884,11 +880,14 @@ pub fn pane_direct_input(
             warn!(session_id = %req.session_id, pane_id = %req.pane_id, "pane direct input rejected: missing caller client id");
             failed_command("pane direct input requires a caller client id")
         })?;
-    if let Err(reason) = host.ensure_client_has_input_target(client_id) {
+    // A client whose selection was cleared on purpose has no input target
+    // until something selects one for it, even while its attach stream
+    // stays bound to the last session.
+    if input_target_cleared {
         // Debug, not warn: a stale client may keep typing while suspended.
         switchy_log::debug!(session_id = %req.session_id, pane_id = %req.pane_id, client_id = %client_id.0, "pane direct input rejected: client has no input target");
         return Err(PaneCommandError::Denied {
-            reason: reason.to_string(),
+            reason: crate::runtime::NO_INPUT_TARGET.to_string(),
         });
     }
     if !handle.0.client_can_write(session_id, client_id) {
@@ -1235,6 +1234,705 @@ pub fn restore_session_runtime() -> Result<SessionAck, SessionRuntimeCommandErro
         "restore-session-runtime is driven by the snapshot orchestrator on startup; \
          clients should not invoke it directly",
     ))
+}
+
+// ── Generated provider ───────────────────────────────────────────────────
+
+/// One pane command: admitted as every attach call is, and run on the
+/// host's blocking pool under the invocation's input authority (queued PTY
+/// writes settle before it answers).
+async fn settled<T: Send + 'static>(
+    plugin: &crate::PaneRuntimePlugin,
+    cx: &Call,
+    handler: impl FnOnce(&crate::runtime::PaneRuntimeHost, &bmux_plugin_sdk::NativeServiceContext) -> T
+    + Send
+    + 'static,
+) -> author::Result<T> {
+    plugin
+        .attach_sync(cx, move |host, ctx| {
+            crate::runtime::input_authority::with_local_settled(host, ctx.clone(), || {
+                handler(host, ctx)
+            })
+        })
+        .await?
+        .map_err(author::Error::failed)
+}
+
+type Answer<T> = author::Result<Result<T, PaneCommandError>>;
+type PaddingState = bmux_pane_runtime_plugin_api::pane_runtime_state::PanePaddingState;
+type PaddingSpec = bmux_pane_runtime_plugin_api::pane_runtime_state::PanePaddingSpec;
+
+impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
+    async fn set_pane_padding(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Option<Uuid>,
+        padding: PaddingSpec,
+    ) -> Answer<PaddingState> {
+        settled(self, cx, move |host, _| {
+            super::padding::set(
+                host,
+                &super::padding::SetPanePaddingArgs {
+                    session_id,
+                    pane_id,
+                    padding,
+                },
+            )
+        })
+        .await
+    }
+
+    async fn clear_pane_padding(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Option<Uuid>,
+    ) -> Answer<PaddingState> {
+        settled(self, cx, move |host, _| {
+            super::padding::clear(
+                host,
+                &super::padding::PanePaddingArgs {
+                    session_id,
+                    pane_id,
+                },
+            )
+        })
+        .await
+    }
+
+    async fn begin_pane_padding_preview(
+        &self,
+        cx: &Call,
+        pane_ids: Vec<Uuid>,
+        padding: PaddingSpec,
+    ) -> Answer<api::PanePaddingPreviewState> {
+        settled(self, cx, move |host, ctx| {
+            super::padding::begin_preview(
+                host,
+                &super::padding::BeginPanePaddingPreviewArgs { pane_ids, padding },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn update_pane_padding_preview(
+        &self,
+        cx: &Call,
+        token: Uuid,
+        pane_ids: Vec<Uuid>,
+        padding: PaddingSpec,
+    ) -> Answer<api::PanePaddingPreviewState> {
+        settled(self, cx, move |host, ctx| {
+            super::padding::update_preview(
+                host,
+                &super::padding::UpdatePanePaddingPreviewArgs {
+                    token,
+                    pane_ids,
+                    padding,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn cancel_pane_padding_preview(
+        &self,
+        cx: &Call,
+        token: Uuid,
+    ) -> Answer<api::PanePaddingPreviewToken> {
+        settled(self, cx, move |host, ctx| {
+            super::padding::cancel_preview(host, &super::padding::PreviewTokenArgs { token }, ctx)
+        })
+        .await
+    }
+
+    async fn commit_pane_padding_preview(
+        &self,
+        cx: &Call,
+        token: Uuid,
+        persistence: api::PanePaddingPersistence,
+    ) -> Answer<Vec<PaddingState>> {
+        settled(self, cx, move |host, ctx| {
+            super::padding::commit_preview(
+                host,
+                &super::padding::CommitPanePaddingPreviewArgs { token, persistence },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn clear_pane_padding_overrides(
+        &self,
+        cx: &Call,
+        pane_ids: Vec<Uuid>,
+    ) -> Answer<Vec<Uuid>> {
+        settled(self, cx, move |host, _| {
+            super::padding::clear_overrides(
+                host,
+                &super::padding::ClearPanePaddingOverridesArgs { pane_ids },
+            )
+        })
+        .await
+    }
+
+    async fn set_global_pane_padding(&self, cx: &Call, padding: PaddingSpec) -> Answer<()> {
+        settled(self, cx, move |host, _| {
+            super::padding::set_global(host, &super::padding::SetGlobalPanePaddingArgs { padding })
+        })
+        .await
+    }
+
+    async fn split_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        target: Option<Uuid>,
+        direction: String,
+        ratio_percent: u8,
+    ) -> Answer<PaneAck> {
+        settled(self, cx, move |host, ctx| {
+            split_pane(
+                host,
+                &SplitPaneArgs {
+                    session_id,
+                    target,
+                    direction,
+                    ratio_percent,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn launch_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        target: Option<Uuid>,
+        direction: String,
+        ratio_percent: u8,
+        name: Option<String>,
+        program: String,
+        args: Vec<String>,
+        cwd: Option<String>,
+    ) -> Answer<PaneAck> {
+        settled(self, cx, move |host, ctx| {
+            launch_pane(
+                host,
+                LaunchPaneArgs {
+                    session_id,
+                    target,
+                    direction,
+                    ratio_percent,
+                    name,
+                    program,
+                    args,
+                    cwd,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn focus_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        target: Option<Uuid>,
+        direction: String,
+    ) -> Answer<PaneAck> {
+        settled(self, cx, move |host, ctx| {
+            focus_pane(
+                host,
+                &FocusPaneArgs {
+                    session_id,
+                    target,
+                    direction,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn resize_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        target: Option<Uuid>,
+        direction: String,
+        cells: u16,
+    ) -> Answer<SessionAck> {
+        settled(self, cx, move |host, ctx| {
+            resize_pane(
+                host,
+                &ResizePaneArgs {
+                    session_id,
+                    target,
+                    direction,
+                    cells,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn close_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        target: Option<Uuid>,
+    ) -> Answer<PaneAck> {
+        settled(self, cx, move |host, ctx| {
+            close_pane(host, &ClosePaneArgs { session_id, target }, ctx)
+        })
+        .await
+    }
+
+    async fn restart_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        target: Option<Uuid>,
+    ) -> Answer<PaneAck> {
+        settled(self, cx, move |host, ctx| {
+            restart_pane(host, &RestartPaneArgs { session_id, target }, ctx)
+        })
+        .await
+    }
+
+    async fn zoom_pane(&self, cx: &Call, session_id: Uuid) -> Answer<PaneAck> {
+        settled(self, cx, move |host, ctx| {
+            zoom_pane(host, &ZoomPaneArgs { session_id }, ctx)
+        })
+        .await
+    }
+
+    // The parameters are the BPDL operation's (`x`, `y`, `w`, `h`, `z`).
+    #[allow(clippy::many_single_char_names)]
+    async fn create_floating_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        target: Option<Uuid>,
+        anchor_pane_id: Option<Uuid>,
+        context_id: Option<Uuid>,
+        client_id: Option<Uuid>,
+        x: Option<u16>,
+        y: Option<u16>,
+        w: Option<u16>,
+        h: Option<u16>,
+        z: Option<i32>,
+        layer: Option<String>,
+        scope: Option<String>,
+        name: Option<String>,
+        program: Option<String>,
+        args: Vec<String>,
+        cwd: Option<String>,
+    ) -> Answer<FloatingPaneAck> {
+        settled(self, cx, move |host, ctx| {
+            create_floating_pane(
+                host,
+                CreateFloatingPaneArgs {
+                    session_id,
+                    target,
+                    anchor_pane_id,
+                    context_id,
+                    client_id,
+                    x,
+                    y,
+                    w,
+                    h,
+                    z,
+                    layer,
+                    scope,
+                    name,
+                    program,
+                    args,
+                    cwd,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn move_floating_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+        x: u16,
+        y: u16,
+    ) -> Answer<FloatingPaneAck> {
+        settled(self, cx, move |host, ctx| {
+            move_floating_pane(
+                host,
+                &MoveFloatingPaneArgs {
+                    session_id,
+                    pane_id,
+                    x,
+                    y,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn resize_floating_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+        w: u16,
+        h: u16,
+    ) -> Answer<FloatingPaneAck> {
+        settled(self, cx, move |host, ctx| {
+            resize_floating_pane(
+                host,
+                &ResizeFloatingPaneArgs {
+                    session_id,
+                    pane_id,
+                    w,
+                    h,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn focus_floating_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+    ) -> Answer<FloatingPaneAck> {
+        settled(self, cx, move |host, ctx| {
+            focus_floating_pane(
+                host,
+                &FloatingPaneTargetArgs {
+                    session_id,
+                    pane_id,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn raise_floating_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+    ) -> Answer<FloatingPaneAck> {
+        settled(self, cx, move |host, ctx| {
+            raise_floating_pane(
+                host,
+                &FloatingPaneTargetArgs {
+                    session_id,
+                    pane_id,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn lower_floating_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+    ) -> Answer<FloatingPaneAck> {
+        settled(self, cx, move |host, ctx| {
+            lower_floating_pane(
+                host,
+                &FloatingPaneTargetArgs {
+                    session_id,
+                    pane_id,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn set_floating_pane_z(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+        z: i32,
+    ) -> Answer<FloatingPaneAck> {
+        settled(self, cx, move |host, ctx| {
+            set_floating_pane_z(
+                host,
+                &SetFloatingPaneZArgs {
+                    session_id,
+                    pane_id,
+                    z,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn set_floating_pane_layer(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+        layer: String,
+    ) -> Answer<FloatingPaneAck> {
+        settled(self, cx, move |host, ctx| {
+            set_floating_pane_layer(
+                host,
+                &SetFloatingPaneLayerArgs {
+                    session_id,
+                    pane_id,
+                    layer,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn close_floating_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+    ) -> Answer<FloatingPaneAck> {
+        settled(self, cx, move |host, ctx| {
+            close_floating_pane(
+                host,
+                &FloatingPaneTargetArgs {
+                    session_id,
+                    pane_id,
+                },
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn pane_direct_input(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+        data: Vec<u8>,
+    ) -> Answer<PaneAck> {
+        // A client left with no input target on purpose writes nowhere.
+        let cleared = match cx.caller_client_id() {
+            Some(client) => {
+                let owners = match super::owners::owners(&self.host()) {
+                    Ok(owners) => owners,
+                    Err(error) => return Ok(Err(failed_command(format!("{error:?}")))),
+                };
+                match super::owners::selection_cleared(&owners, ClientId(client)).await {
+                    Ok(cleared) => cleared,
+                    Err(error) => return Ok(Err(failed_command(format!("{error:?}")))),
+                }
+            }
+            None => false,
+        };
+        settled(self, cx, move |host, ctx| {
+            pane_direct_input(
+                host,
+                PaneDirectInputArgs {
+                    session_id,
+                    pane_id,
+                    data,
+                },
+                ctx,
+                cleared,
+            )
+        })
+        .await
+    }
+
+    async fn execution_pane_input(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+        data: Vec<u8>,
+    ) -> Answer<PaneAck> {
+        settled(self, cx, move |host, _| {
+            execution_pane_input(
+                host,
+                ExecutionPaneInputArgs {
+                    session_id,
+                    pane_id,
+                    data,
+                },
+            )
+        })
+        .await
+    }
+
+    async fn destroy_execution_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+    ) -> Answer<PaneAck> {
+        settled(self, cx, move |host, _| {
+            destroy_execution_pane(
+                host,
+                &ExecutionPaneTargetArgs {
+                    session_id,
+                    pane_id,
+                },
+            )
+        })
+        .await
+    }
+
+    async fn ensure_execution_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+        name: Option<String>,
+        program: Option<String>,
+        args: Vec<String>,
+        cwd: Option<String>,
+        env: Vec<api::EnvironmentEntry>,
+        rows: u16,
+        cols: u16,
+    ) -> Answer<PaneAck> {
+        settled(self, cx, move |host, _| {
+            ensure_execution_pane(
+                host,
+                EnsureExecutionPaneArgs {
+                    session_id,
+                    pane_id,
+                    name,
+                    program,
+                    args,
+                    cwd,
+                    env,
+                    rows,
+                    cols,
+                },
+            )
+        })
+        .await
+    }
+
+    async fn pane_set_pty_size(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+        rows: u16,
+        cols: u16,
+    ) -> Answer<PaneAck> {
+        settled(self, cx, move |host, _| {
+            pane_set_pty_size(
+                host,
+                &PaneSetPtySizeArgs {
+                    session_id,
+                    pane_id,
+                    rows,
+                    cols,
+                },
+            )
+        })
+        .await
+    }
+
+    async fn pane_signal(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+        signal: api::PaneProcessSignal,
+    ) -> Answer<PaneAck> {
+        settled(self, cx, move |host, _| {
+            pane_signal(
+                host,
+                &PaneSignalArgs {
+                    session_id,
+                    pane_id,
+                    signal,
+                },
+            )
+        })
+        .await
+    }
+
+    async fn set_client_write_permission(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        client_id: Uuid,
+        allowed: bool,
+    ) -> Answer<u8> {
+        settled(self, cx, move |host, _| {
+            set_client_write_permission(
+                host,
+                &SetClientWritePermissionArgs {
+                    session_id,
+                    client_id,
+                    allowed,
+                },
+            )
+        })
+        .await
+    }
+
+    async fn new_session_with_runtime(
+        &self,
+        cx: &Call,
+        name: Option<String>,
+    ) -> author::Result<Result<SessionAck, SessionRuntimeCommandError>> {
+        settled(self, cx, move |host, _| {
+            new_session_with_runtime(host, &NewSessionArgs { name })
+        })
+        .await
+    }
+
+    async fn kill_session_runtime(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        force_local: bool,
+    ) -> author::Result<Result<SessionAck, SessionRuntimeCommandError>> {
+        settled(self, cx, move |host, _| {
+            kill_session_runtime(
+                host,
+                &KillSessionArgs {
+                    session_id,
+                    force_local,
+                },
+            )
+        })
+        .await
+    }
+
+    async fn restore_session_runtime(
+        &self,
+        cx: &Call,
+        _session_id: Uuid,
+        _snapshot_payload: Vec<u8>,
+    ) -> author::Result<Result<SessionAck, SessionRuntimeCommandError>> {
+        settled(self, cx, |_, _| restore_session_runtime()).await
+    }
 }
 
 #[cfg(test)]

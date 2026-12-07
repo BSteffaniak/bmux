@@ -271,6 +271,7 @@ impl Plugin for PaneRuntimePlugin {
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_runtime_commands::v1::AttachRuntimeCommands>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::v1::AttachViewportOwnerV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_state::v1::PaneRuntimeState>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_commands::v1::PaneRuntimeCommands>()
             .blocking_services(Self::invoke_service, None)
             .typed_services(|_, context, registry| {
                 Self::register_typed_services(&context, registry);
