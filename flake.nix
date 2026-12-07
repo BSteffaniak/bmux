@@ -182,6 +182,9 @@
                 fish
                 codeql
                 python3
+                # The tmux differential oracle's ledger is blessed against
+                # this exact tmux (tools/tmux-oracle/divergences.json).
+                tmux
                 gh
                 hcloud
                 liveOpenTofu

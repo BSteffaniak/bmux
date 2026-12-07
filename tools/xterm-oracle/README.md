@@ -19,6 +19,10 @@ Expected differences are listed in `divergences.json` and referenced by
 scenario (`divergence = { xterm = "<id>" }`); an entry that stops reproducing
 fails the run.
 
+`@xterm/headless` is pinned exactly in `package.json` and `package-lock.json`
+(installed with `npm ci`), and `divergences.json` records the version it was
+blessed against (`blessed_against`); the oracle fails on any other version.
+
 ## Usage
 
 ```bash

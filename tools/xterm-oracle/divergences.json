@@ -1,4 +1,5 @@
 {
+  "blessed_against": "@xterm/headless 6.0.0",
   "divergences": [
     {
       "id": "BMUX-XTERM-001",

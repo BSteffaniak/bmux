@@ -20,7 +20,19 @@ without one, and when an expected divergence no longer reproduces. Graphics
 (Kitty, Sixel, iTerm2) and the Kitty keyboard protocol are outside what this
 oracle compares: tmux passes them through, bmux interprets them.
 
+## Pinned tmux
+
+`divergences.json` records the exact tmux it was blessed against
+(`blessed_against`, as `tmux -V` prints it), and the oracle fails on any other
+version: a different tmux can match or diverge on different scenarios. CI and
+local runs take tmux from the nixpkgs revision `flake.lock` pins: the dev shell
+(`nix develop`) provides it, and CI installs the same package. To move to a
+new tmux, update `flake.lock`, run the oracle, update the ledger's entries and
+then `blessed_against`.
+
 ## Usage
+
+Inside the dev shell:
 
 ```bash
 cargo nextest run -p bmux_terminal_grid --run-ignored only \

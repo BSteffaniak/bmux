@@ -9,6 +9,11 @@
 //! `[scenario.divergence]`. [`Verdicts`] then fails the run both when a
 //! scenario diverges without such an entry and when an expected divergence no
 //! longer reproduces, so the ledger cannot go stale.
+//!
+//! Each ledger also names the exact reference version it was blessed against
+//! (`blessed_against`). [`Verdicts::new`] fails when the backend that runs is
+//! a different version, so an upgraded tmux or xterm.js cannot silently change
+//! which scenarios match: the ledger is re-blessed on purpose instead.
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -194,10 +199,29 @@ pub struct LedgerEntry {
     pub summary: String,
 }
 
-#[derive(Deserialize)]
+/// A backend's ledger: the reference version it was blessed against and
+/// the divergences documented for that version.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Ledger {
-    divergences: Vec<LedgerEntry>,
+pub struct Ledger {
+    /// The reference implementation's exact version, as the oracle reports
+    /// it (`tmux -V`, or `@xterm/headless <version>`).
+    pub blessed_against: String,
+    pub divergences: Vec<LedgerEntry>,
+}
+
+/// `backend`'s ledger.
+///
+/// # Panics
+///
+/// Panics when the ledger is missing or malformed.
+#[must_use]
+pub fn load_ledger(backend: Backend) -> Ledger {
+    let path = backend.ledger_path();
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    serde_json::from_str::<Ledger>(&text)
+        .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
 }
 
 /// `backend`'s ledger entries.
@@ -207,12 +231,7 @@ struct Ledger {
 /// Panics when the ledger is missing or malformed.
 #[must_use]
 pub fn ledger(backend: Backend) -> Vec<LedgerEntry> {
-    let path = backend.ledger_path();
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    serde_json::from_str::<Ledger>(&text)
-        .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
-        .divergences
+    load_ledger(backend).divergences
 }
 
 /// The part of any scenario table the ledger check reads.
@@ -287,8 +306,26 @@ pub struct Verdicts {
 }
 
 impl Verdicts {
+    /// Starts collecting verdicts against `backend`, whose running version is
+    /// `reference` (spelled as the ledger's `blessed_against`).
+    ///
+    /// # Panics
+    ///
+    /// Panics when `reference` is not the version the ledger was blessed
+    /// against: the ledger's verdicts only hold for that version.
     #[must_use]
-    pub const fn new(backend: Backend) -> Self {
+    pub fn new(backend: Backend, reference: &str) -> Self {
+        let blessed = load_ledger(backend).blessed_against;
+        assert_eq!(
+            reference.trim(),
+            blessed,
+            "the {backend} oracle is running `{}`, but {} was blessed against `{blessed}`. \
+             Run the pinned version (see tools/{backend}-oracle/README.md), or re-bless: \
+             run the oracle on the new version, update the ledger's entries, then its \
+             `blessed_against`, and the CI pin together.",
+            reference.trim(),
+            backend.ledger_path().display()
+        );
         Self {
             backend,
             matched: 0,

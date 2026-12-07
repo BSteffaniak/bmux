@@ -65,6 +65,24 @@ fn oracle_dir() -> PathBuf {
     repo_root().join("tools").join("xterm-oracle")
 }
 
+/// `@xterm/headless <version>` as `npm ci` installed it in `dir`.
+fn installed_headless(dir: &std::path::Path) -> String {
+    #[derive(Deserialize)]
+    struct Package {
+        version: String,
+    }
+    let path = dir
+        .join("node_modules")
+        .join("@xterm")
+        .join("headless")
+        .join("package.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let package: Package = serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
+    format!("@xterm/headless {}", package.version)
+}
+
 /// Runs every vector through xterm.js and fails on any outcome the xterm
 /// ledger does not account for.
 ///
@@ -114,7 +132,7 @@ pub fn run(vectors: &[OracleVector]) {
         vectors.len(),
         "xterm oracle answered for a different number of vectors"
     );
-    let mut verdicts = Verdicts::new(Backend::Xterm);
+    let mut verdicts = Verdicts::new(Backend::Xterm, &installed_headless(&dir));
     for (vector, result) in vectors.iter().zip(response.results) {
         assert_eq!(
             vector.name, result.name,

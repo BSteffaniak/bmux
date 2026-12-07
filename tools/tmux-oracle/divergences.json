@@ -1,4 +1,5 @@
 {
+  "blessed_against": "tmux 3.8",
   "divergences": [
     {
       "id": "BMUX-TMUX-001",

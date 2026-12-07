@@ -57,8 +57,16 @@ jobs:
           cache: "npm"
           cache-dependency-path: "tools/xterm-oracle/package-lock.json"
 
-      - name: Install tmux for VT differential oracle
-        run: sudo apt-get update && sudo apt-get install -y tmux
+      # tmux comes from the nixpkgs flake.lock pins, never the runner's apt:
+      # tools/tmux-oracle/divergences.json is blessed against one exact tmux
+      # version, and the oracle fails on any other. Bump it with flake.lock.
+      - uses: cachix/install-nix-action@2126ae7fc54c9df00dd18f7f18754393182c73cd # v31.9.1
+
+      - name: Install pinned tmux for VT differential oracle
+        run: |
+          tmux_out=$(nix build --inputs-from . 'nixpkgs#tmux^out' --no-link --print-out-paths)
+          echo "${tmux_out}/bin" >> "$GITHUB_PATH"
+          "${tmux_out}/bin/tmux" -V
 
       - name: Install xterm oracle dependencies
         working-directory: tools/xterm-oracle

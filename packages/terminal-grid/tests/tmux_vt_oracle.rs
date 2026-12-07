@@ -339,7 +339,7 @@ fn describe(bmux: &Screen, tmux: &Screen) -> Option<String> {
 #[ignore = "needs tmux on PATH; run with --run-ignored only"]
 fn tmux_vt_differential_oracle_matches_bmux_terminal_grid() {
     let server = TmuxServer::start();
-    let mut verdicts = Verdicts::new(Backend::Tmux);
+    let mut verdicts = Verdicts::new(Backend::Tmux, &server.run(&["-V"]));
     for scenario in load_scenarios::<Scenario>("screen.toml") {
         let tmux = tmux_screen(&server, &scenario);
         let bmux = bmux_screen(&scenario);
