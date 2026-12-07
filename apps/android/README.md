@@ -24,7 +24,9 @@ click or focus a pane, drag to scroll, long-press and drag to select: lifting
 copies to the Android clipboard) and an extra-keys row (Esc, sticky Ctrl and Alt,
 Tab, Paste, arrows) are native. Pinching zooms the text; each host remembers its
 size. The ☰ drawer lists the host's tabs (tap one to switch this view to it) and
-runs pane actions (new tab, split, zoom, close) in this view, as keybindings do. A selection that starts at the screen's left
+runs pane actions (new tab, split, zoom, close) in this view, as keybindings do. A
+lost connection (airplane mode, a network change) reconnects to the same session
+by itself; the terminal says so meanwhile. A selection that starts at the screen's left
 edge is taken by Android's back gesture; start it from the other end. Opening a session only watches it at the size
 another terminal gave it; typing on the phone sizes it to the phone
 (`docs/viewport-sizing.md`).

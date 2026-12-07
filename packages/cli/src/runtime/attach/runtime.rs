@@ -764,6 +764,7 @@ pub struct NativeAttachHost {
     viewport_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     client_label: Option<String>,
     embedder_frontend: Option<super::frontend_bindings::EmbedderFrontend>,
+    reconnect: Option<super::reconnect::AttachReconnect>,
 }
 impl NativeAttachHost {
     /// Install bounded activation-owned prompt/action receivers before running.
@@ -803,6 +804,21 @@ impl NativeAttachHost {
     /// attachment ended. Call before starting attach.
     pub fn set_embedder_frontend(&mut self, frontend: super::frontend_bindings::EmbedderFrontend) {
         self.embedder_frontend = Some(frontend);
+    }
+
+    /// Reconnect a lost attachment with clients from `connect`, the way the
+    /// application connected (a remote host through its connector). Without it
+    /// a lost attachment reconnects to the local server of the runtime named by
+    /// [`Self::set_config_paths`], or ends. Call before starting attach.
+    pub fn set_reconnect<F, Fut>(&mut self, connect: F)
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<BmuxClient>> + Send + 'static,
+    {
+        self.reconnect = Some(super::reconnect::AttachReconnect::new(move |_| {
+            let client = connect();
+            async move { Ok(client.await?.into()) }
+        }));
     }
 
     /// Name this client in other clients' "sized by" hints (a device name), instead
@@ -890,6 +906,7 @@ impl NativeAttachHost {
                 viewport_guard: None,
                 client_label: None,
                 embedder_frontend: None,
+                reconnect: None,
             },
         ))
     }
@@ -1070,10 +1087,13 @@ pub async fn run_native_with_client(
     config: BmuxConfig,
     mut host: NativeAttachHost,
 ) -> Result<AttachRunOutcome> {
-    // A lost connection reconnects in place to the same runtime's server
-    // (never starting one), when the host named that runtime's paths.
-    let reconnect = host.config_paths.clone().map(|paths| {
-        crate::runtime::attach_selected::local_attach_reconnect(config.clone(), paths)
+    // A lost connection reconnects the way the application said, else in place to
+    // the same runtime's server (never starting one), when the host named that
+    // runtime's paths.
+    let reconnect = host.reconnect.take().or_else(|| {
+        host.config_paths.clone().map(|paths| {
+            crate::runtime::attach_selected::local_attach_reconnect(config.clone(), paths)
+        })
     });
     let clipboard = host.clipboard.take().or_else(|| {
         let callback: NativeClipboardCallback = Arc::new(Mutex::new(Box::new(|_| {

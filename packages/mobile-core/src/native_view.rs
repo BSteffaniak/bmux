@@ -667,6 +667,18 @@ impl NativeTerminalView {
         if let Some(label) = label {
             host.set_client_label(label);
         }
+        // A lost connection reopens the paired host, as the first open did.
+        let reconnect_hosts = Arc::clone(&self.hosts);
+        let reconnect_alias = self.alias.clone();
+        host.set_reconnect(move || {
+            let (hosts, alias) = (Arc::clone(&reconnect_hosts), reconnect_alias.clone());
+            async move {
+                hosts
+                    .open_client(&alias)
+                    .await
+                    .map_err(|error| bmux_error::err!("{error}"))
+            }
+        });
         let clipboard = lock(&self.clipboard).clone();
         if let Some(clipboard) = clipboard {
             host.set_clipboard(move |request| match request {
