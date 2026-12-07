@@ -115,7 +115,8 @@ struct Settings {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ShareSettings {
-    /// The relay public links go through: `<endpoint-key>@<host>:<port>`,
+    /// The relay public links go through: `<endpoint-key>@<host>:<port>`
+    /// (and `?relay=<iroh relay URL>` to reach it through that relay),
     /// as `bmux-share-relay` prints it. bmux's public relay (links on
     /// bmux.io) unless set; `""` turns sharing off.
     relay: String,

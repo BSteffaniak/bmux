@@ -15,8 +15,14 @@ Cloudflare token for the `bmux.io` zone in the environment):
    records in Cloudflare (DNS only, not proxied): `bmux.io`, `*.bmux.io`
    and `relay.bmux.io` A/AAAA to the app's addresses, and the
    `_acme-challenge` CNAME `fly certs show` names.
-6. The relay prints its address (`<key>@relay.bmux.io:4433`) at startup
+6. The relay prints its address
+   (`<key>@relay.bmux.io:4433?relay=https://use1.relay.bmux.io`) at startup
    (`fly logs`); it is bmux's default share relay.
+
+The relay homes on bmux's own iroh relay (`--iroh-relays bmux`, see
+`infra/iroh-relay`), and its address names it, so machines send through it:
+iroh's public relays throttle each connection to roughly 125 KB/s, and
+Fly's UDP front drops large datagrams, so a direct path rarely holds.
 
 To block a machine's shares, add its endpoint key to `/data/blocked.txt`
 (`fly ssh console`); the relay re-reads it every 30 seconds.

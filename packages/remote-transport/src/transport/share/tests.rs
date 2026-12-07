@@ -28,6 +28,7 @@ async fn relay() -> (Arc<Relay>, RelayAddr) {
     let address = RelayAddr {
         key: secret.public(),
         address: endpoint.bound_sockets()[0].to_string(),
+        relay: None,
     };
     let serving = Arc::clone(&relay);
     drop(rt::spawn(async move {
@@ -199,6 +200,23 @@ fn slugs_are_dns_labels_and_addresses_parse() {
     assert_eq!(parsed.to_string(), text);
     assert!("nokey".parse::<RelayAddr>().is_err());
     assert!(format!("{key}@noport").parse::<RelayAddr>().is_err());
+    let hinted = format!("{key}@relay.example.com:4433?relay=https://use1.relay.example.com/");
+    let parsed: RelayAddr = hinted.parse().unwrap();
+    assert_eq!(
+        parsed.relay.as_deref(),
+        Some("https://use1.relay.example.com/")
+    );
+    assert_eq!(parsed.to_string(), hinted);
+    assert!(
+        format!("{text}?relay=not a url")
+            .parse::<RelayAddr>()
+            .is_err()
+    );
+    assert!(
+        format!("{text}?via=https://relay.example.com")
+            .parse::<RelayAddr>()
+            .is_err()
+    );
     let base = PublicBase {
         scheme: "https".to_owned(),
         domain: "share.example.com".to_owned(),

@@ -19,7 +19,7 @@ primary_region = "iad"
   RUST_LOG = "info"
 
 [processes]
-  relay = "--domain bmux.io --http 0.0.0.0:8080 --quic fly-global-services:4433 --advertise relay.bmux.io:4433 --public-scheme https --key-file /data/relay.key --blocked /data/blocked.txt"
+  relay = "--domain bmux.io --http 0.0.0.0:8080 --quic fly-global-services:4433 --advertise relay.bmux.io:4433 --public-scheme https --key-file /data/relay.key --blocked /data/blocked.txt --iroh-relays bmux"
 
 [mounts]
   source = "share_relay_data"

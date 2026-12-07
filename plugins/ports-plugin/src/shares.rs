@@ -23,9 +23,10 @@ use bmux_ports_plugin_api::ports_types::{Share, ShareError, ShareExpiry};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// bmux's public relay: links are `https://<app>-<id>.bmux.io/`.
-pub const PUBLIC_RELAY: &str =
-    "18298d32eaaf394f9694a681907631f5d8d61aab6f2d4193b1db497567a5aceb@relay.bmux.io:4433";
+/// bmux's public relay: links are `https://<app>-<id>.bmux.io/`. Machines
+/// reach it through bmux's iroh relay: iroh's public ones throttle a busy
+/// app's traffic, and bmux.io's front drops large UDP datagrams.
+pub const PUBLIC_RELAY: &str = "18298d32eaaf394f9694a681907631f5d8d61aab6f2d4193b1db497567a5aceb@relay.bmux.io:4433?relay=https://use1.relay.bmux.io";
 
 /// How long a share on the public relay lasts when no `--for` is given: a
 /// link nobody remembers shouldn't stay open on the internet.

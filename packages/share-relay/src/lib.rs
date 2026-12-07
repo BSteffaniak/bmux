@@ -30,7 +30,7 @@ use bmux_ports_gateway::{Connecting, Listing, Router, Screened, Unreachable, Ups
 use bmux_ports_model::{Label, Route};
 use bmux_remote_transport::relay::RelayPolicy;
 use bmux_remote_transport::transport::forward::Refusal;
-use bmux_remote_transport::transport::share::{PublicBase, Relay, SHARE_ALPN};
+use bmux_remote_transport::transport::share::{PublicBase, Relay, RelayAddr, SHARE_ALPN};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -184,7 +184,8 @@ impl Router for Shares {
 
 /// A running relay: its address for machines, and its tasks.
 pub struct Running {
-    /// What machines are configured with: `<endpoint-key>@<host>:<port>`.
+    /// What machines are configured with: `<endpoint-key>@<host>:<port>`,
+    /// and `?relay=<url>` when the relay homes on a fixed iroh relay.
     pub address: String,
     /// Where the public front listens.
     pub http: SocketAddr,
@@ -306,8 +307,13 @@ pub async fn start(config: &Config) -> Result<Running> {
             }));
         }
     });
+    let address = RelayAddr {
+        key: key.public(),
+        address: advertise,
+        relay: config.relays.fixed_relays().into_iter().next(),
+    };
     Ok(Running {
-        address: format!("{}@{advertise}", key.public()),
+        address: address.to_string(),
         http,
         relay,
         endpoint,

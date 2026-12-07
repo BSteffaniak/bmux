@@ -171,21 +171,41 @@ async fn read_message<T: for<'de> Deserialize<'de>>(
 
 /// Where a relay is: its endpoint key and where to dial it, written
 /// `<endpoint-key>@<host>:<port>` (the relay prints it when it starts).
+///
+/// It may end with `?relay=<iroh relay URL>`: the iroh relay it
+/// homes on, for machines whose UDP doesn't reach it (bmux.io's front drops
+/// large datagrams), so their traffic goes through that relay rather than
+/// whichever one address lookup finds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayAddr {
     pub key: quic::PublicKey,
     /// `host:port`, resolved when dialing.
     pub address: String,
+    /// The iroh relay the relay homes on.
+    pub relay: Option<String>,
 }
 
 impl std::str::FromStr for RelayAddr {
     type Err = bmux_error::Error;
 
     fn from_str(text: &str) -> Result<Self> {
+        let usage = "a relay is <endpoint-key>@<host>:<port>[?relay=<iroh relay URL>]";
+        let (text, relay) = match text.trim().split_once('?') {
+            Some((text, query)) => {
+                let url = query
+                    .strip_prefix("relay=")
+                    .ok_or_else(|| bmux_error::err!("{usage}"))?;
+                ensure!(
+                    url.parse::<quic::RelayUrl>().is_ok(),
+                    "the relay's iroh relay URL is invalid"
+                );
+                (text, Some(url.to_owned()))
+            }
+            None => (text.trim(), None),
+        };
         let (key, address) = text
-            .trim()
             .split_once('@')
-            .ok_or_else(|| bmux_error::err!("a relay is <endpoint-key>@<host>:<port>"))?;
+            .ok_or_else(|| bmux_error::err!("{usage}"))?;
         let key = key
             .parse()
             .map_err(|_| bmux_error::err!("the relay's endpoint key is invalid"))?;
@@ -193,18 +213,23 @@ impl std::str::FromStr for RelayAddr {
             address
                 .rsplit_once(':')
                 .is_some_and(|(_, port)| port.parse::<u16>().is_ok()),
-            "a relay is <endpoint-key>@<host>:<port>"
+            "{usage}"
         );
         Ok(Self {
             key,
             address: address.to_owned(),
+            relay,
         })
     }
 }
 
 impl std::fmt::Display for RelayAddr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}@{}", self.key, self.address)
+        write!(f, "{}@{}", self.key, self.address)?;
+        if let Some(relay) = &self.relay {
+            write!(f, "?relay={relay}")?;
+        }
+        Ok(())
     }
 }
 
@@ -229,14 +254,22 @@ impl HostSession {
         relay: &RelayAddr,
         timeout: Duration,
     ) -> Result<Self> {
-        let name = relay.address.clone();
-        let addrs: Vec<SocketAddr> = rt::spawn_blocking_named("share-relay-lookup", move || {
-            std::net::ToSocketAddrs::to_socket_addrs(name.as_str()).map(Iterator::collect)
-        })
-        .await
-        .map_err(|error| bmux_error::err!("resolve the share relay: {error}"))?
-        .with_context(|| format!("resolve the share relay {}", relay.address))?;
-        let target = super::endpoint_addr(relay.key, &addrs, None)?;
+        // Through the named iroh relay alone: a direct path to bmux.io's
+        // front opens (its small datagrams pass) and then stalls on the large
+        // ones it drops. The relay's own addresses are private, so none is
+        // found later either.
+        let addrs: Vec<SocketAddr> = if relay.relay.is_some() {
+            Vec::new()
+        } else {
+            let name = relay.address.clone();
+            rt::spawn_blocking_named("share-relay-lookup", move || {
+                std::net::ToSocketAddrs::to_socket_addrs(name.as_str()).map(Iterator::collect)
+            })
+            .await
+            .map_err(|error| bmux_error::err!("resolve the share relay: {error}"))?
+            .with_context(|| format!("resolve the share relay {}", relay.address))?
+        };
+        let target = super::endpoint_addr(relay.key, &addrs, relay.relay.as_deref())?;
         let connection = rt::time::timeout(
             timeout,
             endpoint.connect(&target, SHARE_ALPN, quic::TransportLimits::default()),
