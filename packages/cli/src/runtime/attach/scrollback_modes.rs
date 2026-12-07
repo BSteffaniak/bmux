@@ -298,17 +298,10 @@ mod tests {
         .expect("queue live state");
         // Scheduling the background writer can take longer on a busy test runner.
         // Wait for the observable commit, not an assumed scheduling deadline.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while ScrollbackModeStateFile::load(&paths).get(session_id, pane_id)
-            != Some(ScrollbackMode::Live)
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(
-            ScrollbackModeStateFile::load(&paths).get(session_id, pane_id),
-            Some(ScrollbackMode::Live)
-        );
+        bmux_test_support::wait::until("the live scrollback mode commit", || {
+            ScrollbackModeStateFile::load(&paths).get(session_id, pane_id)
+                == Some(ScrollbackMode::Live)
+        });
         std::fs::remove_dir_all(paths.state_dir()).ok();
     }
 

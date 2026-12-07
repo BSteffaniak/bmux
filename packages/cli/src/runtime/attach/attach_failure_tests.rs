@@ -11,6 +11,7 @@ use super::*;
 use bmux_client::AttachOpenInfo;
 use bmux_ipc::transport::ErasedIpcStream;
 use bmux_ipc::{Envelope, EnvelopeKind, ErrorResponse, Response, ResponsePayload};
+use bmux_test_support::wait::HANG_GUARD;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -665,7 +666,7 @@ async fn retarget_keeps_the_confirmed_target_and_drops_the_stale_view_when_hydra
             retarget_ready(new_session, new_context),
             Reply::Error(bmux_ipc::ErrorCode::Timeout, "host gave up"),
         ],
-        Duration::from_secs(2),
+        HANG_GUARD,
     )
     .await;
 
@@ -728,7 +729,7 @@ async fn retarget_that_times_out_leaves_the_target_and_asks_the_server_at_resync
             )),
             Reply::Error(bmux_ipc::ErrorCode::Unavailable, "host unavailable"),
         ],
-        Duration::from_secs(2),
+        HANG_GUARD,
     )
     .await;
 
@@ -779,7 +780,7 @@ async fn context_switch_event_survives_a_slow_server() {
             bmux_ipc::ErrorCode::Timeout,
             "request timed out after 5s",
         )],
-        Duration::from_secs(2),
+        HANG_GUARD,
     )
     .await;
     let event = bmux_client::ServerEvent::PluginBusEvent {
@@ -858,7 +859,7 @@ async fn output_drain_survives_an_unavailable_server_and_stops_on_a_lost_connect
             Reply::Error(bmux_ipc::ErrorCode::Unavailable, "host unavailable"),
             Reply::Hangup,
         ],
-        Duration::from_secs(2),
+        HANG_GUARD,
     )
     .await;
     let slow = attach_pane_frames_streaming(&mut client, state.attached_id, vec![pane], 0)
@@ -1228,7 +1229,7 @@ fn fake_reply(operation: &str, session: FakeSession) -> Response {
 impl FakeAttachServer {
     /// A client connected to a new fake server.
     async fn connect(session: FakeSession) -> (bmux_client::BmuxClient, Self) {
-        Self::connect_with_timeout(session, Duration::from_secs(2)).await
+        Self::connect_with_timeout(session, HANG_GUARD).await
     }
 
     /// A client whose requests time out after `request_timeout`, connected
@@ -1327,12 +1328,11 @@ impl FakeAttachServer {
 }
 
 /// Wait (in real time) until `condition` holds.
-async fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !condition() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        switchy_async::time::sleep(Duration::from_millis(10)).await;
-    }
+async fn eventually(what: &str, condition: impl FnMut() -> bool) {
+    bmux_test_support::wait::until_async(what, condition, || {
+        switchy_async::time::sleep(bmux_test_support::wait::POLL_INTERVAL)
+    })
+    .await;
 }
 
 fn fast_reconnect_policy() -> super::super::reconnect::ReconnectPolicy {
@@ -1465,7 +1465,7 @@ async fn a_lost_connection_reconnects_in_place_and_rehydrates_the_view() {
             KeyModifiers::NONE,
         )))
         .unwrap();
-    let outcome = switchy_async::time::timeout(Duration::from_secs(10), attach)
+    let outcome = switchy_async::time::timeout(HANG_GUARD, attach)
         .await
         .expect("q ends the attachment")
         .unwrap()
@@ -1515,7 +1515,7 @@ async fn a_session_gone_after_reconnecting_ends_the_attachment_cleanly() {
     })
     .await;
     first.kill.notify_one();
-    let outcome = switchy_async::time::timeout(Duration::from_secs(10), attach)
+    let outcome = switchy_async::time::timeout(HANG_GUARD, attach)
         .await
         .expect("a gone session ends the attachment")
         .unwrap()
@@ -1771,7 +1771,7 @@ async fn a_presentation_only_view_reconnects_in_place_with_the_banner_in_a_frame
     .await;
     assert!(!attach.is_finished(), "the attach loop keeps running");
     viewport.close();
-    let outcome = switchy_async::time::timeout(Duration::from_secs(10), attach)
+    let outcome = switchy_async::time::timeout(HANG_GUARD, attach)
         .await
         .expect("closing the view ends the attachment")
         .unwrap()
@@ -1806,7 +1806,10 @@ impl bmux_client::TransportConnector for FakeRemoteConnector {
     }
 }
 
-#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+// Paused time: the 300 ms request timeout elapses only while every task is
+// idle, so it fires when the path really is silent, never because a loaded
+// machine answered a live request late.
+#[switchy_async::test(start_paused = true)]
 async fn a_remote_link_that_goes_silent_reconnects_in_place() {
     let (client, first) =
         FakeAttachServer::connect_with_timeout(FakeSession::Present, Duration::from_millis(300))

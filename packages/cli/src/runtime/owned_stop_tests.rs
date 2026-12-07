@@ -150,7 +150,7 @@ async fn quiet_explicit_shutdown_waits_past_former_idle_deadline() {
     let started = std::time::Instant::now();
     let (observed, exited) = switchy_async::join!(
         switchy_async::time::timeout(
-            std::time::Duration::from_secs(10),
+            bmux_test_support::wait::HANG_GUARD,
             wait_for_shutdown_progress(&process, None, &path, idle, OWNED_STOP_EXIT_BOUND)
         ),
         child.wait()
@@ -186,7 +186,10 @@ async fn stuck_server_exit_is_bounded_and_unsignalled() {
     .await
     .unwrap_err()
     .to_string();
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert!(
+        started.elapsed() < bmux_test_support::wait::HANG_GUARD,
+        "the bounded observation outlived its bound"
+    );
     assert!(error.contains("did not exit"), "{error}");
     assert!(error.contains("no termination signal was sent"), "{error}");
     assert!(

@@ -96,7 +96,10 @@ fn shutdown_with_leaked_admission_is_bounded_and_names_the_holder() {
     let error = driver
         .shutdown_within(std::time::Duration::from_millis(300))
         .unwrap_err();
-    assert!(begun.elapsed() < std::time::Duration::from_secs(10));
+    assert!(
+        begun.elapsed() < bmux_test_support::wait::HANG_GUARD,
+        "shutdown_within outlived its bound"
+    );
     let RuntimeShutdownError::Abandoned {
         retained_pins,
         ref unfinished,

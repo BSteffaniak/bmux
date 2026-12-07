@@ -1,5 +1,6 @@
 //! Isolated lifecycle protocol tests. Never select an installed runtime.
 use super::*;
+use bmux_test_support::wait::until;
 
 fn paths(root: &switchy_fs::standard::temp_dir::TempDir) -> ConfigPaths {
     ConfigPaths::new(
@@ -201,11 +202,11 @@ fn lifecycle_child_before_readiness() {
     let claim = StartupOwnership::acquire(&paths).unwrap();
     std::fs::write(root.join("child-claimed"), b"").unwrap();
     // This is an isolated fixture, not a production wait. The test parent kills
-    // exactly its own child to prove the kernel releases ownership on crash.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !root.join("release-child").exists() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    // exactly its own child to prove the kernel releases ownership on crash,
+    // or releases it on purpose; the claim is held until then.
+    until("the parent to release the child", || {
+        root.join("release-child").exists()
+    });
     drop(claim);
     std::fs::write(root.join("child-released"), b"").unwrap();
 }
@@ -230,12 +231,8 @@ fn lifecycle_frontend_before_readiness() {
         .spawn()
         .unwrap();
     // The test parent crashes this frontend. Child retains its independent claim.
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            panic!("server fixture exited: {status}");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let status = child.wait().unwrap();
+    panic!("server fixture exited: {status}");
 }
 
 #[test]
@@ -255,23 +252,18 @@ fn real_frontend_process_crash_before_readiness_keeps_server_owned() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !root.path().join("child-claimed").exists() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    let claimed = root.path().join("child-claimed").exists();
+    until("the server fixture to claim", || {
+        root.path().join("child-claimed").exists()
+    });
     frontend.kill().unwrap();
     frontend.wait().unwrap();
     let excluded_after_frontend_crash = StartupOwnership::acquire(&paths).is_err();
     // Release only this fixture's detached child; never signal an inferred PID.
     std::fs::write(root.path().join("release-child"), b"").unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !root.path().join("child-released").exists() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(claimed, "server fixture failed to claim");
+    until("the server fixture to release", || {
+        root.path().join("child-released").exists()
+    });
     assert!(excluded_after_frontend_crash);
-    assert!(root.path().join("child-released").exists());
     assert!(StartupOwnership::acquire(&paths).is_ok());
 }
 
@@ -298,17 +290,16 @@ fn frontend_loss_does_not_release_child_claim_and_server_crash_does() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !root.path().join("child-claimed").exists() {
-        if let Some(status) = child.try_wait().unwrap() {
-            panic!("fixture exited before claim: {status}");
+    let mut exited = None;
+    until("the fixture to claim", || {
+        if root.path().join("child-claimed").exists() {
+            return true;
         }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("fixture claim timed out");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        exited = child.try_wait().unwrap();
+        exited.is_some()
+    });
+    if let Some(status) = exited {
+        panic!("fixture exited before claim: {status}");
     }
     drop(launch_lock); // all frontend-owned startup authority is now gone
     let before_readiness = !paths.server_socket().exists();

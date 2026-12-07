@@ -327,6 +327,15 @@ mod tests {
         }
 
         fn next_event(&mut self) -> AttachSessionFuture<'_, AttachProviderEvent> {
+            // Detach only once the test's paste (its last input) arrived: the
+            // runner asks for the next event again after each send.
+            let pasted = self
+                .state
+                .lock()
+                .unwrap()
+                .inputs
+                .last()
+                .is_some_and(|input| input.payload == AttachInputPayload::Paste(b"input".to_vec()));
             Box::pin(async move {
                 let event_index = self.event_index;
                 self.event_index += 1;
@@ -350,7 +359,9 @@ mod tests {
                         },
                     }))
                 } else {
-                    switchy_async::time::sleep(std::time::Duration::from_millis(25)).await;
+                    if !pasted {
+                        std::future::pending::<()>().await;
+                    }
                     Ok(AttachProviderEvent::Detached)
                 }
             })
@@ -515,7 +526,8 @@ mod tests {
         assert!(error.to_string().contains("resume state did not match"));
     }
 
-    /// Records each provider send of input; detaches once the test's input has been read.
+    /// Records each provider send of input; detaches once the test's input has been read
+    /// (the runner asks for the next event again after each send).
     #[derive(Debug)]
     struct BatchingSession {
         sends: Arc<Mutex<Vec<Vec<AttachProviderInput>>>>,
@@ -527,8 +539,18 @@ mod tests {
         }
 
         fn next_event(&mut self) -> AttachSessionFuture<'_, AttachProviderEvent> {
-            Box::pin(async {
-                switchy_async::time::sleep(std::time::Duration::from_millis(200)).await;
+            let read = self
+                .sends
+                .lock()
+                .unwrap()
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>()
+                >= 4;
+            Box::pin(async move {
+                if !read {
+                    std::future::pending::<()>().await;
+                }
                 Ok(AttachProviderEvent::Detached)
             })
         }
@@ -828,7 +850,7 @@ mod tests {
         let task = switchy_async::task::spawn(async move { running.run().await });
         // A socket path can exist between bind and listen. Readiness is a
         // successful handshake, not filesystem visibility.
-        let client = switchy_async::time::timeout(std::time::Duration::from_secs(5), async {
+        let client = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 match BmuxClient::connect_with_paths(&paths, "attach-provider-test").await {
                     Ok(client) => break client,
@@ -916,7 +938,7 @@ mod tests {
             paths: paths.clone(),
             connects: Arc::clone(&connects),
         }));
-        let client = switchy_async::time::timeout(std::time::Duration::from_secs(5), async {
+        let client = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 match registry.connect("loopback", "connector-attach-test").await {
                     Ok(client) => break client,

@@ -1964,12 +1964,15 @@ state/diagnostics/events.jsonl:
             assert_eq!(group, i32::try_from(child.id()).unwrap());
             assert_ne!(group, unsafe { libc::getpgrp() });
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !root.path().join("child-claimed").exists() {
-            assert!(child.try_wait().unwrap().is_none());
-            assert!(Instant::now() < deadline);
-            switchy_async::time::sleep(Duration::from_millis(5)).await;
-        }
+        bmux_test_support::wait::until_async(
+            "the detached child to claim",
+            || {
+                assert!(child.try_wait().unwrap().is_none());
+                root.path().join("child-claimed").exists()
+            },
+            || switchy_async::time::sleep(bmux_test_support::wait::POLL_INTERVAL),
+        )
+        .await;
         let log = root.path().join("startup.log");
         // No overall deadline: pending probes keep waiting until explicit cancellation.
         let pending = observe_daemon_startup(

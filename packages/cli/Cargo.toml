@@ -461,6 +461,8 @@ bmux_pty = { workspace = true, features = ["native"] }
 bmux_raster = { workspace = true, features = ["gif"] }
 # The share gate runs a relay's share protocol in the test process.
 bmux_remote_transport = { workspace = true }
+# Shared waits on test conditions (a deadline is only a hang guard).
+bmux_test_support = { workspace = true }
 # Where fixtures create their temporary trees (BMUX_TEST_TMP_ROOT).
 bmux_test_tmp = { workspace = true }
 bmux_workspaces_plugin_api = { workspace = true }

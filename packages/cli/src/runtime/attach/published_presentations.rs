@@ -451,12 +451,12 @@ mod tests {
             )
             .unwrap();
         // The companion applies forwarded state asynchronously.
-        for _ in 0..100 {
-            if resources.surfaces.owner_snapshot(OWNER).is_some() {
-                break;
-            }
-            switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        bmux_test_support::wait::until_async(
+            "the companion to lower the published surfaces",
+            || resources.surfaces.owner_snapshot(OWNER).is_some(),
+            || switchy_async::time::sleep(bmux_test_support::wait::POLL_INTERVAL),
+        )
+        .await;
         let surfaces = resources
             .surfaces
             .owner_snapshot(OWNER)

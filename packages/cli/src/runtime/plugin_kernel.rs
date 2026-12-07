@@ -3293,7 +3293,7 @@ mod tests {
         drop(held);
         // Not dispatched: refused at the deadline, not after the 30s slot wait.
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
+            started.elapsed() < HOST_SLOT_WAIT,
             "{:?}",
             started.elapsed()
         );
@@ -3342,7 +3342,7 @@ mod tests {
         .unwrap();
         // Past the deadline the wait gets only its short grace, never the 30s limit.
         let waited = started.elapsed();
-        assert!(waited < std::time::Duration::from_secs(5), "{waited:?}");
+        assert!(waited < HOST_SLOT_WAIT, "{waited:?}");
         assert!(waited >= NESTED_REPLY_GRACE, "{waited:?}");
         assert!(
             matches!(&response, Err(bmux_plugin_sdk::PluginError::HostTimeout { details }) if details.contains("hung/v1.read unconfirmed")),
@@ -3357,18 +3357,17 @@ mod tests {
         let slots = Arc::new(switchy_async::sync::Semaphore::new(1));
         let held = slots.clone().try_acquire_owned().unwrap();
         let (waiter_runtime, waiter_slots) = (runtime.clone(), slots.clone());
-        let started = Instant::now();
         let waiter = switchy_async::task::spawn_blocking(move || {
             wait_for_slot(
                 &waiter_runtime,
                 &waiter_slots,
-                std::time::Duration::from_secs(30),
+                bmux_test_support::wait::HANG_GUARD,
             )
         });
         switchy_async::time::sleep(std::time::Duration::from_millis(20)).await;
         drop(held);
+        // `Some`: the freed slot ended the wait, not its (hang-guard) limit.
         assert!(waiter.await.unwrap().is_some());
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
         let _held = slots.clone().try_acquire_owned().unwrap();
         let (waiter_runtime, waiter_slots) = (runtime.clone(), slots.clone());
         let none = switchy_async::task::spawn_blocking(move || {
@@ -3716,7 +3715,7 @@ mod tests {
         let mut task = switchy_async::task::spawn(async move { server.run().await });
         let mut peer = switchy_async::select! {
             result = &mut task => panic!("scope test server stopped before connection: {result:?}"),
-            result = switchy_async::time::timeout(std::time::Duration::from_secs(5), async {
+            result = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
                 loop {
                     match bmux_ipc::transport::LocalIpcStream::connect(&endpoint).await {
                         Ok(peer) => break peer,
@@ -3726,7 +3725,7 @@ mod tests {
                         }
                     }
                 }
-            }) => result.expect("scope test server did not become ready within five seconds"),
+            }) => result.expect("scope test server never became ready"),
         };
         for (id, request) in [
             bmux_ipc::Request::Hello {

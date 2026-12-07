@@ -414,7 +414,7 @@ mod tests {
         switchy_async::select! {
             result = &mut output => panic!("premature output completion: {result:?}"),
             () = &mut input => {}
-            () = switchy_async::time::sleep(IO_DEADLINE) => panic!("coalesced delivery stalled"),
+            () = switchy_async::time::sleep(bmux_test_support::wait::HANG_GUARD) => panic!("coalesced delivery stalled"),
         }
     }
 
