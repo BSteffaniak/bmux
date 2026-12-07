@@ -125,7 +125,10 @@ impl PrivateDirectory {
         // SAFETY: directory fd and the NUL-terminated name remain valid for this call.
         // Only remove a temporary entry we successfully created, never the destination.
         let cleanup = unsafe { libc::unlinkat(self.handle.as_raw_fd(), temporary.as_ptr(), 0) };
-        let cleanup_error = (cleanup != 0).then(std::io::Error::last_os_error);
+        // A rename-based publish (Android) already consumed the temporary entry.
+        let cleanup_error = (cleanup != 0)
+            .then(std::io::Error::last_os_error)
+            .filter(|error| error.kind() != std::io::ErrorKind::NotFound);
         let winner = result?;
         if let Some(error) = cleanup_error {
             return Err(error).context("remove temporary identity record");
@@ -143,17 +146,7 @@ impl PrivateDirectory {
     ) -> Result<Vec<u8>> {
         file.write_all(bytes)?;
         file.sync_all()?;
-        // SAFETY: both names are valid C strings; the directory fd is live. linkat
-        // atomically fails with EEXIST rather than replacing a concurrent winner.
-        let result = unsafe {
-            libc::linkat(
-                self.handle.as_raw_fd(),
-                temporary.as_ptr(),
-                self.handle.as_raw_fd(),
-                name.as_ptr(),
-                0,
-            )
-        };
+        let result = self.link_new(temporary, name);
         if result != 0 {
             let error = std::io::Error::last_os_error();
             if error.kind() != std::io::ErrorKind::AlreadyExists {
@@ -162,6 +155,45 @@ impl PrivateDirectory {
         }
         self.read_record(name, 65_536)?
             .context("published record disappeared")
+    }
+
+    /// Give `temporary`'s file the name `name` unless `name` exists (EEXIST then);
+    /// returns the call's result (0 on success, errno set otherwise).
+    #[cfg(not(target_os = "android"))]
+    fn link_new(&self, temporary: &CStr, name: &CStr) -> libc::c_int {
+        // SAFETY: both names are valid C strings; the directory fd is live. linkat
+        // atomically fails with EEXIST rather than replacing a concurrent winner.
+        unsafe {
+            libc::linkat(
+                self.handle.as_raw_fd(),
+                temporary.as_ptr(),
+                self.handle.as_raw_fd(),
+                name.as_ptr(),
+                0,
+            )
+        }
+    }
+
+    /// Android forbids apps hard links in their data directories (SELinux denies
+    /// `link`), so move the temporary into place instead, as atomically and with the
+    /// same EEXIST when a concurrent winner got there first.
+    #[cfg(target_os = "android")]
+    fn link_new(&self, temporary: &CStr, name: &CStr) -> libc::c_int {
+        const RENAME_NOREPLACE: libc::c_uint = 1;
+        // SAFETY: renameat2 with live directory descriptors and valid NUL-terminated
+        // names; RENAME_NOREPLACE refuses to replace an existing entry.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                self.handle.as_raw_fd(),
+                temporary.as_ptr(),
+                self.handle.as_raw_fd(),
+                name.as_ptr(),
+                RENAME_NOREPLACE,
+            )
+        };
+        // The syscall returns 0 or -1.
+        libc::c_int::try_from(result).unwrap_or(-1)
     }
 
     pub(crate) fn replace_record(&self, name: &CStr, bytes: &[u8]) -> Result<()> {
