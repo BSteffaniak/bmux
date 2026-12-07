@@ -1236,6 +1236,17 @@ fn authoritative_members(
     ctx: &NativeServiceContext,
     nodes: &consensus_network::ConsensusNodeRegistry,
 ) -> Result<ClusterMemberList, String> {
+    authoritative_members_via(ctx, nodes, None)
+}
+
+/// [`authoritative_members`], forwarding a read this node cannot serve (it does not lead)
+/// as `forwarder` when given. A request that arrived from a peer must forward as this
+/// plugin (its activation caller): the peer's remote stream may not dial endpoints.
+fn authoritative_members_via(
+    ctx: &NativeServiceContext,
+    nodes: &consensus_network::ConsensusNodeRegistry,
+    forwarder: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
+) -> Result<ClusterMemberList, String> {
     let local = local_members(ctx)?;
     let Some(cluster_id) = local.cluster_id.clone() else {
         return Ok(local);
@@ -1250,17 +1261,34 @@ fn authoritative_members(
     }) {
         return Ok(local);
     }
-    let handle = consensus_network::ControlServiceHandle::new(
-        Arc::new(ctx.clone()),
-        *identity.node_id(),
-        nodes.clone(),
-    );
     let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
         format!("authoritative membership read requires the host runtime: {error}")
     })?;
-    let view =
-        tokio::task::block_in_place(|| runtime.block_on(handle.read_linearizable_or_forward()))
-            .map_err(|error| format!("authoritative membership read failed: {error:?}"))?;
+    let view = tokio::task::block_in_place(|| {
+        runtime.block_on(async {
+            match forwarder {
+                Some(forwarder) => {
+                    consensus_network::ControlServiceHandle::new(
+                        Arc::clone(forwarder),
+                        *identity.node_id(),
+                        nodes.clone(),
+                    )
+                    .read_linearizable_or_forward()
+                    .await
+                }
+                None => {
+                    consensus_network::ControlServiceHandle::new(
+                        Arc::new(ctx.clone()),
+                        *identity.node_id(),
+                        nodes.clone(),
+                    )
+                    .read_linearizable_or_forward()
+                    .await
+                }
+            }
+        })
+    })
+    .map_err(|error| format!("authoritative membership read failed: {error:?}"))?;
     Ok(ClusterMemberList {
         cluster_id: Some(cluster_id),
         membership_epoch: view.membership_epoch,
@@ -1314,13 +1342,14 @@ fn reconcile_consensus_members(
     ctx: &NativeServiceContext,
     req: bmux_cluster_plugin_api::cluster_command::client::ConsensusReconcileMembersRequest,
     nodes: &consensus_network::ConsensusNodeRegistry,
+    forwarder: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
 ) -> Result<ClusterMemberList, String> {
     if req.authorization.action
         != bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAction::Add
     {
         return Err("membership reconciliation requires an add authorization".into());
     }
-    apply_signed_voter_transition(ctx, &req.authorization, req.members, nodes)
+    apply_signed_voter_transition(ctx, &req.authorization, req.members, nodes, forwarder)
 }
 
 fn apply_signed_voter_transition(
@@ -1328,6 +1357,7 @@ fn apply_signed_voter_transition(
     authorization: &bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
     proposed: Vec<ClusterMember>,
     nodes: &consensus_network::ConsensusNodeRegistry,
+    forwarder: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
 ) -> Result<ClusterMemberList, String> {
     let identity = load_or_create_node_identity(ctx)?;
     let node = nodes
@@ -1338,23 +1368,25 @@ fn apply_signed_voter_transition(
     tokio::task::block_in_place(|| {
         handle.block_on(node.apply_voter_transition(authorization, proposed))
     })?;
-    authoritative_members(ctx, nodes)
+    authoritative_members_via(ctx, nodes, forwarder)
 }
 
 fn remove_consensus_voter(
     ctx: &NativeServiceContext,
     req: &bmux_cluster_plugin_api::cluster_command::client::ConsensusRemoveVoterRequest,
     nodes: &consensus_network::ConsensusNodeRegistry,
+    activation_caller: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
 ) -> Result<ClusterMemberList, String> {
     if req.authorization.action
         != bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAction::Remove
     {
         return Err("voter removal requires a remove authorization".into());
     }
-    let membership = authoritative_members(ctx, nodes)?;
+    // The departing voter asks over its remote stream, and may itself lead.
+    let membership = authoritative_members_via(ctx, nodes, activation_caller)?;
     let proposed =
         consensus_membership::removal_plan(&membership.members, &req.authorization.target_node_id)?;
-    apply_signed_voter_transition(ctx, &req.authorization, proposed, nodes)
+    apply_signed_voter_transition(ctx, &req.authorization, proposed, nodes, activation_caller)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1518,11 +1550,12 @@ fn invoke_cluster_lifecycle_service(
                 .map_err(|error| ServiceResponse::error("consensus_reconcile_failed", error))
         },
         "cluster-command/v1", "consensus_reconcile_members" => |req: bmux_cluster_plugin_api::cluster_command::client::ConsensusReconcileMembersRequest, ctx| {
-            reconcile_consensus_members(ctx, req, nodes)
+            // A peer asks over its remote stream.
+            reconcile_consensus_members(ctx, req, nodes, activation_caller)
                 .map_err(|error| ServiceResponse::error("consensus_reconcile_failed", error))
         },
         "cluster-command/v1", "consensus_remove_voter" => |req: bmux_cluster_plugin_api::cluster_command::client::ConsensusRemoveVoterRequest, ctx| {
-            remove_consensus_voter(ctx, &req, nodes)
+            remove_consensus_voter(ctx, &req, nodes, activation_caller)
                 .map_err(|error| ServiceResponse::error("consensus_remove_voter_failed", error))
         },
         "cluster-command/v1", "redeem_enrollment" => |req: ClusterCommandRedeemEnrollmentRequest, ctx| {
