@@ -16,6 +16,30 @@ pub const HANG_GUARD: Duration = Duration::from_secs(120);
 /// depends on it, never the outcome.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(1);
 
+/// Whether wall-clock budgets are enforced: only in a dedicated performance
+/// run (`BMUX_ENFORCE_LATENCY_BUDGETS=1`). Elsewhere a test reports its
+/// timing and asserts only what does not depend on the machine's speed.
+#[must_use]
+pub fn enforce_latency_budgets() -> bool {
+    std::env::var_os("BMUX_ENFORCE_LATENCY_BUDGETS").is_some_and(|value| value == "1")
+}
+
+/// Fails when `elapsed` exceeds `budget` in a performance run
+/// ([`enforce_latency_budgets`]); otherwise only reports it.
+///
+/// # Panics
+///
+/// Panics, naming `what`, when budgets are enforced and `elapsed > budget`.
+pub fn latency_budget(what: &str, elapsed: Duration, budget: Duration) {
+    eprintln!("{what}: {elapsed:?} (budget {budget:?})");
+    if enforce_latency_budgets() {
+        assert!(
+            elapsed <= budget,
+            "{what} took {elapsed:?}, over its {budget:?} budget"
+        );
+    }
+}
+
 /// Blocks until `ready` returns `true`.
 ///
 /// # Panics

@@ -2225,7 +2225,11 @@ mod tests {
         assert_eq!(snapshot.slices.len(), 1);
         assert_eq!(snapshot.slices[0].source_range, 0..ROWS * COLUMNS);
         assert_eq!(snapshot.visible_highlights.len(), ROWS);
-        assert!(started.elapsed().as_secs() < 10);
+        bmux_test_support::wait::latency_budget(
+            "endpoints and snapshot over a large document",
+            started.elapsed(),
+            std::time::Duration::from_secs(10),
+        );
     }
 
     #[test]
@@ -2493,7 +2497,11 @@ mod tests {
         let elapsed = started.elapsed();
 
         assert!(endpoint.order < 10_000);
-        assert!(elapsed.as_millis() < 500, "routing took {elapsed:?}");
+        bmux_test_support::wait::latency_budget(
+            "endpoint routing over 10000 fragments",
+            elapsed,
+            std::time::Duration::from_millis(500),
+        );
     }
 
     #[test]

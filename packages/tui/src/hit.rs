@@ -523,7 +523,11 @@ mod tests {
             large.hit_mouse(event).map(|hit| hit.region.id.as_str()),
             Some("item.9999")
         );
-        assert!(elapsed.as_secs_f64() < 5.0, "routing took {elapsed:?}");
+        bmux_test_support::wait::latency_budget(
+            "1000 routings over 10000 regions",
+            elapsed,
+            std::time::Duration::from_secs(5),
+        );
     }
 
     #[test]
