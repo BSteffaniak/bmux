@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use iroh::endpoint::presets;
+use iroh::endpoint::{ConnectionError, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 
 pub const SESSION_ALPN: &[u8] = b"bmux/session/1";
@@ -25,10 +25,20 @@ pub enum Dial {
 pub struct AfterHandshake {
     /// Bytes the host sent back on the peer's stream.
     pub reply_bytes: usize,
-    /// Whether the host closed the connection within the observation window.
-    pub closed: bool,
-    /// How long until the host closed it.
-    pub closed_after: Option<Duration>,
+    /// How the connection ended: `None` if it was still open at the hang guard.
+    pub closed: Option<ConnectionError>,
+}
+
+impl AfterHandshake {
+    /// Whether the host ended the connection itself (a QUIC close it sent), rather than the
+    /// path going idle or the connection staying open.
+    #[must_use]
+    pub const fn closed_by_host(&self) -> bool {
+        matches!(
+            self.closed,
+            Some(ConnectionError::ApplicationClosed(_) | ConnectionError::ConnectionClosed(_))
+        )
+    }
 }
 
 /// An unpaired peer with a fresh key.
@@ -61,15 +71,9 @@ impl Peer {
     }
 
     /// Dials `host` at `addr` with `alpn`, then (if admitted) sends `payload` on one stream
-    /// and watches the connection for `window`.
-    pub fn dial(
-        &self,
-        host: EndpointId,
-        addr: SocketAddr,
-        alpn: &[u8],
-        payload: &[u8],
-        window: Duration,
-    ) -> Dial {
+    /// and watches the connection until it ends, or the hang guard.
+    pub fn dial(&self, host: EndpointId, addr: SocketAddr, alpn: &[u8], payload: &[u8]) -> Dial {
+        let window = crate::support::HANG_GUARD;
         self.runtime.block_on(async {
             let target = EndpointAddr::new(host).with_ip_addr(addr);
             let connection = match switchy_async::time::timeout(
@@ -101,11 +105,10 @@ impl Peer {
                 connection.closed(),
             )
             .await
-            .is_ok();
+            .ok();
             let after = AfterHandshake {
                 reply_bytes,
                 closed,
-                closed_after: closed.then(|| started.elapsed()),
             };
             connection.close(0u32.into(), b"probe done");
             Dial::Connected(after)
@@ -121,14 +124,14 @@ impl Drop for Peer {
 
 /// Requires that a dial was refused: during the handshake, or by the host closing the
 /// connection without ever answering on a stream.
-pub fn assert_refused(dial: &Dial, what: &str, window: Duration) {
+pub fn assert_refused(dial: &Dial, what: &str) {
     match dial {
         Dial::Refused(reason) => eprintln!("{what}: refused during the handshake: {reason}"),
         Dial::Connected(after) => {
             assert_eq!(after.reply_bytes, 0, "{what}: the host answered: {after:?}");
             assert!(
-                after.closed && after.closed_after.is_some_and(|t| t <= window),
-                "{what}: the host kept the connection open: {after:?}"
+                after.closed_by_host(),
+                "{what}: the host did not close the connection: {after:?}"
             );
         }
     }

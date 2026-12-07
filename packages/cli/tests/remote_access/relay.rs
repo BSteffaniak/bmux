@@ -12,7 +12,6 @@
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use iroh_relay::server::{Access, AccessControl, ClientRequest, RelayConfig, Server, ServerConfig};
 
@@ -90,11 +89,12 @@ impl LocalRelay {
             .trim_start_matches("http://")
             .parse()
             .expect("relay address");
-        let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2))
-        else {
+        // A serving relay answers however loaded the machine: wait up to the hang guard.
+        let guard = crate::support::HANG_GUARD;
+        let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, guard) else {
             return false;
         };
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.set_read_timeout(Some(guard));
         if stream
             .write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
             .is_err()

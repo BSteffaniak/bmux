@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -18,6 +18,8 @@ struct Shared {
     forwarded: AtomicU64,
     forwarded_bytes: AtomicU64,
     dropped: AtomicU64,
+    /// Signalled on every drop, for [`UdpProxy::wait_dropped`].
+    drops: (Mutex<()>, Condvar),
 }
 
 /// Forwards datagrams arriving on `listen` to `target`, one upstream socket per client
@@ -49,7 +51,7 @@ impl UdpProxy {
                         continue;
                     };
                     if shared.blackhole.load(Ordering::SeqCst) {
-                        shared.dropped.fetch_add(1, Ordering::SeqCst);
+                        shared.drop_one();
                         continue;
                     }
                     let upstream = {
@@ -110,6 +112,22 @@ impl UdpProxy {
     pub fn dropped(&self) -> u64 {
         self.shared.dropped.load(Ordering::SeqCst)
     }
+
+    /// Waits until at least `count` datagrams have been dropped (bounded by the hang guard).
+    pub fn wait_dropped(&self, count: u64) {
+        let (lock, signal) = &self.shared.drops;
+        let guard = lock.lock().expect("drop signal");
+        let (_guard, waited) = signal
+            .wait_timeout_while(guard, crate::support::HANG_GUARD, |_: &mut ()| {
+                self.dropped() < count
+            })
+            .expect("drop signal");
+        assert!(
+            !waited.timed_out(),
+            "the proxy dropped {} datagrams, not {count}",
+            self.dropped()
+        );
+    }
 }
 
 impl Drop for UdpProxy {
@@ -122,6 +140,12 @@ impl Drop for UdpProxy {
 }
 
 impl Shared {
+    fn drop_one(&self) {
+        let _guard = self.drops.0.lock().expect("drop signal");
+        self.dropped.fetch_add(1, Ordering::SeqCst);
+        self.drops.1.notify_all();
+    }
+
     /// Sends one datagram and counts it as forwarded. The count is taken before the send,
     /// so a peer that has received the datagram never observes a count that excludes it;
     /// a failed send takes its count back.
@@ -162,7 +186,7 @@ fn spawn_reply(
                 continue;
             };
             if shared.blackhole.load(Ordering::SeqCst) {
-                shared.dropped.fetch_add(1, Ordering::SeqCst);
+                shared.drop_one();
                 continue;
             }
             shared.forward(len, || front.send_to(&buffer[..len], source));

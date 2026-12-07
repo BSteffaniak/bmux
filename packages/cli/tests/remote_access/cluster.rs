@@ -1,25 +1,24 @@
 //! Gate 9's cluster fixture: two hosts that paired with each other become one cluster, and a
 //! logical pane is placed on the worker through the ingress's control service.
-use std::time::Duration;
-
-use bmux_client::BmuxClient;
+use bmux_client::{BmuxClient, ServerEvent, StreamingBmuxClient};
 use bmux_cluster_plugin_api::cluster_types::{
     CommandId, ControlCommand, ControlCommandRequest, ControlCommandResult, ExecutionAssignment,
     ExecutionId, LogicalPaneId, LogicalPaneRecord, LogicalTabId, LogicalTabRecord,
     PaneAvailability, PaneRestartPolicy, PlacementIntent, WorkerLaunchSpec, WorkspaceId,
 };
-use bmux_cluster_plugin_api::{cluster_control_command, cluster_control_state, cluster_query};
+use bmux_cluster_plugin_api::{
+    CONTROL_APPLIED_KIND, cluster_control_command_v2, cluster_control_state, cluster_control_watch,
+    cluster_query,
+};
 
 use crate::harness::Host;
-
-/// How long the leader's reconciler may take to launch an execution on a worker.
-const LAUNCH_DEADLINE: Duration = Duration::from_secs(60);
+use crate::support::REQUEST_DEADLINE;
 
 /// The host's own server, as its owner reaches it.
 pub async fn owner(host: &Host) -> BmuxClient {
     BmuxClient::connect(
         &bmux_ipc::IpcEndpoint::UnixSocket(host.env.runtime_dir.join("server.sock")),
-        Duration::from_secs(30),
+        REQUEST_DEADLINE,
         "remote-access-cluster",
     )
     .await
@@ -52,65 +51,73 @@ fn command(request: ControlCommandRequest) -> ControlCommand {
     }
 }
 
-/// The cluster's nodes, as their owners reach them. Control requests go to whichever node
-/// leads: one that does not answers `NotLeader`, and the request is retried on the next
-/// node with the same command id, so it applies once.
-pub struct Nodes(pub Vec<BmuxClient>);
+/// The ingress, as its owner reaches it, pushed each control revision it applies.
+pub struct Ingress(StreamingBmuxClient);
 
-async fn mutate(nodes: &mut Nodes, request: ControlCommandRequest) -> u64 {
-    let command = command(request);
-    let deadline = switchy_async::time::Instant::now() + LAUNCH_DEADLINE;
-    loop {
-        for client in &mut nodes.0 {
-            match cluster_control_command::client::mutate(client, command.clone())
-                .await
-                .expect("dispatch control mutation")
-            {
-                Ok(response) => {
-                    assert!(
-                        matches!(response.result, ControlCommandResult::Accepted { .. }),
-                        "control mutation rejected: {:?}",
-                        response.result
-                    );
-                    return response.control_revision;
-                }
-                Err(error) => assert!(
-                    switchy_async::time::Instant::now() < deadline,
-                    "control mutation never reached a leader: {error:?}"
-                ),
-            }
-        }
-        switchy_async::time::sleep(Duration::from_millis(200)).await;
+impl Ingress {
+    pub async fn watch(client: BmuxClient) -> Self {
+        let mut client = StreamingBmuxClient::from_client(client).expect("streaming ingress");
+        client.enable_event_push().await.expect("enable event push");
+        cluster_control_watch::client::watch(&mut client, true)
+            .await
+            .expect("dispatch control watch")
+            .expect("watch the control state");
+        Self(client)
     }
-}
 
-async fn pane(nodes: &mut Nodes, pane_id: &LogicalPaneId) -> LogicalPaneRecord {
-    let deadline = switchy_async::time::Instant::now() + LAUNCH_DEADLINE;
-    loop {
-        for client in &mut nodes.0 {
-            if let Ok(view) = cluster_control_state::client::read_linearizable(client)
+    /// Applies `request` through the ingress, which forwards it to the leader (waiting
+    /// out an election first); returns the control revision it applied at.
+    async fn mutate(&mut self, request: ControlCommandRequest) -> u64 {
+        let response = cluster_control_command_v2::client::mutate(&mut self.0, command(request))
+            .await
+            .expect("dispatch control mutation")
+            .expect("control mutation reaches the leader");
+        assert!(
+            matches!(response.result, ControlCommandResult::Accepted { .. }),
+            "control mutation rejected: {:?}",
+            response.result
+        );
+        response.control_revision
+    }
+
+    /// The pane's record in a linearizable read (the ingress waits out an election), and
+    /// the control revision read.
+    async fn pane(&mut self, pane_id: &LogicalPaneId) -> (LogicalPaneRecord, u64) {
+        let view = cluster_control_state::client::read_linearizable(&mut self.0)
+            .await
+            .expect("dispatch control read")
+            .expect("linearizable control read");
+        let record = view
+            .panes
+            .into_iter()
+            .find(|pane| &pane.pane_id == pane_id)
+            .expect("logical pane exists");
+        (record, view.revision)
+    }
+
+    /// Waits for the ingress to apply a control revision after `revision`.
+    async fn applied_after(&mut self, revision: u64) {
+        loop {
+            let event = self
+                .0
+                .event_receiver()
+                .recv()
                 .await
-                .expect("dispatch control read")
+                .expect("the ingress connection stays open");
+            if let ServerEvent::PluginBusEvent { kind, payload } = event
+                && kind == CONTROL_APPLIED_KIND
+                && bmux_ipc::decode::<u64>(&payload).is_ok_and(|applied| applied > revision)
             {
-                return view
-                    .panes
-                    .into_iter()
-                    .find(|pane| &pane.pane_id == pane_id)
-                    .expect("logical pane exists");
+                return;
             }
         }
-        assert!(
-            switchy_async::time::Instant::now() < deadline,
-            "no node answered a linearizable read"
-        );
-        switchy_async::time::sleep(Duration::from_millis(200)).await;
     }
 }
 
 /// Creates workspace `name` with one pane placed on `worker_node`, running a shell that
 /// prints `ready:<word>` and answers each input line with `SEEN:<LINE>`, and waits until
 /// the worker runs it.
-pub async fn place_pane(ingress: &mut Nodes, name: &str, worker_node: &str, word: &str) {
+pub async fn place_pane(ingress: &mut Ingress, name: &str, worker_node: &str, word: &str) {
     let workspace_id = WorkspaceId {
         value: switchy_uuid::Uuid::new_v4(),
     };
@@ -120,17 +127,14 @@ pub async fn place_pane(ingress: &mut Nodes, name: &str, worker_node: &str, word
     let pane_id = LogicalPaneId {
         value: switchy_uuid::Uuid::new_v4(),
     };
-    let revision = mutate(
-        ingress,
-        ControlCommandRequest::CreateWorkspace {
+    let revision = ingress
+        .mutate(ControlCommandRequest::CreateWorkspace {
             workspace_id: workspace_id.clone(),
             name: Some(name.to_string()),
-        },
-    )
-    .await;
-    let revision = mutate(
-        ingress,
-        ControlCommandRequest::PutTab {
+        })
+        .await;
+    let revision = ingress
+        .mutate(ControlCommandRequest::PutTab {
             tab: LogicalTabRecord {
                 tab_id: tab_id.clone(),
                 workspace_id: workspace_id.clone(),
@@ -140,12 +144,10 @@ pub async fn place_pane(ingress: &mut Nodes, name: &str, worker_node: &str, word
                 revision: 0,
             },
             expected_workspace_revision: revision,
-        },
-    )
-    .await;
-    mutate(
-        ingress,
-        ControlCommandRequest::PutPane {
+        })
+        .await;
+    ingress
+        .mutate(ControlCommandRequest::PutPane {
             pane: LogicalPaneRecord {
                 pane_id: pane_id.clone(),
                 workspace_id,
@@ -163,14 +165,12 @@ pub async fn place_pane(ingress: &mut Nodes, name: &str, worker_node: &str, word
                 revision: 0,
             },
             expected_workspace_revision: revision,
-        },
-    )
-    .await;
-    let record = pane(ingress, &pane_id).await;
+        })
+        .await;
+    let (record, _) = ingress.pane(&pane_id).await;
     let execution_id = switchy_uuid::Uuid::new_v4();
-    mutate(
-        ingress,
-        ControlCommandRequest::AssignExecution {
+    ingress
+        .mutate(ControlCommandRequest::AssignExecution {
             pane_id: pane_id.clone(),
             expected_revision: record.revision,
             expected_generation: 0,
@@ -194,12 +194,12 @@ pub async fn place_pane(ingress: &mut Nodes, name: &str, worker_node: &str, word
                 cols: 80,
                 rows: 24,
             }),
-        },
-    )
-    .await;
-    let deadline = switchy_async::time::Instant::now() + LAUNCH_DEADLINE;
+        })
+        .await;
+    // The worker reports the pane ready through a control mutation: read again after each
+    // revision the ingress applies.
     loop {
-        let record = pane(ingress, &pane_id).await;
+        let (record, revision) = ingress.pane(&pane_id).await;
         let current = record
             .execution
             .as_ref()
@@ -207,12 +207,6 @@ pub async fn place_pane(ingress: &mut Nodes, name: &str, worker_node: &str, word
         if current && record.availability == PaneAvailability::Ready {
             return;
         }
-        assert!(
-            switchy_async::time::Instant::now() < deadline,
-            "the worker did not run the pane in time: {:?} ({:?})",
-            record.availability,
-            record.availability_reason
-        );
-        switchy_async::time::sleep(Duration::from_millis(200)).await;
+        ingress.applied_after(revision).await;
     }
 }
