@@ -22,7 +22,8 @@ draws it with bterm's wgpu renderer into a `SurfaceView`
 (`docs/mobile-adr-0002-native-attach.md`). The keyboard, IME, gestures (tap to
 click or focus a pane, drag to scroll, long-press and drag to select: lifting
 copies to the Android clipboard) and an extra-keys row (Esc, sticky Ctrl and Alt,
-Tab, Paste, arrows) are native. A selection that starts at the screen's left
+Tab, Paste, arrows) are native. Pinching zooms the text; each host remembers its
+size. A selection that starts at the screen's left
 edge is taken by Android's back gesture; start it from the other end. Opening a session only watches it at the size
 another terminal gave it; typing on the phone sizes it to the phone
 (`docs/viewport-sizing.md`).

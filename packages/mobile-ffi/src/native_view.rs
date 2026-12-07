@@ -154,6 +154,18 @@ impl NativeTerminalViewFfi {
         self.id
     }
 
+    /// Draw text at `font_size` logical points (a pinch zoom); returns the size in
+    /// effect, clamped to a readable range.
+    ///
+    /// # Errors
+    ///
+    /// Returns renderer failures.
+    pub fn set_font_size(&self, font_size: f32) -> Result<f32, MobileFfiError> {
+        self.view
+            .set_font_size(font_size)
+            .map_err(MobileFfiError::from)
+    }
+
     /// Copy and paste through the app's clipboard. Takes effect when the
     /// attachment starts, with the first surface.
     pub fn set_clipboard(&self, clipboard: Arc<dyn NativeClipboardFfi>) {

@@ -257,7 +257,7 @@ the default shell and never a system or Android Studio SDK; see
 - `scripts/android.sh start` (once per session), `install`, `launch`
 - See it: `screenshot` (prints a PNG path; view the image), `ui` (visible elements
   with tap coordinates), `screen-text` (the open terminal's exact text), `logcat`
-  (the app's lines and crashes)
+  (the app's lines and crashes); `font SIZE` zooms as a pinch would
 - A host to attach to: `host start`, `host pair` (pairs the app as `dev`), `host
   stop`; it needs this checkout's `bmux` (`cargo build --bin bmux`)
 - Drive it: `tap --text T` / `tap --id ID` / `tap X Y`, `type TEXT`, `key BACK`,

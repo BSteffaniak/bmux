@@ -48,7 +48,9 @@ import uniffi.bmux_mobile_ffi.NativeViewStatusFfi
 @Composable
 fun NativeTerminalScreen(
     host: String,
+    fontSize: Float,
     open: () -> Result<NativeTerminalViewFfi>,
+    onFontSizeChanged: (Float) -> Unit,
     onBack: () -> Unit,
 ) {
     val opened = remember(host) { open() }
@@ -117,7 +119,9 @@ fun NativeTerminalScreen(
         }
         AndroidView(
             factory = { context ->
-                NativeTerminalView(context, terminal) { error -> surfaceError = error }.also { created ->
+                NativeTerminalView(context, terminal, fontSize, onFontSizeChanged) { error ->
+                    surfaceError = error
+                }.also { created ->
                     created.onStickyChanged = { sticky = it }
                     view = created
                 }
@@ -178,7 +182,9 @@ private fun KeyButton(label: String, onClick: () -> Unit) {
 
 /**
  * Debug builds only: `adb shell am broadcast -a io.bmux.android.DUMP_SCREEN` logs the
- * terminal's current text under the `BmuxScreen` tag (scripts/android.sh screen-text).
+ * terminal's current text under the `BmuxScreen` tag (scripts/android.sh screen-text),
+ * and `-a io.bmux.android.SET_FONT --ef size N` zooms as a pinch would
+ * (scripts/android.sh font N): neither is reachable by touch alone in an emulator.
  */
 @Composable
 private fun ScreenTextDump(terminal: NativeTerminalViewFfi) {
@@ -186,17 +192,24 @@ private fun ScreenTextDump(terminal: NativeTerminalViewFfi) {
     DisposableEffect(terminal) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == SET_FONT_ACTION) {
+                    val applied = runCatching { terminal.setFontSize(intent.getFloatExtra("size", 0f)) }
+                    Log.i(SCREEN_TAG, "font ${applied.getOrNull() ?: applied.exceptionOrNull()}")
+                    return
+                }
                 val rows = terminal.screenText()
                 Log.i(SCREEN_TAG, "begin ${rows.size} rows")
                 rows.forEachIndexed { index, row -> Log.i(SCREEN_TAG, "%3d|%s".format(index + 1, row.trimEnd())) }
                 Log.i(SCREEN_TAG, "end")
             }
         }
-        ContextCompat.registerReceiver(context, receiver, IntentFilter(DUMP_SCREEN_ACTION), ContextCompat.RECEIVER_EXPORTED)
+        val filter = IntentFilter(DUMP_SCREEN_ACTION).apply { addAction(SET_FONT_ACTION) }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         onDispose { context.unregisterReceiver(receiver) }
     }
 }
 
 private const val STATUS_POLL_MS = 500L
 private const val DUMP_SCREEN_ACTION = "io.bmux.android.DUMP_SCREEN"
+private const val SET_FONT_ACTION = "io.bmux.android.SET_FONT"
 private const val SCREEN_TAG = "BmuxScreen"

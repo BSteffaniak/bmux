@@ -9,6 +9,7 @@
 #   scripts/android.sh screenshot [FILE.png]      save the screen, print its path
 #   scripts/android.sh ui                         list visible elements and their centers
 #   scripts/android.sh screen-text                the open terminal's exact text (debug app)
+#   scripts/android.sh font SIZE                  zoom the open terminal's text (debug app)
 #   scripts/android.sh tap --text T | --id ID | X Y
 #   scripts/android.sh type TEXT | key KEYCODE    e.g. key BACK, key ENTER
 #   scripts/android.sh wait --text T [--timeout SECONDS] [--gone]
@@ -51,7 +52,7 @@ PACKAGE="io.bmux.android"
 ACTIVITY="$PACKAGE/.MainActivity"
 
 usage() {
-  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -619,6 +620,12 @@ case "${1:-}" in
   screenshot) shift; screenshot "$@" ;;
   ui) ui ;;
   screen-text) screen_text ;;
+  font)
+    shift
+    [[ $# -eq 1 ]] || usage
+    require_device
+    adb shell am broadcast -a io.bmux.android.SET_FONT -p "$PACKAGE" --ef size "$1" >/dev/null
+    ;;
   tap) shift; tap "$@" ;;
   type) shift; type_text "$@" ;;
   key) shift; key "$@" ;;

@@ -108,7 +108,8 @@ pub struct NativeTerminalView {
     alias: String,
     session: Option<String>,
     paths: ConfigPaths,
-    font_size: f32,
+    /// Logical points; the renderer scales by display density.
+    font_size: Mutex<f32>,
     shared: Arc<Shared>,
     handle: Mutex<Option<NativeAttachHandle>>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -140,6 +141,8 @@ struct Output {
     frames_received: u64,
     /// Scroll left over below one cell, carried into the next scroll.
     scroll_remainder: [f64; 2],
+    /// The surface's size in physical pixels.
+    size: PhysicalSize,
 }
 
 /// What the app shows about the view.
@@ -188,7 +191,7 @@ impl NativeTerminalView {
             alias,
             session,
             paths,
-            font_size,
+            font_size: Mutex::new(font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)),
             shared: Arc::new(Shared {
                 output: Mutex::new(Output::default()),
                 status: Mutex::new(NativeViewStatus::AwaitingSurface),
@@ -216,7 +219,7 @@ impl NativeTerminalView {
             RendererOptions {
                 size,
                 scale_factor: surface.scale,
-                font_size: self.font_size,
+                font_size: *lock(&self.font_size),
             },
         ))
         .map_err(backend)?;
@@ -224,6 +227,7 @@ impl NativeTerminalView {
         let (generation, first) = {
             let mut output = lock(&self.shared.output);
             output.renderer = Some(renderer);
+            output.size = size;
             output.columns = columns;
             output.rows = rows;
             output.generation += 1;
@@ -389,6 +393,7 @@ impl NativeTerminalView {
                 .ok_or_else(|| backend("no surface to resize"))?;
             renderer.resize(size);
             let (columns, rows) = grid_for(size, renderer.cell_size())?;
+            output.size = size;
             output.columns = columns;
             output.rows = rows;
             output.generation += 1;
@@ -399,6 +404,53 @@ impl NativeTerminalView {
             rows,
             viewport_generation: generation,
         })
+    }
+
+    /// Draw text at `font_size` logical points (clamped to a readable range): a
+    /// pinch zoom. The newest frame is redrawn at once; the session follows with a
+    /// grid of the cells that now fit. Returns the size in effect.
+    ///
+    /// # Errors
+    /// Returns renderer failures (the font cannot be drawn at that size).
+    pub fn set_font_size(&self, font_size: f32) -> Result<f32> {
+        let font_size = if font_size.is_finite() {
+            font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+        } else {
+            *lock(&self.font_size)
+        };
+        *lock(&self.font_size) = font_size;
+        let resized = {
+            let mut output = lock(&self.shared.output);
+            let size = output.size;
+            let Some(renderer) = output.renderer.as_mut() else {
+                return Ok(font_size);
+            };
+            let mut typography = renderer.typography().clone();
+            if (typography.font_size - font_size).abs() < f32::EPSILON {
+                return Ok(font_size);
+            }
+            typography.font_size = font_size;
+            renderer.set_typography(typography).map_err(backend)?;
+            let (columns, rows) = grid_for(size, renderer.cell_size())?;
+            if let Some(latest) = output.latest.clone() {
+                draw(&mut output, &latest).map_err(backend)?;
+            }
+            let changed = (columns, rows) != (output.columns, output.rows);
+            output.columns = columns;
+            output.rows = rows;
+            if changed {
+                output.generation += 1;
+            }
+            changed.then_some((columns, rows, output.generation))
+        };
+        if let Some((columns, rows, generation)) = resized {
+            self.send(NativeAttachEvent::Resize {
+                columns,
+                rows,
+                viewport_generation: generation,
+            })?;
+        }
+        Ok(font_size)
     }
 
     /// Stop drawing; the platform is about to destroy the surface. Returns only
@@ -653,6 +705,10 @@ fn draw(
     }
     Ok(())
 }
+
+/// Smallest and largest text sizes a pinch reaches, in logical points.
+const MIN_FONT_SIZE: f32 = 6.0;
+const MAX_FONT_SIZE: f32 = 40.0;
 
 /// Fractional cell coordinates of physical pixel `(x, y)`, inside the grid.
 fn cell_point(x: f64, y: f64, cell: [f32; 2], columns: u16, rows: u16) -> Option<[f64; 2]> {

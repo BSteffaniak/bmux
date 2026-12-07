@@ -291,7 +291,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openNativeTerminal(host: String, session: String?): Result<NativeTerminalViewFfi> =
-        gateway.openNativeTerminal(host, session)
+        gateway.openNativeTerminal(host, session, fontSize(host))
+
+    /** The text size this host's terminal last used (pinch zoom), in logical points. */
+    fun fontSize(host: String): Float = gateway.fontSize(host)
+
+    fun saveFontSize(host: String, size: Float) = gateway.saveFontSize(host, size)
 
     fun updateSession(value: String) {
         state = state.copy(selectedSession = value)
@@ -356,9 +361,17 @@ private class MobileGateway(application: Application) {
         return connected
     }
 
-    fun openNativeTerminal(host: String, session: String?): Result<NativeTerminalViewFfi> =
+    private val terminalPrefs = context.getSharedPreferences("bmux-terminal", Context.MODE_PRIVATE)
+
+    fun fontSize(host: String): Float = terminalPrefs.getFloat("font:$host", NATIVE_FONT_SIZE)
+
+    fun saveFontSize(host: String, size: Float) {
+        terminalPrefs.edit().putFloat("font:$host", size).apply()
+    }
+
+    fun openNativeTerminal(host: String, session: String?, fontSize: Float): Result<NativeTerminalViewFfi> =
         runGatewayCall {
-            client().openNativeTerminal(host, session, NATIVE_FONT_SIZE).also {
+            client().openNativeTerminal(host, session, fontSize).also {
                 it.setLabel(deviceLabel())
                 it.setClipboard(AndroidClipboard(context))
             }
@@ -431,7 +444,9 @@ private fun MainScreen(vm: MainViewModel) {
     state.activeTerminalHost?.let { activeHost ->
         NativeTerminalScreen(
             host = activeHost.alias,
+            fontSize = vm.fontSize(activeHost.alias),
             open = { vm.openNativeTerminal(activeHost.alias, state.selectedSession.ifBlank { null }) },
+            onFontSizeChanged = { size -> vm.saveFontSize(activeHost.alias, size) },
             onBack = vm::closeTerminal,
         )
         return

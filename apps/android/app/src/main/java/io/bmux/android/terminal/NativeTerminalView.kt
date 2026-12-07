@@ -7,6 +7,7 @@ import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -39,6 +40,8 @@ object NativeSurfaceBridge {
 class NativeTerminalView(
     context: Context,
     private val terminal: NativeTerminalViewFfi,
+    initialFontSize: Float,
+    private val onFontSizeChanged: (Float) -> Unit,
     private val onError: (String) -> Unit,
 ) : SurfaceView(context), SurfaceHolder.Callback {
     private var attached = false
@@ -52,6 +55,27 @@ class NativeTerminalView(
 
     /** Told whenever [sticky] changes (the extra-keys row shows it). */
     var onStickyChanged: (NativeModifiersFfi) -> Unit = {}
+
+    /** Text size in logical points, as last applied. */
+    private var fontSize = initialFontSize
+
+    // Pinching zooms the text: each half point applies at once, the end is remembered.
+    private val pinch = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val target = fontSize * detector.scaleFactor
+                // Returning false keeps accumulating the scale until a step is worth it.
+                if (kotlin.math.abs(target - fontSize) < FONT_STEP) return false
+                runCatching { terminal.setFontSize(target) }
+                    .onSuccess { fontSize = it }
+                    .onFailure { Log.w(TAG, "zoom failed", it) }
+                return true
+            }
+
+            override fun onScaleEnd(detector: ScaleGestureDetector) = onFontSizeChanged(fontSize)
+        },
+    )
 
     /** A long press started a selection: the finger's moves drag it until it lifts. */
     private var selecting = false
@@ -132,6 +156,9 @@ class NativeTerminalView(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_UP) performClick()
+        pinch.onTouchEvent(event)
+        // Two fingers zoom; they neither scroll nor select.
+        if (pinch.isInProgress || event.pointerCount > 1) return true
         if (selecting) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE -> pointer(event.x, event.y, NativePointerActionFfi.Drag)
@@ -253,6 +280,7 @@ class NativeTerminalView(
 
     private companion object {
         const val TAG = "BmuxNativeTerminal"
+        const val FONT_STEP = 0.5f
         val NO_MODIFIERS = NativeModifiersFfi(shift = false, control = false, alt = false, meta = false)
 
         fun namedKey(keyCode: Int): NativeKeyFfi? = when (keyCode) {
