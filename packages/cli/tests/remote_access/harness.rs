@@ -236,9 +236,13 @@ impl Host {
         env.isolate_shell_config();
         private_dir(&env.root().join("home").join(".config"));
         let shell = write_quiet_shell(env.root());
+        // Every CLI request (and the server's bound on its nested calls) waits at most the
+        // hang guard: requests do real work that a loaded host stretches, and a request
+        // that times out has an unknown outcome.
         env.write_config(&format!(
-            "[general]\ndefault_shell = {}\nserver_timeout = 30000\n[behavior]\nrestore_last_layout = false\npane_shell_integration = false\n[multi_client]\ndefault_follow_mode = false\n\n{}\n{extra}",
+            "[general]\ndefault_shell = {}\nserver_timeout = {}\n[behavior]\nrestore_last_layout = false\npane_shell_integration = false\n[multi_client]\ndefault_follow_mode = false\n\n{}\n{extra}",
             serde_json::to_string(&shell.to_string_lossy()).expect("quote shell path"),
+            crate::support::REQUEST_DEADLINE.as_millis(),
             settings.toml(),
         ));
         env.start();
@@ -379,7 +383,13 @@ impl Client {
             private_dir(dir);
         }
         private_dir(&base.join("home").join(".config"));
-        std::fs::write(dirs.config.join("bmux.toml"), settings.toml()).expect("client config");
+        // As on the host: a request's deadline is the hang guard.
+        let config = format!(
+            "[general]\nserver_timeout = {}\n\n{}",
+            crate::support::REQUEST_DEADLINE.as_millis(),
+            settings.toml()
+        );
+        std::fs::write(dirs.config.join("bmux.toml"), config).expect("client config");
         Self { root, dirs }
     }
 
