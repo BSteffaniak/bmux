@@ -65,6 +65,24 @@ impl FollowState {
         self.selection(client)
     }
 
+    /// Leave `client` with no selected target, ending any reservation.
+    pub(crate) fn clear_selection(
+        &mut self,
+        client: ClientId,
+    ) -> Result<Selection, SelectionError> {
+        let current = self.selection(client)?;
+        let revision = current
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| SelectionError::Failed {
+                reason: "selection revision exhausted".into(),
+            })?;
+        self.store_target(client, (None, None));
+        self.selection_revisions.insert(client, revision);
+        self.selection_reservations.remove(&client);
+        self.selection(client)
+    }
+
     pub(crate) fn commit_selection(
         &mut self,
         client: ClientId,
@@ -148,6 +166,29 @@ mod tests {
             Err(SelectionError::Conflict)
         );
         assert!(state.begin_selection(client, recovered.revision).is_ok());
+    }
+
+    #[test]
+    fn clearing_ends_the_target_and_any_reservation() {
+        let mut state = FollowState::default();
+        let client = ClientId(Uuid::from_u128(1));
+        state.connect_client(client);
+        state.set_selected_target(client, None, Some(SessionId(Uuid::from_u128(10))));
+        let reserved = state
+            .begin_selection(client, state.selection(client).unwrap().revision)
+            .unwrap();
+        let cleared = state.clear_selection(client).unwrap();
+        assert!(!cleared.suspended);
+        assert_eq!(cleared.session_id, None);
+        assert_eq!(state.selected_target(client), Some((None, None)));
+        assert_eq!(
+            state.commit_selection(client, reserved.revision, None, Some(Uuid::from_u128(10))),
+            Err(SelectionError::Conflict)
+        );
+        assert_eq!(
+            FollowState::default().clear_selection(client),
+            Err(SelectionError::NoCurrentClient)
+        );
     }
 
     #[test]

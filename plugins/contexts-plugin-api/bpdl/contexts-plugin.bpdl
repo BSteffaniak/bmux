@@ -204,6 +204,15 @@ interface contexts-bindings-v1 {
     query selected-for-client(client-id: uuid) -> uuid?;
 }
 
+// Whether a client was left with no input target on purpose: its selection
+// was cleared (`contexts-client-selection-v1.clear-for-client`) and nothing
+// selected a context for it since. A client never selected is not cleared.
+@capability(CONTEXTS_READ)
+@access(observe)
+interface contexts-selection-state-v1 {
+    query selection-cleared(client-id: uuid) -> bool;
+}
+
 @capability(CONTEXTS_WRITE)
 @access(input)
 interface contexts-activation-v1 {
@@ -262,6 +271,7 @@ world contexts {
     provide contexts-client-selection-v1;
     provide contexts-selection-record-v1;
     provide contexts-bindings-v1;
+    provide contexts-selection-state-v1;
     provide contexts-events capability bmux.contexts.read;
     provide contexts-selection-events capability bmux.contexts.read;
     provide contexts-spawn-v1;

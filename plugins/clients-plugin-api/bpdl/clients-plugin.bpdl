@@ -182,6 +182,16 @@ interface clients-selection-commands-v1 {
         -> result<clients-selection-state-v1.selection, clients-selection-state-v1.selection-error>;
 }
 
+// The caller's attachment detached: it shows nothing until it selects a target
+// again. Clears its selected target (any reservation included) and returns once
+// what that changes (its session membership) is applied.
+@capability(CLIENTS_WRITE)
+@access(input)
+interface clients-selection-clear-v1 {
+    command clear()
+        -> result<clients-selection-state-v1.selection, clients-selection-state-v1.selection-error>;
+}
+
 // What each attached client shows and whether its terminal has focus: what a
 // person is looking at. A client's terminal counts as focused until it
 // reports otherwise.
@@ -264,6 +274,7 @@ world clients {
     provide clients-events capability bmux.clients.read;
     provide clients-selection-commands-v1;
     provide clients-selection-state-v1;
+    provide clients-selection-clear-v1;
     provide clients-attachments-v1;
     provide clients-attachment-commands-v1;
     provide clients-presence-state-v1;

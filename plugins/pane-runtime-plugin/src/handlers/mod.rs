@@ -22,6 +22,7 @@ pub(crate) mod execution;
 pub(crate) mod human_input;
 pub(crate) mod live_presentation;
 pub(crate) mod output_push;
+mod owners;
 pub mod padding;
 pub mod pane_commands;
 pub mod pane_state;
@@ -270,38 +271,6 @@ fn route_authorized(
         "pane-runtime-readiness-v1", "fence-unhealthy" => |req: bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client::FenceUnhealthyRequest, _ctx| {
             Ok::<_, ServiceResponse>(crate::readiness::fence(host, req.instance))
         },
-        // pane-runtime-state queries.
-        "pane-runtime-state", "pane-padding" => |req: padding::PanePaddingArgs, _ctx| {
-            Ok::<_, ServiceResponse>(padding::get(host, &req))
-        },
-        "pane-runtime-state", "padding-target-panes" => |req: padding::PaddingTargetPanesArgs, _ctx| {
-            Ok::<_, ServiceResponse>(padding::target_panes(host, &req))
-        },
-        "pane-runtime-state", "list-panes" => |req: pane_state::ListPanesArgs, ctx| {
-            Ok::<_, ServiceResponse>(pane_state::list_panes(host, &req, ctx))
-        },
-        "pane-runtime-state", "get-pane" => |req: pane_state::GetPaneArgs, ctx| {
-            Ok::<_, ServiceResponse>(pane_state::get_pane(host, &req, ctx))
-        },
-        "pane-runtime-state", "list-floating-panes" => |req: pane_state::ListFloatingPanesArgs, _ctx| {
-            Ok::<_, ServiceResponse>(pane_state::list_floating_panes(host, &req))
-        },
-        "pane-runtime-state", "list-pane-processes" => |_req: (), _ctx| {
-            Ok::<_, ServiceResponse>(pane_state::list_pane_processes(host))
-        },
-        "pane-runtime-state", "get-pane-process" => |req: pane_state::GetPaneProcessArgs, _ctx| {
-            Ok::<_, ServiceResponse>(pane_state::get_pane_process(host, &req))
-        },
-        "pane-runtime-state", "list-foreground-jobs" => |_req: (), _ctx| {
-            Ok::<_, ServiceResponse>(pane_state::list_foreground_jobs(host))
-        },
-        "pane-runtime-state", "list-pane-signals" => |_req: (), _ctx| {
-            Ok::<_, ServiceResponse>(pane_state::list_pane_signals(host))
-        },
-        "pane-runtime-state", "pane-screen-text" => |req: pane_state::PaneScreenTextArgs, _ctx| {
-            Ok::<_, ServiceResponse>(pane_state::pane_screen_text(host, &req))
-        },
-
         // pane-runtime-commands mutations.
         "pane-runtime-commands", "set-pane-padding" => |req: padding::SetPanePaddingArgs, _ctx| {
             Ok::<_, ServiceResponse>(padding::set(host, &req))

@@ -23,6 +23,7 @@ use bmux_pane_runtime_plugin_api::{
 };
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::definition::ComponentRole;
+use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connections;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{TypedServiceRegistrationContext, TypedServiceRegistry};
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
@@ -269,6 +270,7 @@ impl Plugin for PaneRuntimePlugin {
             // their caller with the invocation's own context, as `route` does.
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_runtime_commands::v1::AttachRuntimeCommands>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::v1::AttachViewportOwnerV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_state::v1::PaneRuntimeState>()
             .blocking_services(Self::invoke_service, None)
             .typed_services(|_, context, registry| {
                 Self::register_typed_services(&context, registry);
@@ -282,6 +284,13 @@ impl Plugin for PaneRuntimePlugin {
                         .as_str()
                         .to_owned(),
                 ],
+            })
+            // The host tells it of every connection and its end: a connection
+            // that ends ends its attach stream.
+            .extend::<connections::Point>(connections::Data {
+                connected: true,
+                disconnected: true,
+                attachments: false,
             });
     }
 }
@@ -303,8 +312,9 @@ impl PaneRuntimePlugin {
         // and task reaches the host through them.
         let states = bmux_plugin::activation_state_registry(context);
         let events = bmux_plugin::activation_event_bus(context);
-        *slot_mut(&self.host)? =
-            runtime::PaneRuntimeHost::new(states, events).with_ports(&context.capabilities);
+        *slot_mut(&self.host)? = runtime::PaneRuntimeHost::new(states, events)
+            .with_ports(&context.capabilities)
+            .with_owners(context.host_service_port.clone());
         let host = &self.host();
         // Tell the snapshot plugin when saved pane state changes.
         if let Some(services) = context.host_service_port.clone() {

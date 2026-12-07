@@ -53,7 +53,8 @@ use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use declaration::provides::{
     clients_attachment_commands_v1, clients_attachments_v1, clients_commands, clients_follow_v1,
     clients_identity, clients_presence_commands_v1, clients_presence_state_v1,
-    clients_selection_commands_v1 as selection_commands, clients_selection_state_v1, clients_state,
+    clients_selection_clear_v1, clients_selection_commands_v1 as selection_commands,
+    clients_selection_state_v1, clients_state,
 };
 use std::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
@@ -698,6 +699,7 @@ impl Plugin for ClientsPlugin {
             .provide::<dyn clients_attachments_v1::v1::ClientsAttachmentsV1>()
             .provide::<dyn clients_attachment_commands_v1::v1::ClientsAttachmentCommandsV1>()
             .provide::<dyn selection_commands::v1::ClientsSelectionCommandsV1>()
+            .provide::<dyn clients_selection_clear_v1::v1::ClientsSelectionClearV1>()
             .provide::<dyn clients_presence_state_v1::v1::ClientsPresenceStateV1>()
             .provide::<dyn clients_presence_commands_v1::v1::ClientsPresenceCommandsV1>()
             .commands::<dyn declaration::Commands>()
@@ -1004,6 +1006,19 @@ impl clients_selection_state_v1::v1::ClientsSelectionStateV1 for ClientsPlugin {
             })
             .0,
         )
+    }
+}
+
+impl clients_selection_clear_v1::v1::ClientsSelectionClearV1 for ClientsPlugin {
+    /// Returns once the cleared target is applied.
+    async fn clear(&self, cx: &Call) -> author::Result<Result<Selection, SelectionError>> {
+        Ok(settled_selection_operation(
+            &self.events(),
+            cx.host(),
+            cx.caller_client_id(),
+            FollowState::clear_selection,
+        )
+        .await)
     }
 }
 

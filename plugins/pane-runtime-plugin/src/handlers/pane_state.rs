@@ -1,13 +1,15 @@
 //! Typed handlers for the `pane-runtime-state` interface.
 
-use bmux_client_state::FollowStateHandle;
 use bmux_pane_runtime_plugin_api::pane_runtime_state::{
-    FloatingPaneList, FloatingPaneSummary, ForegroundJob, PaneProcessIdentity, PaneProcessList,
-    PaneAgentReport, PaneScreenText, PaneSignals, PaneStateError, PaneSummary, SessionPaneList,
+    self as api, PanePaddingState, PanePaddingStateError,
+};
+use bmux_pane_runtime_plugin_api::pane_runtime_state::{
+    FloatingPaneList, FloatingPaneSummary, ForegroundJob, PaneAgentReport, PaneProcessIdentity,
+    PaneProcessList, PaneScreenText, PaneSignals, PaneStateError, PaneSummary, SessionPaneList,
 };
 use bmux_pane_runtime_state::{FloatingPaneLayer, FloatingPaneScope};
-use bmux_plugin_sdk::NativeServiceContext;
-use bmux_session_models::{ClientId, SessionId};
+use bmux_plugin_sdk::author::{self, Call};
+use bmux_session_models::SessionId;
 use serde::{Deserialize, Serialize};
 use switchy_uuid::Uuid;
 
@@ -61,36 +63,20 @@ const fn floating_layer_name(layer: FloatingPaneLayer) -> &'static str {
     }
 }
 
-/// Resolve a caller-optional session id to a concrete session.
-fn resolve_session_id(
-    host: &crate::runtime::PaneRuntimeHost,
-    explicit: Option<Uuid>,
-    caller_client_id: Option<Uuid>,
-) -> Result<SessionId, PaneStateError> {
-    if let Some(id) = explicit {
-        return Ok(SessionId(id));
-    }
-    let client_id = caller_client_id.ok_or(PaneStateError::SessionNotFound)?;
-    let follow = host
-        .states()
-        .get::<FollowStateHandle>()
-        .and_then(|arc| arc.read().ok().map(|g| (*g).clone()))
-        .ok_or(PaneStateError::SessionNotFound)?;
-    follow
-        .0
-        .selected_session(ClientId(client_id))
-        .ok_or(PaneStateError::SessionNotFound)
-}
-
+/// The panes of `req`'s session, or else of the session the caller selected.
 pub fn list_panes(
     host: &crate::runtime::PaneRuntimeHost,
     req: &ListPanesArgs,
-    ctx: &NativeServiceContext,
+    selected: Option<SessionId>,
 ) -> Result<SessionPaneList, PaneStateError> {
     let handle = host
         .registered_session_runtime()
         .ok_or(PaneStateError::SessionNotFound)?;
-    let session_id = resolve_session_id(host, req.session_id, ctx.caller_client_id)?;
+    let session_id = req
+        .session_id
+        .map(SessionId)
+        .or(selected)
+        .ok_or(PaneStateError::SessionNotFound)?;
     let summaries = handle
         .0
         .list_panes(session_id)
@@ -159,14 +145,13 @@ pub fn list_floating_panes(
 pub fn get_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &GetPaneArgs,
-    ctx: &NativeServiceContext,
 ) -> Result<PaneSummary, PaneStateError> {
     let list = list_panes(
         host,
         &ListPanesArgs {
             session_id: Some(req.session_id),
         },
-        ctx,
+        None,
     )?;
     list.panes
         .into_iter()
@@ -292,5 +277,153 @@ const fn to_api_process_identity(
         pane_id: value.pane_id,
         pid: value.pid,
         process_group_id: value.process_group_id,
+    }
+}
+
+// ── Generated provider ───────────────────────────────────────────────────
+
+impl api::v1::PaneRuntimeState for crate::PaneRuntimePlugin {
+    async fn pane_padding(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Option<Uuid>,
+    ) -> author::Result<Result<PanePaddingState, PanePaddingStateError>> {
+        self.attach_sync(cx, move |host, _| {
+            super::padding::get(
+                host,
+                &super::padding::PanePaddingArgs {
+                    session_id,
+                    pane_id,
+                },
+            )
+        })
+        .await
+    }
+
+    async fn padding_target_panes(
+        &self,
+        cx: &Call,
+        session_id: Option<Uuid>,
+    ) -> author::Result<Result<Vec<Uuid>, PanePaddingStateError>> {
+        self.attach_sync(cx, move |host, _| {
+            super::padding::target_panes(
+                host,
+                &super::padding::PaddingTargetPanesArgs { session_id },
+            )
+        })
+        .await
+    }
+
+    async fn list_panes(
+        &self,
+        cx: &Call,
+        session_id: Option<Uuid>,
+    ) -> author::Result<Result<SessionPaneList, PaneStateError>> {
+        // A list of no named session is of the session the caller selected.
+        let selected = match (session_id, cx.caller_client_id()) {
+            (None, Some(_)) => {
+                let (_, ctx) = self.attach_invocation(cx)?;
+                super::owners::caller_selection(&ctx)
+                    .await
+                    .ok()
+                    .and_then(|selection| selection.session_id)
+                    .map(SessionId)
+            }
+            _ => None,
+        };
+        self.attach_sync(cx, move |host, _| {
+            list_panes(host, &ListPanesArgs { session_id }, selected)
+        })
+        .await
+    }
+
+    async fn get_pane(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+    ) -> author::Result<Result<PaneSummary, PaneStateError>> {
+        self.attach_sync(cx, move |host, _| {
+            get_pane(
+                host,
+                &GetPaneArgs {
+                    session_id,
+                    pane_id,
+                },
+            )
+        })
+        .await
+    }
+
+    async fn list_floating_panes(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+    ) -> author::Result<Result<FloatingPaneList, PaneStateError>> {
+        self.attach_sync(cx, move |host, _| {
+            list_floating_panes(host, &ListFloatingPanesArgs { session_id })
+        })
+        .await
+    }
+
+    async fn list_pane_processes(
+        &self,
+        cx: &Call,
+    ) -> author::Result<Result<PaneProcessList, PaneStateError>> {
+        self.attach_sync(cx, |host, _| list_pane_processes(host))
+            .await
+    }
+
+    async fn get_pane_process(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+    ) -> author::Result<Result<PaneProcessIdentity, PaneStateError>> {
+        self.attach_sync(cx, move |host, _| {
+            get_pane_process(
+                host,
+                &GetPaneProcessArgs {
+                    session_id,
+                    pane_id,
+                },
+            )
+        })
+        .await
+    }
+
+    async fn list_foreground_jobs(
+        &self,
+        cx: &Call,
+    ) -> author::Result<Result<Vec<ForegroundJob>, PaneStateError>> {
+        self.attach_sync(cx, |host, _| list_foreground_jobs(host))
+            .await
+    }
+
+    async fn list_pane_signals(
+        &self,
+        cx: &Call,
+    ) -> author::Result<Result<Vec<PaneSignals>, PaneStateError>> {
+        self.attach_sync(cx, |host, _| list_pane_signals(host))
+            .await
+    }
+
+    async fn pane_screen_text(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+    ) -> author::Result<Result<PaneScreenText, PaneStateError>> {
+        self.attach_sync(cx, move |host, _| {
+            pane_screen_text(
+                host,
+                &PaneScreenTextArgs {
+                    session_id,
+                    pane_id,
+                },
+            )
+        })
+        .await
     }
 }

@@ -470,6 +470,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_contexts_plugin_api"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "switchy_uuid",
+]
+
+[[package]]
 name = "bmux_deflate"
 version = "0.0.1-alpha.4"
 
@@ -529,6 +540,7 @@ dependencies = [
  "bmux_clients_plugin_api",
  "bmux_config",
  "bmux_context_state",
+ "bmux_contexts_plugin_api",
  "bmux_error",
  "bmux_ipc",
  "bmux_pane_runtime_plugin_api",

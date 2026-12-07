@@ -195,6 +195,11 @@ pub(crate) struct PaneRuntimeHost {
     shared_input: Arc<Mutex<BTreeSet<Uuid>>>,
     /// This activation's read-only observer connections.
     observers: Arc<Mutex<crate::handlers::attach_commands::ObserverIdentities>>,
+    /// This activation's client connections and their attach streams.
+    attach_clients: Arc<Mutex<crate::handlers::attach_commands::AttachClients>>,
+    /// The activation's host services, through which the attach handlers
+    /// reach the session, context and selection state other plugins own.
+    owners: Option<bmux_plugin_sdk::PluginHostServices>,
     /// This activation's managed-target scope, captured once at activation.
     managed_scope: Arc<managed_scope::ManagedScope>,
     /// This activation's managed idle/retirement admission authority.
@@ -249,6 +254,8 @@ impl PaneRuntimeHost {
             private_input: Arc::default(),
             shared_input: Arc::default(),
             observers: Arc::default(),
+            attach_clients: Arc::default(),
+            owners: None,
             managed_scope: Arc::default(),
             idle: managed_idle::IdleAuthority::default(),
             sessions: Arc::default(),
@@ -492,6 +499,24 @@ impl PaneRuntimeHost {
 
     pub(crate) fn observers(&self) -> &Mutex<crate::handlers::attach_commands::ObserverIdentities> {
         &self.observers
+    }
+
+    pub(crate) fn attach_clients(&self) -> &Mutex<crate::handlers::attach_commands::AttachClients> {
+        &self.attach_clients
+    }
+
+    /// Reach other plugins' state through the activation's host services.
+    pub(crate) fn with_owners(
+        mut self,
+        owners: Option<bmux_plugin_sdk::PluginHostServices>,
+    ) -> Self {
+        self.owners = owners;
+        self
+    }
+
+    /// The activation's host services, when it has them.
+    pub(crate) const fn owners(&self) -> Option<&bmux_plugin_sdk::PluginHostServices> {
+        self.owners.as_ref()
     }
 
     pub(crate) fn readiness(&self) -> &std::sync::OnceLock<crate::readiness::Readiness> {
