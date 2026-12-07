@@ -5,6 +5,7 @@ use bmux_plugin::activation_offers::{ActivationServiceOffers, bind_offered};
 use bmux_plugin_runtime::background::BackgroundTasks;
 use bmux_plugin_runtime::rt::guest::Client;
 use bmux_plugin_runtime::rt::host::PlugRtHost;
+use bmux_test_support::wait::{POLL_INTERVAL, until_async};
 use std::time::Duration;
 
 fn host() -> (&'static PlugRtHost, &'static Client) {
@@ -168,13 +169,12 @@ async fn an_attached_plugin_receives_what_it_records() {
     // Detaching withdraws the sink; a retained handle records nothing and a
     // checked record fails instead of waiting.
     drop(attached);
-    for _ in 0..100 {
-        if slot.current().is_none() {
-            break;
-        }
-        switchy_async::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(slot.current().is_none());
+    until_async(
+        "detaching to withdraw the sink",
+        || slot.current().is_none(),
+        || switchy_async::time::sleep(POLL_INTERVAL),
+    )
+    .await;
     assert!(!sink.0.accepts(kind, meta));
     let (_, payload, meta) = output(session, 6);
     assert!(
@@ -235,15 +235,24 @@ async fn a_stalled_plugin_blocks_the_producer_and_loses_nothing() {
     producer.join().unwrap();
 
     // Fill the window again, then end the attachment under a blocked push.
+    produced.store(0, Ordering::SeqCst);
     let blocked = {
-        let sink = sink.clone();
+        let (sink, produced) = (sink.clone(), produced.clone());
         std::thread::spawn(move || {
             for index in 0..=ATTACH_WINDOW {
                 let (kind, payload, meta) = output(session, u8::try_from(index % 251).unwrap());
                 sink.0.record(kind, payload, meta);
+                produced.fetch_add(1, Ordering::SeqCst);
             }
         })
     };
+    // The window is full: the next push is the one that blocks.
+    until_async(
+        "the producer to fill the window",
+        || produced.load(Ordering::SeqCst) >= u64::from(ATTACH_WINDOW),
+        || switchy_async::time::sleep(POLL_INTERVAL),
+    )
+    .await;
     switchy_async::time::sleep(Duration::from_millis(100)).await;
     assert!(!blocked.is_finished());
     drop(attached);

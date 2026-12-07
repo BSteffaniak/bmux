@@ -21,6 +21,7 @@ switchy_uuid            = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 bmux_plugin = { workspace = true }
+bmux_test_support = { workspace = true }
 switchy_async = { workspace = true, features = [
     "macros",
     "rt-multi-thread",
