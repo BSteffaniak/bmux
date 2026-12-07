@@ -89,6 +89,7 @@ impl BmuxCommandSandbox {
     fn command(&self) -> Command {
         let mut command = Command::new(bmux_binary());
         self.apply(&mut command);
+        support::hang_guard_playbook_budgets(&mut command);
         command
     }
 

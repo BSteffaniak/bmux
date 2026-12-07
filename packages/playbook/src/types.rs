@@ -207,6 +207,40 @@ fn effective_env_mode_from(
     }
 }
 
+/// The playbook budget when a playbook states no `@timeout` (`timeout_ms`).
+pub const DEFAULT_PLAYBOOK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The budget of a waiting step (`wait-for`, `wait-rendered`,
+/// `wait-for-event`) that states no `timeout`, in milliseconds.
+pub const DEFAULT_STEP_TIMEOUT_MS: u64 = 5000;
+
+/// Replaces both defaults above, in milliseconds, for playbooks that state no
+/// budget of their own; explicit budgets are kept. Test harnesses set it to
+/// their hang guard so a loaded machine cannot exhaust a default meant for an
+/// interactive user; it is not a user setting. A value that is not a number of
+/// milliseconds is ignored.
+pub const DEFAULT_BUDGET_OVERRIDE_ENV: &str = "BMUX_PLAYBOOK_DEFAULT_BUDGET_MS";
+
+fn default_budget_override_ms() -> Option<u64> {
+    std::env::var(DEFAULT_BUDGET_OVERRIDE_ENV)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// [`DEFAULT_PLAYBOOK_TIMEOUT`], or the [`DEFAULT_BUDGET_OVERRIDE_ENV`] budget.
+#[must_use]
+pub fn default_playbook_timeout() -> Duration {
+    default_budget_override_ms().map_or(DEFAULT_PLAYBOOK_TIMEOUT, Duration::from_millis)
+}
+
+/// [`DEFAULT_STEP_TIMEOUT_MS`], or the [`DEFAULT_BUDGET_OVERRIDE_ENV`] budget.
+#[must_use]
+pub fn default_step_timeout_ms() -> u64 {
+    default_budget_override_ms().unwrap_or(DEFAULT_STEP_TIMEOUT_MS)
+}
+
 impl Default for PlaybookConfig {
     fn default() -> Self {
         Self {
@@ -215,7 +249,7 @@ impl Default for PlaybookConfig {
             viewport: Viewport::default(),
             shell: None,
             input_profile: None,
-            timeout: Duration::from_secs(30),
+            timeout: default_playbook_timeout(),
             record: false,
             plugins: PluginConfig::default(),
             vars: BTreeMap::new(),
@@ -860,7 +894,7 @@ impl Action {
                     write!(line, " pane={p}").unwrap();
                 }
                 let ms = timeout.as_millis();
-                if ms != 5000 {
+                if ms != u128::from(DEFAULT_STEP_TIMEOUT_MS) {
                     write!(line, " timeout={ms}").unwrap();
                 }
                 if *retry > 1 {
@@ -930,7 +964,7 @@ impl Action {
             Self::WaitForEvent { event, timeout } => {
                 let escaped = escape_single_quote(event);
                 let ms = timeout.as_millis();
-                if ms == 5000 {
+                if ms == u128::from(DEFAULT_STEP_TIMEOUT_MS) {
                     format!("wait-for-event event='{escaped}'")
                 } else {
                     format!("wait-for-event event='{escaped}' timeout={ms}")

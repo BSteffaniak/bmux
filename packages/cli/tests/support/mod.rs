@@ -38,6 +38,17 @@ pub fn system_path() -> std::ffi::OsString {
     path
 }
 
+/// Gives playbooks `command` runs [`HANG_GUARD`] wherever they state no budget
+/// (the playbook's and each waiting step's), instead of the short defaults
+/// meant for an interactive user, which a loaded machine can exhaust.
+#[cfg(feature = "bundled-plugin-playbook")]
+pub fn hang_guard_playbook_budgets(command: &mut Command) -> &mut Command {
+    command.env(
+        bmux_cli::playbook::types::DEFAULT_BUDGET_OVERRIDE_ENV,
+        HANG_GUARD.as_millis().to_string(),
+    )
+}
+
 #[must_use]
 pub fn bmux_binary() -> PathBuf {
     stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux"))

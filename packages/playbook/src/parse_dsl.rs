@@ -286,7 +286,7 @@ pub fn parse_action_line(line: &str) -> Result<Action> {
                 .map(|s| s.parse())
                 .transpose()
                 .context("invalid timeout")?
-                .unwrap_or(5000);
+                .unwrap_or_else(super::types::default_step_timeout_ms);
             let retry: u32 = args
                 .get("retry")
                 .map(|s| s.parse())
@@ -379,7 +379,7 @@ pub fn parse_action_line(line: &str) -> Result<Action> {
                 args.get("timeout")
                     .map(|value| value.parse())
                     .transpose()?
-                    .unwrap_or(5000),
+                    .unwrap_or_else(super::types::default_step_timeout_ms),
             ),
         }),
         "paste-attach" => {
@@ -398,7 +398,7 @@ pub fn parse_action_line(line: &str) -> Result<Action> {
                 .map(|s| s.parse())
                 .transpose()
                 .context("invalid timeout")?
-                .unwrap_or(5000);
+                .unwrap_or_else(super::types::default_step_timeout_ms);
             Ok(Action::WaitForEvent {
                 event,
                 timeout: Duration::from_millis(timeout_ms),

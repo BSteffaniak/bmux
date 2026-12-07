@@ -11,7 +11,8 @@
 //! config; the sandbox server does too, so a backend library also serves the
 //! server's provider calls and must deactivate cleanly when the server stops.
 //! The same playbooks run bundled in `playbook_integration.rs`.
-#![cfg(unix)]
+// Runs playbooks, which need the bundled playbook plugin.
+#![cfg(all(unix, feature = "bundled-plugin-playbook"))]
 #[path = "support/packaging.rs"]
 mod packaging;
 #[allow(dead_code)] // Reuse isolated paths and binary selection only.
@@ -93,7 +94,7 @@ fn run_with_dylibs(fixture: &str, dylibs: &[Dylib]) -> (serde_json::Value, bool)
     )
     .expect("write playbook");
 
-    let output = Command::new(support::bmux_binary())
+    let output = support::hang_guard_playbook_budgets(&mut Command::new(support::bmux_binary()))
         .args(["playbook", "run", "--json"])
         .arg(&playbook)
         .current_dir(workspace_root())
