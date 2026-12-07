@@ -696,7 +696,10 @@ mod tests {
                 }
             }
             if lost_ack {
-                tokio::time::sleep(Duration::from_secs(4)).await;
+                // Hold the socket open, never acknowledging, until the test
+                // aborts this worker: the relay's own acknowledgment deadline
+                // must be what ends the wait, however late it starts.
+                std::future::pending::<()>().await;
             }
         });
         let client = Client::builder().build().unwrap();

@@ -10,6 +10,7 @@ use bmux_broadcast_plugin_api::{
     broadcast_control_v1, broadcast_diagnostics_v1, broadcast_output_v1, broadcast_turnkey_v1,
 };
 use bmux_plugin_test::{TestHost, both_modes};
+use bmux_test_support::wait::HANG_GUARD;
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -68,9 +69,7 @@ impl Relay {
                     Err(error) => panic!("{error}"),
                 };
                 stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
+                stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
                 let (head, body, mut stream) = read_request(stream);
                 let target = head
                     .lines()
@@ -130,7 +129,7 @@ impl Relay {
         loop {
             let (event, payload) = self
                 .events
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(HANG_GUARD)
                 .unwrap_or_else(|_| panic!("relay saw no {route}"));
             if event == route {
                 return payload;
@@ -253,13 +252,14 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
-    for _ in 0..200 {
-        if check().await {
-            return;
-        }
+    let deadline = std::time::Instant::now() + HANG_GUARD;
+    while !check().await {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "hung waiting for {what}"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("timed out waiting for {what}");
 }
 
 #[cfg(unix)]

@@ -272,7 +272,10 @@ async fn failed_source_switch_keeps_explicit_target_and_requires_full_refresh() 
             .unwrap();
         // Unavailable-source pausing may already be retrying when recovery is admitted.
         loop {
-            let (event, _) = server.events.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (event, _) = server
+                .events
+                .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+                .unwrap();
             if event == "resume" {
                 break;
             }

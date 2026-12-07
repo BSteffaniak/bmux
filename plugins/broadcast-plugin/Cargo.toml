@@ -53,6 +53,7 @@ webpki-roots = { workspace = true }
 [dev-dependencies]
 bmux_plugin_runtime = { workspace = true }
 bmux_plugin_test = { workspace = true }
+bmux_test_support = { workspace = true }
 tokio = { workspace = true, features = [
     "io-util",
     "macros",
