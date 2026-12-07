@@ -565,6 +565,106 @@ fn gate6_pair_alpn_is_refused_without_a_pairing_session() {
     assert!(host.is_running());
 }
 
+/// Opening a pairing session cancels the one before it. The replaced session's owner
+/// giving up (here with Ctrl-C) must not stop the host accepting pairing connections
+/// for its replacement.
+#[test]
+fn gate6_a_replacement_pairing_session_still_accepts_its_device() {
+    let host = Host::start(
+        "pair-replace",
+        RemoteSettings::loopback_host(reserve_udp_port()),
+    );
+    let client = Client::new("pair-replace-c", &RemoteSettings::default());
+    let mut first = host.terminal(
+        "host-pair-first",
+        &["remote", "pair", "--role", "full", "--name", "laptop"],
+    );
+    first.expect("Pairing link: bmux-pair:", STEP);
+    let mut second = host.terminal(
+        "host-pair-second",
+        &["remote", "pair", "--role", "full", "--name", "laptop"],
+    );
+    let link = second.expect("Pairing link: (bmux-pair:[^ \\t\\r\\n\\x1b]+)", STEP)[1].clone();
+    first.send(b"\x03");
+    assert!(
+        first.wait_exit(STEP).is_some(),
+        "the replaced `remote pair` keeps waiting after Ctrl-C"
+    );
+    let mut connecting = client.terminal(
+        "client-pair",
+        &[
+            "connect",
+            "--pair",
+            "--name",
+            "desk",
+            "--device-name",
+            "laptop",
+        ],
+    );
+    connecting.expect("Pairing link \\(input hidden\\): ", STEP);
+    connecting.send(format!("{link}\r").as_bytes());
+    second.expect(
+        &format!(
+            "Compare this phrase on the other device: {}",
+            harness::PHRASE
+        ),
+        STEP,
+    );
+    second.expect("\\[y/N\\]", STEP);
+    second.send(b"y\r");
+    connecting.expect("Paired\\. Saved host: desk", STEP);
+}
+
+/// The host's approval must reach a device whose path stalls while the owner decides:
+/// the host waits for the device to receive the outcome before closing the pairing
+/// connection, rather than a fixed moment, which a slow or lossy path (a phone on
+/// cellular, an emulator's NAT) outlasts.
+#[test]
+fn gate6_an_approval_reaches_a_device_across_a_stalled_path() {
+    // As in gate4: the host binds IPv4 only and the client IPv6 only, so the proxy is
+    // the only path.
+    let host_port = reserve_udp_port();
+    let proxy = UdpProxy::start(
+        SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+        SocketAddr::from(([127, 0, 0, 1], host_port)),
+    );
+    let mut settings = RemoteSettings::loopback_host(host_port);
+    settings.external_addrs = vec![proxy.addr()];
+    let host = Host::start("pair-stall-h", settings);
+    let client = Client::new(
+        "pair-stall-c",
+        &RemoteSettings {
+            bind_addr: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))),
+            ..RemoteSettings::default()
+        },
+    );
+    let mut owner = host.terminal(
+        "host-pair",
+        &["remote", "pair", "--role", "full", "--name", "phone"],
+    );
+    let link = owner.expect("Pairing link: (bmux-pair:[^ \\t\\r\\n\\x1b]+)", STEP)[1].clone();
+    let mut connecting = client.terminal(
+        "client-pair",
+        &[
+            "connect",
+            "--pair",
+            "--name",
+            "desk",
+            "--device-name",
+            "phone",
+        ],
+    );
+    connecting.expect("Pairing link \\(input hidden\\): ", STEP);
+    connecting.send(format!("{link}\r").as_bytes());
+    owner.expect("\\[y/N\\]", STEP);
+    // The path goes dark across the approval, for longer than the host once waited.
+    proxy.blackhole(true);
+    owner.send(b"y\r");
+    std::thread::sleep(Duration::from_secs(3));
+    proxy.blackhole(false);
+    connecting.expect("Paired\\. Saved host: desk", STEP);
+}
+
 #[test]
 fn gate6_malformed_pairing_frames_are_bounded_and_refused() {
     let (mut host, addr) = hosting("preauth-m");

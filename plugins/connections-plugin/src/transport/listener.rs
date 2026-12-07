@@ -747,6 +747,7 @@ async fn serve_pairing(connection: &quic::Connection, context: &ListenerContext)
         Err(reason) => {
             protocol::write_frame(&mut send, &HostMessage::Refused { reason }).await?;
             let _ = send.finish();
+            let _ = rt::time::timeout(OUTCOME_DELIVERY, send.stopped()).await;
             return Ok(());
         }
     };
@@ -787,10 +788,16 @@ async fn serve_pairing(connection: &quic::Connection, context: &ListenerContext)
     };
     protocol::write_frame(&mut send, &message).await?;
     let _ = send.finish();
-    // Let the device read the outcome before the connection closes.
+    // The caller closes the connection when this returns, which discards anything the
+    // device has not acknowledged: wait until it has the outcome (a lossy or slow path
+    // can take seconds), then briefly for it to close first.
+    let _ = rt::time::timeout(OUTCOME_DELIVERY, send.stopped()).await;
     let _ = rt::time::timeout(Duration::from_secs(2), connection.closed()).await;
     Ok(())
 }
+
+/// How long the host waits for a device to receive the pairing outcome.
+const OUTCOME_DELIVERY: Duration = Duration::from_secs(15);
 
 #[cfg(test)]
 mod tests {

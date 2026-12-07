@@ -560,10 +560,16 @@ impl Host {
         }
     }
 
+    /// Accept pairing connections exactly while a session is open. A session that
+    /// ends because a newer one replaced it must not close pairing for the newer one.
+    fn sync_pairing(&self) {
+        self.set_pairing(self.sessions.is_open());
+    }
+
     pub async fn next_pairing_event(&self, session_id: &str, timeout: Duration) -> Result<Event> {
         let event = self.sessions.next_event(session_id, timeout).await?;
         if matches!(event, Event::Ended { .. }) {
-            self.set_pairing(false);
+            self.sync_pairing();
         }
         Ok(event)
     }
@@ -611,7 +617,7 @@ impl Host {
                 });
                 // The secret is single-use.
                 self.sessions.end(session_id, Refusal::Expired);
-                self.set_pairing(false);
+                self.sync_pairing();
                 Ok(Some(device))
             }
             Err(error) => {
@@ -623,7 +629,7 @@ impl Host {
 
     pub fn end_pairing(&self, session_id: &str) {
         self.sessions.close(session_id);
-        self.set_pairing(false);
+        self.sync_pairing();
     }
 }
 
