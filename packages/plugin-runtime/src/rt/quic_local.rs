@@ -10,7 +10,7 @@ use super::quic_wire::{
     BindConfig, CloseReason, ConnectError, ConnectStage, IncomingAddr, PathInfo, RelayInfo,
     RelayMode, TransportLimits, WireAddr,
 };
-use std::io;
+use std::{io, ops::Deref};
 use switchy_p2p::iroh::{IrohConfig, IrohConnection, IrohEndpoint, IrohIncoming};
 use switchy_p2p::{
     AddrHint, Connection as _, Endpoint as _, EndpointConfig, Incoming as _, PeerAddr, PeerId,
@@ -108,11 +108,51 @@ fn iroh_config(config: &BindConfig) -> IrohConfig {
     out
 }
 
+/// A bound endpoint and the limits it was bound with, which its dials with
+/// default limits keep (as iroh's endpoint-wide transport config always did).
+#[derive(Clone)]
+pub(crate) struct LocalEndpoint {
+    endpoint: IrohEndpoint,
+    transport: TransportLimits,
+}
+
+impl Deref for LocalEndpoint {
+    type Target = IrohEndpoint;
+
+    fn deref(&self) -> &IrohEndpoint {
+        &self.endpoint
+    }
+}
+
 /// Bind an endpoint as `config` says; with [`RelayMode::Fallback`] its
 /// fallback relays join once its own fail it (`switchy_p2p` watches them).
-pub(crate) async fn bind(config: &BindConfig) -> io::Result<IrohEndpoint> {
+pub(crate) async fn bind(config: &BindConfig) -> io::Result<LocalEndpoint> {
     check(config)?;
-    IrohEndpoint::bind(&iroh_config(config)).await
+    Ok(LocalEndpoint {
+        endpoint: IrohEndpoint::bind(&iroh_config(config)).await?,
+        transport: config.transport,
+    })
+}
+
+/// The limits a dial asking for `dial` runs with on an endpoint bound with
+/// `bound`: default limits keep the bound ones, any others replace them
+/// whole.
+fn dial_limits(bound: &TransportLimits, dial: &TransportLimits) -> TransportLimits {
+    if *dial == TransportLimits::default() {
+        *bound
+    } else {
+        *dial
+    }
+}
+
+/// Accept exactly `alpns` from now on. A closed endpoint has nothing to
+/// accept, so replacing its ALPNs is not an error (even when it closes
+/// while they are replaced).
+pub(crate) fn set_alpns(endpoint: &IrohEndpoint, alpns: Vec<Vec<u8>>) -> io::Result<()> {
+    match endpoint.set_protocols(alpns) {
+        Err(error) if error.kind() == io::ErrorKind::NotConnected => Ok(()),
+        other => other,
+    }
 }
 
 /// The plug-rt key of a `switchy_p2p` peer.
@@ -185,15 +225,17 @@ pub(crate) fn incoming_addr(incoming: &IrohIncoming) -> IncomingAddr {
     }
 }
 
-/// Dial `addr` on `alpn` from `endpoint` and complete the handshake.
+/// Dial `addr` on `alpn` from `endpoint` and complete the handshake, with
+/// `transport` or, when it is the default, the endpoint's bound limits.
 pub(crate) async fn connect(
-    endpoint: &IrohEndpoint,
+    endpoint: &LocalEndpoint,
     addr: &WireAddr,
     alpn: &[u8],
     transport: &TransportLimits,
 ) -> Result<IrohConnection, ConnectError> {
+    let transport = dial_limits(&endpoint.transport, transport);
     endpoint
-        .connect(&peer_addr(addr)?, alpn, &limits(transport))
+        .connect(&peer_addr(addr)?, alpn, &limits(&transport))
         .await
         .map_err(connect_error)
 }
@@ -227,5 +269,30 @@ pub(crate) fn stream_error(error: io::Error) -> io::Error {
         error
     } else {
         io::Error::new(kind, stream.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_default_dial_keeps_the_bound_limits_and_others_replace_them() {
+        let bound = TransportLimits {
+            max_concurrent_bidi_streams: Some(33),
+            receive_window: Some(8 << 20),
+            ..TransportLimits::default()
+        };
+        assert_eq!(dial_limits(&bound, &TransportLimits::default()), bound);
+        let dial = TransportLimits {
+            max_idle_timeout: Some(Duration::from_secs(5)),
+            ..TransportLimits::default()
+        };
+        assert_eq!(dial_limits(&bound, &dial), dial);
+        assert_eq!(
+            dial_limits(&TransportLimits::default(), &TransportLimits::default()),
+            TransportLimits::default()
+        );
     }
 }

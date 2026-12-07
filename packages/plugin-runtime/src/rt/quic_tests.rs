@@ -222,6 +222,51 @@ async fn contract(server: Endpoint, client: Endpoint) {
     client.close().await;
     assert!(within(client.accept()).await.unwrap().is_none(), "closed");
     server.close().await;
+    // A closed endpoint has nothing to accept: replacing its ALPNs is not
+    // an error.
+    server.set_alpns(vec![ALPN.to_vec()]).unwrap();
+}
+
+/// A dial with default limits keeps the limits `client` was bound with
+/// (one bidirectional stream from its peer at a time); `server` is bound
+/// with defaults.
+async fn dial_keeps_bound_limits(server: Endpoint, client: Endpoint) {
+    let accepting = {
+        let server = server.clone();
+        switchy_async::task::spawn(async move {
+            server
+                .accept()
+                .await
+                .unwrap()
+                .unwrap()
+                .accept()
+                .await
+                .unwrap()
+        })
+    };
+    let connection = within(client.connect(&dial_addr(&server), ALPN, TransportLimits::default()))
+        .await
+        .unwrap();
+    let accepted = within(accepting).await.unwrap();
+    let (mut first, _first_recv) = within(accepted.open_bi()).await.unwrap();
+    first.write_all(b"1").await.unwrap();
+    let (_, mut first_peer) = within(connection.accept_bi()).await.unwrap();
+    let mut one = [0; 1];
+    within(first_peer.read_exact(&mut one)).await.unwrap();
+    assert!(
+        switchy_async::time::timeout(Duration::from_millis(300), accepted.open_bi())
+            .await
+            .is_err(),
+        "the client's bound limit of one stream holds for its default dial"
+    );
+    connection.close(0, b"done");
+    client.close().await;
+    server.close().await;
+}
+
+fn one_stream(mut config: EndpointConfig) -> EndpointConfig {
+    config.transport.max_concurrent_bidi_streams = Some(1);
+    config
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
@@ -246,6 +291,16 @@ async fn bundled_quic_contract_and_grants() {
         })
         .await;
     contract(server, client).await;
+
+    let (server, client) = tasks
+        .scoped(async {
+            (
+                Endpoint::bind(&config(&[ALPN])).await.unwrap(),
+                Endpoint::bind(&one_stream(config(&[]))).await.unwrap(),
+            )
+        })
+        .await;
+    dial_keeps_bound_limits(server, client).await;
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
@@ -275,6 +330,9 @@ async fn dynamic_quic_contract_grants_and_teardown() {
     let server = route.quic_bind(&config(&[ALPN])).await.unwrap();
     let dialer = route.quic_bind(&config(&[])).await.unwrap();
     contract(server, dialer).await;
+    let server = route.quic_bind(&config(&[ALPN])).await.unwrap();
+    let dialer = route.quic_bind(&one_stream(config(&[]))).await.unwrap();
+    dial_keeps_bound_limits(server, dialer).await;
     // Every settled operation released its object; only what the test still
     // holds (nothing) or what closed with it remains until the scope ends.
     host.unbind_scope(51);

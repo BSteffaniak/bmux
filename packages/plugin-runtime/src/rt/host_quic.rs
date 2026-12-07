@@ -7,22 +7,20 @@
 //! `open` enters. An endpoint's secret key lives only inside its iroh
 //! endpoint, which drops it when the object is closed.
 use super::super::quic_local::{
-    accept, bind, check, checked_code, close_reason, connect, incoming_addr, paths, relay_info,
-    stopped_outcome, wire_addr,
+    LocalEndpoint, accept, bind, check, checked_code, close_reason, connect, incoming_addr, paths,
+    relay_info, set_alpns, stopped_outcome, wire_addr,
 };
 use super::super::quic_wire::{IncomingAddr, QuicInfo};
 use super::{Object, OpenRequest, Opening, PlugRtHost, State, Stream, lock, settled};
 use std::io;
-use switchy_p2p::iroh::{
-    IrohConnection, IrohEndpoint, IrohIncoming, IrohRecvStream, IrohSendStream,
-};
+use switchy_p2p::iroh::{IrohConnection, IrohIncoming, IrohRecvStream, IrohSendStream};
 use switchy_p2p::{
     Connection as _, Endpoint as _, Incoming as _, RecvStream as _, SendStream as _,
 };
 
 /// One QUIC object.
 pub(super) enum QuicObject {
-    Endpoint(IrohEndpoint),
+    Endpoint(LocalEndpoint),
     /// Taken by the accept, refuse or ignore that consumes it.
     Incoming(Option<Box<IrohIncoming>>),
     Connection(IrohConnection),
@@ -93,7 +91,7 @@ impl PlugRtHost {
         }
     }
 
-    fn quic_endpoint(&self, scope: u64, id: u64) -> io::Result<IrohEndpoint> {
+    fn quic_endpoint(&self, scope: u64, id: u64) -> io::Result<LocalEndpoint> {
         self.with_quic(scope, id, |object| match object {
             QuicObject::Endpoint(endpoint) => Ok(endpoint.clone()),
             _ => Err(io::Error::new(
@@ -214,11 +212,7 @@ impl PlugRtHost {
             }
             OpenRequest::QuicSetAlpns { endpoint, alpns } => {
                 let endpoint = self.quic_endpoint(scope, endpoint)?;
-                // A closed endpoint has nothing to accept: as before,
-                // replacing its ALPNs is not an error.
-                if !endpoint.is_closed() {
-                    endpoint.set_protocols(alpns)?;
-                }
+                set_alpns(&endpoint, alpns)?;
                 quic(settled(&()))
             }
             OpenRequest::QuicOnline { endpoint } => {

@@ -43,7 +43,7 @@ use super::quic_local;
 #[cfg(bmux_quic_local)]
 use switchy_p2p::{
     Connection as _, Endpoint as _, Incoming as _, RecvStream as _, SendStream as _,
-    iroh::{IrohConnection, IrohEndpoint, IrohIncoming, IrohRecvStream, IrohSendStream},
+    iroh::{IrohConnection, IrohIncoming, IrohRecvStream, IrohSendStream},
 };
 
 /// What to bind.
@@ -58,7 +58,8 @@ pub struct EndpointConfig {
     pub bind_addr: Option<SocketAddr>,
     /// Addresses to advertise besides the bound ones.
     pub external_addrs: Vec<SocketAddr>,
-    /// Limits for connections this endpoint accepts.
+    /// Limits for connections this endpoint accepts, and for the ones it
+    /// dials with default limits.
     pub transport: TransportLimits,
 }
 impl fmt::Debug for EndpointConfig {
@@ -224,7 +225,7 @@ fn connection_outcome(
 #[derive(Clone)]
 enum EndpointInner {
     #[cfg(bmux_quic_local)]
-    Local(IrohEndpoint, PublicKey),
+    Local(quic_local::LocalEndpoint, PublicKey),
     Remote(Arc<Remote>, PublicKey),
 }
 
@@ -307,7 +308,6 @@ impl Endpoint {
     pub fn id(&self) -> PublicKey {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            #[cfg(bmux_quic_local)]
             EndpointInner::Local(_, id) => *id,
             EndpointInner::Remote(_, id) => *id,
         }
@@ -369,14 +369,7 @@ impl Endpoint {
     pub fn set_alpns(&self, alpns: Vec<Vec<u8>>) -> io::Result<()> {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            EndpointInner::Local(endpoint, _) => {
-                // A closed endpoint has nothing to accept: as before,
-                // replacing its ALPNs is not an error.
-                if endpoint.is_closed() {
-                    return Ok(());
-                }
-                endpoint.set_protocols(alpns)
-            }
+            EndpointInner::Local(endpoint, _) => quic_local::set_alpns(endpoint, alpns),
             EndpointInner::Remote(remote, _) => settle_now(
                 remote.route,
                 &OpenRequest::QuicSetAlpns {
@@ -423,7 +416,9 @@ impl Endpoint {
     }
 
     /// Dial `addr` on `alpn` and complete the handshake, which proves the
-    /// peer holds `addr`'s key.
+    /// peer holds `addr`'s key. Default `transport` limits keep the ones the
+    /// endpoint was bound with ([`EndpointConfig::transport`]); any others
+    /// replace them whole.
     ///
     /// # Errors
     /// The dial or the handshake failed (see [`ConnectError::stage`]).
