@@ -85,17 +85,9 @@ async fn clients_contract_bundled() {
     contract(Mode::Bundled).await.unwrap();
 }
 
-/// Until the server stops reading this plugin's state in process, a dynamic
-/// library of it is refused rather than loaded with state the server cannot
-/// see.
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_dynamic_library_is_refused_as_bundled_only() {
-    let refused = TestHost::new(Mode::Dylib)
-        .load(bmux_clients_plugin::plugin_crate())
-        .await
-        .err()
-        .expect("a bundled-only plugin is refused as a dynamic library");
-    assert!(refused.message.contains("bundled-only"), "{refused:?}");
+async fn clients_contract_dylib() {
+    contract(Mode::Dylib).await.unwrap();
 }
 
 // ── Selection reconciliation ─────────────────────────────────────────
@@ -415,6 +407,20 @@ async fn selection_changes_reach_contexts_and_sessions_bundled() {
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn detach_and_reattach_within_one_connection_bundled() {
     reconciliation::detach_and_reattach_within_one_connection(Mode::Bundled)
+        .await
+        .unwrap();
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn selection_changes_reach_contexts_and_sessions_dylib() {
+    reconciliation::selection_changes_reach_contexts_and_sessions(Mode::Dylib)
+        .await
+        .unwrap();
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detach_and_reattach_within_one_connection_dylib() {
+    reconciliation::detach_and_reattach_within_one_connection(Mode::Dylib)
         .await
         .unwrap();
 }

@@ -3194,7 +3194,7 @@ fn load_command_plugin(
 ) -> Result<Rc<ProductionPlugin>> {
     if cli_command.is_some() {
         let definitions = standalone_provider_definitions(state)?;
-        Ok(Rc::new(load_plugin_with_definitions(
+        let loaded = load_plugin_with_definitions(
             plugin,
             &plugin_host_metadata(),
             &state.available_capability_providers,
@@ -3202,7 +3202,9 @@ fn load_command_plugin(
             &definitions,
             state,
             cli_command,
-        )?))
+        )?;
+        bind_standalone_ports(state, &loaded)?;
+        Ok(Rc::new(loaded))
     } else {
         load_cached_plugin(plugin, state)
     }
@@ -3253,6 +3255,7 @@ pub(in crate::runtime) fn with_activated_local_plugin<T>(
         None,
     )
     .with_context(|| format!("failed loading plugin '{plugin_id}'"))?;
+    bind_standalone_ports(&state, &loaded)?;
     let context = plugin_command_context(
         &state.config,
         &state.paths,
@@ -3358,14 +3361,14 @@ fn local_server_preflight() -> std::result::Result<(), bmux_plugin_sdk::PluginCo
         .map_err(|e| bmux_plugin_sdk::PluginCommandError::failed(format!("{e:#}")))
 }
 
+/// The terminal this invocation offers the sessions plugin's terminal
+/// commands, bundled or dynamic.
 #[cfg(feature = "bundled-plugin-sessions")]
-fn sessions_definition(
-    state: &RuntimeCommandState,
-) -> bmux_plugin_sdk::definition::PluginDefinition {
+fn sessions_terminal(state: &RuntimeCommandState) -> Arc<bmux_plugin::ActivationBinder> {
     let target = state.connection_target.clone();
     let attach_target = target.clone();
     let detach_target = target.clone();
-    bmux_sessions_plugin::standalone::definition(bmux_sessions_plugin::standalone::TerminalClient {
+    bmux_sessions_plugin::standalone::binder(bmux_sessions_plugin::standalone::TerminalClient {
         drive: |future| block_on_command(future),
         connect_if_running: Arc::new(move |name| {
             let ctx = crate::connection::ConnectionContext::new(target.as_deref());
@@ -3410,6 +3413,18 @@ fn connections_definition(
     })
 }
 
+/// Offer `loaded` the host ports of this standalone invocation, in either
+/// packaging mode: the sessions plugin's terminal commands run on this
+/// process's terminal.
+fn bind_standalone_ports(state: &RuntimeCommandState, loaded: &ProductionPlugin) -> Result<()> {
+    #[cfg(feature = "bundled-plugin-sessions")]
+    if loaded.declaration.id.as_str() == "bmux.sessions" {
+        loaded.bind_activation_binder(sessions_terminal(state))?;
+    }
+    let _ = (state, loaded);
+    Ok(())
+}
+
 /// Definitions for one-command instances (CLI command-local or server-side
 /// command bridging), which never own server-lifetime runtime work.
 #[cfg_attr(
@@ -3431,8 +3446,6 @@ fn standalone_provider_definitions(
 ) -> Result<BTreeMap<String, bmux_plugin_sdk::definition::PluginDefinition>> {
     #[allow(unused_mut)] // Every entry is feature-gated.
     let mut definitions = BTreeMap::new();
-    #[cfg(feature = "bundled-plugin-sessions")]
-    definitions.insert("bmux.sessions".into(), sessions_definition(state));
     #[cfg(feature = "bundled-plugin-snapshot")]
     definitions.insert(
         "bmux.snapshot".into(),
@@ -3500,6 +3513,7 @@ fn load_cached_plugin(
             None,
         )
         .with_context(|| format!("failed loading enabled plugin '{plugin_id}'"))?;
+        bind_standalone_ports(state, &loaded)?;
         let loaded = Rc::new(loaded);
         slot.borrow_mut().insert(plugin_id, Rc::clone(&loaded));
         Ok(loaded)

@@ -29,6 +29,8 @@ serde_json                   = { workspace = true }
 switchy_uuid                 = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+bmux_plugin_test = { workspace = true }
+bmux_test_support = { workspace = true }
 switchy_async = { workspace = true, features = [
     "io",
     "macros",

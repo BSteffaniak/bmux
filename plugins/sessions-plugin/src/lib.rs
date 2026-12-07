@@ -23,19 +23,20 @@ pub mod declaration {
     }
 }
 
-// `SessionManager` is owned and constructed by this plugin. Other
-// plugins and the server reach it through the domain-agnostic
-// `bmux_session_state::SessionManagerHandle` trait object registered
-// into the plugin state registry during `activate`.
+// `SessionManager` is owned and constructed by this plugin, held by its
+// activated instance; other plugins reach it only through the typed
+// services below.
 mod cli;
 mod kill;
 pub mod session_manager;
 pub mod standalone;
 pub use session_manager::SessionManager;
 
-use bmux_plugin::{EventBus, PluginStateRegistry};
+use bmux_plugin::EventBus;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connections;
+use bmux_plugin_sdk::host_points::extension_points::lifecycle_v1 as lifecycle;
+use bmux_plugin_sdk::host_points::host_lifecycle_types::ShutdownPhase;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{
     PluginEventKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
@@ -44,9 +45,7 @@ use bmux_plugin_sdk::{
 use bmux_session_models::{
     ClientId, Session, SessionId, SessionInfo, SessionSelector as PrimitiveSessionSelector,
 };
-use bmux_session_state::{
-    SessionManagerHandle, SessionManagerReader, SessionManagerSnapshot, SessionManagerWriter,
-};
+use bmux_session_state::{SessionManagerReader, SessionManagerSnapshot, SessionManagerWriter};
 use bmux_sessions_plugin_api::sessions_commands::{
     self, KillSessionError, NewSessionError, ReconcileError, RenameSessionError,
     SelectSessionError, SessionAck,
@@ -59,19 +58,14 @@ use bmux_sessions_plugin_api::{sessions_program_v1, sessions_records_v1, session
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
 const COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY: &str = "bmux.contexts.selected_context_id";
 
 /// Adapter wrapping the plugin's `Arc<RwLock<SessionManager>>` and
 /// implementing the domain-agnostic [`SessionManagerReader`] +
-/// [`SessionManagerWriter`] traits from `bmux_session_state`.
-///
-/// Registered as a [`SessionManagerHandle`] in the plugin state
-/// registry alongside the concrete `Arc<RwLock<SessionManager>>` so
-/// consumers can reach session-manager state through the trait
-/// surface without naming the concrete plugin-owned type.
+/// [`SessionManagerWriter`] traits from `bmux_session_state`, through
+/// which the snapshot participant saves and restores it.
 struct SessionManagerAdapter {
     inner: Arc<RwLock<SessionManager>>,
 }
@@ -252,23 +246,6 @@ fn primitive_selector(selector: &StateSessionSelector) -> Option<PrimitiveSessio
         .map(|name| PrimitiveSessionSelector::ByName(name.clone()))
 }
 
-struct SessionsShutdown(Arc<dyn SessionManagerWriter>);
-impl bmux_plugin_runtime::shutdown::ShutdownParticipant for SessionsShutdown {
-    fn id(&self) -> &'static str {
-        "bmux.sessions"
-    }
-    fn phase(&self) -> bmux_plugin_runtime::shutdown::ShutdownPhase {
-        bmux_plugin_runtime::shutdown::ShutdownPhase::Clear
-    }
-    fn shutdown(&self) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>> {
-        let writer = Arc::clone(&self.0);
-        Box::pin(async move {
-            writer.restore_snapshot(SessionManagerSnapshot::default());
-            Ok(())
-        })
-    }
-}
-
 /// This activation's session event publisher. Without a host-supplied bus
 /// (for example a dynamic artifact) events are dropped, never routed to a
 /// process-wide bus.
@@ -283,25 +260,15 @@ impl SessionEvents {
     }
 }
 
+#[derive(Default)]
 pub struct SessionsPlugin {
-    terminal: Option<standalone::TerminalClient>,
+    /// The invoking CLI's terminal, when this activation runs its commands.
+    terminal: RwLock<Option<bmux_plugin::host_ports::Route<standalone::TerminalClient>>>,
     events: RwLock<SessionEvents>,
-    /// This activation's view of the host state registry; an empty private
-    /// registry until activation supplies one.
-    states: RwLock<Arc<PluginStateRegistry>>,
+    /// This activation's session records; none until activation.
+    manager: RwLock<Option<Arc<RwLock<SessionManager>>>>,
     /// The session manager's snapshot participant.
     snapshot: bmux_snapshot_runtime::OwnParticipants,
-}
-
-impl Default for SessionsPlugin {
-    fn default() -> Self {
-        Self {
-            terminal: None,
-            events: RwLock::new(SessionEvents::default()),
-            states: RwLock::new(Arc::new(PluginStateRegistry::new())),
-            snapshot: bmux_snapshot_runtime::OwnParticipants::new(),
-        }
-    }
 }
 
 impl Plugin for SessionsPlugin {
@@ -323,10 +290,16 @@ impl Plugin for SessionsPlugin {
                 connected: false,
                 disconnected: true,
                 attachments: false,
+            })
+            // The host clears the session records once resources are
+            // released, in either packaging mode.
+            .extend::<lifecycle::Point>(lifecycle::Data {
+                startup: false,
+                shutdown: Some(ShutdownPhase::Clear),
             });
     }
 
-    // Activation only registers state and channels; nothing to await.
+    // Activation only creates state and channels; nothing to await.
     fn activate(&self, cx: &mut Activation) -> impl Future<Output = author::Result<()>> + Send {
         std::future::ready(self.activate_with(&cx.native_with_capabilities()))
     }
@@ -346,7 +319,7 @@ impl connections::Behavior for SessionsPlugin {
     }
 
     async fn disconnected(&self, _cx: &Call, client: ::switchy_uuid::Uuid) -> author::Result<()> {
-        let Some(state) = self.states().get::<SessionManager>() else {
+        let Some(state) = self.manager() else {
             return Ok(());
         };
         state
@@ -358,6 +331,30 @@ impl connections::Behavior for SessionsPlugin {
 
     async fn attached(&self, _cx: &Call, _client: ::switchy_uuid::Uuid) -> author::Result<bool> {
         Ok(false)
+    }
+}
+
+// The behaviors are async by signature; clearing the records is a
+// synchronous state change.
+#[allow(clippy::unused_async_trait_impl)]
+impl lifecycle::Behavior for SessionsPlugin {
+    async fn startup(&self, _cx: &Call) -> author::Result<()> {
+        Ok(())
+    }
+
+    /// Forget every session in the clear phase, after the runtimes that
+    /// served them released their resources.
+    async fn shutdown(&self, _cx: &Call, phase: ShutdownPhase) -> author::Result<()> {
+        if phase != ShutdownPhase::Clear {
+            return Ok(());
+        }
+        if let Some(state) = self.manager() {
+            *state
+                .write()
+                .map_err(|_| author::Error::failed("session manager lock poisoned"))? =
+                SessionManager::new();
+        }
+        Ok(())
     }
 }
 
@@ -376,53 +373,24 @@ impl SessionsPlugin {
             .unwrap_or_default()
     }
 
-    fn states(&self) -> Arc<PluginStateRegistry> {
-        self.states.read().map_or_else(
-            |_| Arc::new(PluginStateRegistry::new()),
-            |states| Arc::clone(&states),
-        )
+    fn manager(&self) -> Option<Arc<RwLock<SessionManager>>> {
+        self.manager.read().ok().and_then(|manager| manager.clone())
     }
 
-    /// Register this activation's session state, persistence participants
-    /// and event channel.
-    ///
-    /// # Panics
-    /// Panics if the freshly created session-manager lock is poisoned.
+    /// Create this activation's session state, persistence participant and
+    /// event channel.
     fn activate_with(
         &self,
         context: &NativeLifecycleContext,
     ) -> std::result::Result<(), PluginCommandError> {
         *write(&self.events)? = SessionEvents(bmux_plugin::activation_event_bus(context));
-        *write(&self.states)? = bmux_plugin::activation_state_registry(context);
-        let registry = self.states();
+        *write(&self.terminal)? = standalone::take(&context.capabilities);
         let state: Arc<RwLock<SessionManager>> = Arc::new(RwLock::new(SessionManager::new()));
-        registry.register::<SessionManager>(&state);
-
-        // Register the trait-object handle so consumers can reach
-        // session-manager state through the domain-agnostic reader/writer
-        // surface without naming the concrete plugin-owned type.
-        let adapter = SessionManagerAdapter {
-            inner: Arc::clone(&state),
-        };
-        let handle = Arc::new(RwLock::new(SessionManagerHandle::new(adapter)));
-        registry.register::<SessionManagerHandle>(&handle);
-
-        // Register this plugin as a persistence participant so the
-        // snapshot-orchestration plugin can drive save/restore over
-        // session-manager state on its schedule.
-        let writer_for_snapshot: Arc<dyn SessionManagerWriter> = {
-            let guard = handle
-                .read()
-                .expect("freshly-created SessionManagerHandle lock is poisoned");
-            Arc::clone(&guard.0)
-        };
-        let lifecycle =
-            registry.get_or_insert_with(bmux_plugin_runtime::shutdown::ShutdownRegistry::default);
-        lifecycle
-            .read()
-            .map_err(|_| PluginCommandError::failed("shutdown registry poisoned"))?
-            .register(Arc::new(SessionsShutdown(Arc::clone(&writer_for_snapshot))))
-            .map_err(PluginCommandError::failed)?;
+        *write(&self.manager)? = Some(Arc::clone(&state));
+        // The snapshot plugin drives save and restore over the records
+        // through this participant on its schedule.
+        let writer_for_snapshot: Arc<dyn SessionManagerWriter> =
+            Arc::new(SessionManagerAdapter { inner: state });
         let stateful = StatefulPluginHandle::new(SessionsStatefulPlugin {
             writer: writer_for_snapshot,
         });
@@ -435,17 +403,18 @@ impl SessionsPlugin {
     }
 
     /// Run a standalone terminal command (attach, detach, kill) on the
-    /// host's blocking pool: its body drives terminal I/O synchronously.
+    /// invoking CLI's terminal.
     async fn terminal_command(
         &self,
         name: &'static str,
         context: NativeCommandContext,
     ) -> author::Result<i32> {
-        let terminal = self.terminal.clone();
-        author::blocking(name, move || {
-            standalone::run_terminal_command(terminal.as_ref(), &context)
-        })
-        .await?
+        let terminal = self
+            .terminal
+            .read()
+            .ok()
+            .and_then(|terminal| terminal.clone());
+        standalone::run(terminal, name, context).await
     }
 }
 
@@ -529,7 +498,9 @@ impl sessions_state::v1::SessionsState for SessionsPlugin {
         &self,
         _cx: &Call,
     ) -> impl Future<Output = author::Result<Vec<SessionSummary>>> + Send {
-        std::future::ready(list_sessions_local(&self.states()).map_err(author::Error::failed))
+        std::future::ready(
+            list_sessions_local(self.manager().as_deref()).map_err(author::Error::failed),
+        )
     }
 
     fn get_session(
@@ -539,7 +510,7 @@ impl sessions_state::v1::SessionsState for SessionsPlugin {
     ) -> impl Future<Output = author::Result<Result<SessionSummary, SessionQueryError>>> + Send
     {
         std::future::ready(
-            get_session_local(&self.states(), &selector).map_err(author::Error::failed),
+            get_session_local(self.manager().as_deref(), &selector).map_err(author::Error::failed),
         )
     }
 }
@@ -559,7 +530,14 @@ impl sessions_commands::v1::SessionsCommands for SessionsPlugin {
         selector: StateSessionSelector,
         force_local: bool,
     ) -> author::Result<Result<SessionAck, KillSessionError>> {
-        Ok(kill_session_via_ipc(&self.events(), &self.states(), cx, &selector, force_local).await)
+        Ok(kill_session_via_ipc(
+            &self.events(),
+            self.manager().as_deref(),
+            cx,
+            &selector,
+            force_local,
+        )
+        .await)
     }
 
     async fn select_session(
@@ -578,7 +556,7 @@ impl sessions_commands::v1::SessionsCommands for SessionsPlugin {
     ) -> impl Future<Output = author::Result<Result<SessionAck, RenameSessionError>>> + Send {
         std::future::ready(Ok(rename_session_local(
             &self.events(),
-            &self.states(),
+            self.manager().as_deref(),
             &selector,
             &name,
         )))
@@ -592,7 +570,7 @@ impl sessions_commands::v1::SessionsCommands for SessionsPlugin {
         next: Option<::switchy_uuid::Uuid>,
     ) -> impl Future<Output = author::Result<Result<SessionAck, ReconcileError>>> + Send {
         std::future::ready(Ok(reconcile_client_membership_local(
-            &self.states(),
+            self.manager().as_deref(),
             client_id,
             previous,
             next,
@@ -669,8 +647,7 @@ impl SessionsPlugin {
             reason: reason.to_string(),
         };
         let state = self
-            .states()
-            .get::<SessionManager>()
+            .manager()
             .ok_or_else(|| failed("sessions plugin state not registered"))?;
         let mut manager = state
             .write()
@@ -681,8 +658,10 @@ impl SessionsPlugin {
 
 // ── State-local helpers ──────────────────────────────────────────────
 
-fn list_sessions_local(states: &PluginStateRegistry) -> Result<Vec<SessionSummary>, String> {
-    let Some(state) = states.get::<SessionManager>() else {
+fn list_sessions_local(
+    manager: Option<&RwLock<SessionManager>>,
+) -> Result<Vec<SessionSummary>, String> {
+    let Some(state) = manager else {
         return Err("sessions plugin state not registered".to_string());
     };
     let manager = state
@@ -696,7 +675,7 @@ fn list_sessions_local(states: &PluginStateRegistry) -> Result<Vec<SessionSummar
 }
 
 fn get_session_local(
-    states: &PluginStateRegistry,
+    manager: Option<&RwLock<SessionManager>>,
     selector: &StateSessionSelector,
 ) -> Result<Result<SessionSummary, SessionQueryError>, String> {
     let Some(session_selector) = primitive_selector(selector) else {
@@ -704,7 +683,7 @@ fn get_session_local(
             reason: "selector must specify either id or name".to_string(),
         }));
     };
-    let Some(state) = states.get::<SessionManager>() else {
+    let Some(state) = manager else {
         return Err("sessions plugin state not registered".to_string());
     };
     let manager = state
@@ -737,12 +716,12 @@ fn session_info_to_typed(info: bmux_session_models::SessionInfo) -> SessionSumma
 }
 
 fn reconcile_client_membership_local(
-    states: &PluginStateRegistry,
+    manager: Option<&RwLock<SessionManager>>,
     client_id: ::switchy_uuid::Uuid,
     previous: Option<::switchy_uuid::Uuid>,
     next: Option<::switchy_uuid::Uuid>,
 ) -> Result<SessionAck, ReconcileError> {
-    let Some(state) = states.get::<SessionManager>() else {
+    let Some(state) = manager else {
         return Err(ReconcileError::Failed {
             reason: "sessions plugin state not registered".to_string(),
         });
@@ -916,7 +895,7 @@ async fn new_session_via_ipc(
 
 async fn kill_session_via_ipc(
     events: &SessionEvents,
-    states: &PluginStateRegistry,
+    manager: Option<&RwLock<SessionManager>>,
     cx: &Call,
     selector: &StateSessionSelector,
     force_local: bool,
@@ -931,7 +910,7 @@ async fn kill_session_via_ipc(
             id: None,
             name: Some(name),
         } => {
-            let Some(state) = states.get::<SessionManager>() else {
+            let Some(state) = manager else {
                 return Err(KillSessionError::Failed {
                     reason: "sessions plugin state not registered".to_string(),
                 });
@@ -1005,7 +984,7 @@ fn validate_rename_name(name: &str) -> Result<String, String> {
 
 fn rename_session_local(
     events: &SessionEvents,
-    states: &PluginStateRegistry,
+    manager: Option<&RwLock<SessionManager>>,
     selector: &StateSessionSelector,
     name: &str,
 ) -> Result<SessionAck, RenameSessionError> {
@@ -1016,7 +995,7 @@ fn rename_session_local(
             reason: "selector must specify either id or name".to_string(),
         });
     };
-    let Some(state) = states.get::<SessionManager>() else {
+    let Some(state) = manager else {
         return Err(RenameSessionError::Failed {
             reason: "sessions plugin state not registered".to_string(),
         });
@@ -1111,15 +1090,9 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// Activate one instance with a view of `host` scoped to a fresh
-    /// activation, as the host binder does.
-    fn activated_instance(host: &Arc<PluginStateRegistry>) -> SessionsPlugin {
-        let scope = bmux_plugin_runtime::InstanceScope::new(
-            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(::switchy_uuid::Uuid::new_v4()),
-        )
-        .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
-        .expect("activation scope");
-        let mut context: NativeLifecycleContext = serde_json::from_value(serde_json::json!({
+    /// Activate one instance with no host handles.
+    fn activated_instance() -> SessionsPlugin {
+        let context: NativeLifecycleContext = serde_json::from_value(serde_json::json!({
             "plugin_id": "bmux.sessions",
             "host": {"product_name": "test", "product_version": "1",
                 "plugin_api_version": {"major": 1, "minor": 0},
@@ -1127,31 +1100,26 @@ mod tests {
             "connection": {"config_dir": "", "runtime_dir": "", "data_dir": "", "state_dir": ""}
         }))
         .expect("lifecycle context");
-        let capabilities = bmux_plugin_sdk::definition::ActivationCapabilities::default();
-        bmux_plugin::state_registry_activation_binder(Arc::clone(host))(&scope, &capabilities)
-            .expect("bind state registry");
-        context.capabilities = capabilities;
         let plugin = SessionsPlugin::default();
         plugin.activate_with(&context).expect("activate");
         plugin
     }
 
     fn session_names(plugin: &SessionsPlugin) -> Vec<Option<String>> {
-        list_sessions_local(&plugin.states())
-            .expect("session state registered by activation")
+        list_sessions_local(plugin.manager().as_deref())
+            .expect("session state created by activation")
             .into_iter()
             .map(|session| session.name)
             .collect()
     }
 
     #[test]
-    fn instances_in_different_hosts_share_no_session_state() {
-        let first = activated_instance(&Arc::new(PluginStateRegistry::new()));
-        let second = activated_instance(&Arc::new(PluginStateRegistry::new()));
+    fn instances_share_no_session_state() {
+        let first = activated_instance();
+        let second = activated_instance();
         first
-            .states()
-            .get::<SessionManager>()
-            .expect("first instance registered its manager")
+            .manager()
+            .expect("first instance created its manager")
             .write()
             .unwrap()
             .create_session(Some("first-only".into()))
@@ -1160,31 +1128,31 @@ mod tests {
         assert_eq!(session_names(&second), Vec::<Option<String>>::new());
     }
 
-    #[test]
-    fn retiring_an_instance_releases_its_registrations_but_not_communal_state() {
-        let host = Arc::new(PluginStateRegistry::new());
-        let instance = activated_instance(&host);
-        assert!(host.get::<SessionManager>().is_some());
-        drop(instance);
-        assert!(
-            host.get::<SessionManager>().is_none(),
-            "the instance's own registration is released with its activation view"
-        );
-        assert!(
-            host.get::<bmux_plugin_runtime::shutdown::ShutdownRegistry>()
-                .is_some(),
-            "communal host state created on first use outlives the instance"
-        );
+    #[switchy_async::test]
+    async fn the_clear_shutdown_phase_forgets_every_session() {
+        use lifecycle::Behavior;
+        let plugin = activated_instance();
+        plugin
+            .manager()
+            .unwrap()
+            .write()
+            .unwrap()
+            .create_session(Some("kept".into()))
+            .unwrap();
+        let cx = Call::detached();
+        plugin.shutdown(&cx, ShutdownPhase::Release).await.unwrap();
+        assert_eq!(session_names(&plugin), [Some("kept".to_string())]);
+        plugin.shutdown(&cx, ShutdownPhase::Clear).await.unwrap();
+        assert_eq!(session_names(&plugin), Vec::<Option<String>>::new());
     }
 
     #[switchy_async::test]
     async fn provided_state_round_trips_through_the_generated_providers() {
         use sessions_commands::v1::SessionsCommands;
         use sessions_state::v1::SessionsState;
-        let plugin = activated_instance(&Arc::new(PluginStateRegistry::new()));
+        let plugin = activated_instance();
         let created = plugin
-            .states()
-            .get::<SessionManager>()
+            .manager()
             .unwrap()
             .write()
             .unwrap()

@@ -24,9 +24,8 @@ pub use context_state::ContextState;
 
 use bmux_clients_plugin_api::clients_state;
 use bmux_context_state::{
-    ContextSelector as PrimitiveContextSelector, ContextStateHandle, ContextStateReader,
-    ContextStateSnapshot, ContextStateWriter, ContextSummary as PrimitiveContextSummary,
-    RuntimeContext,
+    ContextSelector as PrimitiveContextSelector, ContextStateReader, ContextStateSnapshot,
+    ContextStateWriter, ContextSummary as PrimitiveContextSummary, RuntimeContext,
 };
 use bmux_contexts_plugin_api::contexts_bindings_events_v1::{self, BindingsEvent};
 use bmux_contexts_plugin_api::contexts_commands::{
@@ -43,7 +42,7 @@ use bmux_contexts_plugin_api::{
     contexts_creation_order_v1, contexts_selection_record_v1, contexts_selection_state_v1,
     contexts_session_removal_v1, contexts_spawn_v1, contexts_visits_v1,
 };
-use bmux_plugin::{EventBus, PluginStateRegistry};
+use bmux_plugin::EventBus;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connections;
 use bmux_plugin_sdk::prelude::*;
@@ -69,10 +68,8 @@ const SELECTION_CLEARED: &str =
 /// implementing the domain-agnostic [`ContextStateReader`] +
 /// [`ContextStateWriter`] traits from `bmux_context_state`.
 ///
-/// Registered as a [`ContextStateHandle`] in the plugin state registry
-/// alongside the concrete `Arc<RwLock<ContextState>>` so consumers can
-/// read context-state through the trait surface without naming the
-/// concrete plugin-owned type.
+/// The snapshot participant saves and restores context state through it,
+/// and a client's disconnection drops its selection through it.
 ///
 /// Every removal through this surface (for example the session-death
 /// teardown pane-runtime performs) is announced as `ContextEvent::Closed`
@@ -387,26 +384,18 @@ fn primitive_selector(selector: &StateContextSelector) -> Option<PrimitiveContex
 
 // ── Plugin entrypoint ────────────────────────────────────────────────
 
-/// This activation's host handles: its context event publisher and its view
-/// of the host state registry. Without a host-supplied bus (for example a
-/// dynamic artifact) events are dropped; without a host registry the plugin
-/// works against an empty private one. Neither ever falls back to
-/// process-wide state.
-#[derive(Clone)]
+/// This activation's context event publisher and context state. Without a
+/// host-supplied bus events are dropped; without an activation there is no
+/// state. Neither ever falls back to process-wide state.
+#[derive(Clone, Default)]
 struct ContextEvents {
     bus: Option<Arc<EventBus>>,
-    states: Arc<PluginStateRegistry>,
-}
-
-impl Default for ContextEvents {
-    fn default() -> Self {
-        Self::new(None, Arc::new(PluginStateRegistry::new()))
-    }
+    state: Option<Arc<RwLock<ContextState>>>,
 }
 
 impl ContextEvents {
-    const fn new(bus: Option<Arc<EventBus>>, states: Arc<PluginStateRegistry>) -> Self {
-        Self { bus, states }
+    const fn new(bus: Option<Arc<EventBus>>, state: Option<Arc<RwLock<ContextState>>>) -> Self {
+        Self { bus, state }
     }
 
     fn emit(&self, event: ContextEvent) {
@@ -444,13 +433,12 @@ impl ContextEvents {
 
     /// Retrieve the plugin-owned `ContextState` handle.
     ///
-    /// Returns `Err` rather than panicking when no state has been
-    /// registered: the typical cause is a handler firing on an instance
-    /// whose `activate` did not run (typed dispatch should forward to the
-    /// activated provider).
+    /// Returns `Err` rather than panicking when there is none: the typical
+    /// cause is a handler firing on an instance whose `activate` did not
+    /// run (typed dispatch should forward to the activated provider).
     fn local_state(&self) -> Result<Arc<RwLock<ContextState>>, String> {
-        self.states.get::<ContextState>().ok_or_else(|| {
-            "contexts-plugin: ContextState not registered for this activation \
+        self.state.clone().ok_or_else(|| {
+            "contexts-plugin: no ContextState for this instance \
              (activate did not run here; typed dispatch should forward to the \
              activated provider)"
                 .to_string()
@@ -466,12 +454,12 @@ pub struct ContextsPlugin {
 }
 
 impl ContextsPlugin {
-    /// An instance bound to an explicit host state registry, for hosts and
-    /// tests that compose the plugin directly rather than through activation.
+    /// An instance over explicit context state, for hosts and tests that
+    /// compose the plugin directly rather than through activation.
     #[must_use]
-    pub const fn with_host_state(states: Arc<PluginStateRegistry>) -> Self {
+    pub const fn with_state(state: Arc<RwLock<ContextState>>) -> Self {
         Self {
-            events: RwLock::new(ContextEvents::new(None, states)),
+            events: RwLock::new(ContextEvents::new(None, Some(state))),
             snapshot: bmux_snapshot_runtime::OwnParticipants::new(),
         }
     }
@@ -485,7 +473,7 @@ impl ContextsPlugin {
 
     /// Serve one service invocation through the generated dispatchers, the
     /// way the host serves an activated instance, for hosts and tests that
-    /// compose the plugin directly (see [`Self::with_host_state`]). Onward
+    /// compose the plugin directly (see [`Self::with_state`]). Onward
     /// calls use the context's host services; the caller's client is the
     /// context's.
     pub async fn serve(&self, context: NativeServiceContext) -> ServiceResponse {
@@ -586,13 +574,9 @@ impl connections::Behavior for ContextsPlugin {
     }
 
     async fn disconnected(&self, _cx: &Call, client: ::switchy_uuid::Uuid) -> author::Result<()> {
-        if let Some(handle) = self
-            .events()
-            .states
-            .get::<ContextStateHandle>()
-            .and_then(|handle| handle.read().ok().map(|handle| handle.clone()))
-        {
-            handle.0.disconnect_client(ClientId(client));
+        let events = self.events();
+        if let Some(inner) = events.state.clone() {
+            ContextStateAdapter { inner, events }.disconnect_client(ClientId(client));
         }
         Ok(())
     }
@@ -607,33 +591,18 @@ impl ContextsPlugin {
         &self,
         context: &NativeLifecycleContext,
     ) -> std::result::Result<(), PluginCommandError> {
+        let state: Arc<RwLock<ContextState>> = Arc::new(RwLock::new(ContextState::default()));
         *slot_mut(&self.events)? = ContextEvents::new(
             bmux_plugin::activation_event_bus(context),
-            bmux_plugin::activation_state_registry(context),
+            Some(Arc::clone(&state)),
         );
-        let registry = Arc::clone(&self.events().states);
-        let state: Arc<RwLock<ContextState>> = Arc::new(RwLock::new(ContextState::default()));
-        registry.register::<ContextState>(&state);
 
-        // Register the trait-object handle so consumers can reach
-        // context state through the domain-agnostic reader/writer
-        // surface without naming the concrete plugin-owned type.
-        let adapter = ContextStateAdapter {
-            inner: Arc::clone(&state),
+        // The snapshot plugin drives save and restore over context state
+        // through this participant on its schedule.
+        let writer_for_snapshot: Arc<dyn ContextStateWriter> = Arc::new(ContextStateAdapter {
+            inner: state,
             events: self.events(),
-        };
-        let handle = Arc::new(RwLock::new(ContextStateHandle::new(adapter)));
-        registry.register::<ContextStateHandle>(&handle);
-
-        // Register this plugin as a persistence participant so the
-        // snapshot-orchestration plugin can drive save/restore over
-        // context-state on its schedule.
-        let writer_for_snapshot: Arc<dyn ContextStateWriter> = {
-            let guard = handle
-                .read()
-                .expect("freshly-created ContextStateHandle lock is poisoned");
-            Arc::clone(&guard.0)
-        };
+        });
         let stateful = StatefulPluginHandle::new(ContextsStatefulPlugin {
             writer: writer_for_snapshot,
         });
@@ -2567,8 +2536,6 @@ mod tests {
     #[switchy_async::test]
     async fn served_create_context_decodes_the_generated_request_for_the_service_caller() {
         let state_handle = Arc::new(RwLock::new(ContextState::default()));
-        let states = Arc::new(PluginStateRegistry::new());
-        let _existing = states.register::<ContextState>(&state_handle);
         let client = Uuid::new_v4();
         let host = install_contexts_test_router(Uuid::new_v4());
         let mut context = test_service_context(&host, client);
@@ -2579,7 +2546,9 @@ mod tests {
             })
             .unwrap();
 
-        let response = ContextsPlugin::with_host_state(states).serve(context).await;
+        let response = ContextsPlugin::with_state(Arc::clone(&state_handle))
+            .serve(context)
+            .await;
         assert!(response.error.is_none(), "{:?}", response.error);
         let ack: Result<ContextAck, CreateContextError> =
             bmux_plugin_sdk::decode_service_message(&response.payload).unwrap();
@@ -2747,11 +2716,9 @@ mod tests {
             drop(state);
             (first, second)
         };
-        let states = Arc::new(PluginStateRegistry::new());
-        let _existing = states.register::<ContextState>(&state_handle);
         let bus = Arc::new(EventBus::new());
         bus.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
-        let events = ContextEvents::new(Some(Arc::clone(&bus)), states);
+        let events = ContextEvents::new(Some(Arc::clone(&bus)), Some(Arc::clone(&state_handle)));
         let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let kills = KillLog::default();
         let host = install_kill_session_router(Arc::clone(&fail), Arc::clone(&kills));
@@ -2834,11 +2801,9 @@ mod tests {
             drop(state);
             (bound, unbound)
         };
-        let states = Arc::new(PluginStateRegistry::new());
-        let _existing = states.register::<ContextState>(&state_handle);
         let bus = Arc::new(EventBus::new());
         bus.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
-        let events = ContextEvents::new(Some(Arc::clone(&bus)), states);
+        let events = ContextEvents::new(Some(Arc::clone(&bus)), Some(Arc::clone(&state_handle)));
         bus.register_channel::<ClientSelectionEvent>(contexts_selection_events::EVENT_KIND);
         let mut events_rx = subscribe_events(&bus);
 
@@ -2913,9 +2878,7 @@ mod tests {
         let cleared = ClientId::new();
         let never_selected = ClientId::new();
         let state_handle = Arc::new(RwLock::new(ContextState::default()));
-        let states = Arc::new(PluginStateRegistry::new());
-        let _existing = states.register::<ContextState>(&state_handle);
-        let events = ContextEvents::new(None, states);
+        let events = ContextEvents::new(None, Some(Arc::clone(&state_handle)));
         let adapter = ContextStateAdapter {
             inner: Arc::clone(&state_handle),
             events: events.clone(),
@@ -2924,26 +2887,24 @@ mod tests {
         // The replacement a closer of `first` receives.
         let _second = adapter.create(cleared, Some("second".into()), BTreeMap::new());
         // The neutral reader surface pane-runtime gates input with.
-        let handle = ContextStateHandle::new(adapter);
+        let handle = adapter;
 
         // No selection yet is not a clear: the MRU fallback still applies.
-        assert!(!handle.0.selection_cleared_for_client(never_selected));
-        assert!(!handle.0.selection_cleared_for_client(cleared));
+        assert!(!handle.selection_cleared_for_client(never_selected));
+        assert!(!handle.selection_cleared_for_client(cleared));
 
         assert_eq!(clear_selection_for_client(&events, cleared), Ok(true));
-        assert!(handle.0.selection_cleared_for_client(cleared));
-        assert!(!handle.0.selection_cleared_for_client(never_selected));
+        assert!(handle.selection_cleared_for_client(cleared));
+        assert!(!handle.selection_cleared_for_client(never_selected));
 
         // The neutral writer only re-asserts selections for others (the
         // server mirrors each request's remembered target through it), so it
         // never ends a clear: the hidden tab stays unselected.
         assert_eq!(
-            handle
-                .0
-                .select_for_client(cleared, &PrimitiveContextSelector::ById(first.id)),
+            handle.select_for_client(cleared, &PrimitiveContextSelector::ById(first.id)),
             Err(SELECTION_CLEARED)
         );
-        assert!(handle.0.selection_cleared_for_client(cleared));
+        assert!(handle.selection_cleared_for_client(cleared));
         assert_eq!(
             state_handle
                 .read()
@@ -2959,9 +2920,8 @@ mod tests {
             .unwrap()
             .select_for_client(cleared, &PrimitiveContextSelector::ById(first.id))
             .unwrap();
-        assert!(!handle.0.selection_cleared_for_client(cleared));
+        assert!(!handle.selection_cleared_for_client(cleared));
         handle
-            .0
             .select_for_client(cleared, &PrimitiveContextSelector::ById(first.id))
             .unwrap();
 
@@ -2969,28 +2929,27 @@ mod tests {
         assert_eq!(clear_selection_for_client(&events, cleared), Ok(true));
         assert!(
             handle
-                .0
                 .remove_context_by_id(first.id, Some(cleared))
                 .is_some()
         );
-        assert!(!handle.0.selection_cleared_for_client(cleared));
+        assert!(!handle.selection_cleared_for_client(cleared));
         assert_eq!(clear_selection_for_client(&events, cleared), Ok(true));
-        handle.0.create(cleared, None, BTreeMap::new());
-        assert!(!handle.0.selection_cleared_for_client(cleared));
+        handle.create(cleared, None, BTreeMap::new());
+        assert!(!handle.selection_cleared_for_client(cleared));
 
         // The silent writer clear (restoring after a failed selection) gates
         // just the same.
-        assert!(handle.0.clear_selection_for_client(cleared));
-        assert!(handle.0.selection_cleared_for_client(cleared));
+        assert!(handle.clear_selection_for_client(cleared));
+        assert!(handle.selection_cleared_for_client(cleared));
 
         // Disconnect forgets it; restoring a snapshot starts with no clears.
         assert_eq!(clear_selection_for_client(&events, cleared), Ok(false));
-        handle.0.disconnect_client(cleared);
-        assert!(!handle.0.selection_cleared_for_client(cleared));
+        handle.disconnect_client(cleared);
+        assert!(!handle.selection_cleared_for_client(cleared));
         assert_eq!(clear_selection_for_client(&events, cleared), Ok(false));
-        let snapshot = handle.0.snapshot();
-        handle.0.restore_snapshot(snapshot);
-        assert!(!handle.0.selection_cleared_for_client(cleared));
+        let snapshot = handle.snapshot();
+        handle.restore_snapshot(snapshot);
+        assert!(!handle.selection_cleared_for_client(cleared));
     }
 
     #[test]
@@ -3001,10 +2960,7 @@ mod tests {
         bus.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
         let adapter = ContextStateAdapter {
             inner: Arc::new(RwLock::new(ContextState::default())),
-            events: ContextEvents::new(
-                Some(Arc::clone(&bus)),
-                Arc::new(PluginStateRegistry::new()),
-            ),
+            events: ContextEvents::new(Some(Arc::clone(&bus)), None),
         };
         let doomed = adapter.create(client, Some("doomed".into()), BTreeMap::new());
         adapter.bind_session(doomed.id, dead).unwrap();
@@ -3013,12 +2969,9 @@ mod tests {
         let mut events_rx = subscribe_events(&bus);
 
         // The neutral writer surface pane-runtime uses when a session dies.
-        let handle = ContextStateHandle::new(adapter);
-        assert_eq!(handle.0.remove_contexts_for_session(dead), vec![doomed.id]);
-        assert_eq!(
-            handle.0.remove_contexts_for_session(dead),
-            Vec::<Uuid>::new()
-        );
+        let handle = adapter;
+        assert_eq!(handle.remove_contexts_for_session(dead), vec![doomed.id]);
+        assert_eq!(handle.remove_contexts_for_session(dead), Vec::<Uuid>::new());
 
         assert_eq!(
             drain_events(&mut events_rx),
@@ -3027,10 +2980,7 @@ mod tests {
             }]
         );
         assert_eq!(
-            handle
-                .0
-                .current_for_client(client)
-                .map(|context| context.id),
+            handle.current_for_client(client).map(|context| context.id),
             Some(survivor.id)
         );
     }
@@ -3040,13 +2990,11 @@ mod tests {
         // Ensure `ContextState` is registered for this test thread;
         // the plugin's `activate` normally does this during startup.
         let state_handle = std::sync::Arc::new(std::sync::RwLock::new(ContextState::default()));
-        let states = Arc::new(PluginStateRegistry::new());
-        let _existing = states.register::<ContextState>(&state_handle);
         // The contexts-events channel is registered during `activate` on
         // the activation's bus; inject an explicit bus here instead.
         let bus = Arc::new(EventBus::new());
         bus.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
-        let events = ContextEvents::new(Some(Arc::clone(&bus)), states);
+        let events = ContextEvents::new(Some(Arc::clone(&bus)), Some(Arc::clone(&state_handle)));
 
         let client_id = Uuid::new_v4();
         let router_guard = install_contexts_test_router(client_id);

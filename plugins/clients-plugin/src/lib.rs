@@ -26,8 +26,8 @@ pub use follow_state::FollowState;
 use follow_state::SelectionChange;
 
 use bmux_client_state::{
-    ClientSummary as PrimitiveClientSummary, FollowEntry, FollowStateHandle, FollowStateReader,
-    FollowStateSnapshot, FollowStateWriter, FollowTargetGoneUpdate, FollowTargetUpdate,
+    ClientSummary as PrimitiveClientSummary, FollowEntry, FollowStateReader, FollowStateSnapshot,
+    FollowStateWriter, FollowTargetGoneUpdate, FollowTargetUpdate,
 };
 use bmux_clients_plugin_api::clients_commands::{
     ClientAck, SetCurrentSessionError, SetFollowingError,
@@ -40,7 +40,7 @@ use bmux_clients_plugin_api::clients_presence_state_v1::Presence;
 use bmux_clients_plugin_api::clients_selection_commands_v1;
 use bmux_clients_plugin_api::clients_selection_state_v1::{Selection, SelectionError};
 use bmux_clients_plugin_api::clients_state::{ClientQueryError, ClientSummary};
-use bmux_plugin::{EventBus, PluginStateRegistry, ServiceCaller};
+use bmux_plugin::{EventBus, ServiceCaller};
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connections;
 use bmux_plugin_sdk::prelude::*;
@@ -70,10 +70,8 @@ impl<T: ServiceCaller + TypedDispatchClient + Clone + Send + Sync + 'static> Hos
 /// implementing the domain-agnostic [`FollowStateReader`] +
 /// [`FollowStateWriter`] traits from `bmux_client_state`.
 ///
-/// Registered as a [`FollowStateHandle`] in the plugin state registry
-/// alongside the concrete `Arc<RwLock<FollowState>>` so consumers can
-/// read follow-state through the trait surface without naming the
-/// concrete plugin-owned type.
+/// The plugin changes follow state through it wherever a change must be
+/// announced, and the snapshot participant saves and restores through it.
 struct FollowStateAdapter {
     inner: Arc<RwLock<FollowState>>,
     events: ClientEvents,
@@ -81,15 +79,13 @@ struct FollowStateAdapter {
     snapshot_changes: Option<bmux_plugin::coalesced_report::CoalescedReport>,
 }
 
-/// This activation's client event publisher. Without a host-supplied bus
-/// (for example a dynamic artifact) events are dropped, never routed to a
-/// process-wide bus.
-#[derive(Clone)]
+/// This activation's client event publisher and follow state. Without a
+/// host-supplied bus events are dropped, never routed to a process-wide bus.
+#[derive(Clone, Default)]
 struct ClientEvents {
     bus: Option<Arc<EventBus>>,
-    /// This activation's view of the host state registry; an empty private
-    /// registry until activation supplies one, never a process-wide one.
-    states: Arc<PluginStateRegistry>,
+    /// This activation's follow state; none until activation.
+    state: Option<Arc<RwLock<FollowState>>>,
     /// The principals the host bound to its clients, when it offered them.
     principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
     /// Applies selected-target changes in order, when the activation runs
@@ -103,17 +99,11 @@ struct ClientEvents {
     owners: Option<PluginHostServices>,
 }
 
-impl Default for ClientEvents {
-    fn default() -> Self {
-        Self::new(None, Arc::new(PluginStateRegistry::new()))
-    }
-}
-
 impl ClientEvents {
-    const fn new(bus: Option<Arc<EventBus>>, states: Arc<PluginStateRegistry>) -> Self {
+    const fn new(bus: Option<Arc<EventBus>>, state: Option<Arc<RwLock<FollowState>>>) -> Self {
         Self {
             bus,
-            states,
+            state,
             principals: None,
             reconciler: None,
             owners: None,
@@ -623,6 +613,9 @@ struct SetFollowingArgs {
 #[derive(Default)]
 pub struct ClientsPlugin {
     events: std::sync::RwLock<ClientEvents>,
+    /// This activation's follow state, as the adapter that announces what
+    /// a change does; none until activation.
+    follow: std::sync::RwLock<Option<Arc<dyn FollowStateWriter>>>,
     /// The follow state's snapshot participant.
     snapshot: bmux_snapshot_runtime::OwnParticipants,
 }
@@ -641,9 +634,9 @@ impl ClientsPlugin {
     fn with_principals(principals: bmux_plugin::connection_principals::PrincipalPort) -> Self {
         Self {
             events: std::sync::RwLock::new(
-                ClientEvents::new(None, Arc::new(PluginStateRegistry::new()))
-                    .with_principals(Some(principals)),
+                ClientEvents::new(None, None).with_principals(Some(principals)),
             ),
+            follow: std::sync::RwLock::new(None),
             snapshot: bmux_snapshot_runtime::OwnParticipants::new(),
         }
     }
@@ -663,7 +656,7 @@ impl ClientsPlugin {
             return None;
         }
         let events = self.events();
-        events.states.get::<FollowState>()?;
+        events.state.as_ref()?;
         // An attachment acts for itself unless it names another client.
         let follower = follower.or(ctx.caller_client_id);
         Some(
@@ -728,30 +721,18 @@ impl Plugin for ClientsPlugin {
             (Some(tasks), Ok(host)) => Some(Reconciler::spawn(tasks, host)?),
             _ => None,
         };
+        let state: Arc<RwLock<FollowState>> = Arc::new(RwLock::new(FollowState::default()));
         *slot_mut(&self.events)? = ClientEvents::new(
             bmux_plugin::activation_event_bus(&native),
-            bmux_plugin::activation_state_registry(&native),
+            Some(Arc::clone(&state)),
         )
         .with_principals(
             bmux_plugin::connection_principals::PrincipalPort::for_activation(&native.capabilities),
         )
         .with_reconciler(reconciler)
         .with_owners(cx.host().ok());
-        let registry = Arc::clone(&self.events().states);
-        // Register the follow-state handle on this activation's view of the
-        // host registry; core server code and other plugins read it there.
-        // Re-activation is a no-op: only the first `register` call
-        // installs the handle; subsequent calls replace it (which is
-        // fine because we create a fresh default state in each case
-        // and there is exactly one bundled clients plugin per host).
-        let state: Arc<RwLock<FollowState>> = Arc::new(RwLock::new(FollowState::default()));
-        registry.register::<FollowState>(&state);
-
-        // Register the trait-object handle so consumers can reach
-        // follow state through the domain-agnostic reader/writer
-        // surface without naming the concrete plugin-owned type.
         let adapter = FollowStateAdapter {
-            inner: Arc::clone(&state),
+            inner: state,
             events: self.events(),
             snapshot_changes: cx.host().ok().map(|host| {
                 bmux_plugin::coalesced_report::CoalescedReport::new(
@@ -768,18 +749,11 @@ impl Plugin for ClientsPlugin {
                 )
             }),
         };
-        let handle = Arc::new(RwLock::new(FollowStateHandle::new(adapter)));
-        registry.register::<FollowStateHandle>(&handle);
+        let writer_for_snapshot: Arc<dyn FollowStateWriter> = Arc::new(adapter);
+        *slot_mut(&self.follow)? = Some(Arc::clone(&writer_for_snapshot));
 
-        // Register this plugin as a persistence participant so the
-        // snapshot-orchestration plugin can drive save/restore over
-        // follow-state on its schedule.
-        let writer_for_snapshot: Arc<dyn FollowStateWriter> = {
-            let guard = handle
-                .read()
-                .expect("freshly-created FollowStateHandle lock is poisoned");
-            Arc::clone(&guard.0)
-        };
+        // The snapshot plugin drives save and restore over follow state
+        // through this participant on its schedule.
         let stateful = StatefulPluginHandle::new(ClientsStatefulPlugin {
             writer: writer_for_snapshot,
         });
@@ -798,11 +772,11 @@ impl Plugin for ClientsPlugin {
 impl ClientsPlugin {
     /// This activation's follow state, as the adapter that announces what
     /// a change does.
-    fn follow(&self) -> author::Result<FollowStateHandle> {
-        self.events()
-            .states
-            .get::<FollowStateHandle>()
-            .and_then(|handle| handle.read().ok().map(|handle| handle.clone()))
+    fn follow(&self) -> author::Result<Arc<dyn FollowStateWriter>> {
+        self.follow
+            .read()
+            .ok()
+            .and_then(|follow| follow.clone())
             .ok_or_else(|| author::Error::unavailable("follow state is not active"))
     }
 }
@@ -812,19 +786,18 @@ impl ClientsPlugin {
 #[allow(clippy::unused_async_trait_impl)]
 impl connections::Behavior for ClientsPlugin {
     async fn connected(&self, _cx: &Call, client: Uuid, _principal: Uuid) -> author::Result<()> {
-        self.follow()?.0.connect_client(ClientId(client));
+        self.follow()?.connect_client(ClientId(client));
         Ok(())
     }
 
     async fn disconnected(&self, _cx: &Call, client: Uuid) -> author::Result<()> {
-        let _ = self.follow()?.0.disconnect_client(ClientId(client));
+        let _ = self.follow()?.disconnect_client(ClientId(client));
         Ok(())
     }
 
     async fn attached(&self, _cx: &Call, client: Uuid) -> author::Result<bool> {
         Ok(self
             .follow()?
-            .0
             .attached_stream_session(ClientId(client))
             .is_some())
     }
@@ -948,15 +921,8 @@ impl clients_attachment_commands_v1::v1::ClientsAttachmentCommandsV1 for Clients
         client_id: Uuid,
         session_id: Option<Uuid>,
     ) -> author::Result<()> {
-        let follow = self
-            .events()
-            .states
-            .get::<FollowStateHandle>()
-            .and_then(|handle| handle.read().ok().map(|handle| handle.clone()))
-            .ok_or_else(|| author::Error::unavailable("follow state is not active"))?;
-        follow
-            .0
-            .set_attached_stream_session(ClientId(client_id), session_id.map(SessionId));
+        let follow = self.follow()?;
+        follow.set_attached_stream_session(ClientId(client_id), session_id.map(SessionId));
         Ok(())
     }
 }
@@ -967,7 +933,6 @@ impl clients_attachment_commands_v1::v1::ClientsAttachmentCommandsV1 for Clients
 impl clients_session_removal_v1::v1::ClientsSessionRemovalV1 for ClientsPlugin {
     async fn clear_for_session(&self, _cx: &Call, session_id: Uuid) -> author::Result<()> {
         self.follow()?
-            .0
             .clear_selections_for_session(SessionId(session_id));
         Ok(())
     }
@@ -981,25 +946,18 @@ impl clients_attachments_v1::v1::ClientsAttachmentsV1 for ClientsPlugin {
         &self,
         _cx: &Call,
     ) -> author::Result<Vec<clients_attachments_v1::Attachment>> {
-        let Some(follow) = self
-            .events()
-            .states
-            .get::<FollowStateHandle>()
-            .and_then(|handle| handle.read().ok().map(|handle| handle.clone()))
-        else {
+        let Ok(follow) = self.follow() else {
             return Ok(Vec::new());
         };
         Ok(follow
-            .0
             .list_clients()
             .into_iter()
             .map(|client| {
                 let id = ClientId(client.id);
                 clients_attachments_v1::Attachment {
                     client_id: client.id,
-                    attached: follow.0.attached_stream_session(id).is_some(),
+                    attached: follow.attached_stream_session(id).is_some(),
                     following_client_id: follow
-                        .0
                         .follow_target(id)
                         .map(|entry| entry.leader_client_id.0),
                 }
@@ -1134,7 +1092,7 @@ impl declaration::Commands for ClientsPlugin {
 /// whether its terminal has focus. A connected client that is not attached,
 /// such as a CLI command, shows nothing.
 fn list_presence(events: &ClientEvents) -> Vec<Presence> {
-    let Some(state) = events.states.get::<FollowState>() else {
+    let Some(state) = events.state.clone() else {
         return Vec::new();
     };
     let Ok(state) = state.read() else {
@@ -1159,12 +1117,9 @@ fn set_terminal_focus(
     focused: bool,
 ) -> Result<(), PresenceError> {
     let client = ClientId(client.ok_or(PresenceError::NoCurrentClient)?);
-    let state = events
-        .states
-        .get::<FollowState>()
-        .ok_or_else(|| PresenceError::Failed {
-            reason: "clients state unavailable".into(),
-        })?;
+    let state = events.state.clone().ok_or_else(|| PresenceError::Failed {
+        reason: "clients state unavailable".into(),
+    })?;
     let mut state = state.write().map_err(|_| PresenceError::Failed {
         reason: "clients state poisoned".into(),
     })?;
@@ -1308,7 +1263,7 @@ fn selection_operation(
     let Some(client) = client.map(ClientId) else {
         return (Err(SelectionError::NoCurrentClient), Pending(Vec::new()));
     };
-    let Some(state) = events.states.get::<FollowState>() else {
+    let Some(state) = events.state.clone() else {
         return (
             Err(SelectionError::Failed {
                 reason: "clients state unavailable".into(),
@@ -1370,7 +1325,7 @@ async fn set_current_session_local(
         return Err(SetCurrentSessionError::NotFound);
     }
 
-    let Some(state_handle) = events.states.get::<FollowState>() else {
+    let Some(state_handle) = events.state.clone() else {
         return Err(SetCurrentSessionError::Denied {
             reason: "clients plugin state not registered".to_string(),
         });
@@ -1455,7 +1410,7 @@ async fn set_current_session_local(
 }
 
 fn list_clients_local(events: &ClientEvents) -> Result<Vec<ClientSummary>, String> {
-    let Some(state) = events.states.get::<FollowState>() else {
+    let Some(state) = events.state.clone() else {
         return Err("clients plugin state not registered".to_string());
     };
     let follow_state = state
@@ -1475,7 +1430,7 @@ fn current_client_local(
     let Some(self_id) = caller_client_id else {
         return Err(ClientQueryError::NoCurrentClient);
     };
-    let Some(state) = events.states.get::<FollowState>() else {
+    let Some(state) = events.state.clone() else {
         return Err(ClientQueryError::NoCurrentClient);
     };
     let follow_state = state
@@ -1511,8 +1466,8 @@ fn resolve_follower(
         .ok_or_else(|| denied("the calling client has no principal".into()))?;
     let attached: Vec<ClientId> = {
         let state = events
-            .states
-            .get::<FollowState>()
+            .state
+            .clone()
             .ok_or_else(|| denied("clients plugin state not registered".into()))?;
         let state = state
             .read()
@@ -1595,7 +1550,7 @@ async fn set_following_of(
     }
 
     // Acquire plugin-owned FollowState.
-    let Some(state_handle) = events.states.get::<FollowState>() else {
+    let Some(state_handle) = events.state.clone() else {
         return Err(SetFollowingError::Denied {
             reason: "clients plugin state not registered".to_string(),
         });
@@ -1785,7 +1740,7 @@ async fn follow_leader(
     context_id: Uuid,
     session_id: SessionId,
 ) {
-    let Some(state) = events.states.get::<FollowState>() else {
+    let Some(state) = events.state.clone() else {
         return;
     };
     let (updates, moved) = {
@@ -2052,7 +2007,6 @@ mod presence_tests {
     use super::*;
 
     fn events_with(clients: &[Uuid]) -> ClientEvents {
-        let states = Arc::new(PluginStateRegistry::new());
         let mut follow = FollowState::default();
         for client in clients {
             follow.connect_client(ClientId(*client));
@@ -2062,8 +2016,7 @@ mod presence_tests {
             follow.set_attached_stream_session(ClientId(*client), Some(SessionId(*client)));
         }
         let state = Arc::new(RwLock::new(follow));
-        states.register::<FollowState>(&state);
-        ClientEvents::new(None, states)
+        ClientEvents::new(None, Some(state))
     }
 
     fn focused(events: &ClientEvents) -> Vec<(Uuid, bool)> {
@@ -2090,7 +2043,7 @@ mod presence_tests {
         set_terminal_focus(&events, Some(a), true).unwrap();
         assert_eq!(focused(&events), [(a, true), (b, true)]);
         set_terminal_focus(&events, Some(b), false).unwrap();
-        let state = events.states.get::<FollowState>().unwrap();
+        let state = events.state.clone().unwrap();
         state.write().unwrap().disconnect_client(ClientId(b));
         assert_eq!(focused(&events), [(a, true)]);
         assert!(state.read().unwrap().unfocused_terminals.is_empty());
@@ -2106,7 +2059,7 @@ mod presence_tests {
     fn only_attached_clients_are_present() {
         let (attached, command) = (Uuid::from_u128(1), Uuid::from_u128(2));
         let events = events_with(&[attached, command]);
-        let state = events.states.get::<FollowState>().unwrap();
+        let state = events.state.clone().unwrap();
         state
             .write()
             .unwrap()
@@ -2122,7 +2075,6 @@ mod follow_for_tests {
 
     /// Clients as `(id, principal, attached)`.
     fn events_with(clients: &[(Uuid, Uuid, bool)]) -> ClientEvents {
-        let states = Arc::new(PluginStateRegistry::new());
         let mut follow = FollowState::default();
         let mut principals = BTreeMap::new();
         for (client, principal, attached) in clients {
@@ -2132,8 +2084,7 @@ mod follow_for_tests {
             }
             principals.insert(*client, *principal);
         }
-        states.register::<FollowState>(&Arc::new(RwLock::new(follow)));
-        ClientEvents::new(None, states).with_principals(Some(
+        ClientEvents::new(None, Some(Arc::new(RwLock::new(follow)))).with_principals(Some(
             bmux_plugin::connection_principals::PrincipalPort::local(Arc::new(move |client| {
                 principals.get(&client).copied()
             })),

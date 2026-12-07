@@ -7490,13 +7490,13 @@ mod tests {
     }
 
     /// Serve one contexts invocation with a real contexts plugin over
-    /// `states`. Routers run synchronously, so the plugin's async provider
+    /// `state`. Routers run synchronously, so the plugin's async provider
     /// runs on a runtime of its own.
     fn serve_contexts(
-        states: &Arc<bmux_plugin::PluginStateRegistry>,
+        state: &Arc<std::sync::RwLock<bmux_contexts_plugin::ContextState>>,
         context: NativeServiceContext,
     ) -> bmux_plugin_sdk::ServiceResponse {
-        let plugin = bmux_contexts_plugin::ContextsPlugin::with_host_state(Arc::clone(states));
+        let plugin = bmux_contexts_plugin::ContextsPlugin::with_state(Arc::clone(state));
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
@@ -7525,8 +7525,7 @@ mod tests {
             .create(client, Some("beta".into()), BTreeMap::new())
             .id;
         let state = Arc::new(std::sync::RwLock::new(state));
-        let context_states = Arc::new(bmux_plugin::PluginStateRegistry::new());
-        context_states.register(&state);
+        let served_state = Arc::clone(&state);
         let router = InvocationTestHost(checked_test_router(Arc::new(
             move |_, _, capability, kind, interface, operation, payload| {
                 if interface.starts_with("contexts-") {
@@ -7534,7 +7533,7 @@ mod tests {
                         service_test_context(None, interface, operation, payload, capability, kind);
                     context.plugin_id = "bmux.contexts".into();
                     context.caller_client_id = Some(client.0);
-                    let response = serve_contexts(&context_states, context);
+                    let response = serve_contexts(&served_state, context);
                     assert!(response.error.is_none(), "{:?}", response.error);
                     Ok(response.payload)
                 } else if interface == "storage-query/v1" {
@@ -8529,8 +8528,7 @@ mod tests {
         let state = Arc::new(std::sync::RwLock::new(
             bmux_contexts_plugin::ContextState::default(),
         ));
-        let context_states = Arc::new(bmux_plugin::PluginStateRegistry::new());
-        context_states.register(&state);
+        let served_state = Arc::clone(&state);
         let sessions = live_sessions_host();
         let workspace_state = Arc::clone(&state);
         let router = InvocationTestHost(checked_test_router(Arc::new(
@@ -8546,7 +8544,7 @@ mod tests {
                     );
                     context.plugin_id = "bmux.contexts".into();
                     context.caller_client_id = caller_client;
-                    let response = serve_contexts(&context_states, context);
+                    let response = serve_contexts(&served_state, context);
                     assert!(response.error.is_none(), "{:?}", response.error);
                     Ok(response.payload)
                 } else if (interface, operation) == ("workspaces-state", "current-workspace") {

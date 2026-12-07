@@ -324,5 +324,4 @@ component {
     name "bmux Contexts";
     roles backend;
     execution native-fast;
-    bundled-only "the server reads its context state in process through the host state registry";
 }

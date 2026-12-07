@@ -1,8 +1,22 @@
-//! Selected standalone transport. Server-side instances have no process terminal or offline storage authority.
-use super::{SessionsPlugin, declaration, kill};
+//! The standalone terminal a CLI invocation offers its sessions commands.
+//!
+//! A server-side instance has no process terminal or offline storage
+//! authority. The invoking CLI offers its terminal ([`TerminalClient`]) as
+//! the host port [`SESSION_TERMINAL_SERVICE`] ([`binder`]), in either
+//! packaging mode: in process the plugin runs a command on the client
+//! itself; inside a dynamic library it asks the host to run it there.
+use super::kill;
 use bmux_client::{BmuxClient, ClientError};
-use bmux_plugin_sdk::{NativeCommandContext, NativeCommandInvocationSource, PluginCommandError};
+use bmux_plugin::host_ports::{self, Route};
+use bmux_plugin_runtime::rt::services::{ScopeServices, ServiceOutcome, StreamEvents};
+use bmux_plugin_sdk::{
+    NativeCommandContext, NativeCommandInvocationSource, PluginCommandError, author,
+};
 use std::sync::Arc;
+
+/// The activation service a dynamic sessions plugin reaches its invoking
+/// CLI's terminal through.
+pub const SESSION_TERMINAL_SERVICE: &str = "bmux.sessions.terminal";
 
 type CommandFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = bmux_error::Result<u8>> + Send + 'a>>;
@@ -19,40 +33,117 @@ pub struct TerminalClient {
     pub map_error: fn(ClientError) -> bmux_error::Error,
 }
 
-/// Bind a standalone invocation to its selected transport.
-///
-/// # Panics
-/// If the embedded sessions manifest is invalid.
+/// Offer `client` as the session terminal port to every activation this
+/// binder is bound to.
 #[must_use]
-pub fn definition(client: TerminalClient) -> bmux_plugin_sdk::definition::PluginDefinition {
-    bmux_plugin_sdk::author::definition::<SessionsPlugin>(
-        declaration::PLUGIN_MANIFEST,
-        declaration::SERVICE_CONTRACTS,
-        move |_| {
-            Ok(SessionsPlugin {
-                terminal: Some(client.clone()),
-                ..SessionsPlugin::default()
+pub fn binder(client: TerminalClient) -> Arc<bmux_plugin::ActivationBinder> {
+    Arc::new(move |_scope, capabilities| {
+        host_ports::offer(
+            capabilities,
+            SESSION_TERMINAL_SERVICE,
+            client.clone(),
+            Arc::new(HostTerminal(client.clone())),
+        )
+        .map_err(|error| bmux_plugin_sdk::PluginError::ServiceProtocol {
+            details: error.message,
+        })
+    })
+}
+
+/// This activation's route to its invoking CLI's terminal, if it offered one.
+pub(super) fn take(
+    capabilities: &bmux_plugin_sdk::definition::ActivationCapabilities,
+) -> Option<Route<TerminalClient>> {
+    host_ports::take::<TerminalClient>(capabilities, SESSION_TERMINAL_SERVICE)
+}
+
+/// Run one standalone terminal command through `terminal`, on the host's
+/// blocking pool: its body drives terminal I/O synchronously.
+pub(super) async fn run(
+    terminal: Option<Route<TerminalClient>>,
+    name: &'static str,
+    ctx: NativeCommandContext,
+) -> author::Result<i32> {
+    if ctx.invocation_source != NativeCommandInvocationSource::LocalProcess
+        || ctx.caller_client_id.is_some()
+    {
+        return Err(unavailable());
+    }
+    match terminal.ok_or_else(unavailable)? {
+        Route::Local(client) => {
+            author::blocking(name, move || {
+                run_terminal_command(&client, &ctx.command, &ctx.arguments)
             })
-        },
-    )
-    .expect("valid sessions declaration")
+            .await?
+        }
+        Route::Remote { scope } => run_remote(scope, &ctx.command, &ctx.arguments).await,
+    }
+}
+
+fn unavailable() -> PluginCommandError {
+    PluginCommandError::unavailable("session command requires a standalone terminal client")
+}
+
+/// Ask the host to run the command on its terminal; its exit code (or
+/// failure) is the call's outcome.
+async fn run_remote(scope: u64, command: &str, arguments: &[String]) -> author::Result<i32> {
+    use bmux_plugin_runtime::rt::services::{StreamItem, open_scope_service};
+    let request = bmux_plugin_sdk::encode_service_message(&(command, arguments))
+        .map_err(|error| author::Error::failed(error.to_string()))?;
+    let mut call =
+        open_scope_service(scope, SESSION_TERMINAL_SERVICE, &request, 1).ok_or_else(unavailable)?;
+    if call.refused().is_some() {
+        return Err(unavailable());
+    }
+    match call.next().await {
+        Ok(StreamItem::Terminal(outcome)) => {
+            bmux_plugin_sdk::decode_service_message::<Result<i32, String>>(&outcome)
+                .map_err(|error| author::Error::failed(error.to_string()))?
+                .map_err(author::Error::failed)
+        }
+        Ok(StreamItem::Event(_)) | Err(_) => Err(author::Error::failed(
+            "the session terminal host ended the call without an outcome",
+        )),
+    }
+}
+
+/// The host side of [`SESSION_TERMINAL_SERVICE`]: runs a dynamic plugin's
+/// command on the invoking CLI's terminal.
+struct HostTerminal(TerminalClient);
+
+impl ScopeServices for HostTerminal {
+    fn provides(&self, name: &str) -> bool {
+        name == SESSION_TERMINAL_SERVICE
+    }
+
+    fn open(&self, name: &str, request: Vec<u8>, _events: StreamEvents) -> Option<ServiceOutcome> {
+        if name != SESSION_TERMINAL_SERVICE {
+            return None;
+        }
+        let client = self.0.clone();
+        Some(Box::pin(async move {
+            let outcome =
+                match bmux_plugin_sdk::decode_service_message::<(String, Vec<String>)>(&request) {
+                    Ok((command, arguments)) => author::blocking("session-terminal", move || {
+                        run_terminal_command(&client, &command, &arguments)
+                    })
+                    .await
+                    .map_err(|error| error.message)
+                    .and_then(|result| result.map_err(|error| error.message)),
+                    Err(error) => Err(error.to_string()),
+                };
+            bmux_plugin_sdk::encode_service_message(&outcome).unwrap_or_default()
+        }))
+    }
 }
 
 /// Run one standalone terminal command (synchronous: it drives terminal I/O).
-pub(super) fn run_terminal_command(
-    terminal: Option<&TerminalClient>,
-    ctx: &NativeCommandContext,
+fn run_terminal_command(
+    client: &TerminalClient,
+    command: &str,
+    args: &[String],
 ) -> Result<i32, PluginCommandError> {
-    let client = terminal
-        .filter(|_| {
-            ctx.invocation_source == NativeCommandInvocationSource::LocalProcess
-                && ctx.caller_client_id.is_none()
-        })
-        .ok_or_else(|| {
-            PluginCommandError::unavailable("session command requires a standalone terminal client")
-        })?;
-    let args = &ctx.arguments;
-    let result = match ctx.command.as_str() {
+    let result = match command {
         "session-attach" => {
             let mut target = None;
             let mut follow = None;
@@ -85,7 +176,7 @@ pub(super) fn run_terminal_command(
         "kill-session" | "kill-all-sessions" => {
             let force = args.iter().any(|s| s == "--force-local");
             (client.drive)(Box::pin(async {
-                if ctx.command == "kill-all-sessions" {
+                if command == "kill-all-sessions" {
                     kill::run_session_kill_all(force, client).await
                 } else {
                     let target = args

@@ -366,48 +366,31 @@ clients. Private `domain_ipc` compatibility modules are not used; small
 purpose-named local helpers are acceptable when they directly wrap
 generated clients for one plugin's own workflow.
 
-## Host state registry
+## Plugin-owned state
 
 Foundational state types are owned by their respective plugin crates.
-Each plugin's activation constructs its default state and registers it
-with the activation's view of the host
-\[`bmux_plugin::PluginStateRegistry`\]:
+Each plugin's activation constructs its default state and keeps it on
+the activated plugin instance, in either packaging mode:
 
 ```rust,ignore
 use bmux_clients_plugin::FollowState;
 use std::sync::{Arc, RwLock};
 
-impl ClientsPlugin {
-    // Declared with `d.blocking_activate(Self::activate)`.
-    fn activate(
-        &self,
-        context: NativeLifecycleContext,
-        _tasks: Option<HostAsyncHandle>,
-    ) -> Result<(), PluginCommandError> {
-        let states = bmux_plugin::activation_state_registry(&context);
-        let state = Arc::new(RwLock::new(FollowState::default()));
-        states.register::<FollowState>(&state);
+impl Plugin for ClientsPlugin {
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        *self.state.write()? = Some(Arc::new(RwLock::new(FollowState::default())));
         Ok(())
     }
 }
 ```
 
-The registry is a `TypeId`-keyed typemap holding
-`Arc<dyn Any + Send + Sync>` entries. Consumers resolve by concrete
-type: `states.get::<FollowState>()`.
-
-**Server state ownership model.** Each plugin's `activate` constructs
-an `Arc<RwLock<T>>` holding its concrete state (`FollowState`,
-`ContextState`, `SessionManager`, etc.) and registers a trait-object
-handle into the process-wide \[`bmux_plugin::PluginStateRegistry`\].
-Server code never names the concrete plugin-owned types — it reads +
-writes through the registered `*Handle` trait objects
-(`FollowStateHandle`, `ContextStateHandle`, `SessionManagerHandle`,
-`PerformanceSettingsHandle`, `RecordingSinkHandle`, etc.) defined in neutral
-primitive
+Other plugins and the server never read that state in process: they call
+the owning plugin's generated BPDL services, and the host reaches plugins
+through its extension points (`bmux.host.lifecycle/v1` for startup and
+shutdown work, `bmux.host.connections/v1` for connections). The neutral
 crates (`packages/client-state`, `packages/context-state`,
-`packages/session-state`, `packages/recording-runtime`,
-`packages/performance-state`, `packages/snapshot-runtime`).
+`packages/session-state`) hold only reader/writer traits and persisted
+snapshot forms.
 
 This keeps a strict one-way dependency direction: plugin → core is
 allowed, core → plugin is not.
@@ -425,11 +408,8 @@ Plugin-owned state type locations:
 
 Concrete state types live in each plugin's impl crate. Stable wire
 contracts live in matching `*-plugin-api` crates, while shared
-reader/writer traits, handle newtypes, no-op fallbacks, and support
-types used by core live in neutral `packages/*-state` or
-`packages/*-runtime` crates. Core crates (`packages/server`,
-`packages/client`) reach domain state exclusively through those trait
-objects registered in \[`bmux_plugin::PluginStateRegistry`\] — the
+reader/writer traits and support types live in neutral `packages/*-state`
+or `packages/*-runtime` crates. The
 "core must not depend on plugin impl crates" rule is enforced
 uniformly by the `core_architecture_does_not_depend_on_plugins`
 guardrail, which includes `packages/server` in its core-crate list.

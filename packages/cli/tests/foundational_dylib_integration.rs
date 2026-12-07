@@ -153,3 +153,108 @@ async fn a_real_server_serves_dynamic_permissions() {
     drop(client);
     server.finish();
 }
+
+/// Bound one call by [`CALL_GUARD`], naming it and the server's output when
+/// it hangs or fails.
+async fn guarded<T, E: std::fmt::Display>(
+    server: &support::ServerEnv,
+    what: &str,
+    call: impl std::future::Future<Output = Result<T, E>>,
+) -> T {
+    switchy_async::time::timeout(CALL_GUARD, call)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "{what} never completed; root={}\n{}",
+                server.root().display(),
+                server.server_output()
+            )
+        })
+        .unwrap_or_else(|error| panic!("{what}: {error}\n{}", server.server_output()))
+}
+
+/// The sessions, contexts and clients plugins served as dynamic libraries
+/// by a real server: creating a context reaches the sessions library and
+/// the pane runtime, which records the session back in the sessions
+/// library; each library answers from its own state, and the server's
+/// connections point tells the clients library of the caller.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_real_server_serves_dynamic_sessions_contexts_and_clients() {
+    use bmux_clients_plugin_api::clients_state;
+    use bmux_contexts_plugin_api::{contexts_commands, contexts_state};
+    use bmux_sessions_plugin_api::sessions_state;
+    const PLUGINS: [(&str, &str); 3] = [
+        ("plugins/sessions-plugin", "bmux.sessions"),
+        ("plugins/contexts-plugin", "bmux.contexts"),
+        ("plugins/clients-plugin", "bmux.clients"),
+    ];
+    let mut server = dynamic_env("foundational-domains", &PLUGINS);
+    server.start();
+    let mut client = connect(&server, "foundational-domains-test").await;
+
+    let created = guarded(
+        &server,
+        "create-context",
+        contexts_commands::client::create_context(
+            &mut client,
+            Some("dynamic".to_string()),
+            std::collections::BTreeMap::new(),
+        ),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("create-context refused: {error:?}"));
+    let session_id = created
+        .session_id
+        .expect("a created context runs a session");
+
+    let sessions = guarded(
+        &server,
+        "list-sessions",
+        sessions_state::client::list_sessions(&mut client),
+    )
+    .await;
+    assert!(
+        sessions.iter().any(|session| session.id == session_id),
+        "the sessions library recorded the context's session: {sessions:?}"
+    );
+    let contexts = guarded(
+        &server,
+        "list-contexts",
+        contexts_state::client::list_contexts(&mut client),
+    )
+    .await;
+    assert!(
+        contexts
+            .iter()
+            .any(|context| context.id == created.id && context.name.as_deref() == Some("dynamic")),
+        "the contexts library holds the created context: {contexts:?}"
+    );
+    let current = guarded(
+        &server,
+        "current-client",
+        clients_state::client::current_client(&mut client),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("current-client refused: {error:?}"));
+    let clients = guarded(
+        &server,
+        "list-clients",
+        clients_state::client::list_clients(&mut client),
+    )
+    .await;
+    assert!(
+        clients.iter().any(|summary| summary.id == current.id),
+        "the clients library learned of the connection: {clients:?}"
+    );
+
+    for (_, plugin_id) in PLUGINS {
+        assert!(
+            loaded_dynamic(&server.log_dir, plugin_id),
+            "the server loaded {plugin_id} from its dynamic library"
+        );
+    }
+    drop(client);
+    // Retirement runs `bmux session kill-all`, which the CLI's own dynamic
+    // sessions instance runs on the CLI's terminal through the host port.
+    server.finish();
+}

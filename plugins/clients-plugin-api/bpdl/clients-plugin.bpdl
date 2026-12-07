@@ -312,7 +312,6 @@ component {
     name "bmux Clients";
     roles backend;
     execution native-fast;
-    bundled-only "the server reads its follow state in process through the host state registry";
 }
 
 cli-shared-namespace session;

@@ -7,12 +7,9 @@
 //! - Which context each connected client has selected.
 //! - A most-recently-used queue for fallback selection.
 //!
-//! The contexts plugin owns and constructs this type. The
-//! `Arc<RwLock<ContextState>>` is registered into
-//! [`bmux_plugin::PluginStateRegistry`] during the plugin's `activate`
-//! callback; server and other plugins reach context state through the
-//! domain-agnostic `bmux_context_state::ContextStateHandle` trait
-//! object rather than naming this concrete type.
+//! The contexts plugin owns and constructs this type: the activated plugin
+//! instance holds it, and other plugins reach context state only through
+//! the plugin's typed services.
 
 use bmux_context_state::{
     CONTEXT_SESSION_ID_ATTRIBUTE, ContextSelector, ContextSummary, RuntimeContext,

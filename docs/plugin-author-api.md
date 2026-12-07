@@ -524,7 +524,9 @@ offered to each activation by the host's activation binder
 activation's capabilities, in process the host object itself, inside a
 dynamic library the scope service the loader bound for it; a synchronous
 port method is answered while the call opens (`host_ports::query`), so the
-author API is the same in both modes.
+author API is the same in both modes. A long call (the session terminal
+runs a whole attach on the invoking CLI's terminal) is answered with the
+call's outcome instead.
 
 | Port                          | Offered by    | Taken with                                             |
 | ----------------------------- | ------------- | ------------------------------------------------------ |
@@ -533,6 +535,7 @@ author API is the same in both modes.
 | Stream admission              | the server    | `stream_admission::IngressPort::for_activation`        |
 | Performance capture settings  | the server    | `host_ports::take::<PerformanceSettingsHandle>`        |
 | Startup ready gates           | an attachment | `StartupGatePort::for_activation`                      |
+| Session terminal              | the CLI       | `bmux_sessions_plugin::standalone` (`take`)            |
 
 A dynamic library's remote pull source (`register_pull_source`) is read one
 payload ahead: when a woken recipient has nothing waiting on the host, and
@@ -703,11 +706,11 @@ component roles from the same package.
   broadcast plugin therefore refuses terminal observers (their output
   rendezvous is a private named pipe that admits only the observer child),
   as the BMUX client refuses named-pipe endpoints inside a dylib.
-- The host state registry (`PluginStateRegistry`) is in-process only. The
-  sessions, contexts and clients plugins still hand the server live handles
-  through it (session, context and follow state), so they declare
-  `bundled-only` until the server stops reading their state in process. Every other plugin reaches its host through
-  host ports and typed services in both modes (see [Host ports](#host-ports)).
+- The host state registry (`PluginStateRegistry`) is in-process only: a
+  dynamic plugin gets an empty private one. Plugins keep their own state on
+  the plugin instance and reach their host through host ports, host
+  extension points and typed services in both modes (see
+  [Host ports](#host-ports)).
 - `log` and `tracing` crate records made inside a dynamic library by
   libraries it links are not forwarded (only `switchy_log`'s), nor are its
   spans (see [Logging](#logging)).

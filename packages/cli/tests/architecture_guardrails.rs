@@ -684,9 +684,8 @@ fn event_models_crate_has_no_domain_dependencies() {
 
 /// Verify that `FollowState` is defined in the clients plugin impl
 /// crate and not in `packages/server` or the plugin API crate. The
-/// clients plugin owns the concrete type; server observes it through a
-/// neutral `bmux_client_state::FollowStateHandle` registered into
-/// [`bmux_plugin::PluginStateRegistry`] on `activate`.
+/// clients plugin owns the concrete type on its activated instance; the
+/// server never reads it.
 #[test]
 fn follow_state_is_owned_by_clients_plugin() {
     let server_source = include_str!("../../server/src/lib.rs");
@@ -739,8 +738,8 @@ fn follow_state_is_owned_by_clients_plugin() {
 }
 
 /// Verify that `ContextState` is defined in the contexts plugin impl
-/// crate and not in `packages/server` or the plugin API crate. Server
-/// observes it through a neutral `bmux_context_state::ContextStateHandle`.
+/// crate and not in `packages/server` or the plugin API crate. The server
+/// never reads it.
 #[test]
 fn context_state_is_owned_by_contexts_plugin() {
     let server_source = include_str!("../../server/src/lib.rs");
@@ -791,8 +790,7 @@ fn context_state_is_owned_by_contexts_plugin() {
 
 /// Verify that `SessionManager` is defined in the sessions plugin impl
 /// crate and not in `packages/session`, `packages/server`, or the plugin
-/// API crate. Server observes it through a neutral
-/// `bmux_session_state::SessionManagerHandle`.
+/// API crate. The server never reads it.
 #[test]
 fn session_manager_is_owned_by_sessions_plugin() {
     // `packages/session` is absent; SessionManager lives in
@@ -1542,9 +1540,8 @@ fn source_tree_has_no_legacy_hello_v2_handshake() {
 }
 
 /// Verify that `ServerState` doesn't hold concrete plugin-owned state
-/// types as fields. Server reaches domain state exclusively through
-/// the domain-agnostic `*Handle` trait objects registered in the
-/// plugin state registry.
+/// types as fields. Server reaches domain state only through plugins'
+/// typed services and its own extension points.
 #[test]
 fn server_state_holds_no_concrete_domain_state() {
     let server_source = include_str!("../../server/src/lib.rs");
@@ -2257,7 +2254,7 @@ fn attach_ipc_variants_are_absent() {
 ///   Detach,NewSession,KillSession,ListSessions,ListPanes}`.
 /// - The server's `ServiceInvokeContext` no longer carries a
 ///   per-invocation `selection` tuple — plugins read selection state
-///   through `FollowStateHandle` when they need it.
+///   through the clients plugin's typed services when they need it.
 #[test]
 fn pane_runtime_plugin_owns_orchestration() {
     let server_source = include_str!("../../server/src/lib.rs");
@@ -2268,7 +2265,7 @@ fn pane_runtime_plugin_owns_orchestration() {
         !server_prod.contains("selection: Arc<AsyncMutex<(Option<SessionId>"),
         "packages/server/src/lib.rs must not reintroduce a per-invocation \
          `selection` tuple on `ServiceInvokeContext`; selection state \
-         lives in `FollowStateHandle` owned by the clients-plugin",
+         lives in `FollowState` owned by the clients-plugin",
     );
 
     // handle_connection no longer maintains a per-connection
@@ -4143,7 +4140,7 @@ const LEGACY_PLUGIN_FORM_CEILINGS: &[(&str, usize)] = &[
     ("block_on_typed_dispatch", 22),
     ("typed_services", 2),
     ("native_services", 0),
-    ("bundled_only", 5),
+    ("bundled_only", 2),
 ];
 
 /// Occurrences of `token` as a whole identifier (a trailing `!` is part of

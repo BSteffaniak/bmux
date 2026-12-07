@@ -1,7 +1,7 @@
 //! Neutral primitive crate for the sessions-plugin domain.
 //!
-//! Hosts the reader/writer trait abstractions, a handle newtype used
-//! for registry lookup, and a `DefaultNoOp` fallback impl.
+//! Hosts the reader/writer trait abstractions and the persisted snapshot
+//! form.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic)]
@@ -10,7 +10,6 @@
 use bmux_error::Result;
 use bmux_session_models::{ClientId, Session, SessionId, SessionInfo};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 
 /// Snapshot of session-manager state suitable for persistence.
 ///
@@ -76,63 +75,4 @@ pub trait SessionManagerWriter: SessionManagerReader {
     fn snapshot(&self) -> SessionManagerSnapshot;
     /// Replace state with a previously-captured snapshot.
     fn restore_snapshot(&self, snapshot: SessionManagerSnapshot);
-}
-
-/// Registry newtype wrapping an `Arc<dyn SessionManagerWriter>`.
-#[derive(Clone)]
-pub struct SessionManagerHandle(pub Arc<dyn SessionManagerWriter>);
-
-impl SessionManagerHandle {
-    #[must_use]
-    pub fn new<W: SessionManagerWriter + 'static>(writer: W) -> Self {
-        Self(Arc::new(writer))
-    }
-
-    #[must_use]
-    pub fn from_arc(writer: Arc<dyn SessionManagerWriter>) -> Self {
-        Self(writer)
-    }
-
-    #[must_use]
-    pub fn noop() -> Self {
-        Self::new(NoopSessionManager)
-    }
-}
-
-/// No-op default impl. Registered by server at startup; plugin
-/// overwrites during `activate`.
-#[derive(Debug, Default)]
-pub struct NoopSessionManager;
-
-impl SessionManagerReader for NoopSessionManager {
-    fn list_sessions(&self) -> Vec<SessionInfo> {
-        Vec::new()
-    }
-    fn get_session(&self, _session_id: SessionId) -> Option<Session> {
-        None
-    }
-    fn contains(&self, _session_id: SessionId) -> bool {
-        false
-    }
-}
-
-impl SessionManagerWriter for NoopSessionManager {
-    fn create_session(&self, _name: Option<String>) -> Result<SessionId> {
-        Err(bmux_error::err!("sessions plugin not active"))
-    }
-    fn insert_session(&self, _session: Session) -> Result<()> {
-        Err(bmux_error::err!("sessions plugin not active"))
-    }
-    fn rename_session(&self, _session_id: SessionId, _name: String) -> Result<()> {
-        Err(bmux_error::err!("sessions plugin not active"))
-    }
-    fn remove_session(&self, _session_id: SessionId) -> Result<()> {
-        Err(bmux_error::err!("sessions plugin not active"))
-    }
-    fn add_client(&self, _session_id: SessionId, _client_id: ClientId) {}
-    fn remove_client(&self, _session_id: SessionId, _client_id: &ClientId) {}
-    fn snapshot(&self) -> SessionManagerSnapshot {
-        SessionManagerSnapshot::default()
-    }
-    fn restore_snapshot(&self, _snapshot: SessionManagerSnapshot) {}
 }

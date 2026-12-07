@@ -2,12 +2,9 @@
 //!
 //! `SessionManager` tracks every session known to the host: its
 //! identity, name, and client set. The sessions plugin owns and
-//! constructs this type. The `Arc<RwLock<SessionManager>>` is
-//! registered into [`bmux_plugin::PluginStateRegistry`] during the
-//! plugin's `activate` callback; server and other plugins reach
-//! session-manager state through the domain-agnostic
-//! `bmux_session_state::SessionManagerHandle` trait object rather
-//! than naming this concrete type.
+//! constructs this type: the activated plugin instance holds it, and
+//! other plugins reach session records only through the plugin's typed
+//! services.
 //!
 //! The heavier `SessionRuntimeManager` (pane PTY processes, snapshot
 //! plumbing, event fan-out) remains in `packages/server` — it is too

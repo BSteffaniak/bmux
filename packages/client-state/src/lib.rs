@@ -1,9 +1,7 @@
 //! Neutral primitive crate for the clients-plugin domain.
 //!
-//! Hosts the reader/writer trait abstractions, a handle newtype used
-//! for registry lookup, and a `DefaultNoOp` fallback impl. Both core
-//! (`packages/server`) and plugin implementations depend on this
-//! crate; concrete `FollowState` lives in the plugin impl crate.
+//! Hosts the reader/writer trait abstractions and the persisted snapshot
+//! form; concrete `FollowState` lives in the plugin impl crate.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic)]
@@ -12,7 +10,6 @@
 use bmux_session_models::{ClientId, SessionId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use switchy_uuid::Uuid;
 
 /// A single follow relationship: `follower -> { leader, global }`.
@@ -95,8 +92,7 @@ impl From<FollowEntrySnapshot> for FollowEntry {
     }
 }
 
-/// Read-only view over follow-state. Server's hot-path lookups go
-/// through this trait object; the clients plugin provides the real
+/// Read-only view over follow-state. The clients plugin provides the real
 /// implementation over an `Arc<RwLock<FollowState>>`.
 pub trait FollowStateReader: Send + Sync {
     /// Currently-selected session for the given client, if any.
@@ -188,106 +184,4 @@ pub trait FollowStateWriter: FollowStateReader {
     fn set_attached_stream_session(&self, client_id: ClientId, session_id: Option<SessionId>);
     /// Update the "detach allowed" toggle for a client.
     fn set_attach_detach_allowed(&self, client_id: ClientId, allowed: bool);
-}
-
-/// Registry newtype wrapping an `Arc<dyn FollowStateWriter>`. Server
-/// and plugin crates look this up via
-/// [`bmux_plugin::PluginStateRegistry`] to access the live follow
-/// state without naming the concrete plugin-owned type.
-#[derive(Clone)]
-pub struct FollowStateHandle(pub Arc<dyn FollowStateWriter>);
-
-impl FollowStateHandle {
-    #[must_use]
-    pub fn new<W: FollowStateWriter + 'static>(writer: W) -> Self {
-        Self(Arc::new(writer))
-    }
-
-    #[must_use]
-    pub fn from_arc(writer: Arc<dyn FollowStateWriter>) -> Self {
-        Self(writer)
-    }
-}
-
-/// No-op default impl. Server registers one at startup so hot-path
-/// reads don't need to check for handle presence; the clients plugin
-/// overwrites the registry entry during `activate`.
-#[derive(Debug, Default)]
-pub struct NoopFollowState;
-
-impl FollowStateReader for NoopFollowState {
-    fn selected_session(&self, _client_id: ClientId) -> Option<SessionId> {
-        None
-    }
-    fn selected_context(&self, _client_id: ClientId) -> Option<Uuid> {
-        None
-    }
-    fn follow_target(&self, _client_id: ClientId) -> Option<FollowEntry> {
-        None
-    }
-    fn list_clients(&self) -> Vec<ClientSummary> {
-        Vec::new()
-    }
-    fn selected_target(&self, _client_id: ClientId) -> Option<(Option<Uuid>, Option<SessionId>)> {
-        None
-    }
-    fn is_connected(&self, _client_id: ClientId) -> bool {
-        false
-    }
-    fn attached_stream_session(&self, _client_id: ClientId) -> Option<SessionId> {
-        None
-    }
-    fn attach_detach_allowed(&self, _client_id: ClientId) -> bool {
-        true
-    }
-}
-
-impl FollowStateWriter for NoopFollowState {
-    fn connect_client(&self, _client_id: ClientId) {}
-    fn disconnect_client(&self, _client_id: ClientId) -> Vec<FollowTargetGoneUpdate> {
-        Vec::new()
-    }
-    fn set_selected_target(
-        &self,
-        _client_id: ClientId,
-        _context_id: Option<Uuid>,
-        _session_id: Option<SessionId>,
-    ) {
-    }
-    fn clear_all_selections(&self) {}
-    fn sync_followers_from_leader(
-        &self,
-        _leader_client_id: ClientId,
-        _selected_context: Option<Uuid>,
-        _selected_session: Option<SessionId>,
-    ) -> Vec<FollowTargetUpdate> {
-        Vec::new()
-    }
-    fn start_follow(
-        &self,
-        _follower_client_id: ClientId,
-        _leader_client_id: ClientId,
-        _global: bool,
-    ) -> Result<(Option<Uuid>, Option<SessionId>), &'static str> {
-        Err("clients plugin not active")
-    }
-    fn stop_follow(&self, _follower_client_id: ClientId) -> bool {
-        false
-    }
-    fn clear_all_follow_state(&self) {}
-    fn clear_selections_for_session(&self, _session_id: SessionId) {}
-    fn snapshot(&self) -> FollowStateSnapshot {
-        FollowStateSnapshot::default()
-    }
-    fn restore_snapshot(&self, _snapshot: FollowStateSnapshot) {}
-    fn set_attached_stream_session(&self, _client_id: ClientId, _session_id: Option<SessionId>) {}
-    fn set_attach_detach_allowed(&self, _client_id: ClientId, _allowed: bool) {}
-}
-
-impl FollowStateHandle {
-    /// Return a handle backed by the built-in no-op impl.
-    #[must_use]
-    pub fn noop() -> Self {
-        Self::new(NoopFollowState)
-    }
 }

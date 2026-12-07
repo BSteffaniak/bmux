@@ -1,7 +1,7 @@
 //! Neutral primitive crate for the contexts-plugin domain.
 //!
-//! Hosts the reader/writer trait abstractions, a handle newtype used
-//! for registry lookup, and a `DefaultNoOp` fallback impl.
+//! Hosts the reader/writer trait abstractions and the persisted snapshot
+//! form.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic)]
@@ -10,7 +10,6 @@
 use bmux_session_models::{ClientId, SessionId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
 use switchy_uuid::Uuid;
 
 /// Attribute name used to stamp a bound session id onto a context.
@@ -171,110 +170,4 @@ pub trait ContextStateWriter: ContextStateReader {
     fn snapshot(&self) -> ContextStateSnapshot;
     /// Replace state with a previously-captured snapshot.
     fn restore_snapshot(&self, snapshot: ContextStateSnapshot);
-}
-
-/// Registry newtype wrapping an `Arc<dyn ContextStateWriter>`.
-#[derive(Clone)]
-pub struct ContextStateHandle(pub Arc<dyn ContextStateWriter>);
-
-impl ContextStateHandle {
-    #[must_use]
-    pub fn new<W: ContextStateWriter + 'static>(writer: W) -> Self {
-        Self(Arc::new(writer))
-    }
-
-    #[must_use]
-    pub fn from_arc(writer: Arc<dyn ContextStateWriter>) -> Self {
-        Self(writer)
-    }
-
-    #[must_use]
-    pub fn noop() -> Self {
-        Self::new(NoopContextState)
-    }
-}
-
-/// No-op default impl. Registered by server at startup; plugin
-/// overwrites during `activate`.
-#[derive(Debug, Default)]
-pub struct NoopContextState;
-
-impl ContextStateReader for NoopContextState {
-    fn list(&self) -> Vec<ContextSummary> {
-        Vec::new()
-    }
-    fn current_for_client(&self, _client_id: ClientId) -> Option<ContextSummary> {
-        None
-    }
-    fn current_session_for_client(&self, _client_id: ClientId) -> Option<SessionId> {
-        None
-    }
-    fn context_for_session(&self, _session_id: SessionId) -> Option<Uuid> {
-        None
-    }
-    fn resolve_id(&self, _selector: &ContextSelector) -> Result<Uuid, &'static str> {
-        Err("contexts plugin not active")
-    }
-}
-
-impl ContextStateWriter for NoopContextState {
-    fn create(
-        &self,
-        _client_id: ClientId,
-        name: Option<String>,
-        attributes: BTreeMap<String, String>,
-    ) -> ContextSummary {
-        ContextSummary {
-            id: Uuid::nil(),
-            name,
-            attributes,
-        }
-    }
-    fn select_for_client(
-        &self,
-        _client_id: ClientId,
-        _selector: &ContextSelector,
-    ) -> Result<ContextSummary, &'static str> {
-        Err("contexts plugin not active")
-    }
-    fn rename(
-        &self,
-        _selector: &ContextSelector,
-        _name: String,
-    ) -> Result<ContextSummary, &'static str> {
-        Err("contexts plugin not active")
-    }
-    fn set_attributes(
-        &self,
-        _selector: &ContextSelector,
-        _attributes: BTreeMap<String, String>,
-    ) -> Result<ContextSummary, &'static str> {
-        Err("contexts plugin not active")
-    }
-    fn close(
-        &self,
-        _client_id: ClientId,
-        _selector: &ContextSelector,
-        _force: bool,
-    ) -> Result<(Uuid, Option<SessionId>), &'static str> {
-        Err("contexts plugin not active")
-    }
-    fn remove_contexts_for_session(&self, _session_id: SessionId) -> Vec<Uuid> {
-        Vec::new()
-    }
-    fn bind_session(&self, _context_id: Uuid, _session_id: SessionId) -> Result<(), &'static str> {
-        Err("contexts plugin not active")
-    }
-    fn disconnect_client(&self, _client_id: ClientId) {}
-    fn remove_context_by_id(
-        &self,
-        _context_id: Uuid,
-        _preferred_client: Option<ClientId>,
-    ) -> Option<(Uuid, Option<SessionId>)> {
-        None
-    }
-    fn snapshot(&self) -> ContextStateSnapshot {
-        ContextStateSnapshot::default()
-    }
-    fn restore_snapshot(&self, _snapshot: ContextStateSnapshot) {}
 }
