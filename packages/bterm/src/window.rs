@@ -524,7 +524,9 @@ mod tests {
         receiver.telemetry = Some(telemetry);
         let identity = delivery().identity;
         let worker = std::thread::spawn(move || output.present(delivery()));
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         let frame = bterm_native_renderer::FrameTelemetry {
             surface_acquire_ns: 17,
             gpu_wait_ns: 23,
@@ -556,7 +558,9 @@ mod tests {
         output.telemetry = Some(Arc::clone(&telemetry));
         receiver.telemetry = Some(telemetry);
         let worker = std::thread::spawn(move || output.present(delivery()));
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         let pending = receiver.try_recv().unwrap();
         pending.transaction.lock().unwrap().cancelled = true;
         assert!(
@@ -577,7 +581,9 @@ mod tests {
         output.telemetry = None;
         receiver.telemetry = None;
         let worker = std::thread::spawn(move || output.present(delivery()));
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         receiver.try_recv().unwrap().present(|_| Ok(())).unwrap();
         worker.join().unwrap().unwrap();
         assert_eq!(receiver.telemetry_samples().len(), 0);
@@ -589,7 +595,9 @@ mod tests {
     fn backend_failure_reaches_both_sides_with_frame_identity() {
         let (output, receiver, notification) = queued();
         let worker = std::thread::spawn(move || output.present(delivery()));
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         let error = receiver
             .try_recv()
             .unwrap()
@@ -603,7 +611,7 @@ mod tests {
 
     #[test]
     fn transaction_blockers_are_distinct_and_never_reach_backend() {
-        let future = Instant::now() + Duration::from_secs(1);
+        let future = Instant::now() + bmux_test_support::wait::HANG_GUARD;
         let mut closed = Transaction::default();
         assert_eq!(
             closed.output(true, future, || panic!("closed output")),
@@ -628,7 +636,9 @@ mod tests {
     fn dropping_pending_rejects_publication_without_waiting_for_timeout() {
         let (output, receiver, notification) = queued();
         let thread = std::thread::spawn(move || output.present(delivery()));
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         drop(receiver.try_recv().unwrap());
         assert!(thread.join().unwrap().is_err());
     }
@@ -637,7 +647,9 @@ mod tests {
     fn closing_after_queue_prevents_backend_and_releases_worker() {
         let (output, receiver, notification) = queued();
         let thread = std::thread::spawn(move || output.present(delivery()));
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         receiver.close();
         assert!(
             receiver
@@ -655,7 +667,9 @@ mod tests {
         let thread = std::thread::spawn(move || {
             output.present_until(delivery(), Instant::now() + Duration::from_millis(50))
         });
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         assert!(thread.join().unwrap().is_err());
         assert!(
             receiver
@@ -671,7 +685,9 @@ mod tests {
         let (output, receiver, notification) = queued();
         let producer = output.clone();
         let thread = std::thread::spawn(move || producer.present(delivery()));
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         let rejected = receiver
             .try_recv()
             .unwrap()
@@ -684,7 +700,9 @@ mod tests {
         assert!(rejected.contains("viewport_generation"));
         assert_eq!(thread.join().unwrap().unwrap_err().to_string(), rejected);
         let thread = std::thread::spawn(move || output.present(delivery()));
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         assert!(receiver.try_recv().unwrap().present(|_| Ok(())).is_ok());
         assert!(thread.join().unwrap().is_ok());
     }
@@ -703,7 +721,9 @@ mod tests {
         }));
         let deadline = Instant::now() + Duration::from_secs(2);
         let worker = std::thread::spawn(move || output.present_until(delivery(), deadline));
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         let accepted = receiver.try_recv().unwrap().present(|_| {
             // Presentation has started under the cancellation gate. Complete
             // only after the worker's deadline, as a slow GPU may do.
@@ -726,7 +746,9 @@ mod tests {
             Ok(())
         }));
         let worker = std::thread::spawn(move || output.present(delivery()));
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         assert!(receiver.try_recv().unwrap().present(|_| Ok(())).is_ok());
         receiver.close();
         release.send(()).unwrap();
@@ -739,7 +761,11 @@ mod tests {
         transaction
             .lock()
             .unwrap()
-            .output(false, Instant::now() + Duration::from_secs(1), || Ok(()))
+            .output(
+                false,
+                Instant::now() + bmux_test_support::wait::HANG_GUARD,
+                || Ok(()),
+            )
             .unwrap();
         assert!(!cancel(&transaction));
         assert!(!transaction.lock().unwrap().cancelled);
@@ -750,7 +776,9 @@ mod tests {
         let (output, receiver, notification) = queued();
         let producer = output.clone();
         let first = std::thread::spawn(move || producer.present(delivery()));
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         let pending = receiver.try_recv().unwrap();
         let second = std::thread::spawn(move || {
             output.present_until(delivery(), Instant::now() + Duration::from_millis(50))
@@ -851,7 +879,9 @@ mod tests {
         let worker = std::thread::spawn(move || {
             output.clipboard_request(bmux_cli::attach::NativeClipboardRequest::ReadText)
         });
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         assert!(!worker.is_finished());
         receiver.service_clipboard(&mut Err(
             bterm_native_platform::clipboard::ClipboardError::Unavailable,
@@ -867,7 +897,9 @@ mod tests {
                 "private".into(),
             ))
         });
-        notification.recv_timeout(Duration::from_secs(1)).unwrap();
+        notification
+            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            .unwrap();
         receiver.close();
         assert!(worker.join().unwrap().is_err());
         receiver.service_clipboard(&mut Err(
@@ -890,10 +922,14 @@ mod tests {
         let mut called = false;
         assert!(
             transaction
-                .output(true, Instant::now() + Duration::from_secs(1), || {
-                    called = true;
-                    Ok(())
-                })
+                .output(
+                    true,
+                    Instant::now() + bmux_test_support::wait::HANG_GUARD,
+                    || {
+                        called = true;
+                        Ok(())
+                    }
+                )
                 .is_err()
         );
         assert!(!called);
@@ -909,10 +945,14 @@ mod tests {
         assert!(!called);
         assert!(
             transaction
-                .output(false, Instant::now() + Duration::from_secs(1), || {
-                    called = true;
-                    Ok(())
-                })
+                .output(
+                    false,
+                    Instant::now() + bmux_test_support::wait::HANG_GUARD,
+                    || {
+                        called = true;
+                        Ok(())
+                    }
+                )
                 .is_err()
         );
         assert!(!called);
@@ -923,14 +963,20 @@ mod tests {
         let mut transaction = Transaction::default();
         assert!(
             transaction
-                .output(false, Instant::now() + Duration::from_secs(1), || Err(
-                    "GPU lost".into()
-                ))
+                .output(
+                    false,
+                    Instant::now() + bmux_test_support::wait::HANG_GUARD,
+                    || Err("GPU lost".into())
+                )
                 .is_err()
         );
         assert!(
             transaction
-                .output(false, Instant::now() + Duration::from_secs(1), || Ok(()))
+                .output(
+                    false,
+                    Instant::now() + bmux_test_support::wait::HANG_GUARD,
+                    || Ok(())
+                )
                 .is_ok()
         );
     }

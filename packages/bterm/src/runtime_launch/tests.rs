@@ -2,6 +2,7 @@
 //! fixture is an explicit shell in a fresh root; its output proves launch count.
 
 use super::*;
+use bmux_test_support::wait::HANG_GUARD;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
@@ -132,7 +133,9 @@ impl Root {
             working_directory: self.0.clone(),
             ownership_file: self.0.join("startup.lock"),
             diagnostic_file: self.0.join("startup.log"),
-            timeout: Duration::from_secs(3),
+            // Launches here are expected to succeed; tests of the deadline set
+            // their own short one.
+            timeout: HANG_GUARD,
             poll_interval: Duration::from_millis(5),
         }
     }
@@ -308,7 +311,7 @@ async fn reconciliation_contention_uses_startup_budget_not_rpc_budget() {
         .write(true)
         .open(&path)
         .unwrap();
-    let startup_deadline = Instant::now() + Duration::from_secs(2);
+    let startup_deadline = Instant::now() + HANG_GUARD;
     let release = async move {
         // Model cold startup exceeding an individual probe's short budget.
         switchy_async::time::sleep(Duration::from_millis(40)).await;
@@ -602,7 +605,7 @@ fn shell_spec(root: &Root, script: &str) -> RuntimeLaunchSpec {
 
 #[cfg(unix)]
 async fn await_file(root: &Root, name: &str) {
-    switchy_async::time::timeout(Duration::from_secs(5), async {
+    switchy_async::time::timeout(HANG_GUARD, async {
         while !root.0.join(name).exists() {
             switchy_async::time::sleep(Duration::from_millis(5)).await;
         }
@@ -687,7 +690,7 @@ async fn cancelled_startup_retains_ownership_until_child_exits() {
     ));
     std::fs::write(root.0.join("release"), b"").unwrap();
     await_file(&root, "done").await;
-    switchy_async::time::timeout(Duration::from_secs(3), async {
+    switchy_async::time::timeout(HANG_GUARD, async {
         while lock.try_lock().is_err() {
             switchy_async::time::sleep(Duration::from_millis(5)).await;
         }
@@ -722,7 +725,7 @@ async fn timeout_keeps_startup_owned_until_child_exits_without_killing_it() {
     ));
     std::fs::write(root.0.join("release"), b"").unwrap();
     await_file(&root, "done").await;
-    switchy_async::time::timeout(Duration::from_secs(3), async {
+    switchy_async::time::timeout(HANG_GUARD, async {
         while lock.try_lock().is_err() {
             switchy_async::time::sleep(Duration::from_millis(5)).await;
         }

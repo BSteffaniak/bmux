@@ -47,7 +47,7 @@ fn stored_session(root: &std::path::Path) -> (PreferenceStore, PaneZoomSession<u
 /// `flush` waits only its shutdown budget (200ms) for the save; on a loaded
 /// disk the write finishes after it returns, so tests wait for the file.
 fn saved_target(store: &PreferenceStore, token: &PaneViewRestoreToken) -> f64 {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
     loop {
         if let Some(saved) = store.load_pane(token).unwrap() {
             return saved.target_scale;
@@ -58,7 +58,7 @@ fn saved_target(store: &PreferenceStore, token: &PaneViewRestoreToken) -> f64 {
 }
 
 fn wait_restore(session: &mut PaneZoomSession<u32>, current: Option<u32>) {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
     while session.loading.is_some() {
         session
             .poll_restore(|previous| {

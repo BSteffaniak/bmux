@@ -51,7 +51,7 @@ async fn launcher_exit_does_not_release_the_child_startup_claim() {
     ));
     std::fs::write(root.0.join("release"), b"").unwrap();
     await_file(&root, "done").await;
-    switchy_async::time::timeout(Duration::from_secs(3), async {
+    switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
         while claim.try_lock().is_err() {
             switchy_async::time::sleep(Duration::from_millis(5)).await;
         }

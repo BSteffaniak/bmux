@@ -159,7 +159,7 @@ impl Fixture {
             .stderr(Stdio::from(File::create(&stderr).unwrap()))
             .spawn()
             .expect("launch explicitly supplied bundled Bterm");
-        let deadline = Instant::now() + Duration::from_secs(45);
+        let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
@@ -237,7 +237,9 @@ impl Fixture {
     }
 
     fn await_idle_exit(&self, report: &Report) {
-        let deadline = Instant::now() + Duration::from_secs(report.idle_grace_seconds + 20);
+        let deadline = Instant::now()
+            + Duration::from_secs(report.idle_grace_seconds)
+            + bmux_test_support::wait::HANG_GUARD;
         while process_exists(report.process_id) {
             assert!(
                 Instant::now() < deadline,

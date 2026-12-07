@@ -2105,7 +2105,7 @@ mod tests {
             release.send(()).unwrap();
             assert_eq!(
                 runtime.block_on(async {
-                    switchy_async::time::timeout(std::time::Duration::from_secs(5), transport)
+                    switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, transport)
                         .await
                         .unwrap()
                         .unwrap()

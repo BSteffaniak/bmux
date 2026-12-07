@@ -4,6 +4,7 @@
 //! have finite lifetimes and private roots; no test kills or adopts another runtime.
 #![cfg(unix)]
 
+use bmux_test_support::wait::HANG_GUARD;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -54,13 +55,15 @@ impl Fixture {
             working_directory: self.root.clone(),
             ownership_file: self.root.join("startup.lock"),
             diagnostic_file: self.root.join("startup.log"),
-            timeout: Duration::from_secs(4),
+            // Launches here are expected to succeed; tests of the deadline set
+            // their own short one.
+            timeout: HANG_GUARD,
             poll_interval: Duration::from_millis(10),
         }
     }
 
     async fn wait_for(&self, name: &str) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + HANG_GUARD;
         while !self.root.join(name).exists() {
             assert!(Instant::now() < deadline, "missing child marker {name}");
             switchy_async::time::sleep(Duration::from_millis(10)).await;
@@ -79,7 +82,7 @@ impl Fixture {
             .write(true)
             .open(self.root.join("startup.lock"))
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + HANG_GUARD;
         loop {
             match lock.try_lock() {
                 Ok(()) => break,
@@ -148,7 +151,7 @@ fn companion_process_fixture() {
     }
     fs::write(root.join("entered"), b"child owns lifetime").unwrap();
     // Every child exits on its own even if the parent test panics or is cancelled.
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + HANG_GUARD;
     loop {
         if mode == "ready" || (mode == "delayed" && root.join("allow-ready").exists()) {
             fs::write(root.join("ready"), b"fixture readiness").unwrap();

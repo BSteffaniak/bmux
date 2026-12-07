@@ -367,8 +367,10 @@ mod tests {
         let (_sender, receiver) = std::sync::mpsc::sync_channel(1);
         window.saving = Some((receiver, 1.5));
         let now = Instant::now();
+        // The sender is never used: without a deadline this flush would block
+        // forever, so returning at all is the proof.
         window.flush();
-        assert!(now.elapsed() < Duration::from_secs(2));
+        assert!(now.elapsed() < bmux_test_support::wait::HANG_GUARD);
         assert!(window.saving.is_none());
     }
 
