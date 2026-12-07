@@ -6,7 +6,7 @@ use bmux_sessions_plugin_api::sessions_commands;
 use bmux_sessions_plugin_api::sessions_state::{self, SessionSummary as TypedSessionSummary};
 use bmux_snapshot_plugin_api::offline_snapshot::OfflineSessionKillTarget;
 
-use super::standalone::TerminalClient;
+use crate::TerminalClient;
 use bmux_snapshot_plugin_api::offline_snapshot::offline_kill_sessions;
 use switchy_uuid::Uuid;
 
@@ -177,7 +177,7 @@ fn print_bulk_kill_failure_summary(noun: &str, summary: KillFailureSummary) {
     }
 }
 
-pub async fn run_session_kill(
+pub(crate) async fn run_session_kill(
     target: &str,
     force_local: bool,
     host: &TerminalClient,
@@ -213,7 +213,7 @@ pub async fn run_session_kill(
     Ok(0)
 }
 
-pub async fn run_session_kill_all(force_local: bool, host: &TerminalClient) -> Result<u8> {
+pub(crate) async fn run_session_kill_all(force_local: bool, host: &TerminalClient) -> Result<u8> {
     let Some(mut client) = (host.connect_if_running)("bmux-cli-kill-all-sessions")? else {
         let report = offline_kill_sessions(OfflineSessionKillTarget::All)?;
         let killed_count = report.removed_session_ids.len();

@@ -2734,6 +2734,44 @@ fn the_host_state_registry_is_never_reintroduced() {
     }
 }
 
+/// The CLI offers the session terminal port (`bmux.sessions.terminal`) to a
+/// sessions plugin in either packaging mode, so a CLI that does not bundle
+/// the sessions plugin still runs a dynamic one's terminal commands: the
+/// port lives in the neutral `bmux_session_terminal` crate and its binding
+/// is never gated on bundling the plugin.
+#[test]
+fn the_session_terminal_port_does_not_depend_on_bundling_sessions() {
+    let source =
+        std::fs::read_to_string(repo_root().join("packages/cli/src/runtime/plugin_runtime.rs"))
+            .expect("read plugin_runtime.rs");
+    let binding = source
+        .split("fn bind_standalone_ports(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("bind_standalone_ports");
+    assert!(
+        binding.contains("sessions_terminal(state)")
+            && !binding.contains("bundled-plugin-sessions"),
+        "the CLI must offer the session terminal port whether or not it bundles \
+         the sessions plugin"
+    );
+    let port = source
+        .split("fn sessions_terminal(")
+        .next()
+        .and_then(|before| {
+            before
+                .lines()
+                .rev()
+                .find(|line| !line.trim_start().starts_with("///"))
+        })
+        .unwrap_or_default();
+    assert!(
+        !port.contains("bundled-plugin-sessions"),
+        "`sessions_terminal` must not be gated on bundling the sessions plugin"
+    );
+    assert!(!source.contains("bmux_sessions_plugin::standalone"));
+}
+
 /// Every `.rs` file below `root`, skipping build output.
 fn rust_source_files_under(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     fn visit(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

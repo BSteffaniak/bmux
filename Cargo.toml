@@ -94,6 +94,7 @@ members = [
     "packages/recording-bridge",
     "packages/server",
     "packages/session-state",
+    "packages/session-terminal",
     "packages/session/models",
     "packages/snapshot-protocol",
     "packages/snapshot-runtime",
@@ -365,6 +366,7 @@ bmux_scene_protocol_render = { version = "0.0.1-alpha.4", default-features = fal
 bmux_server = { version = "0.0.1-alpha.4", default-features = false, path = "packages/server" }
 bmux_session_models = { version = "0.0.1-alpha.4", default-features = false, path = "packages/session/models" }
 bmux_session_state = { version = "0.0.1-alpha.4", default-features = false, path = "packages/session-state" }
+bmux_session_terminal = { version = "0.0.1-alpha.4", default-features = false, path = "packages/session-terminal" }
 bmux_share_relay = { version = "0.0.1-alpha.4", default-features = false, path = "packages/share-relay" }
 bmux_simvar_tui = { version = "0.0.1-alpha.4", default-features = false, path = "packages/simvar-tui" }
 bmux_slots = { version = "0.0.1-alpha.4", default-features = false, path = "packages/slots" }

@@ -4818,6 +4818,7 @@ dependencies = [
  "bmux_scene_protocol",
  "bmux_server",
  "bmux_session_models",
+ "bmux_session_terminal",
  "bmux_sessions_plugin",
  "bmux_sessions_plugin_api",
  "bmux_sidebar_plugin",
@@ -6583,13 +6584,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "bmux_sessions_plugin"
+name = "bmux_session_terminal"
 version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_client",
- "bmux_contexts_plugin_api",
  "bmux_error",
  "bmux_ipc",
+ "bmux_plugin",
+ "bmux_plugin_runtime",
+ "bmux_plugin_sdk",
+ "bmux_session_models",
+ "bmux_sessions_plugin_api",
+ "bmux_snapshot_plugin_api",
+ "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_sessions_plugin"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_contexts_plugin_api",
+ "bmux_error",
  "bmux_pane_runtime_plugin_api",
  "bmux_plugin",
  "bmux_plugin_runtime",
@@ -6598,6 +6613,7 @@ dependencies = [
  "bmux_plugin_test",
  "bmux_session_models",
  "bmux_session_state",
+ "bmux_session_terminal",
  "bmux_sessions_plugin_api",
  "bmux_snapshot_plugin_api",
  "bmux_snapshot_runtime",

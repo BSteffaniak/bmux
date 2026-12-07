@@ -3378,13 +3378,12 @@ fn local_server_preflight() -> std::result::Result<(), bmux_plugin_sdk::PluginCo
 }
 
 /// The terminal this invocation offers the sessions plugin's terminal
-/// commands, bundled or dynamic.
-#[cfg(feature = "bundled-plugin-sessions")]
+/// commands, bundled or dynamic (whether or not this build bundles it).
 fn sessions_terminal(state: &RuntimeCommandState) -> Arc<bmux_plugin::ActivationBinder> {
     let target = state.connection_target.clone();
     let attach_target = target.clone();
     let detach_target = target.clone();
-    bmux_sessions_plugin::standalone::binder(bmux_sessions_plugin::standalone::TerminalClient {
+    bmux_session_terminal::binder(bmux_session_terminal::TerminalClient {
         drive: |future| block_on_command(future),
         connect_if_running: Arc::new(move |name| {
             let ctx = crate::connection::ConnectionContext::new(target.as_deref());
@@ -3433,11 +3432,9 @@ fn connections_definition(
 /// packaging mode: the sessions plugin's terminal commands run on this
 /// process's terminal.
 fn bind_standalone_ports(state: &RuntimeCommandState, loaded: &ProductionPlugin) -> Result<()> {
-    #[cfg(feature = "bundled-plugin-sessions")]
     if loaded.declaration.id.as_str() == "bmux.sessions" {
         loaded.bind_activation_binder(sessions_terminal(state))?;
     }
-    let _ = (state, loaded);
     Ok(())
 }
 

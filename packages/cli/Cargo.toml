@@ -72,6 +72,7 @@ bmux_replay_marker = { workspace = true }
 bmux_scene_protocol = { workspace = true }
 bmux_server = { workspace = true }
 bmux_session_models = { workspace = true, features = ["serde"] }
+bmux_session_terminal = { workspace = true }
 bmux_sessions_plugin_api = { workspace = true }
 bmux_slots = { workspace = true }
 bmux_snapshot_plugin_api = { workspace = true }
@@ -289,6 +290,7 @@ fail-on-warnings = [
     "bmux_replay_marker/fail-on-warnings",
     "bmux_scene_protocol/fail-on-warnings",
     "bmux_session_models/fail-on-warnings",
+    "bmux_session_terminal/fail-on-warnings",
     "bmux_sessions_plugin_api/fail-on-warnings",
     "bmux_slots/fail-on-warnings",
     "bmux_snapshot_plugin_api/fail-on-warnings",

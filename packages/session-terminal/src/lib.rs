@@ -5,7 +5,17 @@
 //! the host port [`SESSION_TERMINAL_SERVICE`] ([`binder`]), in either
 //! packaging mode: in process the plugin runs a command on the client
 //! itself; inside a dynamic library it asks the host to run it there.
-use super::kill;
+//!
+//! The CLI composes this crate whether or not it bundles the sessions
+//! plugin, so a dynamic sessions plugin's terminal commands work with any
+//! CLI build.
+
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic)]
+#![allow(clippy::module_name_repetitions)]
+
+mod kill;
+
 use bmux_client::{BmuxClient, ClientError};
 use bmux_plugin::host_ports::{self, Route};
 use bmux_plugin_runtime::rt::services::{ScopeServices, ServiceOutcome, StreamEvents};
@@ -51,7 +61,8 @@ pub fn binder(client: TerminalClient) -> Arc<bmux_plugin::ActivationBinder> {
 }
 
 /// This activation's route to its invoking CLI's terminal, if it offered one.
-pub(super) fn take(
+#[must_use]
+pub fn take(
     capabilities: &bmux_plugin_sdk::definition::ActivationCapabilities,
 ) -> Option<Route<TerminalClient>> {
     host_ports::take::<TerminalClient>(capabilities, SESSION_TERMINAL_SERVICE)
@@ -59,7 +70,11 @@ pub(super) fn take(
 
 /// Run one standalone terminal command through `terminal`, on the host's
 /// blocking pool: its body drives terminal I/O synchronously.
-pub(super) async fn run(
+///
+/// # Errors
+/// The invocation is not a local process's own, the host offered no
+/// terminal, or the command failed.
+pub async fn run(
     terminal: Option<Route<TerminalClient>>,
     name: &'static str,
     ctx: NativeCommandContext,

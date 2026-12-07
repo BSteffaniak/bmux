@@ -27,9 +27,7 @@ pub mod declaration {
 // activated instance; other plugins reach it only through the typed
 // services below.
 mod cli;
-mod kill;
 pub mod session_manager;
-pub mod standalone;
 pub use session_manager::SessionManager;
 
 use bmux_plugin::EventBus;
@@ -263,7 +261,7 @@ impl SessionEvents {
 #[derive(Default)]
 pub struct SessionsPlugin {
     /// The invoking CLI's terminal, when this activation runs its commands.
-    terminal: RwLock<Option<bmux_plugin::host_ports::Route<standalone::TerminalClient>>>,
+    terminal: RwLock<Option<bmux_plugin::host_ports::Route<bmux_session_terminal::TerminalClient>>>,
     events: RwLock<SessionEvents>,
     /// This activation's session records; none until activation.
     manager: RwLock<Option<Arc<RwLock<SessionManager>>>>,
@@ -384,7 +382,7 @@ impl SessionsPlugin {
         context: &NativeLifecycleContext,
     ) -> std::result::Result<(), PluginCommandError> {
         *write(&self.events)? = SessionEvents(bmux_plugin::activation_event_bus(context));
-        *write(&self.terminal)? = standalone::take(&context.capabilities);
+        *write(&self.terminal)? = bmux_session_terminal::take(&context.capabilities);
         let state: Arc<RwLock<SessionManager>> = Arc::new(RwLock::new(SessionManager::new()));
         *write(&self.manager)? = Some(Arc::clone(&state));
         // The snapshot plugin drives save and restore over the records
@@ -414,7 +412,7 @@ impl SessionsPlugin {
             .read()
             .ok()
             .and_then(|terminal| terminal.clone());
-        standalone::run(terminal, name, context).await
+        bmux_session_terminal::run(terminal, name, context).await
     }
 }
 

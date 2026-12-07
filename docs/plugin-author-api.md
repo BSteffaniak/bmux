@@ -538,7 +538,7 @@ call's outcome instead.
 | Recording bridge              | a host, to `bmux.recording`    | `bmux_recording_bridge::take_bridge`                           |
 | Recording producer sink       | a host, to `bmux.pane_runtime` | `bmux_recording_bridge::take_producer`                         |
 | Startup ready gates           | an attachment                  | `StartupGatePort::for_activation`                              |
-| Session terminal              | the CLI, to `bmux.sessions`    | `bmux_sessions_plugin::standalone` (`take`)                    |
+| Session terminal              | the CLI, to `bmux.sessions`    | `bmux_session_terminal::take`                                  |
 
 A host offers a port to every activation, or to one plugin's alone (a
 port's object may carry what only its owner may see: the recording sink
