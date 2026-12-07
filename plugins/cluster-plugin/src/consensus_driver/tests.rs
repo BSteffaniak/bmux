@@ -199,23 +199,45 @@ impl Cluster {
         self.nodes.lock().unwrap()[&id].clone()
     }
 
+    /// A node outside `excluding` that leads and has committed in its term. Every live
+    /// node learns of an elected leader, so one is watched for a leader, which is then
+    /// watched until it commits in its term (or loses it, and the watch goes on).
     async fn leader(&self, excluding: &BTreeSet<NodeId>) -> NodeId {
-        for _ in 0..200 {
-            let drivers = self.nodes.lock().unwrap().clone();
-            for (id, driver) in drivers {
-                let status = driver.status();
-                if !excluding.contains(&id)
-                    && status.leader == Some(id)
-                    && status
-                        .commit
-                        .is_some_and(|commit| commit.term == status.term)
-                {
-                    return id;
-                }
+        let observer = self
+            .nodes
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .find(|id| !excluding.contains(id))
+            .expect("a live node");
+        let mut watched = self.driver(observer).watch();
+        loop {
+            let candidate = watched
+                .wait_for(|status| status.leader.is_some_and(|id| !excluding.contains(&id)))
+                .await
+                .expect("the observer runs")
+                .leader
+                .expect("a leader");
+            let leads = self
+                .driver(candidate)
+                .watch()
+                .wait_for(|status| {
+                    status.leader != Some(candidate)
+                        || status
+                            .commit
+                            .is_some_and(|commit| commit.term == status.term)
+                })
+                .await
+                .expect("the candidate runs")
+                .leader
+                == Some(candidate);
+            if leads {
+                return candidate;
             }
-            switchy_async::time::sleep(Duration::from_millis(25)).await;
+            // That leader lost its term: wait for the observer to hear of the next.
+            watched.changed().await.expect("the observer runs");
         }
-        panic!("no leader elected");
     }
 
     async fn stop(&self, id: NodeId) {
@@ -297,13 +319,12 @@ async fn restarted_node_recovers_its_durable_state_and_rejoins() {
     cluster.down.lock().unwrap().remove(&follower);
     cluster.start(follower);
     let expected = cluster.driver(leader).status().commit;
-    for _ in 0..200 {
-        if cluster.driver(follower).status().commit == expected {
-            return;
-        }
-        switchy_async::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("restarted follower did not catch up");
+    cluster
+        .driver(follower)
+        .watch()
+        .wait_for(|status| status.commit == expected)
+        .await
+        .expect("the restarted follower catches up");
 }
 
 struct Unreachable;
@@ -348,14 +369,13 @@ fn start_owned_with(
 }
 
 async fn wait_leader<V: Send + Unpin + 'static>(driver: &Driver<V>, local: NodeId) {
-    for _ in 0..200 {
-        let status = driver.status();
-        if status.leader == Some(local) && status.commit.is_some_and(|c| c.term == status.term) {
-            return;
-        }
-        switchy_async::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("single voter did not become leader");
+    driver
+        .watch()
+        .wait_for(|status| {
+            status.leader == Some(local) && status.commit.is_some_and(|c| c.term == status.term)
+        })
+        .await
+        .expect("the single voter becomes leader");
 }
 
 #[switchy_async::test]

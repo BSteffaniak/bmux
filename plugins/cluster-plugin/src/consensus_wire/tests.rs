@@ -22,6 +22,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+/// Bounds a wait for something that must happen; reaching it means a hang.
+const HANG_GUARD: Duration = Duration::from_secs(120);
+
 // ----- outbound chunking -----------------------------------------------------
 
 /// A receiver holding `staged` bytes that answers like the transfer provider.
@@ -831,8 +834,11 @@ impl Harness {
             mut driver,
             staging,
         } = self.nodes[index].take().unwrap();
-        // In-flight provider calls briefly hold the service and its driver.
-        for _ in 0..500 {
+        // In-flight provider calls briefly hold the service and its driver; nothing
+        // signals their release, so look again each time the runtime has run other
+        // tasks, until a hang is certain.
+        let deadline = tokio::time::Instant::now() + HANG_GUARD;
+        loop {
             match Arc::try_unwrap(driver) {
                 Ok(owned) => {
                     owned.shutdown().await;
@@ -841,32 +847,69 @@ impl Harness {
                 }
                 Err(shared) => driver = shared,
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "driver {index} is still shared"
+            );
+            tokio::task::yield_now().await;
         }
-        panic!("driver {index} is still shared");
     }
 
     fn driver(&self, index: usize) -> Arc<Driver<ControlState>> {
         self.nodes[index].as_ref().unwrap().driver.clone()
     }
 
+    /// The running node that leads, has committed in its term and applied its commit.
+    /// Every running node learns of an elected leader, so one is watched for a running
+    /// leader, which is then watched until it has applied in its term (or loses it, and
+    /// the watch goes on).
     async fn leader(&self) -> usize {
-        for _ in 0..800 {
-            for (index, node) in self.nodes.iter().enumerate() {
-                let Some(node) = node else { continue };
-                let status = node.driver.status();
-                if status.leader == Some(self.ids[index])
-                    && status
-                        .commit
-                        .is_some_and(|commit| commit.term == status.term)
-                    && status.applied == status.commit
-                {
-                    return index;
+        let running = |id: NodeId| {
+            self.ids
+                .iter()
+                .position(|known| *known == id)
+                .filter(|index| self.nodes[*index].is_some())
+        };
+        let observer = self
+            .nodes
+            .iter()
+            .position(Option::is_some)
+            .expect("a running node");
+        let mut watched = self.driver(observer).watch();
+        let elected = async {
+            loop {
+                let candidate = watched
+                    .wait_for(|status| status.leader.and_then(running).is_some())
+                    .await
+                    .expect("the observer runs")
+                    .leader
+                    .and_then(running)
+                    .expect("a running leader");
+                let id = self.ids[candidate];
+                let leads = self
+                    .driver(candidate)
+                    .watch()
+                    .wait_for(|status| {
+                        status.leader != Some(id)
+                            || (status
+                                .commit
+                                .is_some_and(|commit| commit.term == status.term)
+                                && status.applied == status.commit)
+                    })
+                    .await
+                    .expect("the candidate runs")
+                    .leader
+                    == Some(id);
+                if leads {
+                    return candidate;
                 }
+                // That leader lost its term: wait for the observer to hear of the next.
+                watched.changed().await.expect("the observer runs");
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!("no leader elected: {:?}", self.trace_tail());
+        };
+        tokio::time::timeout(HANG_GUARD, elected)
+            .await
+            .unwrap_or_else(|_| panic!("no leader elected: {:?}", self.trace_tail()))
     }
 
     async fn propose(&self, id: u128) -> LogIdentity {
@@ -885,18 +928,15 @@ impl Harness {
     }
 
     async fn wait_applied(&self, index: usize, through: LogIdentity) {
-        for _ in 0..800 {
-            if self
-                .driver(index)
-                .status()
+        let mut status = self.driver(index).watch();
+        let applied = status.wait_for(|status| {
+            status
                 .applied
                 .is_some_and(|applied| applied.index >= through.index)
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!(
+        });
+        let reached = matches!(tokio::time::timeout(HANG_GUARD, applied).await, Ok(Ok(_)));
+        assert!(
+            reached,
             "node {index} did not apply through {through:?}: {:?}; {:?}",
             self.driver(index).status(),
             self.trace_tail()
