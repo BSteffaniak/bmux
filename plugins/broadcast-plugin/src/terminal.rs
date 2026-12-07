@@ -68,6 +68,9 @@ impl RuntimeSelection {
     }
 }
 
+/// How long a launched observer may take to connect to its rendezvous socket.
+const OBSERVER_ACCEPT_DEADLINE: Duration = Duration::from_secs(5);
+
 /// Latest complete self-contained retained output; EOF invalidates the channel.
 /// Parent explicitly selects the target and admits exactly one worker's BMAO1 epoch.
 pub async fn observe(
@@ -76,7 +79,28 @@ pub async fn observe(
     cols: u16,
     rows: u16,
     sender: watch::Sender<Option<Arc<[u8]>>>,
+    stop: watch::Receiver<bool>,
+) -> Result<(), &'static str> {
+    observe_within(
+        selection,
+        target,
+        (cols, rows),
+        sender,
+        stop,
+        OBSERVER_ACCEPT_DEADLINE,
+    )
+    .await
+}
+
+/// [`observe`] with the observer's accept deadline given, so a test of what
+/// ends the wait is not raced by that deadline on a loaded machine.
+async fn observe_within(
+    selection: RuntimeSelection,
+    target: Uuid,
+    (cols, rows): (u16, u16),
+    sender: watch::Sender<Option<Arc<[u8]>>>,
     mut stop: watch::Receiver<bool>,
+    accept_deadline: Duration,
 ) -> Result<(), &'static str> {
     selection.verify().await?;
     if *stop.borrow() {
@@ -122,7 +146,7 @@ pub async fn observe(
             .map_err(|_| "observer_launch")?;
         let result = async {
             let stream = switchy_async::select! {
-                accepted = rt::time::timeout(Duration::from_secs(5), listener.accept(child.id().ok_or("observer_exited")?)) => {
+                accepted = rt::time::timeout(accept_deadline, listener.accept(child.id().ok_or("observer_exited")?)) => {
                     accepted.map_err(|_| "observer_timeout")?.map_err(|_| "observer_connect")?
                 }
                 status = child.wait() => {

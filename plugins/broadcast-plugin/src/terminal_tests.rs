@@ -78,10 +78,18 @@ async fn observer_child_exit_is_reported_without_waiting_for_socket_timeout() {
     let (frames, _) = watch::channel(None);
     let (_stop, stopped) = watch::channel(false);
     // The error, not a bound on elapsed time, shows the exit was reported
-    // instead of the accept deadline ("observer_timeout").
+    // instead of the accept deadline ("observer_timeout"). That deadline is the
+    // hang guard here, so a fixture slow to start cannot reach it first.
     let result = crate::host_io_scope(tokio::time::timeout(
         bmux_test_support::wait::HANG_GUARD,
-        observe(selection, Uuid::new_v4(), 80, 24, frames, stopped),
+        observe_within(
+            selection,
+            Uuid::new_v4(),
+            (80, 24),
+            frames,
+            stopped,
+            bmux_test_support::wait::HANG_GUARD,
+        ),
     ))
     .await
     .unwrap();
