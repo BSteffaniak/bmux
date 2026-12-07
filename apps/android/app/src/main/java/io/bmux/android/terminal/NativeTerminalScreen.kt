@@ -82,7 +82,12 @@ fun NativeTerminalScreen(
             status = when (val state = snapshot.status) {
                 NativeViewStatusFfi.AwaitingSurface -> "waiting for the screen"
                 NativeViewStatusFfi.Connecting -> "connecting to $host"
-                NativeViewStatusFfi.Attached -> "$host  ${snapshot.columns}x${snapshot.rows}  frames ${snapshot.framesDrawn}"
+                NativeViewStatusFfi.Attached ->
+                    if (snapshot.engaged) {
+                        "$host  ${snapshot.columns}x${snapshot.rows}"
+                    } else {
+                        "$host  watching (type to size it to this screen)"
+                    }
                 NativeViewStatusFfi.Ended -> "detached from $host"
                 is NativeViewStatusFfi.Failed -> "failed: ${state.message}"
             }

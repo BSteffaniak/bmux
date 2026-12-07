@@ -21,7 +21,9 @@ panes, sidebar, tab bar, palette, prompts) over the paired host's connection and
 draws it with bterm's wgpu renderer into a `SurfaceView`
 (`docs/mobile-adr-0002-native-attach.md`). The keyboard, IME, gestures (tap to
 click or focus a pane, drag to scroll) and an extra-keys row (Esc, sticky Ctrl and
-Alt, Tab, arrows) are native.
+Alt, Tab, arrows) are native. Opening a session only watches it at the size
+another terminal gave it; typing on the phone sizes it to the phone
+(`docs/viewport-sizing.md`).
 
 Earlier milestones: M6 added the `alpha` build type (`io.bmux.android.alpha`),
 `packageInternalAlpha`, alpha telemetry in logcat (`BmuxAlpha`) and the internal

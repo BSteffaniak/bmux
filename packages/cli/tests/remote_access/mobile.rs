@@ -113,7 +113,7 @@ fn mobile_core_pairs_with_a_host_and_attaches_a_terminal() {
         phone.root(),
         13.0,
     );
-    view.start_headless(100, 30)
+    view.start_headless(60, 20)
         .expect("the phone starts attaching the host's session");
     let deadline = Instant::now() + STEP;
     loop {
@@ -134,9 +134,19 @@ fn mobile_core_pairs_with_a_host_and_attaches_a_terminal() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+    // Until it types, the phone only watches: the owner's terminal keeps sizing
+    // the session.
+    assert!(
+        !view.snapshot().engaged,
+        "the phone sized the session on attach"
+    );
+    owner_view.assert_never_shows("sized by", Duration::from_secs(2));
     let typed = marker("mobile");
     view.send_text(&String::from_utf8_lossy(&printf_line(&typed)))
         .expect("the phone types into the session");
+    // Typing makes the phone's size count: the owner's terminal now shows who sizes it.
+    assert!(view.snapshot().engaged);
+    owner_view.wait_text("sized by", STEP);
     let deadline = Instant::now() + STEP;
     while !view.screen_text().iter().any(|row| row.contains(&typed)) {
         assert!(

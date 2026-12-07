@@ -98,6 +98,8 @@ pub struct NativeViewSnapshotFfi {
     pub rows: u16,
     pub frames_drawn: u64,
     pub frames_received: u64,
+    /// Whether this view sizes the session yet: false while it only watches.
+    pub engaged: bool,
 }
 
 const fn to_modifiers(value: NativeModifiersFfi) -> Modifiers {
@@ -148,6 +150,12 @@ impl NativeTerminalViewFfi {
     #[must_use]
     pub const fn id(&self) -> u64 {
         self.id
+    }
+
+    /// Call this device `label` (its name) in other clients' "sized by" hints.
+    /// Takes effect when the attachment starts, with the first surface.
+    pub fn set_label(&self, label: String) {
+        self.view.set_label(&label);
     }
 
     /// The surface changed size.
@@ -266,6 +274,7 @@ impl NativeTerminalViewFfi {
             rows: snapshot.rows,
             frames_drawn: snapshot.frames_drawn,
             frames_received: snapshot.frames_received,
+            engaged: snapshot.engaged,
         }
     }
 

@@ -171,7 +171,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             state = state.copy(warning = null)
             val started = withContext(Dispatchers.IO) {
-                gateway.startPairing(link, hostAlias.trim().ifBlank { null }, deviceName())
+                gateway.startPairing(link, hostAlias.trim().ifBlank { null }, deviceLabel())
             }
             started.fold(
                 onSuccess = { pairing ->
@@ -301,11 +301,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
     }
 
-    private fun deviceName(): String = listOf(Build.MANUFACTURER, Build.MODEL)
-        .filter { !it.isNullOrBlank() }
-        .joinToString(" ")
-        .ifBlank { "android" }
-
     private companion object {
         const val PAIRING_POLL_MS = 250L
     }
@@ -361,7 +356,9 @@ private class MobileGateway(application: Application) {
     }
 
     fun openNativeTerminal(host: String, session: String?): Result<NativeTerminalViewFfi> =
-        runGatewayCall { client().openNativeTerminal(host, session, NATIVE_FONT_SIZE) }
+        runGatewayCall {
+            client().openNativeTerminal(host, session, NATIVE_FONT_SIZE).also { it.setLabel(deviceLabel()) }
+        }
 
     fun startReconnectService(host: String, session: String?) {
         ConnectionForegroundService.start(context, host, session)
@@ -629,6 +626,12 @@ private fun HostCard(
         }
     }
 }
+
+/** This device's name: what pairing shows the host, and other clients' "sized by" hints. */
+fun deviceLabel(): String = listOf(Build.MANUFACTURER, Build.MODEL)
+    .filter { !it.isNullOrBlank() }
+    .joinToString(" ")
+    .ifBlank { "android" }
 
 /** Terminal text size in logical points; the renderer scales by display density. */
 private const val NATIVE_FONT_SIZE = 13f

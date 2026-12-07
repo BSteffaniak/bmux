@@ -206,6 +206,11 @@ trait AttachHost {
         None
     }
     fn queue_native_event(&mut self, _event: NativeAttachEvent) {}
+    /// What this client calls itself in other clients' "sized by" hints, when the
+    /// host knows better than `BMUX_CLIENT_NAME` or the host name (a phone).
+    fn client_label(&self) -> Option<String> {
+        None
+    }
     fn viewport_generation(&self) -> Option<u64> {
         None
     }
@@ -756,6 +761,8 @@ pub struct NativeAttachHost {
     config_loader: Option<NativeConfigLoader>,
     frontend_bindings: Option<super::frontend_bindings::FrontendBindings>,
     clipboard: Option<NativeClipboardCallback>,
+    viewport_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    client_label: Option<String>,
 }
 impl NativeAttachHost {
     /// Install bounded activation-owned prompt/action receivers before running.
@@ -778,6 +785,20 @@ impl NativeAttachHost {
         loader: impl Fn() -> bmux_config::Result<BmuxConfig> + Send + Sync + 'static,
     ) {
         self.config_loader = Some(Arc::new(loader));
+    }
+
+    /// Report this view's size to the session (and so be able to size it) only
+    /// while `guard` returns true. Until it does, the view watches the session at
+    /// the size another client gave it; the first report after it turns true
+    /// takes the size the way attaching does. Call before starting attach.
+    pub fn set_viewport_guard(&mut self, guard: impl Fn() -> bool + Send + Sync + 'static) {
+        self.viewport_guard = Some(Arc::new(guard));
+    }
+
+    /// Name this client in other clients' "sized by" hints (a device name), instead
+    /// of `BMUX_CLIENT_NAME` or the host name. Call before starting attach.
+    pub fn set_client_label(&mut self, label: impl Into<String>) {
+        self.client_label = Some(label.into());
     }
 
     /// Install application-lifetime clipboard IO. Call before starting attach.
@@ -856,6 +877,8 @@ impl NativeAttachHost {
                 config_loader: None,
                 frontend_bindings: None,
                 clipboard: None,
+                viewport_guard: None,
+                client_label: None,
             },
         ))
     }
@@ -863,6 +886,12 @@ impl NativeAttachHost {
 impl AttachHost for NativeAttachHost {
     fn take_frontend_bindings(&mut self) -> Option<super::frontend_bindings::FrontendBindings> {
         self.frontend_bindings.take()
+    }
+    fn viewport_guard(&self) -> Option<Arc<dyn Fn() -> bool + Send + Sync>> {
+        self.viewport_guard.clone()
+    }
+    fn client_label(&self) -> Option<String> {
+        self.client_label.clone()
     }
     fn attachment_committed(&mut self) {
         if let Some(callback) = self.attach_committed.take() {
@@ -6705,6 +6734,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         view_state.can_write = false;
     }
     view_state.viewport_guard = terminal.viewport_guard();
+    view_state.client_label = terminal.client_label();
     view_state.allow_retarget = !view_state.observation_only
         && terminal
             .render_provider()

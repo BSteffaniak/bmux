@@ -11,7 +11,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::JoinHandle,
 };
 
@@ -95,6 +98,12 @@ pub struct NativeTerminalView {
     shared: Arc<Shared>,
     handle: Mutex<Option<NativeAttachHandle>>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    /// Whether this view sizes the session it shows. A phone watches at the size
+    /// another client gave the session (a desktop in use keeps its layout) until
+    /// someone types on it; from then on its size counts, as a desktop's does.
+    engaged: Arc<AtomicBool>,
+    /// This device's name in other clients' "sized by" hints.
+    label: Mutex<Option<String>>,
 }
 
 struct Shared {
@@ -127,6 +136,9 @@ pub struct NativeViewSnapshot {
     pub frames_drawn: u64,
     /// Frames the attach client produced, drawn or not.
     pub frames_received: u64,
+    /// Whether this view's size counts for the session yet (someone typed on it);
+    /// until then it watches at the size another client gave the session.
+    pub engaged: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -168,6 +180,8 @@ impl NativeTerminalView {
             }),
             handle: Mutex::new(None),
             worker: Mutex::new(None),
+            engaged: Arc::new(AtomicBool::new(false)),
+            label: Mutex::new(None),
         }
     }
 
@@ -213,6 +227,12 @@ impl NativeTerminalView {
                 viewport_generation: generation,
             })
         }
+    }
+
+    /// Call this device `label` in other clients' "sized by" hints (the name it
+    /// paired under). Takes effect when the attachment starts.
+    pub fn set_label(&self, label: &str) {
+        *lock(&self.label) = Some(label.to_string());
     }
 
     /// Start the attachment at `columns` x `rows` before there is a surface (tests,
@@ -372,6 +392,7 @@ impl NativeTerminalView {
         if text.is_empty() {
             return Ok(());
         }
+        self.engage()?;
         self.send(NativeAttachEvent::Input(InputEvent::Ime(ImeEvent::Commit(
             text.to_string(),
         ))))
@@ -382,6 +403,7 @@ impl NativeTerminalView {
     /// # Errors
     /// Returns an error when the attachment is not running.
     pub fn send_key(&self, key: NativeKey, modifiers: Modifiers) -> Result<()> {
+        self.engage()?;
         let named = match key {
             NativeKey::Enter => NamedKey::Enter,
             NativeKey::Tab => NamedKey::Tab,
@@ -416,6 +438,7 @@ impl NativeTerminalView {
     /// # Errors
     /// Returns an error when the attachment is not running.
     pub fn send_character(&self, character: &str, modifiers: Modifiers) -> Result<()> {
+        self.engage()?;
         for phase in [KeyPhase::Press, KeyPhase::Release] {
             self.send(NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
                 physical: PhysicalKey::Unidentified,
@@ -439,6 +462,7 @@ impl NativeTerminalView {
             rows: output.rows,
             frames_drawn: output.frames_drawn,
             frames_received: output.frames_received,
+            engaged: self.engaged(),
         }
     }
 
@@ -451,6 +475,31 @@ impl NativeTerminalView {
             let _ = worker.join();
         }
         lock(&self.shared.output).renderer = None;
+    }
+
+    /// Whether this view's size counts for the session yet (someone typed on it).
+    #[must_use]
+    pub fn engaged(&self) -> bool {
+        self.engaged.load(Ordering::Acquire)
+    }
+
+    /// The first keystroke makes this view's size count: report it (a resize at the
+    /// current size, which the attach client sends as this view's first report) just
+    /// before the keystroke, so the session takes this size as it would on attach.
+    fn engage(&self) -> Result<()> {
+        if self.engaged.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let (columns, rows, generation) = {
+            let mut output = lock(&self.shared.output);
+            output.generation += 1;
+            (output.columns, output.rows, output.generation)
+        };
+        self.send(NativeAttachEvent::Resize {
+            columns,
+            rows,
+            viewport_generation: generation,
+        })
     }
 
     fn send(&self, event: NativeAttachEvent) -> Result<()> {
@@ -480,6 +529,12 @@ impl NativeTerminalView {
             })
             .map_err(backend)?;
         host.set_config_paths(self.paths.clone());
+        let engaged = Arc::clone(&self.engaged);
+        host.set_viewport_guard(move || engaged.load(Ordering::Acquire));
+        let label = lock(&self.label).clone();
+        if let Some(label) = label {
+            host.set_client_label(label);
+        }
         *lock(&self.handle) = Some(handle);
         *lock(&self.shared.status) = NativeViewStatus::Connecting;
 

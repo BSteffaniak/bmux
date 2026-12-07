@@ -19,6 +19,11 @@ By default the terminal that most recently used the session sizes it:
 - The `claim_viewport` action takes it explicitly: `prefix =` by default, or
   `bmux claim-viewport`.
 
+The mobile app attaches without taking the size: it shows the session at the
+size another terminal gave it (so opening it, rotating the phone or showing the
+keyboard leaves a desktop's layout alone) until you type on it, which takes the
+session as attaching would. It names itself after the device in these hints.
+
 When the terminal that sizes a session detaches, the most recently used terminal
 still attached takes over. Terminals that only view a session (observers, or
 clients the session policy does not let resize panes) never size it.

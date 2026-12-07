@@ -129,13 +129,13 @@ fn set_ownership(view_state: &mut AttachViewState, ownership: Option<ViewportOwn
     }
 }
 
-/// Name this terminal for other clients' "sized by" hints: `BMUX_CLIENT_NAME`,
-/// else the host name. Best effort.
+/// Name this terminal for other clients' "sized by" hints: the host's label (a
+/// device name), else `BMUX_CLIENT_NAME`, else the host name. Best effort.
 pub(super) async fn announce_label(client: &mut StreamingBmuxClient, view_state: &AttachViewState) {
     if view_state.viewport_ownership_unsupported || view_state.observation_only {
         return;
     }
-    let Some(label) = client_label() else {
+    let Some(label) = view_state.client_label.clone().or_else(client_label) else {
         return;
     };
     if let Err(error) = set_attach_client_label(client, label).await {

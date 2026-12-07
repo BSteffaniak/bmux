@@ -857,6 +857,8 @@ pub struct AttachViewState {
     pub(super) presentation_only: bool,
     pub(super) allow_retarget: bool,
     pub(super) viewport_guard: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// The host's name for this client in "sized by" hints, when it has one.
+    pub(super) client_label: Option<String>,
     /// Whether this terminal has focus (focus reporting; assumed until told
     /// otherwise). Resizing a focused terminal takes the session's size.
     pub(super) terminal_focused: bool,
@@ -1480,6 +1482,7 @@ impl AttachViewState {
             presentation_only: false,
             allow_retarget: true,
             viewport_guard: None,
+            client_label: None,
             terminal_focused: true,
             viewport_ownership: None,
             viewport_ownership_unsupported: false,
