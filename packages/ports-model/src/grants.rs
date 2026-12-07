@@ -7,7 +7,7 @@
 //! `<state_dir>/ports/shares.json`, rewritten whole after every change (to a
 //! temporary file, then renamed over the old one) and readable by this user
 //! only, since the secrets make the links.
-use crate::Label;
+use crate::AppName;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -16,7 +16,9 @@ const VERSION: u32 = 1;
 /// One shared app.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
-    pub app: Label,
+    /// The app's full name (a grant saved before workspaces named apps
+    /// holds its short one, which still parses).
+    pub app: AppName,
     /// `<endpoint-key>@<host>:<port>`.
     pub relay: String,
     /// The link's secret, as hex.
@@ -130,7 +132,7 @@ mod tests {
         let store = Store::new(root.path());
         assert_eq!(store.load(), (Vec::new(), None));
         let grants = vec![Grant {
-            app: Label::new("api").unwrap(),
+            app: "api.work".parse().unwrap(),
             relay: "key@relay.example.com:4433".to_owned(),
             secret: "00".repeat(16),
             slug: Some("api-abc".to_owned()),

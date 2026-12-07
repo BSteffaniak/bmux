@@ -169,6 +169,7 @@ impl Router for Apps {
                 .into_iter()
                 .map(|app| Route {
                     app: app.name,
+                    workspace: None,
                     host: None,
                 })
                 .collect()

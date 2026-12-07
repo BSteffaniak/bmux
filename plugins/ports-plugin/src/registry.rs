@@ -6,8 +6,18 @@
 //! [`bmux_ports_model::names::assign`]: exposed names first, so a name given
 //! by hand always wins, then found ports, each keeping the name it held while
 //! it still asks for it.
-use bmux_ports_model::{AppProtocol, Endpoint, Label, Origin, Sharing, Transport, names};
-use std::collections::{BTreeMap, HashSet};
+//!
+//! Names are unique within a workspace ([`AppName`]): a port found in a pane
+//! is named within its session's workspace (when the tabs plugin says which
+//! that is, [`Registry::set_workspaces`]), so two workspaces may each run an
+//! `api`. Ports named by hand, and ports in sessions outside any workspace,
+//! share the names outside every workspace. A short name ([`Registry::find`])
+//! reaches the app outside every workspace that holds it, else the only app
+//! with that label.
+use bmux_ports_model::{
+    AppName, AppProtocol, Endpoint, Label, Origin, Pick, Sharing, Transport, names,
+};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::RwLock;
 use switchy_uuid::Uuid;
@@ -52,13 +62,24 @@ pub enum Refusal {
     NotExposed,
 }
 
+/// What a name reaches ([`Registry::find`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lookup {
+    Found(Endpoint),
+    /// A short name several workspaces' apps have: their full names.
+    Ambiguous(Vec<AppName>),
+    Missing,
+}
+
 #[derive(Default)]
 struct Inner {
     found: Vec<Found>,
     exposed: BTreeMap<Label, Exposed>,
+    /// Each session's workspace label.
+    workspaces: HashMap<Uuid, Label>,
     /// Each name and who holds it, from the last assignment.
-    held: BTreeMap<Label, Key>,
-    endpoints: BTreeMap<Label, Endpoint>,
+    held: BTreeMap<AppName, Key>,
+    endpoints: BTreeMap<AppName, Endpoint>,
 }
 
 /// The machine's named apps; shared by the scanner, the gateway and the
@@ -126,10 +147,10 @@ impl Registry {
         if inner.found == next {
             return None;
         }
-        let before: Vec<Label> = inner.endpoints.keys().cloned().collect();
+        let before: Vec<AppName> = inner.endpoints.keys().cloned().collect();
         inner.found = next;
         inner.reassign();
-        let after: Vec<Label> = inner.endpoints.keys().cloned().collect();
+        let after: Vec<AppName> = inner.endpoints.keys().cloned().collect();
         drop(inner);
         self.notify();
         (before != after).then(|| after.iter().map(ToString::to_string).collect())
@@ -164,9 +185,11 @@ impl Registry {
                 transport,
             },
         );
-        inner.held.insert(name.clone(), Key::Exposed(name.clone()));
+        inner
+            .held
+            .insert(AppName::bare(name.clone()), Key::Exposed(name.clone()));
         inner.reassign();
-        let endpoint = inner.endpoints[name].clone();
+        let endpoint = inner.endpoints[&AppName::bare(name.clone())].clone();
         drop(inner);
         self.notify();
         Ok(endpoint)
@@ -206,9 +229,50 @@ impl Registry {
         }
     }
 
-    /// The app named `name`.
-    pub fn get(&self, name: &Label) -> Option<Endpoint> {
+    /// Name the found ports by each session's workspace label from now on.
+    /// Returns whether that changed anything.
+    pub fn set_workspaces(&self, workspaces: HashMap<Uuid, Label>) -> bool {
+        let mut inner = self.write();
+        if inner.workspaces == workspaces {
+            return false;
+        }
+        inner.workspaces = workspaces;
+        inner.reassign();
+        drop(inner);
+        self.notify();
+        true
+    }
+
+    /// The app whose full name is `name`.
+    pub fn get(&self, name: &AppName) -> Option<Endpoint> {
         self.read().endpoints.get(name).cloned()
+    }
+
+    /// What `name` reaches: its app when it is a full name; for a short one,
+    /// the app outside every workspace holding it, else the only app with
+    /// that label.
+    pub fn find(&self, name: &AppName) -> Lookup {
+        let inner = self.read();
+        match bmux_ports_model::pick(
+            inner
+                .endpoints
+                .iter()
+                .map(|(full, endpoint)| (full.clone(), endpoint)),
+            name,
+        ) {
+            Pick::One(endpoint) => Lookup::Found(endpoint.clone()),
+            Pick::None => Lookup::Missing,
+            Pick::Several(names) => Lookup::Ambiguous(names),
+        }
+    }
+
+    /// Every app's full name, sorted.
+    pub fn names(&self) -> Vec<String> {
+        self.read()
+            .endpoints
+            .keys()
+            .map(ToString::to_string)
+            .collect()
     }
 
     /// Every named app, sorted by name.
@@ -218,6 +282,11 @@ impl Registry {
 }
 
 impl Inner {
+    /// The workspace label a found port is named in.
+    fn workspace(&self, found: &Found) -> Option<Label> {
+        self.workspaces.get(&found.session).cloned()
+    }
+
     fn reassign(&mut self) {
         let exposed_ports: Vec<u16> = self
             .exposed
@@ -232,22 +301,37 @@ impl Inner {
             .iter()
             .filter(|found| !exposed_ports.contains(&found.address.port()))
             .collect();
-        let requests: Vec<(Key, Label)> = self
-            .exposed
-            .keys()
-            .map(|name| (Key::Exposed(name.clone()), name.clone()))
-            .chain(found.iter().map(|found| {
-                (
-                    Key::Found {
-                        session: found.session,
-                        pane: found.pane,
-                        port: found.address.port(),
-                    },
-                    found.wish.clone(),
-                )
-            }))
-            .collect();
-        let assigned = names::assign(&requests, &self.held);
+        // Each workspace's requests, the names outside every workspace first
+        // with the exposed ones leading them.
+        let mut requests: BTreeMap<Option<Label>, Vec<(Key, Label)>> = BTreeMap::new();
+        for name in self.exposed.keys() {
+            requests
+                .entry(None)
+                .or_default()
+                .push((Key::Exposed(name.clone()), name.clone()));
+        }
+        for found in &found {
+            requests.entry(self.workspace(found)).or_default().push((
+                Key::Found {
+                    session: found.session,
+                    pane: found.pane,
+                    port: found.address.port(),
+                },
+                found.wish.clone(),
+            ));
+        }
+        let mut assigned: BTreeMap<Key, AppName> = BTreeMap::new();
+        for (workspace, requests) in requests {
+            let held: BTreeMap<Label, Key> = self
+                .held
+                .iter()
+                .filter(|(name, _)| name.workspace == workspace)
+                .map(|(name, key)| (name.app.clone(), key.clone()))
+                .collect();
+            for (key, app) in names::assign(&requests, &held) {
+                assigned.insert(key, AppName::new(app, workspace.clone()));
+            }
+        }
         let mut endpoints = BTreeMap::new();
         for (name, exposed) in &self.exposed {
             if let Some(assigned) = assigned.get(&Key::Exposed(name.clone())) {
@@ -333,7 +417,110 @@ mod tests {
         // The first app stops; the second keeps `web-2`.
         registry.set_found(None, vec![found(2, 5173, "web")]);
         assert_eq!(names(&registry), [("web-2".into(), 5173)]);
-        assert_eq!(registry.get(&label("web")), None);
+        assert_eq!(registry.get(&AppName::bare(label("web"))), None);
+    }
+
+    fn in_session(session: u128, pane: u128, port: u16, wish: &str) -> Found {
+        Found {
+            session: Uuid::from_u128(session),
+            ..found(pane, port, wish)
+        }
+    }
+
+    #[test]
+    fn workspaces_name_their_apps_apart() {
+        let registry = Registry::default();
+        registry.set_found(
+            None,
+            vec![
+                in_session(1, 1, 3000, "api"),
+                in_session(2, 2, 3001, "api"),
+                in_session(3, 3, 3002, "api"),
+            ],
+        );
+        // No workspaces known: one namespace.
+        assert_eq!(
+            names(&registry),
+            [
+                ("api".into(), 3000),
+                ("api-2".into(), 3001),
+                ("api-3".into(), 3002)
+            ]
+        );
+        // Learning the workspaces moves those apps into them; the app left
+        // outside every workspace keeps the name it is known by.
+        let workspaces = || {
+            HashMap::from([
+                (Uuid::from_u128(1), label("work")),
+                (Uuid::from_u128(2), label("home")),
+            ])
+        };
+        assert!(registry.set_workspaces(workspaces()));
+        assert_eq!(
+            names(&registry),
+            [
+                ("api.home".into(), 3001),
+                ("api.work".into(), 3000),
+                ("api-3".into(), 3002)
+            ]
+        );
+        // Found within their workspaces, each workspace has its own `api`;
+        // session 3 has no workspace.
+        let registry = Registry::default();
+        assert!(registry.set_workspaces(workspaces()));
+        registry.set_found(
+            None,
+            vec![
+                in_session(1, 1, 3000, "api"),
+                in_session(2, 2, 3001, "api"),
+                in_session(3, 3, 3002, "api"),
+            ],
+        );
+        assert_eq!(
+            names(&registry),
+            [
+                ("api".into(), 3002),
+                ("api.home".into(), 3001),
+                ("api.work".into(), 3000)
+            ]
+        );
+        assert!(!registry.set_workspaces(workspaces()));
+        // The short name reaches the app outside every workspace first.
+        let short = AppName::bare(label("api"));
+        assert!(matches!(registry.find(&short), Lookup::Found(app) if app.address.port() == 3002));
+        // Without it, a short name several workspaces have is ambiguous, and
+        // one only a single workspace has reaches it.
+        registry.set_found(
+            None,
+            vec![
+                in_session(1, 1, 3000, "api"),
+                in_session(2, 2, 3001, "api"),
+                in_session(2, 4, 4000, "docs"),
+            ],
+        );
+        assert_eq!(
+            registry.find(&short),
+            Lookup::Ambiguous(vec![
+                "api.home".parse().unwrap(),
+                "api.work".parse().unwrap()
+            ])
+        );
+        assert!(matches!(
+            registry.find(&AppName::bare(label("docs"))),
+            Lookup::Found(app) if app.address.port() == 4000
+        ));
+        assert!(matches!(
+            registry.find(&"api.work".parse().unwrap()),
+            Lookup::Found(app) if app.address.port() == 3000
+        ));
+        assert_eq!(
+            registry.find(&"docs.work".parse().unwrap()),
+            Lookup::Missing
+        );
+        assert_eq!(
+            registry.find(&AppName::bare(label("nothing"))),
+            Lookup::Missing
+        );
     }
 
     #[test]

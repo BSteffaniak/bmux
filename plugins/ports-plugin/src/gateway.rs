@@ -1,6 +1,10 @@
 //! The gateway on this machine: `api.localhost:<port>` reaches the app
 //! named `api`, and `api.desk.localhost:<port>` the app named `api` on the
-//! saved host `desk`.
+//! saved host `desk`. Apps are named within their workspace
+//! ([`bmux_ports_model::AppName`]): `api.work.localhost` is the `api` of the
+//! workspace `work` here when no saved host is called `work` (saved hosts
+//! come first), and `api.work.desk.localhost` the one on `desk`. A short
+//! name several workspaces have reaches none of them: the page lists them.
 //!
 //! It listens on loopback only (IPv4, and IPv6 when available), so nothing
 //! off this machine reaches it; paired devices reach apps through the
@@ -9,11 +13,11 @@
 //! asks the host for the app and offers the stream on a one-shot loopback
 //! port, which the gateway connects to as if the app ran here.
 use crate::declaration::requires::forward_tunnels;
-use crate::registry::Registry;
+use crate::registry::{Lookup, Registry};
 use crate::scan::Scanner;
 use bmux_plugin_sdk::rt;
 use bmux_ports_gateway::{Connecting, Listing, Router, Unreachable, Upstream, serve_any};
-use bmux_ports_model::{Label, Route, Transport};
+use bmux_ports_model::{AppName, Label, Route, Transport};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use switchy_async::io::AsyncWriteExt as _;
@@ -29,16 +33,11 @@ pub struct Status {
 }
 
 impl Status {
-    /// The URL of the app named `app` on this machine, when the gateway
+    /// The URL of the app named `name` on this machine, when the gateway
     /// listens.
-    pub fn url(&self, app: &Label) -> Option<String> {
-        self.address.map(|address| {
-            Route {
-                app: app.clone(),
-                host: None,
-            }
-            .url(self.secure, address.port())
-        })
+    pub fn url(&self, name: &AppName) -> Option<String> {
+        self.address
+            .map(|address| Route::local(name).url(self.secure, address.port()))
     }
 }
 
@@ -86,26 +85,47 @@ pub fn this_host() -> Option<Label> {
         .and_then(|name| name.split('.').next().and_then(Label::derive))
 }
 
+/// What asking a saved host for an app came to.
+enum Remote {
+    Reached(Result<Upstream, Unreachable>),
+    /// The host is this machine.
+    ThisMachine,
+    /// No saved host has that name.
+    NoSuchHost,
+}
+
 impl Local {
-    /// The app on this machine, looking again once when it isn't there.
-    async fn local(&self, app: &Label) -> Result<Upstream, Unreachable> {
-        if self
-            .registry
-            .get(app)
-            .is_some_and(|endpoint| endpoint.transport == Transport::Udp)
-        {
-            return Err(udp_app(app));
+    /// What `name` reaches on this machine, looking again once when it
+    /// reaches nothing.
+    async fn find(&self, name: &AppName) -> Lookup {
+        match self.registry.find(name) {
+            Lookup::Missing => {
+                self.scanner.refresh().await;
+                self.registry.find(name)
+            }
+            found => found,
         }
-        // A name nobody knows yet may be a server that just started, and
-        // one that refuses may have moved or stopped: look again, once,
+    }
+
+    /// The app `name` on this machine.
+    async fn local(&self, name: &AppName) -> Result<Upstream, Unreachable> {
+        let endpoint = match self.find(name).await {
+            Lookup::Found(endpoint) => endpoint,
+            Lookup::Missing => return Err(Unreachable::NotFound),
+            Lookup::Ambiguous(names) => return Err(ambiguous(name, &names)),
+        };
+        if endpoint.transport == Transport::Udp {
+            return Err(udp_app(&endpoint.name));
+        }
+        // One that refuses may have moved or stopped: look again, once,
         // before answering.
-        if let Some(endpoint) = self.registry.get(app)
-            && let Ok(stream) = rt::net::TcpStream::connect(endpoint.connect_address()).await
-        {
+        if let Ok(stream) = rt::net::TcpStream::connect(endpoint.connect_address()).await {
             return Ok(Box::new(stream) as Upstream);
         }
         self.scanner.refresh().await;
-        let endpoint = self.registry.get(app).ok_or(Unreachable::NotFound)?;
+        let Some(endpoint) = self.registry.get(&endpoint.name) else {
+            return Err(Unreachable::NotFound);
+        };
         let stream = rt::net::TcpStream::connect(endpoint.connect_address())
             .await
             .map_err(|error| {
@@ -114,49 +134,59 @@ impl Local {
         Ok(Box::new(stream) as Upstream)
     }
 
-    /// The app on saved host `host`, through a tunnel the connections plugin
-    /// offers; `None` when `host` turns out to be this machine.
-    async fn remote(&self, host: &Label, app: &Label) -> Option<Result<Upstream, Unreachable>> {
+    /// The app `name` on saved host `host`, through a tunnel the
+    /// connections plugin offers.
+    async fn remote(&self, host: &Label, name: &AppName) -> Remote {
         use forward_tunnels::TunnelError;
-        let answer = self.tunnels.open(host.to_string(), app.to_string()).await;
+        let answer = self.tunnels.open(host.to_string(), name.to_string()).await;
         let tunnel = match answer {
             Ok(Ok(tunnel)) => tunnel,
-            Ok(Err(TunnelError::ThisMachine)) => return None,
+            Ok(Err(TunnelError::ThisMachine)) => return Remote::ThisMachine,
             Ok(Err(TunnelError::HostNotFound)) => {
                 if self.this_host.as_ref() == Some(host) {
-                    return None;
+                    return Remote::ThisMachine;
                 }
-                return Some(Err(Unreachable::Unavailable(format!(
-                    "no saved host is named '{host}'; `bmux connect --pair` saves one"
-                ))));
+                return Remote::NoSuchHost;
             }
-            Ok(Err(TunnelError::NotFound)) => return Some(Err(Unreachable::NotFound)),
-            Ok(Err(TunnelError::Forbidden)) => return Some(Err(Unreachable::Forbidden)),
+            Ok(Err(TunnelError::NotFound)) => return Remote::Reached(Err(Unreachable::NotFound)),
+            Ok(Err(TunnelError::Forbidden)) => {
+                return Remote::Reached(Err(Unreachable::Forbidden));
+            }
             Ok(Err(TunnelError::Unreachable { reason } | TunnelError::Unavailable { reason })) => {
-                return Some(Err(Unreachable::Unavailable(reason)));
+                return Remote::Reached(Err(Unreachable::Unavailable(reason)));
             }
             Err(error) => {
                 if self.this_host.as_ref() == Some(host) {
-                    return None;
+                    return Remote::ThisMachine;
                 }
+                // Without remote access, no saved host is known.
                 switchy_log::debug!(error = %error, "ports.gateway.tunnel_failed");
-                return Some(Err(Unreachable::Unavailable(
-                    "apps on other hosts need remote access (the bmux.connections plugin)"
-                        .to_owned(),
-                )));
+                return Remote::NoSuchHost;
             }
         };
         if tunnel.datagrams {
-            return Some(Err(udp_app(app)));
+            return Remote::Reached(Err(udp_app(name)));
         }
-        Some(connect_tunnel(&tunnel).await.map_err(|error| {
+        Remote::Reached(connect_tunnel(&tunnel).await.map_err(|error| {
             Unreachable::Unavailable(format!("the tunnel to '{host}' closed ({error})"))
         }))
     }
 }
 
+/// Why a short name reaches no app: several workspaces have one.
+fn ambiguous(name: &AppName, names: &[AppName]) -> Unreachable {
+    let full: Vec<String> = names
+        .iter()
+        .map(|name| Route::local(name).host_name())
+        .collect();
+    Unreachable::Unavailable(format!(
+        "several workspaces have an app named {name}: {}",
+        full.join(", ")
+    ))
+}
+
 /// Why the gateway (HTTP) doesn't reach a UDP app, and what does.
-fn udp_app(app: &Label) -> Unreachable {
+fn udp_app(app: &AppName) -> Unreachable {
     Unreachable::Unavailable(format!(
         "{app} is a UDP app, which a browser can't reach; use `bmux ports forward {app}` for a local UDP port"
     ))
@@ -183,12 +213,27 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
 impl Router for Local {
     fn connect<'a>(&'a self, route: &'a Route) -> Connecting<'a> {
         Box::pin(async move {
-            if let Some(host) = &route.host
-                && let Some(remote) = self.remote(host, &route.app).await
-            {
-                return remote;
+            let Some(host) = &route.host else {
+                return self.local(&route.name()).await;
+            };
+            match self.remote(host, &route.name()).await {
+                Remote::Reached(reached) => reached,
+                Remote::ThisMachine => self.local(&route.name()).await,
+                // `api.<label>.localhost`, with no saved host `<label>`: the
+                // app in workspace `<label>` here.
+                Remote::NoSuchHost => match route.as_workspace() {
+                    Some(here) => match self.local(&here.name()).await {
+                        Err(Unreachable::NotFound) => Err(Unreachable::Unavailable(format!(
+                            "no saved host or workspace here is named '{host}'; \
+                             `bmux connect --pair` saves a host"
+                        ))),
+                        reached => reached,
+                    },
+                    None => Err(Unreachable::Unavailable(format!(
+                        "no saved host is named '{host}'; `bmux connect --pair` saves one"
+                    ))),
+                },
             }
-            self.local(&route.app).await
         })
     }
 
@@ -198,10 +243,7 @@ impl Router for Local {
             self.registry
                 .endpoints()
                 .into_iter()
-                .map(|endpoint| Route {
-                    app: endpoint.name,
-                    host: None,
-                })
+                .map(|endpoint| Route::local(&endpoint.name))
                 .collect()
         })
     }

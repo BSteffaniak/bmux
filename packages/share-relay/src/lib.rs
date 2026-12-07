@@ -150,6 +150,7 @@ impl Router for Shares {
         let slug = self.relay.base().slug_of(host)?;
         Some(Route {
             app: Label::new(&slug).ok()?,
+            workspace: None,
             host: None,
         })
     }

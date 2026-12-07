@@ -1,5 +1,6 @@
-//! `bmux ports forward NAME[.HOST] [--listen PORT]`: any TCP protocol to an
-//! app by name, not only HTTP.
+//! `bmux ports forward NAME[.WORKSPACE][.HOST] [--listen PORT]`: any TCP
+//! protocol to an app by name, not only HTTP. Names resolve as the gateway
+//! resolves them (see [`crate::gateway`]).
 //!
 //! The command listens on a loopback port of the machine running it and
 //! relays each connection, byte for byte, to the app: one on this machine
@@ -15,7 +16,7 @@ use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::prelude::NativeCommandContext;
 use bmux_plugin_sdk::rt;
 use bmux_ports_gateway::Upstream;
-use bmux_ports_model::Route;
+use bmux_ports_model::{AppName, Pick, Route, pick};
 use std::net::{Ipv4Addr, SocketAddr};
 use switchy_async::io::AsyncWriteExt as _;
 
@@ -34,7 +35,7 @@ pub fn target(text: &str) -> Option<Route> {
     }
 }
 
-/// `NAME[.HOST]` and the port to listen on (`--listen`, default any).
+/// `NAME[.WORKSPACE][.HOST]` and the port to listen on (`--listen`, default any).
 fn arguments(arguments: &[String]) -> Result<(Route, u16), String> {
     let mut route = None;
     let mut listen = 0;
@@ -60,57 +61,78 @@ fn arguments(arguments: &[String]) -> Result<(Route, u16), String> {
     ))
 }
 
+/// The address of the app `name` here: its full name, or a short name only
+/// one app has.
+async fn local(host: &PluginHostServices, name: &AppName) -> Result<Upstream, String> {
+    let endpoints = ports_state::v1::Client::remote(host.clone())
+        .list_endpoints()
+        .await
+        .map_err(|error| error.to_string())?;
+    let address = match pick(
+        endpoints.iter().filter_map(|endpoint| {
+            Some((
+                endpoint.name.parse::<AppName>().ok()?,
+                endpoint.address.as_str(),
+            ))
+        }),
+        name,
+    ) {
+        Pick::One(address) => address,
+        Pick::None => return Err(format!("no app is named {name}")),
+        Pick::Several(names) => return Err(several(name, &names)),
+    };
+    let address: SocketAddr = address
+        .parse()
+        .map_err(|_| "the app's address is invalid".to_owned())?;
+    let address = if address.ip().is_unspecified() {
+        SocketAddr::new(Ipv4Addr::LOCALHOST.into(), address.port())
+    } else {
+        address
+    };
+    let stream = rt::net::TcpStream::connect(address)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(Box::new(stream) as Upstream)
+}
+
+/// Why a short name several workspaces have reaches none of their apps.
+pub fn several(name: &AppName, names: &[AppName]) -> String {
+    let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+    format!(
+        "several workspaces have an app named {name}; give one of {}",
+        names.join(", ")
+    )
+}
+
 /// A stream to the app `route` names.
 async fn open(host: &PluginHostServices, route: &Route) -> Result<Upstream, String> {
     use forward_tunnels::TunnelError;
     let Some(saved) = &route.host else {
-        let endpoints = ports_state::v1::Client::remote(host.clone())
-            .list_endpoints()
-            .await
-            .map_err(|error| error.to_string())?;
-        let endpoint = endpoints
-            .iter()
-            .find(|endpoint| endpoint.name == route.app.as_str())
-            .ok_or_else(|| format!("no app is named {}", route.app))?;
-        let address: SocketAddr = endpoint
-            .address
-            .parse()
-            .map_err(|_| "the app's address is invalid".to_owned())?;
-        let address = if address.ip().is_unspecified() {
-            SocketAddr::new(Ipv4Addr::LOCALHOST.into(), address.port())
-        } else {
-            address
-        };
-        let stream = rt::net::TcpStream::connect(address)
-            .await
-            .map_err(|error| error.to_string())?;
-        return Ok(Box::new(stream) as Upstream);
+        return local(host, &route.name()).await;
     };
+    let name = route.name();
     let tunnel = match forward_tunnels::v1::Client::remote(host.clone())
-        .open(saved.to_string(), route.app.to_string())
+        .open(saved.to_string(), name.to_string())
         .await
         .map_err(|error| format!("remote access is unavailable ({error})"))?
     {
         Ok(tunnel) => tunnel,
-        Err(TunnelError::HostNotFound) => return Err(format!("no saved host is named {saved}")),
-        Err(TunnelError::ThisMachine) => {
-            return Box::pin(open(
-                host,
-                &Route {
-                    app: route.app.clone(),
-                    host: None,
-                },
-            ))
-            .await;
+        // `db.<label>`, with no saved host `<label>`: the app in workspace
+        // `<label>` here.
+        Err(TunnelError::HostNotFound) => {
+            return match route.as_workspace() {
+                Some(here) => local(host, &here.name())
+                    .await
+                    .map_err(|error| format!("no saved host is named {saved}, and {error}")),
+                None => Err(format!("no saved host is named {saved}")),
+            };
         }
+        Err(TunnelError::ThisMachine) => return local(host, &name).await,
         Err(TunnelError::NotFound) => {
-            return Err(format!("{saved} has no app named {}", route.app));
+            return Err(format!("{saved} has no app named {name}"));
         }
         Err(TunnelError::Forbidden) => {
-            return Err(format!(
-                "{saved} doesn't share {} with this device",
-                route.app
-            ));
+            return Err(format!("{saved} doesn't share {name} with this device"));
         }
         Err(TunnelError::Unreachable { reason } | TunnelError::Unavailable { reason }) => {
             return Err(reason);
@@ -183,7 +205,11 @@ mod tests {
             target("db.desk.localhost").unwrap().host_name(),
             "db.desk.localhost"
         );
-        assert!(target("a.b.c").is_none());
+        assert_eq!(
+            target("db.work.desk").unwrap().host_name(),
+            "db.work.desk.localhost"
+        );
+        assert!(target("a.b.c.d").is_none());
         let (route, port) = arguments(&strings(&["db.desk", "--listen", "5432"])).unwrap();
         assert_eq!(
             (route.host_name().as_str(), port),

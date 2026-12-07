@@ -7,6 +7,8 @@ plugin bmux.ports version 1;
 
 import connections = bmux.connections;
 import pane = bmux.pane_runtime;
+import contexts = bmux.contexts;
+import workspaces = bmux.workspaces;
 
 capability PORTS_READ = bmux.ports.read;
 capability PORTS_WRITE = bmux.ports.write;
@@ -87,6 +89,8 @@ interface ports-types {
         // settings).
         not-configured,
         no-such-app { name: string },
+        // A short name several workspaces' apps have: their full names.
+        ambiguous { name: string, candidates: list<string> },
         not-shared { name: string },
         // The relay couldn't be reached or refused the share.
         relay { reason: string },
@@ -165,8 +169,17 @@ world ports {
     // Apps on saved hosts (`api.desk.localhost`), when remote access is
     // installed.
     require optional connections.forward-tunnels;
+    // The saved hosts, so `bmux ports list` warns of a workspace with one's
+    // name (`api.desk.localhost` reaches the host).
+    require optional connections.saved-hosts-state;
     // Public links, through a relay, when remote access is installed.
     require optional connections.share-links;
+    // Which workspace each session's tabs are in, so apps are named within
+    // their workspace (`api.work`), when workspaces are installed: the
+    // workspaces and their tabs, each tab's session, and when they change.
+    require optional workspaces.workspaces-state;
+    require optional workspaces.workspaces-events;
+    require optional contexts.contexts-state;
     // The apps found in panes. Consumed on the server (the tabs plugin shows
     // each tab's apps), so it is not forwarded.
     publish "bmux.ports/ports-apps" state;
@@ -215,8 +228,8 @@ cli-command open "Open an app in this machine's browser" {
 cli-command forward "Reach an app over any TCP protocol on a local port" {
     path ports forward;
     execution caller-process;
-    positional 0 target: string required value-name "NAME[.HOST]"
-        summary "The app, here or on a saved host (db, db.desk)";
+    positional 0 target: string required value-name "NAME[.WORKSPACE][.HOST]"
+        summary "The app, here or on a saved host (db, db.work, db.desk, db.work.desk)";
     option listen: integer short "l" value-name "PORT"
         summary "The local port to listen on (default: any free one)";
 }

@@ -16,6 +16,7 @@ crate-type = ["rlib"]
 [dependencies]
 bmux_codec                   = { workspace = true }
 bmux_connections_plugin_api  = { workspace = true }
+bmux_contexts_plugin_api     = { workspace = true }
 bmux_ipc                     = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_plugin_schema_macros    = { workspace = true }
@@ -26,6 +27,7 @@ bmux_ports_model             = { workspace = true }
 bmux_ports_plugin_api        = { workspace = true }
 bmux_ports_tls               = { workspace = true }
 bmux_toml                    = { workspace = true }
+bmux_workspaces_plugin_api   = { workspace = true }
 serde                        = { workspace = true, features = ["derive", "std"] }
 serde_json                   = { workspace = true }
 switchy_async                = { workspace = true, features = ["macros", "sync"] }
@@ -51,6 +53,8 @@ dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
     "bmux_connections_plugin_api/fail-on-warnings",
+    "bmux_contexts_plugin_api/fail-on-warnings",
+    "bmux_workspaces_plugin_api/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
     "bmux_ports_gateway/fail-on-warnings",

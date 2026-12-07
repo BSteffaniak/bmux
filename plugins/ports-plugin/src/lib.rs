@@ -61,6 +61,14 @@ pub mod declaration {
                 schema: ::bmux_pane_runtime_plugin_api::export_schema,
                 crate_path: ::bmux_pane_runtime_plugin_api,
             },
+            contexts: {
+                schema: ::bmux_contexts_plugin_api::export_schema,
+                crate_path: ::bmux_contexts_plugin_api,
+            },
+            workspaces: {
+                schema: ::bmux_workspaces_plugin_api::export_schema,
+                crate_path: ::bmux_workspaces_plugin_api,
+            },
         },
     }
 }
@@ -74,6 +82,7 @@ mod registry;
 mod scan;
 mod shares;
 mod trust;
+mod workspaces;
 
 use bmux_connections_plugin_api::forward_targets::{
     DeviceRole as WireRole, ForwardDevice, ForwardRefusal, ForwardTarget,
@@ -83,7 +92,7 @@ use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt::io::HostIo;
 use bmux_ports_model::exposed::Store;
-use bmux_ports_model::{DeviceRole, Endpoint, Label, Origin, Sharing, Transport};
+use bmux_ports_model::{AppName, DeviceRole, Endpoint, Label, Origin, Sharing, Transport};
 use declaration::provides::{forward_targets, ports_commands, ports_state, share_targets};
 use declaration::requires::{
     forward_tunnels, pane_runtime_events, pane_runtime_state, pane_runtime_terminal_events,
@@ -334,8 +343,12 @@ impl Plugin for PortsPlugin {
             .require::<declaration::requires::share_links::v1::Client>()
             .require::<pane_runtime_state::v1::Client>()
             .require::<forward_tunnels::v1::Client>()
+            .require::<declaration::requires::saved_hosts_state::v1::Client>()
             .subscribe::<pane_runtime_terminal_events::v1::Client>()
             .subscribe::<pane_runtime_events::v1::Client>()
+            .require::<declaration::requires::workspaces_state::v1::Client>()
+            .require::<declaration::requires::contexts_state::v1::Client>()
+            .subscribe::<declaration::requires::workspaces_events::v1::Client>()
             .commands::<dyn declaration::Commands>()
             .host_io(HostIo::TcpListen)
             .host_io(HostIo::TcpConnect)
@@ -374,6 +387,7 @@ impl Plugin for PortsPlugin {
             self.start_shares(cx, &settings)?;
             let scanner = Arc::new(scan::Scanner::new(
                 cx.service::<pane_runtime_state::v1::Client>()?,
+                cx.host().ok(),
                 Arc::clone(&self.registry),
             ));
             *self
@@ -386,6 +400,8 @@ impl Plugin for PortsPlugin {
                     Arc::clone(&scanner),
                     cx.events::<pane_runtime_terminal_events::v1::Client>()?,
                     cx.events::<pane_runtime_events::v1::Client>()?,
+                    cx.events::<declaration::requires::workspaces_events::v1::Client>()
+                        .ok(),
                 ),
             )?;
             // Views show pane apps when the host has an event bus for them.
@@ -547,7 +563,7 @@ impl ports_commands::v1::PortsCommands for PortsPlugin {
         app: String,
         expiry: Option<ports_types::ShareExpiry>,
     ) -> author::Result<Result<ports_types::Share, ports_types::ShareError>> {
-        let Ok(app) = Label::new(&app) else {
+        let Ok(app) = app.parse::<AppName>() else {
             return Ok(Err(ports_types::ShareError::NoSuchApp { name: app }));
         };
         let Some(keeper) = self.keeper() else {
@@ -563,10 +579,10 @@ impl ports_commands::v1::PortsCommands for PortsPlugin {
         _cx: &Call,
         app: String,
     ) -> author::Result<Result<(), ports_types::ShareError>> {
-        let (Ok(label), Some(keeper)) = (Label::new(&app), self.keeper()) else {
+        let (Ok(name), Some(keeper)) = (app.parse::<AppName>(), self.keeper()) else {
             return Ok(Err(ports_types::ShareError::NotShared { name: app }));
         };
-        Ok(keeper.unshare(&label).await)
+        Ok(keeper.unshare(&name).await)
     }
 }
 
@@ -608,10 +624,20 @@ fn resolve(
         WireRole::Full => DeviceRole::Full,
         WireRole::ViewOnly => DeviceRole::ViewOnly,
     };
-    let endpoint = Label::new(target)
-        .ok()
-        .and_then(|name| registry.get(&name))
-        .ok_or(ForwardRefusal::NotFound)?;
+    let name: AppName = target.parse().map_err(|_| ForwardRefusal::NotFound)?;
+    let endpoint = match registry.find(&name) {
+        registry::Lookup::Found(endpoint) => endpoint,
+        registry::Lookup::Missing => return Err(ForwardRefusal::NotFound),
+        registry::Lookup::Ambiguous(names) => {
+            let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+            return Err(ForwardRefusal::Unavailable {
+                reason: format!(
+                    "several workspaces have an app named {name}: {}",
+                    names.join(", ")
+                ),
+            });
+        }
+    };
     if endpoint.sharing.admits(role) {
         let address = endpoint.connect_address().to_string();
         Ok(match endpoint.transport {

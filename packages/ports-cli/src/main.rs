@@ -172,6 +172,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             for app in apps {
                 let url = Route {
                     app: app.name.clone(),
+                    workspace: None,
                     host: None,
                 }
                 .url(false, port);

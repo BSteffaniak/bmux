@@ -29,9 +29,10 @@
 //! reported (OSC 7), else the pane's title, else the listening program.
 //! Sockets of this process (the gateway itself) are never apps.
 use crate::declaration::requires::{
-    pane_runtime_events, pane_runtime_state, pane_runtime_terminal_events,
+    pane_runtime_events, pane_runtime_state, pane_runtime_terminal_events, workspaces_events,
 };
 use crate::registry::{Found, Registry};
+use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::author::Subscription;
 use bmux_plugin_sdk::rt;
 use bmux_plugin_sdk::rt::time::Instant;
@@ -43,6 +44,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchy_uuid::Uuid;
+use workspaces_events::WorkspaceEvent;
 
 /// A pane: its session and its id.
 type Pane = (Uuid, Uuid);
@@ -161,6 +163,10 @@ impl Schedule {
 /// Looks up panes' listening ports and keeps the registry current.
 pub struct Scanner {
     panes: pane_runtime_state::v1::Client,
+    /// Asks which workspace each session is in ([`crate::workspaces`]).
+    host: Option<PluginHostServices>,
+    /// When the workspaces were last read; `None` once they may have changed.
+    workspaces_read: Mutex<Option<Instant>>,
     registry: Arc<Registry>,
     schedule: Mutex<Schedule>,
     /// Panes that sent a shell-integration event; the rest are swept.
@@ -172,9 +178,15 @@ pub struct Scanner {
 }
 
 impl Scanner {
-    pub fn new(panes: pane_runtime_state::v1::Client, registry: Arc<Registry>) -> Self {
+    pub fn new(
+        panes: pane_runtime_state::v1::Client,
+        host: Option<PluginHostServices>,
+        registry: Arc<Registry>,
+    ) -> Self {
         Self {
             panes,
+            host,
+            workspaces_read: Mutex::default(),
             registry,
             schedule: Mutex::default(),
             integrated: Mutex::default(),
@@ -244,6 +256,29 @@ impl Scanner {
         }
     }
 
+    /// Read which workspace each session is in again, unless that was done
+    /// within [`REFRESH_EVERY`] and no workspace changed since.
+    async fn read_workspaces(&self) {
+        let Some(host) = &self.host else {
+            return;
+        };
+        let now = Instant::now();
+        if lock(&self.workspaces_read).is_some_and(|at| now.duration_since(at) < REFRESH_EVERY) {
+            return;
+        }
+        *lock(&self.workspaces_read) = Some(now);
+        let workspaces = crate::workspaces::read(host).await.unwrap_or_default();
+        if self.registry.set_workspaces(workspaces) {
+            switchy_log::info!(apps = ?self.registry.names(), "ports.apps_renamed");
+        }
+    }
+
+    /// A workspace changed (created, renamed, removed): read them again now.
+    async fn workspaces_changed(&self) {
+        *lock(&self.workspaces_read) = None;
+        self.read_workspaces().await;
+    }
+
     /// Look up `panes` (`None`: every pane) and update the registry with
     /// what their trees listen on. `cause` names what asked, in the log.
     /// Answers the panes whose trees run something that listens on nothing
@@ -253,6 +288,7 @@ impl Scanner {
         panes: Option<HashSet<Pane>>,
         cause: &'static str,
     ) -> Option<HashSet<Pane>> {
+        self.read_workspaces().await;
         match find(&self.panes, panes.as_ref()).await {
             Ok((found, busy)) => {
                 let listening: HashSet<Pane> = found
@@ -297,6 +333,7 @@ pub async fn run(
     scanner: Arc<Scanner>,
     terminal: pane_runtime_terminal_events::v1::Client,
     lifecycle: pane_runtime_events::v1::Client,
+    workspaces: Option<workspaces_events::v1::Client>,
 ) {
     let _ = scanner.look_up(None, "activation").await;
     // A channel that cannot be followed is left alone; the other triggers
@@ -313,6 +350,11 @@ pub async fn run(
         .await
         .inspect_err(|error| switchy_log::warn!(error = %error, "ports.pane_events_unavailable"))
         .ok();
+    // Without the workspaces plugin, apps are named as one set.
+    let mut workspaces: Option<Subscription<WorkspaceEvent>> = match workspaces {
+        Some(workspaces) => workspaces.subscribe_workspace_event().await.ok(),
+        None => None,
+    };
     let mut sweep_at = Instant::now() + SWEEP;
     loop {
         let due_at = lock(&scanner.schedule)
@@ -329,6 +371,11 @@ pub async fn run(
                 Some(Ok(event)) => scanner.handle_pane(&event),
                 Some(Err(error)) => switchy_log::debug!(error = %error.message, "ports.pane_event_unreadable"),
                 None => lifecycle = None,
+            },
+            event = next(&mut workspaces) => match event {
+                Some(Ok(_)) => scanner.workspaces_changed().await,
+                Some(Err(error)) => switchy_log::debug!(error = %error.message, "ports.workspace_event_unreadable"),
+                None => workspaces = None,
             },
             () = scanner.wake.notified() => {}
             () = rt::time::sleep_until(due_at) => {

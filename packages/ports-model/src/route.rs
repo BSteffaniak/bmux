@@ -1,10 +1,15 @@
 //! Host names to endpoints and back.
 //!
 //! `<app>.localhost` names an app on this machine; `<app>.<host>.localhost`
-//! names one on the paired host saved as `<host>`. Browsers resolve every
+//! names one on the paired host saved as `<host>`, and
+//! `<app>.<workspace>.<host>.localhost` one in a workspace there. On this
+//! machine, `<app>.<workspace>.localhost` names the app in that workspace
+//! when `<workspace>` is not a saved host ([`Route::as_workspace`]): saved
+//! hosts come first, so a host's URLs never change meaning. Browsers resolve every
 //! `*.localhost` name to loopback without asking DNS (RFC 6761), and treat it
 //! as a secure context, so the gateway on this machine receives the request
 //! and reads which app it is for from the `Host` header or TLS server name.
+use crate::app_name::AppName;
 use crate::label::Label;
 
 /// The reserved top-level name every route lives under.
@@ -14,6 +19,9 @@ pub const SUFFIX: &str = "localhost";
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Route {
     pub app: Label,
+    /// The workspace the app is named in on its machine; `None` for its
+    /// short name.
+    pub workspace: Option<Label>,
     /// The saved host the app runs on; `None` for this machine.
     pub host: Option<Label>,
 }
@@ -49,22 +57,77 @@ impl Route {
                 name.as_bytes()[end] == b'.' && name[end + 1..].eq_ignore_ascii_case(SUFFIX)
             })
             .map(|end| &name[..end])?;
-        let mut labels = rest.split('.');
-        let app = Label::new(labels.next()?).ok()?;
-        let host = labels.next().map(Label::new).transpose().ok()?;
-        if labels.next().is_some() {
-            return None;
+        let labels = rest
+            .split('.')
+            .map(|label| Label::new(label).ok())
+            .collect::<Option<Vec<Label>>>()?;
+        match <[Label; 1]>::try_from(labels) {
+            Ok([app]) => Some(Self {
+                app,
+                workspace: None,
+                host: None,
+            }),
+            Err(labels) => match <[Label; 2]>::try_from(labels) {
+                Ok([app, host]) => Some(Self {
+                    app,
+                    workspace: None,
+                    host: Some(host),
+                }),
+                Err(labels) => {
+                    let [app, workspace, host] = <[Label; 3]>::try_from(labels).ok()?;
+                    Some(Self {
+                        app,
+                        workspace: Some(workspace),
+                        host: Some(host),
+                    })
+                }
+            },
         }
-        Some(Self { app, host })
     }
 
-    /// The host name: `api.localhost` or `api.desk.localhost`.
+    /// The route to the app `name` on this machine.
+    #[must_use]
+    pub fn local(name: &AppName) -> Self {
+        Self {
+            app: name.app.clone(),
+            workspace: name.workspace.clone(),
+            host: None,
+        }
+    }
+
+    /// The app's name on its machine: `api` or `api.work`.
+    #[must_use]
+    pub fn name(&self) -> AppName {
+        AppName::new(self.app.clone(), self.workspace.clone())
+    }
+
+    /// `<app>.<label>.localhost` read as the app in the workspace `<label>`
+    /// on this machine, for when `<label>` is no saved host; `None` for any
+    /// other route.
+    #[must_use]
+    pub fn as_workspace(&self) -> Option<Self> {
+        match (&self.workspace, &self.host) {
+            (None, Some(label)) => Some(Self {
+                app: self.app.clone(),
+                workspace: Some(label.clone()),
+                host: None,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The host name: `api.localhost`, `api.desk.localhost` or
+    /// `api.work.desk.localhost`.
     #[must_use]
     pub fn host_name(&self) -> String {
-        self.host.as_ref().map_or_else(
-            || format!("{}.{SUFFIX}", self.app),
-            |host| format!("{}.{host}.{SUFFIX}", self.app),
-        )
+        let mut name = self.app.to_string();
+        for label in [&self.workspace, &self.host].into_iter().flatten() {
+            name.push('.');
+            name.push_str(label.as_str());
+        }
+        name.push('.');
+        name.push_str(SUFFIX);
+        name
     }
 
     /// A URL for the route through a gateway on `port` (omitted when it is
@@ -85,12 +148,14 @@ mod tests {
     use super::*;
 
     fn parsed(authority: &str) -> Option<(String, Option<String>)> {
-        Route::parse(authority).map(|route| {
-            (
-                route.app.as_str().to_owned(),
-                route.host.map(|host| host.as_str().to_owned()),
-            )
-        })
+        Route::parse(authority)
+            .filter(|route| route.workspace.is_none())
+            .map(|route| {
+                (
+                    route.app.as_str().to_owned(),
+                    route.host.map(|host| host.as_str().to_owned()),
+                )
+            })
     }
 
     #[test]
@@ -113,7 +178,8 @@ mod tests {
             "localhost",
             "localhost:1355",
             ".localhost",
-            "a.b.c.localhost",
+            "a.b.c.d.localhost",
+            "a..c.localhost",
             "api.example.com",
             "apilocalhost",
             "api.localhost.com",
@@ -138,5 +204,22 @@ mod tests {
         assert_eq!(remote.url(true, 443), "https://api.desk.localhost/");
         assert_eq!(local.url(false, 80), "http://api.localhost/");
         assert_eq!(Route::parse(&remote.host_name()), Some(remote));
+    }
+
+    #[test]
+    fn workspaces_name_apps_here_and_on_hosts() {
+        let there = Route::parse("api.work.desk.localhost:1355").unwrap();
+        assert_eq!(there.name().to_string(), "api.work");
+        assert_eq!(there.host.as_ref().map(Label::as_str), Some("desk"));
+        assert_eq!(there.host_name(), "api.work.desk.localhost");
+        assert_eq!(there.as_workspace(), None);
+        // Two labels name a saved host first; read as a workspace here, the
+        // same route names the app in that workspace on this machine.
+        let ambiguous = Route::parse("api.work.localhost").unwrap();
+        assert_eq!(ambiguous.host.as_ref().map(Label::as_str), Some("work"));
+        let here = ambiguous.as_workspace().unwrap();
+        assert_eq!(here, Route::local(&"api.work".parse().unwrap()));
+        assert_eq!(here.host_name(), "api.work.localhost");
+        assert_eq!(Route::parse("api.localhost").unwrap().as_workspace(), None);
     }
 }

@@ -2,9 +2,12 @@
 //! invoking CLI process against the server's ports plugin, and `bmux ports
 //! run`, which needs no server at all.
 use crate::declaration::provides::{ports_commands, ports_state};
+use crate::declaration::requires::saved_hosts_state;
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::prelude::NativeCommandContext;
+use bmux_ports_model::{AppName, Label};
 use bmux_ports_plugin_api::ports_types::{Origin, PortsError, ShareExpiry, Sharing};
+use std::collections::BTreeSet;
 
 fn failed(what: &str, error: impl std::fmt::Display) -> author::Error {
     author::Error::failed(format!("{what}: {error}"))
@@ -50,7 +53,7 @@ const fn sharing_text(sharing: Sharing) -> &'static str {
 
 pub async fn list(cx: &Call, context: &NativeCommandContext) -> author::Result<i32> {
     let host = cx.require_host("ports-state/list-endpoints")?.clone();
-    let state = ports_state::v1::Client::remote(host);
+    let state = ports_state::v1::Client::remote(host.clone());
     let endpoints = state
         .list_endpoints()
         .await
@@ -97,7 +100,37 @@ pub async fn list(cx: &Call, context: &NativeCommandContext) -> author::Result<i
             sharing_text(endpoint.sharing),
         );
     }
+    let saved = saved_hosts_state::v1::Client::remote(host)
+        .list_saved_hosts()
+        .await
+        // Without remote access, no saved host is known.
+        .map(|hosts| hosts.into_iter().map(|host| host.alias).collect())
+        .unwrap_or_default();
+    let workspaces = endpoints.iter().map(|endpoint| endpoint.name.as_str());
+    for workspace in shadowed_workspaces(workspaces, &saved) {
+        let here = crate::gateway::this_host()
+            .map_or_else(|| "<this machine>".to_owned(), |host| host.to_string());
+        eprintln!(
+            "warning: workspace '{workspace}' has a saved host's name, so \
+             NAME.{workspace}.localhost reaches that host; reach this workspace's \
+             apps as NAME.{workspace}.{here}.localhost, or rename one"
+        );
+    }
     Ok(0)
+}
+
+/// The workspaces among the apps `names` (`api.work`) that a saved host
+/// alias in `saved` also names: their `NAME.WORKSPACE.localhost` reaches
+/// the host.
+fn shadowed_workspaces<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    saved: &BTreeSet<String>,
+) -> BTreeSet<Label> {
+    names
+        .into_iter()
+        .filter_map(|name| name.parse::<AppName>().ok()?.workspace)
+        .filter(|workspace| saved.contains(workspace.as_str()))
+        .collect()
 }
 
 pub async fn expose(cx: &Call, context: &NativeCommandContext) -> author::Result<i32> {
@@ -176,6 +209,10 @@ fn share_error(error: &bmux_ports_plugin_api::ports_types::ShareError) -> String
             .to_owned(),
         ShareError::NoSuchApp { name } => format!("no app is named {name}"),
         ShareError::NotShared { name } => format!("{name} isn't shared"),
+        ShareError::Ambiguous { name, candidates } => format!(
+            "several workspaces have an app named {name}; give one of {}",
+            candidates.join(", ")
+        ),
         ShareError::Relay { reason } => format!("the relay: {reason}"),
     }
 }
@@ -297,10 +334,26 @@ pub async fn open(cx: &Call, context: &NativeCommandContext) -> author::Result<i
         .list_endpoints()
         .await
         .map_err(|error| failed("list apps", error))?;
-    let endpoint = endpoints
-        .iter()
-        .find(|endpoint| endpoint.name == name)
-        .ok_or_else(|| failed("ports open", format!("no app is named {name}")))?;
+    let wanted: bmux_ports_model::AppName = name
+        .parse()
+        .map_err(|_| failed("ports open", format!("{name:?} is not an app name")))?;
+    let endpoint = match bmux_ports_model::pick(
+        endpoints
+            .iter()
+            .filter_map(|endpoint| Some((endpoint.name.parse().ok()?, endpoint))),
+        &wanted,
+    ) {
+        bmux_ports_model::Pick::One(endpoint) => endpoint,
+        bmux_ports_model::Pick::None => {
+            return Err(failed("ports open", format!("no app is named {name}")));
+        }
+        bmux_ports_model::Pick::Several(names) => {
+            return Err(failed(
+                "ports open",
+                crate::forward::several(&wanted, &names),
+            ));
+        }
+    };
     let url = endpoint
         .url
         .clone()
@@ -386,6 +439,15 @@ pub fn run(context: &NativeCommandContext) -> author::Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspaces_named_like_a_saved_host_are_shadowed() {
+        let saved = BTreeSet::from(["desk".to_owned(), "laptop".to_owned()]);
+        let shadowed =
+            shadowed_workspaces(["api.desk", "web.desk", "api.work", "desk", "docs"], &saved);
+        let shadowed: Vec<&str> = shadowed.iter().map(Label::as_str).collect();
+        assert_eq!(shadowed, ["desk"]);
+    }
 
     fn strings(words: &[&str]) -> Vec<String> {
         words.iter().map(|&word| word.to_owned()).collect()

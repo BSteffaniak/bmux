@@ -1,6 +1,6 @@
 //! An app's port: what it is called, where it listens, and where it came
 //! from.
-use crate::label::Label;
+use crate::app_name::AppName;
 use crate::sharing::Sharing;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -54,7 +54,7 @@ pub enum Origin {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Endpoint {
     /// Unique among the machine's endpoints.
-    pub name: Label,
+    pub name: AppName,
     pub transport: Transport,
     /// Where the app listens, as seen from its machine. A wildcard address
     /// (`0.0.0.0`, `::`) is reached on loopback.
@@ -86,7 +86,7 @@ mod tests {
 
     fn endpoint(address: &str) -> Endpoint {
         Endpoint {
-            name: Label::new("web").unwrap(),
+            name: "web".parse().unwrap(),
             transport: Transport::Tcp,
             address: address.parse().unwrap(),
             protocol: AppProtocol::Http,

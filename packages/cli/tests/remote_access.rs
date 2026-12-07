@@ -1018,7 +1018,11 @@ fn gate11_apps_on_a_paired_host_are_reached_through_the_gateway() {
     assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
     let unknown = gateway_get(b_gateway, "api.nowhere.localhost");
     assert!(unknown.starts_with("HTTP/1.1 502"), "{unknown}");
-    assert!(unknown.contains("no saved host is named"), "{unknown}");
+    // Nor is it a workspace here.
+    assert!(
+        unknown.contains("no saved host or workspace here is named"),
+        "{unknown}"
+    );
 
     // Any TCP protocol, not only HTTP: node B forwards a local port to the
     // app on node A, and raw bytes go both ways.

@@ -13,12 +13,12 @@
 //! withdrawn from the relay when it expires. Sharing the same app again
 //! keeps its secret, so its link stays the same.
 use crate::declaration::requires::share_links;
-use crate::registry::Registry;
+use crate::registry::{Lookup, Registry};
 use bmux_connections_plugin_api::forward_targets::{ForwardRefusal, ForwardTarget};
 use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::rt;
 use bmux_ports_model::grants::{Grant, Store};
-use bmux_ports_model::{Label, Transport};
+use bmux_ports_model::{AppName, Pick, Transport};
 use bmux_ports_plugin_api::ports_types::{Share, ShareError, ShareExpiry};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -30,6 +30,23 @@ pub const PUBLIC_RELAY: &str =
 /// How long a share on the public relay lasts when no `--for` is given: a
 /// link nobody remembers shouldn't stay open on the internet.
 pub const PUBLIC_RELAY_DEFAULT_EXPIRY: u64 = 24 * 60 * 60;
+
+/// The full name of the shared app `name` reaches among `grants`.
+fn shared_named(grants: &[Grant], name: &AppName) -> Result<AppName, ShareError> {
+    match bmux_ports_model::pick(
+        grants.iter().map(|grant| (grant.app.clone(), &grant.app)),
+        name,
+    ) {
+        Pick::One(app) => Ok(app.clone()),
+        Pick::None => Err(ShareError::NotShared {
+            name: name.to_string(),
+        }),
+        Pick::Several(names) => Err(ShareError::Ambiguous {
+            name: name.to_string(),
+            candidates: names.iter().map(ToString::to_string).collect(),
+        }),
+    }
+}
 
 /// How many seconds a share on `relay` lasts, given `expiry`: `None` is
 /// until `unshare`.
@@ -123,7 +140,8 @@ impl Keeper {
         match share_links::v1::Client::remote(self.host.clone())
             .publish(
                 grant.relay.clone(),
-                grant.app.to_string(),
+                // The link's slug starts with the app label alone.
+                grant.app.app.to_string(),
                 grant.secret.clone(),
             )
             .await
@@ -147,15 +165,27 @@ impl Keeper {
     /// `unshare` on any other.
     pub async fn share(
         &self,
-        app: &Label,
+        name: &AppName,
         expiry: Option<ShareExpiry>,
     ) -> Result<Share, ShareError> {
         let relay = self.relay.clone().ok_or(ShareError::NotConfigured)?;
-        if self.registry.get(app).is_none() {
-            return Err(ShareError::NoSuchApp {
-                name: app.to_string(),
-            });
-        }
+        // The grant names the app's full name, so its link never reaches
+        // another workspace's app of the same label.
+        let app = match self.registry.find(name) {
+            Lookup::Found(endpoint) => endpoint.name,
+            Lookup::Missing => {
+                return Err(ShareError::NoSuchApp {
+                    name: name.to_string(),
+                });
+            }
+            Lookup::Ambiguous(names) => {
+                return Err(ShareError::Ambiguous {
+                    name: name.to_string(),
+                    candidates: names.iter().map(ToString::to_string).collect(),
+                });
+            }
+        };
+        let app = &app;
         // Sharing an app again keeps its secret: the same link.
         let existing = self
             .grants()
@@ -192,20 +222,20 @@ impl Keeper {
         }
     }
 
-    /// Stop sharing `app`.
-    pub async fn unshare(&self, app: &Label) -> Result<(), ShareError> {
+    /// Stop sharing the app `name`: a full name, or a short one only one
+    /// shared app has.
+    pub async fn unshare(&self, name: &AppName) -> Result<(), ShareError> {
         let removed: Vec<Grant> = {
             let mut grants = self.grants();
+            let app = match shared_named(&grants, name) {
+                Ok(app) => app,
+                Err(error) => return Err(error),
+            };
             let (gone, kept): (Vec<Grant>, Vec<Grant>) =
-                grants.drain(..).partition(|grant| &grant.app == app);
+                grants.drain(..).partition(|grant| grant.app == app);
             *grants = kept;
             gone
         };
-        if removed.is_empty() {
-            return Err(ShareError::NotShared {
-                name: app.to_string(),
-            });
-        }
         self.save();
         for grant in &removed {
             self.withdraw(grant).await;

@@ -17,7 +17,7 @@
 use crate::registry::Registry;
 use bmux_plugin_sdk::rt;
 use bmux_ports_gateway::{Connecting, Listing, Router, Unreachable, Upstream};
-use bmux_ports_model::{Endpoint, Label, Route, Sharing};
+use bmux_ports_model::{AppName, Endpoint, Label, Route, Sharing};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
@@ -32,7 +32,12 @@ fn shared(registry: &Registry) -> Vec<Endpoint> {
     registry
         .endpoints()
         .into_iter()
-        .filter(|endpoint| endpoint.sharing == Sharing::Network)
+        // Only ports named by hand are shared with the network, and they are
+        // named outside every workspace: `<app>-<host>.local` has room for no
+        // more.
+        .filter(|endpoint| {
+            endpoint.sharing == Sharing::Network && endpoint.name.workspace.is_none()
+        })
         .collect()
 }
 
@@ -66,7 +71,7 @@ impl Router for Lan {
             // machine can tell.
             let endpoint = shared(&self.registry)
                 .into_iter()
-                .find(|endpoint| endpoint.name == route.app)
+                .find(|endpoint| endpoint.name == AppName::bare(route.app.clone()))
                 .ok_or(Unreachable::NotFound)?;
             let stream = rt::net::TcpStream::connect(endpoint.connect_address())
                 .await
@@ -81,16 +86,13 @@ impl Router for Lan {
         Box::pin(async move {
             shared(&self.registry)
                 .into_iter()
-                .map(|endpoint| Route {
-                    app: endpoint.name,
-                    host: None,
-                })
+                .map(|endpoint| Route::local(&endpoint.name))
                 .collect()
         })
     }
 
     fn route(&self, host: &str) -> Option<Route> {
-        self.app(host).map(|app| Route { app, host: None })
+        self.app(host).map(|app| Route::local(&AppName::bare(app)))
     }
 
     fn host_name(&self, route: &Route) -> String {
@@ -160,7 +162,7 @@ impl Announcer {
         let address = bmux_ports_discovery::lan_addresses().first().copied();
         let wanted: Vec<Label> = shared(&self.registry)
             .into_iter()
-            .map(|endpoint| endpoint.name)
+            .map(|endpoint| endpoint.name.app)
             .collect();
         let mut registrations = self
             .registrations

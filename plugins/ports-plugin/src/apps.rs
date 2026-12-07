@@ -59,7 +59,9 @@ impl Publisher {
                         session_id: session,
                         pane_id: pane,
                         url: gateway.url(&endpoint.name),
-                        name: endpoint.name.to_string(),
+                        // Shown beside its pane, in its workspace: the
+                        // app label says enough.
+                        name: endpoint.name.app.to_string(),
                     }),
                     Origin::Process { .. } | Origin::Exposed => None,
                 })

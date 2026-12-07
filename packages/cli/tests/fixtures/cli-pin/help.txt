@@ -14454,10 +14454,10 @@ $ bmux ports forward --help
 exit 0 stdout
 Reach an app over any TCP protocol on a local port
 
-Usage: bmux ports forward [OPTIONS] <NAME[.HOST]>
+Usage: bmux ports forward [OPTIONS] <NAME[.WORKSPACE][.HOST]>
 
 Arguments:
-  <NAME[.HOST]>  The app, here or on a saved host (db, db.desk)
+  <NAME[.WORKSPACE][.HOST]>  The app, here or on a saved host (db, db.work, db.desk, db.work.desk)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -14471,10 +14471,10 @@ $ bmux ports forward -h
 exit 0 stdout
 Reach an app over any TCP protocol on a local port
 
-Usage: bmux ports forward [OPTIONS] <NAME[.HOST]>
+Usage: bmux ports forward [OPTIONS] <NAME[.WORKSPACE][.HOST]>
 
 Arguments:
-  <NAME[.HOST]>  The app, here or on a saved host (db, db.desk)
+  <NAME[.WORKSPACE][.HOST]>  The app, here or on a saved host (db, db.work, db.desk, db.work.desk)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -14488,10 +14488,10 @@ $ bmux help ports forward
 exit 0 stdout
 Reach an app over any TCP protocol on a local port
 
-Usage: bmux ports forward [OPTIONS] <NAME[.HOST]>
+Usage: bmux ports forward [OPTIONS] <NAME[.WORKSPACE][.HOST]>
 
 Arguments:
-  <NAME[.HOST]>  The app, here or on a saved host (db, db.desk)
+  <NAME[.WORKSPACE][.HOST]>  The app, here or on a saved host (db, db.work, db.desk, db.work.desk)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
