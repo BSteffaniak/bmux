@@ -1,13 +1,14 @@
 //! The mobile client over the paired-host model: `bmux_mobile_core` pairs with a real
 //! isolated host through the host owner's `bmux remote pair` link, saves the host, and
-//! attaches a terminal stream through the connections plugin's saved-host connector, as
-//! the Android app does through the FFI.
+//! runs the full attach client (`NativeTerminalView`) over the connections plugin's
+//! saved-host connector, as the Android app does through the FFI, here without a
+//! surface: frames are kept, not drawn.
 
 use std::time::{Duration, Instant};
 
 use bmux_mobile_core::{
-    ConnectionManager, ConnectionRequest, ConnectionStatus, PairedHostRole, PairingRequest,
-    PairingState, PairingStatus, TerminalChunkKind, TerminalOpenRequest,
+    ConnectionManager, ConnectionRequest, ConnectionStatus, NativeTerminalView, NativeViewStatus,
+    PairedHostRole, PairingRequest, PairingState, PairingStatus,
 };
 
 use super::harness::{Client, Host, RemoteSettings, STEP, marker, printf_line, reserve_udp_port};
@@ -103,41 +104,50 @@ fn mobile_core_pairs_with_a_host_and_attaches_a_terminal() {
         .expect("the paired host accepts the phone");
     assert_eq!(connection.status, ConnectionStatus::Connected);
 
-    // Attach `work`, type, and see the output on the phone and on the owner's view.
-    let terminal = manager
-        .open_terminal(TerminalOpenRequest {
-            host: ALIAS.to_owned(),
-            session: Some("work".to_owned()),
-            rows: 30,
-            cols: 100,
-        })
-        .expect("the phone attaches the host's session");
-    let typed = marker("mobile");
-    manager
-        .write_terminal_input(terminal.id, &printf_line(&typed))
-        .expect("the phone types into the session");
+    // Attach `work` with the full attach client, type, and see the output in the
+    // phone's own frames and on the owner's view.
+    let view = NativeTerminalView::new(
+        manager.hosts(),
+        ALIAS.to_owned(),
+        Some("work".to_owned()),
+        phone.root(),
+        13.0,
+    );
+    view.start_headless(100, 30)
+        .expect("the phone starts attaching the host's session");
     let deadline = Instant::now() + STEP;
-    let mut output = Vec::new();
-    while !String::from_utf8_lossy(&output).contains(&typed) {
+    loop {
+        let snapshot = view.snapshot();
+        if snapshot.status == NativeViewStatus::Attached && snapshot.frames_received > 0 {
+            break;
+        }
+        assert!(
+            !matches!(
+                snapshot.status,
+                NativeViewStatus::Failed(_) | NativeViewStatus::Ended
+            ),
+            "the phone's attachment stopped: {snapshot:?}"
+        );
         assert!(
             Instant::now() < deadline,
-            "the phone never showed {typed}: {:?}",
-            String::from_utf8_lossy(&output)
+            "the phone never showed a frame: {snapshot:?}"
         );
-        for chunk in manager
-            .poll_terminal_output(terminal.id, 64)
-            .expect("poll the phone's terminal")
-        {
-            if chunk.kind == TerminalChunkKind::Stdout {
-                output.extend_from_slice(&chunk.bytes);
-            }
-        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let typed = marker("mobile");
+    view.send_text(&String::from_utf8_lossy(&printf_line(&typed)))
+        .expect("the phone types into the session");
+    let deadline = Instant::now() + STEP;
+    while !view.screen_text().iter().any(|row| row.contains(&typed)) {
+        assert!(
+            Instant::now() < deadline,
+            "the phone never showed {typed}: {:#?}",
+            view.screen_text()
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
     owner_view.wait_text(&typed, STEP);
-    manager
-        .close_terminal(terminal.id)
-        .expect("close the phone's terminal");
+    view.close();
 
     // Forget: the saved host is gone on the phone.
     manager.forget_host(ALIAS).expect("forget the saved host");

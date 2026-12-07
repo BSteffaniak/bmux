@@ -16,9 +16,16 @@ desktop.
 - Old saved targets (`iroh://`, `ssh://`, `host:port`) are not migrated; pair
   again. LAN discovery and SSH host-key pinning were removed with them.
 
+Terminal: the app runs bmux's full attach client (the same one bterm embeds:
+panes, sidebar, tab bar, palette, prompts) over the paired host's connection and
+draws it with bterm's wgpu renderer into a `SurfaceView`
+(`docs/mobile-adr-0002-native-attach.md`). The keyboard, IME, gestures (tap to
+click or focus a pane, drag to scroll) and an extra-keys row (Esc, sticky Ctrl and
+Alt, Tab, arrows) are native.
+
 Earlier milestones: M6 added the `alpha` build type (`io.bmux.android.alpha`),
 `packageInternalAlpha`, alpha telemetry in logcat (`BmuxAlpha`) and the internal
-test checklist; M7 started the terminal renderer (`org.connectbot:termlib`).
+test checklist.
 
 ## Develop
 
@@ -31,6 +38,7 @@ scripts/android.sh install      # FFI library, Kotlin bindings, debug APK
 scripts/android.sh launch
 scripts/android.sh screenshot   # prints the PNG path
 scripts/android.sh ui           # visible elements and their tap coordinates
+scripts/android.sh screen-text  # the open terminal's exact text (it draws its own pixels)
 scripts/android.sh tap --text "Pair"
 scripts/android.sh logcat
 scripts/android.sh test         # instrumented tests (connectedDebugAndroidTest)
@@ -39,6 +47,18 @@ scripts/android.sh stop
 
 `scripts/android.sh gradle TASK...` runs any other Gradle task with the
 emulator's ABI. A bmux on this machine is `10.0.2.2` from inside the emulator.
+
+A host to attach to, isolated from your own bmux (it needs this checkout's
+`bmux`: `cargo build --bin bmux`):
+
+```sh
+scripts/android.sh host start   # a bmux server with session `main`, QUIC on 10.0.2.2
+scripts/android.sh host pair    # pair the installed app as `dev`, approving on the host
+scripts/android.sh host bmux list-sessions
+scripts/android.sh host stop
+```
+
+Then open `dev`'s terminal in the app.
 
 ## Gradle tasks
 
@@ -50,7 +70,8 @@ Run these inside `nix develop .#android`, from `apps/android`:
 - Every app build first runs `buildAndroidFfiLibs`: `cargo ndk` builds
   `libbmux_mobile_ffi.so` into `generated/jniLibs` for the ABIs in
   `-Pbmux.android.abis=...` (default `arm64-v8a`; the script passes the
-  emulator's).
+  emulator's), next to the NDK's `libc++_shared.so`, which C++ in the
+  dependency tree needs.
 - `./gradlew packageInternalAlpha` builds the alpha APK.
 - `./gradlew collectAlphaLogs` writes the `BmuxAlpha` logcat lines to
   `logs/alpha/bmux-alpha-<timestamp>.log`.

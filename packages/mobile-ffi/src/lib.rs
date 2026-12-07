@@ -6,10 +6,7 @@
 
 use bmux_mobile_core::{
     ConnectionManager, ConnectionRequest, ConnectionState, ConnectionStatus, MobileCoreError,
-    PairedHost, PairedHostRole, PairingRequest, PairingState, PairingStatus, TerminalChunk,
-    TerminalChunkKind, TerminalDiagnostic, TerminalMouseButton, TerminalMouseEvent,
-    TerminalMouseEventKind, TerminalOpenRequest, TerminalSessionState, TerminalSessionStatus,
-    TerminalSize, TerminalStatusSeverity,
+    PairedHost, PairedHostRole, PairingRequest, PairingState, PairingStatus,
 };
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -17,6 +14,12 @@ use switchy_error_derive::Error;
 use switchy_uuid::Uuid;
 
 uniffi::setup_scaffolding!();
+
+mod native_view;
+pub use native_view::{
+    NativeKeyFfi, NativeModifiersFfi, NativePointerActionFfi, NativeTerminalViewFfi,
+    NativeViewSnapshotFfi, NativeViewStatusFfi,
+};
 
 #[derive(Debug, Error, uniffi::Error)]
 pub enum MobileFfiError {
@@ -34,10 +37,6 @@ pub enum MobileFfiError {
     InvalidArgument(String),
     #[error("connection {0} is not active")]
     ConnectionNotActive(String),
-    #[error("terminal session {0} not found")]
-    TerminalSessionNotFound(String),
-    #[error("terminal session {0} is closed")]
-    TerminalSessionClosed(String),
     #[error("invalid terminal size rows={rows}, cols={cols}")]
     InvalidTerminalSize { rows: u16, cols: u16 },
     #[error("terminal backend failure: {0}")]
@@ -54,10 +53,6 @@ impl From<MobileCoreError> for MobileFfiError {
             MobileCoreError::ConnectionFailed(message) => Self::ConnectionFailed(message),
             MobileCoreError::InvalidArgument(message) => Self::InvalidArgument(message),
             MobileCoreError::ConnectionNotActive(message) => Self::ConnectionNotActive(message),
-            MobileCoreError::TerminalSessionNotFound(message) => {
-                Self::TerminalSessionNotFound(message)
-            }
-            MobileCoreError::TerminalSessionClosed(message) => Self::TerminalSessionClosed(message),
             MobileCoreError::InvalidTerminalSize { rows, cols } => {
                 Self::InvalidTerminalSize { rows, cols }
             }
@@ -115,59 +110,6 @@ pub enum ConnectionStatusFfi {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, uniffi::Enum)]
-pub enum TerminalSessionStatusFfi {
-    Opening,
-    Open,
-    Closed,
-    Failed,
-}
-
-#[derive(Debug, Clone, Copy, uniffi::Enum)]
-pub enum TerminalChunkKindFfi {
-    Stdout,
-    Stderr,
-    Status,
-}
-
-#[derive(Debug, Clone, Copy, uniffi::Enum)]
-pub enum TerminalStatusSeverityFfi {
-    Info,
-    Warn,
-    Error,
-}
-
-#[derive(Debug, Clone, Copy, uniffi::Enum)]
-pub enum TerminalMouseButtonFfi {
-    Left,
-    Middle,
-    Right,
-}
-
-#[derive(Debug, Clone, Copy, uniffi::Enum)]
-pub enum TerminalMouseEventKindFfi {
-    Down,
-    Up,
-    Drag,
-    Move,
-    ScrollUp,
-    ScrollDown,
-    ScrollLeft,
-    ScrollRight,
-    Leave,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct TerminalMouseEventFfi {
-    pub kind: TerminalMouseEventKindFfi,
-    pub button: Option<TerminalMouseButtonFfi>,
-    pub row: u16,
-    pub col: u16,
-    pub shift: bool,
-    pub alt: bool,
-    pub control: bool,
-}
-
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ConnectionStateFfi {
     pub id: String,
@@ -175,74 +117,6 @@ pub struct ConnectionStateFfi {
     pub status: ConnectionStatusFfi,
     pub session: Option<String>,
     pub last_error: Option<String>,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct TerminalOpenRequestFfi {
-    /// Alias of a saved paired host.
-    pub host: String,
-    pub session: Option<String>,
-    pub rows: u16,
-    pub cols: u16,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct TerminalSizeFfi {
-    pub rows: u16,
-    pub cols: u16,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct TerminalSessionStateFfi {
-    pub id: String,
-    pub host: String,
-    pub connection_id: String,
-    pub session: Option<String>,
-    pub status: TerminalSessionStatusFfi,
-    pub size: TerminalSizeFfi,
-    pub last_sequence: u64,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct TerminalChunkFfi {
-    pub sequence: u64,
-    pub kind: TerminalChunkKindFfi,
-    pub bytes: Vec<u8>,
-    pub status_severity: Option<TerminalStatusSeverityFfi>,
-}
-
-/// Native pointer metadata v1, never bytes sent into a terminal emulator.
-#[derive(Debug, Clone, uniffi::Enum)]
-pub enum TerminalPointerShapeFfi {
-    Hidden,
-    /// A validated CSS pointer vocabulary name, not an arbitrary escape payload.
-    Shape {
-        name: String,
-    },
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct TerminalPointerOutputFfi {
-    pub version: u32,
-    pub generation: String,
-    pub revision: u64,
-    pub shape: TerminalPointerShapeFfi,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct TerminalPresentationFfi {
-    pub chunks: Vec<TerminalChunkFfi>,
-    pub pointer: Option<TerminalPointerOutputFfi>,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct TerminalDiagnosticFfi {
-    pub sequence: u64,
-    pub timestamp_ms: u64,
-    pub severity: TerminalStatusSeverityFfi,
-    pub stage: String,
-    pub code: Option<String>,
-    pub message: String,
 }
 
 const fn map_role(value: PairedHostRole) -> PairedHostRoleFfi {
@@ -291,76 +165,6 @@ const fn map_connection_status(value: ConnectionStatus) -> ConnectionStatusFfi {
     }
 }
 
-const fn map_terminal_session_status(value: TerminalSessionStatus) -> TerminalSessionStatusFfi {
-    match value {
-        TerminalSessionStatus::Opening => TerminalSessionStatusFfi::Opening,
-        TerminalSessionStatus::Open => TerminalSessionStatusFfi::Open,
-        TerminalSessionStatus::Closed => TerminalSessionStatusFfi::Closed,
-        TerminalSessionStatus::Failed => TerminalSessionStatusFfi::Failed,
-    }
-}
-
-const fn map_terminal_chunk_kind(value: TerminalChunkKind) -> TerminalChunkKindFfi {
-    match value {
-        TerminalChunkKind::Stdout => TerminalChunkKindFfi::Stdout,
-        TerminalChunkKind::Stderr => TerminalChunkKindFfi::Stderr,
-        TerminalChunkKind::Status => TerminalChunkKindFfi::Status,
-    }
-}
-
-const fn map_terminal_status_severity(value: TerminalStatusSeverity) -> TerminalStatusSeverityFfi {
-    match value {
-        TerminalStatusSeverity::Info => TerminalStatusSeverityFfi::Info,
-        TerminalStatusSeverity::Warn => TerminalStatusSeverityFfi::Warn,
-        TerminalStatusSeverity::Error => TerminalStatusSeverityFfi::Error,
-    }
-}
-
-const fn map_terminal_mouse_button(value: TerminalMouseButtonFfi) -> TerminalMouseButton {
-    match value {
-        TerminalMouseButtonFfi::Left => TerminalMouseButton::Left,
-        TerminalMouseButtonFfi::Middle => TerminalMouseButton::Middle,
-        TerminalMouseButtonFfi::Right => TerminalMouseButton::Right,
-    }
-}
-
-const fn map_terminal_mouse_event_kind(value: TerminalMouseEventKindFfi) -> TerminalMouseEventKind {
-    match value {
-        TerminalMouseEventKindFfi::Down => TerminalMouseEventKind::Down,
-        TerminalMouseEventKindFfi::Up => TerminalMouseEventKind::Up,
-        TerminalMouseEventKindFfi::Drag => TerminalMouseEventKind::Drag,
-        TerminalMouseEventKindFfi::Move => TerminalMouseEventKind::Move,
-        TerminalMouseEventKindFfi::Leave => TerminalMouseEventKind::Leave,
-        TerminalMouseEventKindFfi::ScrollUp => TerminalMouseEventKind::ScrollUp,
-        TerminalMouseEventKindFfi::ScrollDown => TerminalMouseEventKind::ScrollDown,
-        TerminalMouseEventKindFfi::ScrollLeft => TerminalMouseEventKind::ScrollLeft,
-        TerminalMouseEventKindFfi::ScrollRight => TerminalMouseEventKind::ScrollRight,
-    }
-}
-
-fn map_terminal_mouse_event(value: &TerminalMouseEventFfi) -> Result<TerminalMouseEvent> {
-    let kind = map_terminal_mouse_event_kind(value.kind);
-    if matches!(
-        kind,
-        TerminalMouseEventKind::Down | TerminalMouseEventKind::Up | TerminalMouseEventKind::Drag
-    ) && value.button.is_none()
-    {
-        return Err(MobileCoreError::InvalidArgument(
-            "mouse event kind requires button".to_string(),
-        ));
-    }
-
-    Ok(TerminalMouseEvent {
-        kind,
-        button: value.button.map(map_terminal_mouse_button),
-        row: value.row,
-        col: value.col,
-        shift: value.shift,
-        alt: value.alt,
-        control: value.control,
-    })
-}
-
 fn map_connection_state(value: ConnectionState) -> ConnectionStateFfi {
     ConnectionStateFfi {
         id: value.id.to_string(),
@@ -371,57 +175,6 @@ fn map_connection_state(value: ConnectionState) -> ConnectionStateFfi {
     }
 }
 
-fn map_terminal_session_state(value: TerminalSessionState) -> TerminalSessionStateFfi {
-    TerminalSessionStateFfi {
-        id: value.id.to_string(),
-        host: value.host,
-        connection_id: value.connection_id.to_string(),
-        session: value.session,
-        status: map_terminal_session_status(value.status),
-        size: TerminalSizeFfi {
-            rows: value.size.rows,
-            cols: value.size.cols,
-        },
-        last_sequence: value.last_sequence,
-    }
-}
-
-fn map_terminal_chunk(value: TerminalChunk) -> TerminalChunkFfi {
-    TerminalChunkFfi {
-        sequence: value.sequence,
-        kind: map_terminal_chunk_kind(value.kind),
-        bytes: value.bytes,
-        status_severity: value.status_severity.map(map_terminal_status_severity),
-    }
-}
-
-fn map_terminal_diagnostic(value: TerminalDiagnostic) -> TerminalDiagnosticFfi {
-    TerminalDiagnosticFfi {
-        sequence: value.sequence,
-        timestamp_ms: value.timestamp_ms,
-        severity: map_terminal_status_severity(value.severity),
-        stage: value.stage,
-        code: value.code,
-        message: value.message,
-    }
-}
-
-fn map_terminal_open_request(value: &TerminalOpenRequestFfi) -> TerminalOpenRequest {
-    TerminalOpenRequest {
-        host: value.host.clone(),
-        session: value.session.clone(),
-        rows: value.rows,
-        cols: value.cols,
-    }
-}
-
-const fn map_terminal_size(value: &TerminalSizeFfi) -> TerminalSize {
-    TerminalSize {
-        rows: value.rows,
-        cols: value.cols,
-    }
-}
-
 fn parse_id(value: &str, error: impl FnOnce(String) -> MobileCoreError) -> Result<Uuid> {
     Uuid::parse_str(value).map_err(|_| error(value.to_string()))
 }
@@ -429,6 +182,7 @@ fn parse_id(value: &str, error: impl FnOnce(String) -> MobileCoreError) -> Resul
 #[derive(Clone)]
 pub struct MobileApi {
     manager: Arc<Mutex<ConnectionManager>>,
+    storage_root: std::path::PathBuf,
 }
 
 impl MobileApi {
@@ -436,13 +190,36 @@ impl MobileApi {
     /// app-private directory.
     #[must_use]
     pub fn new(storage_root: &Path) -> Self {
-        Self::with_manager(ConnectionManager::new(storage_root))
+        Self::with_manager(ConnectionManager::new(storage_root), storage_root)
     }
 
-    fn with_manager(manager: ConnectionManager) -> Self {
+    fn with_manager(manager: ConnectionManager, storage_root: &Path) -> Self {
         Self {
             manager: Arc::new(Mutex::new(manager)),
+            storage_root: storage_root.to_path_buf(),
         }
+    }
+
+    /// A natively drawn attachment to saved host `host` (and `session` on it). It
+    /// connects when the app hands it its first surface.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the manager is unavailable.
+    pub fn open_native_terminal(
+        &self,
+        host: String,
+        session: Option<String>,
+        font_size: f32,
+    ) -> Result<bmux_mobile_core::NativeTerminalView> {
+        let hosts = self.lock_manager()?.hosts();
+        Ok(bmux_mobile_core::NativeTerminalView::new(
+            hosts,
+            host,
+            session,
+            &self.storage_root,
+            font_size,
+        ))
     }
 
     /// List saved paired hosts.
@@ -530,149 +307,6 @@ impl MobileApi {
     pub fn disconnect(&self, connection_id: &str) -> Result<ConnectionState> {
         let connection_id = parse_id(connection_id, MobileCoreError::ConnectionNotActive)?;
         self.lock_manager()?.disconnect(connection_id)
-    }
-
-    /// Open a terminal stream on a saved host and optional session.
-    ///
-    /// # Errors
-    ///
-    /// Returns host lookup, connection, and attach errors.
-    pub fn open_terminal(&self, request: &TerminalOpenRequestFfi) -> Result<TerminalSessionState> {
-        let request = map_terminal_open_request(request);
-        let mut manager = self.lock_manager()?;
-        manager.open_terminal(request)
-    }
-
-    /// Return current state for a terminal stream.
-    ///
-    /// # Errors
-    ///
-    /// Returns UUID parsing or terminal lookup errors.
-    pub fn terminal_state(&self, terminal_id: &str) -> Result<TerminalSessionState> {
-        let terminal_id = Uuid::parse_str(terminal_id)
-            .map_err(|_| MobileCoreError::TerminalSessionNotFound(terminal_id.to_string()))?;
-        let manager = self.lock_manager()?;
-        manager.terminal_state(terminal_id)
-    }
-
-    /// Read a versioned native presentation with pointer metadata ordered after its bytes.
-    ///
-    /// # Errors
-    /// Rejects unsupported versions before draining output; returns lookup/backend errors.
-    pub fn poll_terminal_presentation(
-        &self,
-        terminal_id: &str,
-        max_chunks: u32,
-        version: u32,
-    ) -> Result<bmux_mobile_core::pointer_output::TerminalPresentation> {
-        bmux_mobile_core::pointer_output::validate_pointer_version(version)?;
-        let terminal_id = Uuid::parse_str(terminal_id)
-            .map_err(|_| MobileCoreError::TerminalSessionNotFound(terminal_id.to_string()))?;
-        let max_chunks = usize::try_from(max_chunks)
-            .map_err(|_| MobileCoreError::InvalidArgument("max_chunks out of range".to_string()))?;
-        self.lock_manager()?
-            .poll_terminal_presentation(terminal_id, max_chunks, version)
-    }
-
-    /// Read byte-only terminal chunks without pointer metadata.
-    ///
-    /// # Errors
-    /// Returns UUID parsing, lookup, or backend errors.
-    pub fn poll_terminal_output(
-        &self,
-        terminal_id: &str,
-        max_chunks: u32,
-    ) -> Result<Vec<TerminalChunk>> {
-        let terminal_id = Uuid::parse_str(terminal_id)
-            .map_err(|_| MobileCoreError::TerminalSessionNotFound(terminal_id.to_string()))?;
-        let max_chunks = usize::try_from(max_chunks)
-            .map_err(|_| MobileCoreError::InvalidArgument("max_chunks out of range".to_string()))?;
-        let mut manager = self.lock_manager()?;
-        manager.poll_terminal_output(terminal_id, max_chunks)
-    }
-
-    /// Read terminal diagnostics since a sequence marker.
-    ///
-    /// # Errors
-    ///
-    /// Returns UUID parsing or terminal lookup errors.
-    pub fn terminal_diagnostics(
-        &self,
-        terminal_id: &str,
-        since_sequence: Option<u64>,
-        limit: u32,
-    ) -> Result<Vec<TerminalDiagnostic>> {
-        let terminal_id = Uuid::parse_str(terminal_id)
-            .map_err(|_| MobileCoreError::TerminalSessionNotFound(terminal_id.to_string()))?;
-        let limit = usize::try_from(limit)
-            .map_err(|_| MobileCoreError::InvalidArgument("limit out of range".to_string()))?;
-        let manager = self.lock_manager()?;
-        manager.terminal_diagnostics(terminal_id, since_sequence, limit)
-    }
-
-    /// Return latest terminal failure message if present.
-    ///
-    /// # Errors
-    ///
-    /// Returns UUID parsing or terminal lookup errors.
-    pub fn latest_terminal_failure(&self, terminal_id: &str) -> Result<Option<String>> {
-        let terminal_id = Uuid::parse_str(terminal_id)
-            .map_err(|_| MobileCoreError::TerminalSessionNotFound(terminal_id.to_string()))?;
-        let manager = self.lock_manager()?;
-        manager.latest_terminal_failure(terminal_id)
-    }
-
-    /// Write input bytes to a terminal stream.
-    ///
-    /// # Errors
-    ///
-    /// Returns UUID parsing, terminal lookup, or closed-session errors.
-    pub fn write_terminal_input(&self, terminal_id: &str, bytes: &[u8]) -> Result<()> {
-        let terminal_id = Uuid::parse_str(terminal_id)
-            .map_err(|_| MobileCoreError::TerminalSessionNotFound(terminal_id.to_string()))?;
-        let mut manager = self.lock_manager()?;
-        manager.write_terminal_input(terminal_id, bytes)
-    }
-
-    /// Send a terminal mouse event.
-    ///
-    /// # Errors
-    ///
-    /// Returns UUID parsing, terminal lookup, or closed-session errors.
-    pub fn send_terminal_mouse_event(
-        &self,
-        terminal_id: &str,
-        event: &TerminalMouseEventFfi,
-    ) -> Result<()> {
-        let terminal_id = Uuid::parse_str(terminal_id)
-            .map_err(|_| MobileCoreError::TerminalSessionNotFound(terminal_id.to_string()))?;
-        let event = map_terminal_mouse_event(event)?;
-        let mut manager = self.lock_manager()?;
-        manager.send_terminal_mouse_event(terminal_id, event)
-    }
-
-    /// Resize a terminal stream.
-    ///
-    /// # Errors
-    ///
-    /// Returns UUID parsing, size validation, terminal lookup, or closed-session errors.
-    pub fn resize_terminal(&self, terminal_id: &str, size: &TerminalSizeFfi) -> Result<()> {
-        let terminal_id = Uuid::parse_str(terminal_id)
-            .map_err(|_| MobileCoreError::TerminalSessionNotFound(terminal_id.to_string()))?;
-        let mut manager = self.lock_manager()?;
-        manager.resize_terminal(terminal_id, map_terminal_size(size))
-    }
-
-    /// Close a terminal stream.
-    ///
-    /// # Errors
-    ///
-    /// Returns UUID parsing or terminal lookup errors.
-    pub fn close_terminal(&self, terminal_id: &str) -> Result<TerminalSessionState> {
-        let terminal_id = Uuid::parse_str(terminal_id)
-            .map_err(|_| MobileCoreError::TerminalSessionNotFound(terminal_id.to_string()))?;
-        let mut manager = self.lock_manager()?;
-        manager.close_terminal(terminal_id)
     }
 
     fn lock_manager(&self) -> Result<std::sync::MutexGuard<'_, ConnectionManager>> {
@@ -818,182 +452,6 @@ impl MobileApiFfi {
             .map(map_connection_state)
             .map_err(MobileFfiError::from)
     }
-
-    /// Open a terminal stream on a saved host.
-    ///
-    /// # Errors
-    ///
-    /// Returns mapped host lookup, connection, and attach errors.
-    pub fn open_terminal(
-        &self,
-        request: TerminalOpenRequestFfi,
-    ) -> std::result::Result<TerminalSessionStateFfi, MobileFfiError> {
-        self.inner
-            .open_terminal(&request)
-            .map(map_terminal_session_state)
-            .map_err(MobileFfiError::from)
-    }
-
-    /// Return terminal stream state.
-    ///
-    /// # Errors
-    ///
-    /// Returns mapped UUID parsing and terminal lookup errors.
-    pub fn terminal_state(
-        &self,
-        terminal_id: String,
-    ) -> std::result::Result<TerminalSessionStateFfi, MobileFfiError> {
-        self.inner
-            .terminal_state(&terminal_id)
-            .map(map_terminal_session_state)
-            .map_err(MobileFfiError::from)
-    }
-
-    /// Select native pointer output v1. Existing byte-only polling is unchanged.
-    ///
-    /// # Errors
-    /// Returns explicit unsupported-version, lookup, or backend errors.
-    pub fn poll_terminal_presentation(
-        &self,
-        terminal_id: String,
-        max_chunks: u32,
-        version: u32,
-    ) -> std::result::Result<TerminalPresentationFfi, MobileFfiError> {
-        self.inner
-            .poll_terminal_presentation(&terminal_id, max_chunks, version)
-            .map(|presentation| TerminalPresentationFfi {
-                chunks: presentation
-                    .chunks
-                    .into_iter()
-                    .map(map_terminal_chunk)
-                    .collect(),
-                pointer: presentation
-                    .pointer
-                    .map(|pointer| TerminalPointerOutputFfi {
-                        version: pointer.version,
-                        generation: pointer.generation.to_string(),
-                        revision: pointer.revision,
-                        shape: match pointer.shape {
-                            bmux_mobile_core::pointer_output::TerminalPointerShape::Hidden => {
-                                TerminalPointerShapeFfi::Hidden
-                            }
-                            bmux_mobile_core::pointer_output::TerminalPointerShape::Shape(
-                                shape,
-                            ) => TerminalPointerShapeFfi::Shape {
-                                name: shape.as_str().to_string(),
-                            },
-                        },
-                    }),
-            })
-            .map_err(MobileFfiError::from)
-    }
-
-    /// Read byte-only terminal chunks without pointer metadata.
-    ///
-    /// # Errors
-    /// Returns UUID parsing, lookup, or backend errors.
-    pub fn poll_terminal_output(
-        &self,
-        terminal_id: String,
-        max_chunks: u32,
-    ) -> std::result::Result<Vec<TerminalChunkFfi>, MobileFfiError> {
-        self.inner
-            .poll_terminal_output(&terminal_id, max_chunks)
-            .map(|chunks| chunks.into_iter().map(map_terminal_chunk).collect())
-            .map_err(MobileFfiError::from)
-    }
-
-    /// Read terminal diagnostics since a sequence marker.
-    ///
-    /// # Errors
-    ///
-    /// Returns mapped UUID parsing and terminal lookup errors.
-    pub fn terminal_diagnostics(
-        &self,
-        terminal_id: String,
-        since_sequence: Option<u64>,
-        limit: u32,
-    ) -> std::result::Result<Vec<TerminalDiagnosticFfi>, MobileFfiError> {
-        self.inner
-            .terminal_diagnostics(&terminal_id, since_sequence, limit)
-            .map(|events| events.into_iter().map(map_terminal_diagnostic).collect())
-            .map_err(MobileFfiError::from)
-    }
-
-    /// Return latest terminal failure message if present.
-    ///
-    /// # Errors
-    ///
-    /// Returns mapped UUID parsing and terminal lookup errors.
-    pub fn latest_terminal_failure(
-        &self,
-        terminal_id: String,
-    ) -> std::result::Result<Option<String>, MobileFfiError> {
-        self.inner
-            .latest_terminal_failure(&terminal_id)
-            .map_err(MobileFfiError::from)
-    }
-
-    /// Write terminal input bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns mapped UUID parsing, terminal lookup, and closed-session errors.
-    pub fn write_terminal_input(
-        &self,
-        terminal_id: String,
-        bytes: Vec<u8>,
-    ) -> std::result::Result<(), MobileFfiError> {
-        self.inner
-            .write_terminal_input(&terminal_id, &bytes)
-            .map_err(MobileFfiError::from)
-    }
-
-    /// Send a terminal mouse event.
-    ///
-    /// # Errors
-    ///
-    /// Returns mapped UUID parsing, terminal lookup, and closed-session errors.
-    pub fn send_terminal_mouse_event(
-        &self,
-        terminal_id: String,
-        event: TerminalMouseEventFfi,
-    ) -> std::result::Result<(), MobileFfiError> {
-        self.inner
-            .send_terminal_mouse_event(&terminal_id, &event)
-            .map_err(MobileFfiError::from)
-    }
-
-    /// Resize terminal stream.
-    ///
-    /// # Errors
-    ///
-    /// Returns mapped UUID parsing, size validation, terminal lookup, and
-    /// closed-session errors.
-    pub fn resize_terminal(
-        &self,
-        terminal_id: String,
-        size: TerminalSizeFfi,
-    ) -> std::result::Result<(), MobileFfiError> {
-        self.inner
-            .resize_terminal(&terminal_id, &size)
-            .map_err(MobileFfiError::from)
-    }
-
-    /// Close terminal stream.
-    ///
-    /// # Errors
-    ///
-    /// Returns mapped UUID parsing and terminal lookup errors.
-    pub fn close_terminal(
-        &self,
-        terminal_id: String,
-    ) -> std::result::Result<TerminalSessionStateFfi, MobileFfiError> {
-        self.inner
-            .close_terminal(&terminal_id)
-            .map(map_terminal_session_state)
-            .map_err(MobileFfiError::from)
-    }
 }
 
 pub type Result<T> = std::result::Result<T, MobileCoreError>;
@@ -1001,128 +459,14 @@ pub type Result<T> = std::result::Result<T, MobileCoreError>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bmux_mobile_core::ConnectionManager;
+    use bmux_mobile_core::{ConnectionManager, HostProbe};
 
-    #[test]
-    fn native_presentation_rejects_unknown_version_before_terminal_lookup() {
-        let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary storage root");
-        let api = MobileApi::new(root.path());
-        let error = api
-            .poll_terminal_presentation("invalid-uuid", 8, 2)
-            .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("unsupported native pointer output version")
-        );
-    }
+    /// Every host answers.
+    struct ReachableHosts;
 
-    #[test]
-    fn terminal_mouse_leave_has_a_typed_mapping() {
-        assert_eq!(
-            map_terminal_mouse_event_kind(TerminalMouseEventKindFfi::Leave),
-            TerminalMouseEventKind::Leave
-        );
-    }
-    use bmux_mobile_core::remote_bridge::{BackendSessionHandle, TerminalBackend};
-    use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex};
-    use switchy_uuid::Uuid;
-
-    #[derive(Default)]
-    struct MockTerminalBackend {
-        sessions: Mutex<BTreeMap<Uuid, Vec<u8>>>,
-    }
-
-    impl TerminalBackend for MockTerminalBackend {
+    impl HostProbe for ReachableHosts {
         fn probe(&self, _host: &str) -> Result<()> {
             Ok(())
-        }
-
-        fn open(
-            &self,
-            _host: &str,
-            _session: Option<String>,
-            _remembered_session: Option<String>,
-            _rows: u16,
-            _cols: u16,
-        ) -> Result<BackendSessionHandle> {
-            let id = Uuid::new_v4();
-            self.sessions
-                .lock()
-                .expect("mock terminal sessions lock")
-                .insert(id, Vec::new());
-            Ok(BackendSessionHandle {
-                id,
-                session_id: Uuid::new_v4(),
-                can_write: true,
-            })
-        }
-
-        fn poll_output(&self, handle_id: Uuid, _max_bytes: usize) -> Result<Vec<u8>> {
-            let mut sessions = self.sessions.lock().expect("mock terminal sessions lock");
-            let output =
-                std::mem::take(sessions.get_mut(&handle_id).ok_or_else(|| {
-                    MobileCoreError::TerminalSessionNotFound(handle_id.to_string())
-                })?);
-            drop(sessions);
-            Ok(output)
-        }
-
-        fn write_input(&self, handle_id: Uuid, bytes: &[u8]) -> Result<()> {
-            let mut sessions = self.sessions.lock().expect("mock terminal sessions lock");
-            sessions
-                .get_mut(&handle_id)
-                .ok_or_else(|| MobileCoreError::TerminalSessionNotFound(handle_id.to_string()))?
-                .extend_from_slice(bytes);
-            drop(sessions);
-            Ok(())
-        }
-
-        fn mouse_event(&self, handle_id: Uuid, _event: &TerminalMouseEvent) -> Result<()> {
-            if self
-                .sessions
-                .lock()
-                .expect("mock terminal sessions lock")
-                .contains_key(&handle_id)
-            {
-                Ok(())
-            } else {
-                Err(MobileCoreError::TerminalSessionNotFound(
-                    handle_id.to_string(),
-                ))
-            }
-        }
-
-        fn resize(&self, handle_id: Uuid, _rows: u16, _cols: u16) -> Result<()> {
-            if self
-                .sessions
-                .lock()
-                .expect("mock terminal sessions lock")
-                .contains_key(&handle_id)
-            {
-                Ok(())
-            } else {
-                Err(MobileCoreError::TerminalSessionNotFound(
-                    handle_id.to_string(),
-                ))
-            }
-        }
-
-        fn close(&self, handle_id: Uuid) -> Result<()> {
-            if self
-                .sessions
-                .lock()
-                .expect("mock terminal sessions lock")
-                .remove(&handle_id)
-                .is_some()
-            {
-                Ok(())
-            } else {
-                Err(MobileCoreError::TerminalSessionNotFound(
-                    handle_id.to_string(),
-                ))
-            }
         }
     }
 
@@ -1156,10 +500,10 @@ mod tests {
     #[test]
     fn ffi_connect_reports_the_saved_host() {
         let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary storage root");
-        let api = MobileApi::with_manager(ConnectionManager::with_terminal_backend(
+        let api = MobileApi::with_manager(
+            ConnectionManager::with_probe(root.path(), Arc::new(ReachableHosts)),
             root.path(),
-            Arc::new(MockTerminalBackend::default()),
-        ));
+        );
         let state = api
             .connect("desktop", Some("main".to_string()))
             .expect("connection should work");
@@ -1172,63 +516,5 @@ mod tests {
             disconnected.status,
             bmux_mobile_core::ConnectionStatus::Disconnected
         );
-    }
-
-    #[test]
-    fn ffi_terminal_stream_round_trip() {
-        let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary storage root");
-        let api = MobileApi::with_manager(ConnectionManager::with_terminal_backend(
-            root.path(),
-            Arc::new(MockTerminalBackend::default()),
-        ));
-        let terminal = api
-            .open_terminal(&TerminalOpenRequestFfi {
-                host: "desktop".to_string(),
-                session: Some("main".to_string()),
-                rows: 24,
-                cols: 80,
-            })
-            .expect("terminal open should work");
-
-        api.write_terminal_input(&terminal.id.to_string(), b"pwd\n")
-            .expect("terminal write should work");
-
-        api.send_terminal_mouse_event(
-            &terminal.id.to_string(),
-            &TerminalMouseEventFfi {
-                kind: TerminalMouseEventKindFfi::Down,
-                button: Some(TerminalMouseButtonFfi::Left),
-                row: 0,
-                col: 0,
-                shift: false,
-                alt: false,
-                control: false,
-            },
-        )
-        .expect("terminal mouse event should work");
-
-        let chunks = api
-            .poll_terminal_output(&terminal.id.to_string(), 8)
-            .expect("terminal poll should work");
-        assert_ne!(chunks, [] as [bmux_mobile_core::TerminalChunk; 0]);
-        assert!(
-            chunks
-                .iter()
-                .any(|chunk| chunk.status_severity == Some(TerminalStatusSeverity::Info))
-        );
-
-        api.resize_terminal(
-            &terminal.id.to_string(),
-            &TerminalSizeFfi {
-                rows: 40,
-                cols: 120,
-            },
-        )
-        .expect("terminal resize should work");
-
-        let closed = api
-            .close_terminal(&terminal.id.to_string())
-            .expect("terminal close should work");
-        assert_eq!(closed.status, TerminalSessionStatus::Closed);
     }
 }

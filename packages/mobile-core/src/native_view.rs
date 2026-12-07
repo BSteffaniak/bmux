@@ -1,0 +1,658 @@
+//! The full bmux attach client, drawn natively into a surface the app owns.
+//!
+//! The same reducer, plugin UI and retained presentation as bterm, over a paired
+//! host's connection, rendered by bterm's wgpu renderer.
+//!
+//! The app hands over a surface when it has one ([`NativeTerminalView::attach_surface`])
+//! and takes it back before the platform destroys it
+//! ([`NativeTerminalView::detach_surface`]). The attachment starts with the first
+//! surface, sized from it, and outlives later surface losses: frames that arrive
+//! without a surface are kept, and the newest is drawn when a surface returns.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    thread::JoinHandle,
+};
+
+use bmux_cli::attach::{
+    NativeAttachEvent, NativeAttachHandle, NativeAttachHost, NativePanePointer,
+};
+use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_frontend_runtime::{
+    input::{
+        ImeEvent, InputEvent, KeyEvent, KeyPhase, LogicalKey, Modifiers, NamedKey, PhysicalKey,
+        PointerButton,
+    },
+    presentation::PreparedDelivery,
+};
+use bterm_native_renderer::{NativeRenderer, PhysicalSize, RendererOptions, SurfaceTarget};
+
+use crate::{MobileCoreError, PairedHostStore, Result, paired_host::runtime};
+
+/// A drawable surface handed over by the app, with its size in physical pixels.
+pub struct NativeSurface {
+    pub target: SurfaceTarget,
+    pub width: u32,
+    pub height: u32,
+    /// Physical pixels per logical pixel (Android's display density).
+    pub scale: f32,
+}
+
+/// Where the attachment is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeViewStatus {
+    /// Waiting for the first surface, which sizes the attachment.
+    AwaitingSurface,
+    Connecting,
+    Attached,
+    /// The attachment ended normally (detached, or the session closed).
+    Ended,
+    Failed(String),
+}
+
+/// Keys the app sends by name (an extra-keys row, a hardware keyboard).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeKey {
+    Enter,
+    Tab,
+    Backspace,
+    Delete,
+    Escape,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Function(u8),
+}
+
+/// What a touch (or mouse) did at a point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NativePointerAction {
+    /// A finger or button went down.
+    Press,
+    /// It lifted.
+    Release,
+    /// It moved while down.
+    Drag,
+    /// Scroll by physical pixels (a finger drag or wheel); positive `y` scrolls
+    /// toward earlier content, as a finger moving down does.
+    Scroll { x: f64, y: f64 },
+}
+
+/// One attachment to a paired host, drawn into the app's surface.
+pub struct NativeTerminalView {
+    hosts: Arc<PairedHostStore>,
+    alias: String,
+    session: Option<String>,
+    paths: ConfigPaths,
+    font_size: f32,
+    shared: Arc<Shared>,
+    handle: Mutex<Option<NativeAttachHandle>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+struct Shared {
+    output: Mutex<Output>,
+    status: Mutex<NativeViewStatus>,
+}
+
+#[derive(Default)]
+struct Output {
+    renderer: Option<NativeRenderer>,
+    /// The newest frame, drawn again whenever a surface (re)appears.
+    latest: Option<PreparedDelivery>,
+    columns: u16,
+    rows: u16,
+    /// Bumped on every resize and suspension; the attach runtime rejects input
+    /// and frames from older generations.
+    generation: u64,
+    frames_drawn: u64,
+    frames_received: u64,
+    /// Scroll left over below one cell, carried into the next scroll.
+    scroll_remainder: [f64; 2],
+}
+
+/// What the app shows about the view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeViewSnapshot {
+    pub status: NativeViewStatus,
+    pub columns: u16,
+    pub rows: u16,
+    pub frames_drawn: u64,
+    /// Frames the attach client produced, drawn or not.
+    pub frames_received: u64,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn backend(error: impl std::fmt::Display) -> MobileCoreError {
+    MobileCoreError::TerminalBackendFailure(error.to_string())
+}
+
+impl NativeTerminalView {
+    /// A view of saved host `alias` (and `session` on it, or the host's default).
+    /// `storage_root` is the app-private directory; the attach client keeps its
+    /// configuration, state and runtime files beneath it.
+    #[must_use]
+    pub fn new(
+        hosts: Arc<PairedHostStore>,
+        alias: String,
+        session: Option<String>,
+        storage_root: &Path,
+        font_size: f32,
+    ) -> Self {
+        let root: PathBuf = storage_root.join("attach");
+        let paths = ConfigPaths::new(
+            root.join("config"),
+            root.join("runtime"),
+            root.join("data"),
+            root.join("state"),
+        );
+        Self {
+            hosts,
+            alias,
+            session,
+            paths,
+            font_size,
+            shared: Arc::new(Shared {
+                output: Mutex::new(Output::default()),
+                status: Mutex::new(NativeViewStatus::AwaitingSurface),
+            }),
+            handle: Mutex::new(None),
+            worker: Mutex::new(None),
+        }
+    }
+
+    /// Draw into `surface` from now on. The first surface starts the attachment;
+    /// a later one (after [`Self::detach_surface`]) resumes drawing at its size.
+    ///
+    /// # Errors
+    /// Returns renderer creation failures (no usable GPU adapter, bad surface).
+    pub fn attach_surface(&self, surface: NativeSurface) -> Result<()> {
+        let size = PhysicalSize {
+            width: surface.width,
+            height: surface.height,
+        };
+        let renderer = switchy_async::owned::block_on(NativeRenderer::new(
+            surface.target,
+            RendererOptions {
+                size,
+                scale_factor: surface.scale,
+                font_size: self.font_size,
+            },
+        ))
+        .map_err(backend)?;
+        let (columns, rows) = grid_for(size, renderer.cell_size())?;
+        let (generation, first) = {
+            let mut output = lock(&self.shared.output);
+            output.renderer = Some(renderer);
+            output.columns = columns;
+            output.rows = rows;
+            output.generation += 1;
+            let first = output.generation == 1;
+            // A frame kept while there was no surface is better than a blank one.
+            if let Some(latest) = output.latest.clone() {
+                draw(&mut output, &latest).map_err(backend)?;
+            }
+            (output.generation, first)
+        };
+        if first {
+            self.start(columns, rows, generation)
+        } else {
+            self.send(NativeAttachEvent::Resize {
+                columns,
+                rows,
+                viewport_generation: generation,
+            })
+        }
+    }
+
+    /// Start the attachment at `columns` x `rows` before there is a surface (tests,
+    /// attaching in the background). Frames are kept, not drawn, until
+    /// [`Self::attach_surface`] hands one over, which then resizes to fit it.
+    ///
+    /// # Errors
+    /// Returns an error when the attachment already started or cannot start.
+    pub fn start_headless(&self, columns: u16, rows: u16) -> Result<()> {
+        if columns == 0 || rows == 0 {
+            return Err(MobileCoreError::InvalidTerminalSize {
+                rows,
+                cols: columns,
+            });
+        }
+        let generation = {
+            let mut output = lock(&self.shared.output);
+            if output.generation != 0 {
+                return Err(backend("the attachment already started"));
+            }
+            output.columns = columns;
+            output.rows = rows;
+            output.generation = 1;
+            output.generation
+        };
+        self.start(columns, rows, generation)
+    }
+
+    /// A touch or mouse event at physical pixel `(x, y)` of the surface. Mapped to
+    /// a cell of the newest drawn frame, as bterm maps its pointer; dropped when no
+    /// current frame is on the surface (nothing to aim at).
+    ///
+    /// # Errors
+    /// Returns an error when the attachment is not running.
+    pub fn pointer(&self, x: f64, y: f64, action: NativePointerAction) -> Result<()> {
+        let event = {
+            let mut output = lock(&self.shared.output);
+            let Some(cell) = output.renderer.as_ref().map(NativeRenderer::cell_size) else {
+                return Ok(());
+            };
+            let Some(identity) = output
+                .latest
+                .as_ref()
+                .map(|latest| latest.identity)
+                .filter(|identity| identity.viewport_generation == output.generation)
+            else {
+                return Ok(());
+            };
+            let Some(point) = cell_point(x, y, cell, output.columns, output.rows) else {
+                return Ok(());
+            };
+            let modifiers = Modifiers::default();
+            let event = match action {
+                NativePointerAction::Press | NativePointerAction::Release => {
+                    NativePanePointer::Mouse {
+                        button: PointerButton::Left,
+                        phase: if action == NativePointerAction::Press {
+                            KeyPhase::Press
+                        } else {
+                            KeyPhase::Release
+                        },
+                        modifiers,
+                    }
+                }
+                NativePointerAction::Drag => NativePanePointer::Motion {
+                    drag: Some(PointerButton::Left),
+                    modifiers,
+                },
+                NativePointerAction::Scroll { x, y } => {
+                    let (delta_x, delta_y) = accumulate_scroll(
+                        &mut output.scroll_remainder,
+                        x / f64::from(cell[0]),
+                        y / f64::from(cell[1]),
+                    );
+                    if delta_x == 0 && delta_y == 0 {
+                        return Ok(());
+                    }
+                    NativePanePointer::Scroll {
+                        delta_x,
+                        delta_y,
+                        modifiers,
+                    }
+                }
+            };
+            drop(output);
+            NativeAttachEvent::PointerAt {
+                identity,
+                point,
+                event,
+            }
+        };
+        self.send(event)
+    }
+
+    /// The newest frame's rows as text (cells' symbols), top to bottom.
+    #[must_use]
+    pub fn screen_text(&self) -> Vec<String> {
+        let latest = lock(&self.shared.output)
+            .latest
+            .as_ref()
+            .map(|latest| Arc::clone(&latest.prepared));
+        let Some(prepared) = latest else {
+            return Vec::new();
+        };
+        let buffer = prepared.buffer();
+        let area = buffer.area();
+        (area.y..area.y.saturating_add(area.height))
+            .filter_map(|row| buffer.row_symbols(row))
+            .collect()
+    }
+
+    /// The surface changed size (rotation, keyboard, split screen).
+    ///
+    /// # Errors
+    /// Returns an error when there is no surface or the attachment is gone.
+    pub fn resize_surface(&self, width: u32, height: u32) -> Result<()> {
+        let size = PhysicalSize { width, height };
+        let (columns, rows, generation) = {
+            let mut output = lock(&self.shared.output);
+            let renderer = output
+                .renderer
+                .as_mut()
+                .ok_or_else(|| backend("no surface to resize"))?;
+            renderer.resize(size);
+            let (columns, rows) = grid_for(size, renderer.cell_size())?;
+            output.columns = columns;
+            output.rows = rows;
+            output.generation += 1;
+            (columns, rows, output.generation)
+        };
+        self.send(NativeAttachEvent::Resize {
+            columns,
+            rows,
+            viewport_generation: generation,
+        })
+    }
+
+    /// Stop drawing; the platform is about to destroy the surface. Returns only
+    /// after the renderer has let go of it.
+    pub fn detach_surface(&self) {
+        let generation = {
+            let mut output = lock(&self.shared.output);
+            output.renderer = None;
+            output.generation += 1;
+            output.generation
+        };
+        let _ = self.send(NativeAttachEvent::Suspend {
+            viewport_generation: generation,
+        });
+    }
+
+    /// Committed text: typed characters, a paste, or the keyboard's commit.
+    ///
+    /// # Errors
+    /// Returns an error when the attachment is not running.
+    pub fn send_text(&self, text: &str) -> Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.send(NativeAttachEvent::Input(InputEvent::Ime(ImeEvent::Commit(
+            text.to_string(),
+        ))))
+    }
+
+    /// A named key press, with modifiers.
+    ///
+    /// # Errors
+    /// Returns an error when the attachment is not running.
+    pub fn send_key(&self, key: NativeKey, modifiers: Modifiers) -> Result<()> {
+        let named = match key {
+            NativeKey::Enter => NamedKey::Enter,
+            NativeKey::Tab => NamedKey::Tab,
+            NativeKey::Backspace => NamedKey::Backspace,
+            NativeKey::Delete => NamedKey::Delete,
+            NativeKey::Escape => NamedKey::Escape,
+            NativeKey::Up => NamedKey::Up,
+            NativeKey::Down => NamedKey::Down,
+            NativeKey::Left => NamedKey::Left,
+            NativeKey::Right => NamedKey::Right,
+            NativeKey::Home => NamedKey::Home,
+            NativeKey::End => NamedKey::End,
+            NativeKey::PageUp => NamedKey::PageUp,
+            NativeKey::PageDown => NamedKey::PageDown,
+            NativeKey::Insert => NamedKey::Insert,
+            NativeKey::Function(number) => NamedKey::Function(number),
+        };
+        for phase in [KeyPhase::Press, KeyPhase::Release] {
+            self.send(NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
+                physical: PhysicalKey::Unidentified,
+                logical: LogicalKey::Named(named),
+                phase,
+                modifiers,
+                text: None,
+            })))?;
+        }
+        Ok(())
+    }
+
+    /// A character key with modifiers held (Ctrl+C, Alt+F).
+    ///
+    /// # Errors
+    /// Returns an error when the attachment is not running.
+    pub fn send_character(&self, character: &str, modifiers: Modifiers) -> Result<()> {
+        for phase in [KeyPhase::Press, KeyPhase::Release] {
+            self.send(NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
+                physical: PhysicalKey::Unidentified,
+                logical: LogicalKey::Character(character.to_string()),
+                phase,
+                modifiers,
+                text: (phase == KeyPhase::Press && !modifiers.control && !modifiers.alt)
+                    .then(|| character.to_string()),
+            })))?;
+        }
+        Ok(())
+    }
+
+    /// Where the view is, for the app to show.
+    #[must_use]
+    pub fn snapshot(&self) -> NativeViewSnapshot {
+        let output = lock(&self.shared.output);
+        NativeViewSnapshot {
+            status: lock(&self.shared.status).clone(),
+            columns: output.columns,
+            rows: output.rows,
+            frames_drawn: output.frames_drawn,
+            frames_received: output.frames_received,
+        }
+    }
+
+    /// Detach and wait for the attachment to end.
+    pub fn close(&self) {
+        let _ = self.send(NativeAttachEvent::Close);
+        lock(&self.handle).take();
+        let worker = lock(&self.worker).take();
+        if let Some(worker) = worker {
+            let _ = worker.join();
+        }
+        lock(&self.shared.output).renderer = None;
+    }
+
+    fn send(&self, event: NativeAttachEvent) -> Result<()> {
+        lock(&self.handle)
+            .as_ref()
+            .ok_or_else(|| backend("the attachment is not running"))?
+            .try_send(event)
+            .map_err(backend)
+    }
+
+    fn start(&self, columns: u16, rows: u16, generation: u64) -> Result<()> {
+        let shared = Arc::clone(&self.shared);
+        let (handle, mut host) =
+            NativeAttachHost::channel(columns, rows, generation, move |delivery| {
+                let mut output = lock(&shared.output);
+                // Without a surface the frame waits for the next one.
+                output.latest = Some(delivery.clone());
+                output.frames_received += 1;
+                // Drawn while holding the output: the renderer is in it.
+                let drawn = if output.renderer.is_some() {
+                    draw(&mut output, &delivery)
+                } else {
+                    Ok(())
+                };
+                drop(output);
+                drawn.map_err(|error| bmux_error::err!("{error}"))
+            })
+            .map_err(backend)?;
+        host.set_config_paths(self.paths.clone());
+        *lock(&self.handle) = Some(handle);
+        *lock(&self.shared.status) = NativeViewStatus::Connecting;
+
+        let shared = Arc::clone(&self.shared);
+        let hosts = Arc::clone(&self.hosts);
+        let alias = self.alias.clone();
+        let target = self.session.clone().unwrap_or_default();
+        let paths = self.paths.clone();
+        let worker = std::thread::Builder::new()
+            .name("bmux-native-attach".into())
+            .spawn(move || {
+                let outcome = attach(&hosts, &alias, &target, &paths, host, &shared);
+                *lock(&shared.status) = match outcome {
+                    Ok(()) => NativeViewStatus::Ended,
+                    Err(error) => NativeViewStatus::Failed(error),
+                };
+            })
+            .map_err(backend)?;
+        *lock(&self.worker) = Some(worker);
+        Ok(())
+    }
+}
+
+impl Drop for NativeTerminalView {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Run one attachment to the end on the calling thread: the attach client's
+/// plugin state is thread-local, so it is initialized where it is polled.
+fn attach(
+    hosts: &PairedHostStore,
+    alias: &str,
+    target: &str,
+    paths: &ConfigPaths,
+    host: NativeAttachHost,
+    shared: &Shared,
+) -> std::result::Result<(), String> {
+    for dir in [
+        &paths.config_dir,
+        &paths.runtime_dir,
+        &paths.data_dir,
+        &paths.state_dir,
+    ] {
+        std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+    let config = BmuxConfig::default();
+    bmux_cli::attach::initialize_native_runtime_state(&config, paths)
+        .map_err(|error| format!("{error:#}"))?;
+    runtime().block_on(async {
+        let client = hosts
+            .open_client(alias)
+            .await
+            .map_err(|error| error.to_string())?;
+        *lock(&shared.status) = NativeViewStatus::Attached;
+        bmux_cli::attach::run_native_with_client(client, target, config, host)
+            .await
+            .map(|_| ())
+            .map_err(|error| format!("{error:#}"))
+    })
+}
+
+fn draw(
+    output: &mut Output,
+    delivery: &PreparedDelivery,
+) -> std::result::Result<(), bterm_native_renderer::RenderError> {
+    if let Some(renderer) = output.renderer.as_mut() {
+        renderer.present_shared(Arc::clone(&delivery.prepared))?;
+        output.frames_drawn += 1;
+    }
+    Ok(())
+}
+
+/// Fractional cell coordinates of physical pixel `(x, y)`, inside the grid.
+fn cell_point(x: f64, y: f64, cell: [f32; 2], columns: u16, rows: u16) -> Option<[f64; 2]> {
+    if !x.is_finite()
+        || !y.is_finite()
+        || x < 0.0
+        || y < 0.0
+        || !cell.iter().all(|size| size.is_finite() && *size > 0.0)
+    {
+        return None;
+    }
+    let point = [x / f64::from(cell[0]), y / f64::from(cell[1])];
+    (point[0] < f64::from(columns) && point[1] < f64::from(rows)).then_some(point)
+}
+
+/// Whole cells to scroll for `x`, `y` more cells, keeping the fraction for later.
+fn accumulate_scroll(remainder: &mut [f64; 2], x: f64, y: f64) -> (i16, i16) {
+    let mut steps = [0_i16; 2];
+    for (axis, delta) in [x, y].into_iter().enumerate() {
+        if !delta.is_finite() {
+            continue;
+        }
+        let total = remainder[axis] + delta;
+        let whole = total
+            .trunc()
+            .clamp(f64::from(i16::MIN), f64::from(i16::MAX));
+        // Clamped to i16's range just above.
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            steps[axis] = whole as i16;
+        }
+        remainder[axis] = (total - whole).clamp(-1.0, 1.0);
+    }
+    steps.into()
+}
+
+/// Whole cells that fit `size`, at least one each way.
+fn grid_for(size: PhysicalSize, cell: [f32; 2]) -> Result<(u16, u16)> {
+    let cells = |pixels: u32, cell: f32| -> Result<u16> {
+        if !cell.is_finite() || cell <= 0.0 {
+            return Err(backend("invalid font cell metrics"));
+        }
+        let count = (f64::from(pixels) / f64::from(cell))
+            .floor()
+            .clamp(1.0, f64::from(u16::MAX));
+        // Clamped to u16's range just above.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Ok(count as u16)
+    };
+    Ok((cells(size.width, cell[0])?, cells(size.height, cell[1])?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grid_is_the_whole_cells_that_fit() {
+        let size = PhysicalSize {
+            width: 1080,
+            height: 2000,
+        };
+        assert_eq!(grid_for(size, [20.0, 40.0]).unwrap(), (54, 50));
+    }
+
+    #[test]
+    fn a_tiny_surface_still_has_one_cell() {
+        let size = PhysicalSize {
+            width: 3,
+            height: 3,
+        };
+        assert_eq!(grid_for(size, [20.0, 40.0]).unwrap(), (1, 1));
+    }
+
+    #[test]
+    fn a_pixel_maps_to_the_cell_under_it_inside_the_grid() {
+        assert_eq!(
+            cell_point(30.0, 90.0, [20.0, 40.0], 10, 5),
+            Some([1.5, 2.25])
+        );
+        assert_eq!(cell_point(200.0, 10.0, [20.0, 40.0], 10, 5), None);
+        assert_eq!(cell_point(-1.0, 10.0, [20.0, 40.0], 10, 5), None);
+        assert_eq!(cell_point(f64::NAN, 10.0, [20.0, 40.0], 10, 5), None);
+    }
+
+    #[test]
+    fn scrolling_carries_fractions_into_whole_cells() {
+        let mut remainder = [0.0; 2];
+        assert_eq!(accumulate_scroll(&mut remainder, 0.0, 0.6), (0, 0));
+        assert_eq!(accumulate_scroll(&mut remainder, 0.0, 0.6), (0, 1));
+        assert_eq!(accumulate_scroll(&mut remainder, 0.0, -2.5), (0, -2));
+    }
+
+    #[test]
+    fn broken_font_metrics_are_refused() {
+        let size = PhysicalSize {
+            width: 100,
+            height: 100,
+        };
+        assert!(grid_for(size, [0.0, 40.0]).is_err());
+        assert!(grid_for(size, [f32::NAN, 40.0]).is_err());
+    }
+}

@@ -528,6 +528,10 @@ mod tests {
             "docs/mobile-adr-0001-ui-and-shared-core.md",
             "Mobile architecture proposal, not a supported usage guide",
         ),
+        (
+            "docs/mobile-adr-0002-native-attach.md",
+            "Mobile architecture decision record, not a supported usage guide",
+        ),
         ("docs/mobile-ffi-contract.md", "Draft mobile FFI contract"),
         (
             "docs/mobile-m0-architecture.md",

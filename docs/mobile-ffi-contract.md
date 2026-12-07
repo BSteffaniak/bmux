@@ -77,18 +77,28 @@ Connections:
   means the host answered and still accepts this device.
 - `disconnect(connection_id) -> ConnectionStateFfi`
 
-Terminal streams (unchanged apart from addressing a host by alias):
+Terminals (`docs/mobile-adr-0002-native-attach.md`):
 
-- `open_terminal(TerminalOpenRequestFfi { host, session?, rows, cols })`
-- `poll_terminal_presentation(terminal_id, max_chunks, version)`,
-  `poll_terminal_output(terminal_id, max_chunks)`
-- `write_terminal_input`, `send_terminal_mouse_event`, `resize_terminal`,
-  `close_terminal`, `terminal_state`, `terminal_diagnostics`,
-  `latest_terminal_failure`
-
-Without an explicit session, `open_terminal` tries the session this host last
-attached, then the session with the most clients, creating one when the host
-has none.
+- `open_native_terminal(host, session?, font_size) -> NativeTerminalViewFfi`:
+  bmux's full attach client (the reducer, plugin UI and retained presentation
+  bterm embeds) for a saved host, drawn by bterm's wgpu renderer. It connects
+  when the app hands it its first surface. Without a session it attaches the
+  host's default target, as `bmux connect` does.
+- The surface: an Android `Surface` reaches the renderer only through JNI, so
+  `NativeSurfaceBridge.attachSurface(view.id(), surface, width, height, scale)`
+  hands it over (false means `take_native_surface_error()` says why).
+  `resize_surface(width, height)` follows size changes, and `detach_surface()`
+  must return before the platform destroys the surface. Frames that arrive
+  without a surface are kept; the newest is drawn on the next one.
+- Input: `send_text` (committed text, pastes, IME commits), `send_key`
+  (named keys with modifiers), `send_character` (a character with Ctrl/Alt),
+  and `pointer(x, y, action)` in surface pixels: `press`, `release`, `drag`,
+  and `scroll` (pixels; positive `y` scrolls toward earlier content).
+- `snapshot()`: status (`awaiting_surface`, `connecting`, `attached`,
+  `ended`, `failed`), grid size and frame counts. `screen_text()`: the newest
+  frame's rows, for diagnostics and tests.
+- `detach()` ends the attachment. (`close()` is UniFFI's own: it frees the
+  object.)
 
 ## Error Model
 
@@ -101,9 +111,9 @@ All calls return `Result<T, MobileFfiError>`:
   invalid or taken
 - `connection_failed`: unreachable host, changed host key, or a host that
   refuses this device (revoked or never paired); the message says which
-- `invalid_argument`, `connection_not_active`, `terminal_session_not_found`,
-  `terminal_session_closed`, `invalid_terminal_size`,
-  `terminal_backend_failure`
+- `invalid_argument`, `connection_not_active`, `invalid_terminal_size`,
+  `terminal_backend_failure` (a renderer or attachment failure; the message
+  says which)
 
 ## Backward Compatibility Rules
 
@@ -113,7 +123,7 @@ All calls return `Result<T, MobileFfiError>`:
 
 ## Open Items
 
-- Event streams instead of polling for pairing and connection state.
+- Event streams instead of polling for pairing, connection and view state.
 - Reconnect with resume inside the core (the Android foreground service retries
   `connect` with backoff today).
 - iOS bindings and app.

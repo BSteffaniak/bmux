@@ -14,10 +14,15 @@ version     = { workspace = true }
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+bmux_frontend_runtime = { workspace = true }
 bmux_mobile_core = { workspace = true }
 switchy_error_derive = { workspace = true }
 uniffi           = { workspace = true, features = ["cli"] }
 switchy_uuid     = { workspace = true, features = ["native"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Hands the app's Surface (as an ANativeWindow) to the renderer.
+raw-window-handle = { workspace = true }
 
 [features]
 default = []

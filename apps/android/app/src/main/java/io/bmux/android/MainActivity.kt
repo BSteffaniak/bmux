@@ -41,16 +41,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import io.bmux.android.terminal.TerminalChunkFrame
-import io.bmux.android.terminal.TerminalChunkType
-import io.bmux.android.terminal.TerminalDiagnosticFrame
-import io.bmux.android.terminal.TerminalEndpoint
-import io.bmux.android.terminal.TerminalMouseButton
-import io.bmux.android.terminal.TerminalMouseEvent
-import io.bmux.android.terminal.TerminalMouseEventKind
-import io.bmux.android.terminal.TerminalPointerFrame
-import io.bmux.android.terminal.TerminalSessionScreen
-import io.bmux.android.terminal.TerminalStatusSeverity
+import io.bmux.android.terminal.NativeTerminalScreen
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,19 +51,11 @@ import kotlinx.coroutines.withContext
 import uniffi.bmux_mobile_ffi.ConnectionStateFfi
 import uniffi.bmux_mobile_ffi.MobileApiFfi
 import uniffi.bmux_mobile_ffi.MobileFfiException
+import uniffi.bmux_mobile_ffi.NativeTerminalViewFfi
 import uniffi.bmux_mobile_ffi.PairedHostFfi
 import uniffi.bmux_mobile_ffi.PairedHostRoleFfi
 import uniffi.bmux_mobile_ffi.PairingStateFfi
 import uniffi.bmux_mobile_ffi.PairingStatusFfi
-import uniffi.bmux_mobile_ffi.TerminalChunkKindFfi
-import uniffi.bmux_mobile_ffi.TerminalDiagnosticFfi
-import uniffi.bmux_mobile_ffi.TerminalMouseButtonFfi
-import uniffi.bmux_mobile_ffi.TerminalMouseEventFfi
-import uniffi.bmux_mobile_ffi.TerminalMouseEventKindFfi
-import uniffi.bmux_mobile_ffi.TerminalOpenRequestFfi
-import uniffi.bmux_mobile_ffi.TerminalPointerShapeFfi
-import uniffi.bmux_mobile_ffi.TerminalSizeFfi
-import uniffi.bmux_mobile_ffi.TerminalStatusSeverityFfi
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -282,41 +265,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         state = state.copy(activeTerminalHost = null)
     }
 
-    fun openTerminal(host: String, session: String?, rows: Int, cols: Int): Result<String> {
-        return gateway.openTerminal(host, session, rows, cols)
-    }
-
-    fun pollTerminalOutput(terminalId: String, maxChunks: Int): Result<List<TerminalChunkFrame>> {
-        return gateway.pollTerminalOutput(terminalId, maxChunks)
-    }
-
-    fun writeTerminalInput(terminalId: String, bytes: ByteArray): Result<Unit> {
-        return gateway.writeTerminalInput(terminalId, bytes)
-    }
-
-    fun sendTerminalMouseEvent(terminalId: String, event: TerminalMouseEvent): Result<Unit> {
-        return gateway.sendTerminalMouseEvent(terminalId, event)
-    }
-
-    fun resizeTerminal(terminalId: String, rows: Int, cols: Int): Result<Unit> {
-        return gateway.resizeTerminal(terminalId, rows, cols)
-    }
-
-    fun closeTerminalStream(terminalId: String): Result<Unit> {
-        return gateway.closeTerminal(terminalId)
-    }
-
-    fun terminalDiagnostics(
-        terminalId: String,
-        sinceSequence: Long?,
-        limit: Int,
-    ): Result<List<TerminalDiagnosticFrame>> {
-        return gateway.terminalDiagnostics(terminalId, sinceSequence, limit)
-    }
-
-    fun latestTerminalFailure(terminalId: String): Result<String?> {
-        return gateway.latestTerminalFailure(terminalId)
-    }
+    fun openNativeTerminal(host: String, session: String?): Result<NativeTerminalViewFfi> =
+        gateway.openNativeTerminal(host, session)
 
     fun updateSession(value: String) {
         state = state.copy(selectedSession = value)
@@ -386,155 +336,8 @@ private class MobileGateway(application: Application) {
         return connected
     }
 
-    fun openTerminal(host: String, session: String?, rows: Int, cols: Int): Result<String> {
-        val client = ffi ?: return Result.failure(
-            IllegalStateException("FFI terminal stream unavailable"),
-        )
-        return runGatewayCall {
-            val request = TerminalOpenRequestFfi(
-                host = host,
-                session = session,
-                rows = rows.toTerminalUShort("rows"),
-                cols = cols.toTerminalUShort("cols"),
-            )
-            client.openTerminal(request).id
-        }
-    }
-
-    fun pollTerminalOutput(terminalId: String, maxChunks: Int): Result<List<TerminalChunkFrame>> {
-        val client = ffi ?: return Result.failure(
-            IllegalStateException("FFI terminal stream unavailable"),
-        )
-        return runGatewayCall {
-            val presentation = client.pollTerminalPresentation(terminalId, maxChunks.toUInt(), 1u)
-            val chunks = presentation.chunks.map { chunk ->
-                TerminalChunkFrame(
-                    kind = when (chunk.kind) {
-                        TerminalChunkKindFfi.STDOUT -> TerminalChunkType.STDOUT
-                        TerminalChunkKindFfi.STDERR -> TerminalChunkType.STDERR
-                        TerminalChunkKindFfi.STATUS -> TerminalChunkType.STATUS
-                    },
-                    bytes = chunk.bytes,
-                    statusSeverity = when (chunk.statusSeverity) {
-                        TerminalStatusSeverityFfi.INFO -> TerminalStatusSeverity.INFO
-                        TerminalStatusSeverityFfi.WARN -> TerminalStatusSeverity.WARN
-                        TerminalStatusSeverityFfi.ERROR -> TerminalStatusSeverity.ERROR
-                        null -> null
-                    },
-                )
-            }
-            val pointer = presentation.pointer
-            if (pointer == null) chunks else chunks + TerminalChunkFrame(
-                kind = TerminalChunkType.POINTER,
-                bytes = byteArrayOf(),
-                pointer = TerminalPointerFrame(
-                    version = pointer.version.toInt(),
-                    generation = pointer.generation,
-                    revision = pointer.revision,
-                    name = when (val shape = pointer.shape) {
-                        is TerminalPointerShapeFfi.Hidden -> null
-                        is TerminalPointerShapeFfi.Shape -> shape.name
-                    },
-                ),
-            )
-        }
-    }
-
-    fun writeTerminalInput(terminalId: String, bytes: ByteArray): Result<Unit> {
-        val client = ffi ?: return Result.failure(
-            IllegalStateException("FFI terminal stream unavailable"),
-        )
-        return runGatewayCall {
-            client.writeTerminalInput(terminalId, bytes)
-        }
-    }
-
-    fun sendTerminalMouseEvent(terminalId: String, event: TerminalMouseEvent): Result<Unit> {
-        val client = ffi ?: return Result.failure(
-            IllegalStateException("FFI terminal stream unavailable"),
-        )
-        return runGatewayCall {
-            client.sendTerminalMouseEvent(
-                terminalId,
-                TerminalMouseEventFfi(
-                    kind = when (event.kind) {
-                        TerminalMouseEventKind.DOWN -> TerminalMouseEventKindFfi.DOWN
-                        TerminalMouseEventKind.UP -> TerminalMouseEventKindFfi.UP
-                        TerminalMouseEventKind.DRAG -> TerminalMouseEventKindFfi.DRAG
-                        TerminalMouseEventKind.MOVE -> TerminalMouseEventKindFfi.MOVE
-                        TerminalMouseEventKind.LEAVE -> TerminalMouseEventKindFfi.LEAVE
-                        TerminalMouseEventKind.SCROLL_UP -> TerminalMouseEventKindFfi.SCROLL_UP
-                        TerminalMouseEventKind.SCROLL_DOWN -> TerminalMouseEventKindFfi.SCROLL_DOWN
-                        TerminalMouseEventKind.SCROLL_LEFT -> TerminalMouseEventKindFfi.SCROLL_LEFT
-                        TerminalMouseEventKind.SCROLL_RIGHT -> TerminalMouseEventKindFfi.SCROLL_RIGHT
-                    },
-                    button = when (event.button) {
-                        TerminalMouseButton.LEFT -> TerminalMouseButtonFfi.LEFT
-                        TerminalMouseButton.MIDDLE -> TerminalMouseButtonFfi.MIDDLE
-                        TerminalMouseButton.RIGHT -> TerminalMouseButtonFfi.RIGHT
-                        null -> null
-                    },
-                    row = event.row.toTerminalCellUShort("row"),
-                    col = event.col.toTerminalCellUShort("col"),
-                    shift = event.shift,
-                    alt = event.alt,
-                    control = event.control,
-                ),
-            )
-        }
-    }
-
-    fun resizeTerminal(terminalId: String, rows: Int, cols: Int): Result<Unit> {
-        val client = ffi ?: return Result.failure(
-            IllegalStateException("FFI terminal stream unavailable"),
-        )
-        return runGatewayCall {
-            client.resizeTerminal(
-                terminalId,
-                TerminalSizeFfi(
-                    rows = rows.toTerminalUShort("rows"),
-                    cols = cols.toTerminalUShort("cols"),
-                ),
-            )
-        }
-    }
-
-    fun closeTerminal(terminalId: String): Result<Unit> {
-        val client = ffi ?: return Result.failure(
-            IllegalStateException("FFI terminal stream unavailable"),
-        )
-        return runGatewayCall {
-            client.closeTerminal(terminalId)
-            Unit
-        }
-    }
-
-    fun terminalDiagnostics(
-        terminalId: String,
-        sinceSequence: Long?,
-        limit: Int,
-    ): Result<List<TerminalDiagnosticFrame>> {
-        val client = ffi ?: return Result.failure(
-            IllegalStateException("FFI terminal stream unavailable"),
-        )
-        val safeLimit = limit.coerceIn(1, 512)
-        return runGatewayCall {
-            client.terminalDiagnostics(
-                terminalId,
-                sinceSequence?.toULong(),
-                safeLimit.toUInt(),
-            ).map(::mapTerminalDiagnostic)
-        }
-    }
-
-    fun latestTerminalFailure(terminalId: String): Result<String?> {
-        val client = ffi ?: return Result.failure(
-            IllegalStateException("FFI terminal stream unavailable"),
-        )
-        return runGatewayCall {
-            client.latestTerminalFailure(terminalId)
-        }
-    }
+    fun openNativeTerminal(host: String, session: String?): Result<NativeTerminalViewFfi> =
+        runGatewayCall { client().openNativeTerminal(host, session, NATIVE_FONT_SIZE) }
 
     fun startReconnectService(host: String, session: String?) {
         ConnectionForegroundService.start(context, host, session)
@@ -579,8 +382,6 @@ private class MobileGateway(application: Application) {
             is MobileFfiException.ConnectionFailed -> error.v1
             is MobileFfiException.InvalidArgument -> "invalid argument: ${error.v1}"
             is MobileFfiException.ConnectionNotActive -> "connection not active: ${error.v1}"
-            is MobileFfiException.TerminalSessionNotFound -> "terminal session ended"
-            is MobileFfiException.TerminalSessionClosed -> "terminal session is closed"
             is MobileFfiException.InvalidTerminalSize -> "invalid terminal size"
             is MobileFfiException.TerminalBackendFailure -> error.v1
             else -> error.message
@@ -588,30 +389,6 @@ private class MobileGateway(application: Application) {
         return resolved?.takeIf { it.isNotBlank() } ?: "unknown error"
     }
 
-    private fun mapTerminalDiagnostic(record: TerminalDiagnosticFfi): TerminalDiagnosticFrame {
-        return TerminalDiagnosticFrame(
-            sequence = record.sequence.toLong(),
-            timestampMs = record.timestampMs.toLong(),
-            severity = when (record.severity) {
-                TerminalStatusSeverityFfi.INFO -> TerminalStatusSeverity.INFO
-                TerminalStatusSeverityFfi.WARN -> TerminalStatusSeverity.WARN
-                TerminalStatusSeverityFfi.ERROR -> TerminalStatusSeverity.ERROR
-            },
-            stage = record.stage,
-            code = record.code,
-            message = record.message,
-        )
-    }
-
-    private fun Int.toTerminalUShort(name: String): UShort {
-        require(this in 1..65_535) { "$name out of range: $this" }
-        return toUShort()
-    }
-
-    private fun Int.toTerminalCellUShort(name: String): UShort {
-        require(this in 0..65_535) { "$name out of range: $this" }
-        return toUShort()
-    }
 }
 
 
@@ -625,9 +402,19 @@ private fun MainScreen(vm: MainViewModel) {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ -> }
 
+    // The terminal takes the whole screen; it handles its own insets.
+    state.activeTerminalHost?.let { activeHost ->
+        NativeTerminalScreen(
+            host = activeHost.alias,
+            open = { vm.openNativeTerminal(activeHost.alias, state.selectedSession.ifBlank { null }) },
+            onBack = vm::closeTerminal,
+        )
+        return
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("bmux mobile alpha") })
+            TopAppBar(title = { Text("bmux") })
         },
     ) { padding ->
         Column(
@@ -637,44 +424,6 @@ private fun MainScreen(vm: MainViewModel) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            state.activeTerminalHost?.let { activeHost ->
-                TerminalSessionScreen(
-                    endpoint = TerminalEndpoint(
-                        host = activeHost.alias,
-                        description = "${activeHost.role}, host key ${activeHost.shortKey}",
-                    ),
-                    session = state.selectedSession.ifBlank { null },
-                    onBack = vm::closeTerminal,
-                    openTerminal = { host, session, rows, cols ->
-                        withContext(Dispatchers.IO) { vm.openTerminal(host, session, rows, cols) }
-                    },
-                    pollTerminalOutput = { terminalId, maxChunks ->
-                        withContext(Dispatchers.IO) { vm.pollTerminalOutput(terminalId, maxChunks) }
-                    },
-                    writeTerminalInput = { terminalId, bytes ->
-                        withContext(Dispatchers.IO) { vm.writeTerminalInput(terminalId, bytes) }
-                    },
-                    sendTerminalMouseEvent = { terminalId, event ->
-                        withContext(Dispatchers.IO) { vm.sendTerminalMouseEvent(terminalId, event) }
-                    },
-                    resizeTerminal = { terminalId, rows, cols ->
-                        withContext(Dispatchers.IO) { vm.resizeTerminal(terminalId, rows, cols) }
-                    },
-                    closeTerminal = { terminalId ->
-                        withContext(Dispatchers.IO) { vm.closeTerminalStream(terminalId) }
-                    },
-                    fetchTerminalDiagnostics = { terminalId, sinceSequence, limit ->
-                        withContext(Dispatchers.IO) {
-                            vm.terminalDiagnostics(terminalId, sinceSequence, limit)
-                        }
-                    },
-                    latestTerminalFailure = { terminalId ->
-                        withContext(Dispatchers.IO) { vm.latestTerminalFailure(terminalId) }
-                    },
-                )
-                return@Column
-            }
-
             Text(text = state.info, style = MaterialTheme.typography.bodyMedium)
 
             val pairing = state.pairing
@@ -856,3 +605,6 @@ private fun HostCard(
         }
     }
 }
+
+/** Terminal text size in logical points; the renderer scales by display density. */
+private const val NATIVE_FONT_SIZE = 13f

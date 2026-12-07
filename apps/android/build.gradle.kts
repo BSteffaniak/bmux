@@ -15,6 +15,8 @@ val generatedJniLibsDir = layout.projectDirectory.dir("generated/jniLibs").asFil
 
 data class AndroidAbi(
     val abi: String,
+    /** The NDK sysroot's library directory for this ABI. */
+    val triple: String,
 )
 
 fun androidAbisForBuild(): List<AndroidAbi> {
@@ -26,9 +28,9 @@ fun androidAbisForBuild(): List<AndroidAbi> {
         ?: setOf("arm64-v8a")
 
     val all = listOf(
-        AndroidAbi(abi = "arm64-v8a"),
-        AndroidAbi(abi = "x86_64"),
-        AndroidAbi(abi = "armeabi-v7a"),
+        AndroidAbi(abi = "arm64-v8a", triple = "aarch64-linux-android"),
+        AndroidAbi(abi = "x86_64", triple = "x86_64-linux-android"),
+        AndroidAbi(abi = "armeabi-v7a", triple = "arm-linux-androideabi"),
     )
 
     return all.filter { it.abi in configured }
@@ -83,6 +85,16 @@ fun resolveAndroidSdkRoot(): File {
     throw GradleException("Android SDK not found. Set ANDROID_SDK_ROOT/ANDROID_HOME or sdk.dir.")
 }
 
+/** The NDK's prebuilt toolchain directory for this build machine. */
+fun ndkHostTag(): String {
+    val os = OperatingSystem.current()
+    return when {
+        os.isMacOsX -> "darwin-x86_64"
+        os.isWindows -> "windows-x86_64"
+        else -> "linux-x86_64"
+    }
+}
+
 val buildAndroidFfiLibs = tasks.register("buildAndroidFfiLibs") {
     group = "bmux"
     description = "Builds bmux_mobile_ffi Android .so files for configured ABIs"
@@ -112,7 +124,14 @@ val buildAndroidFfiLibs = tasks.register("buildAndroidFfiLibs") {
             )
         }
 
+        // cargo-ndk copies every shared library the build produced (dylib crates
+        // included); start clean so only what the app loads is packaged.
+        generatedJniLibsDir.deleteRecursively()
         generatedJniLibsDir.mkdirs()
+        val ndkRoot = listOfNotNull(System.getenv("ANDROID_NDK_HOME"), System.getenv("ANDROID_NDK_ROOT"))
+            .map(::File)
+            .firstOrNull { it.exists() }
+            ?: throw GradleException("ANDROID_NDK_HOME must name the NDK (enter 'nix develop .#android')")
 
         for (target in abis) {
             runChecked(
@@ -132,12 +151,22 @@ val buildAndroidFfiLibs = tasks.register("buildAndroidFfiLibs") {
                 workingDir = workspaceRoot,
             )
 
-            val outputLib = generatedJniLibsDir
-                .resolve(target.abi)
-                .resolve("libbmux_mobile_ffi.so")
+            val abiDir = generatedJniLibsDir.resolve(target.abi)
+            val outputLib = abiDir.resolve("libbmux_mobile_ffi.so")
             if (!outputLib.exists()) {
                 throw GradleException("Expected output library not found at ${outputLib.absolutePath}")
             }
+            // Statically linked dependencies built as dylibs too; the app loads only ours.
+            abiDir.listFiles()?.filter { it != outputLib }?.forEach { it.delete() }
+            // C++ in the dependency tree links the NDK's shared C++ runtime, which an
+            // app ships itself.
+            val libcxx = ndkRoot.resolve(
+                "toolchains/llvm/prebuilt/${ndkHostTag()}/sysroot/usr/lib/${target.triple}/libc++_shared.so",
+            )
+            if (!libcxx.exists()) {
+                throw GradleException("NDK C++ runtime not found at ${libcxx.absolutePath}")
+            }
+            libcxx.copyTo(abiDir.resolve("libc++_shared.so"), overwrite = true)
         }
     }
 }

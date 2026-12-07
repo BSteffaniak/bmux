@@ -3596,10 +3596,6 @@ fn attach_viewport_contract_has_no_status_specific_geometry() {
             "packages/cli/src/pane_runtime_client.rs",
             include_str!("../src/pane_runtime_client.rs"),
         ),
-        (
-            "packages/mobile-core/src/pane_runtime_client.rs",
-            include_str!("../../mobile-core/src/pane_runtime_client.rs"),
-        ),
     ];
 
     for (path, source) in sources {

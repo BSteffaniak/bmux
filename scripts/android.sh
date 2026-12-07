@@ -8,12 +8,19 @@
 #   scripts/android.sh launch                     (re)start the app, wait for it
 #   scripts/android.sh screenshot [FILE.png]      save the screen, print its path
 #   scripts/android.sh ui                         list visible elements and their centers
+#   scripts/android.sh screen-text                the open terminal's exact text (debug app)
 #   scripts/android.sh tap --text T | --id ID | X Y
 #   scripts/android.sh type TEXT | key KEYCODE    e.g. key BACK, key ENTER
 #   scripts/android.sh wait --text T [--timeout SECONDS] [--gone]
 #   scripts/android.sh logcat [--all] [--clear]   app's log lines and crashes (all with --all)
 #   scripts/android.sh test [GRADLE_ARGS...]      instrumented tests on the emulator
 #   scripts/android.sh gradle ARGS...             ./gradlew in apps/android, with the ABI
+#   scripts/android.sh host start|stop            an isolated bmux host on this machine
+#                                                 (sessions: main), reachable from the
+#                                                 emulator at 10.0.2.2, relay off
+#   scripts/android.sh host pair                  pair the installed app (its data cleared)
+#                                                 with that host as `dev`, approving on it
+#   scripts/android.sh host bmux ARGS...          run bmux against that host
 #
 # The emulator's virtual device lives in target/android/avd, apart from ~/.android
 # and Android Studio's. ANDROID_EMULATOR_PORT picks the console port (default 5580),
@@ -40,7 +47,7 @@ PACKAGE="io.bmux.android"
 ACTIVITY="$PACKAGE/.MainActivity"
 
 usage() {
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -252,6 +259,23 @@ ui() {
   ui_query "$(dump_ui)" list
 }
 
+# The terminal draws its own pixels, so `ui` cannot read it; the debug app logs its
+# text on request instead.
+screen_text() {
+  require_device
+  local since
+  since="$(adb shell "date +'%m-%d %H:%M:%S.000'" | tr -d '\r')"
+  adb shell am broadcast -a io.bmux.android.DUMP_SCREEN -p "$PACKAGE" >/dev/null
+  local deadline=$((SECONDS + 5)) dump=""
+  while ((SECONDS < deadline)); do
+    dump="$(adb logcat -d -T "$since" -s BmuxScreen:I -v raw 2>/dev/null | sed -n '/^begin /,/^end$/p')"
+    [[ "$dump" == *$'\n'end* ]] && break
+    sleep 0.3
+  done
+  [[ -n "$dump" ]] || die "no terminal is open (open one in the app first)"
+  printf '%s\n' "$dump" | sed '1d;$d'
+}
+
 tap() {
   require_device
   local x y point
@@ -349,12 +373,168 @@ logcat() {
   fi
 }
 
+# --- the isolated host --------------------------------------------------------
+
+HOST_DIR="$STATE_DIR/host"
+HOST_PORT="${ANDROID_HOST_PORT:-47380}"
+HOST_ALIAS="dev"
+BMUX="${BMUX_BIN:-${CARGO_TARGET_DIR:-$ROOT_DIR/target}/debug/bmux}"
+
+# Every directory, HOME and the config pinned under HOST_DIR, nothing inherited, so the
+# host never reads or writes your own bmux.
+host_env() {
+  local unset=()
+  while IFS= read -r name; do
+    [[ "$name" == BMUX_EXECUTABLE_DIGEST_CACHE ]] || unset+=(-u "$name")
+  done < <(env | sed -n 's/^\(BMUX_[A-Za-z0-9_]*\)=.*/\1/p')
+  env "${unset[@]}" \
+    HOME="$HOST_DIR/home" XDG_CONFIG_HOME="$HOST_DIR/home/.config" \
+    BMUX_CONFIG_DIR="$HOST_DIR/config" BMUX_RUNTIME_DIR="$HOST_DIR/runtime" \
+    BMUX_DATA_DIR="$HOST_DIR/data" BMUX_STATE_DIR="$HOST_DIR/state" \
+    BMUX_LOG_DIR="$HOST_DIR/logs" BMUX_NO_BASE_CONFIG=1 BMUX_RUNTIME_NAME=default \
+    TERM=xterm-256color "$@"
+}
+
+host_bmux() {
+  host_env "$BMUX" "$@"
+}
+
+host_running() {
+  [[ -f "$HOST_DIR/server.pid" ]] && kill -0 "$(cat "$HOST_DIR/server.pid")" 2>/dev/null
+}
+
+host_start() {
+  [[ -x "$BMUX" ]] || die "no bmux at $BMUX; build it first (cargo build --bin bmux)"
+  if host_running; then
+    echo "host already running (port $HOST_PORT)"
+    return
+  fi
+  rm -rf "$HOST_DIR"
+  for dir in home/.config config runtime data state logs; do
+    mkdir -p "$HOST_DIR/$dir"
+  done
+  chmod -R go-rwx "$HOST_DIR"
+  # Panes run bash without your startup files, under a plain prompt.
+  cat >"$HOST_DIR/shell" <<SHELL
+#!$(command -v bash)
+export PS1='host\$ '
+exec $(command -v bash) --norc --noprofile -i
+SHELL
+  chmod 700 "$HOST_DIR/shell"
+  # QUIC on the host's loopback, advertised as 10.0.2.2 (the emulator's name for it).
+  cat >"$HOST_DIR/config/bmux.toml" <<TOML
+[general]
+default_shell = "$HOST_DIR/shell"
+
+[behavior]
+restore_last_layout = false
+
+[plugins.settings."bmux.connections".remote]
+bind_addr = "127.0.0.1:$HOST_PORT"
+external_addrs = ["10.0.2.2:$HOST_PORT"]
+
+[plugins.settings."bmux.connections".remote.relay]
+mode = "disabled"
+TOML
+  host_env nohup "$BMUX" server start --foreground-internal >"$HOST_DIR/server.log" 2>&1 &
+  echo $! >"$HOST_DIR/server.pid"
+  local deadline=$((SECONDS + 60))
+  until host_bmux remote enable --yes >/dev/null 2>&1; do
+    host_running || { tail -20 "$HOST_DIR/server.log" >&2; die "the host server exited"; }
+    ((SECONDS < deadline)) || die "the host server did not start within 60s"
+    sleep 1
+  done
+  host_bmux new-session --name main >/dev/null 2>>"$HOST_DIR/server.log"
+  echo "host running: port $HOST_PORT, session main (log: $HOST_DIR/server.log)"
+}
+
+host_stop() {
+  if host_running; then
+    local pid
+    pid="$(cat "$HOST_DIR/server.pid")"
+    host_bmux server stop >/dev/null 2>&1 || kill "$pid" 2>/dev/null || true
+    # Wait for it to exit (and release its port) before its directory goes.
+    for _ in $(seq 50); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.2
+    done
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  "$BMUX" drive -s android-pair stop --no-screen >/dev/null 2>&1 || true
+  rm -rf "$HOST_DIR"
+  echo "host stopped"
+}
+
+# Pair the app with the host: the owner side runs `bmux remote pair` in a private
+# terminal; the app gets its link typed in, and the owner approves.
+host_pair() {
+  require_device
+  host_running || die "the host is not running; run '$0 host start' first"
+  "$BMUX" drive -s android-pair stop --no-screen >/dev/null 2>&1 || true
+  # Start clean on both sides: the host will not pair a device it already has, and the
+  # app keeps one host per alias. Clearing the app's data gives it a new device key.
+  # Revoked devices keep their name, so revoke by key.
+  local key
+  for key in $(host_bmux remote status --json 2>/dev/null | python3 -I -c '
+import json, sys
+for device in json.load(sys.stdin)["host"].get("devices") or []:
+    if device["name"] == "emulator" and device["state"] != "revoked":
+        print(device["device_key"])
+'); do
+    host_bmux remote revoke "$key" >/dev/null 2>&1 || true
+  done
+  adb shell pm clear "$PACKAGE" >/dev/null
+  # The drive session itself runs under your environment (that is where `bmux drive`
+  # finds it again); only the program it runs gets the host's.
+  local env_args=() name value
+  while IFS='=' read -r name value; do
+    env_args+=(--env "$name=$value")
+  done < <(host_env env | grep -E '^(BMUX_[A-Z_]*|HOME|XDG_CONFIG_HOME|TERM)=')
+  "$BMUX" drive start --name android-pair --size 400x60 --no-screen "${env_args[@]}" \
+    -- "$BMUX" remote pair --role full --name emulator >/dev/null
+  "$BMUX" drive -s android-pair wait --text 'Pairing link:' --timeout 60 >/dev/null
+  local link
+  link="$("$BMUX" drive -s android-pair look | grep -o 'bmux-pair:[^[:space:]]*' | head -1)"
+  [[ -n "$link" ]] || die "no pairing link on the host's screen"
+  launch >/dev/null
+  wait_for --text "Pairing link" --timeout 30 >/dev/null
+  tap --text "Pairing link" >/dev/null
+  type_text "$link"
+  tap --text "Save host as (optional)" >/dev/null
+  type_text "$HOST_ALIAS"
+  key BACK >/dev/null
+  tap --text "Pair" >/dev/null
+  "$BMUX" drive -s android-pair wait --text '\[y/N\]' --timeout 60 >/dev/null ||
+    die "the host never asked to approve (see '$BMUX drive -s android-pair look')"
+  "$BMUX" drive -s android-pair type y --enter >/dev/null
+  # The app says "Paired." once it has the approval. Only then end `remote pair`:
+  # ending it sooner can close the pairing connection before the approval arrives.
+  local saved=0
+  wait_for --text "Paired." --timeout 30 >/dev/null && saved=1
+  "$BMUX" drive -s android-pair stop --no-screen >/dev/null 2>&1 || true
+  ((saved)) || die "the app did not save the host: $(ui | grep -i 'fail' | head -1)"
+  echo "paired the app with the host as '$HOST_ALIAS'"
+}
+
+host() {
+  case "${1:-}" in
+    start) host_start ;;
+    stop) host_stop ;;
+    pair) host_pair ;;
+    bmux) shift; host_bmux "$@" ;;
+    *) usage ;;
+  esac
+}
+
 run_tests() {
   require_device
   local results="$APP_DIR/app/build/outputs/androidTest-results/connected"
   rm -rf "$results"
   local status=0
-  gradle generateUniffiKotlinBindings :app:connectedDebugAndroidTest "$@" || status=$?
+  # Gradle uninstalls the app after instrumented tests unless told not to; keep it, so
+  # `launch` still works afterwards.
+  gradle generateUniffiKotlinBindings :app:connectedDebugAndroidTest \
+    -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true "$@" || status=$?
   # Gradle prints no per-test results; summarize its JUnit reports.
   python3 -I - "$results" <<'PY'
 import pathlib
@@ -382,6 +562,7 @@ case "${1:-}" in
   launch) launch ;;
   screenshot) shift; screenshot "$@" ;;
   ui) ui ;;
+  screen-text) screen_text ;;
   tap) shift; tap "$@" ;;
   type) shift; type_text "$@" ;;
   key) shift; key "$@" ;;
@@ -389,5 +570,6 @@ case "${1:-}" in
   logcat) shift; logcat "$@" ;;
   test) shift; run_tests "$@" ;;
   gradle) shift; gradle "$@" ;;
+  host) shift; host "$@" ;;
   *) usage ;;
 esac

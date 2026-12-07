@@ -11,30 +11,58 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_attach_layout_protocol = { workspace = true }
-bmux_attach_pipeline = { workspace = true }
-bmux_attach_token_state = { workspace = true }
-bmux_attach_view_protocol = { workspace = true }
 bmux_client = { workspace = true }
-bmux_codec = { workspace = true }
+# The full attach client (reducer, plugin UI, retained presentation) as bterm
+# embeds it, with its plugins linked in: a phone cannot load plugin libraries
+# from a user directory. Leaves out the presenter (its Mermaid engine does not
+# build for Android yet) and the feedback plugin's embedded agent.
+bmux_cli = { workspace = true, features = [
+    "bundled-plugin-clients",
+    "bundled-plugin-clipboard",
+    "bundled-plugin-cluster",
+    "bundled-plugin-connections",
+    "bundled-plugin-command-palette",
+    "bundled-plugin-contexts",
+    "bundled-plugin-control-catalog",
+    "bundled-plugin-pane-runtime",
+    "bundled-plugin-ports",
+    "bundled-plugin-performance",
+    "bundled-plugin-permissions",
+    "bundled-plugin-cli",
+    "bundled-plugin-prompted-actions",
+    "bundled-plugin-recording",
+    "bundled-plugin-sessions",
+    "bundled-plugin-application-resurrection",
+    "bundled-plugin-snapshot",
+    "bundled-plugin-sidebar",
+    "bundled-plugin-agents",
+    "bundled-plugin-tab-bar",
+    "bundled-plugin-theme",
+    "bundled-plugin-windows",
+    "bundled-plugin-workspaces",
+    "bundled-plugin-decoration",
+    "bundled-plugin-playbook",
+    "bundled-plugin-broadcast",
+    "bundled-plugin-finder",
+    "bundled-visual-adapters",
+    "bracketed-paste",
+    "compression",
+    "image-protocols",
+    "bundled-fonts",
+    "kitty-keyboard",
+] }
 bmux_config = { workspace = true }
 bmux_connections_plugin = { workspace = true }
 bmux_error = { workspace = true }
-bmux_ipc = { workspace = true, features = ["compression-zstd"] }
-bmux_pane_runtime_plugin_api = { workspace = true }
+bmux_frontend_runtime = { workspace = true }
 bmux_plugin_runtime = { workspace = true }
-bmux_plugin_sdk = { workspace = true }
-bmux_session_models = { workspace = true, features = ["serde"] }
-bmux_sessions_plugin_api = { workspace = true }
-bmux_tabs_plugin_api = { workspace = true }
-bmux_terminal_grid = { workspace = true }
-bmux_terminal_protocol = { workspace = true }
+bterm_native_renderer = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
 switchy_async = { workspace = true, features = [
     "io",
     "macros",
     "net",
+    "owned-driver",
     "process",
     "rt-multi-thread",
     "signal",
@@ -50,21 +78,9 @@ switchy_uuid = { workspace = true, features = ["native", "serde"] }
 default = []
 
 fail-on-warnings = [
-    "bmux_attach_layout_protocol/fail-on-warnings",
-    "bmux_attach_pipeline/fail-on-warnings",
-    "bmux_attach_token_state/fail-on-warnings",
-    "bmux_attach_view_protocol/fail-on-warnings",
     "bmux_client/fail-on-warnings",
-    "bmux_codec/fail-on-warnings",
     "bmux_config/fail-on-warnings",
     "bmux_connections_plugin/fail-on-warnings",
-    "bmux_ipc/fail-on-warnings",
-    "bmux_pane_runtime_plugin_api/fail-on-warnings",
-    "bmux_plugin_sdk/fail-on-warnings",
-    "bmux_session_models/fail-on-warnings",
-    "bmux_sessions_plugin_api/fail-on-warnings",
-    "bmux_tabs_plugin_api/fail-on-warnings",
-    "bmux_terminal_grid/fail-on-warnings",
 ]
 
 [dev-dependencies]

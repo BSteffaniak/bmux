@@ -18,10 +18,6 @@ pub enum MobileCoreError {
     InvalidArgument(String),
     #[error("connection {0} is not active")]
     ConnectionNotActive(String),
-    #[error("terminal session {0} not found")]
-    TerminalSessionNotFound(String),
-    #[error("terminal session {0} is closed")]
-    TerminalSessionClosed(String),
     #[error("invalid terminal size rows={rows}, cols={cols}")]
     InvalidTerminalSize { rows: u16, cols: u16 },
     #[error("terminal backend failure: {0}")]
