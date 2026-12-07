@@ -33,20 +33,31 @@ pub(crate) struct Member {
 /// The default whole-sweep budget: discovery, kill passes and verification.
 pub(crate) const SWEEP_BUDGET: Duration = Duration::from_secs(2);
 
+/// How long a sweep waits for signalled members to finish exiting.
+const VERIFY_WINDOW: Duration = Duration::from_millis(500);
+
 /// Kill every live member of `sid` and verify that none remain.
 ///
 /// # Errors
 /// Discovery failures, signal failures other than "already gone", and members
 /// that are still alive once verification gives up.
 pub(crate) fn sweep(sid: i32) -> io::Result<()> {
+    sweep_within(sid, SWEEP_BUDGET, VERIFY_WINDOW)
+}
+
+/// [`sweep`] with its budget and verification window given: tests of a real
+/// session's cleanup pass hang guards, so a loaded machine cannot turn slow
+/// discovery or a slowly exiting member into a failure.
+fn sweep_within(sid: i32, budget: Duration, verify: Duration) -> io::Result<()> {
     if sid <= 1 {
         return Err(io::Error::other("refusing to sweep an invalid session"));
     }
-    let deadline = Instant::now() + SWEEP_BUDGET;
+    let deadline = Instant::now() + budget;
     sweep_with(
         || members(sid, deadline),
         |batch| kill(sid, batch),
         deadline,
+        verify,
     )
 }
 
@@ -73,6 +84,7 @@ fn sweep_with(
     mut snapshot: impl FnMut() -> io::Result<BTreeSet<Member>>,
     mut kill_batch: impl FnMut(&BTreeSet<Member>) -> io::Result<()>,
     deadline: Instant,
+    verify: Duration,
 ) -> io::Result<()> {
     // Bounded rescans catch ordinary fork races, not adversarial forking.
     for _ in 0..3 {
@@ -84,7 +96,7 @@ fn sweep_with(
     }
     // Delivery is asynchronous. Let ordinary members finish exiting, but never
     // report success while anything in the session is still alive.
-    let verify_until = (Instant::now() + Duration::from_millis(500)).min(deadline);
+    let verify_until = (Instant::now() + verify).min(deadline);
     loop {
         let residual = snapshot()?;
         if residual.is_empty() {
@@ -347,6 +359,7 @@ fn gone_or_unsignalable(error: &io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bmux_test_support::wait::HANG_GUARD;
     use std::os::unix::process::CommandExt;
 
     fn member(pid: i32) -> Member {
@@ -356,8 +369,13 @@ mod tests {
     #[test]
     fn residual_members_fail_the_sweep() {
         let deadline = Instant::now() + SWEEP_BUDGET;
-        let error =
-            sweep_with(|| Ok(BTreeSet::from([member(42)])), |_| Ok(()), deadline).unwrap_err();
+        let error = sweep_with(
+            || Ok(BTreeSet::from([member(42)])),
+            |_| Ok(()),
+            deadline,
+            VERIFY_WINDOW,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("members remain"));
     }
 
@@ -368,6 +386,7 @@ mod tests {
             || Ok(BTreeSet::from([member(42)])),
             |_| Err(io::Error::other("injected kill failure")),
             deadline,
+            VERIFY_WINDOW,
         )
         .unwrap_err();
         assert!(error.to_string().contains("injected kill failure"));
@@ -388,6 +407,7 @@ mod tests {
             },
             |_| unreachable!("an empty first scan has nothing to kill"),
             deadline,
+            VERIFY_WINDOW,
         )
         .unwrap_err();
         assert!(error.to_string().contains("members remain"));
@@ -448,28 +468,27 @@ mod tests {
         }
         let mut child = leader.spawn().unwrap();
         let sid = i32::try_from(child.id()).unwrap();
-        let ready = Instant::now() + bmux_test_support::wait::HANG_GUARD;
-        while members(sid, Instant::now() + bmux_test_support::wait::HANG_GUARD)
-            .unwrap()
-            .len()
-            < 3
-        {
+        let ready = Instant::now() + HANG_GUARD;
+        while members(sid, Instant::now() + HANG_GUARD).unwrap().len() < 3 {
             assert!(Instant::now() < ready, "session never populated");
             switchy_thread::thread::sleep(Duration::from_millis(10));
         }
-        let groups: BTreeSet<i32> =
-            members(sid, Instant::now() + bmux_test_support::wait::HANG_GUARD)
-                .unwrap()
-                .iter()
-                .map(|member| member.group)
-                .collect();
+        let groups: BTreeSet<i32> = members(sid, Instant::now() + HANG_GUARD)
+            .unwrap()
+            .iter()
+            .map(|member| member.group)
+            .collect();
         assert!(
             groups.len() >= 2,
             "the job runs in its own group: {groups:?}"
         );
         // The leader is our child, so it stays a zombie (excluded) until reaped.
-        sweep(sid).unwrap();
-        assert!(!occupied(sid).unwrap());
+        sweep_within(sid, HANG_GUARD, HANG_GUARD).unwrap();
+        assert!(
+            members(sid, Instant::now() + HANG_GUARD)
+                .unwrap()
+                .is_empty()
+        );
         let _ = child.wait();
     }
 
@@ -504,7 +523,7 @@ mod tests {
         let mut empty = empty.spawn().unwrap();
         let empty_sid = i32::try_from(empty.id()).unwrap();
         let _ = empty.wait();
-        sweep(empty_sid).unwrap();
+        sweep_within(empty_sid, HANG_GUARD, HANG_GUARD).unwrap();
         assert_eq!(session_of(outsider_pid).unwrap(), Some(outsider_pid));
         let _ = outsider.kill();
         let _ = outsider.wait();
