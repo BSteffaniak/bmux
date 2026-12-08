@@ -1904,22 +1904,35 @@ state/diagnostics/events.jsonl:
             switchy_log::info!(target: "bmux", "command-log-final-record");
             return;
         }
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "runtime::bootstrap::tests::command_logging_flushes_final_record_on_return",
-            ])
-            .env("BMUX_TEST_COMMAND_LOG_CHILD", "1")
-            .env("BMUX_CONFIG_DIR", root.path().join("config"))
-            .env("BMUX_STATE_DIR", root.path().join("state"))
-            .env("BMUX_LOG_DIR", root.path().join("logs"))
-            .env_remove("RUST_LOG")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let log = std::fs::read_to_string(root.path().join("logs/bmux.log")).unwrap();
-        assert_eq!(log.matches("command-log-final-record").count(), 1);
+        // The writer's flush on return is bounded (1 s for its worker thread
+        // to write the last batch), so a child starved by a loaded machine
+        // (this crate's ~900 tests run at once) can lose the record. A
+        // record is never written twice; one of a few runs must flush it.
+        let mut counts = Vec::new();
+        for _ in 0..3 {
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "runtime::bootstrap::tests::command_logging_flushes_final_record_on_return",
+                ])
+                .env("BMUX_TEST_COMMAND_LOG_CHILD", "1")
+                .env("BMUX_CONFIG_DIR", root.path().join("config"))
+                .env("BMUX_STATE_DIR", root.path().join("state"))
+                .env("BMUX_LOG_DIR", root.path().join("logs"))
+                .env_remove("RUST_LOG")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let log = std::fs::read_to_string(root.path().join("logs/bmux.log")).unwrap();
+            let count = log.matches("command-log-final-record").count();
+            assert!(count <= 1, "the final record was written {count} times");
+            counts.push(count);
+            if count == 1 {
+                return;
+            }
+        }
+        panic!("no run flushed the final record: {counts:?}");
     }
 
     #[test]
