@@ -19,17 +19,11 @@ name = "bmux-ports"
 path = "src/main.rs"
 
 [dependencies]
+bmux_cli_args = { workspace = true }
 bmux_ports_discovery = { workspace = true }
 bmux_ports_gateway = { workspace = true }
 bmux_ports_model = { workspace = true }
 bmux_ports_tls = { workspace = true }
-clap = { workspace = true, features = [
-    "derive",
-    "std",
-    "help",
-    "usage",
-    "error-context",
-] }
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the
 # native Windows driver is verified there (as the gateway does).
@@ -60,6 +54,7 @@ bmux_test_support = { workspace = true }
 [features]
 default = []
 fail-on-warnings = [
+    "bmux_cli_args/fail-on-warnings",
     "bmux_ports_discovery/fail-on-warnings",
     "bmux_ports_gateway/fail-on-warnings",
     "bmux_ports_model/fail-on-warnings",

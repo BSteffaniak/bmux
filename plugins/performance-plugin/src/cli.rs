@@ -3,45 +3,50 @@ use bmux_performance_plugin_api::{performance_commands, performance_state};
 use bmux_performance_state::{PerformanceRecordingLevel, PerformanceRuntimeSettings};
 use bmux_plugin_sdk::author::Call;
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
-use clap::{Parser, Subcommand};
+use bmux_cli_args::Parser;
 
-#[derive(Parser)]
-#[command(name = "bmux perf")]
+bmux_cli_args::args! {
 struct Cli {
-    #[command(subcommand)]
-    command: PerfCommand,
+    command: PerfCommand [subcommand],
+}
 }
 
-#[derive(Debug, Clone, Copy, clap::ValueEnum, PartialEq, Eq)]
+impl Parser for Cli {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(bmux_cli_args::Command::new("bmux perf"))
+    }
+}
+
+bmux_cli_args::value_enum! {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PerfProfileArg {
     Basic,
     Detailed,
     Trace,
 }
+}
 
-#[derive(Clone, Debug, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 enum PerfCommand {
     /// Show current runtime performance telemetry settings
     Status {
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Enable runtime performance telemetry
     On {
         /// Capture profile level
-        #[arg(long, value_enum, default_value_t = PerfProfileArg::Detailed)]
-        profile: PerfProfileArg,
+        profile: PerfProfileArg [.long().default_value("detailed")],
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Disable runtime performance telemetry
     Off {
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
+}
 }
 
 const fn performance_level_name(level: PerformanceRecordingLevel) -> &'static str {
@@ -84,7 +89,7 @@ pub async fn run(cx: &Call, context: &NativeCommandContext) -> Result<i32, Plugi
             .into_iter()
             .chain(context.arguments.iter().map(String::as_str)),
     )
-    .map_err(|error| PluginCommandError::new(error.exit_code(), error.to_string()))?;
+    .map_err(|error| PluginCommandError::new(i32::from(error.exit_code()), error.to_string()))?;
     let (level, json) = match cli.command {
         PerfCommand::Status { json } => (None, json),
         PerfCommand::On { profile, json } => (Some(profile_to_level(profile)), json),

@@ -14,34 +14,47 @@ fn domain_error(error: SnapshotError) -> author::Error {
         }
     }
 }
-#[derive(clap::Parser)]
-#[command(name = "bmux server")]
+bmux_cli_args::subcommands! {
 enum Action {
-    Save,
+    Save [],
     Restore {
-        #[arg(long)]
-        dry_run: bool,
-        #[arg(long, conflicts_with = "dry_run")]
-        yes: bool,
-    },
+        dry_run: bool [.long()],
+        yes: bool [.long().conflicts_with("dry_run")],
+    } [],
+}
+}
+bmux_cli_args::args! {
+struct Cli {
+    action: Action [subcommand],
+}
+}
+impl bmux_cli_args::Parser for Cli {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(bmux_cli_args::Command::new("bmux server"))
+    }
+}
+fn parse_action<'a>(
+    argv: impl IntoIterator<Item = &'a str>,
+) -> Result<Action, bmux_cli_args::Error> {
+    use bmux_cli_args::Parser;
+    Cli::try_parse_from(argv).map(|cli| cli.action)
 }
 pub(super) async fn run(
     preflight: Option<fn() -> Result<(), PluginCommandError>>,
     cx: &Call,
     ctx: &NativeCommandContext,
 ) -> author::Result<i32> {
-    use clap::Parser;
     if !ctx.invocation_source.is_cli() {
         return Err(author::Error::failed(
             "snapshot maintenance requires a standalone CLI invocation",
         ));
     }
-    let action = Action::try_parse_from(
+    let action = parse_action(
         ["bmux server", ctx.command.as_str()]
             .into_iter()
             .chain(ctx.arguments.iter().map(String::as_str)),
     )
-    .map_err(|e| author::Error::new(e.exit_code(), e.to_string()))?;
+    .map_err(|e| author::Error::new(i32::from(e.exit_code()), e.to_string()))?;
     if matches!(
         action,
         Action::Restore {
@@ -103,20 +116,19 @@ pub(super) async fn run(
 }
 #[cfg(test)]
 mod tests {
-    use super::Action;
-    use clap::Parser;
+    use super::{Action, parse_action};
     #[test]
     fn restore_modes() {
-        assert!(Action::try_parse_from(["server", "restore", "--dry-run", "--yes"]).is_err());
+        assert!(parse_action(["server", "restore", "--dry-run", "--yes"]).is_err());
         assert!(matches!(
-            Action::try_parse_from(["server", "restore", "--dry-run"]),
+            parse_action(["server", "restore", "--dry-run"]),
             Ok(Action::Restore {
                 dry_run: true,
                 yes: false
             })
         ));
         assert!(matches!(
-            Action::try_parse_from(["server", "restore", "--yes"]),
+            parse_action(["server", "restore", "--yes"]),
             Ok(Action::Restore {
                 dry_run: false,
                 yes: true

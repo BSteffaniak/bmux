@@ -16,23 +16,18 @@ name = "bmux-pty-conformance"
 path = "src/main.rs"
 
 [dependencies]
+bmux_cli_args          = { workspace = true }
 bmux_pty               = { workspace = true, features = ["native"] }
 bmux_terminal_grid     = { workspace = true }
 bmux_terminal_protocol = { workspace = true }
 bmux_toml              = { workspace = true }
-clap = { workspace = true, features = [
-    "derive",
-    "std",
-    "help",
-    "usage",
-    "error-context",
-] }
 serde          = { workspace = true, features = ["derive"] }
 switchy_digest = { workspace = true }
 
 [features]
 default = []
 fail-on-warnings = [
+    "bmux_cli_args/fail-on-warnings",
     "bmux_pty/fail-on-warnings",
     "bmux_terminal_grid/fail-on-warnings",
     "bmux_terminal_protocol/fail-on-warnings",

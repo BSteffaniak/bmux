@@ -1,113 +1,114 @@
 use crate::{diagnostics_watch, logs_tail, logs_watch};
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
-use clap::{Parser, Subcommand};
+use bmux_cli_args::Parser;
 use std::path::Path;
 
-#[derive(Parser)]
+bmux_cli_args::args! {
 struct Cli {
-    #[command(subcommand)]
-    command: Command,
+    command: Command [subcommand],
 }
-#[derive(Subcommand)]
+}
+
+impl Parser for Cli {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(bmux_cli_args::Command::new("bmux"))
+    }
+}
+
+bmux_cli_args::subcommands! {
 enum Command {
     Logs {
-        #[command(subcommand)]
-        command: LogsCommand,
-    },
+        command: LogsCommand [subcommand],
+    } [],
     Diagnostics {
-        #[command(subcommand)]
-        command: DiagnosticsCommand,
-    },
+        command: DiagnosticsCommand [subcommand],
+    } [],
 }
-#[derive(Clone, Debug, clap::Args)]
+}
+
+bmux_cli_args::args! {
+#[derive(Clone, Debug)]
 pub struct WatchOptions {
     /// Number of recent entries to preload (defaults to saved profile value or 200)
-    #[arg(long)]
-    pub lines: Option<usize>,
+    pub lines: Option<usize> [.long()],
     /// Show entries newer than a relative duration (e.g. 30s, 10m, 2h, 1d)
-    #[arg(long)]
-    pub since: Option<String>,
+    pub since: Option<String> [.long()],
     /// State profile for saved watch filters (default: global `default`)
-    #[arg(long)]
-    pub profile: Option<String>,
+    pub profile: Option<String> [.long()],
     /// Include regex filter (case-sensitive, repeatable)
-    #[arg(long = "include")]
-    pub include: Vec<String>,
+    pub include: Vec<String> [.long()],
     /// Include regex filter (case-insensitive, repeatable)
-    #[arg(long = "include-i")]
-    pub include_i: Vec<String>,
+    pub include_i: Vec<String> [.long()],
     /// Exclude regex filter (case-sensitive, repeatable)
-    #[arg(long = "exclude")]
-    pub exclude: Vec<String>,
+    pub exclude: Vec<String> [.long()],
     /// Exclude regex filter (case-insensitive, repeatable)
-    #[arg(long = "exclude-i")]
-    pub exclude_i: Vec<String>,
+    pub exclude_i: Vec<String> [.long()],
+}
 }
 
-#[derive(Clone, Debug, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 enum DiagnosticsCommand {
     /// Interactive structured diagnostics event viewer with dynamic filters
-    Watch(WatchOptions),
+    Watch(WatchOptions) [],
     /// Alias for watch
-    View(WatchOptions),
+    View(WatchOptions) [],
+}
 }
 
-#[derive(Clone, Debug, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 pub enum LogsCommand {
     /// Print effective log file path
     Path {
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Print recent log lines and optionally follow updates
     Tail {
         /// Number of recent lines to show before follow
-        #[arg(long, default_value_t = 50)]
-        lines: usize,
+        lines: usize [.long().default_value("50")],
         /// Show entries newer than a relative duration (e.g. 30s, 10m, 2h, 1d)
-        #[arg(long)]
-        since: Option<String>,
+        since: Option<String> [.long()],
         /// Print recent lines only (disable follow)
-        #[arg(long)]
-        no_follow: bool,
-    },
+        no_follow: bool [.long()],
+    } [],
     /// Interactive live log viewer with dynamic filters
-    Watch(WatchOptions),
+    Watch(WatchOptions) [],
     /// Manage saved log watch profiles
     Profiles {
-        #[command(subcommand)]
-        command: LogsProfilesCommand,
-    },
+        command: LogsProfilesCommand [subcommand],
+    } [],
+}
 }
 
-#[derive(Clone, Debug, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 pub enum LogsProfilesCommand {
     /// List saved watch profiles
     List {
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Show details for one profile
     Show {
         /// Profile name (default: global profile `default`)
-        profile: Option<String>,
+        profile: Option<String> [],
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Delete a saved profile
     Delete {
         /// Profile name to delete
-        profile: String,
-    },
+        profile: String [],
+    } [],
     /// Rename a saved profile
     Rename {
         /// Existing profile name
-        from: String,
+        from: String [],
         /// New profile name
-        to: String,
-    },
+        to: String [],
+    } [],
+}
 }
 
 pub fn run(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
@@ -116,7 +117,7 @@ pub fn run(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
             .chain(context.command.split('-'))
             .chain(context.arguments.iter().map(String::as_str)),
     )
-    .map_err(|error| PluginCommandError::new(error.exit_code(), error.to_string()))?;
+    .map_err(|error| PluginCommandError::new(i32::from(error.exit_code()), error.to_string()))?;
     let state = Path::new(&context.connection.state_dir);
     if state.as_os_str().is_empty() {
         return Err(PluginCommandError::unavailable(
@@ -161,7 +162,6 @@ mod tests {
     use super::*;
     #[test]
     fn viewer_manifest_arguments_match_parser_help() {
-        use clap::CommandFactory;
         let manifest =
             bmux_plugin::PluginManifest::from_toml_str(crate::declaration::PLUGIN_MANIFEST)
                 .unwrap();
@@ -176,7 +176,7 @@ mod tests {
             for arg in &entry.arguments {
                 let parser = leaf
                     .get_arguments()
-                    .find(|a| a.get_id().as_str() == arg.name.replace('-', "_"))
+                    .find(|a| a.get_id() == arg.name.replace('-', "_"))
                     .unwrap();
                 assert!(
                     arg.summary.as_ref().is_some_and(|s| !s.is_empty()),
@@ -186,9 +186,9 @@ mod tests {
                 );
                 assert_eq!(
                     arg.default_value.as_deref(),
-                    parser.get_default_values().first().and_then(|v| v.to_str())
+                    parser.get_default_values().next()
                 );
-                if arg.long.is_some() && parser.get_action().takes_values() {
+                if arg.long.is_some() && !parser.is_flag() {
                     assert_eq!(
                         arg.value_name.as_deref(),
                         Some(arg.name.to_uppercase().replace('-', "_").as_str())

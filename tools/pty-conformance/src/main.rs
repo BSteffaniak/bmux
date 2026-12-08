@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use bmux_pty::PtySize;
-use clap::Parser;
+use bmux_cli_args::Parser;
 
 use crate::expectations::Expectations;
 use crate::suite::Suite;
@@ -33,14 +33,22 @@ const LOG_FILE: &str = "run.log";
 /// Set (to anything) to rewrite the expectations to this run's outcomes instead of checking.
 const BLESS_ENV: &str = "BMUX_BLESS";
 
-#[derive(Parser)]
-#[command(name = "bmux-pty-conformance", about)]
+bmux_cli_args::args! {
 struct Cli {
     /// The suite to run: `suites/<SUITE>.toml`.
-    suite: String,
+    suite: String [],
     /// Where suite sources are fetched to and logs written [default: <target dir>/pty-conformance].
-    #[arg(long)]
-    cache_dir: Option<PathBuf>,
+    cache_dir: Option<PathBuf> [.long()],
+}
+}
+
+impl Parser for Cli {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(
+            bmux_cli_args::Command::new("bmux-pty-conformance")
+                .about(env!("CARGO_PKG_DESCRIPTION")),
+        )
+    }
 }
 
 fn main() -> ExitCode {

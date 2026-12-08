@@ -32,65 +32,64 @@ use apps::Apps;
 use bmux_ports_gateway::{Router, serve_any};
 use bmux_ports_model::exposed::{Entry, Store};
 use bmux_ports_model::{Label, Route, Sharing, Transport};
-use clap::{Parser, Subcommand};
+use bmux_cli_args::Parser;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 /// The gateway's port when none is given.
-const DEFAULT_PORT: u16 = 1355;
+const DEFAULT_PORT: &str = "1355";
 
-#[derive(Parser)]
-#[command(
-    name = "bmux-ports",
-    version,
-    about = "Reach local apps by name instead of port"
-)]
+bmux_cli_args::args! {
 struct Cli {
-    #[command(subcommand)]
-    command: Command,
+    command: Command [subcommand],
+}
 }
 
-#[derive(Subcommand)]
+impl Parser for Cli {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(
+            bmux_cli_args::Command::new("bmux-ports")
+                .version(env!("CARGO_PKG_VERSION"))
+                .about("Reach local apps by name instead of port"),
+        )
+    }
+}
+
+bmux_cli_args::subcommands! {
 enum Command {
     /// Serve the gateway on loopback, in the foreground.
     Serve {
-        #[arg(long, default_value_t = DEFAULT_PORT)]
-        port: u16,
+        port: u16 [.long().default_value(DEFAULT_PORT)],
         /// Serve plain HTTP only.
-        #[arg(long)]
-        no_https: bool,
-    },
+        no_https: bool [.long()],
+    } [],
     /// Run a command with a free port in PORT, reachable by name while it runs.
     Run {
         /// The app's name (default: its working directory's name).
-        #[arg(short, long)]
-        name: Option<String>,
+        name: Option<String> [.short().long()],
         /// The command and its arguments.
-        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
-        command: Vec<String>,
-    },
+        command: Vec<String> [.required(true).trailing_var_arg(true).allow_hyphen_values(true)],
+    } [],
     /// Name a port on this machine.
     Expose {
-        port: u16,
-        #[arg(short, long)]
-        name: String,
-    },
+        port: u16 [],
+        name: String [.short().long()],
+    } [],
     /// Forget a name given with expose.
-    Unexpose { name: String },
+    Unexpose { name: String [] } [],
     /// List the apps reachable by name.
     List {
         /// The gateway's port, for the URLs.
-        #[arg(long, default_value_t = DEFAULT_PORT)]
-        port: u16,
-    },
+        port: u16 [.long().default_value(DEFAULT_PORT)],
+    } [],
     /// Trust the gateway's HTTPS certificates on this machine.
     Trust {
         /// Only print where the CA certificate is and how to trust it.
-        #[arg(long)]
-        print: bool,
-    },
+        print: bool [.long()],
+    } [],
+}
 }
 
 /// Where this program keeps its state.

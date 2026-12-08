@@ -20,13 +20,7 @@ bmux_replay_marker = { workspace = true }
 bmux_terminal = { workspace = true }
 bmux_tui = { workspace = true, features = ["terminal-io"] }
 bmux_tui_components = { workspace = true, features = ["badge"] }
-clap = { workspace = true, features = [
-    "derive",
-    "std",
-    "help",
-    "usage",
-    "error-context",
-] }
+bmux_cli_args = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -40,6 +34,7 @@ bmux_test_support = { workspace = true }
 default = ["internal"]
 fail-on-warnings = [
     "bmux_bench/fail-on-warnings",
+    "bmux_cli_args/fail-on-warnings",
     "bmux_replay_marker/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
     "bmux_tui_components/fail-on-warnings",

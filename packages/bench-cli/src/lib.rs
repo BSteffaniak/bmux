@@ -8,7 +8,7 @@ use args::{Cli, Command, ReportFormat, RunArgs};
 use bmux_bench::model::{RunConfig, RunRecord, Status};
 use bmux_bench::runner::Backend;
 use bmux_bench::{analysis, artifact, config, runner, terminal, workload};
-use clap::Parser;
+use bmux_cli_args::Parser;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ pub fn run() -> Result<u8, String> {
     run_from(std::env::args_os())
 }
 
-/// Run with a clap-compatible argv, including a program name as its first item.
+/// Run with a full argv, including a program name as its first item.
 /// Help/version return success. Errors are returned to the embedding application.
 pub fn run_from<I, T>(args: I) -> Result<u8, String>
 where
@@ -52,7 +52,7 @@ where
         Err(error)
             if matches!(
                 error.kind(),
-                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+                bmux_cli_args::ErrorKind::DisplayHelp | bmux_cli_args::ErrorKind::DisplayVersion
             ) =>
         {
             return emit(&error.to_string()).map(|()| 0);
@@ -230,7 +230,7 @@ fn execute_run_with_cancel(
     // Portable defaults use the actual viewport. Explicit profile/CLI geometry
     // remains a precondition, never silently resized during a run.
     #[cfg(feature = "internal")]
-    let portable = !args.internal;
+    let portable = !args.internal.0;
     #[cfg(not(feature = "internal"))]
     let portable = true;
     if portable && args.config.is_none() && args.columns.is_none() && args.rows.is_none() {
@@ -250,7 +250,7 @@ fn execute_run_with_cancel(
         ))?;
     }
     #[cfg(feature = "internal")]
-    let mut record = if args.internal {
+    let mut record = if args.internal.0 {
         // Internal measurements do not borrow the controlling terminal at all.
         bmux_bench::internal::run(resolved, args.label.clone(), &cancelled)?
     } else {

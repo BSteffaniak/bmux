@@ -1,47 +1,47 @@
+use bmux_cli_args::Parser;
 use bmux_error::{Context, Result};
 use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::{NativeCommandContext, PluginCliCommandRequest, PluginCommandError};
-use clap::Parser;
 use std::time::Duration;
-#[derive(Parser)]
-#[command(name = "bmux playbook run")]
+bmux_cli_args::args! {
 struct Args {
     /// Path to playbook file, or `-` for stdin
-    source: String,
+    source: String [],
     /// Output results as JSON
-    #[arg(long)]
-    json: bool,
+    json: bool [.long()],
     /// Run visual interactive live tour (TTY; non-TTY falls back to prompt controls)
-    #[arg(long)]
-    interactive: bool,
+    interactive: bool [.long()],
     /// Deterministic presentation pacing; automation defaults to instant
-    #[arg(long, default_value = "instant", value_parser = ["instant", "half", "normal", "double"])]
-    playback_speed: String,
+    playback_speed: String [.long().default_value("instant").possible_values(
+        ["instant", "half", "normal", "double"].map(bmux_cli_args::PossibleValue::new),
+    )],
     /// Run against the live server instead of an ephemeral sandbox
-    #[arg(long)]
-    target_server: bool,
+    target_server: bool [.long()],
     /// Record the playbook execution (overrides playbook config)
-    #[arg(long)]
-    record: bool,
+    record: bool [.long()],
     /// Export the recording as a GIF to the given path (implies --record)
-    #[arg(long)]
-    export_gif: Option<String>,
+    export_gif: Option<String> [.long()],
     /// Override viewport dimensions as COLSxROWS (e.g. 120x40)
-    #[arg(long)]
-    viewport: Option<String>,
+    viewport: Option<String> [.long()],
     /// Override max playbook timeout in seconds
-    #[arg(long)]
-    timeout: Option<u64>,
+    timeout: Option<u64> [.long()],
     /// Override shell
-    #[arg(long)]
-    shell: Option<String>,
+    shell: Option<String> [.long()],
     /// Define a variable (repeatable). Format: KEY=VALUE
-    #[arg(long = "var")]
-    vars: Vec<String>,
+    vars: Vec<String> [.long_named("var")],
     /// Print step-by-step progress to stderr
-    #[arg(long, short)]
-    verbose: bool,
+    verbose: bool [.long().short()],
 }
+}
+
+impl Parser for Args {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(bmux_cli_args::Command::new(
+            "bmux playbook run",
+        ))
+    }
+}
+
 pub(super) fn run(
     host: Option<super::ExecutionHost>,
     ctx: &NativeCommandContext,
@@ -49,7 +49,7 @@ pub(super) fn run(
     let args = Args::try_parse_from(
         std::iter::once("bmux playbook run").chain(ctx.arguments.iter().map(String::as_str)),
     )
-    .map_err(|e| PluginCommandError::new(e.exit_code(), e.to_string()))?;
+    .map_err(|e| PluginCommandError::new(i32::from(e.exit_code()), e.to_string()))?;
     let host = host.ok_or_else(|| {
         PluginCommandError::unavailable(
             "playbook run requires the invoking application's execution adapters",
@@ -199,16 +199,23 @@ fn execute(ctx: &NativeCommandContext, host: super::ExecutionHost, args: Args) -
     Ok(u8::from(!result.pass))
 }
 
-#[derive(Parser)]
-#[command(name = "bmux playbook cleanup")]
+bmux_cli_args::args! {
 struct Cleanup {
     /// Only list orphaned dirs without deleting
-    #[arg(long)]
-    dry_run: bool,
+    dry_run: bool [.long()],
     /// Output as JSON
-    #[arg(long)]
-    json: bool,
+    json: bool [.long()],
 }
+}
+
+impl Parser for Cleanup {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(bmux_cli_args::Command::new(
+            "bmux playbook cleanup",
+        ))
+    }
+}
+
 pub(super) fn cleanup(
     cleanup: Option<super::SandboxCleanup>,
     ctx: &NativeCommandContext,
@@ -216,7 +223,7 @@ pub(super) fn cleanup(
     let args = Cleanup::try_parse_from(
         std::iter::once("bmux playbook cleanup").chain(ctx.arguments.iter().map(String::as_str)),
     )
-    .map_err(|e| PluginCommandError::new(e.exit_code(), e.to_string()))?;
+    .map_err(|e| PluginCommandError::new(i32::from(e.exit_code()), e.to_string()))?;
     let cleanup = cleanup
         .ok_or_else(|| PluginCommandError::unavailable("sandbox maintenance is not available"))?;
     cleanup(args.dry_run, false, None, Some("playbook"), args.json)

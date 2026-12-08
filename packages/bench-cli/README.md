@@ -238,8 +238,7 @@ let code = bmux_bench_cli::run_from([
 ```
 
 `run() -> Result<u8, String>` consumes process argv;
-`run_from<I, T>(args: I) -> Result<u8, String>` accepts clap-compatible
-arguments
+`run_from<I, T>(args: I) -> Result<u8, String>` accepts full arguments
 including a program name (`T: Into<OsString> + Clone`). It does not exit the
 process
 or launch a daemon. Help/version return success; parse/execution errors return

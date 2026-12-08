@@ -7,7 +7,7 @@ use bmux_bench::{
     model::{CaseOutcome, RunRecord, SCHEMA_VERSION, Sample, Status},
     workload,
 };
-use clap::Parser;
+use bmux_cli_args::Parser;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -354,7 +354,7 @@ fn internal_flag_routes_to_tty_free_runner_and_shared_artifacts() {
         "--output",
         output.to_str().unwrap(),
     ]);
-    assert!(args.internal);
+    assert!(args.internal.0);
     let code = super::execute_run_with_cancel(
         &args,
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),

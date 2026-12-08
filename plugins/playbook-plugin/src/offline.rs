@@ -1,48 +1,65 @@
 //! Client-local commands: no server, sandbox or managed runner is required.
+use bmux_cli_args::Parser;
 use bmux_error::{Context, Result};
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
-use clap::Parser;
 
-#[derive(Parser)]
-#[command(name = "bmux playbook")]
+bmux_cli_args::subcommands! {
 enum Offline {
     /// Validate a playbook without executing it
     Validate {
         /// Path to playbook file, or `-` for stdin
-        source: String,
+        source: String [],
         /// Output results as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Dry-run: parse, validate, and print the execution plan without running
     DryRun {
         /// Path to playbook file, or `-` for stdin
-        source: String,
+        source: String [],
         /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Compare results from two playbook runs
     Diff {
         /// Path to first (baseline/left) playbook result JSON
-        left: String,
+        left: String [],
         /// Path to second (new/right) playbook result JSON
-        right: String,
+        right: String [],
         /// Output diff as JSON
-        #[arg(long)]
-        json: bool,
+        json: bool [.long()],
         /// Timing regression threshold in percent (default: 50)
-        #[arg(long, default_value = "50")]
-        timing_threshold: u64,
-    },
+        timing_threshold: u64 [.long().default_value("50")],
+    } [],
+}
+}
+
+bmux_cli_args::args! {
+struct OfflineCli {
+    command: Offline [subcommand],
+}
+}
+
+impl Parser for OfflineCli {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(bmux_cli_args::Command::new("bmux playbook"))
+    }
+}
+
+impl Offline {
+    fn try_parse_from<'a>(
+        argv: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, bmux_cli_args::Error> {
+        OfflineCli::try_parse_from(argv).map(|cli| cli.command)
+    }
 }
 
 pub(super) fn run(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
     let args = ["bmux playbook", context.command.as_str()]
         .into_iter()
         .chain(context.arguments.iter().map(String::as_str));
-    let command = Offline::try_parse_from(args)
-        .map_err(|error| PluginCommandError::new(error.exit_code(), error.to_string()))?;
+    let command = Offline::try_parse_from(args).map_err(|error| {
+        PluginCommandError::new(i32::from(error.exit_code()), error.to_string())
+    })?;
     match command {
         Offline::Validate { source, json } => run_playbook_validate(&source, json),
         Offline::DryRun { source, json } => run_playbook_dry_run(&source, json),
@@ -207,7 +224,6 @@ fn run_playbook_diff(
 #[cfg(test)]
 mod tests {
     use super::Offline;
-    use clap::Parser;
 
     #[test]
     fn offline_commands_accept_stdin_and_unsigned_diff_thresholds() {

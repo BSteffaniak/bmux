@@ -1,26 +1,29 @@
 //! Socket-controlled sandbox command, executed in the invoking process.
+use bmux_cli_args::Parser;
 use bmux_error::Result;
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
-use clap::Parser;
 
-#[derive(Parser)]
-#[command(name = "bmux playbook interactive")]
+bmux_cli_args::args! {
 struct Args {
     /// Socket path override (default: auto-generated in sandbox temp dir)
-    #[arg(long)]
-    socket: Option<String>,
+    socket: Option<String> [.long()],
     /// Record the session
-    #[arg(long)]
-    record: bool,
+    record: bool [.long()],
     /// Viewport dimensions as COLSxROWS (default: 80x24)
-    #[arg(long, default_value = "80x24")]
-    viewport: String,
+    viewport: String [.long().default_value("80x24")],
     /// Shell override
-    #[arg(long)]
-    shell: Option<String>,
+    shell: Option<String> [.long()],
     /// Max session lifetime in seconds (default: no limit)
-    #[arg(long)]
-    timeout: Option<u64>,
+    timeout: Option<u64> [.long()],
+}
+}
+
+impl Parser for Args {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(bmux_cli_args::Command::new(
+            "bmux playbook interactive",
+        ))
+    }
 }
 
 pub(super) fn run(
@@ -31,7 +34,7 @@ pub(super) fn run(
         std::iter::once("bmux playbook interactive")
             .chain(ctx.arguments.iter().map(String::as_str)),
     )
-    .map_err(|e| PluginCommandError::new(e.exit_code(), e.to_string()))?;
+    .map_err(|e| PluginCommandError::new(i32::from(e.exit_code()), e.to_string()))?;
     let host = host.ok_or_else(|| {
         PluginCommandError::unavailable(
             "interactive playbook requires the invoking application's execution adapters",

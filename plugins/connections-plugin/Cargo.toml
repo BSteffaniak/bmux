@@ -23,7 +23,7 @@ bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk = { workspace = true, features = ["quic"] }
 bmux_remote_transport = { workspace = true }
 bmux_toml = { workspace = true }
-clap = { workspace = true, features = ["derive", "std", "help", "usage"] }
+bmux_cli_args = { workspace = true }
 libc = { workspace = true }
 qrcode = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }

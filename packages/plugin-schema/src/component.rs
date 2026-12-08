@@ -232,7 +232,7 @@ impl CliArgumentKind {
 /// or `arg NAME: KIND ...;` (neither).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 // Mirrors the manifest's `PluginCommandArgument` flags one to one; each is
-// an independent clap setting, not a state.
+// an independent parser setting, not a state.
 #[allow(clippy::struct_excessive_bools)]
 pub struct CliArgument {
     pub name: String,

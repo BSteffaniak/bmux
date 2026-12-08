@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use bmux_cli_args::Parser;
 use bmux_error::{Context as _, Result, bail};
-use clap::{Args, Parser, Subcommand};
 
 use super::{
     DEFAULT_ACTION_TIMEOUT, DEFAULT_QUIET, DEFAULT_START_TIMEOUT, Driver, Expect, Input, Report,
@@ -44,40 +44,41 @@ F1-F12, single characters (q Q / :), C-x (ctrl), M-x (alt), S-x (shift), repeats
 
 Run `bmux drive guide` for a fuller guide, or `bmux drive mcp` to serve these tools over MCP.";
 
-#[derive(Debug, Parser)]
-#[command(
-    name = "bmux drive",
-    about = ABOUT,
-    long_about = LONG_ABOUT,
-    disable_help_subcommand = true
-)]
+bmux_cli_args::args! {
+#[derive(Debug)]
 pub struct DriveCli {
-    #[command(flatten)]
-    pub global: GlobalArgs,
-    #[command(subcommand)]
-    pub command: Command,
+    pub global: GlobalArgs [flatten],
+    pub command: Command [subcommand],
+}
 }
 
-#[derive(Debug, Clone, Args)]
+impl Parser for DriveCli {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(
+            bmux_cli_args::Command::new("bmux drive")
+                .about(ABOUT)
+                .long_about(LONG_ABOUT)
+                .disable_help_subcommand(true),
+        )
+    }
+}
+
+bmux_cli_args::args! {
+#[derive(Debug, Clone)]
 pub struct GlobalArgs {
     /// Session to act on (needed only when several are running)
-    #[arg(short = 's', long = "session", global = true, value_name = "NAME")]
-    pub session: Option<String>,
+    pub session: Option<String> [.short().long().global(true).value_name("NAME")],
     /// Print the report as JSON
-    #[arg(long, global = true)]
-    pub json: bool,
+    pub json: bool [.long().global(true)],
     /// Show only the rows that changed, not the whole screen
-    #[arg(long, global = true, conflicts_with = "no_screen")]
-    pub changes: bool,
+    pub changes: bool [.long().global(true).conflicts_with("no_screen")],
     /// Do not print the screen (summary line only)
-    #[arg(long, global = true)]
-    pub no_screen: bool,
+    pub no_screen: bool [.long().global(true)],
     /// List every styled span instead of the first 24
-    #[arg(long, global = true)]
-    pub styles: bool,
+    pub styles: bool [.long().global(true)],
     /// Milliseconds of no output and no CPU use that count as settled
-    #[arg(long, global = true, value_name = "MS")]
-    pub settle_ms: Option<u64>,
+    pub settle_ms: Option<u64> [.long().global(true).value_name("MS")],
+}
 }
 
 impl GlobalArgs {
@@ -96,199 +97,152 @@ impl GlobalArgs {
     }
 }
 
-#[derive(Debug, Clone, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Debug, Clone)]
 pub enum Command {
     /// Start a program in a new session and show its first screen
-    #[command(after_help = "Example: bmux drive start --size 100x30 -- htop -d 10")]
-    Start(StartArgs),
+    Start(StartArgs) [.after_help("Example: bmux drive start --size 100x30 -- htop -d 10")],
     /// Type text (newlines are sent as Enter)
-    #[command(after_help = "Example: bmux drive type 'git status' --enter")]
     Type {
-        text: String,
+        text: String [],
         /// Press Enter after the text
-        #[arg(long)]
-        enter: bool,
-        #[command(flatten)]
-        wait: ActionWait,
-    },
+        enter: bool [.long()],
+        wait: ActionWait [flatten],
+    } [.after_help("Example: bmux drive type 'git status' --enter")],
     /// Press keys: Enter Esc Tab Up Down PgDn F5 C-c M-x S-Tab q Down*3 ...
-    #[command(
-        after_help = "Example: bmux drive press Down Down Enter\n         bmux drive press C-c"
-    )]
     Press {
-        #[arg(required = true, num_args = 1..)]
-        keys: Vec<String>,
-        #[command(flatten)]
-        wait: ActionWait,
-    },
+        keys: Vec<String> [.required(true).num_args(1, usize::MAX)],
+        wait: ActionWait [flatten],
+    } [.after_help("Example: bmux drive press Down Down Enter\n         bmux drive press C-c")],
     /// Paste text (bracketed paste when the program enabled it)
     Paste {
-        text: String,
-        #[command(flatten)]
-        wait: ActionWait,
-    },
+        text: String [],
+        wait: ActionWait [flatten],
+    } [],
     /// Click a cell (rows and columns start at 1, as numbered in the screen)
-    #[command(after_help = "Example: bmux drive click 5 12 --double")]
     Click {
-        row: u16,
-        col: u16,
+        row: u16 [],
+        col: u16 [],
         /// left, right or middle
-        #[arg(long, default_value = "left")]
-        button: String,
+        button: String [.long().default_value("left")],
         /// Double-click
-        #[arg(long)]
-        double: bool,
-        #[command(flatten)]
-        wait: ActionWait,
-    },
+        double: bool [.long()],
+        wait: ActionWait [flatten],
+    } [.after_help("Example: bmux drive click 5 12 --double")],
     /// Scroll the mouse wheel
-    #[command(after_help = "Example: bmux drive scroll down 3 --at 10 40")]
     Scroll {
         /// up or down
-        direction: String,
+        direction: String [],
         /// Wheel steps
-        #[arg(default_value_t = 1)]
-        count: u16,
+        count: u16 [.default_value("1")],
         /// Cell to scroll over (default: the middle of the screen)
-        #[arg(long, num_args = 2, value_names = ["ROW", "COL"])]
-        at: Option<Vec<u16>>,
-        #[command(flatten)]
-        wait: ActionWait,
-    },
+        at: Option<Vec<u16>> [.long().num_args(2, 2).value_names(["ROW", "COL"])],
+        wait: ActionWait [flatten],
+    } [.after_help("Example: bmux drive scroll down 3 --at 10 40")],
     /// Drag with the left button from one cell to another
     Drag {
-        from_row: u16,
-        from_col: u16,
-        to_row: u16,
-        to_col: u16,
-        #[command(flatten)]
-        wait: ActionWait,
-    },
+        from_row: u16 [],
+        from_col: u16 [],
+        to_row: u16 [],
+        to_col: u16 [],
+        wait: ActionWait [flatten],
+    } [],
     /// Resize the terminal (the program gets SIGWINCH)
-    #[command(after_help = "Example: bmux drive resize 40x12")]
     Resize {
         /// COLSxROWS
-        size: String,
-        #[command(flatten)]
-        wait: ActionWait,
-    },
+        size: String [],
+        wait: ActionWait [flatten],
+    } [.after_help("Example: bmux drive resize 40x12")],
     /// Show the current screen without acting (--history: output that scrolled off)
-    #[command(after_help = "Example: bmux drive look --history 300")]
     Look {
         /// Print the last N lines of output instead, including lines that
         /// scrolled off the screen (default 200)
-        #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "200")]
-        history: Option<usize>,
-    },
+        history: Option<usize> [.long().value_name("N").num_args(0, 1).default_missing_value("200")],
+    } [.after_help("Example: bmux drive look --history 300")],
     /// Wait for text to appear or disappear, the program to go idle, or exit
-    #[command(
-        after_help = "Example: bmux drive wait --text 'Build (finished|failed)' --timeout 120"
-    )]
     Wait {
         /// Regular expression that must appear on screen
-        #[arg(long, value_name = "REGEX", group = "condition")]
-        text: Option<String>,
+        text: Option<String> [.long().value_name("REGEX").group("condition")],
         /// Regular expression that must disappear from the screen
-        #[arg(long, value_name = "REGEX", group = "condition")]
-        gone: Option<String>,
+        gone: Option<String> [.long().value_name("REGEX").group("condition")],
         /// No output and no CPU use for the settle window
-        #[arg(long, group = "condition")]
-        idle: bool,
+        idle: bool [.long().group("condition")],
         /// The program exits
-        #[arg(long, group = "condition")]
-        exit: bool,
+        exit: bool [.long().group("condition")],
         /// The screen changes at all
-        #[arg(long, group = "condition")]
-        change: bool,
+        change: bool [.long().group("condition")],
         /// Seconds to wait (default 30)
-        #[arg(long, default_value_t = 30.0)]
-        timeout: f64,
-    },
+        timeout: f64 [.long().default_value("30")],
+    } [.after_help("Example: bmux drive wait --text 'Build (finished|failed)' --timeout 120")],
     /// Check the screen now; exits 1 when the check fails
-    #[command(after_help = "Example: bmux drive expect --styled 'Save' --style inverse")]
     Expect {
         /// Text that must be on screen
-        #[arg(long, group = "check")]
-        text: Option<String>,
+        text: Option<String> [.long().group("check")],
         /// Text that must not be on screen
-        #[arg(long, group = "check")]
-        no_text: Option<String>,
+        no_text: Option<String> [.long().group("check")],
         /// Cursor position: ROW COL
-        #[arg(long, num_args = 2, value_names = ["ROW", "COL"], group = "check")]
-        cursor: Option<Vec<u16>>,
+        cursor: Option<Vec<u16>> [.long().num_args(2, 2).value_names(["ROW", "COL"]).group("check")],
         /// The program is still running
-        #[arg(long, group = "check")]
-        running: bool,
+        running: bool [.long().group("check")],
         /// The program has exited
-        #[arg(long, group = "check")]
-        exited: bool,
+        exited: bool [.long().group("check")],
         /// The program exited with this code
-        #[arg(long, group = "check", value_name = "CODE")]
-        exit_code: Option<u32>,
+        exit_code: Option<u32> [.long().group("check").value_name("CODE")],
         /// Text that must be styled as --style says
-        #[arg(long, group = "check", requires = "style", value_name = "TEXT")]
-        styled: Option<String>,
+        styled: Option<String> [.long().group("check").requires("style").value_name("TEXT")],
         /// Style words, as reports print them: inverse, bold, fg=red, bg=#303030
-        #[arg(long, requires = "styled")]
-        style: Option<String>,
-    },
+        style: Option<String> [.long().requires("styled")],
+    } [.after_help("Example: bmux drive expect --styled 'Save' --style inverse")],
     /// Save a PNG screenshot of the terminal (read it if you can see images)
     Screenshot {
         /// Where to write it (default: a temporary file)
-        path: Option<PathBuf>,
-    },
+        path: Option<PathBuf> [],
+    } [],
     /// Check what the program did to the terminal: modes left on, flicker, bad UTF-8
-    Lint,
+    Lint [],
     /// Stop the program (if running) and the session; reports its exit and lint
     Stop {
         /// Seconds the program gets to exit after being signalled, before it is killed
-        #[arg(long, default_value_t = 2.0)]
-        grace: f64,
-    },
+        grace: f64 [.long().default_value("2")],
+    } [],
     /// List running sessions
-    List,
+    List [],
     /// Print the recorded script of this session (a replayable test)
     Script {
         /// Also write it to this file
-        #[arg(long, short)]
-        output: Option<PathBuf>,
-    },
+        output: Option<PathBuf> [.long().short()],
+    } [],
     /// Replay a script, optionally at several sizes; exits 1 if any run fails
-    #[command(after_help = "Example: bmux drive run tests/menu.drive --size 80x24,40x12,200x60")]
     Run {
-        file: PathBuf,
+        file: PathBuf [],
         /// Comma-separated sizes to replay at, overriding the script's
-        #[arg(long, value_delimiter = ',')]
-        size: Vec<String>,
-    },
+        size: Vec<String> [.long().value_delimiter(',')],
+    } [.after_help("Example: bmux drive run tests/menu.drive --size 80x24,40x12,200x60")],
     /// Mirror a session's screen live in your terminal, read-only (for a human)
-    Watch,
+    Watch [],
     /// Serve the drive tools over the Model Context Protocol on stdio
-    Mcp,
+    Mcp [],
     /// Print a guide for agents (suitable as a skill or AGENTS.md section)
-    Guide,
+    Guide [],
+}
 }
 
-#[derive(Debug, Clone, Args)]
+bmux_cli_args::args! {
+#[derive(Debug, Clone)]
 pub struct StartArgs {
     /// Session name (default: the program's name)
-    #[arg(long)]
-    pub name: Option<String>,
+    pub name: Option<String> [.long()],
     /// Terminal size as COLSxROWS
-    #[arg(long, default_value = "80x24")]
-    pub size: String,
+    pub size: String [.long().default_value("80x24")],
     /// Working directory (default: the current directory)
-    #[arg(long)]
-    pub cwd: Option<PathBuf>,
+    pub cwd: Option<PathBuf> [.long()],
     /// Extra environment variable KEY=VALUE (repeatable); the rest is inherited
-    #[arg(long = "env", value_name = "KEY=VALUE")]
-    pub env: Vec<String>,
+    pub env: Vec<String> [.long().value_name("KEY=VALUE")],
     /// Seconds to wait for the first screen to settle
-    #[arg(long, default_value_t = DEFAULT_START_TIMEOUT.as_secs_f64())]
-    pub timeout: f64,
+    pub timeout: f64 [.long().default_value(DEFAULT_START_TIMEOUT.as_secs_f64().to_string())],
     /// The program and its arguments, after --
-    #[arg(last = true, required = true, value_name = "PROGRAM")]
-    pub command: Vec<String>,
+    pub command: Vec<String> [.last(true).required(true).value_name("PROGRAM")],
+}
 }
 
 impl StartArgs {
@@ -315,11 +269,12 @@ impl StartArgs {
     }
 }
 
-#[derive(Debug, Clone, Args)]
+bmux_cli_args::args! {
+#[derive(Debug, Clone)]
 pub struct ActionWait {
     /// Seconds to wait for the program to settle (default 5)
-    #[arg(long, value_name = "SECS")]
-    pub timeout: Option<f64>,
+    pub timeout: Option<f64> [.long().value_name("SECS")],
+}
 }
 
 impl ActionWait {
@@ -356,15 +311,23 @@ pub fn parse_size(size: &str) -> Result<(u16, u16)> {
 
 /// Parse one script line (a command without `bmux drive`).
 pub fn parse_script_command(words: &[String]) -> Result<Command> {
-    #[derive(Parser)]
-    #[command(name = "", no_binary_name = true, disable_help_flag = true)]
+    bmux_cli_args::args! {
     struct Line {
-        #[command(subcommand)]
-        command: Command,
+        command: Command [subcommand],
+    }
+    }
+    impl Parser for Line {
+        fn command() -> bmux_cli_args::Command {
+            <Self as bmux_cli_args::Args>::augment_args(
+                bmux_cli_args::Command::new("")
+                    .no_binary_name(true)
+                    .disable_help_flag(true),
+            )
+        }
     }
     Line::try_parse_from(words)
         .map(|line| line.command)
-        .map_err(|error| bmux_error::err!("{}", error.render().to_string().trim()))
+        .map_err(|error| bmux_error::err!("{}", error.to_string().trim()))
 }
 
 /// Whether a command can appear in a script.
@@ -655,11 +618,45 @@ pub const fn guide() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory as _;
 
     #[test]
     fn cli_definition_is_consistent() {
-        DriveCli::command().debug_assert();
+        let clashes = DriveCli::command().declaration_clashes();
+        assert!(clashes.is_empty(), "{clashes:#?}");
+    }
+
+    #[test]
+    fn exclusive_checks_and_value_names_match_the_old_cli() {
+        let error =
+            DriveCli::try_parse_from(["bmux drive", "wait", "--idle", "--exit"]).unwrap_err();
+        assert_eq!(error.kind(), bmux_cli_args::ErrorKind::ArgumentConflict);
+        let cli = DriveCli::try_parse_from(["bmux drive", "expect", "--cursor", "3", "4"]).unwrap();
+        assert!(
+            matches!(cli.command, Command::Expect { cursor: Some(ref at), .. } if at == &[3, 4])
+        );
+        let help = DriveCli::command()
+            .render_help_at(&["expect"], false)
+            .unwrap();
+        assert!(help.contains("--cursor <ROW> <COL>"), "{help}");
+        let cli = DriveCli::try_parse_from(["bmux drive", "look", "--history"]).unwrap();
+        assert!(matches!(cli.command, Command::Look { history: Some(200) }));
+        let Command::Start(args) = DriveCli::try_parse_from(["bmux drive", "start", "--", "true"])
+            .unwrap()
+            .command
+        else {
+            panic!("not start");
+        };
+        assert!((args.timeout - DEFAULT_START_TIMEOUT.as_secs_f64()).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn script_lines_parse_without_a_program_name() {
+        let words = ["press", "Down", "Enter"].map(String::from);
+        assert!(matches!(
+            parse_script_command(&words).unwrap(),
+            Command::Press { .. }
+        ));
+        assert!(parse_script_command(&["bogus".to_owned()]).is_err());
     }
 
     #[test]

@@ -15,19 +15,13 @@ name = "bmux-share-relay"
 path = "src/main.rs"
 
 [dependencies]
+bmux_cli_args = { workspace = true }
 bmux_error = { workspace = true }
 bmux_plugin_runtime = { workspace = true, features = ["quic"] }
 bmux_ports_gateway = { workspace = true }
 bmux_ports_model = { workspace = true }
 bmux_ports_tls = { workspace = true }
 bmux_remote_transport = { workspace = true }
-clap = { workspace = true, features = [
-    "derive",
-    "std",
-    "help",
-    "usage",
-    "error-context",
-] }
 httparse = { workspace = true }
 rustls-pemfile = { workspace = true }
 # The Tokio backend: the gateway then speaks Tokio's I/O traits, which the
@@ -53,6 +47,7 @@ ignored = ["switchy_async"]
 [features]
 default = []
 fail-on-warnings = [
+    "bmux_cli_args/fail-on-warnings",
     "bmux_error/fail-on-warnings",
     "bmux_ports_gateway/fail-on-warnings",
     "bmux_ports_model/fail-on-warnings",

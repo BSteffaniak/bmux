@@ -10,7 +10,7 @@ use bterm_native_platform::{
     PlatformError, PlatformEvent, WindowApplication, WindowContext, WindowMetrics, WindowOptions,
 };
 use bterm_native_renderer::{NativeRenderer, RendererOptions};
-use clap::{Parser, Subcommand};
+use bmux_cli_args::Parser;
 use std::path::PathBuf;
 
 use crate::runtime_selection::RuntimeSelection;
@@ -104,80 +104,78 @@ fn default_managed_root() -> Result<PathBuf> {
     Ok(base.join("bterm/bmux"))
 }
 
+bmux_cli_args::args! {
 /// Explicit process intent. External roots are attach-only and never fall back.
-#[derive(Debug, Parser)]
-#[command(name = "bterm", version, about = "Native BMUX window")]
+#[derive(Debug)]
 pub struct Arguments {
     /// Attach only to this complete runtime root (config/runtime/data/state).
-    #[arg(long, conflicts_with_all = ["companion", "managed_root"])]
-    pub runtime_root: Option<PathBuf>,
+    pub runtime_root: Option<PathBuf> [.long().conflicts_with_all(["companion", "managed_root"])],
     /// Verified BMUX executable accompanied by bterm-bundle.json.
-    #[arg(long)]
-    pub companion: Option<PathBuf>,
+    pub companion: Option<PathBuf> [.long()],
     /// Complete persistent root for the managed companion.
-    #[arg(long)]
-    pub managed_root: Option<PathBuf>,
+    pub managed_root: Option<PathBuf> [.long()],
     /// Validated sandbox execution descriptor; never an implicit host fallback.
-    #[arg(long, conflicts_with_all = ["runtime_root", "managed_root", "companion"])]
-    pub execution_context: Option<PathBuf>,
+    pub execution_context: Option<PathBuf> [.long().conflicts_with_all(["runtime_root", "managed_root", "companion"])],
     /// Explicit named slot; attach only, never launch or replace its companion.
-    #[arg(long, requires = "slots_manifest", conflicts_with_all = ["runtime_root", "managed_root", "companion", "execution_context"])]
-    pub slot: Option<String>,
+    pub slot: Option<String> [.long().requires("slots_manifest").conflicts_with_all(["runtime_root", "managed_root", "companion", "execution_context"])],
     /// Explicit absolute slot manifest used only with --slot.
-    #[arg(long, requires = "slot")]
-    pub slots_manifest: Option<PathBuf>,
+    pub slots_manifest: Option<PathBuf> [.long().requires("slot")],
     /// Bterm configuration overlay (below all selected BMUX sources).
-    #[arg(long)]
-    pub config: Option<PathBuf>,
+    pub config: Option<PathBuf> [.long()],
     /// BMUX configuration overlay (highest BMUX file priority).
-    #[arg(long)]
-    pub bmux_config: Option<PathBuf>,
+    pub bmux_config: Option<PathBuf> [.long()],
     /// Do not discover the host BMUX configuration family.
-    #[arg(long)]
-    pub no_bmux_config: bool,
+    pub no_bmux_config: bool [.long()],
     /// Resolve scoped/project configuration for this target kind.
-    #[arg(long)]
-    pub config_scope: Option<String>,
+    pub config_scope: Option<String> [.long()],
     /// Select a composition profile using the existing BMUX resolver.
-    #[arg(long)]
-    pub config_profile: Option<String>,
-    #[command(subcommand)]
-    pub command: Option<ConfigurationCommand>,
+    pub config_profile: Option<String> [.long()],
+    pub command: Option<ConfigurationCommand> [subcommand],
     /// Select an active local Linux graphical login when display settings are absent.
-    #[arg(long)]
-    pub desktop_session: Option<String>,
+    pub desktop_session: Option<String> [.long()],
     /// Reuse local pane zoom preferences in this explicit presentation namespace.
     /// Not server identity or permission. Duplicate names share saved preferences,
     /// not live state. Without this option each window's pane zoom is ephemeral.
-    #[arg(long, value_parser = validate_view_binding)]
-    pub view_binding: Option<String>,
+    pub view_binding: Option<String> [.long().check(validate_view_binding)],
     /// Existing BMUX attachment target; omission uses BMUX's normal selection.
-    #[arg(long)]
-    pub session: Option<String>,
+    pub session: Option<String> [.long()],
+}
 }
 
-fn validate_view_binding(value: &str) -> std::result::Result<String, String> {
+impl Parser for Arguments {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(
+            bmux_cli_args::Command::new("bterm")
+                .version(env!("CARGO_PKG_VERSION"))
+                .about("Native BMUX window"),
+        )
+    }
+}
+
+fn validate_view_binding(value: &str) -> std::result::Result<(), bmux_cli_args::Rejection> {
     crate::pane_zoom::PaneViewBinding::new(value, "validation")
-        .map(|_| value.to_owned())
-        .map_err(|error| error.to_string())
+        .map(drop)
+        .map_err(|error| bmux_cli_args::Rejection::Reason(error.to_string()))
 }
 
-#[derive(Debug, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Debug)]
 pub enum ConfigurationCommand {
     /// Start or reuse the exact managed companion without opening a window.
-    #[command(hide = true)]
-    ManagedConnect,
+    ManagedConnect [.hide(true)],
     /// Read-only configuration inspection; never opens a companion or window.
     Config {
-        #[command(subcommand)]
-        command: ConfigurationAction,
-    },
+        command: ConfigurationAction [subcommand],
+    } [],
+}
 }
 
-#[derive(Debug, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Debug)]
 pub enum ConfigurationAction {
     /// Explain selected configuration sources, safe settings, and execution paths.
-    Explain,
+    Explain [],
+}
 }
 
 /// Existing BMUX attach integration, not a second resource manager. Implementors

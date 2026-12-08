@@ -17,57 +17,51 @@
 use bmux_remote_transport::relay::RelayPolicy;
 use bmux_remote_transport::transport::share::PublicBase;
 use bmux_share_relay::{Config, start};
-use clap::Parser;
+use bmux_cli_args::Parser;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-#[derive(Parser)]
-#[command(
-    name = "bmux-share-relay",
-    version,
-    about = "A relay for bmux share links"
-)]
+bmux_cli_args::args! {
 struct Cli {
     /// The links' domain: a share is https://<slug>.<domain>/.
-    #[arg(long)]
-    domain: String,
+    domain: String [.long()],
     /// Where the public front listens.
-    #[arg(long, default_value = "0.0.0.0:8080")]
-    http: SocketAddr,
+    http: SocketAddr [.long().default_value("0.0.0.0:8080")],
     /// Where machines dial the relay (QUIC over UDP): an address, or a
     /// host name and port (on Fly, `fly-global-services:4433`).
-    #[arg(long, default_value = "0.0.0.0:4433")]
-    quic: String,
+    quic: String [.long().default_value("0.0.0.0:4433")],
     /// `host:port` machines dial (default: the domain and the QUIC port).
-    #[arg(long)]
-    advertise: Option<String>,
+    advertise: Option<String> [.long()],
     /// The links' scheme: https, or http for a relay without TLS anywhere.
-    #[arg(long, default_value = "https")]
-    public_scheme: String,
+    public_scheme: String [.long().default_value("https")],
     /// The links' port (default: the scheme's).
-    #[arg(long)]
-    public_port: Option<u16>,
+    public_port: Option<u16> [.long()],
     /// Where the relay keeps its endpoint key.
-    #[arg(long, default_value = "bmux-share-relay.key")]
-    key_file: PathBuf,
+    key_file: PathBuf [.long().default_value("bmux-share-relay.key")],
     /// A certificate chain (PEM) for *.<domain>: serve HTTPS directly.
-    #[arg(long, requires = "tls_key")]
-    tls_cert: Option<PathBuf>,
+    tls_cert: Option<PathBuf> [.long().requires("tls_key")],
     /// The certificate's private key (PEM).
-    #[arg(long, requires = "tls_cert")]
-    tls_key: Option<PathBuf>,
+    tls_key: Option<PathBuf> [.long().requires("tls_cert")],
     /// Where to report abuse, shown on the relay's pages.
-    #[arg(long)]
-    contact: Option<String>,
+    contact: Option<String> [.long()],
     /// A file of blocked machines' endpoint keys, one per line.
-    #[arg(long)]
-    blocked: Option<PathBuf>,
+    blocked: Option<PathBuf> [.long()],
     /// iroh relays machines may reach the relay through when their UDP
     /// doesn't: `auto` (iroh's public relays, then bmux's), `n0` (iroh's
     /// public relays), `bmux`, `none`, or relay URLs.
-    #[arg(long, value_delimiter = ',', default_value = "auto")]
-    iroh_relays: Vec<String>,
+    iroh_relays: Vec<String> [.long().value_delimiter(',').default_value("auto")],
+}
+}
+
+impl Parser for Cli {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(
+            bmux_cli_args::Command::new("bmux-share-relay")
+                .version(env!("CARGO_PKG_VERSION"))
+                .about("A relay for bmux share links"),
+        )
+    }
 }
 
 fn main() -> ExitCode {

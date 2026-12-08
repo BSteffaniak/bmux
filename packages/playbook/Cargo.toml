@@ -17,6 +17,7 @@ bmux_attach_layout_protocol = { workspace = true, optional = true }
 bmux_attach_pipeline = { workspace = true, optional = true }
 bmux_attach_token_state = { workspace = true, optional = true }
 bmux_cell_geometry = { workspace = true, optional = true }
+bmux_cli_args = { workspace = true, optional = true }
 bmux_client = { workspace = true, optional = true }
 bmux_clients_plugin_api = { workspace = true, optional = true }
 bmux_config = { workspace = true, optional = true }
@@ -39,14 +40,6 @@ bmux_tabs_plugin_api = { workspace = true, optional = true }
 bmux_terminal = { workspace = true, optional = true }
 bmux_terminal_grid = { workspace = true, optional = true }
 bmux_toml = { workspace = true }
-clap = { workspace = true, optional = true, features = [
-    "derive",
-    "error-context",
-    "help",
-    "std",
-    "suggestions",
-    "usage",
-] }
 fontdb = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 switchy_async = { workspace = true, features = [
@@ -83,6 +76,7 @@ fail-on-warnings = [
     "bmux_attach_pipeline?/fail-on-warnings",
     "bmux_attach_token_state?/fail-on-warnings",
     "bmux_cell_geometry?/fail-on-warnings",
+    "bmux_cli_args?/fail-on-warnings",
     "bmux_client?/fail-on-warnings",
     "bmux_clients_plugin_api?/fail-on-warnings",
     "bmux_config?/fail-on-warnings",
@@ -108,7 +102,7 @@ runtime = [
     "dep:bmux_cell_geometry",
     "dep:bmux_fonts",
     "dep:bmux_raster",
-    "dep:clap",
+    "dep:bmux_cli_args",
     "dep:fontdb",
     "dep:bmux_unicode_segmentation",
     "dep:switchy_regex",

@@ -509,7 +509,6 @@ git_sshripped_ssh_identity = { version = "0.10.0", default-features = false }
 ab_glyph = { version = "0.2.32" }
 anyhow = { version = "1.0.104", default-features = false }
 chrono = { version = "0.4.45", default-features = false }
-clap = { version = "4.6.9", default-features = false }
 flate2 = { version = "1", default-features = false, features = [
     "rust_backend",
 ] }

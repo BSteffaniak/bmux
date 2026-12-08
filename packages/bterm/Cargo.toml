@@ -29,13 +29,7 @@ bmux_toml = { workspace = true }
 bmux_tui = { workspace = true }
 bterm_native_platform = { workspace = true, features = ["renderer-adapter"] }
 bterm_native_renderer = { workspace = true }
-clap = { workspace = true, features = [
-    "derive",
-    "std",
-    "help",
-    "usage",
-    "error-context",
-] }
+bmux_cli_args = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 switchy_async = { workspace = true, features = [

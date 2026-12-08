@@ -4756,12 +4756,12 @@ name = "bmux_bench_cli"
 version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_bench",
+ "bmux_cli_args",
  "bmux_replay_marker",
  "bmux_terminal",
  "bmux_test_support",
  "bmux_tui",
  "bmux_tui_components",
- "clap",
  "libc",
  "serde_json",
 ]
@@ -5235,6 +5235,7 @@ dependencies = [
 name = "bmux_connections_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_cli_args",
  "bmux_client",
  "bmux_config",
  "bmux_connections_admin",
@@ -5250,7 +5251,6 @@ dependencies = [
  "bmux_remote_transport",
  "bmux_test_support",
  "bmux_toml",
- "clap",
  "libc",
  "qrcode",
  "serde",
@@ -5931,6 +5931,7 @@ dependencies = [
 name = "bmux_performance_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_cli_args",
  "bmux_pane_runtime_plugin_api",
  "bmux_pane_runtime_state",
  "bmux_performance_plugin_api",
@@ -5940,7 +5941,6 @@ dependencies = [
  "bmux_plugin_sdk",
  "bmux_session_models",
  "bmux_test_support",
- "clap",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -6015,6 +6015,7 @@ dependencies = [
  "bmux_attach_pipeline",
  "bmux_attach_token_state",
  "bmux_cell_geometry",
+ "bmux_cli_args",
  "bmux_client",
  "bmux_clients_plugin_api",
  "bmux_config",
@@ -6039,7 +6040,6 @@ dependencies = [
  "bmux_terminal_grid",
  "bmux_toml",
  "bmux_unicode_segmentation",
- "clap",
  "fontdb",
  "libc",
  "serde",
@@ -6056,13 +6056,13 @@ dependencies = [
 name = "bmux_playbook_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_cli_args",
  "bmux_error",
  "bmux_playbook",
  "bmux_playbook_plugin_api",
  "bmux_plugin",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
- "clap",
  "serde",
  "serde_json",
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -6112,13 +6112,13 @@ dependencies = [
 name = "bmux_plugin_cli_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_cli_args",
  "bmux_config",
  "bmux_error",
  "bmux_plugin",
  "bmux_plugin_schema",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
- "clap",
  "moosicbox_log_watch",
  "serde",
  "serde_json",
@@ -6215,12 +6215,12 @@ dependencies = [
 name = "bmux_ports_cli"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_cli_args",
  "bmux_ports_discovery",
  "bmux_ports_gateway",
  "bmux_ports_model",
  "bmux_ports_tls",
  "bmux_test_support",
- "clap",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
 ]
 
@@ -6488,11 +6488,11 @@ dependencies = [
 name = "bmux_pty_conformance"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_cli_args",
  "bmux_pty",
  "bmux_terminal_grid",
  "bmux_terminal_protocol",
  "bmux_toml",
- "clap",
  "serde",
  "switchy_digest",
 ]
@@ -6770,13 +6770,13 @@ dependencies = [
 name = "bmux_share_relay"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_cli_args",
  "bmux_error",
  "bmux_plugin_runtime",
  "bmux_ports_gateway",
  "bmux_ports_model",
  "bmux_ports_tls",
  "bmux_remote_transport",
- "clap",
  "httparse",
  "rustls-pemfile",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -6839,6 +6839,7 @@ dependencies = [
 name = "bmux_snapshot_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_cli_args",
  "bmux_contexts_plugin_api",
  "bmux_plugin",
  "bmux_plugin_schema_macros",
@@ -6850,7 +6851,6 @@ dependencies = [
  "bmux_toml",
  "bmux_workspaces_plugin",
  "bmux_workspaces_plugin_api",
- "clap",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -7399,6 +7399,7 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_attach_pipeline",
  "bmux_cli",
+ "bmux_cli_args",
  "bmux_client",
  "bmux_config",
  "bmux_error",
@@ -7413,7 +7414,6 @@ dependencies = [
  "bmux_tui",
  "bterm_native_platform",
  "bterm_native_renderer",
- "clap",
  "libc",
  "serde",
  "serde_json",
