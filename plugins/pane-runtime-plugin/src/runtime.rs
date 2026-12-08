@@ -221,6 +221,8 @@ pub(crate) struct PaneRuntimeHost {
     session_records: Arc<dyn crate::owner_state::SessionRecords>,
     /// Which context runs each session, kept from the contexts plugin.
     session_contexts: Arc<crate::owner_state::SessionContexts>,
+    /// Which clients the contexts plugin left with no input target.
+    cleared_selections: Arc<crate::owner_state::ClearedSelections>,
     /// This activation's managed-target scope, captured once at activation.
     managed_scope: Arc<managed_scope::ManagedScope>,
     /// This activation's managed idle/retirement admission authority.
@@ -279,6 +281,7 @@ impl PaneRuntimeHost {
             owners: None,
             session_records: Arc::new(crate::owner_state::NoRecords),
             session_contexts: Arc::default(),
+            cleared_selections: Arc::default(),
             managed_scope: Arc::default(),
             idle: managed_idle::IdleAuthority::default(),
             sessions: Arc::default(),
@@ -549,6 +552,12 @@ impl PaneRuntimeHost {
     /// Which context runs each session, as this activation keeps it.
     pub(crate) fn session_contexts(&self) -> Arc<crate::owner_state::SessionContexts> {
         Arc::clone(&self.session_contexts)
+    }
+
+    /// Which clients have no input target on purpose, as this activation
+    /// follows them.
+    pub(crate) fn cleared_selections(&self) -> Arc<crate::owner_state::ClearedSelections> {
+        Arc::clone(&self.cleared_selections)
     }
 
     /// The activation's host services, when it has them.

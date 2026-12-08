@@ -10,12 +10,18 @@
 //! floating panes) that cannot await the contexts plugin. It is seeded at
 //! activation and re-read from `contexts-bindings-v1.list-session-bindings`
 //! whenever `contexts-bindings-events-v1` says the bindings may have changed.
+//!
+//! [`ClearedSelections`] are the clients the contexts plugin left with no
+//! input target on purpose, which every keystroke checks: followed on its
+//! `contexts-cleared-selections-v1` state channel rather than asked.
 
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 
-use bmux_contexts_plugin_api::{contexts_bindings_events_v1, contexts_bindings_v1};
+use bmux_contexts_plugin_api::{
+    contexts_bindings_events_v1, contexts_bindings_v1, contexts_cleared_selections_v1,
+};
 use bmux_session_models::SessionId;
 use switchy_thread::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
@@ -214,9 +220,158 @@ pub(crate) fn follow_session_contexts(
     )
 }
 
+type ClearedSelectionsState =
+    switchy_async::sync::watch::Receiver<Arc<contexts_cleared_selections_v1::ClearedSelections>>;
+
+/// The clients whose selection the contexts plugin cleared, as it last
+/// published them: the publication itself, read in place. Nothing is cleared
+/// while the contexts plugin is not running.
+#[derive(Default)]
+pub(crate) struct ClearedSelections(RwLock<Option<ClearedSelectionsState>>);
+
+impl ClearedSelections {
+    /// Whether `client` was left with no input target on purpose.
+    pub(crate) fn cleared(&self, client: Uuid) -> bool {
+        let Ok(followed) = self.0.read() else {
+            return false;
+        };
+        followed.as_ref().is_some_and(|published| {
+            // A closed channel's publisher stopped: its clears went with it.
+            published.has_changed().is_ok() && published.borrow().client_ids.contains(&client)
+        })
+    }
+
+    fn follow(&self, published: Option<ClearedSelectionsState>) {
+        if let Ok(mut followed) = self.0.write() {
+            *followed = published;
+        }
+    }
+}
+
+/// Keep `cleared` current for this activation: follow the contexts plugin's
+/// cleared selections once it registers them, and again each time it
+/// registers them anew (a restarted or late-loaded contexts plugin).
+pub(crate) fn follow_cleared_selections(
+    tasks: &bmux_plugin_sdk::HostAsyncHandle,
+    bus: Arc<bmux_plugin::EventBus>,
+    cleared: Arc<ClearedSelections>,
+) -> Result<(), String> {
+    use contexts_cleared_selections_v1::ClearedSelections as Published;
+    tasks.spawn_background(
+        "pane-runtime-cleared-selections",
+        move |mut cancellation| async move {
+            let kind = contexts_cleared_selections_v1::STATE_KIND;
+            loop {
+                let (_, published) = switchy_async::select! {
+                    () = cancellation.cancelled() => return Ok(()),
+                    ready = bus.subscribe_state_when_registered::<Published>(&kind) => match ready {
+                        Ok(published) => published,
+                        // Deactivation closes the activation's bus view; that can
+                        // win the race with this task's cancellation.
+                        Err(bmux_plugin::EventBusError::Closed) => return Ok(()),
+                        Err(error) => return Err(error.to_string()),
+                    }
+                };
+                let mut owner = published.clone();
+                cleared.follow(Some(published));
+                // Readers see each publication in place; this waits only for
+                // the publisher to go.
+                loop {
+                    let changed = switchy_async::select! {
+                        () = cancellation.cancelled() => return Ok(()),
+                        changed = owner.changed() => changed,
+                    };
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+                cleared.follow(None);
+            }
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn eventually(condition: impl Fn() -> bool) {
+        for _ in 0..5000 {
+            if condition() {
+                return;
+            }
+            switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        panic!("condition never held");
+    }
+
+    fn publish(bus: &bmux_plugin::EventBus, clients: &[Uuid]) {
+        bus.publish_state(
+            &contexts_cleared_selections_v1::STATE_KIND,
+            contexts_cleared_selections_v1::ClearedSelections {
+                client_ids: clients.to_vec(),
+            },
+        )
+        .unwrap();
+    }
+
+    /// A contexts plugin activation: a view of `root` registering the
+    /// cleared selections, which go when it is dropped.
+    fn contexts_plugin(
+        root: &Arc<bmux_plugin::EventBus>,
+        clients: &[Uuid],
+    ) -> Arc<bmux_plugin::EventBus> {
+        let activation = bmux_plugin_runtime::InstanceScope::new(
+            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(Uuid::from_u128(9)),
+        )
+        .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+        .unwrap();
+        let view = root.scoped(activation);
+        drop(view.register_state_channel(
+            contexts_cleared_selections_v1::STATE_KIND,
+            contexts_cleared_selections_v1::ClearedSelections {
+                client_ids: clients.to_vec(),
+            },
+        ));
+        view
+    }
+
+    #[switchy_async::test]
+    async fn cleared_selections_follow_a_late_restarted_or_stopped_contexts_plugin() {
+        let client = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        let bus = Arc::new(bmux_plugin::EventBus::new());
+        let cleared = Arc::new(ClearedSelections::default());
+        let tasks = bmux_plugin_runtime::background::BackgroundTasks::new();
+        follow_cleared_selections(
+            &bmux_plugin_sdk::HostAsyncHandle::new(tasks.clone()),
+            Arc::clone(&bus),
+            Arc::clone(&cleared),
+        )
+        .unwrap();
+        // Nothing is cleared before the contexts plugin loads.
+        assert!(!cleared.cleared(client));
+
+        // A late contexts plugin is followed from its current publication.
+        let contexts = contexts_plugin(&bus, &[client]);
+        eventually(|| cleared.cleared(client)).await;
+        // Each publication is read in place, with no wait for the follower.
+        publish(&contexts, &[other]);
+        assert!(!cleared.cleared(client) && cleared.cleared(other));
+        publish(&contexts, &[]);
+        assert!(!cleared.cleared(other));
+
+        // A stopped one takes its clears with it at once.
+        publish(&contexts, &[client]);
+        drop(contexts);
+        assert!(!cleared.cleared(client));
+
+        // A restarted one is followed again.
+        let contexts = contexts_plugin(&bus, &[other]);
+        eventually(|| cleared.cleared(other)).await;
+        publish(&contexts, &[client]);
+        assert!(cleared.cleared(client) && !cleared.cleared(other));
+    }
 
     #[test]
     fn a_session_reads_its_lowest_bound_context() {

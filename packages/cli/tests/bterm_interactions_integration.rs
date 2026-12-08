@@ -263,3 +263,65 @@ async fn checked_capture_input_and_cross_client_denials_survive_streaming_upgrad
     drop((owner, stranger));
     server.finish();
 }
+
+/// What one `pane-direct-input` keystroke costs its caller, from request to
+/// acknowledgement, against a real daemon with every bundled plugin.
+#[switchy_async::test]
+#[ignore = "opt-in real-daemon pane-direct-input round-trip benchmark"]
+async fn pane_direct_input_round_trip_benchmark() {
+    const WARMUP: usize = 200;
+    const SAMPLES: usize = 2000;
+    let mut server = support::ServerEnv::new("direct-input-latency");
+    server.write_config("[general]\ndefault_shell = '/bin/cat'\n");
+    server.start();
+    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let mut owner = connect(&endpoint).await;
+    let session = panes::new_session_with_runtime(&mut owner, Some("direct-input-latency".into()))
+        .await
+        .unwrap()
+        .unwrap()
+        .session_id;
+    let grant = attach::attach_session(
+        &mut owner,
+        SessionSelector {
+            id: Some(session),
+            name: None,
+        },
+        true,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    attach::attach_open(&mut owner, session, grant.token)
+        .await
+        .unwrap()
+        .unwrap();
+    let pane = pane_state::list_panes(&mut owner, Some(session))
+        .await
+        .unwrap()
+        .unwrap()
+        .panes[0]
+        .id;
+    let mut samples = Vec::with_capacity(SAMPLES);
+    for index in 0..WARMUP + SAMPLES {
+        // A line at a time, so the program reads what it is sent.
+        let key = if index % 64 == 63 { b"\n" } else { b"x" };
+        let started = std::time::Instant::now();
+        panes::pane_direct_input(&mut owner, session, pane, key.to_vec())
+            .await
+            .unwrap()
+            .unwrap();
+        if index >= WARMUP {
+            samples.push(started.elapsed().as_nanos());
+        }
+    }
+    samples.sort_unstable();
+    println!(
+        "pane_direct_input_round_trip samples={SAMPLES} p50_ns={} p95_ns={} p99_ns={}",
+        samples[SAMPLES / 2],
+        samples[SAMPLES * 95 / 100],
+        samples[SAMPLES * 99 / 100],
+    );
+    drop(owner);
+    server.finish();
+}

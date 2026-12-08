@@ -340,6 +340,17 @@ impl ContextState {
         self.selected_by_client.remove(&client_id).is_some()
     }
 
+    /// Every client whose selection is cleared (see
+    /// [`ContextState::selection_cleared`]), in id order.
+    #[must_use]
+    pub fn cleared_selections(&self) -> Vec<Uuid> {
+        self.cleared_clients
+            .iter()
+            .filter(|client| !self.selected_by_client.contains_key(client))
+            .map(|client| client.0)
+            .collect()
+    }
+
     /// Whether the client's selection was explicitly cleared and nothing
     /// has selected a context for it since.
     #[must_use]

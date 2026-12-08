@@ -28,6 +28,7 @@ use bmux_context_state::{
     ContextStateWriter, ContextSummary as PrimitiveContextSummary, RuntimeContext,
 };
 use bmux_contexts_plugin_api::contexts_bindings_events_v1::{self, BindingsEvent};
+use bmux_contexts_plugin_api::contexts_cleared_selections_v1::{self, ClearedSelections};
 use bmux_contexts_plugin_api::contexts_commands::{
     self, CloseContextError, ContextAck, CreateContextError, RenameContextError,
     SelectContextError, SetContextAttributesError,
@@ -235,10 +236,13 @@ impl ContextStateWriter for ContextStateAdapter {
 
     fn disconnect_client(&self, client_id: ClientId) {
         self.with_write(|state| state.disconnect_client(client_id), ());
+        self.events.publish_cleared_selections();
     }
 
     fn clear_selection_for_client(&self, client_id: ClientId) -> bool {
-        self.with_write(|state| state.clear_selection(client_id), false)
+        let had_selection = self.with_write(|state| state.clear_selection(client_id), false);
+        self.events.publish_cleared_selections();
+        had_selection
     }
 
     fn remove_context_by_id(
@@ -391,11 +395,48 @@ fn primitive_selector(selector: &StateContextSelector) -> Option<PrimitiveContex
 struct ContextEvents {
     bus: Option<Arc<EventBus>>,
     state: Option<Arc<RwLock<ContextState>>>,
+    /// The cleared selections last published, held while publishing so
+    /// publications never overtake one another.
+    cleared_published: Arc<std::sync::Mutex<Vec<Uuid>>>,
 }
 
 impl ContextEvents {
-    const fn new(bus: Option<Arc<EventBus>>, state: Option<Arc<RwLock<ContextState>>>) -> Self {
-        Self { bus, state }
+    fn new(bus: Option<Arc<EventBus>>, state: Option<Arc<RwLock<ContextState>>>) -> Self {
+        Self {
+            bus,
+            state,
+            cleared_published: Arc::default(),
+        }
+    }
+
+    /// Publish the cleared selections on `contexts-cleared-selections-v1`
+    /// when they differ from the last publication. Every change of
+    /// selection is announced or follows one of the explicit calls, which
+    /// all come after the state lock is released.
+    fn publish_cleared_selections(&self) {
+        let (Some(bus), Some(state)) = (&self.bus, &self.state) else {
+            return;
+        };
+        let Ok(mut published) = self.cleared_published.lock() else {
+            return;
+        };
+        let Ok(cleared) = state.read().map(|state| state.cleared_selections()) else {
+            return;
+        };
+        if *published == cleared {
+            return;
+        }
+        if bus
+            .publish_state(
+                &contexts_cleared_selections_v1::STATE_KIND,
+                ClearedSelections {
+                    client_ids: cleared.clone(),
+                },
+            )
+            .is_ok()
+        {
+            *published = cleared;
+        }
     }
 
     fn emit(&self, event: ContextEvent) {
@@ -411,6 +452,7 @@ impl ContextEvents {
         if rebinds {
             self.bindings_changed();
         }
+        self.publish_cleared_selections();
     }
 
     /// Say the session bindings may have changed (see
@@ -423,12 +465,14 @@ impl ContextEvents {
                 BindingsEvent::Changed,
             );
         }
+        self.publish_cleared_selections();
     }
 
     fn emit_selection(&self, event: ClientSelectionEvent) {
         if let Some(bus) = &self.bus {
             let _ = bus.emit(&contexts_selection_events::EVENT_KIND, event);
         }
+        self.publish_cleared_selections();
     }
 
     /// Retrieve the plugin-owned `ContextState` handle.
@@ -457,7 +501,7 @@ impl ContextsPlugin {
     /// An instance over explicit context state, for hosts and tests that
     /// compose the plugin directly rather than through activation.
     #[must_use]
-    pub const fn with_state(state: Arc<RwLock<ContextState>>) -> Self {
+    pub fn with_state(state: Arc<RwLock<ContextState>>) -> Self {
         Self {
             events: RwLock::new(ContextEvents::new(None, Some(state))),
             snapshot: bmux_snapshot_runtime::OwnParticipants::new(),
@@ -614,6 +658,13 @@ impl ContextsPlugin {
             bus.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
             bus.register_channel::<ClientSelectionEvent>(contexts_selection_events::EVENT_KIND);
             bus.register_channel::<BindingsEvent>(contexts_bindings_events_v1::EVENT_KIND);
+            // Nothing is cleared yet; restoring clears nothing either.
+            bus.register_state_channel::<ClearedSelections>(
+                contexts_cleared_selections_v1::STATE_KIND,
+                ClearedSelections {
+                    client_ids: Vec::new(),
+                },
+            );
         }
         Ok(())
     }
@@ -2950,6 +3001,61 @@ mod tests {
         let snapshot = handle.snapshot();
         handle.restore_snapshot(snapshot);
         assert!(!handle.selection_cleared_for_client(cleared));
+    }
+
+    #[test]
+    fn cleared_selections_are_published_as_they_change() {
+        let cleared = ClientId::new();
+        let other = ClientId::new();
+        let state_handle = Arc::new(RwLock::new(ContextState::default()));
+        let bus = Arc::new(EventBus::new());
+        bus.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
+        bus.register_channel::<ClientSelectionEvent>(contexts_selection_events::EVENT_KIND);
+        bus.register_channel::<BindingsEvent>(contexts_bindings_events_v1::EVENT_KIND);
+        bus.register_state_channel::<ClearedSelections>(
+            contexts_cleared_selections_v1::STATE_KIND,
+            ClearedSelections {
+                client_ids: Vec::new(),
+            },
+        );
+        let (_, published) = bus
+            .subscribe_state::<ClearedSelections>(&contexts_cleared_selections_v1::STATE_KIND)
+            .unwrap();
+        let events = ContextEvents::new(Some(Arc::clone(&bus)), Some(Arc::clone(&state_handle)));
+        let handle = ContextStateAdapter {
+            inner: Arc::clone(&state_handle),
+            events: events.clone(),
+        };
+        let current = || published.borrow().client_ids.clone();
+        let context = handle.create(cleared, None, BTreeMap::new());
+        handle.create(other, None, BTreeMap::new());
+        assert_eq!(current(), Vec::<Uuid>::new());
+
+        assert_eq!(clear_selection_for_client(&events, cleared), Ok(true));
+        assert_eq!(current(), vec![cleared.0]);
+        assert!(handle.clear_selection_for_client(other));
+        let mut both = vec![cleared.0, other.0];
+        both.sort_unstable();
+        assert_eq!(current(), both);
+
+        // A selection ends a clear; so does disconnecting.
+        state_handle
+            .write()
+            .unwrap()
+            .select_for_client(cleared, &PrimitiveContextSelector::ById(context.id))
+            .unwrap();
+        events.emit(ContextEvent::Selected {
+            context_id: context.id,
+        });
+        assert_eq!(current(), vec![other.0]);
+        handle.disconnect_client(other);
+        assert_eq!(current(), Vec::<Uuid>::new());
+
+        // Restoring a snapshot starts with no clears.
+        assert_eq!(clear_selection_for_client(&events, cleared), Ok(true));
+        assert_eq!(current(), vec![cleared.0]);
+        handle.restore_snapshot(handle.snapshot());
+        assert_eq!(current(), Vec::<Uuid>::new());
     }
 
     #[test]

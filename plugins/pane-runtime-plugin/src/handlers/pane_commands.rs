@@ -1751,19 +1751,9 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         data: Vec<u8>,
     ) -> Answer<PaneAck> {
         // A client left with no input target on purpose writes nowhere.
-        let cleared = match cx.caller_client_id() {
-            Some(client) => {
-                let owners = match super::owners::owners(&self.host()) {
-                    Ok(owners) => owners,
-                    Err(error) => return Ok(Err(failed_command(format!("{error:?}")))),
-                };
-                match super::owners::selection_cleared(&owners, ClientId(client)).await {
-                    Ok(cleared) => cleared,
-                    Err(error) => return Ok(Err(failed_command(format!("{error:?}")))),
-                }
-            }
-            None => false,
-        };
+        let cleared = cx
+            .caller_client_id()
+            .is_some_and(|client| self.host().cleared_selections().cleared(client));
         settled(self, cx, move |host, ctx| {
             pane_direct_input(
                 host,

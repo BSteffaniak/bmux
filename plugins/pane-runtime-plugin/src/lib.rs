@@ -398,15 +398,20 @@ impl PaneRuntimePlugin {
             .with_ports(&context.capabilities)
             .with_owners(context.host_service_port.clone());
         let host = &self.host();
-        // Keep the session bindings synchronous code reads current.
-        if let (Some(tasks), Some(bus), Some(owners)) = (tasks, host.events(), host.owners()) {
-            owner_state::follow_session_contexts(
-                &tasks,
-                bus.clone(),
-                owners.clone(),
-                host.session_contexts(),
-            )
-            .map_err(PluginCommandError::failed)?;
+        // Keep the session bindings synchronous code reads, and the cleared
+        // selections each keystroke checks, current.
+        if let (Some(tasks), Some(bus)) = (tasks, host.events()) {
+            owner_state::follow_cleared_selections(&tasks, bus.clone(), host.cleared_selections())
+                .map_err(PluginCommandError::failed)?;
+            if let Some(owners) = host.owners() {
+                owner_state::follow_session_contexts(
+                    &tasks,
+                    bus.clone(),
+                    owners.clone(),
+                    host.session_contexts(),
+                )
+                .map_err(PluginCommandError::failed)?;
+            }
         }
         // Tell the snapshot plugin when saved pane state changes.
         if let Some(services) = context.host_service_port.clone() {

@@ -67,6 +67,7 @@ switchy_uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 bmux_bench          = { workspace = true }
+bmux_plugin_runtime = { workspace = true }
 bmux_test_support   = { workspace = true }
 switchy_async_cargo = { workspace = true }
 

@@ -94,6 +94,7 @@ plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-client-selection-
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-selection-record-v1 262bdfddb63f71bf4df7e3c72d70e339220667c146f9a2cbe21c0199f723a13a
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-bindings-v1 ef856236b9bdaf6ad8dad57b20570a367162027762207e931fcc3994c7f5617d
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-selection-state-v1 b2793baf679e45a9d04dea19281972829ceefd37d76ad2e0a4ed5b69643cb746
+plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-cleared-selections-v1/v1 7c4593c456cc34f9c21d5d74197f7da33e440d073b50be6394a314b4e8ca88de
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-session-removal-v1 6c23423e4c4510d54d0b21b1ce13e1f2e447af9926ac64d7dfc03c9db93abb06
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-activation-v1 b46f9cb352020d1b62f9b41f06fd60af8bb4e24cb4bd73eed288fcb0070c1ee5
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-events 64e5f99f72d36c813a1f3968ef0f9c547ccaf53b50a689e7a4ed6357e8883c4e

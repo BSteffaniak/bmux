@@ -1068,14 +1068,10 @@ async fn input_target(
     ctx: &NativeServiceContext,
 ) -> Result<InputTarget, AttachCommandError> {
     let client = caller_client_id(ctx)?;
-    let owners = owners::owners(host)?;
-    let (selection, cleared) = switchy_async::join!(
-        owners::caller_selection(ctx),
-        owners::selection_cleared(&owners, client)
-    );
+    let selection = owners::caller_selection(ctx).await?;
     Ok(InputTarget {
-        selected: selection?.session_id.map(SessionId),
-        cleared: cleared?,
+        selected: selection.session_id.map(SessionId),
+        cleared: host.cleared_selections().cleared(client.0),
     })
 }
 

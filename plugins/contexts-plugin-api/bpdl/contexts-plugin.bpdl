@@ -213,6 +213,20 @@ interface contexts-selection-state-v1 {
     query selection-cleared(client-id: uuid) -> bool;
 }
 
+// Every client `contexts-selection-state-v1.selection-cleared` answers true
+// for, as retained state: a reader that checks on every keystroke keeps its
+// own copy instead of asking each time. Republished whenever the set
+// changes; empty while no client's selection is cleared, and when the
+// contexts plugin is not running.
+@interface-version(1)
+interface contexts-cleared-selections-v1 {
+    record cleared-selections {
+        client-ids: list<uuid>,
+    }
+
+    @state events cleared-selections;
+}
+
 // The contexts of a session that ended go with it. Each is announced
 // `closed` on `contexts-events`.
 @capability(CONTEXTS_WRITE)
@@ -298,6 +312,7 @@ world contexts {
     provide contexts-events capability bmux.contexts.read;
     provide contexts-selection-events capability bmux.contexts.read;
     provide contexts-bindings-events-v1 capability bmux.contexts.read;
+    provide contexts-cleared-selections-v1 capability bmux.contexts.read;
     provide contexts-spawn-v1;
     require capability bmux.clients.read;
     require capability bmux.sessions.write;
