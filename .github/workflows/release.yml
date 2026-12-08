@@ -294,7 +294,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y dpkg-dev apt-utils gnupg createrepo-c
+          sudo apt-get install -y dpkg-dev apt-utils gnupg createrepo-c qrencode
 
       - name: Import repository signing key
         if: ${{ env.GPG_PRIVATE_KEY != '' && env.GPG_KEY_ID != '' }}
@@ -362,6 +362,14 @@ jobs:
           prerelease: ${{ needs.release-metadata.outputs.prerelease == 'true' }}
           files: |
             release-files/*
+
+      # A QR code at the top of the release notes that downloads the APK on a phone.
+      - name: Add the install QR code
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-metadata.outputs.tag }}
+        run: scripts/android-release-qr.sh "$TAG"
 
       - name: Upload artifacts and repos to R2
         env:

@@ -135,6 +135,8 @@ CI builds the same signed APK. Every push to master uploads it as the
 `bmux-android-master` artifact of the Android workflow, and every release
 (stable `v*` tags, and nightly prereleases) attaches
 `bmux-android-<version>-arm64-v8a.apk` to the GitHub release.
+`scripts/android-release-qr.sh` then puts an "Install on Android" QR code at the
+top of the release notes: scanning it on a phone downloads that APK.
 
 To drive the phone from this machine as the emulator is driven, turn on
 Developer options > Wireless debugging on it and:
