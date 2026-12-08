@@ -22,6 +22,11 @@ pub struct RemoteSettings {
     /// Extra addresses the host advertises in pairing links (for example a port forward).
     pub external_addrs: Vec<std::net::SocketAddr>,
     pub auto_start: bool,
+    /// Links (`switchy_connect`): a connection to a host over every route
+    /// the relay policy homes (see `RelayPolicy::homes`), moving between
+    /// them without breaking session streams. Off, this side dials and
+    /// serves only the plain ALPNs, as bmux did before links.
+    pub links: bool,
 }
 
 impl Default for RemoteSettings {
@@ -33,6 +38,7 @@ impl Default for RemoteSettings {
             bind_addr: None,
             external_addrs: Vec::new(),
             auto_start: false,
+            links: true,
         }
     }
 }
@@ -52,7 +58,7 @@ impl RemoteSettings {
             .and_then(|value| value.get("remote"))
             .and_then(|remote| remote.get("relay"))
             && relay.get("mode").and_then(bmux_toml::Value::as_str) != Some("custom")
-            && relay.get("urls").is_some()
+            && (relay.get("urls").is_some() || relay.get("standby").is_some())
         {
             bail!("relay URLs require custom mode");
         }
@@ -81,12 +87,18 @@ impl RemoteSettings {
         if !(1..=60_000).contains(&remote.startup_wait_ms) {
             bail!("remote.startup_wait_ms must be in 1..=60000");
         }
-        if let RelayPolicy::Custom { urls } = &remote.relay {
+        if let RelayPolicy::Custom { urls, standby } = &remote.relay {
             if urls.is_empty() || urls.len() > 16 {
                 bail!("custom relay policy requires 1..=16 URLs");
             }
+            if standby.len() > 16 {
+                bail!("custom relay policy takes at most 16 standby URLs");
+            }
             let mut unique = std::collections::BTreeSet::new();
-            for text in urls {
+            // Standby relays home a second endpoint of the same key, so they
+            // must differ from the primary's (one connection per endpoint id
+            // per relay).
+            for text in urls.iter().chain(standby) {
                 let url: url::Url = text
                     .parse()
                     .map_err(|_| bmux_error::err!("invalid custom relay URL"))?;
@@ -101,7 +113,7 @@ impl RemoteSettings {
                     || !unique.insert(url.to_string())
                 {
                     bail!(
-                        "custom relay URLs must be unique HTTPS origins without credentials (plain HTTP only for loopback IP literals)"
+                        "custom relay URLs (and standby URLs, which must differ from them) must be unique HTTPS origins without credentials (plain HTTP only for loopback IP literals)"
                     );
                 }
                 text.parse::<bmux_plugin_sdk::rt::quic::RelayUrl>()
@@ -144,6 +156,12 @@ mod tests {
             assert!(load(&format!("[remote.relay]\nmode = '{mode}'")).is_ok());
         }
         assert!(load("[remote.relay]\nmode = 'custom'\nurls = ['https://relay.example']").is_ok());
+        assert!(
+            load("[remote.relay]\nmode = 'custom'\nurls = ['https://a.example']\nstandby = ['https://b.example']")
+                .is_ok()
+        );
+        assert!(defaults.links, "links are on unless turned off");
+        assert!(!load("[remote]\nlinks = false").unwrap().links);
         assert_eq!(
             load("[remote]\nexternal_addrs = ['192.0.2.1:4433']")
                 .unwrap()
@@ -235,6 +253,8 @@ mod tests {
             "[remote.relay]\nmode = 'bogus'",
             "[remote.relay]\nmode = 'custom'\nurls = []",
             "[remote.relay]\nmode = 'disabled'\nurls = ['https://relay.example']",
+            "[remote.relay]\nmode = 'auto'\nstandby = ['https://relay.example']",
+            "[remote.relay]\nmode = 'custom'\nurls = ['https://a.example']\nstandby = ['https://a.example']",
         ] {
             assert!(load(text).is_err(), "accepted {text}");
         }

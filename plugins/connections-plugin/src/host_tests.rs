@@ -453,6 +453,7 @@ async fn links_carry_external_addresses_and_the_configured_relay() {
                 external_addrs: vec![external],
                 relay: RelayPolicy::Custom {
                     urls: vec!["http://127.0.0.1:9/".into()],
+                    standby: Vec::new(),
                 },
                 ..settings()
             },

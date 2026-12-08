@@ -14,10 +14,10 @@
 //! Point `*.<domain>` (DNS) at the relay, and open the QUIC port (UDP) and
 //! the HTTP(S) port (TCP).
 
+use bmux_cli_args::Parser;
 use bmux_remote_transport::relay::RelayPolicy;
 use bmux_remote_transport::transport::share::PublicBase;
 use bmux_share_relay::{Config, start};
-use bmux_cli_args::Parser;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -89,6 +89,7 @@ fn main() -> ExitCode {
         }
         urls => RelayPolicy::Custom {
             urls: urls.to_vec(),
+            standby: Vec::new(),
         },
     };
     let default_port = if cli.public_scheme == "https" {

@@ -24,8 +24,35 @@ pub enum RelayPolicy {
     Bmux,
     /// Direct paths only: no relays, no address lookup.
     Disabled,
-    /// Only these relays, without address lookup.
-    Custom { urls: Vec<String> },
+    /// Only these relays, without address lookup. `standby` relays, when
+    /// given, home a second endpoint of the same key, as bmux's relays do
+    /// under [`Self::Auto`] (see [`Self::homes`]); they must not be among
+    /// `urls`.
+    Custom {
+        urls: Vec<String>,
+        #[serde(default)]
+        standby: Vec<String>,
+    },
+}
+
+/// One place an endpoint is homed: the relays it keeps a connection to,
+/// and whether it publishes and looks up addresses by id.
+///
+/// A host binds one endpoint per home, all with the host key, and a
+/// connecting process one per home with its own key: a link
+/// (`transport::link`) to the host has a route through each, and moves
+/// between them when one fails or is throttled. Homes never share a relay,
+/// since a relay serves one connection per endpoint id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Home {
+    /// `n0`, `bmux`, `custom`, `standby` or `direct`: the route's backend
+    /// name in link reports.
+    pub name: &'static str,
+    /// The endpoint's relays.
+    pub relay: RelayMode,
+    /// Relay URLs a dial through this home may use as hints (its own fixed
+    /// relays; empty for n0's, which the endpoint finds itself).
+    pub hint_relays: Vec<String>,
 }
 
 impl RelayPolicy {
@@ -60,7 +87,7 @@ impl RelayPolicy {
     pub fn fixed_relays(&self) -> Vec<String> {
         match self {
             Self::Bmux => bmux_relays(),
-            Self::Custom { urls } => urls.clone(),
+            Self::Custom { urls, .. } => urls.clone(),
             Self::Auto | Self::N0 | Self::Disabled => Vec::new(),
         }
     }
@@ -78,7 +105,70 @@ impl RelayPolicy {
                 urls: bmux_relays(),
             },
             Self::Disabled => RelayMode::Disabled,
-            Self::Custom { urls } => RelayMode::Custom { urls: urls.clone() },
+            Self::Custom { urls, .. } => RelayMode::Custom { urls: urls.clone() },
+        }
+    }
+
+    /// Where endpoints under this policy are homed, the primary first.
+    ///
+    /// * `auto`: n0's relays and address lookup, then bmux's relays
+    ///   ([`BMUX_RELAYS`]) on an endpoint of their own, which publishes
+    ///   nothing (so it never replaces the primary's lookup record). The
+    ///   primary no longer falls back to bmux's relays itself: two
+    ///   endpoints of one key on one relay would displace each other.
+    /// * `n0`, `bmux`, `disabled`: one home, as [`Self::mode`].
+    /// * `custom`: its relays, then its `standby` relays when it has any.
+    #[must_use]
+    pub fn homes(&self) -> Vec<Home> {
+        match self {
+            Self::Auto => vec![
+                Home {
+                    name: "n0",
+                    relay: RelayMode::Default,
+                    hint_relays: Vec::new(),
+                },
+                Home {
+                    name: "bmux",
+                    relay: RelayMode::Custom {
+                        urls: bmux_relays(),
+                    },
+                    hint_relays: bmux_relays(),
+                },
+            ],
+            Self::N0 => vec![Home {
+                name: "n0",
+                relay: RelayMode::Default,
+                hint_relays: Vec::new(),
+            }],
+            Self::Bmux => vec![Home {
+                name: "bmux",
+                relay: RelayMode::Custom {
+                    urls: bmux_relays(),
+                },
+                hint_relays: bmux_relays(),
+            }],
+            Self::Disabled => vec![Home {
+                name: "direct",
+                relay: RelayMode::Disabled,
+                hint_relays: Vec::new(),
+            }],
+            Self::Custom { urls, standby } => {
+                let mut homes = vec![Home {
+                    name: "custom",
+                    relay: RelayMode::Custom { urls: urls.clone() },
+                    hint_relays: urls.clone(),
+                }];
+                if !standby.is_empty() {
+                    homes.push(Home {
+                        name: "standby",
+                        relay: RelayMode::Custom {
+                            urls: standby.clone(),
+                        },
+                        hint_relays: standby.clone(),
+                    });
+                }
+                homes
+            }
         }
     }
 }
@@ -119,6 +209,25 @@ mod tests {
     }
 
     #[test]
+    fn homes_never_share_a_relay_and_lead_with_the_primary() {
+        let names = |policy: &RelayPolicy| -> Vec<&'static str> {
+            policy.homes().iter().map(|home| home.name).collect()
+        };
+        assert_eq!(names(&RelayPolicy::Auto), ["n0", "bmux"]);
+        // The primary no longer falls back onto the standby's relays.
+        assert_eq!(RelayPolicy::Auto.homes()[0].relay, RelayMode::Default);
+        assert_eq!(names(&RelayPolicy::N0), ["n0"]);
+        assert_eq!(names(&RelayPolicy::Bmux), ["bmux"]);
+        assert_eq!(names(&RelayPolicy::Disabled), ["direct"]);
+        let custom = RelayPolicy::Custom {
+            urls: vec!["https://a.example".to_owned()],
+            standby: vec!["https://b.example".to_owned()],
+        };
+        assert_eq!(names(&custom), ["custom", "standby"]);
+        assert_eq!(custom.homes()[1].hint_relays, ["https://b.example"]);
+    }
+
+    #[test]
     fn policies_parse_by_name_and_default_still_means_n0() {
         assert_eq!(parse(r#"{"relay":{"mode":"auto"}}"#), RelayPolicy::Auto);
         assert_eq!(parse(r#"{"relay":{"mode":"default"}}"#), RelayPolicy::N0);
@@ -127,10 +236,21 @@ mod tests {
         assert_eq!(
             parse(r#"{"relay":{"mode":"custom","urls":["https://r.example"]}}"#),
             RelayPolicy::Custom {
-                urls: vec!["https://r.example".to_owned()]
+                urls: vec!["https://r.example".to_owned()],
+                standby: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse(
+                r#"{"relay":{"mode":"custom","urls":["https://a.example"],"standby":["https://b.example"]}}"#
+            ),
+            RelayPolicy::Custom {
+                urls: vec!["https://a.example".to_owned()],
+                standby: vec!["https://b.example".to_owned()],
             }
         );
         for name in ["auto", "n0", "bmux", "disabled"] {
+            assert_ne!(RelayPolicy::named(name).unwrap().homes().len(), 0);
             assert_eq!(RelayPolicy::named(name).unwrap().name(), name);
         }
         assert_eq!(RelayPolicy::named("default"), Some(RelayPolicy::N0));

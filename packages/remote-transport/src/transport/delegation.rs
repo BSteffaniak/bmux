@@ -127,19 +127,48 @@ pub async fn present(
     endpoint: &quic::PublicKey,
 ) -> Result<()> {
     let exchange = async {
-        let (mut send, mut recv) = connection.open_bi().await?;
-        let delegation = Delegation::sign(device, host, endpoint);
-        send.write_all(&delegation.encode()).await?;
-        send.finish()?;
-        // Read to the end, so the stream is fully closed and stops counting
-        // against the connection's stream limit.
-        let answer = recv.read_to_end(1).await?;
-        ensure!(answer == [ACCEPTED], "the host did not admit the session");
-        Ok(())
+        let (send, recv) = connection.open_bi().await?;
+        present_on(send, recv, device, host, endpoint).await
     };
     rt::time::timeout(ADMISSION_TIMEOUT, exchange)
         .await
         .context("the host did not admit the session in time")?
+}
+
+/// [`present`] on a stream the caller opened first on its connection (a
+/// link channel's, say, whose session is not a [`quic::Connection`]).
+/// The caller bounds how long it waits.
+///
+/// # Errors
+/// Fails when the stream fails or the host does not answer [`ACCEPTED`].
+pub async fn present_on<S, R>(
+    mut send: S,
+    mut recv: R,
+    device: &quic::SecretKey,
+    host: &quic::PublicKey,
+    endpoint: &quic::PublicKey,
+) -> Result<()>
+where
+    S: switchy_async::io::AsyncWrite + Unpin,
+    R: switchy_async::io::AsyncRead + Unpin,
+{
+    let delegation = Delegation::sign(device, host, endpoint);
+    send.write_all(&delegation.encode()).await?;
+    // Shutting a stream's writing down finishes it.
+    send.shutdown().await?;
+    // Read to the end, so the stream is fully closed and stops counting
+    // against the connection's stream limit.
+    let mut answer = Vec::with_capacity(1);
+    (&mut recv).take(2).read_to_end(&mut answer).await?;
+    ensure!(answer == [ACCEPTED], "the host did not admit the session");
+    Ok(())
+}
+
+/// How long the device waits to be admitted on a link channel (see
+/// [`present_on`]).
+#[must_use]
+pub const fn admission_timeout() -> Duration {
+    ADMISSION_TIMEOUT
 }
 
 /// The host's half: the device `connection` (accepted as `host`) speaks for,
