@@ -66,10 +66,12 @@ switchy_time = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
-bmux_bench          = { workspace = true }
-bmux_plugin_runtime = { workspace = true }
-bmux_test_support   = { workspace = true }
-switchy_async_cargo = { workspace = true }
+bmux_bench           = { workspace = true }
+bmux_plugin_runtime  = { workspace = true }
+bmux_plugin_test     = { workspace = true }
+bmux_sessions_plugin = { workspace = true }
+bmux_test_support    = { workspace = true }
+switchy_async_cargo  = { workspace = true }
 
 [features]
 device-seal = []

@@ -1,5 +1,5 @@
-//! The foundational plugins (permissions, sessions, contexts, clients) as
-//! dynamic libraries in a real server.
+//! The foundational plugins (permissions, sessions, contexts, clients, the
+//! pane runtime) as dynamic libraries in a real server.
 //!
 //! Each test packages the plugins it names straight from their crates,
 //! selects them with `plugins.sources` dynamic entries in an isolated
@@ -31,8 +31,13 @@ fn workspace_root() -> PathBuf {
 /// An isolated server whose config loads each `(crate directory, plugin id)`
 /// in `plugins` from its packaged dynamic library.
 fn dynamic_env(label: &str, plugins: &[(&str, &str)]) -> support::ServerEnv {
+    dynamic_env_with(label, plugins, "")
+}
+
+/// [`dynamic_env`] with `config` ahead of the plugin sources.
+fn dynamic_env_with(label: &str, plugins: &[(&str, &str)], config: &str) -> support::ServerEnv {
     let env = support::ServerEnv::new(label);
-    let mut config = String::new();
+    let mut config = config.to_string();
     for (crate_dir, plugin_id) in plugins {
         let library = packaging::package_plugin_dylib(
             &workspace_root().join(crate_dir).join("Cargo.toml"),
@@ -256,5 +261,199 @@ async fn a_real_server_serves_dynamic_sessions_contexts_and_clients() {
     drop(client);
     // Retirement runs `bmux session kill-all`, which the CLI's own dynamic
     // sessions instance runs on the CLI's terminal through the host port.
+    server.finish();
+}
+
+/// Poll `read` until the text it reads contains `text`, bounded by
+/// [`CALL_GUARD`].
+async fn wait_for_text<F>(
+    server: &support::ServerEnv,
+    client: &mut bmux_client::BmuxClient,
+    what: &str,
+    text: &str,
+    mut read: F,
+) where
+    F: for<'a> FnMut(
+        &'a mut bmux_client::BmuxClient,
+    )
+        -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + 'a>>,
+{
+    let deadline = std::time::Instant::now() + CALL_GUARD;
+    let mut last = None;
+    while std::time::Instant::now() < deadline {
+        last = read(client).await;
+        if last.as_deref().is_some_and(|shown| shown.contains(text)) {
+            return;
+        }
+        switchy_async::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!(
+        "{what} never showed {text:?} (last: {last:?}); root={}\n{}",
+        server.root().display(),
+        server.server_output()
+    );
+}
+
+/// The pane runtime served as a dynamic library by a real server: creating a
+/// context starts its session's program in the library, input sent to the
+/// attached pane reaches it, and a program's session runs a program whose
+/// output the library's screen shows and which reads the input it is sent.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_real_server_runs_panes_through_a_dynamic_pane_runtime() {
+    use bmux_contexts_plugin_api::contexts_commands;
+    use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
+        SessionSelector, client as attach,
+    };
+    use bmux_pane_runtime_plugin_api::pane_runtime_commands::client as panes;
+    use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
+        TerminalProgramOptions, client as programs,
+    };
+    use bmux_pane_runtime_plugin_api::pane_runtime_state::client as pane_state;
+    const PLUGINS: [(&str, &str); 1] = [("plugins/pane-runtime-plugin", "bmux.pane_runtime")];
+    let mut server = dynamic_env_with(
+        "foundational-pane-runtime",
+        &PLUGINS,
+        "[general]\ndefault_shell = '/bin/cat'\n",
+    );
+    server.start();
+    let mut client = connect(&server, "foundational-pane-runtime-test").await;
+
+    // Creating a context starts its session's runtime in the library.
+    let created = guarded(
+        &server,
+        "create-context",
+        contexts_commands::client::create_context(
+            &mut client,
+            Some("dynamic-panes".to_string()),
+            std::collections::BTreeMap::new(),
+        ),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("create-context refused: {error:?}"));
+    let session = created
+        .session_id
+        .expect("a created context runs a session");
+    let pane = guarded(
+        &server,
+        "list-panes",
+        pane_state::list_panes(&mut client, Some(session)),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("list-panes refused: {error:?}"))
+    .panes[0]
+        .id;
+
+    // Input sent to the attached pane reaches its program (`cat` echoes it).
+    let grant = guarded(
+        &server,
+        "attach-session",
+        attach::attach_session(
+            &mut client,
+            SessionSelector {
+                id: Some(session),
+                name: None,
+            },
+            true,
+        ),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("attach-session refused: {error:?}"));
+    guarded(
+        &server,
+        "attach-open",
+        attach::attach_open(&mut client, session, grant.token),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("attach-open refused: {error:?}"));
+    guarded(
+        &server,
+        "pane-direct-input",
+        panes::pane_direct_input(&mut client, session, pane, b"typed into a pane\n".to_vec()),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("pane-direct-input refused: {error:?}"));
+    wait_for_text(
+        &server,
+        &mut client,
+        "pane screen",
+        "typed into a pane",
+        |client| {
+            Box::pin(async move {
+                pane_state::pane_screen_text(client, session, pane)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|screen| screen.text)
+            })
+        },
+    )
+    .await;
+
+    // A program's session runs the program; its output reaches the screen,
+    // and input sent to it reaches it.
+    let execution = guarded(
+        &server,
+        "new-program-session",
+        programs::new_program_session(
+            &mut client,
+            Some("dynamic-program".into()),
+            TerminalProgramOptions {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "echo program-started; exec cat".into()],
+                cwd: None,
+                env: std::collections::BTreeMap::new(),
+                cols: 80,
+                rows: 24,
+            },
+        ),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("new-program-session refused: {error:?}"));
+    for (sent, shown) in [
+        (None, "program-started"),
+        (Some(b"sent to a program\r".to_vec()), "sent to a program"),
+    ] {
+        if let Some(data) = sent {
+            guarded(
+                &server,
+                "send",
+                programs::send(&mut client, execution.clone(), data),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("send refused: {error:?}"));
+        }
+        let reference = execution.clone();
+        wait_for_text(
+            &server,
+            &mut client,
+            "program screen",
+            shown,
+            move |client| {
+                let reference = reference.clone();
+                Box::pin(async move {
+                    programs::screen(client, reference)
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .map(|screen| screen.text)
+                })
+            },
+        )
+        .await;
+    }
+    let status = guarded(
+        &server,
+        "terminate",
+        programs::terminate(&mut client, execution.clone(), 1_000),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("terminate refused: {error:?}"));
+    assert!(status.cleanup_complete, "{status:?}");
+
+    assert!(
+        loaded_dynamic(&server.log_dir, "bmux.pane_runtime"),
+        "the server loaded bmux.pane_runtime from its dynamic library"
+    );
+    drop(client);
     server.finish();
 }

@@ -1886,7 +1886,6 @@ component {
     roles backend frontend;
     execution native-fast;
     native-abi "1.1";
-    bundled-only "uses block_in_place, Tokio tasks and timers directly instead of plug-rt";
 }
 
 // Take the attached session's size for the terminal running this command:

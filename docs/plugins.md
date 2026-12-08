@@ -322,6 +322,15 @@ pane mutation, and attach orchestration. It exposes four BPDL interfaces:
   `attach-pane-output-batch`, `attach-pane-images` (serialized as
   JSON-encoded `Vec<AttachPaneImageDelta>`).
 
+The plugin runs bundled or as a dynamic library. Its tasks, timers and
+blocking work go through plug-rt (`bmux_plugin_sdk::rt`), and every wait a
+call makes (a session's runtime starting, a split's shell starting, a
+runtime shutting down, a program's exit) is awaited by the call's async
+provider, never bridged with `block_in_place`. Session policy checks are
+awaited too, including the re-check queued input makes before each write;
+only an alternate-screen resize re-checks synchronously, under its
+execution's capture order.
+
 The 24+ former IPC variants (`Request::NewSession`, `KillSession`,
 `ListSessions`, `ListPanes`, `SplitPane`, `LaunchPane`, `FocusPane`,
 `ResizePane`, `ClosePane`, `RestartPane`, `ZoomPane`, `PaneDirectInput`,
