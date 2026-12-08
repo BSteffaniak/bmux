@@ -107,6 +107,7 @@ fn device() -> Arc<ConnectionManager> {
         &crate::transport::manager::ClientTransport {
             relay: RelayPolicy::Disabled,
             bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+            links: false,
         },
     )
 }
@@ -561,6 +562,7 @@ fn loopback_transport() -> crate::transport::manager::ClientTransport {
     crate::transport::manager::ClientTransport {
         relay: RelayPolicy::Disabled,
         bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+        links: false,
     }
 }
 
@@ -918,6 +920,159 @@ async fn a_host_without_forward_targets_refuses_forwarding() {
             format!("{error:#}").contains("does not forward streams"),
             "{error:#}"
         );
+    })
+    .await;
+}
+
+/// A device whose session streams go over links.
+fn linked_device() -> Arc<ConnectionManager> {
+    ConnectionManager::shared(
+        &bmux_plugin_sdk::rt::quic::SecretKey::generate(),
+        &crate::transport::manager::ClientTransport {
+            links: true,
+            ..loopback_transport()
+        },
+    )
+}
+
+/// A host that does or does not serve links.
+fn hosting_links(links: bool) -> Fixture {
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let host = Host::new(
+        root.path(),
+        RemoteSettings {
+            links,
+            ..settings()
+        },
+    )
+    .unwrap();
+    let (sender, accepted) = tokio::sync::mpsc::unbounded_channel();
+    host.set_ingress(Some(IngressPort::Local(StreamIngressHandle::new(
+        Arc::new(FakeIngress(sender)),
+    ))));
+    let grants = MemoryGrants::default();
+    blocking(|| host.set_enabled(true, &grants)).unwrap();
+    Fixture {
+        root,
+        host,
+        grants,
+        accepted,
+    }
+}
+
+fn refusal_of(error: &bmux_error::Error) -> &crate::transport::manager::Refused {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
+        .unwrap_or_else(|| panic!("expected a refusal, got {error:#}"))
+}
+
+/// New client, new host: the session stream crosses a link, the host sees
+/// a link (its report) for the device, and revoking the device closes the
+/// link and refuses the next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_device_streams_over_a_link_until_revoked() {
+    host_scope(async move {
+        let mut fixture = hosting_links(true);
+        let manager = linked_device();
+        let paired = pair_device(&fixture, &manager, true).await.unwrap();
+        let binding = echo_once(&manager, &mut fixture).await;
+        assert_eq!(binding.subject_id(), paired.principal);
+        // A second stream shares the link.
+        let again = echo_once(&manager, &mut fixture).await;
+        assert_eq!(again.connection_id(), binding.connection_id());
+        let link = manager
+            .link(&route(&fixture), HANG_GUARD)
+            .await
+            .unwrap()
+            .expect("the host serves links");
+        assert_eq!(link.report().routes.len(), 1);
+        let live = fixture.host.live_connections();
+        assert_eq!(live.len(), 1);
+        let report = live[0].link.as_ref().expect("a link, not a connection");
+        assert_eq!(report["dialer"], false, "{report}");
+        assert_eq!(report["routes"].as_array().unwrap().len(), 1, "{report}");
+        let connector = fixture.host.links_report().expect("links are served");
+        assert_eq!(connector["links"].as_array().unwrap().len(), 1);
+        // Not a plain connection: nothing was dialed on the plain ALPNs.
+        assert_eq!(manager.live_connections().await, 1);
+
+        fixture.host.revoke("laptop", &fixture.grants).unwrap();
+        tokio::time::timeout(HANG_GUARD, binding.revoked())
+            .await
+            .expect("revocation reaches the binding");
+        tokio::time::timeout(HANG_GUARD, link.link().closed())
+            .await
+            .unwrap();
+        assert_eq!(
+            link.close_code(),
+            Some(u64::from(crate::transport::close::REVOKED))
+        );
+        let error = crate::transport::open_stream(&manager, &route(&fixture), HANG_GUARD)
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        assert!(refusal_of(&error).is_revoked(), "{error:#}");
+        blocking(|| fixture.host.stop()).unwrap();
+    })
+    .await;
+}
+
+/// A link channel from a device that is not paired never joins a link: it
+/// is refused at its delegation, as a plain connection is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unpaired_device_gets_no_link() {
+    host_scope(async move {
+        let mut fixture = hosting_links(true);
+        let stranger = linked_device();
+        let error = stranger
+            .link(&route(&fixture), HANG_GUARD)
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        let refused = refusal_of(&error);
+        assert!(refused.is_permanent() && !refused.is_revoked(), "{refused}");
+        assert!(fixture.accepted.try_recv().is_err());
+        assert_eq!(fixture.host.live_connections().len(), 0);
+        let connector = fixture.host.links_report().unwrap();
+        assert!(
+            connector["links"].as_array().unwrap().is_empty(),
+            "{connector}"
+        );
+    })
+    .await;
+}
+
+/// New client, old host (one that refuses the link ALPN): the client falls
+/// back to plain `bmux/session/2`. Old client, new host: a client without
+/// links reaches a host that serves them on the plain ALPN.
+#[tokio::test(flavor = "multi_thread")]
+async fn links_fall_back_to_plain_both_ways() {
+    host_scope(async move {
+        let mut old_host = hosting_links(false);
+        let manager = linked_device();
+        pair_device(&old_host, &manager, true).await.unwrap();
+        echo_once(&manager, &mut old_host).await;
+        assert!(
+            manager
+                .link(&route(&old_host), HANG_GUARD)
+                .await
+                .unwrap()
+                .is_none(),
+            "a host without links is reached on the plain ALPN"
+        );
+        let live = old_host.host.live_connections();
+        assert_eq!(live.len(), 1);
+        assert!(live[0].link.is_none());
+        assert!(old_host.host.links_report().is_none());
+
+        let mut new_host = hosting_links(true);
+        let old_client = device();
+        pair_device(&new_host, &old_client, true).await.unwrap();
+        echo_once(&old_client, &mut new_host).await;
+        let live = new_host.host.live_connections();
+        assert_eq!(live.len(), 1);
+        assert!(live[0].link.is_none(), "an old client's plain connection");
     })
     .await;
 }

@@ -11,6 +11,13 @@
 //! Only pairing, and hosts from before `bmux/session/2`, see the device key as
 //! the endpoint key, on a second endpoint bound when one of them needs it.
 //!
+//! With links on (`ClientTransport::links`, outside dynamic plugin builds),
+//! session streams go over one link per host instead (see [`super::links`]):
+//! the process binds one endpoint per home of its relay policy, all with its
+//! own key, and each stream is resumable, so it survives the link moving
+//! between routes. A host that refuses the link ALPN is dialed on the plain
+//! ALPNs as before, and marked for a while so the next dial goes there first.
+//!
 //! Iroh runs an endpoint's tasks on the runtime that binds it, and the shared
 //! endpoint lives for the process, so it must only be used from the process's
 //! host runtime: every plugin entry, and the CLI attach that dials through the
@@ -20,6 +27,7 @@ use super::{
 };
 use crate::relay::RelayPolicy;
 use bmux_error::{Context, Result};
+use bmux_plugin_runtime::rt::io::Duplex;
 use bmux_plugin_runtime::rt::{self, quic};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -79,6 +87,10 @@ fn session_limits() -> quic::TransportLimits {
     }
 }
 
+/// A session stream to a host: one QUIC stream of a plain connection, or a
+/// resumable stream over a link.
+pub type SessionStream = Box<dyn Duplex>;
+
 /// How to reach one host.
 #[derive(Clone, Debug)]
 pub struct HostRoute {
@@ -92,8 +104,12 @@ pub struct HostRoute {
 pub struct ClientTransport {
     pub relay: RelayPolicy,
     /// Bind only this address (its IP with any port when the port is taken,
-    /// for example by this profile's own hosting listener).
+    /// for example by this profile's own hosting listener). Endpoints of
+    /// further homes bind its IP with any port.
     pub bind_addr: Option<SocketAddr>,
+    /// Dial session streams over links ([`super::links`]) when the host
+    /// has them. Dynamic plugin builds have no links and ignore it.
+    pub links: bool,
 }
 
 pub struct ConnectionManager {
@@ -108,6 +124,13 @@ pub struct ConnectionManager {
     /// Hosts found not to speak `bmux/session/2`.
     legacy_hosts: LegacyHosts,
     connections: switchy_async::sync::Mutex<HashMap<(quic::PublicKey, Protocol), quic::Connection>>,
+    /// Links to hosts, over one endpoint per home (the first is
+    /// [`Self::endpoint`]).
+    #[cfg(not(bmux_plugin_dylib))]
+    dialer: switchy_async::sync::OnceCell<super::links::Dialer>,
+    /// Hosts found to refuse links.
+    #[cfg(not(bmux_plugin_dylib))]
+    linkless_hosts: LegacyHosts,
 }
 
 /// What a cached connection to a host carries. Each is its own QUIC
@@ -156,24 +179,14 @@ impl ConnectionManager {
     #[must_use]
     pub fn shared(secret: &quic::SecretKey, transport: &ClientTransport) -> Arc<Self> {
         let mut managers = managers();
-        Arc::clone(managers.entry(secret.public()).or_insert_with(|| {
-            Arc::new(Self {
-                device: secret.clone(),
-                session: quic::SecretKey::generate(),
-                transport: transport.clone(),
-                endpoint: switchy_async::sync::OnceCell::new(),
-                device_endpoint: switchy_async::sync::OnceCell::new(),
-                legacy_hosts: LegacyHosts::default(),
-                connections: switchy_async::sync::Mutex::default(),
-            })
-        }))
+        Arc::clone(
+            managers
+                .entry(secret.public())
+                .or_insert_with(|| Self::new(secret, transport)),
+        )
     }
 
-    /// A manager of its own for `secret`, not shared with the rest of the
-    /// process: its connections are separate from [`Self::shared`]'s, as
-    /// another process of the same device would have.
-    #[must_use]
-    pub fn separate_process(secret: &quic::SecretKey, transport: &ClientTransport) -> Arc<Self> {
+    fn new(secret: &quic::SecretKey, transport: &ClientTransport) -> Arc<Self> {
         Arc::new(Self {
             device: secret.clone(),
             session: quic::SecretKey::generate(),
@@ -182,7 +195,38 @@ impl ConnectionManager {
             device_endpoint: switchy_async::sync::OnceCell::new(),
             legacy_hosts: LegacyHosts::default(),
             connections: switchy_async::sync::Mutex::default(),
+            #[cfg(not(bmux_plugin_dylib))]
+            dialer: switchy_async::sync::OnceCell::new(),
+            #[cfg(not(bmux_plugin_dylib))]
+            linkless_hosts: LegacyHosts::default(),
         })
+    }
+
+    /// A manager of its own for `secret`, not shared with the rest of the
+    /// process: its connections are separate from [`Self::shared`]'s, as
+    /// another process of the same device would have.
+    #[must_use]
+    pub fn separate_process(secret: &quic::SecretKey, transport: &ClientTransport) -> Arc<Self> {
+        Self::new(secret, transport)
+    }
+
+    /// Whether session streams go over links when the host has them.
+    #[must_use]
+    pub const fn links_enabled(&self) -> bool {
+        cfg!(not(bmux_plugin_dylib)) && self.transport.links
+    }
+
+    /// The relays of this process's own endpoint: the policy's primary home
+    /// with links (the other homes have endpoints of their own, and two
+    /// endpoints of one key must not share a relay), else the policy's own
+    /// mode.
+    fn primary_relay(&self) -> quic::RelayMode {
+        if self.links_enabled()
+            && let Some(home) = self.transport.relay.homes().into_iter().next()
+        {
+            return home.relay;
+        }
+        self.transport.relay.mode()
     }
 
     /// This process's endpoint (its own key), bound on first use.
@@ -192,7 +236,13 @@ impl ConnectionManager {
     /// Fails when a custom relay URL doesn't parse or the endpoint can't be
     /// bound (a taken `bind_addr` port falls back to any port on its IP).
     pub async fn endpoint(&self) -> Result<quic::Endpoint> {
-        Self::bind_once(&self.endpoint, &self.session, &self.transport).await
+        Self::bind_once(
+            &self.endpoint,
+            &self.session,
+            &self.transport,
+            self.primary_relay(),
+        )
+        .await
     }
 
     /// The endpoint whose key is the device key (pairing, and hosts without
@@ -203,19 +253,30 @@ impl ConnectionManager {
     /// Fails when a custom relay URL doesn't parse or the endpoint can't be
     /// bound (a taken `bind_addr` port falls back to any port on its IP).
     pub async fn device_endpoint(&self) -> Result<quic::Endpoint> {
-        Self::bind_once(&self.device_endpoint, &self.device, &self.transport).await
+        Self::bind_once(
+            &self.device_endpoint,
+            &self.device,
+            &self.transport,
+            self.transport.relay.mode(),
+        )
+        .await
     }
 
     async fn bind_once(
         cell: &switchy_async::sync::OnceCell<quic::Endpoint>,
         secret: &quic::SecretKey,
         transport: &ClientTransport,
+        relay: quic::RelayMode,
     ) -> Result<quic::Endpoint> {
         let secret = secret.clone();
         let transport = transport.clone();
         cell.get_or_try_init(|| async move {
             let bind = |addr| {
-                let config = super::config(&secret, &transport.relay, addr, &[]);
+                let config = quic::EndpointConfig {
+                    relay: relay.clone(),
+                    bind_addr: addr,
+                    ..quic::EndpointConfig::new(secret.clone())
+                };
                 async move {
                     quic::Endpoint::bind(&config)
                         .await
@@ -417,23 +478,31 @@ impl ConnectionManager {
         Ok(connection)
     }
 
-    /// One new bidirectional stream to `route`, plus the path in use.
+    /// One new session stream to `route`, plus the path in use: over the
+    /// host's link when links are on and the host has them, else one
+    /// bidirectional stream of the shared plain connection.
     ///
     /// # Errors
     ///
-    /// Fails when no connection to the host can be made (see
-    /// [`Self::connection`]), when the host refused this device, or when a
-    /// stream can't be opened even on a freshly dialed connection.
+    /// Fails when the host can't be reached (see [`Self::connection`]),
+    /// when it refused this device, or when a stream can't be opened even
+    /// on a freshly dialed link or connection.
     pub async fn open_stream(
         &self,
         route: &HostRoute,
         timeout: Duration,
-    ) -> Result<(quic::SendStream, quic::RecvStream, &'static str)> {
+    ) -> Result<(SessionStream, &'static str)> {
+        #[cfg(not(bmux_plugin_dylib))]
+        if let Some(link) = self.link(route, timeout).await? {
+            return self.open_link_stream(route, link, timeout).await;
+        }
         for attempt in 0..2 {
             let connection = self.connection(route, timeout).await?;
             let path = path_of(&connection).0;
             match connection.open_bi().await {
-                Ok((send, recv)) => return Ok((send, recv, path)),
+                Ok((send, recv)) => {
+                    return Ok((Box::new(switchy_async::io::join(recv, send)), path));
+                }
                 Err(error) => {
                     if let Some(refused) = refused(&connection) {
                         return Err(refused.into());
@@ -449,6 +518,133 @@ impl ConnectionManager {
             }
         }
         unreachable!("loop returns")
+    }
+
+    /// The links of this process, binding an endpoint for every home after
+    /// the first on first use.
+    ///
+    /// # Errors
+    ///
+    /// Fails when an endpoint can't be bound.
+    #[cfg(not(bmux_plugin_dylib))]
+    pub async fn dialer(&self) -> Result<&super::links::Dialer> {
+        self.dialer
+            .get_or_try_init(|| async {
+                let homes = self.transport.relay.homes();
+                let mut endpoints = Vec::with_capacity(homes.len());
+                let bind_ip = self.transport.bind_addr.map(|addr| addr.ip());
+                for (index, home) in homes.into_iter().enumerate() {
+                    let endpoint = if index == 0 {
+                        self.endpoint().await?
+                    } else {
+                        super::links::bind_home(&self.session, &home, bind_ip).await?
+                    };
+                    endpoints.push((home, endpoint));
+                }
+                Ok::<_, bmux_error::Error>(super::links::Dialer::new(
+                    &self.device,
+                    &self.session,
+                    endpoints,
+                    switchy_p2p::TransportLimits {
+                        max_idle_timeout: Some(SESSION_IDLE_TIMEOUT),
+                        ..switchy_p2p::TransportLimits::default()
+                    },
+                ))
+            })
+            .await
+    }
+
+    /// The link to `route`'s host, dialing one when there is none; `None`
+    /// when links are off or the host was found to refuse them (it is then
+    /// reached on the plain ALPNs).
+    ///
+    /// # Errors
+    ///
+    /// Fails when endpoints can't be bound, the host can't be reached within
+    /// `timeout`, or it refuses this device ([`Refused`]).
+    #[cfg(not(bmux_plugin_dylib))]
+    pub async fn link(
+        &self,
+        route: &HostRoute,
+        timeout: Duration,
+    ) -> Result<Option<Arc<super::links::HostLink>>> {
+        if !self.links_enabled()
+            || self
+                .linkless_hosts
+                .is_legacy(&route.host_key, Instant::now())
+        {
+            return Ok(None);
+        }
+        match self.dialer().await?.link(route, timeout).await {
+            Ok(link) => Ok(Some(link)),
+            Err(error) if super::links::unsupported(&error) => {
+                switchy_log::info!(host = %route.host_key.fmt_short(), "connections.dial.linkless_host");
+                self.linkless_hosts.mark(route.host_key, Instant::now());
+                Ok(None)
+            }
+            Err(error) => Err(super::links::close_code(&error)
+                .and_then(refused_code)
+                .map_or(error, Into::into)),
+        }
+    }
+
+    #[cfg(not(bmux_plugin_dylib))]
+    async fn open_link_stream(
+        &self,
+        route: &HostRoute,
+        mut link: Arc<super::links::HostLink>,
+        timeout: Duration,
+    ) -> Result<(SessionStream, &'static str)> {
+        let dialer = self.dialer().await?;
+        for attempt in 0..2 {
+            let path = super::links::path_of(link.link()).0;
+            match link.open_stream().await {
+                Ok(stream) => return Ok((Box::new(stream), path)),
+                Err(error) => {
+                    if let Some(refused) = link.close_code().and_then(refused_code) {
+                        return Err(refused.into());
+                    }
+                    dialer.forget(route, &link).await;
+                    if attempt == 1 {
+                        return Err(
+                            bmux_error::Error::new(error).context("open a stream to the host")
+                        );
+                    }
+                    // A stale cached link: dial again once.
+                    link = dialer.link(route, timeout).await.map_err(|error| {
+                        super::links::close_code(&error)
+                            .and_then(refused_code)
+                            .map_or(error, Into::into)
+                    })?;
+                }
+            }
+        }
+        unreachable!("loop returns")
+    }
+
+    /// Whether `route`'s host answers now, and how: the path of its link
+    /// (dialing one when links are on), else of its plain connection.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the host can't be reached within `timeout`, or refuses
+    /// this device ([`Refused`] is in the error's chain).
+    pub async fn reach(
+        &self,
+        route: &HostRoute,
+        timeout: Duration,
+    ) -> Result<(&'static str, Option<Duration>)> {
+        #[cfg(not(bmux_plugin_dylib))]
+        if let Some(link) = self.link(route, timeout).await? {
+            return Ok(super::links::path_of(link.link()));
+        }
+        let connection = self.connection(route, timeout).await?;
+        // A host that refuses this device closes right after the handshake.
+        let _ = rt::time::timeout(Duration::from_millis(300), connection.closed()).await;
+        if let Some(refused) = refused(&connection) {
+            return Err(refused.into());
+        }
+        Ok(path_of(&connection))
     }
 
     /// Drop `connection` from the cache (if still cached) so the next use
@@ -481,6 +677,10 @@ impl ConnectionManager {
         for (_, connection) in connections {
             connection.close(super::close::DONE, b"released");
         }
+        #[cfg(not(bmux_plugin_dylib))]
+        if let Some(dialer) = self.dialer.get() {
+            dialer.close().await;
+        }
         for endpoint in [&self.endpoint, &self.device_endpoint] {
             if let Some(endpoint) = endpoint.get() {
                 endpoint.close().await;
@@ -488,21 +688,32 @@ impl ConnectionManager {
         }
     }
 
-    /// Number of live cached connections.
+    /// Number of live cached connections and links.
     pub async fn live_connections(&self) -> usize {
-        self.connections
+        let connections = self
+            .connections
             .lock()
             .await
             .values()
             .filter(|connection| connection.close_reason().is_none())
-            .count()
+            .count();
+        #[cfg(not(bmux_plugin_dylib))]
+        if let Some(dialer) = self.dialer.get() {
+            return connections + dialer.live_links().await;
+        }
+        connections
     }
 }
 
 /// A host's refusal, from the application close code, as a user message.
 #[must_use]
 pub fn refusal(connection: &quic::Connection) -> Option<String> {
-    let code = u32::try_from(connection.close_reason()?.application_code()?).ok()?;
+    refusal_message(u32::try_from(connection.close_reason()?.application_code()?).ok()?)
+}
+
+/// What a host's application close `code` means for this device, when it
+/// is a refusal.
+fn refusal_message(code: u32) -> Option<String> {
     match code {
         close::NOT_PAIRED => Some(
             "the host does not accept this device: it is not paired or was revoked. Pair again with `bmux connect --pair`"
@@ -552,9 +763,17 @@ impl std::error::Error for Refused {}
 /// The host's refusal, if `connection` was closed with one.
 #[must_use]
 pub fn refused(connection: &quic::Connection) -> Option<Refused> {
-    let message = refusal(connection)?;
-    let code = u32::try_from(connection.close_reason()?.application_code()?).ok()?;
-    Some(Refused { code, message })
+    refused_code(connection.close_reason()?.application_code()?)
+}
+
+/// The host's refusal, if it closed a connection or link with `code`.
+#[must_use]
+pub fn refused_code(code: u64) -> Option<Refused> {
+    let code = u32::try_from(code).ok()?;
+    Some(Refused {
+        code,
+        message: refusal_message(code)?,
+    })
 }
 
 #[cfg(test)]
@@ -588,6 +807,7 @@ mod tests {
             let transport = ClientTransport {
                 relay: RelayPolicy::Disabled,
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                links: false,
             };
             let manager = ConnectionManager::shared(&secret, &transport);
             let endpoint = manager.endpoint().await.unwrap();
@@ -605,6 +825,7 @@ mod tests {
             let transport = ClientTransport {
                 relay: RelayPolicy::Disabled,
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                links: false,
             };
             let first = ConnectionManager::shared(&secret, &transport);
             let second = ConnectionManager::shared(&secret, &transport);

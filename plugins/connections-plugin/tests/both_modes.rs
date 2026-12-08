@@ -189,6 +189,9 @@ async fn contract(mode: Mode) -> author::Result<()> {
         &ClientTransport {
             relay: RelayPolicy::Disabled,
             bind_addr: Some("127.0.0.1:0".parse().expect("address")),
+            // A bundled host serves links; a dynamic one refuses their
+            // ALPN, and the stream goes over the plain one.
+            links: true,
         },
     );
     let pairing = {
@@ -237,12 +240,7 @@ async fn contract(mode: Mode) -> author::Result<()> {
         host_scope(manager.open_stream(&route, WAIT)),
     )
     .await?
-    .map(|(send, recv, path)| {
-        (
-            ErasedIpcStream::new(Box::new(switchy_async::io::join(recv, send))),
-            path,
-        )
-    })
+    .map(|(stream, path)| (ErasedIpcStream::new(Box::new(stream)), path))
     .map_err(|error| failed(mode, format!("{error:#}")))?;
     assert_eq!(path, "direct", "{mode:?}");
     let ping = bmux_ipc::Envelope::new(7, bmux_ipc::EnvelopeKind::Request, b"ping".to_vec());

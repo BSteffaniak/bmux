@@ -13,7 +13,9 @@ use bmux_connections_plugin_api::hosting_types::{
     AuditEvent, AuditEventKind, Device, HostingStatus, LiveConnection, LiveObservation, Observation,
 };
 use bmux_connections_plugin_api::saved_host_types::SavedHost;
-use bmux_connections_plugin_api::{hosting_admin_state, hosting_observe, hosting_state};
+use bmux_connections_plugin_api::{
+    hosting_admin_state, hosting_links, hosting_observe, hosting_state,
+};
 use bmux_error::{Result, ensure};
 use bmux_plugin_sdk::NativeCommandContext;
 use serde_json::{Value, json};
@@ -45,6 +47,11 @@ struct HostView {
     observation: Observation,
     /// How each live connection was made.
     live_observations: Vec<LiveObservation>,
+    /// The hosting connector's report (`switchy_connect`), when the host
+    /// serves links.
+    links: Option<Value>,
+    /// Every live link with its report.
+    live_links: Vec<(hosting_links::LiveLink, Value)>,
 }
 
 async fn host_view(paths: &bmux_config::ConfigPaths) -> Result<HostView> {
@@ -54,6 +61,21 @@ async fn host_view(paths: &bmux_config::ConfigPaths) -> Result<HostView> {
         let live = hosting_admin_state::client::live_connections(&mut client).await?;
         let observation = hosting_observe::client::endpoint(&mut client).await?;
         let live_observations = hosting_observe::client::live_connections(&mut client).await?;
+        // A server from before links has no such interface: no links.
+        let links = hosting_links::client::connector(&mut client)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str(&text).ok());
+        let live_links = hosting_links::client::live_links(&mut client)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|live| {
+                let report = serde_json::from_str(&live.report_json).unwrap_or(Value::Null);
+                (live, report)
+            })
+            .collect();
         return Ok(HostView {
             server_running: true,
             status,
@@ -62,6 +84,8 @@ async fn host_view(paths: &bmux_config::ConfigPaths) -> Result<HostView> {
             devices_note: None,
             observation,
             live_observations,
+            links,
+            live_links,
         });
     }
     let settings = crate::connector::remote_settings(paths)?;
@@ -98,6 +122,8 @@ async fn host_view(paths: &bmux_config::ConfigPaths) -> Result<HostView> {
         devices_note,
         observation: crate::observe::empty(),
         live_observations: Vec::new(),
+        links: None,
+        live_links: Vec::new(),
     })
 }
 
@@ -197,6 +223,13 @@ fn status_json(host: &HostView, client: &ClientView) -> Value {
                 "name": live.name,
                 "connected_secs": live.connected_secs,
                 "observation": crate::observe::to_json(&live.observation),
+            })).collect::<Vec<_>>(),
+            "links": host.links,
+            "live_links": host.live_links.iter().map(|(live, report)| json!({
+                "device_key": live.device_key,
+                "name": live.name,
+                "connected_secs": live.connected_secs,
+                "link": report,
             })).collect::<Vec<_>>(),
         },
         "client": {
@@ -322,6 +355,20 @@ fn print_status(host: &HostView, client: &ClientView) {
         println!();
         print_live(&host.live);
         print_live_observations(&host.live_observations);
+        for (live, report) in &host.live_links {
+            crate::observe_links::print_link(
+                &format!(
+                    "Link from {} ({}), {}s",
+                    live.name,
+                    short(&live.device_key),
+                    live.connected_secs
+                ),
+                report,
+            );
+        }
+        if let Some(links) = &host.links {
+            crate::observe_links::print_connector("Hosting endpoints (links)", links);
+        }
     }
     println!();
     match &client.device_key {

@@ -7,6 +7,16 @@
 //! session is open. `bmux/forward/1` is served when the host can resolve
 //! forward targets: its streams go to the resolver's targets, not to the
 //! server (see [`bmux_remote_transport::transport::forward`]).
+//!
+//! With links (outside dynamic plugin builds), the host listens on one
+//! endpoint per home of its relay policy, all with the host key, and every
+//! endpoint also accepts the link ALPN
+//! ([`bmux_remote_transport::transport::links::alpn`]). Each link channel is
+//! admitted like a `bmux/session/2` connection (the delegation, an active
+//! device, a connection slot) before it joins its link; a link's streams are
+//! resumable streams, each handed to the server as one client, so a session
+//! survives the client's link moving between routes. Revoking a device
+//! closes its links as it closes its connections.
 use super::{
     FORWARD_ALPN, PAIR_ALPN, PathInfo, SESSION_ALPN, SESSION_V2_ALPN, close, delegation, path_of,
     paths_of,
@@ -21,6 +31,8 @@ use bmux_plugin::stream_admission::{
 };
 use bmux_plugin_sdk::rt::{self, quic};
 use bmux_remote_transport::transport::forward;
+#[cfg(not(bmux_plugin_dylib))]
+use bmux_remote_transport::transport::links;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -91,6 +103,8 @@ pub struct ListenerContext {
     pub ingress: IngressPort,
     /// The host key; pairing transcripts bind it.
     pub host_key: quic::PublicKey,
+    /// The host key's secret, for the links' connector.
+    pub host_secret: quic::SecretKey,
     /// Bounds refusals written to the audit log.
     pub refusals: Arc<RefusalLimiter>,
     /// What forward targets mean on this host; `bmux/forward/1` is offered
@@ -106,18 +120,100 @@ fn audit(trust: &Arc<TrustStore>, event: AuditEvent) {
     }));
 }
 
+/// What carries a live device's streams.
+#[derive(Clone)]
+enum Carried {
+    /// One plain QUIC connection.
+    Connection(quic::Connection),
+    /// A link, over any of the host's endpoints.
+    #[cfg(not(bmux_plugin_dylib))]
+    Link(links::Link),
+}
+
+impl Carried {
+    fn close(&self, code: u32, reason: &[u8]) {
+        match self {
+            Self::Connection(connection) => connection.close(code, reason),
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Link(link) => link.close(u64::from(code), reason),
+        }
+    }
+
+    fn path(&self) -> (&'static str, Option<Duration>) {
+        match self {
+            Self::Connection(connection) => path_of(connection),
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Link(link) => links::path_of(link),
+        }
+    }
+
+    /// Every path, the selected one first: a connection's paths, or each
+    /// route of a link (its current route selected).
+    fn paths(&self) -> Vec<PathInfo> {
+        match self {
+            Self::Connection(connection) => paths_of(connection),
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Link(link) => {
+                let mut paths: Vec<PathInfo> = link
+                    .routes()
+                    .into_iter()
+                    .map(|route| PathInfo {
+                        kind: if route.route.kind.is_relayed() {
+                            "relay"
+                        } else {
+                            "direct"
+                        },
+                        remote: route.route.remote,
+                        rtt: route.route.rtt.unwrap_or_default(),
+                        selected: route.current,
+                    })
+                    .collect();
+                paths.sort_by_key(|path| (!path.selected, path.rtt));
+                paths
+            }
+        }
+    }
+
+    fn observation(&self) -> quic::Observation {
+        match self {
+            Self::Connection(connection) => connection.observation(),
+            // A link's own record is its report (`link_report`).
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Link(_) => quic::Observation::default(),
+        }
+    }
+
+    /// A link's report (its routes and their scores, switches, throttling,
+    /// traffic, recent events), as JSON; `None` for a plain connection.
+    fn link_report(&self) -> Option<serde_json::Value> {
+        match self {
+            Self::Connection(_) => None,
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Link(link) => serde_json::to_value(link.report()).ok(),
+        }
+    }
+}
+
 struct LiveConnection {
     device_key: String,
     device_name: String,
-    connection: quic::Connection,
+    carried: Carried,
     revocation: StreamRevocation,
     since: Instant,
 }
 
-/// The ALPNs a host accepts: the session ones, newest first, then forwarding
-/// when the host resolves targets and pairing while a session is open.
-fn alpns(forwarding: bool, pairing: bool) -> Vec<Vec<u8>> {
-    let mut alpns = vec![SESSION_V2_ALPN.to_vec(), SESSION_ALPN.to_vec()];
+/// The ALPNs a host accepts: links when served, the session ones, newest
+/// first, then forwarding when the host resolves targets and pairing while
+/// a session is open.
+fn alpns(links: bool, forwarding: bool, pairing: bool) -> Vec<Vec<u8>> {
+    let mut alpns = Vec::new();
+    #[cfg(not(bmux_plugin_dylib))]
+    if links {
+        alpns.push(links::alpn());
+    }
+    #[cfg(bmux_plugin_dylib)]
+    let _ = links;
+    alpns.extend([SESSION_V2_ALPN.to_vec(), SESSION_ALPN.to_vec()]);
     if forwarding {
         alpns.push(FORWARD_ALPN.to_vec());
     }
@@ -143,6 +239,8 @@ pub struct LiveSummary {
     pub paths: Vec<PathInfo>,
     /// How the connection reached this host and its paths since.
     pub observation: quic::Observation,
+    /// For a link: `switchy_connect`'s report of it, as JSON.
+    pub link: Option<serde_json::Value>,
 }
 
 impl LiveRegistry {
@@ -163,7 +261,7 @@ impl LiveRegistry {
         for id in &ids {
             if let Some(live) = connections.remove(id) {
                 live.revocation.revoke();
-                live.connection.close(code, reason);
+                live.carried.close(code, reason);
             }
         }
         ids.len()
@@ -186,7 +284,7 @@ impl LiveRegistry {
     fn revoke_all(&self, code: u32, reason: &'static [u8]) {
         for (_, live) in self.lock().drain() {
             live.revocation.revoke();
-            live.connection.close(code, reason);
+            live.carried.close(code, reason);
         }
     }
 
@@ -195,15 +293,16 @@ impl LiveRegistry {
             .lock()
             .values()
             .map(|live| {
-                let (path, rtt) = path_of(&live.connection);
+                let (path, rtt) = live.carried.path();
                 LiveSummary {
                     device_key: live.device_key.clone(),
                     device_name: live.device_name.clone(),
                     path,
                     rtt,
                     connected_secs: live.since.elapsed().as_secs(),
-                    paths: paths_of(&live.connection),
-                    observation: live.connection.observation(),
+                    paths: live.carried.paths(),
+                    observation: live.carried.observation(),
+                    link: live.carried.link_report(),
                 }
             })
             .collect();
@@ -213,57 +312,113 @@ impl LiveRegistry {
 }
 
 pub struct Listener {
-    endpoint: quic::Endpoint,
+    /// Every endpoint by home name, the primary first.
+    endpoints: Vec<(&'static str, quic::Endpoint)>,
     forwarding: bool,
+    links: bool,
     live: Arc<LiveRegistry>,
+    #[cfg(not(bmux_plugin_dylib))]
+    link_host: Option<Arc<links::LinkHost>>,
     stop: watch::Sender<bool>,
     tasks: Option<rt::JoinHandle<()>>,
 }
 
 impl Listener {
-    /// Bind and start accepting. `config` carries the host key.
-    pub async fn start(config: quic::EndpointConfig, context: ListenerContext) -> Result<Self> {
+    /// Bind every endpoint of `configs` (home name and configuration, the
+    /// primary first; each carries the host key) and start accepting.
+    /// `links` serves links on all of them (ignored where links do not
+    /// exist, in dynamic plugin builds).
+    pub async fn start(
+        configs: Vec<(&'static str, quic::EndpointConfig)>,
+        context: ListenerContext,
+        links: bool,
+    ) -> Result<Self> {
+        let links = links && cfg!(not(bmux_plugin_dylib));
         let forwarding = context.forward.is_some();
-        let config = quic::EndpointConfig {
-            alpns: alpns(forwarding, false),
-            transport: host_transport(),
-            ..config
-        };
-        let endpoint = quic::Endpoint::bind(&config)
-            .await
-            .map_err(|error| BindFailure(bmux_error::Error::new(error)))?;
+        let mut endpoints = Vec::with_capacity(configs.len());
+        for (home, config) in configs {
+            let config = quic::EndpointConfig {
+                alpns: alpns(links, forwarding, false),
+                transport: host_transport(),
+                ..config
+            };
+            let endpoint = match quic::Endpoint::bind(&config).await {
+                Ok(endpoint) => endpoint,
+                Err(error) => {
+                    for (_, bound) in &endpoints {
+                        let bound: &quic::Endpoint = bound;
+                        bound.close().await;
+                    }
+                    return Err(BindFailure(bmux_error::Error::new(error)).into());
+                }
+            };
+            endpoints.push((home, endpoint));
+        }
+        bmux_error::ensure!(!endpoints.is_empty(), "no endpoint to host on");
+        #[cfg(not(bmux_plugin_dylib))]
+        let link_host = links.then(|| {
+            let named: Vec<(&str, quic::Endpoint)> = endpoints
+                .iter()
+                .map(|(home, endpoint)| (*home, endpoint.clone()))
+                .collect();
+            Arc::new(links::LinkHost::new(&context.host_secret, &named))
+        });
         let live = Arc::new(LiveRegistry::default());
         let (stop, stopped) = watch::channel(false);
         // On the host runtime, in the activation scope when started from it.
         let tasks = rt::spawn_named(
             "remote-listener",
-            run(endpoint.clone(), context, Arc::clone(&live), stopped),
+            run(
+                endpoints.clone(),
+                context,
+                Arc::clone(&live),
+                #[cfg(not(bmux_plugin_dylib))]
+                link_host.clone(),
+                stopped,
+            ),
         );
         Ok(Self {
-            endpoint,
+            endpoints,
             forwarding,
+            links,
             live,
+            #[cfg(not(bmux_plugin_dylib))]
+            link_host,
             stop,
             tasks: Some(tasks),
         })
     }
 
-    pub const fn endpoint(&self) -> &quic::Endpoint {
-        &self.endpoint
+    /// The primary endpoint (the one old clients and pairing links name).
+    pub fn endpoint(&self) -> &quic::Endpoint {
+        &self.endpoints[0].1
     }
 
     pub fn live(&self) -> &LiveRegistry {
         &self.live
     }
 
+    /// `switchy_connect`'s report of the host's links (every endpoint as a
+    /// backend, each link with its routes, counters), as JSON; `None` when
+    /// links are not served.
+    pub fn links_report(&self) -> Option<serde_json::Value> {
+        #[cfg(not(bmux_plugin_dylib))]
+        if let Some(link_host) = &self.link_host {
+            return serde_json::to_value(link_host.report()).ok();
+        }
+        None
+    }
+
     /// Accept `bmux/pair/1` only while a pairing session is open.
     pub fn set_pairing(&self, open: bool) {
-        if let Err(error) = self.endpoint.set_alpns(alpns(self.forwarding, open)) {
-            switchy_log::warn!(error = %error, "connections.listener.alpns_failed");
+        for (_, endpoint) in &self.endpoints {
+            if let Err(error) = endpoint.set_alpns(alpns(self.links, self.forwarding, open)) {
+                switchy_log::warn!(error = %error, "connections.listener.alpns_failed");
+            }
         }
     }
 
-    /// Close every connection and the endpoint.
+    /// Close every connection and link, and the endpoints.
     pub async fn stop(&mut self) {
         self.stop.send_replace(true);
         self.live
@@ -271,7 +426,13 @@ impl Listener {
         if let Some(tasks) = self.tasks.take() {
             let _ = tasks.await;
         }
-        self.endpoint.close().await;
+        #[cfg(not(bmux_plugin_dylib))]
+        if let Some(link_host) = &self.link_host {
+            link_host.close().await;
+        }
+        for (_, endpoint) in &self.endpoints {
+            endpoint.close().await;
+        }
     }
 }
 
@@ -366,28 +527,63 @@ struct Limits {
     forwards: Arc<Semaphore>,
 }
 
-// The connection slot permit is held across loop turns by design: it is
-// taken before accepting and handed to the accepted connection's task.
-#[allow(clippy::significant_drop_tightening)]
-async fn run(
-    endpoint: quic::Endpoint,
+/// What every endpoint's accept loop shares.
+#[derive(Clone)]
+struct Shared {
     context: ListenerContext,
     live: Arc<LiveRegistry>,
+    limits: Limits,
+    handshakes: Arc<Handshakes>,
+    /// Connection tasks, live and handshaking together: accepting waits
+    /// for a slot, so a full listener leaves incoming connections queued in
+    /// QUIC.
+    slots: Arc<Semaphore>,
+    connections: Arc<Mutex<Vec<rt::JoinHandle<()>>>>,
+    #[cfg(not(bmux_plugin_dylib))]
+    link_host: Option<Arc<links::LinkHost>>,
+    stopped: watch::Receiver<bool>,
+}
+
+async fn run(
+    endpoints: Vec<(&'static str, quic::Endpoint)>,
+    context: ListenerContext,
+    live: Arc<LiveRegistry>,
+    #[cfg(not(bmux_plugin_dylib))] link_host: Option<Arc<links::LinkHost>>,
     mut stopped: watch::Receiver<bool>,
 ) {
     let mut changes = context.trust.subscribe();
-    let limits = Limits {
-        pairing: Arc::new(Semaphore::new(MAX_PAIRING_CONNECTIONS)),
-        sessions: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
-        streams: Arc::new(Semaphore::new(MAX_REMOTE_STREAMS)),
-        forwards: Arc::new(Semaphore::new(MAX_FORWARD_STREAMS)),
+    let shared = Shared {
+        context: context.clone(),
+        live: Arc::clone(&live),
+        limits: Limits {
+            pairing: Arc::new(Semaphore::new(MAX_PAIRING_CONNECTIONS)),
+            sessions: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            streams: Arc::new(Semaphore::new(MAX_REMOTE_STREAMS)),
+            forwards: Arc::new(Semaphore::new(MAX_FORWARD_STREAMS)),
+        },
+        handshakes: Arc::new(Handshakes::default()),
+        slots: Arc::new(Semaphore::new(MAX_CONNECTIONS + MAX_HANDSHAKES)),
+        connections: Arc::default(),
+        #[cfg(not(bmux_plugin_dylib))]
+        link_host: link_host.clone(),
+        stopped: stopped.clone(),
     };
-    let handshakes = Arc::new(Handshakes::default());
-    // Connection tasks, live and handshaking together: accepting waits for
-    // a slot, so a full listener leaves incoming connections queued in QUIC.
-    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS + MAX_HANDSHAKES));
-    let mut slot = None;
-    let mut connections: Vec<rt::JoinHandle<()>> = Vec::new();
+    let mut loops: Vec<rt::JoinHandle<()>> = endpoints
+        .into_iter()
+        .map(|(home, endpoint)| {
+            rt::spawn_named(
+                "remote-listener-accept",
+                accept_loop(home, endpoint, shared.clone()),
+            )
+        })
+        .collect();
+    #[cfg(not(bmux_plugin_dylib))]
+    if let Some(link_host) = link_host {
+        loops.push(rt::spawn_named(
+            "remote-listener-links",
+            serve_links(link_host, shared.clone()),
+        ));
+    }
     loop {
         switchy_async::select! {
             _ = stopped.changed() => break,
@@ -403,29 +599,20 @@ async fn run(
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
-            acquired = Arc::clone(&slots).acquire_owned(), if slot.is_none() => {
-                slot = acquired.ok();
-            }
-            incoming = endpoint.accept(), if slot.is_some() => {
-                let Ok(Some(incoming)) = incoming else { break };
-                // Refusing costs one packet; a stalled handshake would hold a slot.
-                let Some(handshake) = handshakes.admit(Source::of(&incoming)) else {
-                    incoming.refuse();
-                    continue;
-                };
-                let held = slot.take();
-                let context = context.clone();
-                let live = Arc::clone(&live);
-                let limits = limits.clone();
-                let stopped = stopped.clone();
-                connections.retain(|task| !task.is_finished());
-                connections.push(rt::spawn_named("remote-connection", async move {
-                    let _ = accept(incoming, handshake, context, live, limits, stopped).await;
-                    drop(held);
-                }));
-            }
         }
     }
+    for task in &loops {
+        task.abort();
+    }
+    for task in loops {
+        let _ = task.await;
+    }
+    let connections: Vec<_> = shared
+        .connections
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain(..)
+        .collect();
     for task in &connections {
         task.abort();
     }
@@ -434,18 +621,63 @@ async fn run(
     }
 }
 
+/// Accept `endpoint`'s connections (home `home`) until it closes.
+// The connection slot permit is held across loop turns by design: it is
+// taken before accepting and handed to the accepted connection's task.
+#[allow(clippy::significant_drop_tightening)]
+async fn accept_loop(home: &'static str, endpoint: quic::Endpoint, shared: Shared) {
+    loop {
+        let Ok(held) = Arc::clone(&shared.slots).acquire_owned().await else {
+            return;
+        };
+        let Ok(Some(incoming)) = endpoint.accept().await else {
+            return;
+        };
+        // Refusing costs one packet; a stalled handshake would hold a slot.
+        let Some(handshake) = shared.handshakes.admit(Source::of(&incoming)) else {
+            incoming.refuse();
+            continue;
+        };
+        let shared_for_task = shared.clone();
+        let mut connections = shared
+            .connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        connections.retain(|task| !task.is_finished());
+        connections.push(rt::spawn_named("remote-connection", async move {
+            let _ = accept(incoming, handshake, home, shared_for_task).await;
+            drop(held);
+        }));
+    }
+}
+
 async fn accept(
     incoming: quic::Incoming,
     handshake: HandshakeSlot,
-    context: ListenerContext,
-    live: Arc<LiveRegistry>,
-    limits: Limits,
-    stopped: watch::Receiver<bool>,
+    home: &'static str,
+    shared: Shared,
 ) -> Result<()> {
+    let Shared {
+        context,
+        live,
+        limits,
+        stopped,
+        ..
+    } = &shared;
+    let (context, live, limits, stopped) = (context, live, limits, stopped.clone());
     let connection = rt::time::timeout(HANDSHAKE_TIMEOUT, incoming.accept())
         .await
         .map_err(|_| bmux_error::err!("handshake timed out"))??;
     let alpn = connection.alpn().to_vec();
+    #[cfg(not(bmux_plugin_dylib))]
+    if alpn == links::alpn()
+        && let Some(link_host) = &shared.link_host
+    {
+        admit_link_channel(connection, handshake, home, link_host, context, limits).await;
+        return Ok(());
+    }
+    #[cfg(bmux_plugin_dylib)]
+    let _ = home;
     if alpn == SESSION_ALPN || alpn == SESSION_V2_ALPN {
         // The delegation is part of the handshake: an unproven peer holds a
         // handshake slot while it is read, never a live session's.
@@ -469,8 +701,8 @@ async fn accept(
         serve_session(
             connection,
             admission,
-            &context,
-            &live,
+            context,
+            live,
             &limits.streams,
             stopped,
         )
@@ -496,9 +728,9 @@ async fn accept(
         serve_forward(
             connection,
             admission,
-            &context,
+            context,
             resolver,
-            &live,
+            live,
             &limits.forwards,
             stopped,
         )
@@ -513,7 +745,7 @@ async fn accept(
             connection.close(close::NO_PAIRING, b"no pairing session");
             return Ok(());
         }
-        let result = serve_pairing(&connection, &context).await;
+        let result = serve_pairing(&connection, context).await;
         connection.close(close::DONE, b"pairing done");
         result?;
     } else {
@@ -527,15 +759,17 @@ async fn accept(
 /// device learns that it was revoked (it knows its own key); any other key is
 /// simply not paired.
 fn refuse(connection: &quic::Connection, context: &ListenerContext, device_key: &str) {
+    let (code, reason) = refusal(context, device_key);
+    connection.close(code, reason);
+}
+
+/// How to refuse a key that is not an active device (the close code and
+/// reason), with the refusal audited.
+fn refusal(context: &ListenerContext, device_key: &str) -> (u32, &'static [u8]) {
     let known = context.trust.get(device_key);
     let revoked = known
         .as_ref()
         .is_some_and(|device| device.state == DeviceState::Revoked);
-    if revoked {
-        connection.close(close::REVOKED, b"device revoked");
-    } else {
-        connection.close(close::NOT_PAIRED, b"device not paired");
-    }
     if context.refusals.admit() {
         let event = known.as_ref().map_or_else(
             || AuditEvent::new(AuditKind::Refused).key(device_key),
@@ -552,6 +786,197 @@ fn refuse(connection: &quic::Connection, context: &ListenerContext, device_key: 
             }),
         );
     }
+    if revoked {
+        (close::REVOKED, b"device revoked")
+    } else {
+        (close::NOT_PAIRED, b"device not paired")
+    }
+}
+
+/// Admit one link channel the way a `bmux/session/2` connection is admitted
+/// (its delegation read while a handshake slot is held, an active device, a
+/// connection slot), then hand it to its link.
+#[cfg(not(bmux_plugin_dylib))]
+async fn admit_link_channel(
+    connection: quic::Connection,
+    handshake: HandshakeSlot,
+    home: &'static str,
+    link_host: &links::LinkHost,
+    context: &ListenerContext,
+    limits: &Limits,
+) {
+    let (device, answer) = match delegation::receive(&connection, &context.host_key).await {
+        Ok(admission) => admission,
+        Err(error) => {
+            switchy_log::debug!(error = %format!("{error:#}"), "connections.link.delegation_refused");
+            connection.close(close::NOT_PAIRED, b"invalid session delegation");
+            return;
+        }
+    };
+    drop(handshake);
+    let device_key = device.to_string();
+    // The only check before the link's own bytes: the key that signed for
+    // this channel is an active device.
+    if context.trust.active_principal(&device_key).is_none() {
+        refuse(&connection, context, &device_key);
+        return;
+    }
+    // Each channel holds a connection slot while it lives.
+    let Ok(slot) = Arc::clone(&limits.sessions).try_acquire_owned() else {
+        connection.close(close::BUSY, b"too many connections");
+        return;
+    };
+    delegation::admit(answer).await;
+    if let Err(refusal) = link_host.offer(home, connection.clone(), device, slot) {
+        switchy_log::debug!(error = %refusal, "connections.link.channel_refused");
+        let code = match refusal {
+            links::Refusal::OtherDevice => close::NOT_PAIRED,
+            links::Refusal::Closed => close::STOPPING,
+        };
+        connection.close(code, b"link refused");
+    }
+}
+
+/// Serve every link clients open, each in its own task.
+#[cfg(not(bmux_plugin_dylib))]
+async fn serve_links(link_host: Arc<links::LinkHost>, shared: Shared) {
+    while let Some(accepted) = link_host.accept().await {
+        let shared_for_task = shared.clone();
+        let mut connections = shared
+            .connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        connections.retain(|task| !task.is_finished());
+        connections.push(rt::spawn_named(
+            "remote-link",
+            serve_link(accepted, shared_for_task),
+        ));
+    }
+}
+
+/// Hand each stream of `accepted` to the server as one client, until the
+/// link closes, the binding is revoked, or hosting stops.
+#[cfg(not(bmux_plugin_dylib))]
+async fn serve_link_streams(
+    accepted: &links::AcceptedLink,
+    binding: &bmux_plugin::stream_admission::AdmissionBinding,
+    remote_streams: &Arc<Semaphore>,
+    stopped: &mut watch::Receiver<bool>,
+) {
+    let mut streams = accepted.streams();
+    loop {
+        switchy_async::select! {
+            _ = stopped.changed() => break,
+            () = binding.revoked() => break,
+            stream = streams.recv() => {
+                let Some(stream) = stream else { break };
+                let Ok(permit) = Arc::clone(remote_streams).try_acquire_owned() else {
+                    // Too many remote streams: refuse this one (it ends), keep the link.
+                    drop(stream);
+                    continue;
+                };
+                // The permit is held until the server releases the stream.
+                match binding.admit(rt::io::HandOff::Local(Box::new(stream)), permit).await {
+                    // A full server refuses this stream (it is dropped); others go on.
+                    Ok(()) | Err(StreamIngressError::AtCapacity) => {}
+                    Err(StreamIngressError::Revoked | StreamIngressError::Unavailable) => break,
+                }
+            }
+        }
+    }
+}
+
+/// Serve a link from an admitted device: each resumable stream goes to the
+/// server as one client, until the link closes, the device is revoked, or
+/// hosting stops.
+#[cfg(not(bmux_plugin_dylib))]
+async fn serve_link(accepted: links::AcceptedLink, shared: Shared) {
+    let Shared {
+        context,
+        live,
+        limits,
+        mut stopped,
+        ..
+    } = shared;
+    let link = accepted.link.link().clone();
+    let device_key = accepted.device.to_string();
+    let Some(principal) = context.trust.active_principal(&device_key) else {
+        let (code, reason) = refusal(&context, &device_key);
+        link.close(u64::from(code), reason);
+        return;
+    };
+    let connection_id = Uuid::new_v4();
+    let Ok(binding) = context.ingress.bind(principal, connection_id).await else {
+        link.close(u64::from(close::STOPPING), b"server unavailable");
+        return;
+    };
+    let revocation = binding.revocation();
+    let device = context.trust.get(&device_key);
+    let device_name = device
+        .as_ref()
+        .map(|device| device.name.clone())
+        .unwrap_or_default();
+    let since = Instant::now();
+    let audited = |kind: AuditKind| {
+        device.as_ref().map_or_else(
+            || AuditEvent::new(kind).key(&device_key),
+            |device| AuditEvent::new(kind).device(device),
+        )
+    };
+    let (path, rtt) = links::path_of(&link);
+    audit(
+        &context.trust,
+        audited(AuditKind::Connected).detail(format!(
+            "via link, {path}{}",
+            rtt.map_or_else(String::new, |rtt| format!(", rtt {}ms", rtt.as_millis()))
+        )),
+    );
+    live.lock().insert(
+        connection_id,
+        LiveConnection {
+            device_key: device_key.clone(),
+            device_name,
+            carried: Carried::Link(link.clone()),
+            revocation: revocation.clone(),
+            since,
+        },
+    );
+    // A revocation between the check and registration must not be missed.
+    if context.trust.active_principal(&device_key) != Some(principal) {
+        live.revoke_device(&device_key, close::REVOKED, b"device revoked");
+    }
+    {
+        let trust = Arc::clone(&context.trust);
+        let key = device_key.clone();
+        drop(rt::spawn_blocking_named("remote-device-touch", move || {
+            trust.touch(&key);
+        }));
+    }
+    serve_link_streams(&accepted, &binding, &limits.streams, &mut stopped).await;
+    live.lock().remove(&connection_id);
+    revocation.revoke();
+    let device_revoked =
+        binding.is_revoked() && context.trust.active_principal(&device_key).is_none();
+    let reason = if device_revoked {
+        "device revoked"
+    } else if *stopped.borrow() {
+        "remote access stopped"
+    } else {
+        "link closed"
+    };
+    if link.close_reason().is_none() {
+        let code = if device_revoked {
+            close::REVOKED
+        } else {
+            close::STOPPING
+        };
+        link.close(u64::from(code), b"closed");
+    }
+    audit(
+        &context.trust,
+        audited(AuditKind::Disconnected)
+            .detail(format!("{reason} after {}s", since.elapsed().as_secs())),
+    );
 }
 
 /// Serve a session connection from `device` (its endpoint key, or the device
@@ -605,7 +1030,7 @@ async fn serve_session(
         LiveConnection {
             device_key: device_key.clone(),
             device_name,
-            connection: connection.clone(),
+            carried: Carried::Connection(connection.clone()),
             revocation: revocation.clone(),
             since,
         },
@@ -707,7 +1132,7 @@ async fn serve_forward(
         LiveConnection {
             device_key: device_key.clone(),
             device_name: device.name.clone(),
-            connection: connection.clone(),
+            carried: Carried::Connection(connection.clone()),
             revocation,
             since,
         },

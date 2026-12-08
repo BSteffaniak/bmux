@@ -45,10 +45,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use switchy_async::io::DuplexStream;
 use switchy_async::sync::{Semaphore, mpsc, watch};
-use switchy_connect::observe::{BackendReport, ConnectorReport, LinkReport};
+pub use switchy_connect::Link;
+use switchy_connect::observe::BackendReport;
+pub use switchy_connect::observe::{ConnectorReport, LinkReport};
 use switchy_connect::p2p::P2pSession;
 use switchy_connect::policy::{Criterion, RoutePolicy};
-use switchy_connect::{Backend, Channel, Connector, ConnectorConfig, DialContext, Link, LinkEvent};
+use switchy_connect::{Backend, Channel, Connector, ConnectorConfig, DialContext, LinkEvent};
 use switchy_p2p::{
     AddrHint, CloseReason, ConnectError, Detail, Endpoint as _, EndpointEvent, Observer, PeerAddr,
     PeerId, TransportLimits,

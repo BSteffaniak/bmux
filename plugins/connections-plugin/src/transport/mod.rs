@@ -26,6 +26,9 @@ pub async fn open_stream(
     route: &HostRoute,
     timeout: Duration,
 ) -> Result<(bmux_ipc::transport::ErasedIpcStream, &'static str)> {
-    let (send, recv, path) = manager.open_stream(route, timeout).await?;
-    Ok((erased(send, recv), path))
+    let (stream, path) = manager.open_stream(route, timeout).await?;
+    Ok((
+        bmux_ipc::transport::ErasedIpcStream::new(Box::new(stream)),
+        path,
+    ))
 }

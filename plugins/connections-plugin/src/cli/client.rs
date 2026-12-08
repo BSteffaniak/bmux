@@ -5,8 +5,7 @@ use super::{CLIENT_PROFILE, flag, option, positional, prompt};
 use crate::identity::DeviceKey;
 use crate::known_hosts::{KnownHost, KnownHosts, valid_alias};
 use crate::paired_hosts::{PairRequest, PairedHosts};
-use crate::transport::manager::{ConnectionManager, HostRoute, refused};
-use crate::transport::path_of;
+use crate::transport::manager::{ConnectionManager, HostRoute, Refused};
 use bmux_error::{Context, Result, bail, ensure};
 use bmux_plugin::{HostRuntimeApi, TypedServiceCaller};
 use bmux_plugin_sdk::{CoreCliCommandRequest, NativeCommandContext};
@@ -84,8 +83,9 @@ pub async fn connect(context: &NativeCommandContext) -> Result<i32> {
 /// How long the picker waits for each saved host to answer.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Whether a saved host answers now: a QUIC connection to it (kept in this
-/// process's connection manager, so the attach that follows reuses it).
+/// Whether a saved host answers now: its link, or a QUIC connection to it
+/// (kept in this process's connection manager, so the attach that follows
+/// reuses it).
 async fn probe(manager: Arc<ConnectionManager>, host: KnownHost) -> String {
     let Ok(host_key) = host
         .host_key
@@ -98,22 +98,18 @@ async fn probe(manager: Arc<ConnectionManager>, host: KnownHost) -> String {
         addrs: host.addrs,
         relay: host.relay,
     };
-    match manager.connection(&route, PROBE_TIMEOUT).await {
-        Ok(connection) => {
-            // A host that refuses this device closes right after the handshake.
-            let _ =
-                bmux_plugin_sdk::rt::time::timeout(Duration::from_millis(300), connection.closed())
-                    .await;
-            if let Some(refused) = refused(&connection) {
-                return format!("refused: {refused}");
-            }
-            let (path, rtt) = path_of(&connection);
-            format!(
-                "online ({path}{})",
-                rtt.map_or_else(String::new, |rtt| format!(", rtt {}ms", rtt.as_millis()))
-            )
-        }
-        Err(_) => "offline".to_owned(),
+    match manager.reach(&route, PROBE_TIMEOUT).await {
+        Ok((path, rtt)) => format!(
+            "online ({path}{})",
+            rtt.map_or_else(String::new, |rtt| format!(", rtt {}ms", rtt.as_millis()))
+        ),
+        Err(error) => error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<Refused>())
+            .map_or_else(
+                || "offline".to_owned(),
+                |refused| format!("refused: {refused}"),
+            ),
     }
 }
 

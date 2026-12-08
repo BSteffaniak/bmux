@@ -207,6 +207,62 @@ impl Host {
         }
     }
 
+    /// Whether hosting serves links (on unless `remote.links = false`; never
+    /// in a dynamic plugin build, which has none).
+    const fn links(&self) -> bool {
+        self.settings.links && cfg!(not(bmux_plugin_dylib))
+    }
+
+    /// The endpoints to host on, by home name, the primary first. Without
+    /// links, one endpoint under the relay policy's own mode, as before
+    /// links. With them, one per home of the policy (n0's and bmux's under
+    /// `auto`): the primary alone advertises the external addresses and
+    /// publishes address lookups, so the others never replace its record;
+    /// they bind the primary's IP with any port.
+    fn endpoint_configs(&self) -> Vec<(&'static str, bmux_plugin_sdk::rt::quic::EndpointConfig)> {
+        let primary = crate::transport::config(
+            self.key.secret(),
+            &self.settings.relay,
+            self.settings.bind_addr,
+            &self.settings.external_addrs,
+        );
+        if !self.links() {
+            return vec![("primary", primary)];
+        }
+        let homes = self.settings.relay.homes();
+        homes
+            .into_iter()
+            .enumerate()
+            .map(|(index, home)| {
+                let config = if index == 0 {
+                    bmux_plugin_sdk::rt::quic::EndpointConfig {
+                        relay: home.relay,
+                        ..primary.clone()
+                    }
+                } else {
+                    bmux_plugin_sdk::rt::quic::EndpointConfig {
+                        relay: home.relay,
+                        bind_addr: self
+                            .settings
+                            .bind_addr
+                            .map(|addr| SocketAddr::new(addr.ip(), 0)),
+                        external_addrs: Vec::new(),
+                        ..bmux_plugin_sdk::rt::quic::EndpointConfig::new(self.key.secret().clone())
+                    }
+                };
+                (home.name, config)
+            })
+            .collect()
+    }
+
+    /// `switchy_connect`'s report of the host's links, as JSON; `None` when
+    /// not hosting or links are not served.
+    pub fn links_report(&self) -> Option<serde_json::Value> {
+        lock(&self.hosting)
+            .as_ref()
+            .and_then(|hosting| hosting.listener.links_report())
+    }
+
     /// What the hosting endpoint did lately (relays, incoming connections)
     /// and its transport's details; empty when not hosting.
     pub fn observation(&self) -> bmux_plugin_sdk::rt::quic::Observation {
@@ -237,21 +293,17 @@ impl Host {
         if let Err(error) = trust.recover(|principal| Ok(grants.get(principal)?.is_some())) {
             switchy_log::warn!("pending device recovery deferred: {error:#}");
         }
-        let config = crate::transport::config(
-            self.key.secret(),
-            &self.settings.relay,
-            self.settings.bind_addr,
-            &self.settings.external_addrs,
-        );
+        let configs = self.endpoint_configs();
         let context = ListenerContext {
             trust: Arc::clone(&trust),
             sessions: Arc::clone(&self.sessions),
             ingress,
             host_key: self.key.public(),
+            host_secret: self.key.secret().clone(),
             refusals: Arc::default(),
             forward: lock(&self.forward).clone(),
         };
-        let listener = wait(Listener::start(config, context))??;
+        let listener = wait(Listener::start(configs, context, self.links()))??;
         *hosting = Some(Hosting {
             _lock: host_lock,
             trust,

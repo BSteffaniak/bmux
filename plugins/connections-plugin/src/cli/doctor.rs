@@ -7,8 +7,11 @@
 //! endpoint and the connection recorded on the way (relays connecting or
 //! refusing, each dial attempt and its outcome, paths opening and the
 //! connection going direct) and what the transport knows beyond that, so a
-//! slow or relayed connection can be explained. Runs without a local server
-//! and never changes the saved host.
+//! slow or relayed connection can be explained. With links on, a last step
+//! dials this device's link to the host (see
+//! `bmux_remote_transport::transport::links`) and shows its routes, how it
+//! scored them, its switches and throttling, and this device's homes. Runs
+//! without a local server and never changes the saved host.
 use super::{CLIENT_PROFILE, flag, option, positional};
 use crate::config::RelayPolicy;
 use crate::identity::DeviceKey;
@@ -86,6 +89,11 @@ struct Report {
     endpoint: Option<Observation>,
     /// What the connection recorded, once there was one.
     connection: Option<Observation>,
+    /// The link to the host (`switchy_connect`'s report), when links are on
+    /// and the host serves them.
+    link: Option<Value>,
+    /// This device's link connector (its homes' endpoints, counters).
+    links: Option<Value>,
 }
 
 impl Report {
@@ -143,6 +151,8 @@ pub async fn run(context: &NativeCommandContext) -> Result<i32> {
         failure: None,
         endpoint: None,
         connection: None,
+        link: None,
+        links: None,
     };
     let _ = diagnose(&paths, timeout, &mut report).await;
     if flag(args, "--json") {
@@ -182,6 +192,8 @@ fn report_json(report: &Report) -> Value {
         })).collect::<Vec<_>>(),
         "endpoint": report.endpoint.as_ref().map(crate::observe::to_json),
         "connection": report.connection.as_ref().map(crate::observe::to_json),
+        "link": report.link,
+        "links": report.links,
     })
 }
 
@@ -217,6 +229,12 @@ fn print_report(report: &Report) {
         if let Some(observation) = observation {
             crate::observe::print(title, "", observation, None);
         }
+    }
+    if let Some(link) = &report.link {
+        crate::observe_links::print_link("The link", link);
+    }
+    if let Some(links) = &report.links {
+        crate::observe_links::print_connector("This device's homes (links)", links);
     }
 }
 
@@ -276,8 +294,69 @@ async fn diagnose(
     let endpoint = bind(&resolved, report).await?;
     let result = connect_and_call(&resolved, &endpoint, timeout, report).await;
     report.endpoint = Some(crate::observe::typed(&endpoint.observation()));
+    // Whether or not the plain steps got through: a link may reach the host
+    // through another home.
+    link_step(&resolved, timeout, report).await;
     result
 }
+
+/// How long the link step waits for routes through every home to join.
+#[cfg(not(bmux_plugin_dylib))]
+const LINK_SETTLE: Duration = Duration::from_secs(5);
+
+/// The link step: this device's link to the host, once its routes settled.
+/// A failure here is reported but does not end the diagnosis (the plain
+/// steps decide it).
+#[cfg(not(bmux_plugin_dylib))]
+async fn link_step(resolved: &Resolved, timeout: Duration, report: &mut Report) {
+    if !resolved.transport.links {
+        return;
+    }
+    let started = Instant::now();
+    let manager = ConnectionManager::shared(resolved.device.secret(), &resolved.transport);
+    let route = crate::transport::manager::HostRoute {
+        host_key: resolved.host_key,
+        addrs: resolved.known.addrs.clone(),
+        relay: resolved.known.relay.clone(),
+    };
+    match manager.link(&route, timeout).await {
+        Ok(Some(link)) => {
+            let homes = resolved.transport.relay.homes().len();
+            let deadline = Instant::now() + LINK_SETTLE;
+            while link.report().routes.len() < homes && Instant::now() < deadline {
+                bmux_plugin_sdk::rt::time::sleep(PATH_POLL).await;
+            }
+            let link_report = link.report();
+            let routes = crate::observe_links::route_lines(
+                &serde_json::to_value(&link_report).unwrap_or(Value::Null),
+            );
+            report.pass(
+                "link",
+                started,
+                format!("{} of {homes} home(s): {}", routes.len(), routes.join("; ")),
+            );
+            report.link = serde_json::to_value(&link_report).ok();
+        }
+        Ok(None) => report.pass(
+            "link",
+            started,
+            "the host does not serve links; sessions use bmux/session/2",
+        ),
+        Err(error) => report.steps.push(Step {
+            name: "link",
+            ok: false,
+            elapsed: started.elapsed(),
+            detail: format!("{error:#}"),
+        }),
+    }
+    if let Ok(dialer) = manager.dialer().await {
+        report.links = serde_json::to_value(dialer.report()).ok();
+    }
+}
+
+/// Dynamic plugin builds have no links.
+#[cfg(bmux_plugin_dylib)]
+async fn link_step(_resolved: &Resolved, _timeout: Duration, _report: &mut Report) {}
 
 /// The steps over `endpoint`: relay, handshake, then the calls.
 async fn connect_and_call(

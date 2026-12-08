@@ -267,6 +267,32 @@ interface hosting-observe {
     query live-connections() -> list<hosting-types.live-observation>;
 }
 
+// How links to this host move between routes (`switchy_connect`): a link
+// is one connection from a device over every endpoint this host listens
+// on (one per home of its relay policy), switching routes make-before-break.
+// Reports are `switchy_connect`'s own, as JSON: each route with its paths
+// and measurements, the latest decision with every candidate's score by
+// criterion, switches by reason, throttling evidence, traffic and recent
+// events.
+@capability(CONNECTIONS_HOSTING)
+@access(owner-local)
+interface hosting-links {
+    record live-link {
+        device_key: string,
+        name: string,
+        connected_secs: u64,
+        // `switchy_connect`'s link report, as JSON.
+        report_json: string,
+    }
+
+    // The hosting connector's report (every hosting endpoint as a backend,
+    // its relays and counters, and every link), as JSON; none when not
+    // hosting or links are not served.
+    query connector() -> string?;
+    // Every live link, each with its report.
+    query live-links() -> list<live-link>;
+}
+
 @capability(CONNECTIONS_READ)
 @access(observe)
 interface hosting-state {
@@ -468,6 +494,7 @@ world connections {
     provide hosting-commands;
     provide hosting-admin-state;
     provide hosting-observe;
+    provide hosting-links;
     provide hosting-state;
     provide pairing-client-commands;
     provide peer-trust-commands;

@@ -8,8 +8,8 @@ use crate::trust::{Device, DeviceState, Role};
 use bmux_connections_plugin_api::hosting_types::{self as api, DeviceRole, PairingEventKind};
 use bmux_connections_plugin_api::{
     connection_types, connections_commands, forward_tunnels, hosting_admin_state, hosting_commands,
-    hosting_observe, hosting_state, pairing_client_commands, peer_trust_commands, peer_trust_state,
-    peer_trust_types, saved_host_types, saved_hosts_state, share_links,
+    hosting_links, hosting_observe, hosting_state, pairing_client_commands, peer_trust_commands,
+    peer_trust_state, peer_trust_types, saved_host_types, saved_hosts_state, share_links,
 };
 use bmux_plugin_sdk::author::{self, Call};
 use std::sync::Arc;
@@ -240,6 +240,33 @@ impl hosting_observe::v1::HostingObserve for ConnectionsInstance {
                 name: live.device_name,
                 connected_secs: live.connected_secs,
                 observation: crate::observe::typed(&live.observation),
+            })
+            .collect())
+    }
+}
+
+impl hosting_links::v1::HostingLinks for ConnectionsInstance {
+    async fn connector(&self, cx: &Call) -> author::Result<Option<String>> {
+        require_local(cx).await?;
+        Ok(self
+            .hosting()?
+            .links_report()
+            .map(|report| report.to_string()))
+    }
+
+    async fn live_links(&self, cx: &Call) -> author::Result<Vec<hosting_links::LiveLink>> {
+        require_local(cx).await?;
+        Ok(self
+            .hosting()?
+            .live_connections()
+            .into_iter()
+            .filter_map(|live| {
+                Some(hosting_links::LiveLink {
+                    device_key: live.device_key,
+                    name: live.device_name,
+                    connected_secs: live.connected_secs,
+                    report_json: live.link?.to_string(),
+                })
             })
             .collect())
     }
