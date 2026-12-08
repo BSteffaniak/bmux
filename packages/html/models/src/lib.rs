@@ -78,6 +78,17 @@ impl Default for CellPixels {
     }
 }
 
+/// The host's color scheme, which pages see as `prefers-color-scheme`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ColorScheme {
+    /// Dark text on a light background.
+    #[default]
+    Light,
+    /// Light text on a dark background.
+    Dark,
+}
+
 /// The area a document is laid out into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -89,6 +100,9 @@ pub struct Viewport {
     /// Pixel size of one cell: the virtual grid author pixel lengths map onto,
     /// and the scale raster islands are drawn at.
     pub cell_px: CellPixels,
+    /// The host's color scheme. Text and backgrounds the page leaves unstyled
+    /// keep the host's own colors whatever the scheme.
+    pub color_scheme: ColorScheme,
 }
 
 impl Viewport {
@@ -99,7 +113,15 @@ impl Viewport {
             cols,
             rows,
             cell_px: CellPixels::DEFAULT,
+            color_scheme: ColorScheme::Light,
         }
+    }
+
+    /// Replace the color scheme.
+    #[must_use]
+    pub const fn with_color_scheme(mut self, color_scheme: ColorScheme) -> Self {
+        self.color_scheme = color_scheme;
+        self
     }
 
     /// Replace the cell pixel size.

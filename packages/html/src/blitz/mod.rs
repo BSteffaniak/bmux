@@ -53,13 +53,23 @@ fn cell_stylesheet(cell: CellPixels) -> String {
   border-right-width: {width}px !important;
   outline-width: 0 !important;
 }}
-/* Tables draw one grid: cells keep their own borders without spacing, drop
-   the border shared with a previous cell or row, and the table's own border
-   is not drawn (see `walk`). */
+/* Unstyled text keeps the host's foreground: this sentinel stands for it
+   (see `style::rgba`). */
+:root {{ color: rgb(1, 2, 3); }}
+/* Tables draw one grid: cells keep their own borders without spacing and
+   drop the border shared with a previous cell or row. The table's own border
+   takes no space; it is drawn on the cells' outer edges (see `walk`). */
 table {{
   border-collapse: separate !important;
   border-spacing: 0 !important;
-  border-style: none !important;
+  border-top-width: 0 !important;
+  border-right-width: 0 !important;
+  border-bottom-width: 0 !important;
+  border-left-width: 0 !important;
+}}
+table[border]:not([border=\"0\"]) {{ border-style: solid; }}
+table[border]:not([border=\"0\"]) td, table[border]:not([border=\"0\"]) th {{
+  border-style: solid;
 }}
 td + td, td + th, th + td, th + th {{ border-left-style: none !important; }}
 tr + tr > td, tr + tr > th,
@@ -82,7 +92,10 @@ fn blitz_viewport(viewport: Viewport) -> BlitzViewport {
         u32::from(viewport.cols) * u32::from(viewport.cell_px.width),
         u32::from(viewport.rows.max(1)) * u32::from(viewport.cell_px.height),
         1.0,
-        ColorScheme::Light,
+        match viewport.color_scheme {
+            crate::models::ColorScheme::Light => ColorScheme::Light,
+            crate::models::ColorScheme::Dark => ColorScheme::Dark,
+        },
     )
 }
 
@@ -177,8 +190,63 @@ impl BlitzPage {
 
     fn resolve(&mut self) {
         self.doc.resolve(0.0);
+        if self.normalize_lengths() {
+            self.doc.resolve(0.0);
+        }
         self.completions = self.net.completions();
         self.dirty = false;
+    }
+}
+
+/// Whole cells for an author length: horizontally any non-zero length is at
+/// least one cell; vertically lengths round to the nearest row (half up). The
+/// same length always maps to the same cells, wherever its box sits.
+fn cells(px: f32, cell: f32, horizontal: bool) -> f32 {
+    let cells = px.abs() / cell;
+    let whole = if horizontal && cells > 0.0 && cells < 1.0 {
+        1.0
+    } else {
+        (cells + 0.5).floor()
+    };
+    whole.copysign(px)
+}
+
+impl BlitzPage {
+    /// Replace padding, margin, and gap lengths that are not whole cells with
+    /// their cell-normalized values, so layout itself happens on the grid and
+    /// identical boxes snap identically. The overrides live in each element's
+    /// parsed inline declarations (its `style` attribute text is unchanged).
+    /// Returns whether anything changed.
+    fn normalize_lengths(&mut self) -> bool {
+        let (width, height) = (f32::from(self.cell.width), f32::from(self.cell.height));
+        let mut changes: Vec<(blitz_dom::NodeId, &'static str, f32)> = Vec::new();
+        let mut stack = vec![self.doc.root_node().id];
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.doc.get_node(id) else {
+                continue;
+            };
+            stack.extend(node.children.iter().copied());
+            if !matches!(node.data, NodeData::Element(_)) {
+                continue;
+            }
+            let Some(styles) = node.primary_styles() else {
+                continue;
+            };
+            for (property, px, horizontal) in style::author_lengths(&styles) {
+                let cell = if horizontal { width } else { height };
+                let normalized = cells(px, cell, horizontal) * cell;
+                if (normalized - px).abs() > 0.01 {
+                    changes.push((id, property, normalized));
+                }
+            }
+        }
+        let any = !changes.is_empty();
+        let mut mutator = self.doc.mutate();
+        for (id, property, px) in changes {
+            mutator.set_style_property(id, property, &format!("{px}px"));
+        }
+        drop(mutator);
+        any
     }
 }
 

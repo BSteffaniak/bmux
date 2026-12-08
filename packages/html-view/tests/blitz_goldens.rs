@@ -15,15 +15,22 @@ use bmux_tui::geometry::Rect;
 use bmux_tui::paint::PaintCx;
 
 const LAYOUT: &str = include_str!("pages/layout.html");
+/// Sub-cell padding on identical flex siblings, a `border` attribute table,
+/// and unstyled text.
+const CHECK: &str = include_str!("pages/check.html");
 
-fn layout(cols: u16) -> Arc<LayoutSnapshot> {
+fn layout_page(source: &str, cols: u16) -> Arc<LayoutSnapshot> {
     HtmlEngine::blitz()
-        .load(LAYOUT, None, PagePolicy::default())
+        .load(source, None, PagePolicy::default())
         .unwrap()
         .layout(Viewport::new(cols, 24))
 }
 
-fn dump(snapshot: &LayoutSnapshot, cols: u16) -> String {
+fn layout(cols: u16) -> Arc<LayoutSnapshot> {
+    layout_page(LAYOUT, cols)
+}
+
+fn paint(snapshot: &LayoutSnapshot, cols: u16) -> Buffer {
     let rows = u16::try_from(snapshot.rows).unwrap();
     let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
     {
@@ -35,6 +42,12 @@ fn dump(snapshot: &LayoutSnapshot, cols: u16) -> String {
             Rect::new(0, 0, cols, rows),
         );
     }
+    buffer
+}
+
+fn dump(snapshot: &LayoutSnapshot, cols: u16) -> String {
+    let buffer = paint(snapshot, cols);
+    let rows = buffer.area().height;
     (0..rows)
         .map(|y| buffer.row_symbols(y).unwrap().trim_end().to_string())
         .collect::<Vec<_>>()
@@ -63,6 +76,20 @@ fn painted_rows_never_exceed_the_viewport() {
                 bmux_cell_geometry::display_width(row) <= usize::from(cols),
                 "{cols}: {row}"
             );
+        }
+    }
+}
+
+#[test]
+fn padded_siblings_tables_and_host_colors_at_60_columns() {
+    let snapshot = layout_page(CHECK, 60);
+    insta::assert_snapshot!(dump(&snapshot, 60));
+    // Text the page leaves unstyled keeps the terminal's own colors.
+    let buffer = paint(&snapshot, 60);
+    for cell in buffer.cells() {
+        if cell.symbol.chars().any(char::is_alphanumeric) {
+            assert_eq!(cell.style.fg, None, "{:?}", cell.symbol);
+            assert_eq!(cell.style.bg, None, "{:?}", cell.symbol);
         }
     }
 }

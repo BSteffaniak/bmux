@@ -25,6 +25,7 @@ pub fn facade_id(id: BlitzId) -> NodeId {
 pub struct Walk<'doc> {
     doc: &'doc BaseDocument,
     assets: &'doc AssetLoader,
+    #[cfg(feature = "resvg")]
     net: &'doc super::net::PolicyNetProvider,
     cell_width: f32,
     cell_height: f32,
@@ -51,9 +52,12 @@ impl<'doc> Walk<'doc> {
         cell_width: f32,
         cell_height: f32,
     ) -> Self {
+        #[cfg(not(feature = "resvg"))]
+        let _ = net;
         Self {
             doc,
             assets,
+            #[cfg(feature = "resvg")]
             net,
             cell_width,
             cell_height,
@@ -342,6 +346,7 @@ impl<'doc> Walk<'doc> {
         } else {
             clip
         };
+        let rules_before = self.snapshot.rules.len();
         let children = node.layout_children.borrow().clone();
         if let Some(children) = children {
             for child in children {
@@ -352,6 +357,17 @@ impl<'doc> Walk<'doc> {
                     self.walk(child, x, y, child_clip, table_children);
                 }
             }
+        }
+        // A table's own border takes no space: it is drawn on the cell grid's
+        // outer edges, where it joins the cells' lines. Without cell lines it
+        // would overlap cell content, so it is drawn only with a grid.
+        if table_children
+            && !hidden
+            && self.snapshot.rules.len() > rules_before
+            && let Some(style) = styles
+        {
+            // Every visible edge is drawn, whatever its (zero) layout width.
+            self.cell_rules(rect, &style.borders, [1.0; 4], clip);
         }
         let hoisted = node.hoisted_children.borrow().clone();
         for child in hoisted {
@@ -684,19 +700,19 @@ impl<'doc> Walk<'doc> {
 
 impl Walk<'_> {
     /// The natural size of an `<img>` whose pixels the provider decoded.
+    #[cfg(feature = "resvg")]
     fn decoded_image(&self, node: &blitz_dom::Node) -> Option<PixelSize> {
-        #[cfg(feature = "resvg")]
-        {
-            let src = node.attr(blitz_dom::local_name!("src"))?;
-            self.net
-                .decoded(&self.assets.resolve_href(src))
-                .map(|image| image.size)
-        }
-        #[cfg(not(feature = "resvg"))]
-        {
-            let _ = (node, self.net);
-            None
-        }
+        let src = node.attr(blitz_dom::local_name!("src"))?;
+        self.net
+            .decoded(&self.assets.resolve_href(src))
+            .map(|image| image.size)
+    }
+
+    /// Without the `resvg` feature no image pixels are decoded.
+    #[cfg(not(feature = "resvg"))]
+    #[allow(clippy::unused_self)]
+    const fn decoded_image(&self, _node: &blitz_dom::Node) -> Option<PixelSize> {
+        None
     }
 }
 

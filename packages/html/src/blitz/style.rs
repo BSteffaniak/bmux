@@ -9,6 +9,10 @@ use crate::models::{
     BorderEdge, Borders, ComputedStyle, LineStyle, Overflow, Rgba, TextStyle, Visibility,
 };
 
+/// The user-agent root color standing for the host's default foreground.
+const HOST_FOREGROUND: [u8; 3] = [1, 2, 3];
+
+/// An sRGB color, or `None` when transparent or the host's default.
 pub fn rgba(color: &AbsoluteColor) -> Option<Rgba> {
     let srgb = color.to_color_space(ColorSpace::Srgb);
     let [r, g, b, a] = *srgb.raw_components();
@@ -19,7 +23,8 @@ pub fn rgba(color: &AbsoluteColor) -> Option<Rgba> {
         byte
     };
     let alpha = channel(a);
-    (alpha > 0).then(|| Rgba::new(channel(r), channel(g), channel(b), alpha))
+    let rgb = [channel(r), channel(g), channel(b)];
+    (alpha > 0 && rgb != HOST_FOREGROUND).then(|| Rgba::new(rgb[0], rgb[1], rgb[2], alpha))
 }
 
 const fn line_style(style: BorderStyle) -> LineStyle {
@@ -186,4 +191,53 @@ pub fn inline_background(doc: &BaseDocument, node: NodeId, context: NodeId) -> O
 
 pub fn tag(node: &Node) -> Option<&str> {
     node.element_data().map(|data| data.name.local.as_ref())
+}
+
+fn length_px(value: &style::values::computed::LengthPercentage) -> Option<f32> {
+    value
+        .to_length()
+        .map(style::values::computed::CSSPixelLength::px)
+}
+
+/// Padding, margin, and gap lengths given as absolute lengths, with whether
+/// each runs horizontally. Percentages, `auto`, and `normal` are left alone.
+pub fn author_lengths(styles: &ComputedValues) -> Vec<(&'static str, f32, bool)> {
+    use style::values::generics::length::{GenericLengthPercentageOrNormal, GenericMargin};
+    let padding = styles.get_padding();
+    let margin = styles.get_margin();
+    let position = styles.get_position();
+    let mut out = Vec::new();
+    for (name, value, horizontal) in [
+        ("padding-top", &padding.padding_top.0, false),
+        ("padding-right", &padding.padding_right.0, true),
+        ("padding-bottom", &padding.padding_bottom.0, false),
+        ("padding-left", &padding.padding_left.0, true),
+    ] {
+        if let Some(px) = length_px(value) {
+            out.push((name, px, horizontal));
+        }
+    }
+    for (name, value, horizontal) in [
+        ("margin-top", &margin.margin_top, false),
+        ("margin-right", &margin.margin_right, true),
+        ("margin-bottom", &margin.margin_bottom, false),
+        ("margin-left", &margin.margin_left, true),
+    ] {
+        if let GenericMargin::LengthPercentage(value) = value
+            && let Some(px) = length_px(value)
+        {
+            out.push((name, px, horizontal));
+        }
+    }
+    for (name, value, horizontal) in [
+        ("column-gap", &position.column_gap, true),
+        ("row-gap", &position.row_gap, false),
+    ] {
+        if let GenericLengthPercentageOrNormal::LengthPercentage(value) = value
+            && let Some(px) = length_px(&value.0)
+        {
+            out.push((name, px, horizontal));
+        }
+    }
+    out
 }
