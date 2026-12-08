@@ -617,41 +617,72 @@ impl Backend for HostBackend {
     }
 }
 
+/// One client endpoint key's channels: the device they speak for, and each
+/// live channel's connection by the home it came in on.
+struct Channels {
+    device: quic::PublicKey,
+    connections: Vec<(String, quic::Connection)>,
+}
+
 /// Which device each client endpoint key's channels speak for, while it has
 /// channels.
 #[derive(Default)]
-struct Devices(Mutex<HashMap<PeerId, (quic::PublicKey, usize)>>);
+struct Devices(Mutex<HashMap<PeerId, Channels>>);
 
 impl Devices {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PeerId, (quic::PublicKey, usize)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PeerId, Channels>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Count a channel of `peer` for `device`; `false` when `peer`'s other
-    /// channels speak for another device.
-    fn enter(&self, peer: PeerId, device: quic::PublicKey) -> bool {
+    /// Count `connection` (on `home`) as a channel of `peer` for `device`;
+    /// `false` when `peer`'s other channels speak for another device.
+    fn enter(
+        &self,
+        peer: PeerId,
+        device: quic::PublicKey,
+        home: &str,
+        connection: &quic::Connection,
+    ) -> bool {
         let mut devices = self.lock();
-        let entry = devices.entry(peer).or_insert((device, 0));
-        let same = entry.0 == device;
+        let entry = devices.entry(peer).or_insert_with(|| Channels {
+            device,
+            connections: Vec::new(),
+        });
+        let same = entry.device == device;
         if same {
-            entry.1 += 1;
+            entry
+                .connections
+                .push((home.to_owned(), connection.clone()));
         }
         drop(devices);
         same
     }
 
-    fn leave(&self, peer: &PeerId) {
+    fn leave(&self, peer: &PeerId, connection: &quic::Connection) {
         let mut devices = self.lock();
         if let Some(entry) = devices.get_mut(peer) {
-            entry.1 = entry.1.saturating_sub(1);
-            if entry.1 == 0 {
+            entry
+                .connections
+                .retain(|(_, known)| known.stable_id() != connection.stable_id());
+            if entry.connections.is_empty() {
                 devices.remove(peer);
             }
         }
     }
 
     fn device(&self, peer: &PeerId) -> Option<quic::PublicKey> {
-        self.lock().get(peer).map(|(device, _)| *device)
+        self.lock().get(peer).map(|channels| channels.device)
+    }
+
+    /// `peer`'s live channel on `home`.
+    fn connection(&self, peer: &PeerId, home: &str) -> Option<quic::Connection> {
+        self.lock().get(peer).and_then(|channels| {
+            channels
+                .connections
+                .iter()
+                .find(|(known, connection)| known == home && connection.close_reason().is_none())
+                .map(|(_, connection)| connection.clone())
+        })
     }
 }
 
@@ -748,7 +779,7 @@ impl LinkHost {
             .find(|backend| backend.name == home)
             .ok_or(Refusal::Closed)?;
         let peer = peer_id(&connection.remote_id());
-        if !self.devices.enter(peer, device) {
+        if !self.devices.enter(peer, device, home, &connection) {
             return Err(Refusal::OtherDevice);
         }
         let session = P2pSession::new(P2pConnection::new(connection.clone()));
@@ -757,14 +788,14 @@ impl LinkHost {
             .send(Channel::Session(Box::new(session)))
             .is_err()
         {
-            self.devices.leave(&peer);
+            self.devices.leave(&peer, &connection);
             return Err(Refusal::Closed);
         }
         let devices = Arc::clone(&self.devices);
         drop(rt::spawn_named("remote-link-channel", async move {
             let _permit = permit;
             connection.closed().await;
-            devices.leave(&peer);
+            devices.leave(&peer, &connection);
         }));
         Ok(())
     }
@@ -780,6 +811,14 @@ impl LinkHost {
             };
             return Some(AcceptedLink::new(link, device));
         }
+    }
+
+    /// The connection under `link`'s current route: what its transport
+    /// recorded is the link's way to this host now.
+    #[must_use]
+    pub fn current_connection(&self, link: &Link) -> Option<quic::Connection> {
+        let route = link.routes().into_iter().find(|route| route.current)?;
+        self.devices.connection(&link.peer(), &route.backend)
     }
 
     /// Everything about the host's links now.

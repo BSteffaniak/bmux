@@ -125,9 +125,10 @@ fn audit(trust: &Arc<TrustStore>, event: AuditEvent) {
 enum Carried {
     /// One plain QUIC connection.
     Connection(quic::Connection),
-    /// A link, over any of the host's endpoints.
+    /// A link, over any of the host's endpoints, with the host's links (for
+    /// the connection under its current route).
     #[cfg(not(bmux_plugin_dylib))]
-    Link(links::Link),
+    Link(links::Link, Arc<links::LinkHost>),
 }
 
 impl Carried {
@@ -135,7 +136,7 @@ impl Carried {
         match self {
             Self::Connection(connection) => connection.close(code, reason),
             #[cfg(not(bmux_plugin_dylib))]
-            Self::Link(link) => link.close(u64::from(code), reason),
+            Self::Link(link, _) => link.close(u64::from(code), reason),
         }
     }
 
@@ -143,7 +144,7 @@ impl Carried {
         match self {
             Self::Connection(connection) => path_of(connection),
             #[cfg(not(bmux_plugin_dylib))]
-            Self::Link(link) => links::path_of(link),
+            Self::Link(link, _) => links::path_of(link),
         }
     }
 
@@ -153,7 +154,7 @@ impl Carried {
         match self {
             Self::Connection(connection) => paths_of(connection),
             #[cfg(not(bmux_plugin_dylib))]
-            Self::Link(link) => {
+            Self::Link(link, _) => {
                 let mut paths: Vec<PathInfo> = link
                     .routes()
                     .into_iter()
@@ -177,9 +178,13 @@ impl Carried {
     fn observation(&self) -> quic::Observation {
         match self {
             Self::Connection(connection) => connection.observation(),
-            // A link's own record is its report (`link_report`).
+            // The connection under its current route; the link's own
+            // record is its report (`link_report`).
             #[cfg(not(bmux_plugin_dylib))]
-            Self::Link(_) => quic::Observation::default(),
+            Self::Link(link, link_host) => link_host
+                .current_connection(link)
+                .map(|connection| connection.observation())
+                .unwrap_or_default(),
         }
     }
 
@@ -189,7 +194,7 @@ impl Carried {
         match self {
             Self::Connection(_) => None,
             #[cfg(not(bmux_plugin_dylib))]
-            Self::Link(link) => serde_json::to_value(link.report()).ok(),
+            Self::Link(link, _) => serde_json::to_value(link.report()).ok(),
         }
     }
 }
@@ -896,8 +901,12 @@ async fn serve_link(accepted: links::AcceptedLink, shared: Shared) {
         live,
         limits,
         mut stopped,
+        link_host,
         ..
     } = shared;
+    let Some(link_host) = link_host else {
+        return;
+    };
     let link = accepted.link.link().clone();
     let device_key = accepted.device.to_string();
     let Some(principal) = context.trust.active_principal(&device_key) else {
@@ -936,7 +945,7 @@ async fn serve_link(accepted: links::AcceptedLink, shared: Shared) {
         LiveConnection {
             device_key: device_key.clone(),
             device_name,
-            carried: Carried::Link(link.clone()),
+            carried: Carried::Link(link.clone(), link_host),
             revocation: revocation.clone(),
             since,
         },
