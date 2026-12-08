@@ -7,16 +7,82 @@
 //! `open` enters. An endpoint's secret key lives only inside its iroh
 //! endpoint, which drops it when the object is closed.
 use super::super::quic_local::{
-    LocalEndpoint, accept, bind, check, checked_code, close_reason, connect, incoming_addr,
-    observation, paths, relay_info, set_alpns, stopped_outcome, wire_addr,
+    LocalEndpoint, accept, bind, check, checked_code, close_reason, connect, contract,
+    incoming_addr, observation, observed_event, paths, relay_info, routes, set_alpns,
+    stopped_outcome, wire_addr,
 };
-use super::super::quic_wire::{IncomingAddr, QuicInfo};
+use super::super::quic_wire::{IncomingAddr, ObserveBatch, QuicInfo};
 use super::{Object, OpenRequest, Opening, PlugRtHost, State, Stream, lock, settled};
-use std::io;
+use std::{io, task::Poll};
 use switchy_p2p::iroh::{IrohConnection, IrohIncoming, IrohRecvStream, IrohSendStream};
+use switchy_p2p::observe::Observer;
 use switchy_p2p::{
-    Connection as _, Endpoint as _, Incoming as _, RecvStream as _, SendStream as _,
+    Connection as _, ConnectionEvent, Endpoint as _, EndpointEvent, Incoming as _, RecvStream as _,
+    SendStream as _, StreamError,
 };
+
+/// A stream half and why its latest operation failed, which the plugin
+/// reads back structured ([`OpenRequest::QuicStreamError`]): errors cross
+/// the boundary only as a kind and a message.
+pub(super) struct Tracked<S> {
+    pub(super) stream: S,
+    error: Option<StreamError>,
+}
+
+impl<S> Tracked<S> {
+    pub(super) fn new(stream: S) -> Box<Self> {
+        Box::new(Self {
+            stream,
+            error: None,
+        })
+    }
+
+    /// `polled`, remembering the stream error in it.
+    pub(super) fn track<T>(&mut self, polled: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+        if let Poll::Ready(Err(error)) = &polled {
+            self.remember(error);
+        }
+        polled
+    }
+
+    /// Why the latest failure failed: a failure without a stream error
+    /// forgets an earlier one, so it is never read back as this one's.
+    fn remember(&mut self, error: &io::Error) {
+        self.error = StreamError::of(error).cloned();
+    }
+}
+
+/// What an observer subscription watches.
+pub(super) enum Observing {
+    Endpoint(Observer<EndpointEvent>),
+    Connection(Observer<ConnectionEvent>),
+}
+
+/// The events `observer` records after `after` (waiting for one), or none
+/// once it stopped recording.
+async fn next_batch<E>(observer: Observer<E>, after: Option<u64>) -> ObserveBatch
+where
+    E: Clone + Send + serde::Serialize + 'static,
+{
+    let fresh = |seq: u64| after.is_none_or(|after| seq > after);
+    let mut events = observer.replay();
+    loop {
+        match events.next().await {
+            Some(Ok(observed)) if fresh(observed.seq) => break,
+            Some(_) => {}
+            None => break,
+        }
+    }
+    ObserveBatch {
+        events: observer
+            .history()
+            .into_iter()
+            .filter(|observed| fresh(observed.seq))
+            .map(observed_event)
+            .collect(),
+        closed: observer.is_closed(),
+    }
+}
 
 /// One QUIC object.
 pub(super) enum QuicObject {
@@ -26,6 +92,8 @@ pub(super) enum QuicObject {
     Connection(IrohConnection),
     /// A new stream's halves, split into two objects when settled.
     Pair(Box<(IrohSendStream, IrohRecvStream)>),
+    /// A subscription to an endpoint's or connection's observer.
+    Observing(Box<Observing>),
 }
 
 /// How an operation proceeds.
@@ -42,6 +110,7 @@ impl QuicObject {
                 addr: wire_addr(&endpoint.addr()),
                 bound: endpoint.bound_sockets(),
                 relay: relay_info(endpoint),
+                contract: Some(contract(endpoint)),
             },
             Self::Incoming(incoming) => QuicInfo::Incoming {
                 remote: incoming
@@ -54,10 +123,12 @@ impl QuicObject {
                 stable_id: connection.stable_id(),
                 close_reason: connection.close_reason().map(close_reason),
                 paths: paths(connection),
+                routes: routes(connection),
             },
             Self::Pair(..) => QuicInfo::Settled {
                 value: serde_json::Value::Null,
             },
+            Self::Observing(_) => QuicInfo::Observing,
         }
     }
 }
@@ -186,8 +257,12 @@ impl PlugRtHost {
                     })
                 }))
             }
-            OpenRequest::QuicIncomingRefuse { incoming } => {
-                self.quic_incoming(scope, incoming)?.refuse();
+            OpenRequest::QuicIncomingRefuse { incoming, reason } => {
+                let incoming = self.quic_incoming(scope, incoming)?;
+                match reason {
+                    Some(reason) => incoming.refuse_with(&reason),
+                    None => incoming.refuse(),
+                }
                 quic(settled(&()))
             }
             OpenRequest::QuicIncomingIgnore { incoming } => {
@@ -199,15 +274,18 @@ impl PlugRtHost {
                 addr,
                 alpn,
                 transport,
+                tag,
             } => {
                 let endpoint = self.quic_endpoint(scope, endpoint)?;
                 Step::Opening(Box::pin(async move {
-                    Ok(match connect(&endpoint, &addr, &alpn, &transport).await {
-                        Ok(connection) => {
-                            Object::Quic(Box::new(QuicObject::Connection(connection)))
-                        }
-                        Err(error) => settled(&error),
-                    })
+                    Ok(
+                        match connect(&endpoint, &addr, &alpn, &transport, tag).await {
+                            Ok(connection) => {
+                                Object::Quic(Box::new(QuicObject::Connection(connection)))
+                            }
+                            Err(error) => settled(&error),
+                        },
+                    )
                 }))
             }
             OpenRequest::QuicSetAlpns { endpoint, alpns } => {
@@ -270,9 +348,10 @@ impl PlugRtHost {
             OpenRequest::QuicReset { stream, code } => {
                 let code = checked_code(code)?;
                 let result = self.with_quic_stream(scope, stream, |stream| match stream {
-                    Stream::QuicSend(send) => {
-                        Ok(send.reset(code).map_err(|error| error.to_string()))
-                    }
+                    Stream::QuicSend(send) => Ok(send.stream.reset(code).map_err(|error| {
+                        send.remember(&error);
+                        error.to_string()
+                    })),
                     _ => Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "not a send stream",
@@ -283,9 +362,10 @@ impl PlugRtHost {
             OpenRequest::QuicStop { stream, code } => {
                 let code = checked_code(code)?;
                 let result = self.with_quic_stream(scope, stream, |stream| match stream {
-                    Stream::QuicRecv(recv) => {
-                        Ok(recv.stop(code).map_err(|error| error.to_string()))
-                    }
+                    Stream::QuicRecv(recv) => Ok(recv.stream.stop(code).map_err(|error| {
+                        recv.remember(&error);
+                        error.to_string()
+                    })),
                     _ => Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "not a receive stream",
@@ -295,7 +375,7 @@ impl PlugRtHost {
             }
             OpenRequest::QuicStopped { stream } => {
                 let stopped = self.with_quic_stream(scope, stream, |stream| match stream {
-                    Stream::QuicSend(send) => Ok(send.stopped()),
+                    Stream::QuicSend(send) => Ok(send.stream.stopped()),
                     _ => Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "not a send stream",
@@ -319,6 +399,56 @@ impl PlugRtHost {
                     )),
                 })?;
                 quic(settled(&observed))
+            }
+            OpenRequest::QuicObserveSubscribe { object } => {
+                let observing = self.with_quic(scope, object, |object| match object {
+                    QuicObject::Endpoint(endpoint) => Ok(Observing::Endpoint(endpoint.observer())),
+                    QuicObject::Connection(connection) => {
+                        Ok(Observing::Connection(connection.observer()))
+                    }
+                    _ => Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "not an endpoint or connection",
+                    )),
+                })?;
+                quic(Object::Quic(Box::new(QuicObject::Observing(Box::new(
+                    observing,
+                )))))
+            }
+            OpenRequest::QuicObserveNext { observer, after } => {
+                let batch: Opening =
+                    match self.with_quic(scope, observer, |object| match object {
+                        QuicObject::Observing(observing) => Ok(match observing.as_ref() {
+                            Observing::Endpoint(observer) => Observing::Endpoint(observer.clone()),
+                            Observing::Connection(observer) => {
+                                Observing::Connection(observer.clone())
+                            }
+                        }),
+                        _ => Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "not an observer subscription",
+                        )),
+                    })? {
+                        Observing::Endpoint(observer) => {
+                            Box::pin(async move { Ok(settled(&next_batch(observer, after).await)) })
+                        }
+                        Observing::Connection(observer) => {
+                            Box::pin(async move { Ok(settled(&next_batch(observer, after).await)) })
+                        }
+                    };
+                Step::Opening(batch)
+            }
+            OpenRequest::QuicStreamError { stream } => {
+                let error = self.with_quic_stream(scope, stream, |stream| {
+                    Ok(match stream {
+                        Stream::QuicSend(half) => half.error.clone(),
+                        Stream::QuicRecv(half) => half.error.clone(),
+                        _ => None,
+                    })
+                })?;
+                quic(settled(
+                    &error.and_then(|error| serde_json::to_value(error).ok()),
+                ))
             }
             other_request => {
                 return Err(io::Error::new(

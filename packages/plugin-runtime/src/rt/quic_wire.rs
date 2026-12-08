@@ -24,6 +24,21 @@ use std::{
 /// connection close (crypto errors are `0x100 | alert`).
 pub const NO_APPLICATION_PROTOCOL: u64 = 0x100 | 120;
 
+/// QUIC codes are variable-length integers below 2^62.
+pub(crate) const MAX_CODE: u64 = (1 << 62) - 1;
+
+/// `code`, refused when QUIC cannot carry it (`switchy_p2p` would saturate
+/// it instead; an out-of-range code from a plugin stays an error).
+pub(crate) fn checked_code(code: u64) -> std::io::Result<u64> {
+    if code > MAX_CODE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "QUIC code out of range",
+        ));
+    }
+    Ok(code)
+}
+
 /// An endpoint secret key on its way to the host. Never printed; zeroed when
 /// dropped.
 #[derive(Clone, Serialize, Deserialize)]
@@ -327,6 +342,30 @@ impl fmt::Display for Detail {
     }
 }
 
+/// What a host reports about an endpoint for `switchy_p2p`'s contract
+/// beyond what every host reports. Hosts from before it send none, and
+/// plugins from before it ignore it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct EndpointContract {
+    /// Whether the endpoint is closed.
+    pub(crate) closed: bool,
+    /// Whether it finds peers from their id alone (address lookup).
+    pub(crate) can_look_up: bool,
+    /// Whether it dials relays a peer's address names.
+    pub(crate) dials_relays: bool,
+    /// Its `switchy_p2p::EndpointStatus`, in that type's serde form.
+    pub(crate) status: serde_json::Value,
+}
+
+/// Events an endpoint's or connection's observer recorded after the ones a
+/// plugin already read, and whether it stopped recording
+/// ([`super::io::OpenRequest::QuicObserveNext`]).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct ObserveBatch {
+    pub(crate) events: Vec<ObservedEvent>,
+    pub(crate) closed: bool,
+}
+
 /// What `io_info` reports about a QUIC object.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "object", rename_all = "kebab-case")]
@@ -336,6 +375,8 @@ pub(crate) enum QuicInfo {
         addr: WireAddr,
         bound: Vec<SocketAddr>,
         relay: RelayInfo,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contract: Option<EndpointContract>,
     },
     Incoming {
         remote: IncomingAddr,
@@ -346,7 +387,14 @@ pub(crate) enum QuicInfo {
         stable_id: u64,
         close_reason: Option<CloseReason>,
         paths: Vec<PathInfo>,
+        /// Its `switchy_p2p::RouteInfo`s, in that type's serde form (hosts
+        /// from before them send none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routes: Option<serde_json::Value>,
     },
+    /// A subscription to an endpoint's or connection's observer
+    /// ([`super::io::OpenRequest::QuicObserveSubscribe`]).
+    Observing,
     /// The outcome of an operation; the object only carries it.
     Settled {
         value: serde_json::Value,

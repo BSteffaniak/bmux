@@ -6,31 +6,17 @@
 //! conversions and close reasons; this module only translates between its
 //! neutral types and plug-rt's wire forms ([`super::quic_wire`]), which keep
 //! their own shapes so the dynamic-plugin boundary does not change.
+pub(crate) use super::quic_wire::checked_code;
 use super::quic_wire::{
-    BindConfig, CloseReason, ConnectError, ConnectStage, Detail, IncomingAddr, Observation,
-    ObservedEvent, PathInfo, RelayInfo, RelayMode, TransportLimits, WireAddr,
+    BindConfig, CloseReason, ConnectError, ConnectStage, Detail, EndpointContract, IncomingAddr,
+    Observation, ObservedEvent, PathInfo, RelayInfo, RelayMode, TransportLimits, WireAddr,
 };
 use std::{io, ops::Deref};
 use switchy_p2p::iroh::{IrohConfig, IrohConnection, IrohEndpoint, IrohIncoming};
 use switchy_p2p::{
-    AddrHint, Connection as _, Endpoint as _, EndpointConfig, Incoming as _, PeerAddr, PeerId,
-    SecretKey,
+    AddrHint, Connection as _, DialOptions, Endpoint as _, EndpointConfig, Incoming as _, PeerAddr,
+    PeerId, SecretKey,
 };
-
-/// QUIC codes are variable-length integers below 2^62.
-const MAX_CODE: u64 = (1 << 62) - 1;
-
-/// `code`, refused when QUIC cannot carry it (`switchy_p2p` would saturate
-/// it instead; a dynamic plugin's out-of-range code stays an error).
-pub(crate) fn checked_code(code: u64) -> io::Result<u64> {
-    if code > MAX_CODE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "QUIC code out of range",
-        ));
-    }
-    Ok(code)
-}
 
 pub(crate) fn close_reason(reason: switchy_p2p::CloseReason) -> CloseReason {
     use switchy_p2p::CloseReason as P2p;
@@ -68,7 +54,7 @@ fn dial_error(error: impl std::fmt::Display) -> ConnectError {
 }
 
 /// The library limits for `limits`.
-const fn limits(limits: &TransportLimits) -> switchy_p2p::TransportLimits {
+pub(crate) const fn limits(limits: &TransportLimits) -> switchy_p2p::TransportLimits {
     switchy_p2p::TransportLimits {
         max_idle_timeout: limits.max_idle_timeout,
         max_concurrent_bidi_streams: limits.max_concurrent_bidi_streams,
@@ -107,7 +93,7 @@ fn iroh_config(config: &BindConfig) -> IrohConfig {
 #[derive(Clone)]
 pub(crate) struct LocalEndpoint {
     endpoint: IrohEndpoint,
-    transport: TransportLimits,
+    pub(crate) transport: TransportLimits,
 }
 
 impl Deref for LocalEndpoint {
@@ -130,7 +116,7 @@ pub(crate) async fn bind(config: &BindConfig) -> io::Result<LocalEndpoint> {
 /// The limits a dial asking for `dial` runs with on an endpoint bound with
 /// `bound`: default limits keep the bound ones, any others replace them
 /// whole.
-fn dial_limits(bound: &TransportLimits, dial: &TransportLimits) -> TransportLimits {
+pub(crate) fn dial_limits(bound: &TransportLimits, dial: &TransportLimits) -> TransportLimits {
     if *dial == TransportLimits::default() {
         *bound
     } else {
@@ -223,7 +209,7 @@ pub(crate) fn observation<E: Clone + Send + serde::Serialize + 'static>(
 }
 
 /// An event as its name and fields: `switchy_p2p` tags each with `event`.
-fn observed_event<E: serde::Serialize>(
+pub(crate) fn observed_event<E: serde::Serialize>(
     observed: switchy_p2p::observe::Observed<E>,
 ) -> ObservedEvent {
     let mut fields = match serde_json::to_value(&observed.event) {
@@ -278,18 +264,49 @@ pub(crate) fn incoming_addr(incoming: &IrohIncoming) -> IncomingAddr {
 }
 
 /// Dial `addr` on `alpn` from `endpoint` and complete the handshake, with
-/// `transport` or, when it is the default, the endpoint's bound limits.
+/// `transport` or, when it is the default, the endpoint's bound limits, the
+/// dial tagged `tag`.
 pub(crate) async fn connect(
     endpoint: &LocalEndpoint,
     addr: &WireAddr,
     alpn: &[u8],
     transport: &TransportLimits,
+    tag: Option<u64>,
 ) -> Result<IrohConnection, ConnectError> {
-    let transport = dial_limits(&endpoint.transport, transport);
-    endpoint
-        .connect(&peer_addr(addr)?, alpn, &limits(&transport))
+    let options = tag.map_or_else(DialOptions::new, |tag| DialOptions::new().with_tag(tag));
+    connect_with(endpoint, &peer_addr(addr)?, alpn, transport, options)
         .await
         .map_err(connect_error)
+}
+
+/// [`connect`] with `switchy_p2p`'s address, options and errors.
+pub(crate) async fn connect_with(
+    endpoint: &LocalEndpoint,
+    addr: &PeerAddr,
+    alpn: &[u8],
+    transport: &TransportLimits,
+    options: DialOptions,
+) -> Result<IrohConnection, switchy_p2p::ConnectError> {
+    let transport = dial_limits(&endpoint.transport, transport);
+    endpoint
+        .connect_with(addr, alpn, &limits(&transport), options)
+        .await
+}
+
+/// What `switchy_p2p`'s contract reports about `endpoint` beyond plug-rt's
+/// own endpoint info.
+pub(crate) fn contract(endpoint: &IrohEndpoint) -> EndpointContract {
+    EndpointContract {
+        closed: endpoint.is_closed(),
+        can_look_up: endpoint.can_look_up(),
+        dials_relays: endpoint.can_dial(&AddrHint::Relay(String::new())),
+        status: serde_json::to_value(endpoint.status()).unwrap_or_default(),
+    }
+}
+
+/// `connection`'s routes in `switchy_p2p`'s serde form.
+pub(crate) fn routes(connection: &IrohConnection) -> Option<serde_json::Value> {
+    serde_json::to_value(connection.routes()).ok()
 }
 
 /// Complete an incoming connection's handshake.

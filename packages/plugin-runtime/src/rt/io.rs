@@ -203,6 +203,10 @@ pub(crate) enum OpenRequest {
     },
     QuicIncomingRefuse {
         incoming: u64,
+        /// Why, recorded as the endpoint's `IncomingRefused` reason (hosts
+        /// from before it record a refusal by the application).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     QuicIncomingIgnore {
         incoming: u64,
@@ -212,6 +216,10 @@ pub(crate) enum OpenRequest {
         addr: WireAddr,
         alpn: Vec<u8>,
         transport: TransportLimits,
+        /// The dial's `switchy_p2p::DialOptions::tag` (hosts from before it
+        /// record none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<u64>,
     },
     QuicSetAlpns {
         endpoint: u64,
@@ -252,6 +260,23 @@ pub(crate) enum OpenRequest {
     QuicObserve {
         object: u64,
     },
+    /// A subscription to an endpoint's or connection's observer: a host
+    /// object of its own, holding only the observer, so it outlives the
+    /// endpoint or connection (newer hosts; older ones cannot parse it).
+    QuicObserveSubscribe {
+        object: u64,
+    },
+    /// Wait until a subscription's observer records events after `after`
+    /// (any, for `None`) or stops recording ([`super::quic_wire::ObserveBatch`]).
+    QuicObserveNext {
+        observer: u64,
+        after: Option<u64>,
+    },
+    /// Why a stream's latest operation failed, as a `switchy_p2p::StreamError`
+    /// in its serde form, or `null` (newer hosts).
+    QuicStreamError {
+        stream: u64,
+    },
     Signal {
         kind: super::signal::SignalKind,
     },
@@ -281,7 +306,10 @@ impl OpenRequest {
             | Self::QuicReset { .. }
             | Self::QuicStop { .. }
             | Self::QuicStopped { .. }
-            | Self::QuicObserve { .. } => HostIo::Quic,
+            | Self::QuicObserve { .. }
+            | Self::QuicObserveSubscribe { .. }
+            | Self::QuicObserveNext { .. }
+            | Self::QuicStreamError { .. } => HostIo::Quic,
             Self::Signal { .. } => HostIo::Signal,
         }
     }

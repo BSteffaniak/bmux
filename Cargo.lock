@@ -6130,6 +6130,7 @@ dependencies = [
 name = "bmux_plugin_runtime"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "async-trait",
  "bmux_test_support",
  "iroh-base",
  "serde",

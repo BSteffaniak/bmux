@@ -11,9 +11,10 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-iroh-base = { workspace = true, optional = true, features = ["key", "relay"] }
-serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+async-trait = { workspace = true, optional = true }
+iroh-base   = { workspace = true, optional = true, features = ["key", "relay"] }
+serde       = { workspace = true, features = ["derive"] }
+serde_json  = { workspace = true }
 switchy_async = { workspace = true, features = [
     "io",
     "macros",
@@ -28,17 +29,25 @@ switchy_async = { workspace = true, features = [
 ] }
 switchy_error_derive = { workspace = true }
 switchy_log = { workspace = true }
+# The peer-to-peer contract (`rt::quic::p2p`) and its serde forms, in every
+# packaging: its core runs on whichever runtime the image selects, so a
+# dynamic plugin gets it without Tokio. Its iroh backend is added below for
+# images that drive endpoints.
+switchy_p2p = { workspace = true, optional = true, features = ["serde"] }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]
 bmux_test_support = { workspace = true }
+# `switchy_p2p::conformance`, run against `rt::quic::p2p` in both routes.
+switchy_p2p = { workspace = true, features = ["serde", "test-utils"] }
 
 [features]
 default = []
 # QUIC host IO (`rt::quic`): switchy_p2p's iroh endpoints driven on the host
-# runtime, which iroh needs to be Tokio's. A dynamic plugin build gets the
-# facade without iroh itself (its host runs the endpoints).
-quic = ["dep:iroh-base", "dep:switchy_p2p", "switchy_async/tokio"]
+# runtime, which iroh needs to be Tokio's (its `iroh` feature selects it). A
+# dynamic plugin build gets the facade and the `switchy_p2p` contract
+# without iroh or Tokio (its host runs the endpoints).
+quic = ["dep:async-trait", "dep:iroh-base", "dep:switchy_p2p"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]

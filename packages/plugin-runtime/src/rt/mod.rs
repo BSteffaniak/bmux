@@ -137,6 +137,8 @@ pub const fn is_dynamic_build() -> bool {
 mod io_tests;
 #[cfg(test)]
 mod linked_tests;
+#[cfg(all(test, bmux_quic_local))]
+mod quic_p2p_tests;
 #[cfg(all(test, feature = "quic"))]
 mod quic_tests;
 #[cfg(test)]

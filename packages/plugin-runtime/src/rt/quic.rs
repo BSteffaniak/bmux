@@ -18,6 +18,9 @@
 //! from before `rt::quic` answers with [`io::ErrorKind::Unsupported`].
 //! Close reasons and connect failures are structured ([`CloseReason`],
 //! [`ConnectError`]).
+//!
+//! [`p2p`] puts these types under `switchy_p2p`'s peer-to-peer contract, the
+//! same in both packaging modes.
 use super::io::OpenRequest;
 use super::net::Route;
 use super::quic_wire::{BiIds, BindConfig, QuicInfo, WireAddr, WireSecret};
@@ -37,6 +40,9 @@ pub use super::quic_wire::{
     Observation, ObservedEvent, PathInfo, RelayInfo, RelayMode, TransportLimits,
 };
 pub use iroh_base::{EndpointAddr, EndpointId, PublicKey, RelayUrl, SecretKey, Signature};
+
+#[path = "quic_p2p.rs"]
+pub mod p2p;
 
 #[cfg(bmux_quic_local)]
 use super::quic_local;
@@ -185,6 +191,51 @@ async fn settle<T: DeserializeOwned>(route: Route, request: &OpenRequest) -> io:
     match run(route, request).await? {
         Outcome::Settled(value) => decode(value),
         Outcome::Object(..) => Err(unexpected()),
+    }
+}
+
+/// Start `request` now and wait for its outcome later: the returned future
+/// owns everything it needs, so it outlives whatever started it.
+fn start(
+    route: Route,
+    request: &OpenRequest,
+) -> impl std::future::Future<Output = io::Result<Outcome>> + Send + 'static {
+    let opened = match route {
+        Route::Remote {
+            table,
+            matched,
+            scope,
+        } => RemoteObject::open(table, matched, scope, request),
+        #[cfg(not(bmux_plugin_dylib))]
+        Route::Local => Err(unexpected()),
+    };
+    async move {
+        let (object, ready) = opened?;
+        if !ready {
+            std::future::poll_fn(|cx| object.poll_open(cx)).await?;
+        }
+        outcome(object)
+    }
+}
+
+/// `error` from a host stream, carrying the `switchy_p2p::StreamError` the
+/// host recorded for it, as a bundled stream's errors do; unchanged when
+/// the host recorded none or predates recording them.
+fn stream_error(remote: &Remote, error: io::Error) -> io::Error {
+    let request = OpenRequest::QuicStreamError {
+        stream: remote.object.id(),
+    };
+    match settle_now::<Option<switchy_p2p::StreamError>>(remote.route, &request) {
+        Ok(Some(stream_error)) => stream_error.into(),
+        _ => error,
+    }
+}
+
+/// A host stream's poll outcome with [`stream_error`]'s errors.
+fn stream_polled<T>(remote: &Remote, polled: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+    match polled {
+        Poll::Ready(Err(error)) => Poll::Ready(Err(stream_error(remote, error))),
+        other => other,
     }
 }
 
@@ -453,7 +504,7 @@ impl Endpoint {
         match &self.inner {
             #[cfg(bmux_quic_local)]
             EndpointInner::Local(endpoint, _) => {
-                quic_local::connect(endpoint, &wire_addr(addr), alpn, &transport)
+                quic_local::connect(endpoint, &wire_addr(addr), alpn, &transport, None)
                     .await
                     .and_then(Connection::local)
             }
@@ -463,6 +514,7 @@ impl Endpoint {
                     addr: wire_addr(addr),
                     alpn: alpn.to_vec(),
                     transport,
+                    tag: None,
                 };
                 connection_outcome(remote.route, run(remote.route, &request).await)
             }
@@ -559,6 +611,7 @@ impl Incoming {
             IncomingInner::Remote(remote) => {
                 let request = OpenRequest::QuicIncomingRefuse {
                     incoming: remote.object.id(),
+                    reason: None,
                 };
                 let _ = settle_now::<()>(remote.route, &request);
             }
@@ -871,8 +924,10 @@ impl fmt::Debug for RecvStream {
     }
 }
 
-fn settled_unit(result: io::Result<Result<(), String>>) -> io::Result<()> {
-    result?.map_err(|message| io::Error::new(io::ErrorKind::NotConnected, message))
+fn settled_unit(remote: &Remote, result: io::Result<Result<(), String>>) -> io::Result<()> {
+    result?.map_err(|message| {
+        stream_error(remote, io::Error::new(io::ErrorKind::NotConnected, message))
+    })
 }
 
 impl SendStream {
@@ -893,10 +948,10 @@ impl SendStream {
             SendInner::Local(stream) => stream.finish(),
             // Finishing never waits; a no-op waker serves the one poll.
             SendInner::Remote(remote) => {
-                match remote
+                let polled = remote
                     .object
-                    .poll_shutdown(&Context::from_waker(std::task::Waker::noop()))
-                {
+                    .poll_shutdown(&Context::from_waker(std::task::Waker::noop()));
+                match stream_polled(remote, polled) {
                     Poll::Ready(result) => result,
                     Poll::Pending => Ok(()),
                 }
@@ -912,13 +967,16 @@ impl SendStream {
         match &mut self.inner {
             #[cfg(bmux_quic_local)]
             SendInner::Local(stream) => stream.reset(u64::from(code)),
-            SendInner::Remote(remote) => settled_unit(settle_now(
-                remote.route,
-                &OpenRequest::QuicReset {
-                    stream: remote.object.id(),
-                    code: u64::from(code),
-                },
-            )),
+            SendInner::Remote(remote) => settled_unit(
+                remote,
+                settle_now(
+                    remote.route,
+                    &OpenRequest::QuicReset {
+                        stream: remote.object.id(),
+                        code: u64::from(code),
+                    },
+                ),
+            ),
         }
     }
 
@@ -963,13 +1021,16 @@ impl RecvStream {
         match &mut self.inner {
             #[cfg(bmux_quic_local)]
             RecvInner::Local(stream) => stream.stop(u64::from(code)),
-            RecvInner::Remote(remote) => settled_unit(settle_now(
-                remote.route,
-                &OpenRequest::QuicStop {
-                    stream: remote.object.id(),
-                    code: u64::from(code),
-                },
-            )),
+            RecvInner::Remote(remote) => settled_unit(
+                remote,
+                settle_now(
+                    remote.route,
+                    &OpenRequest::QuicStop {
+                        stream: remote.object.id(),
+                        code: u64::from(code),
+                    },
+                ),
+            ),
         }
     }
 
@@ -1005,7 +1066,7 @@ impl AsyncRead for RecvStream {
         match &mut self.get_mut().inner {
             #[cfg(bmux_quic_local)]
             RecvInner::Local(stream) => Pin::new(stream).poll_read(cx, buf),
-            RecvInner::Remote(remote) => remote.object.poll_read(cx, buf),
+            RecvInner::Remote(remote) => stream_polled(remote, remote.object.poll_read(cx, buf)),
         }
     }
 }
@@ -1019,21 +1080,21 @@ impl AsyncWrite for SendStream {
         match &mut self.get_mut().inner {
             #[cfg(bmux_quic_local)]
             SendInner::Local(stream) => AsyncWrite::poll_write(Pin::new(stream), cx, data),
-            SendInner::Remote(remote) => remote.object.poll_write(cx, data),
+            SendInner::Remote(remote) => stream_polled(remote, remote.object.poll_write(cx, data)),
         }
     }
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match &mut self.get_mut().inner {
             #[cfg(bmux_quic_local)]
             SendInner::Local(stream) => Pin::new(stream).poll_flush(cx),
-            SendInner::Remote(remote) => remote.object.poll_flush(cx),
+            SendInner::Remote(remote) => stream_polled(remote, remote.object.poll_flush(cx)),
         }
     }
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match &mut self.get_mut().inner {
             #[cfg(bmux_quic_local)]
             SendInner::Local(stream) => Pin::new(stream).poll_shutdown(cx),
-            SendInner::Remote(remote) => remote.object.poll_shutdown(cx),
+            SendInner::Remote(remote) => stream_polled(remote, remote.object.poll_shutdown(cx)),
         }
     }
 }
