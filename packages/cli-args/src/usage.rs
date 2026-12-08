@@ -204,20 +204,24 @@ impl Command {
         let mut unrolled = Vec::new();
         for id in ids {
             if let Some(arg) = self.find_arg(id) {
-                self.push_requirements(arg, &mut unrolled);
+                self.push_requirements(arg, &mut unrolled, &mut vec![id.clone()]);
             }
             unrolled.push(id.clone());
         }
         unrolled
     }
 
-    fn push_requirements(&self, arg: &Arg, ids: &mut Vec<String>) {
+    /// Pushes `arg`'s requirements, each after its own; `visiting` holds the
+    /// arguments being expanded so requirement cycles end.
+    fn push_requirements(&self, arg: &Arg, ids: &mut Vec<String>, visiting: &mut Vec<String>) {
         for required in &arg.requires {
-            if ids.iter().any(|id| id == required) {
+            if ids.iter().chain(visiting.iter()).any(|id| id == required) {
                 continue;
             }
             if let Some(next) = self.find_arg(required) {
-                self.push_requirements(next, ids);
+                visiting.push(required.to_string());
+                self.push_requirements(next, ids, visiting);
+                visiting.pop();
             }
             ids.push(required.to_string());
         }

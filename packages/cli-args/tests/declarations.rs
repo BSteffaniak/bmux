@@ -242,3 +242,26 @@ fn bool_and_float_values_decode() {
     assert!(Checks::try_parse_from(["--probe=maybe"]).is_err());
     assert_eq!(Checks::try_parse_from([] as [&str; 0]).unwrap().probe, None);
 }
+
+bmux_cli_args::args! {
+    #[derive(Debug)]
+    pub struct Tls {
+        pub tls_cert: Option<String> [.long().requires("tls_key")],
+        pub tls_key: Option<String> [.long().requires("tls_cert")],
+    }
+}
+
+impl Parser for Tls {
+    fn command() -> Command {
+        <Self as bmux_cli_args::Args>::augment_args(Command::new("tls"))
+    }
+}
+
+#[test]
+fn arguments_requiring_each_other_report_the_missing_one() {
+    let error = Tls::try_parse_from(["tls", "--tls-cert", "a"]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+    let rendered = error.to_string();
+    assert!(rendered.contains("--tls-key <TLS_KEY>"), "{rendered}");
+    assert!(Tls::try_parse_from(["tls", "--tls-cert", "a", "--tls-key", "b"]).is_ok());
+}
