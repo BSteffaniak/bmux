@@ -16,10 +16,12 @@ bmux_html_models   = { workspace = true }
 bmux_tui           = { workspace = true }
 
 [dev-dependencies]
-# Consumer tests run against the simulator; golden tests and the example use Blitz.
-bmux_html = { workspace = true, features = ["blitz", "resvg", "simulator"] }
-bmux_tui  = { workspace = true }
-insta     = { workspace = true }
+# Consumer tests run against the simulator; golden tests and the examples use
+# Blitz (the interactive example runs scripts and reads terminal input).
+bmux_html     = { workspace = true, features = ["blitz", "resvg", "simulator", "vello"] }
+bmux_keyboard = { workspace = true }
+bmux_tui      = { workspace = true, features = ["terminal-io"] }
+insta         = { workspace = true }
 
 [features]
 default = []
