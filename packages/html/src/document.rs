@@ -12,17 +12,33 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::assets::AssetLoader;
+use crate::controls;
 use crate::models::{
-    Activation, CellPoint, CellRect, Dirty, DispatchOutcome, ErrorKind, HtmlError, InputEvent,
-    IslandId, LayoutSnapshot, NodeId, PixelSize, RasterImage, Viewport,
+    Activation, CellPoint, CellRect, ConsoleLevel, ConsoleMessage, Dirty, DispatchOutcome,
+    ErrorKind, HtmlError, InputEvent, IslandId, IslandKind, IslandSource, LayoutSnapshot,
+    Modifiers, NodeId, PixelSize, PointerAction, PointerButton, RasterImage, Viewport,
 };
-use crate::seams::{Page, Rasterizer};
+use crate::script::ScriptHooks;
+use crate::seams::{
+    DomEvent, EventDetail, IslandContent, Rasterizer, ScriptEngine, ScriptRequest, SharedPage,
+};
 use crate::snapshot::{self, FindMatch, HitTarget};
+
+/// Console messages a document keeps between [`Document::take_console`] calls.
+const CONSOLE_KEEP: usize = 1000;
+/// Layout passes per [`Document::layout`] while resize observers change the
+/// document.
+const LAYOUT_PASSES: usize = 4;
+/// Script requests (focus, activation) carried out per operation.
+const MAX_REQUESTS: usize = 256;
+/// The worker thread's stack: room for deep layout trees and script
+/// recursion.
+const WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
 
 /// Everything the worker thread owns for one document.
 pub struct Hosted {
-    /// The page.
-    pub page: Box<dyn Page>,
+    /// The page, shared with its script engine.
+    pub page: SharedPage,
     /// Draws island pixels, when a rasterizer is enabled.
     pub rasterizer: Option<Box<dyn Rasterizer>>,
     /// Resolves references under the page policy.
@@ -31,6 +47,149 @@ pub struct Hosted {
     pub snapshot: Option<Arc<LayoutSnapshot>>,
     /// The focused node.
     pub focus: Option<NodeId>,
+    /// The page's script engine, while scripts run.
+    pub script: Option<Box<dyn ScriptEngine>>,
+    /// Host hooks (the console sink receives engine diagnostics).
+    pub hooks: ScriptHooks,
+    /// Activations not yet reported.
+    pub activations: Vec<Activation>,
+    /// Console messages not yet taken.
+    pub console: Vec<ConsoleMessage>,
+    /// Script requests not yet carried out.
+    pub requests: Vec<ScriptRequest>,
+    /// The element a pointer button went down on.
+    pub pressed: Option<NodeId>,
+    /// Whether the document's scripts still have to run (they run when the
+    /// document is first laid out, or first used).
+    pub scripts_pending: bool,
+}
+
+impl Hosted {
+    /// A hosted page without scripts.
+    #[must_use]
+    pub fn new(
+        page: SharedPage,
+        rasterizer: Option<Box<dyn Rasterizer>>,
+        assets: AssetLoader,
+    ) -> Self {
+        Self {
+            page,
+            rasterizer,
+            assets,
+            snapshot: None,
+            focus: None,
+            script: None,
+            hooks: ScriptHooks::default(),
+            activations: Vec::new(),
+            console: Vec::new(),
+            requests: Vec::new(),
+            pressed: None,
+            scripts_pending: false,
+        }
+    }
+
+    /// Run the document's scripts if they have not run yet, after telling
+    /// the engine the viewport the document is about to be laid out for.
+    pub fn start_scripts(&mut self, viewport: Option<Viewport>) {
+        if !std::mem::take(&mut self.scripts_pending) {
+            return;
+        }
+        if let Some(viewport) = viewport {
+            self.script(|engine| engine.laid_out(viewport));
+        }
+        self.script(|engine| engine.run_document_scripts());
+        process_requests(self);
+    }
+
+    /// Report an engine diagnostic to the console.
+    #[cfg(feature = "quickjs")]
+    pub(crate) fn log_error(&mut self, text: &str) {
+        self.log(ConsoleLevel::Error, text.to_string());
+    }
+
+    fn log(&mut self, level: ConsoleLevel, text: String) {
+        let message = ConsoleMessage { level, text };
+        if let Some(sink) = &self.hooks.console {
+            sink.message(self.assets.base(), &message);
+        }
+        self.keep(message);
+    }
+
+    fn keep(&mut self, message: ConsoleMessage) {
+        if self.console.len() >= CONSOLE_KEEP {
+            self.console.remove(0);
+        }
+        self.console.push(message);
+    }
+
+    fn collect_script_effects(&mut self) {
+        let Some(engine) = self.script.as_mut() else {
+            return;
+        };
+        let effects = catch_unwind(AssertUnwindSafe(|| {
+            (
+                engine.take_console(),
+                engine.take_activations(),
+                engine.take_requests(),
+            )
+        }));
+        if let Ok((console, activations, requests)) = effects {
+            for message in console {
+                self.keep(message);
+            }
+            self.activations.extend(activations);
+            self.requests.extend(requests);
+        }
+    }
+
+    /// Run `call` on the script engine. Engine failures and panics stop
+    /// scripts (the document keeps rendering what it has); `None` then.
+    pub fn script<R>(
+        &mut self,
+        call: impl FnOnce(&mut dyn ScriptEngine) -> Result<R, HtmlError>,
+    ) -> Option<R> {
+        let engine = self.script.as_mut()?;
+        let outcome = catch_unwind(AssertUnwindSafe(|| call(engine.as_mut())));
+        self.collect_script_effects();
+        match outcome {
+            Ok(Ok(value)) => Some(value),
+            Ok(Err(_)) => {
+                // The engine logged why it stopped.
+                self.drop_script();
+                None
+            }
+            Err(payload) => {
+                let message = panic_message(payload.as_ref());
+                self.log(
+                    ConsoleLevel::Error,
+                    format!("scripts stopped: the script engine panicked: {message}"),
+                );
+                self.drop_script();
+                None
+            }
+        }
+    }
+
+    fn drop_script(&mut self) {
+        let engine = self.script.take();
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(engine)));
+    }
+
+    /// Fire a DOM event; returns whether its default action should run.
+    fn fire(&mut self, event: &DomEvent) -> bool {
+        if self.script.is_none() {
+            return true;
+        }
+        self.script(|engine| engine.dispatch_event(event))
+            .unwrap_or(true)
+    }
+
+    fn viewport(&self) -> Viewport {
+        self.snapshot
+            .as_deref()
+            .and_then(|snapshot| snapshot.viewport)
+            .unwrap_or_else(|| Viewport::new(80, 24))
+    }
 }
 
 type Job = Box<dyn FnOnce(&mut Hosted) + Send>;
@@ -80,6 +239,7 @@ impl Document {
         let worker_crash = Arc::clone(&crash);
         std::thread::Builder::new()
             .name(format!("bmux-html-{name}"))
+            .stack_size(WORKER_STACK_BYTES)
             .spawn(move || run_worker(factory, &receiver, &ready, &worker_crash))
             .map_err(|error| {
                 HtmlError::new(ErrorKind::Load, format!("cannot start worker: {error}"))
@@ -118,8 +278,19 @@ impl Document {
         &self,
         job: impl FnOnce(&mut Hosted) -> R + Send + 'static,
     ) -> Result<R, HtmlError> {
+        self.run(None, job)
+    }
+
+    /// Run `job` after the document's scripts have started (laid out for
+    /// `viewport` when given).
+    fn run<R: Send + 'static>(
+        &self,
+        viewport: Option<Viewport>,
+        job: impl FnOnce(&mut Hosted) -> R + Send + 'static,
+    ) -> Result<R, HtmlError> {
         let (reply, result) = sync_channel(1);
         let job: Job = Box::new(move |hosted| {
+            hosted.start_scripts(viewport);
             let _ = reply.send(job(hosted));
         });
         let sent = self
@@ -151,11 +322,7 @@ impl Document {
     /// set and which draws nothing else.
     #[must_use]
     pub fn layout(&self, viewport: Viewport) -> Arc<LayoutSnapshot> {
-        let result = self.with_page(move |hosted| {
-            let snapshot = Arc::new(hosted.page.layout(viewport)?);
-            hosted.snapshot = Some(Arc::clone(&snapshot));
-            Ok::<_, HtmlError>(snapshot)
-        });
+        let result = self.run(Some(viewport), move |hosted| layout(hosted, viewport));
         match result {
             Ok(Ok(snapshot)) => snapshot,
             Ok(Err(error)) | Err(error) => Arc::new(LayoutSnapshot::from_error(error)),
@@ -177,7 +344,108 @@ impl Document {
     ///
     /// * The engine has crashed.
     pub fn tick(&self, now: Duration) -> Result<Dirty, HtmlError> {
-        self.with_page(move |hosted| hosted.page.tick(now))
+        self.with_page(move |hosted| {
+            let page = hosted.page.borrow_mut().tick(now);
+            let scripted = hosted
+                .script(|engine| engine.tick(now))
+                .unwrap_or(Dirty::CLEAN);
+            process_requests(hosted);
+            page.union(scripted).union(script_dirty(hosted))
+        })
+    }
+
+    /// Evaluate a classic script in the page and return its completion
+    /// value as text (for hosts' diagnostics and tests).
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed, scripts do not run for this document, or
+    ///   the script throws.
+    pub fn evaluate(&self, source: &str) -> Result<String, HtmlError> {
+        let source = source.to_string();
+        self.with_page(move |hosted| {
+            if hosted.script.is_none() {
+                return Err(HtmlError::new(
+                    ErrorKind::NotFound,
+                    "scripts do not run for this document",
+                ));
+            }
+            let mut thrown = None;
+            let value = hosted.script(|engine| match engine.evaluate(&source) {
+                Err(error) if error.kind != ErrorKind::Limit => {
+                    thrown = Some(error);
+                    Ok(String::new())
+                }
+                other => other,
+            });
+            process_requests(hosted);
+            match (thrown, value) {
+                (Some(error), _) => Err(error),
+                (None, Some(value)) => Ok(value),
+                (None, None) => Err(crate::seams::script_stopped("the engine stopped")),
+            }
+        })?
+    }
+
+    /// Whether the document's scripts are running (a script engine is
+    /// enabled, the policy allows scripts, and no bound stopped them).
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn scripts_running(&self) -> Result<bool, HtmlError> {
+        self.with_page(|hosted| hosted.script.is_some())
+    }
+
+    /// Activations scripts requested outside [`Self::dispatch`] (from timers,
+    /// animation frames, or loading), in order.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn take_activations(&self) -> Result<Vec<Activation>, HtmlError> {
+        self.with_page(|hosted| std::mem::take(&mut hosted.activations))
+    }
+
+    /// Console messages logged since the last call (at most the latest
+    /// thousand).
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn take_console(&self) -> Result<Vec<ConsoleMessage>, HtmlError> {
+        self.with_page(|hosted| std::mem::take(&mut hosted.console))
+    }
+
+    /// When the document next needs [`Self::tick`] (a timer or animation
+    /// frame is due), in document time; `None` when nothing is scheduled.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn next_wake(&self) -> Result<Option<Duration>, HtmlError> {
+        self.with_page(|hosted| {
+            hosted
+                .script
+                .as_ref()
+                .and_then(|engine| catch_unwind(AssertUnwindSafe(|| engine.next_wake())).ok())
+                .flatten()
+        })
+    }
+
+    /// Collect script garbage now, freeing detached nodes nothing references.
+    /// The engine also collects on its own; hosts rarely need this.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn collect_garbage(&self) -> Result<(), HtmlError> {
+        self.with_page(|hosted| {
+            hosted.script(|engine| {
+                engine.collect_garbage();
+                Ok(())
+            });
+        })
     }
 
     /// What the latest layout paints at `point`.
@@ -192,7 +460,7 @@ impl Document {
                 .as_deref()
                 .map(|snapshot| snapshot::hit_test(snapshot, point))
                 .unwrap_or_default();
-            if let Some(node) = hosted.page.hit_test(point) {
+            if let Some(node) = hosted.page.borrow().hit_test(point) {
                 target.node = Some(node);
             }
             target
@@ -241,7 +509,7 @@ impl Document {
     /// * No rasterizer is enabled, or it cannot draw the content.
     pub fn rasterize(&self, island: IslandId, size: PixelSize) -> Result<RasterImage, HtmlError> {
         self.with_page(move |hosted| {
-            let content = hosted.page.island_content(island)?;
+            let content = island_content(hosted, island)?;
             let size = bound_pixels(size, hosted.assets.policy().limits.island_max_px);
             let rasterizer = hosted
                 .rasterizer
@@ -314,100 +582,723 @@ fn run_worker(
     }
 }
 
-fn dispatch(hosted: &mut Hosted, event: &InputEvent) -> DispatchOutcome {
-    let snapshot = hosted.snapshot.clone();
-    let target = match event {
-        InputEvent::Focus { node } => {
-            let dirty = if hosted.focus == *node {
-                Dirty::CLEAN
-            } else {
-                Dirty::PAINT
-            };
-            hosted.focus = *node;
-            return DispatchOutcome {
-                activation: None,
-                focus: hosted.focus,
-                dirty,
-            };
-        }
-        InputEvent::Click { point } => {
-            let hit = snapshot
-                .as_deref()
-                .map(|snapshot| snapshot::hit_test(snapshot, *point))
-                .unwrap_or_default();
-            if let (Some(link), Some(snapshot)) = (hit.link, snapshot.as_deref())
-                && let Some(region) = snapshot.links.get(link as usize)
-            {
-                hosted.focus = Some(region.node);
-                return DispatchOutcome {
-                    activation: Some(Activation::Link {
-                        node: region.node,
-                        href: region.href.clone(),
-                    }),
-                    focus: hosted.focus,
-                    dirty: Dirty::PAINT,
-                };
+/// Paint changes scripts made (canvas drawing) and layout changes they left.
+fn script_dirty(hosted: &mut Hosted) -> Dirty {
+    let painted = hosted
+        .script(|engine| Ok(engine.take_painted()))
+        .unwrap_or(false);
+    let layout = hosted.page.borrow().needs_layout();
+    match (layout, painted) {
+        (true, _) => Dirty::LAYOUT,
+        (false, true) => Dirty::PAINT,
+        (false, false) => Dirty::CLEAN,
+    }
+}
+
+fn layout(hosted: &mut Hosted, viewport: Viewport) -> Result<Arc<LayoutSnapshot>, HtmlError> {
+    let mut snapshot = hosted.page.borrow_mut().layout(viewport)?;
+    if hosted.script.is_some() {
+        // Resize events and observers may change the document; lay it out
+        // again (a bounded number of times) so the snapshot reflects them.
+        for _ in 0..LAYOUT_PASSES {
+            hosted.script(|engine| engine.laid_out(viewport));
+            process_requests(hosted);
+            if !hosted.page.borrow().needs_layout() {
+                break;
             }
-            hosted.page.hit_test(*point).or(hit.node)
+            snapshot = hosted.page.borrow_mut().layout(viewport)?;
         }
-        InputEvent::Activate { node } => Some(*node),
+        annotate_islands(hosted, &mut snapshot);
+    }
+    let snapshot = Arc::new(snapshot);
+    hosted.snapshot = Some(Arc::clone(&snapshot));
+    Ok(snapshot)
+}
+
+/// Scripted canvases and script-built inline SVG have pixels the backend
+/// does not know about: mark them drawable.
+fn annotate_islands(hosted: &Hosted, snapshot: &mut LayoutSnapshot) {
+    let Some(engine) = hosted.script.as_ref() else {
+        return;
     };
-    let mut outcome = DispatchOutcome {
-        activation: None,
-        focus: hosted.focus,
-        dirty: Dirty::CLEAN,
-    };
-    let mut current = target;
-    while let Some(node) = current {
-        let tag = hosted.page.tag_name(node);
-        match tag.as_deref() {
-            Some("a") => {
-                if let Some(href) = hosted.page.attribute(node, "href") {
-                    outcome.activation = Some(Activation::Link {
-                        node,
-                        href: hosted.assets.resolve_href(&href),
-                    });
-                    outcome.focus = Some(node);
-                    break;
+    let page = hosted.page.borrow();
+    for island in &mut snapshot.islands {
+        match island.kind {
+            IslandKind::Canvas => {
+                if let Some(size) = engine.canvas_size(island.node)
+                    && size.area() > 0
+                    && cfg!(feature = "vello")
+                {
+                    island.intrinsic = Some(size);
+                    island.source = IslandSource::Lazy;
                 }
             }
-            Some("summary") => {
-                if let Some(details) = hosted.page.parent(node)
-                    && hosted.page.tag_name(details).as_deref() == Some("details")
-                {
-                    let open = hosted.page.attribute(details, "open").is_none();
-                    let toggled = if open {
-                        hosted.page.set_attribute(details, "open", "")
-                    } else {
-                        hosted.page.remove_attribute(details, "open")
-                    };
-                    if toggled.is_ok() {
-                        outcome.activation = Some(Activation::Toggled {
-                            node: details,
-                            open,
-                        });
-                        outcome.dirty = Dirty::LAYOUT;
-                    }
-                    outcome.focus = Some(node);
-                    break;
+            IslandKind::Svg if page.tag_name(island.node).as_deref() == Some("svg") => {
+                island.source = IslandSource::Lazy;
+                if island.intrinsic.is_none() {
+                    island.intrinsic = crate::svg_markup::intrinsic_size(&*page, island.node);
                 }
             }
             _ => {}
         }
-        if snapshot.as_deref().is_some_and(|snapshot| {
-            snapshot
-                .focusables
-                .iter()
-                .any(|focusable| focusable.node == node)
-        }) {
-            outcome.focus = Some(node);
-            break;
+    }
+}
+
+fn island_content(hosted: &mut Hosted, island: IslandId) -> Result<IslandContent, HtmlError> {
+    let target = hosted.snapshot.as_deref().and_then(|snapshot| {
+        snapshot
+            .islands
+            .iter()
+            .find(|candidate| candidate.id == island)
+            .map(|candidate| (candidate.node, candidate.kind))
+    });
+    if hosted.script.is_some()
+        && let Some((node, kind)) = target
+    {
+        match kind {
+            IslandKind::Canvas => {
+                if let Some(image) = hosted
+                    .script
+                    .as_mut()
+                    .and_then(|engine| engine.canvas_pixels(node))
+                {
+                    return Ok(IslandContent::Pixels(image));
+                }
+            }
+            IslandKind::Svg if hosted.page.borrow().tag_name(node).as_deref() == Some("svg") => {
+                return Ok(IslandContent::Svg {
+                    source: crate::svg_markup::serialize(&*hosted.page.borrow(), node).into(),
+                });
+            }
+            _ => {}
         }
-        current = hosted.page.parent(node);
     }
-    if outcome.focus != hosted.focus {
-        outcome.dirty = outcome.dirty.union(Dirty::PAINT);
+    hosted.page.borrow().island_content(island)
+}
+
+/// Carry out focus changes and activations scripts requested.
+fn process_requests(hosted: &mut Hosted) {
+    for _ in 0..MAX_REQUESTS {
+        if hosted.requests.is_empty() {
+            return;
+        }
+        let request = hosted.requests.remove(0);
+        match request {
+            ScriptRequest::Focus(node) => hosted.focus = node,
+            ScriptRequest::Activate { node, toggled } => default_action(hosted, node, toggled, 0),
+        }
     }
-    hosted.focus = outcome.focus;
-    outcome
+    hosted.requests.clear();
+}
+
+/// The center of a node's latest rectangle, in CSS pixels.
+fn center_px(hosted: &Hosted, node: NodeId) -> (i64, i64) {
+    let viewport = hosted.viewport();
+    let rect = hosted
+        .page
+        .borrow()
+        .node_rect(node)
+        .unwrap_or_else(|| CellRect::new(0, 0, 1, 1));
+    point_px(
+        viewport,
+        CellPoint::new(rect.col + rect.width / 2, rect.row + rect.height / 2),
+    )
+}
+
+fn point_px(viewport: Viewport, point: CellPoint) -> (i64, i64) {
+    let (width, height) = (
+        i64::from(viewport.cell_px.width),
+        i64::from(viewport.cell_px.height),
+    );
+    (
+        i64::from(point.col) * width + width / 2,
+        i64::from(point.row) * height + height / 2,
+    )
+}
+
+fn mouse_event(
+    kind: &str,
+    target: NodeId,
+    at: (i64, i64),
+    button: PointerButton,
+    modifiers: Modifiers,
+) -> DomEvent {
+    DomEvent {
+        kind: kind.to_string(),
+        target,
+        bubbles: true,
+        cancelable: kind != "mouseenter" && kind != "mouseleave",
+        detail: EventDetail::Mouse {
+            client_x: at.0,
+            client_y: at.1,
+            button,
+            modifiers,
+        },
+    }
+}
+
+/// The element a click on `node` activates: the nearest ancestor-or-self
+/// with activation behavior.
+fn activator(hosted: &Hosted, node: NodeId) -> Option<NodeId> {
+    let page = hosted.page.borrow();
+    let mut current = Some(node);
+    while let Some(at) = current {
+        match page.tag_name(at).as_deref() {
+            Some("a") if page.attribute(at, "href").is_some() => return Some(at),
+            Some("button" | "input" | "select" | "textarea" | "label") => return Some(at),
+            Some("summary")
+                if page.parent(at).is_some_and(|details| {
+                    page.tag_name(details).as_deref() == Some("details")
+                }) =>
+            {
+                return Some(at);
+            }
+            _ => {}
+        }
+        current = page.parent(at);
+    }
+    None
+}
+
+/// The nearest ancestor-or-self a click focuses.
+fn focus_target(hosted: &Hosted, node: NodeId) -> Option<NodeId> {
+    let page = hosted.page.borrow();
+    let focusables = hosted
+        .snapshot
+        .as_deref()
+        .map(|snapshot| snapshot.focusables.as_slice())
+        .unwrap_or_default();
+    let mut current = Some(node);
+    while let Some(at) = current {
+        let tag = page.tag_name(at);
+        let control = matches!(
+            tag.as_deref(),
+            Some("button" | "input" | "select" | "textarea" | "summary")
+        ) || (tag.as_deref() == Some("a") && page.attribute(at, "href").is_some());
+        if control && !controls::is_disabled(&*page, at) || focusables.iter().any(|f| f.node == at)
+        {
+            return Some(at);
+        }
+        current = page.parent(at);
+    }
+    None
+}
+
+/// Move focus, firing `blur`/`focusout` and `focus`/`focusin`.
+fn set_focus(hosted: &mut Hosted, node: Option<NodeId>) {
+    if hosted.focus == node {
+        return;
+    }
+    let previous = hosted.focus;
+    hosted.focus = node;
+    if let Some(previous) = previous {
+        hosted.fire(&DomEvent {
+            kind: "blur".into(),
+            target: previous,
+            bubbles: false,
+            cancelable: false,
+            detail: EventDetail::Focus { related: node },
+        });
+        hosted.fire(&DomEvent {
+            kind: "focusout".into(),
+            target: previous,
+            bubbles: true,
+            cancelable: false,
+            detail: EventDetail::Focus { related: node },
+        });
+    }
+    if let Some(node) = node {
+        hosted.fire(&DomEvent {
+            kind: "focus".into(),
+            target: node,
+            bubbles: false,
+            cancelable: false,
+            detail: EventDetail::Focus { related: previous },
+        });
+        hosted.fire(&DomEvent {
+            kind: "focusin".into(),
+            target: node,
+            bubbles: true,
+            cancelable: false,
+            detail: EventDetail::Focus { related: previous },
+        });
+    }
+}
+
+/// A trusted click on `target`: checkboxes change first (and change back if
+/// the click is cancelled), then listeners, then the default action.
+fn click(hosted: &mut Hosted, target: NodeId, at: (i64, i64), modifiers: Modifiers, depth: u8) {
+    let activator = activator(hosted, target);
+    let toggled = activator.is_some_and(|node| toggle_checkable(hosted, node));
+    let proceed = hosted.fire(&mouse_event(
+        "click",
+        target,
+        at,
+        PointerButton::Primary,
+        modifiers,
+    ));
+    if !proceed {
+        if toggled && let Some(node) = activator {
+            toggle_checkable(hosted, node);
+        }
+        return;
+    }
+    if let Some(node) = activator {
+        default_action(hosted, node, toggled, depth);
+    }
+}
+
+/// Check or uncheck a checkbox or radio button; returns whether it changed.
+fn toggle_checkable(hosted: &Hosted, node: NodeId) -> bool {
+    let mut page = hosted.page.borrow_mut();
+    if !controls::is_checkable(&*page, node) || controls::is_disabled(&*page, node) {
+        return false;
+    }
+    let checked = page.attribute(node, "checked").is_some();
+    if controls::input_type(&*page, node) == "radio" {
+        if checked {
+            return false;
+        }
+        // Uncheck the rest of the group.
+        if let Some(name) = page.attribute(node, "name") {
+            let form = controls::owner_form(&*page, node);
+            let document = page.document();
+            let group: Vec<NodeId> = page
+                .query_selector_all_in(document, "input")
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|&other| {
+                    other != node
+                        && controls::input_type(&*page, other) == "radio"
+                        && page.attribute(other, "name").as_deref() == Some(name.as_str())
+                        && controls::owner_form(&*page, other) == form
+                })
+                .collect();
+            for other in group {
+                let _ = page.remove_attribute(other, "checked");
+            }
+        }
+        return page.set_attribute(node, "checked", "").is_ok();
+    }
+    if checked {
+        page.remove_attribute(node, "checked").is_ok()
+    } else {
+        page.set_attribute(node, "checked", "").is_ok()
+    }
+}
+
+fn fire_plain(
+    hosted: &mut Hosted,
+    kind: &str,
+    target: NodeId,
+    bubbles: bool,
+    cancelable: bool,
+) -> bool {
+    hosted.fire(&DomEvent::plain(kind, target, bubbles, cancelable))
+}
+
+fn input_event(
+    hosted: &mut Hosted,
+    kind: &str,
+    target: NodeId,
+    data: Option<String>,
+    input_type: &str,
+) -> bool {
+    hosted.fire(&DomEvent {
+        kind: kind.to_string(),
+        target,
+        bubbles: true,
+        cancelable: kind == "beforeinput",
+        detail: EventDetail::Input {
+            data,
+            input_type: input_type.to_string(),
+        },
+    })
+}
+
+/// Fire `submit` on `form`; unless cancelled, report the submission.
+fn submit(hosted: &mut Hosted, form: NodeId, submitter: Option<NodeId>) {
+    if fire_plain(hosted, "submit", form, true, true) {
+        let activation =
+            controls::submission(&*hosted.page.borrow(), &hosted.assets, form, submitter);
+        hosted.activations.push(activation);
+    }
+}
+
+/// An element's activation behavior after an uncancelled click.
+fn default_action(hosted: &mut Hosted, node: NodeId, toggled: bool, depth: u8) {
+    if depth > 4 {
+        return;
+    }
+    let (tag, disabled) = {
+        let page = hosted.page.borrow();
+        (page.tag_name(node), controls::is_disabled(&*page, node))
+    };
+    if disabled {
+        return;
+    }
+    match tag.as_deref() {
+        Some("a") => {
+            let href = hosted.page.borrow().attribute(node, "href");
+            if let Some(href) = href {
+                hosted.activations.push(Activation::Link {
+                    node,
+                    href: hosted.assets.resolve_href(&href),
+                });
+                set_focus(hosted, Some(node));
+            }
+        }
+        Some("summary") => {
+            let details = hosted.page.borrow().parent(node);
+            if let Some(details) = details {
+                let open = hosted.page.borrow().attribute(details, "open").is_none();
+                let changed = {
+                    let mut page = hosted.page.borrow_mut();
+                    if open {
+                        page.set_attribute(details, "open", "")
+                    } else {
+                        page.remove_attribute(details, "open")
+                    }
+                };
+                set_focus(hosted, Some(node));
+                if changed.is_ok() {
+                    hosted.activations.push(Activation::Toggled {
+                        node: details,
+                        open,
+                    });
+                    fire_plain(hosted, "toggle", details, false, false);
+                }
+            }
+        }
+        Some("label") => {
+            let control = {
+                let page = hosted.page.borrow();
+                page.attribute(node, "for")
+                    .and_then(|id| page.element_by_id(&id))
+                    .or_else(|| {
+                        page.query_selector_all_in(node, "input, select, textarea, button")
+                            .ok()
+                            .and_then(|found| found.first().copied())
+                    })
+            };
+            if let Some(control) = control.filter(|&control| control != node) {
+                let at = center_px(hosted, control);
+                click(hosted, control, at, Modifiers::default(), depth + 1);
+            }
+        }
+        Some("input" | "button") => {
+            set_focus(hosted, Some(node));
+            let (checkable, submitter, form) = {
+                let page = hosted.page.borrow();
+                (
+                    controls::is_checkable(&*page, node),
+                    controls::is_submitter(&*page, node),
+                    controls::owner_form(&*page, node),
+                )
+            };
+            if checkable && toggled {
+                input_event(hosted, "input", node, None, "");
+                fire_plain(hosted, "change", node, true, false);
+            } else if submitter && let Some(form) = form {
+                submit(hosted, form, Some(node));
+            }
+        }
+        Some("select" | "textarea") => set_focus(hosted, Some(node)),
+        _ => {}
+    }
+}
+
+/// Insert `text` at the end of the focused text control (or delete its last
+/// grapheme when `text` is `None`), with `beforeinput` and `input` events.
+fn edit(hosted: &mut Hosted, node: NodeId, text: Option<&str>) -> bool {
+    let editable = {
+        let page = hosted.page.borrow();
+        controls::is_text_control(&*page, node)
+            && !controls::is_disabled(&*page, node)
+            && page.attribute(node, "readonly").is_none()
+    };
+    if !editable {
+        return false;
+    }
+    let input_type = if text.is_some() {
+        "insertText"
+    } else {
+        "deleteContentBackward"
+    };
+    let data = text.map(ToString::to_string);
+    if !input_event(hosted, "beforeinput", node, data.clone(), input_type) {
+        return true;
+    }
+    {
+        let mut page = hosted.page.borrow_mut();
+        let mut value = controls::value(&*page, node);
+        match text {
+            Some(text) => {
+                let single_line = page.tag_name(node).as_deref() == Some("input");
+                if single_line {
+                    value.push_str(&text.replace(['\r', '\n'], ""));
+                } else {
+                    value.push_str(text);
+                }
+            }
+            None => {
+                if let Some(last) = bmux_cell_geometry::graphemes(&value).last() {
+                    let keep = value.len() - last.len();
+                    value.truncate(keep);
+                }
+            }
+        }
+        let _ = page.set_attribute(node, "value", &value);
+    }
+    input_event(hosted, "input", node, data, input_type);
+    true
+}
+
+/// Move a `<select>`'s choice by `step` options, firing `input` and
+/// `change`.
+fn step_select(hosted: &mut Hosted, select: NodeId, step: isize) {
+    let changed = {
+        let mut page = hosted.page.borrow_mut();
+        let options = controls::options(&*page, select);
+        let current = controls::selected_option(&*page, select)
+            .and_then(|option| options.iter().position(|&o| o == option))
+            .unwrap_or(0);
+        let next = current
+            .saturating_add_signed(step)
+            .min(options.len().saturating_sub(1));
+        if next == current || options.is_empty() {
+            false
+        } else {
+            for &option in &options {
+                let _ = page.remove_attribute(option, "selected");
+            }
+            page.set_attribute(options[next], "selected", "").is_ok()
+        }
+    };
+    if changed {
+        input_event(hosted, "input", select, None, "");
+        fire_plain(hosted, "change", select, true, false);
+    }
+}
+
+fn is_printable(key: &str, modifiers: Modifiers) -> bool {
+    !modifiers.ctrl
+        && !modifiers.meta
+        && !modifiers.alt
+        && bmux_cell_geometry::graphemes(key).count() == 1
+        && !key.chars().any(char::is_control)
+}
+
+fn key(hosted: &mut Hosted, key: &str, modifiers: Modifiers) {
+    let target = hosted
+        .focus
+        .filter(|&node| hosted.page.borrow().is_connected(node))
+        .or_else(|| {
+            let page = hosted.page.borrow();
+            let document = page.document();
+            page.query_selector_all_in(document, "body")
+                .ok()
+                .and_then(|found| found.first().copied())
+                .or(Some(document))
+        });
+    let Some(target) = target else {
+        return;
+    };
+    let event = |kind: &str| DomEvent {
+        kind: kind.to_string(),
+        target,
+        bubbles: true,
+        cancelable: true,
+        detail: EventDetail::Key {
+            key: key.to_string(),
+            modifiers,
+        },
+    };
+    if hosted.fire(&event("keydown")) {
+        let focused = hosted.focus == Some(target);
+        let (tag, text_control, select) = {
+            let page = hosted.page.borrow();
+            (
+                page.tag_name(target),
+                controls::is_text_control(&*page, target),
+                page.tag_name(target).as_deref() == Some("select"),
+            )
+        };
+        if focused && text_control && is_printable(key, modifiers) {
+            edit(hosted, target, Some(key));
+        } else if focused && text_control && key == "Backspace" {
+            edit(hosted, target, None);
+        } else if focused && key == "Enter" && tag.as_deref() == Some("textarea") {
+            edit(hosted, target, Some("\n"));
+        } else if focused && key == "Enter" && text_control {
+            // Implicit submission: the form's first submit button submits it.
+            let (form, submitter) = {
+                let page = hosted.page.borrow();
+                let form = controls::owner_form(&*page, target);
+                let submitter = form.and_then(|form| {
+                    page.query_selector_all_in(form, "button, input")
+                        .ok()?
+                        .into_iter()
+                        .find(|&candidate| controls::is_submitter(&*page, candidate))
+                });
+                (form, submitter)
+            };
+            if let Some(form) = form {
+                match submitter {
+                    Some(button) => {
+                        let at = center_px(hosted, button);
+                        click(hosted, button, at, Modifiers::default(), 0);
+                    }
+                    None => submit(hosted, form, None),
+                }
+            }
+        } else if focused && select && matches!(key, "ArrowDown" | "ArrowRight") {
+            step_select(hosted, target, 1);
+        } else if focused && select && matches!(key, "ArrowUp" | "ArrowLeft") {
+            step_select(hosted, target, -1);
+        } else if focused
+            && (key == "Enter" || key == " ")
+            && activator(hosted, target) == Some(target)
+            && !select
+        {
+            let at = center_px(hosted, target);
+            click(hosted, target, at, modifiers, 0);
+        }
+    }
+    hosted.fire(&event("keyup"));
+}
+
+fn dispatch(hosted: &mut Hosted, event: &InputEvent) -> DispatchOutcome {
+    let focus_before = hosted.focus;
+    match event {
+        InputEvent::Focus { node } => set_focus(hosted, *node),
+        InputEvent::Click { point } => {
+            pointer(
+                hosted,
+                PointerAction::Down,
+                *point,
+                PointerButton::Primary,
+                Modifiers::default(),
+            );
+            pointer(
+                hosted,
+                PointerAction::Up,
+                *point,
+                PointerButton::Primary,
+                Modifiers::default(),
+            );
+        }
+        InputEvent::Pointer {
+            action,
+            point,
+            button,
+            modifiers,
+        } => pointer(hosted, *action, *point, *button, *modifiers),
+        InputEvent::Activate { node } => {
+            let at = center_px(hosted, *node);
+            if activator(hosted, *node).is_none() && focus_target(hosted, *node).is_some() {
+                set_focus(hosted, focus_target(hosted, *node));
+            }
+            click(hosted, *node, at, Modifiers::default(), 0);
+        }
+        InputEvent::Key {
+            key: name,
+            modifiers,
+        } => key(hosted, name, *modifiers),
+        InputEvent::Text { text } => {
+            if let Some(node) = hosted.focus {
+                edit(hosted, node, Some(text));
+            }
+        }
+    }
+    process_requests(hosted);
+    let mut dirty = script_dirty(hosted);
+    if hosted.focus != focus_before {
+        dirty = dirty.union(Dirty::PAINT);
+    }
+    DispatchOutcome {
+        activations: std::mem::take(&mut hosted.activations),
+        focus: hosted.focus,
+        dirty,
+    }
+}
+
+/// The element under a document cell: the deepest laid-out element, or the
+/// link painted there.
+fn target_at(hosted: &Hosted, point: CellPoint) -> Option<NodeId> {
+    let snapshot = hosted.snapshot.clone();
+    let hit = snapshot
+        .as_deref()
+        .map(|snapshot| snapshot::hit_test(snapshot, point))
+        .unwrap_or_default();
+    let link = hit.link.and_then(|link| {
+        snapshot
+            .as_deref()
+            .and_then(|snapshot| snapshot.links.get(link as usize))
+            .map(|region| region.node)
+    });
+    hosted.page.borrow().hit_test(point).or(hit.node).or(link)
+}
+
+fn pointer(
+    hosted: &mut Hosted,
+    action: PointerAction,
+    point: CellPoint,
+    button: PointerButton,
+    modifiers: Modifiers,
+) {
+    let viewport = hosted.viewport();
+    let at = point_px(viewport, point);
+    let Some(target) = target_at(hosted, point) else {
+        if action == PointerAction::Down {
+            set_focus(hosted, None);
+        }
+        return;
+    };
+    match action {
+        PointerAction::Move => {
+            hosted.fire(&mouse_event("pointermove", target, at, button, modifiers));
+            hosted.fire(&mouse_event("mousemove", target, at, button, modifiers));
+        }
+        PointerAction::Down => {
+            hosted.pressed = Some(target);
+            hosted.fire(&mouse_event("pointerdown", target, at, button, modifiers));
+            let proceed = hosted.fire(&mouse_event("mousedown", target, at, button, modifiers));
+            if proceed && button == PointerButton::Primary {
+                let focus = focus_target(hosted, target);
+                set_focus(hosted, focus);
+            }
+        }
+        PointerAction::Up => {
+            hosted.fire(&mouse_event("pointerup", target, at, button, modifiers));
+            hosted.fire(&mouse_event("mouseup", target, at, button, modifiers));
+            let pressed = hosted.pressed.take();
+            if button == PointerButton::Primary && pressed.is_some() {
+                // The click goes to the nearest common ancestor of the press
+                // and release targets.
+                let common = pressed.and_then(|pressed| {
+                    let page = hosted.page.borrow();
+                    let mut ancestors = Vec::new();
+                    let mut current = Some(pressed);
+                    while let Some(at) = current {
+                        ancestors.push(at);
+                        current = page.parent(at);
+                    }
+                    let mut current = Some(target);
+                    while let Some(at) = current {
+                        if ancestors.contains(&at) {
+                            return Some(at);
+                        }
+                        current = page.parent(at);
+                    }
+                    None
+                });
+                if let Some(node) = common {
+                    click(hosted, node, at, modifiers, 0);
+                }
+            } else if button == PointerButton::Secondary {
+                hosted.fire(&mouse_event("contextmenu", target, at, button, modifiers));
+            }
+        }
+    }
 }

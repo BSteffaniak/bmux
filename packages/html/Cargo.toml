@@ -3,6 +3,8 @@ authors     = { workspace = true }
 categories  = ["rendering", "web-programming"]
 description = "HTML and CSS laid out on a terminal cell grid behind replaceable engine seams"
 edition     = { workspace = true }
+# Third-party conformance bundles are test fixtures, not part of the crate.
+exclude     = ["tests/libraries"]
 keywords    = ["bmux", "html", "layout", "terminal"]
 license     = { workspace = true }
 name        = "bmux_html"
@@ -33,6 +35,13 @@ stylo        = { workspace = true, optional = true }
 bmux_fonts  = { workspace = true, optional = true }
 bmux_raster = { workspace = true, optional = true, features = ["formats"] }
 resvg       = { workspace = true, optional = true }
+
+# quickjs
+rquickjs = { workspace = true, optional = true }
+skrifa   = { workspace = true, optional = true }
+
+# vello
+vello_cpu = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Encodes PNG fixtures for the image island tests.
@@ -65,9 +74,13 @@ resvg = [
     "dep:bmux_raster",
     "dep:resvg",
 ]
+# Page scripts on QuickJS, bound to the seam traits (any backend).
+quickjs = ["dep:bmux_fonts", "dep:bmux_raster", "dep:rquickjs", "dep:skrifa"]
 serde = ["bmux_html_models/serde"]
 # The deterministic in-memory backend consumers test against.
 simulator = []
+# Scripted <canvas> (Canvas 2D) drawn with vello_cpu.
+vello = ["dep:vello_cpu", "quickjs"]
 
 # Never part of a simulation run.
 [package.metadata.switchy.simulation]

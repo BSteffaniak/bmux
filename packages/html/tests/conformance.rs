@@ -137,11 +137,11 @@ macro_rules! conformance {
                     })
                     .unwrap();
                 assert_eq!(
-                    outcome.activation,
-                    Some(Activation::Link {
+                    outcome.activations,
+                    vec![Activation::Link {
                         node: link.node,
                         href: link.href.clone(),
-                    })
+                    }]
                 );
                 assert_eq!(outcome.focus, Some(link.node));
                 let hit = document.hit_test(CellPoint::new(rect.col, rect.row)).unwrap();
@@ -178,7 +178,7 @@ macro_rules! conformance {
                 let outcome = document
                     .dispatch(InputEvent::Activate { node: summary.node })
                     .unwrap();
-                assert!(matches!(outcome.activation, Some(Activation::Toggled { open: true, .. })));
+                assert!(matches!(outcome.activations.as_slice(), [Activation::Toggled { open: true, .. }]));
                 assert!(outcome.dirty.layout);
                 let opened = document.layout(Viewport::new(80, 24));
                 assert!(joined(&opened).contains("hidden body"), "{}", joined(&opened));
@@ -205,7 +205,7 @@ macro_rules! conformance {
                 let _ = document.layout(Viewport::new(40, 10));
                 document
                     .with_page(|hosted| {
-                        let page = &mut hosted.page;
+                        let mut page = hosted.page.borrow_mut();
                         let target = page.element_by_id("a").expect("by id");
                         assert_eq!(page.kind(target), Some(NodeKind::Element));
                         assert_eq!(page.tag_name(target).as_deref(), Some("p"));
@@ -236,7 +236,7 @@ macro_rules! conformance {
                 let _ = document.layout(Viewport::new(40, 10));
                 let removed = document
                     .with_page(|hosted| {
-                        let page = &mut hosted.page;
+                        let mut page = hosted.page.borrow_mut();
                         let target = page.element_by_id("a").unwrap();
                         page.remove(target).unwrap();
                         assert_eq!(page.parent(target), None);
@@ -255,9 +255,9 @@ macro_rules! conformance {
                 let document = load("<body><p><b id=\"b\">x</b></p></body>");
                 let bold = document
                     .with_page(|hosted| {
-                        let node = hosted.page.element_by_id("b").unwrap();
-                        hosted.page.set_style_property(node, "background-color", "#ff0000").unwrap();
-                        hosted.page.computed_style(node)
+                        let node = hosted.page.borrow().element_by_id("b").unwrap();
+                        hosted.page.borrow_mut().set_style_property(node, "background-color", "#ff0000").unwrap();
+                        hosted.page.borrow_mut().computed_style(node)
                     })
                     .unwrap()
                     .expect("style");
@@ -330,8 +330,8 @@ macro_rules! conformance {
                 assert_eq!(document.tick(std::time::Duration::ZERO).unwrap(), Dirty::CLEAN);
                 document
                     .with_page(|hosted| {
-                        let p = hosted.page.query_selector_all("p").unwrap()[0];
-                        hosted.page.set_text_content(p, "y").unwrap();
+                        let p = hosted.page.borrow().query_selector_all("p").unwrap()[0];
+                        hosted.page.borrow_mut().set_text_content(p, "y").unwrap();
                     })
                     .unwrap();
                 assert!(document.tick(std::time::Duration::ZERO).unwrap().layout);

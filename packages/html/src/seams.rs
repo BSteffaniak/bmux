@@ -8,13 +8,22 @@
 //! * [`Rasterizer`] draws island content to pixels.
 //! * [`ScriptEngine`] runs scripts against any [`Page`] through these traits.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::models::{
-    CellPoint, CellRect, ComputedStyle, Dirty, HtmlError, IslandId, LayoutSnapshot, NodeId,
-    PixelSize, RasterImage, Viewport,
+    Activation, CellPoint, CellRect, ComputedStyle, ConsoleMessage, Dirty, ErrorKind, HtmlError,
+    IslandId, LayoutSnapshot, Modifiers, NodeId, PixelSize, PointerButton, RasterImage, Viewport,
 };
+
+/// The HTML namespace.
+pub const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
+/// The SVG namespace.
+pub const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
+/// The `MathML` namespace.
+pub const MATHML_NAMESPACE: &str = "http://www.w3.org/1998/Math/MathML";
 
 /// The kind of a DOM node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -122,6 +131,85 @@ pub trait Dom {
     /// The caller no longer references `node`. A detached subtree whose root is
     /// released is freed; connected nodes are unaffected.
     fn release(&mut self, node: NodeId);
+
+    /// An element's namespace URI (HTML elements report [`HTML_NAMESPACE`]).
+    fn namespace(&self, node: NodeId) -> Option<String> {
+        self.tag_name(node).map(|_| HTML_NAMESPACE.to_string())
+    }
+
+    /// Create a detached element in `namespace` ([`SVG_NAMESPACE`] for SVG).
+    /// Backends without other namespaces create an HTML element.
+    fn create_element_ns(&mut self, namespace: &str, tag: &str) -> NodeId {
+        let _ = namespace;
+        self.create_element(tag)
+    }
+
+    /// Create a detached comment.
+    fn create_comment(&mut self, text: &str) -> NodeId;
+
+    /// Replace an element's children with `html` parsed as a fragment in the
+    /// element's context.
+    ///
+    /// # Errors
+    ///
+    /// * The node does not exist or is not an element.
+    fn set_inner_html(&mut self, node: NodeId, html: &str) -> Result<(), HtmlError>;
+
+    /// Whether a node is in the document.
+    fn is_connected(&self, node: NodeId) -> bool {
+        let document = self.document();
+        let mut current = Some(node);
+        while let Some(at) = current {
+            if at == document {
+                return true;
+            }
+            current = self.parent(at);
+        }
+        false
+    }
+
+    /// Elements matching a CSS selector among the descendants of `root`
+    /// (connected or not), in document order.
+    ///
+    /// # Errors
+    ///
+    /// * The selector cannot be parsed.
+    fn query_selector_all_in(
+        &self,
+        root: NodeId,
+        selector: &str,
+    ) -> Result<Vec<NodeId>, HtmlError> {
+        let all = self.query_selector_all(selector)?;
+        Ok(all
+            .into_iter()
+            .filter(|&node| {
+                let mut current = self.parent(node);
+                while let Some(at) = current {
+                    if at == root {
+                        return true;
+                    }
+                    current = self.parent(at);
+                }
+                false
+            })
+            .collect())
+    }
+
+    /// Whether an element matches a CSS selector.
+    ///
+    /// # Errors
+    ///
+    /// * The selector cannot be parsed.
+    fn matches(&self, node: NodeId, selector: &str) -> Result<bool, HtmlError> {
+        let mut root = node;
+        while let Some(parent) = self.parent(root) {
+            root = parent;
+        }
+        if root == node {
+            return Ok(false);
+        }
+        Ok(self.query_selector_all_in(root, selector)?.contains(&node))
+    }
 }
 
 /// The cascade over a [`Dom`].
@@ -140,6 +228,14 @@ pub trait StyleEngine: Dom {
         property: &str,
         value: &str,
     ) -> Result<(), HtmlError>;
+
+    /// The computed value of any CSS property (`getComputedStyle`), serialized
+    /// as CSS, or `None` when the property is unknown or the node is not an
+    /// element.
+    fn computed_property(&mut self, node: NodeId, property: &str) -> Option<String> {
+        let _ = (node, property);
+        None
+    }
 }
 
 /// Layout on the terminal cell grid.
@@ -156,6 +252,12 @@ pub trait LayoutEngine {
 
     /// The deepest element painted at `point` in the latest layout.
     fn hit_test(&self, point: CellPoint) -> Option<NodeId>;
+
+    /// Whether the document changed since the latest layout, so geometry
+    /// queries need a new one.
+    fn needs_layout(&self) -> bool {
+        true
+    }
 }
 
 /// What an island's pixels are drawn from.
@@ -200,21 +302,172 @@ pub trait Page: StyleEngine + LayoutEngine {
     fn tick(&mut self, now: Duration) -> Dirty;
 }
 
-/// Runs scripts against a [`Page`] through the facade traits only.
+/// A page shared between the document and its script engine.
 ///
-/// No backend implements this yet; static pages render without it.
-pub trait ScriptEngine: Send {
-    /// Evaluate a classic script.
-    ///
-    /// # Errors
-    ///
-    /// * The script throws or exceeds a resource bound.
-    fn evaluate(&mut self, page: &mut dyn Page, source: &str) -> Result<(), HtmlError>;
+/// Both live on the document's worker thread. Script bindings borrow the page
+/// only for the duration of one call, never across script callbacks.
+pub type SharedPage = Rc<RefCell<dyn Page>>;
 
-    /// Run timers and animation callbacks due at `now`.
+/// Details of a DOM event the document dispatches to scripts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventDetail {
+    /// A plain event (`submit`, `change`, `toggle`, ...).
+    Plain,
+    /// A mouse or pointer event, at a point in CSS pixels relative to the
+    /// viewport.
+    Mouse {
+        /// Horizontal position in CSS pixels.
+        client_x: i64,
+        /// Vertical position in CSS pixels.
+        client_y: i64,
+        /// The button.
+        button: PointerButton,
+        /// Held modifiers.
+        modifiers: Modifiers,
+    },
+    /// A keyboard event.
+    Key {
+        /// The DOM key value.
+        key: String,
+        /// Held modifiers.
+        modifiers: Modifiers,
+    },
+    /// An `input` or `beforeinput` event.
+    Input {
+        /// The inserted text, if any.
+        data: Option<String>,
+        /// The DOM input type (`insertText`, `deleteContentBackward`, ...).
+        input_type: String,
+    },
+    /// A focus event.
+    Focus {
+        /// The element losing or gaining focus in exchange.
+        related: Option<NodeId>,
+    },
+}
+
+/// A DOM event the document dispatches to scripts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomEvent {
+    /// The event type (`click`, `keydown`, ...).
+    pub kind: String,
+    /// The target node.
+    pub target: NodeId,
+    /// Whether it bubbles.
+    pub bubbles: bool,
+    /// Whether listeners may cancel its default action.
+    pub cancelable: bool,
+    /// Type-specific details.
+    pub detail: EventDetail,
+}
+
+impl DomEvent {
+    /// A plain event.
+    #[must_use]
+    pub fn plain(kind: &str, target: NodeId, bubbles: bool, cancelable: bool) -> Self {
+        Self {
+            kind: kind.to_string(),
+            target,
+            bubbles,
+            cancelable,
+            detail: EventDetail::Plain,
+        }
+    }
+}
+
+/// Something a script asked the document to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptRequest {
+    /// Move focus (`element.focus()`, `element.blur()`). The script already
+    /// fired the focus events.
+    Focus(Option<NodeId>),
+    /// Run an element's activation behavior after a script-dispatched click
+    /// (`element.click()`): follow a link, submit a form, toggle a
+    /// disclosure. `toggled` is set when the click checked or unchecked a box,
+    /// which then fires `input` and `change`.
+    Activate {
+        /// The clicked element.
+        node: NodeId,
+        /// Whether a checkbox or radio button changed state.
+        toggled: bool,
+    },
+}
+
+/// Runs scripts against a [`SharedPage`] through the facade traits only.
+///
+/// An engine is created for one page on the page's worker thread and never
+/// names a backend type, so any DOM or layout backend can run the same
+/// bindings. Exceptions thrown by page scripts are reported to the console,
+/// not returned: one failing script does not stop the others or the render.
+pub trait ScriptEngine {
+    /// Run the document's `<script>` elements in order, then fire
+    /// `DOMContentLoaded` and `load`.
     ///
     /// # Errors
     ///
-    /// * A callback exceeds a resource bound.
-    fn tick(&mut self, page: &mut dyn Page, now: Duration) -> Result<Dirty, HtmlError>;
+    /// * The engine stopped (a resource bound was exceeded or it failed).
+    fn run_document_scripts(&mut self) -> Result<Dirty, HtmlError>;
+
+    /// Evaluate a classic script and return its completion value as text.
+    ///
+    /// # Errors
+    ///
+    /// * The script throws (the error carries the exception message), or the
+    ///   engine stopped.
+    fn evaluate(&mut self, source: &str) -> Result<String, HtmlError>;
+
+    /// Run timers, animation frames, and observer callbacks due at `now`.
+    ///
+    /// # Errors
+    ///
+    /// * The engine stopped.
+    fn tick(&mut self, now: Duration) -> Result<Dirty, HtmlError>;
+
+    /// Dispatch a DOM event to listeners. Returns whether the default action
+    /// should run (no listener called `preventDefault`).
+    ///
+    /// # Errors
+    ///
+    /// * The engine stopped.
+    fn dispatch_event(&mut self, event: &DomEvent) -> Result<bool, HtmlError>;
+
+    /// The document was laid out for `viewport`: deliver `resize` events and
+    /// resize observations.
+    ///
+    /// # Errors
+    ///
+    /// * The engine stopped.
+    fn laid_out(&mut self, viewport: Viewport) -> Result<Dirty, HtmlError>;
+
+    /// The bitmap size of a `<canvas>` element scripts draw on.
+    fn canvas_size(&self, node: NodeId) -> Option<PixelSize>;
+
+    /// The pixels of a `<canvas>` element scripts have drawn on.
+    fn canvas_pixels(&mut self, node: NodeId) -> Option<RasterImage>;
+
+    /// Navigation, form submission, and host-bridge requests made since the
+    /// last call.
+    fn take_activations(&mut self) -> Vec<Activation>;
+
+    /// Focus changes and element activations scripts requested since the last
+    /// call, for the document to carry out.
+    fn take_requests(&mut self) -> Vec<ScriptRequest>;
+
+    /// Console messages logged since the last call.
+    fn take_console(&mut self) -> Vec<ConsoleMessage>;
+
+    /// Whether canvas pixels changed since the last call.
+    fn take_painted(&mut self) -> bool;
+
+    /// When the next timer or animation frame is due, if any.
+    fn next_wake(&self) -> Option<Duration>;
+
+    /// Collect garbage now (freeing detached nodes nothing references).
+    fn collect_garbage(&mut self);
+}
+
+/// An error for a script engine that no longer runs.
+#[must_use]
+pub fn script_stopped(reason: &str) -> HtmlError {
+    HtmlError::new(ErrorKind::Limit, format!("scripts stopped: {reason}"))
 }

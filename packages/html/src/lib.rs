@@ -16,6 +16,11 @@
 //!   BMUX cell geometry.
 //! * `resvg`: draws inline SVG and images (SVG, PNG, JPEG, GIF first frame,
 //!   WebP) for raster islands. Implies `blitz`.
+//! * `quickjs`: runs page scripts with `QuickJS` through the seam traits only,
+//!   so the same bindings drive the simulator, Blitz, or any later backend.
+//!   Scripts run when the page policy allows them.
+//! * `vello`: draws scripted `<canvas>` elements (Canvas 2D) with `vello_cpu`.
+//!   Implies `quickjs`.
 //!
 //! # Use
 //!
@@ -33,7 +38,8 @@
 //! ```
 //!
 //! Documents run on their own worker thread; [`Document`] is `Send + Sync`.
-//! Panics in a backend are caught and reported as error snapshots.
+//! Panics in a backend are caught and reported as error snapshots; a failing
+//! script engine stops running scripts while the document keeps rendering.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
@@ -42,17 +48,26 @@
 pub use bmux_html_models as models;
 
 mod assets;
+mod controls;
 mod document;
 mod raster;
+mod script;
 mod seams;
 pub mod snapshot;
+mod svg_markup;
 
 #[cfg(feature = "blitz")]
 mod blitz;
+#[cfg(feature = "vello")]
+mod canvas;
+#[cfg(feature = "quickjs")]
+mod quickjs;
 #[cfg(feature = "simulator")]
 pub mod simulator;
 #[cfg(feature = "resvg")]
 mod svg_raster;
+#[cfg(any(feature = "quickjs", feature = "vello"))]
+mod text_metrics;
 
 use std::sync::Arc;
 
@@ -61,8 +76,11 @@ pub use assets::{
 };
 pub use document::{Document, Hosted, bound_pixels};
 pub use raster::{PixelRasterizer, scale_pixels};
+pub use script::{BridgeConfig, ConsoleSink, HostBridge, ScriptHooks, StorageHook};
 pub use seams::{
-    Dom, IslandContent, LayoutEngine, NodeKind, Page, Rasterizer, ScriptEngine, StyleEngine,
+    Dom, DomEvent, EventDetail, HTML_NAMESPACE, IslandContent, LayoutEngine, MATHML_NAMESPACE,
+    NodeKind, Page, Rasterizer, SVG_NAMESPACE, ScriptEngine, ScriptRequest, SharedPage,
+    StyleEngine, script_stopped,
 };
 pub use snapshot::{FindMatch, HitTarget};
 
@@ -81,6 +99,7 @@ enum Backend {
 pub struct HtmlEngine {
     backend: Backend,
     resolver: Arc<dyn AssetResolver>,
+    hooks: ScriptHooks,
 }
 
 impl std::fmt::Debug for HtmlEngine {
@@ -106,6 +125,7 @@ impl HtmlEngine {
         Self {
             backend: Backend::Simulator(options),
             resolver: Arc::new(NoAssets),
+            hooks: ScriptHooks::default(),
         }
     }
 
@@ -116,6 +136,7 @@ impl HtmlEngine {
         Self {
             backend: Backend::Blitz,
             resolver: Arc::new(NoAssets),
+            hooks: ScriptHooks::default(),
         }
     }
 
@@ -127,8 +148,45 @@ impl HtmlEngine {
         self
     }
 
+    /// Install a host bridge object in every page (for example
+    /// `window.host.send(value)`).
+    #[must_use]
+    pub fn with_bridge(mut self, bridge: BridgeConfig) -> Self {
+        self.hooks
+            .bridges
+            .retain(|existing| existing.global != bridge.global);
+        self.hooks.bridges.push(bridge);
+        self
+    }
+
+    /// Forward console output and engine diagnostics to `sink`.
+    #[must_use]
+    pub fn with_console(mut self, sink: Arc<dyn ConsoleSink>) -> Self {
+        self.hooks.console = Some(sink);
+        self
+    }
+
+    /// Persist `localStorage` through `hook` (keyed by document base URL).
+    #[must_use]
+    pub fn with_storage(mut self, hook: Arc<dyn StorageHook>) -> Self {
+        self.hooks.storage = Some(hook);
+        self
+    }
+
+    /// Whether this build can run page scripts.
+    #[must_use]
+    pub const fn scripts_supported() -> bool {
+        cfg!(feature = "quickjs")
+    }
+
     /// Parse `source` as an HTML document whose relative references resolve
     /// against `base` (or [`DEFAULT_BASE`]).
+    ///
+    /// When the policy allows scripts and the `quickjs` feature is enabled,
+    /// the document's scripts run (in order, then `DOMContentLoaded` and
+    /// `load`) when the document is first laid out, in that viewport (or on
+    /// its first other use); a script that throws is reported to the console
+    /// and loading continues.
     ///
     /// # Errors
     ///
@@ -142,37 +200,59 @@ impl HtmlEngine {
     ) -> Result<Document, HtmlError> {
         let assets = AssetLoader::new(base, policy, Arc::clone(&self.resolver))?;
         let source = source.to_string();
+        let hooks = self.hooks.clone();
         match &self.backend {
             #[cfg(feature = "simulator")]
             Backend::Simulator(options) => {
                 let options = options.clone();
                 Document::host("simulator", move || {
                     let page = simulator::SimulatorPage::load(&source, assets.clone(), &options);
-                    Ok(document::Hosted {
-                        page: Box::new(page),
-                        rasterizer: Some(Box::new(simulator::SimulatorRasterizer)),
+                    let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
+                    let mut hosted = document::Hosted::new(
+                        page,
+                        Some(Box::new(simulator::SimulatorRasterizer)),
                         assets,
-                        snapshot: None,
-                        focus: None,
-                    })
+                    );
+                    start_scripts(&mut hosted, hooks);
+                    Ok(hosted)
                 })
             }
             #[cfg(feature = "blitz")]
             Backend::Blitz => Document::host("blitz", move || {
                 let page = blitz::BlitzPage::load(&source, assets.clone())?;
-                Ok(document::Hosted {
-                    page: Box::new(page),
-                    rasterizer: Some(raster::default_rasterizer()),
-                    assets,
-                    snapshot: None,
-                    focus: None,
-                })
+                let page: SharedPage = std::rc::Rc::new(std::cell::RefCell::new(page));
+                let mut hosted =
+                    document::Hosted::new(page, Some(raster::default_rasterizer()), assets);
+                start_scripts(&mut hosted, hooks);
+                Ok(hosted)
             }),
             #[cfg(not(any(feature = "simulator", feature = "blitz")))]
             _ => {
-                let _ = (source, assets);
+                let _ = (source, assets, hooks);
                 unreachable!("no backend is enabled")
             }
+        }
+    }
+}
+
+/// Start the page's script engine and run its scripts, when the build and
+/// the policy allow scripts. A failure to start is reported to the console;
+/// the page then renders without scripts.
+#[cfg_attr(not(any(feature = "simulator", feature = "blitz")), allow(dead_code))]
+fn start_scripts(hosted: &mut document::Hosted, hooks: ScriptHooks) {
+    hosted.hooks = hooks;
+    #[cfg(feature = "quickjs")]
+    if hosted.assets.policy().script == models::ScriptPolicy::On {
+        match quickjs::QuickJs::new(
+            std::rc::Rc::clone(&hosted.page),
+            hosted.assets.clone(),
+            hosted.hooks.clone(),
+        ) {
+            Ok(engine) => {
+                hosted.script = Some(Box::new(engine));
+                hosted.scripts_pending = true;
+            }
+            Err(error) => hosted.log_error(&error.message),
         }
     }
 }

@@ -81,9 +81,29 @@ tbody + tfoot > tr:first-child > td, tbody + tfoot > tr:first-child > th {{
 }}
 body {{ margin: 0; }}
 img, svg, canvas, video {{ max-width: 100%; }}
+/* Form controls paint their state as text (see `controls`): boxes and
+   radios take three cells, selects show their choice in a box. */
+input[type=checkbox i], input[type=radio i] {{
+  box-sizing: content-box !important;
+  width: {control}px !important;
+  height: {height}px !important;
+  padding: 0 !important;
+  margin: 0 {width}px 0 0 !important;
+  border-style: none !important;
+}}
+select {{
+  display: inline-block !important;
+  box-sizing: content-box !important;
+  min-width: {select}px;
+  height: {height}px !important;
+  border-style: solid !important;
+}}
+select > * {{ display: none !important; }}
 ",
         family = cellfont::FAMILY,
         font = u32::from(width) * 2,
+        control = u32::from(width) * 3,
+        select = u32::from(width) * 12,
     )
 }
 
@@ -107,12 +127,15 @@ fn qual(name: &str) -> QualName {
     QualName::new(None, ns!(html), LocalName::from(name.to_ascii_lowercase()))
 }
 
-fn attr_name(name: &str) -> QualName {
-    QualName::new(
-        None,
-        Namespace::from(""),
-        LocalName::from(name.to_ascii_lowercase()),
-    )
+/// An attribute name: lower case on HTML elements, as given on foreign (SVG,
+/// `MathML`) elements, whose attribute names are case-sensitive.
+fn attr_name(name: &str, html: bool) -> QualName {
+    let local = if html {
+        LocalName::from(name.to_ascii_lowercase())
+    } else {
+        LocalName::from(name)
+    };
+    QualName::new(None, Namespace::from(""), local)
 }
 
 /// A document in the Blitz backend.
@@ -174,6 +197,13 @@ impl BlitzPage {
     fn blitz(&self, node: NodeId) -> Option<blitz_dom::NodeId> {
         let id = blitz_dom::NodeId::from_u64(node.0);
         self.doc.get_node(id).map(|_| id)
+    }
+
+    /// Whether an element is in the HTML namespace (`None` when it is not an
+    /// element).
+    fn is_html(&self, node: NodeId) -> Option<bool> {
+        let node = self.doc.get_node(self.blitz(node)?)?;
+        node.element_data().map(|data| data.name.ns == ns!(html))
     }
 
     fn set_cell(&mut self, cell: CellPixels) {
@@ -284,8 +314,9 @@ impl Dom for BlitzPage {
     }
 
     fn attribute(&self, node: NodeId, name: &str) -> Option<String> {
+        let html = self.is_html(node)?;
         let node = self.doc.get_node(self.blitz(node)?)?;
-        node.attr(LocalName::from(name.to_ascii_lowercase()))
+        node.attr(attr_name(name, html).local)
             .map(ToString::to_string)
     }
 
@@ -376,20 +407,18 @@ impl Dom for BlitzPage {
 
     fn set_attribute(&mut self, node: NodeId, name: &str, value: &str) -> Result<(), HtmlError> {
         let id = self.blitz(node).ok_or_else(|| not_found(node))?;
-        if self.tag_name(node).is_none() {
-            return Err(not_found(node));
-        }
-        self.doc.mutate().set_attribute(id, attr_name(name), value);
+        let html = self.is_html(node).ok_or_else(|| not_found(node))?;
+        self.doc
+            .mutate()
+            .set_attribute(id, attr_name(name, html), value);
         self.dirty = true;
         Ok(())
     }
 
     fn remove_attribute(&mut self, node: NodeId, name: &str) -> Result<(), HtmlError> {
         let id = self.blitz(node).ok_or_else(|| not_found(node))?;
-        if self.tag_name(node).is_none() {
-            return Err(not_found(node));
-        }
-        self.doc.mutate().clear_attribute(id, attr_name(name));
+        let html = self.is_html(node).ok_or_else(|| not_found(node))?;
+        self.doc.mutate().clear_attribute(id, attr_name(name, html));
         self.dirty = true;
         Ok(())
     }
@@ -422,9 +451,73 @@ impl Dom for BlitzPage {
             self.doc.mutate().remove_and_drop_node(id);
         }
     }
+
+    fn namespace(&self, node: NodeId) -> Option<String> {
+        let node = self.doc.get_node(self.blitz(node)?)?;
+        node.element_data().map(|data| data.name.ns.to_string())
+    }
+
+    fn create_element_ns(&mut self, namespace: &str, tag: &str) -> NodeId {
+        if namespace.is_empty() || namespace == crate::seams::HTML_NAMESPACE {
+            return self.create_element(tag);
+        }
+        let name = QualName::new(None, Namespace::from(namespace), LocalName::from(tag));
+        facade_id(self.doc.mutate().create_element(name, Vec::new()))
+    }
+
+    fn create_comment(&mut self, text: &str) -> NodeId {
+        facade_id(self.doc.mutate().create_comment_node(text))
+    }
+
+    fn set_inner_html(&mut self, node: NodeId, html: &str) -> Result<(), HtmlError> {
+        let id = self.blitz(node).ok_or_else(|| not_found(node))?;
+        if self.tag_name(node).is_none() {
+            return Err(not_found(node));
+        }
+        self.doc.mutate().set_inner_html(id, html);
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn is_connected(&self, node: NodeId) -> bool {
+        self.blitz(node)
+            .and_then(|id| self.doc.get_node(id))
+            .is_some_and(|node| node.flags.is_in_document())
+    }
+
+    fn query_selector_all_in(
+        &self,
+        root: NodeId,
+        selector: &str,
+    ) -> Result<Vec<NodeId>, HtmlError> {
+        let root = self.blitz(root).ok_or_else(|| not_found(root))?;
+        self.doc
+            .query_selector_all_in(root, selector)
+            .map(|ids| {
+                ids.into_iter()
+                    .filter(|&id| id != root)
+                    .map(facade_id)
+                    .collect()
+            })
+            .map_err(|_| {
+                HtmlError::new(
+                    ErrorKind::NotFound,
+                    format!("invalid selector {selector:?}"),
+                )
+            })
+    }
 }
 
 impl StyleEngine for BlitzPage {
+    fn computed_property(&mut self, node: NodeId, property: &str) -> Option<String> {
+        if self.dirty {
+            self.resolve();
+        }
+        let node = self.doc.get_node(self.blitz(node)?)?;
+        let styles = node.primary_styles()?;
+        style::serialize_property(&styles, property)
+    }
+
     fn computed_style(&mut self, node: NodeId) -> Option<ComputedStyle> {
         if self.dirty {
             self.resolve();
@@ -447,14 +540,26 @@ impl StyleEngine for BlitzPage {
 }
 
 impl LayoutEngine for BlitzPage {
+    fn needs_layout(&self) -> bool {
+        self.dirty
+    }
+
     fn layout(&mut self, viewport: Viewport) -> Result<LayoutSnapshot, HtmlError> {
         self.set_cell(viewport.cell_px);
         self.doc.set_viewport(blitz_viewport(viewport));
         self.resolve();
         let cell_width = f32::from(self.cell.width);
         let cell_height = f32::from(self.cell.height);
-        let walk =
-            walk::Walk::new(&self.doc, &self.assets, &self.net, cell_width, cell_height).run();
+        let page: &Self = self;
+        let walk = walk::Walk::new(
+            &page.doc,
+            page,
+            &page.assets,
+            &page.net,
+            cell_width,
+            cell_height,
+        )
+        .run();
         let mut snapshot = walk.snapshot;
         snapshot.viewport = Some(viewport);
         snapshot.title = self
@@ -498,10 +603,20 @@ impl LayoutEngine for BlitzPage {
     }
 
     fn node_rect(&self, node: NodeId) -> Option<CellRect> {
+        // An element's box, or the union of its text runs for inline elements.
         self.rects
             .iter()
-            .find(|(id, _)| *id == node)
+            .filter(|(id, _)| *id == node)
             .map(|(_, rect)| *rect)
+            .reduce(|a, b| {
+                let (col, row) = (a.col.min(b.col), a.row.min(b.row));
+                CellRect::new(
+                    col,
+                    row,
+                    a.right().max(b.right()) - col,
+                    a.bottom().max(b.bottom()) - row,
+                )
+            })
     }
 
     fn hit_test(&self, point: CellPoint) -> Option<NodeId> {

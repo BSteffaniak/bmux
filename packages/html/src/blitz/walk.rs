@@ -24,6 +24,7 @@ pub fn facade_id(id: BlitzId) -> NodeId {
 
 pub struct Walk<'doc> {
     doc: &'doc BaseDocument,
+    dom: &'doc dyn crate::seams::Dom,
     assets: &'doc AssetLoader,
     #[cfg(feature = "resvg")]
     net: &'doc super::net::PolicyNetProvider,
@@ -47,6 +48,7 @@ fn round_cells(px: f32, cell: f32) -> u32 {
 impl<'doc> Walk<'doc> {
     pub fn new(
         doc: &'doc BaseDocument,
+        dom: &'doc dyn crate::seams::Dom,
         assets: &'doc AssetLoader,
         net: &'doc super::net::PolicyNetProvider,
         cell_width: f32,
@@ -56,6 +58,7 @@ impl<'doc> Walk<'doc> {
         let _ = net;
         Self {
             doc,
+            dom,
             assets,
             #[cfg(feature = "resvg")]
             net,
@@ -226,6 +229,16 @@ impl<'doc> Walk<'doc> {
                     if name.as_deref() == Some("svg") {
                         return;
                     }
+                }
+                if !hidden
+                    && matches!(name.as_deref(), Some("input" | "select" | "textarea"))
+                    && let Some((text, placeholder)) =
+                        crate::controls::display_text(self.dom, facade_id(id))
+                {
+                    let mut style = self.text_style(id, id).0;
+                    // Placeholders are told apart from values by slant.
+                    style.italic |= placeholder;
+                    self.control(id, &text, content_rect, style, clip);
                 }
                 if let Some(item) = data.list_item_data.as_deref()
                     && matches!(
@@ -609,6 +622,43 @@ impl<'doc> Walk<'doc> {
             background: None,
             link: None,
             kind: TextRunKind::Marker,
+            clip,
+        });
+    }
+
+    /// A form control's generated text, cut to its content box.
+    fn control(
+        &mut self,
+        id: BlitzId,
+        text: &str,
+        content: CellRect,
+        style: TextStyle,
+        clip: Option<CellRect>,
+    ) {
+        let mut run = PendingRun::new(content.col);
+        let mut offset = 0usize;
+        for grapheme in bmux_cell_geometry::graphemes(text) {
+            let width = u8::try_from(bmux_cell_geometry::grapheme_width(grapheme)).unwrap_or(2);
+            if run.width + u32::from(width) > content.width.max(1) {
+                break;
+            }
+            run.push(grapheme, width, offset..offset + grapheme.len());
+            offset += grapheme.len();
+        }
+        if run.clusters.is_empty() {
+            return;
+        }
+        self.snapshot.runs.push(TextRun {
+            node: facade_id(id),
+            context: facade_id(id),
+            origin: CellPoint::new(run.col, content.row),
+            text: run.text,
+            clusters: run.clusters,
+            source: 0..0,
+            style,
+            background: None,
+            link: None,
+            kind: TextRunKind::Control,
             clip,
         });
     }

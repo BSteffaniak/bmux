@@ -23,7 +23,7 @@ fn dom_operations_are_recorded_in_order() {
         .unwrap();
     document
         .with_page(|hosted| {
-            let page = &mut hosted.page;
+            let mut page = hosted.page.borrow_mut();
             let target = page.element_by_id("a").unwrap();
             let span = page.create_element("SPAN");
             page.insert_before(target, span, None).unwrap();

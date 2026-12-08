@@ -523,6 +523,14 @@ blitz-traits = { version = "=0.3.0-beta.6", default-features = false }
 icu_provider = { version = "2.4.0", default-features = false }
 parley = { version = "=0.13.0", default-features = false, features = ["std"] }
 stylo = { version = "=0.24.0", default-features = false }
+# HTML engine scripts (bmux_html `quickjs`) and Canvas 2D (`vello`).
+rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
+skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
+vello_cpu = { version = "0.5.0", default-features = false, features = [
+    "std",
+    "text",
+    "u8_pipeline",
+] }
 futures-core = { version = "0.3.34", default-features = false }
 futures-util = { version = "0.3.34", default-features = false }
 httparse = { version = "1.10", default-features = false, features = ["std"] }
@@ -599,6 +607,11 @@ serial_test = { version = "4.0.1" }
 
 # Keep identity checks bounded in debug native acceptance runs with large binaries.
 [profile.dev.package.switchy_digest]
+opt-level = 3
+
+# Page scripts in debug and test builds: QuickJS's interpreter is C code that is
+# orders of magnitude slower unoptimized (library bundles take minutes).
+[profile.dev.package.rquickjs-sys]
 opt-level = 3
 
 # Optimize third-party dependencies in dev/test builds. They are compiled once

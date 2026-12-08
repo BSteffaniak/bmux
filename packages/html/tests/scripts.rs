@@ -1,0 +1,548 @@
+//! Page scripts, run against every enabled DOM backend through the same
+//! bindings: events and default actions, forms and the host bridge, timers,
+//! observers, storage, network policy, resource bounds, and garbage
+//! collection of detached nodes.
+
+#![cfg(all(feature = "quickjs", any(feature = "simulator", feature = "blitz")))]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bmux_html::models::{
+    Activation, CellPoint, ColorScheme, ConsoleLevel, ConsoleMessage, InputEvent, LayoutSnapshot,
+    Modifiers, NetworkPolicy, PagePolicy, ResourceLimits, ScriptPolicy, TextRunKind, Viewport,
+};
+use bmux_html::{AssetRequest, BridgeConfig, ConsoleSink, HostBridge, HtmlEngine, StorageHook};
+
+/// The painted text, one line per row.
+fn text(snapshot: &LayoutSnapshot) -> String {
+    let mut rows: BTreeMap<u32, BTreeMap<u32, String>> = BTreeMap::new();
+    for run in &snapshot.runs {
+        for cluster in &run.clusters {
+            rows.entry(run.origin.row).or_default().insert(
+                run.origin.col + cluster.offset,
+                run.cluster_text(cluster).to_string(),
+            );
+        }
+    }
+    rows.into_values()
+        .map(|row| {
+            let mut line = String::new();
+            let mut col = 0;
+            for (at, text) in row {
+                while col < at {
+                    line.push(' ');
+                    col += 1;
+                }
+                col += u32::try_from(bmux_cell_geometry::display_width(&text)).unwrap_or(1);
+                line.push_str(&text);
+            }
+            line.trim_end().to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The first cell of the element with `id` in the latest layout.
+fn cell_of(document: &bmux_html::Document, id: &str) -> CellPoint {
+    let id = id.to_string();
+    document
+        .with_page(move |hosted| {
+            let page = hosted.page.borrow();
+            let node = page.element_by_id(&id).expect("element");
+            let rect = page.node_rect(node).expect("laid out");
+            CellPoint::new(rect.col, rect.row)
+        })
+        .unwrap()
+}
+
+fn node_of(document: &bmux_html::Document, id: &str) -> bmux_html::models::NodeId {
+    let id = id.to_string();
+    document
+        .with_page(move |hosted| hosted.page.borrow().element_by_id(&id).expect("element"))
+        .unwrap()
+}
+
+fn eval(document: &bmux_html::Document, source: &str) -> String {
+    document.evaluate(source).expect("evaluate")
+}
+
+fn key(document: &bmux_html::Document, key: &str) -> bmux_html::models::DispatchOutcome {
+    document
+        .dispatch(InputEvent::Key {
+            key: key.to_string(),
+            modifiers: Modifiers::default(),
+        })
+        .unwrap()
+}
+
+#[derive(Default)]
+struct Log(Mutex<Vec<ConsoleMessage>>);
+
+impl ConsoleSink for Log {
+    fn message(&self, _base: &str, message: &ConsoleMessage) {
+        self.0.lock().unwrap().push(message.clone());
+    }
+}
+
+#[derive(Default)]
+struct Store(Mutex<BTreeMap<String, BTreeMap<String, String>>>);
+
+impl StorageHook for Store {
+    fn load(&self, base: &str) -> BTreeMap<String, String> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(base)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn store(&self, base: &str, entries: &BTreeMap<String, String>) {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(base.to_string(), entries.clone());
+    }
+}
+
+struct Echo;
+
+impl HostBridge for Echo {
+    fn call(&self, _global: &str, method: &str, payload: &str) -> Option<String> {
+        (method == "ask").then(|| format!("{{\"echo\":{payload}}}"))
+    }
+}
+
+const COUNTER: &str = r#"<!doctype html><html><body>
+<p id="count">Count: 0</p>
+<button id="inc">Add one</button>
+<a id="link" href="next.html">next</a>
+<script>
+  let count = 0;
+  const phases = [];
+  document.getElementById('inc').addEventListener('click', (e) => {
+    count += 1;
+    document.getElementById('count').textContent = 'Count: ' + count;
+    phases.push('target:' + e.eventPhase);
+  });
+  document.body.addEventListener('click', (e) => phases.push('bubble:' + e.eventPhase));
+  document.addEventListener('click', (e) => phases.push('capture:' + e.eventPhase), true);
+  document.getElementById('link').addEventListener('click', (e) => e.preventDefault());
+  window.phases = phases;
+</script>
+</body></html>"#;
+
+const FORM: &str = r#"<!doctype html><html><body>
+<form id="ask" action="/answer" method="post">
+  <input id="name" name="name" placeholder="Your name">
+  <label><input id="agree" type="checkbox" name="agree"> agree</label>
+  <select id="color" name="color"><option>red</option><option value="g">green</option></select>
+  <button id="send">Send</button>
+</form>
+<form id="plain" action="done.html"><input name="q" value="term"><button id="go">Go</button></form>
+<p id="log"></p>
+<script>
+  const ask = document.getElementById('ask');
+  window.changes = [];
+  document.getElementById('agree').addEventListener('change', (e) => changes.push('agree:' + e.target.checked));
+  document.getElementById('color').addEventListener('change', (e) => changes.push('color:' + e.target.value));
+  document.getElementById('name').addEventListener('input', (e) => { document.getElementById('log').textContent = 'typed ' + e.target.value; });
+  ask.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const data = { name: ask.elements.name.value, agree: document.getElementById('agree').checked, color: document.getElementById('color').value };
+    window.reply = host.ask(data);
+    host.send(data);
+  });
+</script>
+</body></html>"#;
+
+macro_rules! script_suite {
+    ($name:ident, $engine:expr) => {
+        mod $name {
+            use super::*;
+
+            fn engine() -> HtmlEngine {
+                $engine
+            }
+
+            fn load(source: &str) -> bmux_html::Document {
+                engine()
+                    .load(source, Some("https://pages.local/guide/"), PagePolicy::default())
+                    .expect("load")
+            }
+
+            #[test]
+            fn clicks_reach_listeners_through_capture_target_and_bubble() {
+                let document = load(COUNTER);
+                let _ = document.layout(Viewport::new(60, 20));
+                let button = cell_of(&document, "inc");
+                for _ in 0..2 {
+                    let outcome = document.dispatch(InputEvent::Click { point: button }).unwrap();
+                    assert!(outcome.dirty.layout, "{outcome:?}");
+                }
+                let snapshot = document.layout(Viewport::new(60, 20));
+                assert!(text(&snapshot).contains("Count: 2"), "{}", text(&snapshot));
+                assert_eq!(
+                    eval(&document, "phases.slice(0, 3).join(',')"),
+                    "capture:1,target:2,bubble:3"
+                );
+                // A cancelled link click activates nothing.
+                let link = cell_of(&document, "link");
+                let outcome = document.dispatch(InputEvent::Click { point: link }).unwrap();
+                assert!(outcome.activations.is_empty(), "{outcome:?}");
+                // Keyboard activation of the focused button clicks it.
+                let inc = node_of(&document, "inc");
+                document.dispatch(InputEvent::Focus { node: Some(inc) }).unwrap();
+                key(&document, "Enter");
+                assert_eq!(eval(&document, "count"), "3");
+                assert_eq!(eval(&document, "document.activeElement.id"), "inc");
+            }
+
+            #[test]
+            fn forms_take_typed_input_and_submit_through_the_host_bridge() {
+                let document = engine()
+                    .with_bridge(BridgeConfig::new("host", ["send", "ask"]).with_handler(Arc::new(Echo)))
+                    .load(FORM, Some("https://pages.local/guide/"), PagePolicy::default())
+                    .unwrap();
+                let snapshot = document.layout(Viewport::new(60, 30));
+                let controls: Vec<&str> = snapshot
+                    .runs
+                    .iter()
+                    .filter(|run| run.kind == TextRunKind::Control)
+                    .map(|run| run.text.as_str())
+                    .collect();
+                assert!(controls.contains(&"Your name"), "{controls:?}");
+                assert!(controls.contains(&"[ ]"), "{controls:?}");
+                assert!(controls.iter().any(|c| c.starts_with("red")), "{controls:?}");
+
+                let name = node_of(&document, "name");
+                document.dispatch(InputEvent::Focus { node: Some(name) }).unwrap();
+                for ch in ["A", "d", "x"] {
+                    key(&document, ch);
+                }
+                key(&document, "Backspace");
+                document
+                    .dispatch(InputEvent::Text { text: "a".into() })
+                    .unwrap();
+                assert_eq!(eval(&document, "document.getElementById('name').value"), "Ada");
+                let snapshot = document.layout(Viewport::new(60, 30));
+                assert!(text(&snapshot).contains("typed Ada"), "{}", text(&snapshot));
+
+                // Clicking the label's text toggles its checkbox.
+                document.dispatch(InputEvent::Click { point: cell_of(&document, "agree") }).unwrap();
+                let color = node_of(&document, "color");
+                document.dispatch(InputEvent::Focus { node: Some(color) }).unwrap();
+                key(&document, "ArrowDown");
+                assert_eq!(eval(&document, "changes.join(',')"), "agree:true,color:g");
+                let snapshot = document.layout(Viewport::new(60, 30));
+                assert!(
+                    snapshot.runs.iter().any(|run| run.kind == TextRunKind::Control && run.text == "[x]"),
+                    "{:?}",
+                    snapshot.runs.iter().map(|r| &r.text).collect::<Vec<_>>()
+                );
+
+                let outcome = document
+                    .dispatch(InputEvent::Click { point: cell_of(&document, "send") })
+                    .unwrap();
+                assert_eq!(
+                    outcome.activations,
+                    vec![Activation::HostMessage {
+                        bridge: "host".into(),
+                        method: "ask".into(),
+                        payload: r#"{"name":"Ada","agree":true,"color":"g"}"#.into(),
+                    }, Activation::HostMessage {
+                        bridge: "host".into(),
+                        method: "send".into(),
+                        payload: r#"{"name":"Ada","agree":true,"color":"g"}"#.into(),
+                    }],
+                );
+                assert_eq!(eval(&document, "reply.echo.name"), "Ada");
+
+                // A form no script stops submits to the host.
+                let outcome = document
+                    .dispatch(InputEvent::Click { point: cell_of(&document, "go") })
+                    .unwrap();
+                assert_eq!(
+                    outcome.activations,
+                    vec![Activation::Submit {
+                        form: node_of(&document, "plain"),
+                        action: Some("https://pages.local/guide/done.html".into()),
+                        method: "get".into(),
+                        fields: vec![("q".into(), "term".into())],
+                    }]
+                );
+            }
+
+            #[test]
+            fn timers_and_animation_frames_run_on_ticks() {
+                let document = load(r#"<body><p id="t">waiting</p><script>
+                    window.frames_seen = 0;
+                    setTimeout(() => document.getElementById('t').textContent = 'timeout ran', 50);
+                    const id = setInterval(() => { window.ticks = (window.ticks || 0) + 1; if (ticks === 3) clearInterval(id); }, 10);
+                    function frame(t) { frames_seen++; if (frames_seen < 5) requestAnimationFrame(frame); }
+                    requestAnimationFrame(frame);
+                </script></body>"#);
+                assert_eq!(document.next_wake().unwrap(), Some(Duration::ZERO));
+                for ms in [16u64, 32, 48, 64, 80, 96] {
+                    document.tick(Duration::from_millis(ms)).unwrap();
+                }
+                assert_eq!(eval(&document, "frames_seen"), "5");
+                assert_eq!(eval(&document, "ticks"), "3");
+                let snapshot = document.layout(Viewport::new(40, 10));
+                assert!(text(&snapshot).contains("timeout ran"));
+                assert_eq!(document.next_wake().unwrap(), None);
+                assert_eq!(eval(&document, "performance.now()"), "96");
+            }
+
+            #[test]
+            fn disclosures_toggle_with_events_and_activations() {
+                let document = load(r#"<body><details id="d"><summary id="s">More</summary><p>hidden body</p></details>
+                    <script>window.toggles = 0; document.getElementById('d').addEventListener('toggle', () => toggles++);</script></body>"#);
+                let snapshot = document.layout(Viewport::new(40, 10));
+                assert!(!text(&snapshot).contains("hidden body"));
+                let summary = node_of(&document, "s");
+                let outcome = document.dispatch(InputEvent::Activate { node: summary }).unwrap();
+                assert!(matches!(outcome.activations.as_slice(), [Activation::Toggled { open: true, .. }]), "{outcome:?}");
+                assert_eq!(eval(&document, "toggles + ':' + document.getElementById('d').open"), "1:true");
+                let snapshot = document.layout(Viewport::new(40, 10));
+                assert!(text(&snapshot).contains("hidden body"));
+            }
+
+            #[test]
+            fn layout_queries_report_the_painted_cell_grid() {
+                let document = load(r#"<body><div id="box" style="border: 1px solid">boxed text</div><script>
+                    window.observed = [];
+                    new ResizeObserver((entries) => entries.forEach((e) => observed.push(e.contentRect.width))).observe(document.getElementById('box'));
+                    window.mutations = [];
+                    new MutationObserver((records) => records.forEach((r) => mutations.push(r.type + ':' + (r.attributeName || r.addedNodes.length)))).observe(document.body, { subtree: true, childList: true, attributes: true });
+                </script></body>"#);
+                let viewport = Viewport::new(30, 10);
+                let snapshot = document.layout(viewport);
+                let node = node_of(&document, "box");
+                let painted = snapshot
+                    .boxes
+                    .iter()
+                    .find(|b| b.node == node)
+                    .map(|b| b.rect)
+                    .expect("box painted");
+                let cell = viewport.cell_px;
+                let rect = eval(&document, "JSON.stringify(document.getElementById('box').getBoundingClientRect())");
+                let expected = format!(
+                    "{{\"x\":{},\"y\":{},\"width\":{},\"height\":{},",
+                    painted.col * u32::from(cell.width),
+                    painted.row * u32::from(cell.height),
+                    painted.width * u32::from(cell.width),
+                    painted.height * u32::from(cell.height)
+                );
+                assert!(rect.starts_with(&expected), "{rect} vs {expected}");
+                assert_eq!(
+                    eval(&document, "observed.join(',')"),
+                    (painted.width * u32::from(cell.width)).to_string()
+                );
+                let _ = document.layout(Viewport::new(20, 10));
+                assert_eq!(eval(&document, "observed.length"), "2");
+                eval(&document, "document.getElementById('box').setAttribute('data-x', '1'); document.body.appendChild(document.createElement('p'));");
+                assert_eq!(eval(&document, "mutations.join(',')"), "attributes:data-x,childList:1");
+                assert_eq!(eval(&document, "getComputedStyle(document.getElementById('box')).display"), "block");
+            }
+
+            #[test]
+            fn media_queries_follow_the_host_color_scheme() {
+                let document = load(r#"<body><script>
+                    window.query = matchMedia('(prefers-color-scheme: dark)');
+                    window.changed = 0;
+                    query.addEventListener('change', () => changed++);
+                </script></body>"#);
+                let _ = document.layout(Viewport::new(40, 10));
+                assert_eq!(eval(&document, "query.matches"), "false");
+                let _ = document.layout(Viewport::new(40, 10).with_color_scheme(ColorScheme::Dark));
+                assert_eq!(eval(&document, "query.matches + ':' + changed"), "true:1");
+                assert_eq!(eval(&document, "matchMedia('(min-width: 200px)').matches"), "true");
+            }
+
+            #[test]
+            fn console_storage_and_navigation_reach_the_host() {
+                let log = Arc::new(Log::default());
+                let store = Arc::new(Store::default());
+                let open = |source: &str| {
+                    engine()
+                        .with_console(Arc::clone(&log) as _)
+                        .with_storage(Arc::clone(&store) as _)
+                        .load(source, Some("https://pages.local/guide/"), PagePolicy::default())
+                        .unwrap()
+                };
+                let first = open("<body><script>console.log('hello', {a: 1}); localStorage.setItem('visits', '1'); throw new Error('boom');</script><p>static</p></body>");
+                let snapshot = first.layout(Viewport::new(40, 5));
+                let messages = log.0.lock().unwrap().clone();
+                assert!(messages.iter().any(|m| m.level == ConsoleLevel::Info && m.text == "hello {\"a\":1}"), "{messages:?}");
+                assert!(messages.iter().any(|m| m.level == ConsoleLevel::Error && m.text.contains("boom")), "{messages:?}");
+                assert!(text(&snapshot).contains("static"));
+                let second = open("<body><script>window.visits = localStorage.getItem('visits'); location.href = 'other.html';</script></body>");
+                assert_eq!(eval(&second, "visits"), "1");
+                assert_eq!(
+                    second.take_activations().unwrap(),
+                    vec![Activation::Navigate { href: "https://pages.local/guide/other.html".into() }]
+                );
+                // Storage is bounded.
+                let small = engine()
+                    .load(
+                        "<body></body>",
+                        None,
+                        PagePolicy {
+                            limits: ResourceLimits { storage_bytes: 16, ..ResourceLimits::default() },
+                            ..PagePolicy::default()
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(
+                    eval(&small, "try { localStorage.setItem('k', 'x'.repeat(64)); 'stored' } catch (e) { e.name }"),
+                    "QuotaExceededError"
+                );
+            }
+
+            #[test]
+            fn network_requests_follow_the_page_policy() {
+                let resolver = |request: &AssetRequest| -> Option<Vec<u8>> {
+                    match request.url.as_str() {
+                        "https://pages.local/guide/data.json" => Some(br#"{"rows":[1,2,3]}"#.to_vec()),
+                        "https://api.example/x.json" => Some(b"{\"remote\":true}".to_vec()),
+                        _ => None,
+                    }
+                };
+                let page = r#"<body><script>
+                    window.results = [];
+                    fetch('data.json').then((r) => r.json()).then((d) => results.push('local:' + d.rows.length));
+                    fetch('https://api.example/x.json').then((r) => r.json()).then(() => results.push('remote'), (e) => results.push('denied'));
+                    const xhr = new XMLHttpRequest(); xhr.open('GET', 'https://api.example/x.json'); xhr.onerror = () => results.push('xhr-denied'); xhr.onload = () => results.push('xhr-ok'); xhr.send();
+                </script></body>"#;
+                let denied = engine().with_resolver(Arc::new(resolver)).load(page, Some("https://pages.local/guide/"), PagePolicy::default()).unwrap();
+                denied.tick(Duration::from_millis(1)).unwrap();
+                let mut results: Vec<String> = eval(&denied, "results.join(',')").split(',').map(String::from).collect();
+                results.sort();
+                assert_eq!(results, ["denied", "local:3", "xhr-denied"]);
+                let allowed = engine()
+                    .with_resolver(Arc::new(resolver))
+                    .load(page, Some("https://pages.local/guide/"), PagePolicy {
+                        network: NetworkPolicy::Allow { hosts: ["api.example".to_string()].into() },
+                        ..PagePolicy::default()
+                    })
+                    .unwrap();
+                allowed.tick(Duration::from_millis(1)).unwrap();
+                let mut results: Vec<String> = eval(&allowed, "results.join(',')").split(',').map(String::from).collect();
+                results.sort();
+                assert_eq!(results, ["local:3", "remote", "xhr-ok"]);
+            }
+
+            #[test]
+            fn scripts_off_renders_the_static_page() {
+                let document = engine()
+                    .load(
+                        r#"<body><p id="p">static text</p><script>document.getElementById('p').textContent = 'scripted';</script></body>"#,
+                        None,
+                        PagePolicy { script: ScriptPolicy::Off, ..PagePolicy::default() },
+                    )
+                    .unwrap();
+                assert!(!document.scripts_running().unwrap());
+                assert!(document.evaluate("1").is_err());
+                let snapshot = document.layout(Viewport::new(40, 5));
+                assert!(text(&snapshot).contains("static text"));
+                assert!(!text(&snapshot).contains("scripted"));
+            }
+
+            #[test]
+            fn runaway_scripts_are_interrupted_and_then_stopped() {
+                let log = Arc::new(Log::default());
+                let policy = PagePolicy {
+                    limits: ResourceLimits { script_turn_ms: 100, ..ResourceLimits::default() },
+                    ..PagePolicy::default()
+                };
+                let document = engine()
+                    .with_console(Arc::clone(&log) as _)
+                    .load(
+                        r#"<body><p id="p">before</p><script>while (true) {}</script>
+                        <script>document.getElementById('p').textContent = 'after'; setInterval(() => { for (;;) {} }, 1);</script></body>"#,
+                        None,
+                        policy,
+                    )
+                    .unwrap();
+                // The runaway script was interrupted; the next one still ran.
+                assert!(text(&document.layout(Viewport::new(40, 5))).contains("after"));
+                assert!(document.scripts_running().unwrap());
+                for ms in 1..=4 {
+                    document.tick(Duration::from_millis(ms * 10)).unwrap();
+                }
+                assert!(!document.scripts_running().unwrap());
+                let messages = log.0.lock().unwrap().clone();
+                assert!(messages.iter().any(|m| m.text.contains("CPU budget")), "{messages:?}");
+                assert!(messages.iter().any(|m| m.text.starts_with("scripts stopped")), "{messages:?}");
+                // The render is preserved.
+                assert!(text(&document.layout(Viewport::new(40, 5))).contains("after"));
+            }
+
+            #[test]
+            fn exceeding_the_memory_bound_stops_scripts_and_keeps_the_render() {
+                let policy = PagePolicy {
+                    limits: ResourceLimits { script_memory_bytes: 48 * 1024 * 1024, ..ResourceLimits::default() },
+                    ..PagePolicy::default()
+                };
+                let document = engine()
+                    .load(
+                        r#"<body><p id="p">kept</p><script>
+                        document.getElementById('p').textContent = 'kept by script';
+                        const hoard = []; for (;;) hoard.push(new Array(1e5).fill(Math.random()));
+                        </script></body>"#,
+                        None,
+                        policy,
+                    )
+                    .unwrap();
+                assert!(!document.scripts_running().unwrap());
+                let console = document.take_console().unwrap();
+                assert!(console.iter().any(|m| m.text.contains("memory")), "{console:?}");
+                assert!(text(&document.layout(Viewport::new(40, 5))).contains("kept by script"));
+            }
+
+            #[test]
+            fn detached_nodes_with_listeners_are_freed_and_connected_ones_kept() {
+                let document = load(r#"<body><script>
+                    window.ids = [];
+                    for (let i = 0; i < 2000; i++) {
+                        const el = document.createElement('div');
+                        el.appendChild(document.createTextNode('x' + i));
+                        el.addEventListener('click', () => el.remove());
+                        if (i < 20) ids.push(__bmux.nodeId(el));
+                    }
+                    const kept = document.createElement('button');
+                    kept.id = 'kept';
+                    kept.textContent = 'kept';
+                    kept.addEventListener('click', () => { window.keptClicked = true; });
+                    document.body.appendChild(kept);
+                </script></body>"#);
+                let ids: Vec<u64> = eval(&document, "ids.join(',')")
+                    .split(',')
+                    .map(|id| id.parse().unwrap())
+                    .collect();
+                assert_eq!(ids.len(), 20);
+                document.collect_garbage().unwrap();
+                let alive = document
+                    .with_page(move |hosted| {
+                        let page = hosted.page.borrow();
+                        ids.iter()
+                            .filter(|&&id| page.kind(bmux_html::models::NodeId(id)).is_some())
+                            .count()
+                    })
+                    .unwrap();
+                assert_eq!(alive, 0, "detached nodes survived collection");
+                let _ = document.layout(Viewport::new(40, 10));
+                document.dispatch(InputEvent::Click { point: cell_of(&document, "kept") }).unwrap();
+                assert_eq!(eval(&document, "window.keptClicked === true"), "true");
+            }
+        }
+    };
+}
+
+#[cfg(feature = "simulator")]
+script_suite!(simulator, HtmlEngine::simulator());
+#[cfg(feature = "blitz")]
+script_suite!(blitz, HtmlEngine::blitz());

@@ -336,6 +336,15 @@ pub struct ResourceLimits {
     pub island_max_px: u64,
     /// Largest asset, in bytes, accepted from the resolver.
     pub max_asset_bytes: u64,
+    /// Largest heap, in bytes, a page's script runtime may allocate. A page
+    /// that exceeds it stops running scripts; its last render stays.
+    pub script_memory_bytes: u64,
+    /// Longest CPU time, in milliseconds, one script turn may run: one
+    /// script element, one timer or animation frame, or one event's
+    /// listeners. The turn is interrupted; later turns still run.
+    pub script_turn_ms: u64,
+    /// Largest `localStorage` content, in bytes (keys and values).
+    pub storage_bytes: u64,
 }
 
 impl ResourceLimits {
@@ -343,6 +352,13 @@ impl ResourceLimits {
     pub const DEFAULT_ISLAND_MAX_PX: u64 = 4_194_304;
     /// The default asset size bound (32 MiB).
     pub const DEFAULT_MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
+    /// The default script heap bound (256 MiB).
+    pub const DEFAULT_SCRIPT_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
+    /// The default CPU time of one script turn (10 s). Large libraries take
+    /// seconds to evaluate the first time; later loads use cached bytecode.
+    pub const DEFAULT_SCRIPT_TURN_MS: u64 = 10_000;
+    /// The default `localStorage` bound (5 MiB).
+    pub const DEFAULT_STORAGE_BYTES: u64 = 5 * 1024 * 1024;
 }
 
 impl Default for ResourceLimits {
@@ -350,6 +366,9 @@ impl Default for ResourceLimits {
         Self {
             island_max_px: Self::DEFAULT_ISLAND_MAX_PX,
             max_asset_bytes: Self::DEFAULT_MAX_ASSET_BYTES,
+            script_memory_bytes: Self::DEFAULT_SCRIPT_MEMORY_BYTES,
+            script_turn_ms: Self::DEFAULT_SCRIPT_TURN_MS,
+            storage_bytes: Self::DEFAULT_STORAGE_BYTES,
         }
     }
 }
@@ -366,14 +385,86 @@ pub struct PagePolicy {
     pub limits: ResourceLimits,
 }
 
+/// Keyboard modifiers held during an input event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+// Independent keys that combine freely, not states of one machine.
+#[allow(clippy::struct_excessive_bools)]
+pub struct Modifiers {
+    /// Shift.
+    pub shift: bool,
+    /// Control.
+    pub ctrl: bool,
+    /// Alt (Option).
+    pub alt: bool,
+    /// Meta (Command, Super).
+    pub meta: bool,
+}
+
+/// A pointer button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum PointerButton {
+    /// The primary (usually left) button.
+    #[default]
+    Primary,
+    /// The auxiliary (usually middle) button.
+    Auxiliary,
+    /// The secondary (usually right) button.
+    Secondary,
+}
+
+/// What a pointer did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum PointerAction {
+    /// A button was pressed.
+    Down,
+    /// A button was released.
+    Up,
+    /// The pointer moved.
+    Move,
+}
+
 /// Input delivered to a document, in document coordinates.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum InputEvent {
-    /// A primary-button click at a document cell.
+    /// A primary-button click (press and release) at a document cell.
     Click {
         /// The clicked cell.
         point: CellPoint,
+    },
+    /// One pointer action at a document cell. A `Down` followed by an `Up`
+    /// on the same element also clicks it.
+    Pointer {
+        /// What the pointer did.
+        action: PointerAction,
+        /// Where.
+        point: CellPoint,
+        /// Which button (ignored for `Move`).
+        button: PointerButton,
+        /// Held modifiers.
+        modifiers: Modifiers,
+    },
+    /// A key press delivered to the focused element (or the document body).
+    ///
+    /// `key` uses DOM key values: a printable character (`"a"`, `"A"`,
+    /// `" "`), or a named key such as `"Enter"`, `"Backspace"`, `"Escape"`,
+    /// `"ArrowUp"`, `"ArrowDown"`, `"ArrowLeft"`, `"ArrowRight"`, `"Home"`,
+    /// `"End"`, or `"Delete"`. Printable keys insert text into a focused text
+    /// control unless a listener prevents it.
+    Key {
+        /// The DOM key value.
+        key: String,
+        /// Held modifiers.
+        modifiers: Modifiers,
+    },
+    /// Text committed outside key presses (paste, input methods), inserted into
+    /// the focused text control.
+    Text {
+        /// The text.
+        text: String,
     },
     /// Keyboard activation (Enter or Space) of a node, usually the focused one.
     Activate {
@@ -448,14 +539,68 @@ pub enum Activation {
         /// Whether it is now open.
         open: bool,
     },
+    /// A form was submitted and no script prevented it. The document does not
+    /// navigate; the host decides what submitting means.
+    Submit {
+        /// The form element.
+        form: NodeId,
+        /// The `action`, resolved against the document base, when present.
+        action: Option<String>,
+        /// The lower-case `method` (`get` when absent).
+        method: String,
+        /// Successful controls' names and values, in document order.
+        fields: Vec<(String, String)>,
+    },
+    /// A script asked to navigate (`location.assign`, `location.href = ...`,
+    /// `window.open`). The document does not navigate; the host decides.
+    Navigate {
+        /// The URL, resolved against the document base when possible.
+        href: String,
+    },
+    /// A script called a method of a host bridge object.
+    HostMessage {
+        /// The bridge's global name (for example `bridge` for
+        /// `window.bridge.send(...)`).
+        bridge: String,
+        /// The bridge method (for example `send`).
+        method: String,
+        /// The argument serialized as JSON (`null` when absent).
+        payload: String,
+    },
+}
+
+/// The severity of a console message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ConsoleLevel {
+    /// `console.debug`.
+    Debug,
+    /// `console.log` and `console.info`.
+    Info,
+    /// `console.warn`.
+    Warn,
+    /// `console.error`, uncaught exceptions, and engine diagnostics such as
+    /// exceeded script bounds.
+    Error,
+}
+
+/// One message a page's scripts (or the engine on their behalf) logged.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ConsoleMessage {
+    /// Severity.
+    pub level: ConsoleLevel,
+    /// The formatted message.
+    pub text: String,
 }
 
 /// The result of dispatching one input event.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DispatchOutcome {
-    /// What the event activated, if anything.
-    pub activation: Option<Activation>,
+    /// What the event activated, then what scripts requested while handling
+    /// it (and since the last dispatch or [`Activation`] drain), in order.
+    pub activations: Vec<Activation>,
     /// The focused node after the event.
     pub focus: Option<NodeId>,
     /// What must be redone.
@@ -671,6 +816,9 @@ pub enum TextRunKind {
     Content,
     /// A list marker generated by the engine.
     Marker,
+    /// The value, placeholder, or state of a form control, generated by the
+    /// engine (for example `[x]` for a checked checkbox).
+    Control,
 }
 
 /// A horizontal run of text on one row.

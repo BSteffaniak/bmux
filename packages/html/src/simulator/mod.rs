@@ -11,6 +11,7 @@
 //! behavior or build time.
 
 mod parse;
+mod select;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -25,10 +26,13 @@ use crate::models::{
     TextRun, TextRunKind, TextStyle, Viewport,
 };
 use crate::raster::scale_pixels;
-use crate::seams::{Dom, IslandContent, LayoutEngine, NodeKind, Page, Rasterizer, StyleEngine};
+use crate::seams::{
+    Dom, IslandContent, LayoutEngine, NodeKind, Page, Rasterizer, SVG_NAMESPACE, StyleEngine,
+};
 use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
 
 use parse::Parsed;
+use select::SelectorList;
 
 /// A DOM operation recorded by the simulator.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +120,8 @@ pub struct SimulatorOptions {
 struct SimNode {
     kind: NodeKind,
     tag: String,
+    /// The element's namespace when not HTML.
+    namespace: Option<String>,
     attrs: Vec<(String, String)>,
     text: String,
     parent: Option<u64>,
@@ -128,6 +134,7 @@ impl SimNode {
         Self {
             kind,
             tag: String::new(),
+            namespace: None,
             attrs: Vec::new(),
             text: String::new(),
             parent: None,
@@ -140,6 +147,14 @@ impl SimNode {
         self.attrs
             .iter()
             .find(|(key, _)| key == name)
+            .or_else(|| {
+                // The tokenizer lower-cases parsed attribute names; foreign
+                // (SVG) names such as `viewBox` still find them.
+                self.namespace.as_ref()?;
+                self.attrs
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            })
             .map(|(_, value)| value.as_str())
     }
 }
@@ -174,14 +189,15 @@ impl SimulatorPage {
             dirty: true,
         };
         for parsed in parse::parse(source) {
-            let id = page.build(&parsed);
+            let id = page.build(&parsed, None);
             page.attach(DOCUMENT, id, None);
         }
         page.load_images();
         page
     }
 
-    fn build(&mut self, parsed: &Parsed) -> u64 {
+    /// Build a parsed node whose parent is in `namespace` (`None` for HTML).
+    fn build(&mut self, parsed: &Parsed, namespace: Option<&str>) -> u64 {
         match parsed {
             Parsed::Element {
                 tag,
@@ -189,12 +205,24 @@ impl SimulatorPage {
                 children,
             } => {
                 let id = self.alloc(NodeKind::Element);
+                let namespace = if tag == "svg" {
+                    Some(SVG_NAMESPACE)
+                } else {
+                    namespace
+                };
                 if let Some(node) = self.nodes.get_mut(&id) {
                     node.tag.clone_from(tag);
                     node.attrs.clone_from(attrs);
+                    node.namespace = namespace.map(ToString::to_string);
                 }
+                // HTML inside SVG starts again at `foreignObject`.
+                let inner = if tag.eq_ignore_ascii_case("foreignobject") {
+                    None
+                } else {
+                    namespace
+                };
                 for child in children {
-                    let child = self.build(child);
+                    let child = self.build(child, inner);
                     self.attach(id, child, None);
                 }
                 id
@@ -425,6 +453,12 @@ impl SimulatorPage {
             .filter(|(property, _)| property == "display")
             .map(|(_, value)| value)
             .next_back();
+        if declared.as_deref() != Some("none")
+            && node.attr("hidden").is_none()
+            && matches!(node.tag.as_str(), "img" | "svg" | "canvas")
+        {
+            return Display::Island;
+        }
         match declared.as_deref() {
             Some("none") => return Display::None,
             Some("block") => return Display::Block,
@@ -438,13 +472,15 @@ impl SimulatorPage {
             "head" | "script" | "style" | "title" | "template" | "meta" | "link" | "base" => {
                 Display::None
             }
-            "img" | "svg" | "canvas" => Display::Island,
             "table" => Display::Table,
             "br" => Display::Break,
             "html" | "body" | "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul"
             | "ol" | "li" | "pre" | "blockquote" | "section" | "article" | "header" | "footer"
             | "nav" | "main" | "aside" | "figure" | "figcaption" | "details" | "summary" | "hr"
-            | "dl" | "dt" | "dd" | "form" | "fieldset" | "address" => Display::Block,
+            | "dl" | "dt" | "dd" | "form" | "fieldset" | "address"
+            // Controls (and their labels) take their own line in the
+            // simulator's fixed metrics.
+            | "input" | "select" | "textarea" | "button" | "label" => Display::Block,
             _ => Display::Inline,
         }
     }
@@ -546,7 +582,10 @@ impl Dom for SimulatorPage {
     }
 
     fn attribute(&self, node: NodeId, name: &str) -> Option<String> {
-        self.element(node).ok()?.attr(name).map(ToString::to_string)
+        let element = self.element(node).ok()?;
+        element
+            .attr(&attribute_key(element, name))
+            .map(ToString::to_string)
     }
 
     fn attribute_names(&self, node: NodeId) -> Vec<String> {
@@ -574,27 +613,89 @@ impl Dom for SimulatorPage {
     }
 
     fn query_selector_all(&self, selector: &str) -> Result<Vec<NodeId>, HtmlError> {
-        let simple: Vec<SimpleSelector> = selector
-            .split(',')
-            .map(|part| SimpleSelector::parse(part.trim()))
-            .collect::<Option<_>>()
-            .ok_or_else(|| {
-                HtmlError::new(
-                    ErrorKind::NotFound,
-                    format!("the simulator does not support the selector {selector:?}"),
-                )
-            })?;
+        self.query_selector_all_in(NodeId(DOCUMENT), selector)
+    }
+
+    fn query_selector_all_in(
+        &self,
+        root: NodeId,
+        selector: &str,
+    ) -> Result<Vec<NodeId>, HtmlError> {
+        let list = parse_selector(selector)?;
         let mut all = Vec::new();
-        self.descendants(DOCUMENT, &mut all);
+        self.descendants(root.0, &mut all);
         Ok(all
             .into_iter()
-            .filter(|id| {
-                self.nodes.get(id).is_some_and(|node| {
-                    node.kind == NodeKind::Element && simple.iter().any(|s| s.matches(node))
-                })
-            })
+            .filter(|&id| self.element_matches(&list, id))
             .map(NodeId)
             .collect())
+    }
+
+    fn matches(&self, node: NodeId, selector: &str) -> Result<bool, HtmlError> {
+        let list = parse_selector(selector)?;
+        Ok(self.element_matches(&list, node.0))
+    }
+
+    fn namespace(&self, node: NodeId) -> Option<String> {
+        let element = self.element(node).ok()?;
+        Some(
+            element
+                .namespace
+                .clone()
+                .unwrap_or_else(|| crate::seams::HTML_NAMESPACE.to_string()),
+        )
+    }
+
+    fn create_element_ns(&mut self, namespace: &str, tag: &str) -> NodeId {
+        if namespace == crate::seams::HTML_NAMESPACE || namespace.is_empty() {
+            return self.create_element(tag);
+        }
+        let id = self.alloc(NodeKind::Element);
+        if let Some(node) = self.nodes.get_mut(&id) {
+            // Foreign elements keep their case (`foreignObject`, `linearGradient`).
+            node.tag = tag.to_string();
+            node.namespace = Some(namespace.to_string());
+        }
+        self.record(DomOperation::CreateElement {
+            node: NodeId(id),
+            tag: tag.to_string(),
+        });
+        NodeId(id)
+    }
+
+    fn create_comment(&mut self, text: &str) -> NodeId {
+        let id = self.alloc(NodeKind::Comment);
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.text = text.to_string();
+        }
+        NodeId(id)
+    }
+
+    fn set_inner_html(&mut self, node: NodeId, html: &str) -> Result<(), HtmlError> {
+        let element = self.element(node)?;
+        let namespace = element.namespace.clone();
+        let inner = if element.tag.eq_ignore_ascii_case("foreignobject") {
+            None
+        } else {
+            namespace
+        };
+        for child in self.children(node) {
+            self.detach(child.0);
+        }
+        for parsed in parse::parse(html) {
+            let child = self.build(&parsed, inner.as_deref());
+            self.attach(node.0, child, None);
+        }
+        self.load_images();
+        self.record(DomOperation::SetText {
+            node,
+            text: html.to_string(),
+        });
+        Ok(())
+    }
+
+    fn is_connected(&self, node: NodeId) -> bool {
+        self.connected(node.0)
     }
 
     fn create_element(&mut self, tag: &str) -> NodeId {
@@ -661,8 +762,7 @@ impl Dom for SimulatorPage {
     }
 
     fn set_attribute(&mut self, node: NodeId, name: &str, value: &str) -> Result<(), HtmlError> {
-        self.element(node)?;
-        let name = name.to_ascii_lowercase();
+        let name = attribute_key(self.element(node)?, name);
         if let Some(element) = self.nodes.get_mut(&node.0) {
             match element.attrs.iter_mut().find(|(key, _)| *key == name) {
                 Some(entry) => entry.1 = value.to_string(),
@@ -683,8 +783,7 @@ impl Dom for SimulatorPage {
     }
 
     fn remove_attribute(&mut self, node: NodeId, name: &str) -> Result<(), HtmlError> {
-        self.element(node)?;
-        let name = name.to_ascii_lowercase();
+        let name = attribute_key(self.element(node)?, name);
         if let Some(element) = self.nodes.get_mut(&node.0) {
             element.attrs.retain(|(key, _)| *key != name);
         }
@@ -740,51 +839,152 @@ impl Dom for SimulatorPage {
     }
 }
 
-struct SimpleSelector {
-    tag: Option<String>,
-    id: Option<String>,
-    class: Option<String>,
+/// How an attribute name is stored: lower case on HTML elements, as given on
+/// foreign (SVG) elements, whose attribute names are case-sensitive.
+fn attribute_key(element: &SimNode, name: &str) -> String {
+    if element.namespace.is_some() {
+        name.to_string()
+    } else {
+        name.to_ascii_lowercase()
+    }
 }
 
-impl SimpleSelector {
-    fn parse(text: &str) -> Option<Self> {
-        if text.is_empty() || text.contains(|ch: char| ch.is_whitespace() || "[]>:+~".contains(ch))
-        {
-            return None;
-        }
-        let mut selector = Self {
-            tag: None,
-            id: None,
-            class: None,
-        };
-        let (head, class) = text
-            .split_once('.')
-            .map_or((text, None), |(h, c)| (h, Some(c)));
-        let (tag, id) = head
-            .split_once('#')
-            .map_or((head, None), |(t, i)| (t, Some(i)));
-        if !tag.is_empty() && tag != "*" {
-            selector.tag = Some(tag.to_ascii_lowercase());
-        }
-        selector.id = id.map(ToString::to_string);
-        selector.class = class.map(ToString::to_string);
-        Some(selector)
+/// A parsed selector, or the error for unsupported syntax.
+fn parse_selector(selector: &str) -> Result<SelectorList, HtmlError> {
+    SelectorList::parse(selector).ok_or_else(|| {
+        HtmlError::new(
+            ErrorKind::NotFound,
+            format!("the simulator does not support the selector {selector:?}"),
+        )
+    })
+}
+
+#[derive(Clone, Copy)]
+struct SimElement<'page> {
+    page: &'page SimulatorPage,
+    id: u64,
+    node: &'page SimNode,
+}
+
+impl select::Element for SimElement<'_> {
+    fn tag(&self) -> &str {
+        &self.node.tag
     }
 
-    fn matches(&self, node: &SimNode) -> bool {
-        self.tag.as_ref().is_none_or(|tag| *tag == node.tag)
-            && self
-                .id
-                .as_deref()
-                .is_none_or(|id| node.attr("id") == Some(id))
-            && self.class.as_deref().is_none_or(|class| {
-                node.attr("class")
-                    .is_some_and(|classes| classes.split_whitespace().any(|c| c == class))
-            })
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.node.attr(name)
+    }
+
+    fn parent(&self) -> Option<Self> {
+        let id = self.node.parent?;
+        let node = self.page.nodes.get(&id)?;
+        (node.kind == NodeKind::Element).then_some(SimElement {
+            page: self.page,
+            id,
+            node,
+        })
+    }
+
+    fn position(&self) -> (usize, usize) {
+        let siblings: Vec<u64> = self
+            .node
+            .parent
+            .and_then(|parent| self.page.nodes.get(&parent))
+            .map_or_else(
+                || vec![self.id],
+                |parent| {
+                    parent
+                        .children
+                        .iter()
+                        .copied()
+                        .filter(|child| {
+                            self.page
+                                .nodes
+                                .get(child)
+                                .is_some_and(|n| n.kind == NodeKind::Element)
+                        })
+                        .collect()
+                },
+            );
+        let index = siblings.iter().position(|&id| id == self.id).unwrap_or(0);
+        (index, siblings.len())
+    }
+}
+
+impl SimulatorPage {
+    fn element_matches(&self, list: &SelectorList, id: u64) -> bool {
+        self.nodes.get(&id).is_some_and(|node| {
+            node.kind == NodeKind::Element
+                && list.matches(SimElement {
+                    page: self,
+                    id,
+                    node,
+                })
+        })
     }
 }
 
 impl StyleEngine for SimulatorPage {
+    fn computed_property(&mut self, node: NodeId, property: &str) -> Option<String> {
+        self.element(node).ok()?;
+        let property = property.to_ascii_lowercase();
+        if property == "display" {
+            return Some(
+                match self.display(node.0) {
+                    Display::None => "none",
+                    Display::Inline => "inline",
+                    Display::Island => "inline-block",
+                    Display::Table => "table",
+                    Display::Block | Display::Break => "block",
+                }
+                .to_string(),
+            );
+        }
+        // Inherited properties come from the nearest element declaring them.
+        let inherited = matches!(
+            property.as_str(),
+            "color" | "font-size" | "font-family" | "font-weight" | "font-style" | "visibility"
+        );
+        let mut current = Some(node.0);
+        while let Some(at) = current {
+            if let Some((_, value)) = self
+                .declarations(at)
+                .into_iter()
+                .rev()
+                .find(|(name, _)| *name == property)
+            {
+                return Some(value);
+            }
+            if !inherited {
+                break;
+            }
+            current = self.nodes.get(&at).and_then(|entry| entry.parent);
+        }
+        Some(
+            match property.as_str() {
+                "position" => "static",
+                "visibility" | "overflow" | "overflow-x" | "overflow-y" => "visible",
+                "box-sizing" => "content-box",
+                "max-width" | "max-height" => "none",
+                "font-size" => "16px",
+                "font-family" => "sans-serif",
+                "font-weight" => "400",
+                "font-style" => "normal",
+                "opacity" => "1",
+                "color" => "rgb(0, 0, 0)",
+                "background-color" => "rgba(0, 0, 0, 0)",
+                _ if property.starts_with("padding")
+                    || property.starts_with("margin")
+                    || property.ends_with("-width") && property.starts_with("border") =>
+                {
+                    "0px"
+                }
+                _ => return None,
+            }
+            .to_string(),
+        )
+    }
+
     fn computed_style(&mut self, node: NodeId) -> Option<ComputedStyle> {
         self.element(node).ok()?;
         // Cascade from the root so inherited text attributes are included.
@@ -826,7 +1026,27 @@ impl StyleEngine for SimulatorPage {
     }
 }
 
+impl SimulatorPage {
+    /// The inline declarations of an element: its `style` attribute, then
+    /// properties set through [`StyleEngine::set_style_property`].
+    fn declarations(&self, id: u64) -> Vec<(String, String)> {
+        let Some(node) = self.nodes.get(&id) else {
+            return Vec::new();
+        };
+        let mut declarations: Vec<(String, String)> = node
+            .attr("style")
+            .map(parse_declarations)
+            .unwrap_or_default();
+        declarations.extend(node.style.iter().map(|(k, v)| (k.clone(), v.clone())));
+        declarations
+    }
+}
+
 impl LayoutEngine for SimulatorPage {
+    fn needs_layout(&self) -> bool {
+        self.dirty
+    }
+
     fn layout(&mut self, viewport: Viewport) -> Result<LayoutSnapshot, HtmlError> {
         let mut flow = Flow {
             page: self,
@@ -868,18 +1088,35 @@ impl LayoutEngine for SimulatorPage {
     }
 
     fn node_rect(&self, node: NodeId) -> Option<CellRect> {
+        // An element's box, or the union of its text runs for inline elements.
         self.rects
             .iter()
-            .find(|(id, _)| *id == node)
+            .filter(|(id, _)| *id == node)
             .map(|(_, rect)| *rect)
+            .reduce(|a, b| {
+                let (col, row) = (a.col.min(b.col), a.row.min(b.row));
+                CellRect::new(
+                    col,
+                    row,
+                    a.right().max(b.right()) - col,
+                    a.bottom().max(b.bottom()) - row,
+                )
+            })
     }
 
     fn hit_test(&self, point: CellPoint) -> Option<NodeId> {
+        // The innermost rectangle wins; among equal ones, the latest painted.
         self.rects
             .iter()
-            .rev()
-            .find(|(_, rect)| rect.contains(point))
-            .map(|(node, _)| *node)
+            .enumerate()
+            .filter(|(_, (_, rect))| rect.contains(point))
+            .min_by_key(|(index, (_, rect))| {
+                (
+                    u64::from(rect.width) * u64::from(rect.height),
+                    usize::MAX - index,
+                )
+            })
+            .map(|(_, (node, _))| *node)
     }
 }
 
@@ -1311,6 +1548,15 @@ impl Flow<'_> {
                 } else {
                     self.block_children(id, inner_x, y + border, inner_width, &style, link)
                 };
+                if let Some((text, placeholder)) =
+                    crate::controls::display_text(self.page, NodeId(id))
+                {
+                    let mut text_style = style.text;
+                    // Placeholders are told apart from values by slant.
+                    text_style.italic |= placeholder;
+                    self.control_run(id, &text, inner_x, y + border, text_style);
+                    used = used.max(1);
+                }
                 if node.tag == "li" || node.tag == "summary" {
                     let marker = self.marker(id, &node);
                     let marker_width =
@@ -1413,6 +1659,13 @@ impl Flow<'_> {
         }
     }
 
+    fn control_run(&mut self, id: u64, text: &str, col: u32, row: u32, style: TextStyle) {
+        self.marker_run(id, text, col, row, style);
+        if let Some(run) = self.snapshot.runs.last_mut() {
+            run.kind = TextRunKind::Control;
+        }
+    }
+
     fn marker_run(&mut self, id: u64, marker: &str, col: u32, row: u32, style: TextStyle) {
         let mut clusters = Vec::new();
         let mut offset = 0;
@@ -1453,9 +1706,27 @@ impl Flow<'_> {
         link: Option<u32>,
     ) -> u32 {
         let cell = self.viewport.cell_px;
+        let declarations = self.page.declarations(id);
         let px = |name: &str| {
-            node.attr(name)
-                .and_then(|v| v.trim_end_matches("px").parse::<u32>().ok())
+            let parse = |value: &str| {
+                value
+                    .trim()
+                    .trim_end_matches("px")
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+            };
+            // A CSS size wins over the attribute (a canvas's attribute is its
+            // bitmap size).
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // Finite, non-negative pixel lengths, rounded up to whole pixels.
+            declarations
+                .iter()
+                .rev()
+                .find(|(property, _)| property == name)
+                .and_then(|(_, value)| parse(value))
+                .or_else(|| node.attr(name).and_then(parse))
+                .map(|value| value.ceil().min(f64::from(u32::MAX)) as u32)
         };
         let cols = px("width").map_or(width, |w| w.div_ceil(u32::from(cell.width)).clamp(1, width));
         let rows = px("height").map_or(4, |h| h.div_ceil(u32::from(cell.height)).max(1));

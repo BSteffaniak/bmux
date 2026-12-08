@@ -241,3 +241,17 @@ pub fn author_lengths(styles: &ComputedValues) -> Vec<(&'static str, f32, bool)>
     }
     out
 }
+
+/// The computed value of a longhand property serialized as CSS, or `None`
+/// for unknown and shorthand properties.
+pub fn serialize_property(styles: &ComputedValues, property: &str) -> Option<String> {
+    use style::properties::{PropertyDeclarationId, PropertyId};
+    let id = PropertyId::parse_enabled_for_all_content(property).ok()?;
+    let longhand = id.longhand_id()?;
+    // Serialization asserts internally for a few exotic properties; a failed
+    // query answers "unknown" rather than stopping the document.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        styles.computed_value_to_string(PropertyDeclarationId::Longhand(longhand))
+    }))
+    .ok()
+}
