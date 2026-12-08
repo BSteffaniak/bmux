@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use switchy_thread::sync::Mutex;
 
+use super::execution::Authorization;
+
 #[derive(Deserialize, Serialize)]
 struct StoredReservation {
     version: u32,
@@ -78,22 +80,22 @@ fn with_store<T>(
         })?;
     action(store)
 }
-pub(crate) fn reserve(
+pub(crate) async fn reserve(
     host: &crate::runtime::PaneRuntimeHost,
     mutation: switchy_uuid::Uuid,
     options: ProgramOptions,
-    authorize: impl Fn(switchy_uuid::Uuid) -> Result<(), RecoveryError>,
+    authorize: impl Fn(switchy_uuid::Uuid) -> Authorization,
 ) -> Result<LaunchReservation, RecoveryError> {
     let _admission = super::managed_idle::admit(host).map_err(failed)?;
     crate::readiness::check_admission(host).map_err(failed)?;
-    with_store(host, |store| store.reserve(mutation, options, authorize))
+    reserve_authorized(host, mutation, options, None, authorize).await
 }
-pub(crate) fn reserve_environment(
+pub(crate) async fn reserve_environment(
     host: &crate::runtime::PaneRuntimeHost,
     mutation: switchy_uuid::Uuid,
     options: ProgramOptions,
     environment: Vec<bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry>,
-    authorize: impl Fn(switchy_uuid::Uuid) -> Result<(), RecoveryError>,
+    authorize: impl Fn(switchy_uuid::Uuid) -> Authorization,
 ) -> Result<LaunchReservation, RecoveryError> {
     super::environment::validate(&environment)
         .map_err(|reason| RecoveryError::OperationFailed { reason })?;
@@ -102,14 +104,36 @@ pub(crate) fn reserve_environment(
             reason: "complete environment cannot include overlay".into(),
         });
     }
-    with_store(host, |store| {
-        store.reserve_environment(mutation, options, Some(environment), authorize)
-    })
+    reserve_authorized(host, mutation, options, Some(environment), authorize).await
+}
+
+/// Reserve `mutation` once the caller may create the session it reserves:
+/// the one already reserved under it, or a new one. The store's lock is
+/// released while authorization is awaited; a reservation committed for
+/// another session meanwhile is authorized in turn.
+async fn reserve_authorized(
+    host: &crate::runtime::PaneRuntimeHost,
+    mutation: switchy_uuid::Uuid,
+    options: ProgramOptions,
+    environment: Option<
+        Vec<bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry>,
+    >,
+    authorize: impl Fn(switchy_uuid::Uuid) -> Authorization,
+) -> Result<LaunchReservation, RecoveryError> {
+    loop {
+        let session = with_store(host, |store| store.admission_session(mutation, &options))?;
+        authorize(session).await.map_err(denied)?;
+        if let Some(reservation) = with_store(host, |store| {
+            store.reserve_for(mutation, options.clone(), environment.clone(), session)
+        })? {
+            return Ok(reservation);
+        }
+    }
 }
 pub(crate) async fn launch(
     host: &crate::runtime::PaneRuntimeHost,
     reservation: &LaunchReservation,
-    authorize: impl Fn(switchy_uuid::Uuid) -> bmux_error::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> Authorization + Send + Sync + 'static,
 ) -> Result<LaunchReceipt, RecoveryError> {
     launch_named(host, reservation, None, authorize).await
 }
@@ -117,18 +141,23 @@ pub(super) async fn launch_named(
     host: &crate::runtime::PaneRuntimeHost,
     reservation: &LaunchReservation,
     name: Option<String>,
-    authorize: impl Fn(switchy_uuid::Uuid) -> bmux_error::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> Authorization + Send + Sync + 'static,
 ) -> Result<LaunchReceipt, RecoveryError> {
     let _admission = super::managed_idle::admit(host).map_err(failed)?;
+    // A reservation's session never changes once committed.
+    let session = with_store(host, |store| {
+        Ok(store
+            .read(reservation.launch_mutation_id)?
+            .receipt
+            .reservation
+            .execution
+            .session_id)
+    })?;
+    authorize(session).await.map_err(denied)?;
     // Drop storage mutex before awaiting runtime work: capture callbacks must
     // be able to persist progress while launch waits for startup publication.
     let admitted = with_store(host, |store| {
         let mut stored = store.read(reservation.launch_mutation_id)?;
-        authorize(stored.receipt.reservation.execution.session_id).map_err(|error| {
-            RecoveryError::Denied {
-                reason: error.to_string(),
-            }
-        })?;
         if serde_json::to_vec(&reservation).map_err(failed)?
             != serde_json::to_vec(&stored.receipt.reservation).map_err(failed)?
         {
@@ -511,43 +540,40 @@ impl ReservationStore {
         )
         .map_err(failed)
     }
+    /// Reserve `mutation` with no authorization to await, as the store's
+    /// own tests do.
+    #[cfg(test)]
     pub(super) fn reserve(
         &self,
         mutation: switchy_uuid::Uuid,
         options: ProgramOptions,
         authorize: impl Fn(switchy_uuid::Uuid) -> Result<(), RecoveryError>,
     ) -> Result<LaunchReservation, RecoveryError> {
-        self.reserve_environment(mutation, options, None, authorize)
+        let session = self.admission_session(mutation, &options)?;
+        authorize(session)?;
+        self.reserve_for(mutation, options, None, session)?
+            .ok_or_else(|| failed("reservation changed during authorization"))
     }
-    pub(super) fn reserve_environment(
+    /// The session `mutation` reserves, to authorize before reserving it: the
+    /// one already reserved, or a new one when the store admits another.
+    pub(super) fn admission_session(
         &self,
         mutation: switchy_uuid::Uuid,
-        options: ProgramOptions,
-        environment: Option<
-            Vec<bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry>,
-        >,
-        authorize: impl Fn(switchy_uuid::Uuid) -> Result<(), RecoveryError>,
-    ) -> Result<LaunchReservation, RecoveryError> {
-        let path = self.root.join(format!("launch-{mutation}.json"));
-        if switchy_fs::exists(&path) {
-            let stored = self.read(mutation)?;
-            authorize(stored.receipt.reservation.execution.session_id)?;
-            if serde_json::to_vec(&environment).map_err(failed)?
-                != serde_json::to_vec(&stored.environment).map_err(failed)?
-            {
-                return Err(RecoveryError::Conflict {
-                    reason: "conflicting environment semantics".into(),
-                });
-            }
-            if serde_json::to_vec(&options).map_err(failed)?
-                != serde_json::to_vec(&stored.receipt.reservation.options).map_err(failed)?
-            {
-                return Err(RecoveryError::Conflict {
-                    reason: "conflicting launch mutation identity".into(),
-                });
-            }
-            return Ok(stored.receipt.reservation);
+        options: &ProgramOptions,
+    ) -> Result<switchy_uuid::Uuid, RecoveryError> {
+        if switchy_fs::exists(self.root.join(format!("launch-{mutation}.json"))) {
+            return Ok(self
+                .read(mutation)?
+                .receipt
+                .reservation
+                .execution
+                .session_id);
         }
+        self.admit_new(options)?;
+        Ok(crate::ids::new_uuid())
+    }
+    /// Capacity and option checks for a new reservation.
+    fn admit_new(&self, options: &ProgramOptions) -> Result<(), RecoveryError> {
         if crate::dir_order::read_dir_sorted(&self.root)
             .map_err(failed)?
             .collect::<Result<Vec<_>, _>>()
@@ -562,17 +588,49 @@ impl ReservationStore {
                 reason: "execution authority capacity exhausted".into(),
             });
         }
-        super::execution::validate_options(&options).map_err(|error| {
-            RecoveryError::InvalidOptions {
-                reason: format!("{error:?}"),
+        super::execution::validate_options(options).map_err(|error| RecoveryError::InvalidOptions {
+            reason: format!("{error:?}"),
+        })
+    }
+    /// Reserve `mutation` for `session`, which the caller was authorized to
+    /// create. `None` when `mutation` already reserves another session.
+    pub(super) fn reserve_for(
+        &self,
+        mutation: switchy_uuid::Uuid,
+        options: ProgramOptions,
+        environment: Option<
+            Vec<bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry>,
+        >,
+        session: switchy_uuid::Uuid,
+    ) -> Result<Option<LaunchReservation>, RecoveryError> {
+        let path = self.root.join(format!("launch-{mutation}.json"));
+        if switchy_fs::exists(&path) {
+            let stored = self.read(mutation)?;
+            if stored.receipt.reservation.execution.session_id != session {
+                return Ok(None);
             }
-        })?;
+            if serde_json::to_vec(&environment).map_err(failed)?
+                != serde_json::to_vec(&stored.environment).map_err(failed)?
+            {
+                return Err(RecoveryError::Conflict {
+                    reason: "conflicting environment semantics".into(),
+                });
+            }
+            if serde_json::to_vec(&options).map_err(failed)?
+                != serde_json::to_vec(&stored.receipt.reservation.options).map_err(failed)?
+            {
+                return Err(RecoveryError::Conflict {
+                    reason: "conflicting launch mutation identity".into(),
+                });
+            }
+            return Ok(Some(stored.receipt.reservation));
+        }
+        self.admit_new(&options)?;
         let execution = ExecutionRef {
-            session_id: crate::ids::new_uuid(),
+            session_id: session,
             pane_id: crate::ids::new_uuid(),
             execution_token: crate::ids::new_uuid(),
         };
-        authorize(execution.session_id)?;
         let reservation = LaunchReservation {
             initial_cursor: CaptureCursor {
                 execution: execution.clone(),
@@ -597,7 +655,12 @@ impl ReservationStore {
                 error: None,
             },
         })?;
-        Ok(reservation)
+        Ok(Some(reservation))
+    }
+}
+fn denied(error: impl std::fmt::Display) -> RecoveryError {
+    RecoveryError::Denied {
+        reason: error.to_string(),
     }
 }
 fn failed(error: impl std::fmt::Display) -> RecoveryError {

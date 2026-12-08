@@ -15,7 +15,12 @@ use switchy_thread::sync::{
 
 use crate::platform::{self, StopAction};
 
-type SpawnAuthorization = Arc<dyn Fn() -> bmux_error::Result<()> + Send + Sync>;
+/// A creation check in flight: the caller's authority to create a session,
+/// as the permissions plugin answers it.
+pub(crate) type Authorization =
+    std::pin::Pin<Box<dyn std::future::Future<Output = bmux_error::Result<()>> + Send>>;
+
+type SpawnAuthorization = Arc<dyn Fn() -> Authorization + Send + Sync>;
 
 pub(super) struct ExecutionCapture {
     /// The pane's terminal session, once its leader has been spawned. Its lock is
@@ -195,14 +200,14 @@ impl ExecutionCapture {
     pub(super) fn notify(&self) {
         self.changes.send_replace(());
     }
-    pub(super) fn authorize_spawn(&self) -> bmux_error::Result<()> {
+    pub(super) async fn authorize_spawn(&self) -> bmux_error::Result<()> {
         let authorization = self
             .spawn_authorization
             .lock()
             .map_err(|error| bmux_error::Error::msg(error.to_string()))?
             .clone();
         if let Some(authorize) = authorization {
-            authorize()?;
+            authorize().await?;
         }
         Ok(())
     }
@@ -817,24 +822,27 @@ fn validate_size(cols: u16, rows: u16) -> Result<(), ExecutionError> {
     Ok(())
 }
 
+/// The verdict of `authorization`, a refusal as a denial.
+async fn authorized(authorization: Authorization) -> Result<(), ExecutionError> {
+    authorization.await.map_err(|error| ExecutionError::Denied {
+        reason: error.to_string(),
+    })
+}
+
 pub(crate) async fn create(
     host: &crate::runtime::PaneRuntimeHost,
     name: Option<String>,
     options: ProgramOptions,
-    authorize: impl Fn(switchy_uuid::Uuid) -> bmux_error::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> Authorization + Send + Sync + 'static,
 ) -> Result<ExecutionRef, ExecutionError> {
     let authorize = Arc::new(authorize);
     // Authorization precedes observing the durable store/runtime installation.
-    authorize(crate::ids::new_uuid()).map_err(|error| ExecutionError::Denied {
-        reason: error.to_string(),
-    })?;
-    let reservation = super::reservations::reserve(host, crate::ids::new_uuid(), options, |id| {
-        authorize(id).map_err(|error| {
-            bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalRecoveryError::Denied {
-                reason: error.to_string(),
-            }
-        })
+    authorized(authorize(crate::ids::new_uuid())).await?;
+    let reserve_authorize = Arc::clone(&authorize);
+    let reservation = super::reservations::reserve(host, crate::ids::new_uuid(), options, move |id| {
+        reserve_authorize(id)
     })
+    .await
     .map_err(|error| match error {
         bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalRecoveryError::Denied { reason } => ExecutionError::Denied { reason },
         error => failed(format!("{error:?}")),
@@ -859,7 +867,7 @@ pub(super) async fn create_reserved(
     name: Option<String>,
     options: ProgramOptions,
     reserved: Option<&ExecutionRef>,
-    authorize: impl Fn(switchy_uuid::Uuid) -> bmux_error::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> Authorization + Send + Sync + 'static,
 ) -> Result<ExecutionRef, ExecutionError> {
     create_reserved_environment(host, name, options, reserved, None, authorize).await
 }
@@ -896,16 +904,14 @@ pub(super) async fn create_reserved_environment(
     environment: Option<
         Vec<bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry>,
     >,
-    authorize: impl Fn(switchy_uuid::Uuid) -> bmux_error::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> Authorization + Send + Sync + 'static,
 ) -> Result<ExecutionRef, ExecutionError> {
     let authorize = Arc::new(authorize);
     let id = reserved.map_or_else(
         || SessionId(crate::ids::new_uuid()),
         |reference| SessionId(reference.session_id),
     );
-    authorize(id.0).map_err(|error| ExecutionError::Denied {
-        reason: error.to_string(),
-    })?;
+    authorized(authorize(id.0)).await?;
     validate_options(&options)?;
     let handle = host
         .spawn_runtime_handle()
@@ -969,9 +975,7 @@ pub(super) async fn create_reserved_environment(
             }
         };
         // Recorded before the runtime is published; a failed commit forgets it.
-        if let Err(error) = authorize(id.0).map_err(|error| ExecutionError::Denied {
-            reason: error.to_string(),
-        }) {
+        if let Err(error) = authorized(authorize(id.0)).await {
             return Err(rollback_prepared(&mut prepared, error).await);
         }
         if let Err(error) = records.record(id, name).await {
@@ -2223,25 +2227,32 @@ mod tests {
             rows: 0,
         };
         assert!(matches!(
-            create(host, None, options, |_| Err(bmux_error::err!("denied"))).await,
+            create(host, None, options, |_| {
+                Box::pin(std::future::ready(Err(bmux_error::err!("denied"))))
+            })
+            .await,
             Err(ExecutionError::Denied { .. })
         ));
     }
 
-    #[test]
-    fn spawn_boundary_rechecks_current_authorization() {
+    #[switchy_async::test]
+    async fn spawn_boundary_rechecks_current_authorization() {
         let capture = ExecutionCapture::default();
         let allowed = Arc::new(AtomicBool::new(true));
         let current = Arc::clone(&allowed);
         *capture.spawn_authorization.lock().unwrap() = Some(Arc::new(move || {
-            bmux_error::ensure!(current.load(Ordering::SeqCst), "creation revoked");
-            Ok(())
+            let allowed = current.load(Ordering::SeqCst);
+            Box::pin(async move {
+                bmux_error::ensure!(allowed, "creation revoked");
+                Ok(())
+            })
         }));
-        capture.authorize_spawn().unwrap();
+        capture.authorize_spawn().await.unwrap();
         allowed.store(false, Ordering::SeqCst);
         assert!(
             capture
                 .authorize_spawn()
+                .await
                 .unwrap_err()
                 .to_string()
                 .contains("revoked")

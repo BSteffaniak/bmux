@@ -94,16 +94,15 @@ impl environment_api::v1::PaneRuntimeEnvironmentV1 for crate::PaneRuntimePlugin 
         options: TerminalProgramOptions,
         environment: Vec<environment_api::EnvironmentEntry>,
     ) -> Recovery<TerminalLaunchReservation> {
-        settled(self, cx, move |host, ctx| {
-            crate::runtime::reservations::reserve_environment(
-                host,
-                launch_mutation_id,
-                options,
-                environment,
-                |id| spawn::authorize_creation(ctx, id, "session.create").map_err(denied),
-            )
-        })
-        .await
+        let (host, ctx) = self.admitted(cx).await?;
+        Ok(crate::runtime::reservations::reserve_environment(
+            &host,
+            launch_mutation_id,
+            options,
+            environment,
+            spawn::creation_authorizer(&ctx),
+        )
+        .await)
     }
 }
 

@@ -1,7 +1,8 @@
 //! The generated `pane-runtime-execution-v4` provider.
 //!
-//! Each operation is admitted as every pane command is. Creating a program's
-//! session (`launch`, `new-program-session`) awaits its startup and the
+//! Each operation is admitted as every pane command is. Reserving and
+//! creating a program's session (`reserve`, `launch`, `new-program-session`)
+//! await the caller's authorization, and creating awaits its startup and the
 //! session's record; every other operation runs its synchronous body on the
 //! host's blocking pool under the invocation's input authority.
 
@@ -35,13 +36,13 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         options: TerminalProgramOptions,
     ) -> Execution<TerminalExecutionRef> {
         let (host, ctx) = self.admitted(cx).await?;
-        Ok(
-            crate::runtime::execution::create(&host, name, options, move |id| {
-                spawn::authorize_creation(&ctx, id, "session.create")
-                    .map_err(crate::runtime::spawn_failure)
-            })
-            .await,
+        Ok(crate::runtime::execution::create(
+            &host,
+            name,
+            options,
+            spawn::creation_authorizer(&ctx),
         )
+        .await)
     }
 
     async fn status(
@@ -144,12 +145,14 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         launch_mutation_id: Uuid,
         options: TerminalProgramOptions,
     ) -> Recovery<TerminalLaunchReservation> {
-        settled(self, cx, move |host, ctx| {
-            crate::runtime::reservations::reserve(host, launch_mutation_id, options, |id| {
-                spawn::authorize_creation(ctx, id, "session.create").map_err(denied)
-            })
-        })
-        .await
+        let (host, ctx) = self.admitted(cx).await?;
+        Ok(crate::runtime::reservations::reserve(
+            &host,
+            launch_mutation_id,
+            options,
+            spawn::creation_authorizer(&ctx),
+        )
+        .await)
     }
 
     async fn launch(
@@ -158,13 +161,12 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         reservation: TerminalLaunchReservation,
     ) -> Recovery<TerminalLaunchReceipt> {
         let (host, ctx) = self.admitted(cx).await?;
-        Ok(
-            crate::runtime::reservations::launch(&host, &reservation, move |id| {
-                spawn::authorize_creation(&ctx, id, "session.create")
-                    .map_err(crate::runtime::spawn_failure)
-            })
-            .await,
+        Ok(crate::runtime::reservations::launch(
+            &host,
+            &reservation,
+            spawn::creation_authorizer(&ctx),
         )
+        .await)
     }
 
     async fn reconcile(

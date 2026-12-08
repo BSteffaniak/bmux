@@ -8419,13 +8419,7 @@ impl SessionRuntimeManager {
                 fail_startup!("pane startup cancelled before spawn".to_string());
                 return;
             }
-            let spawn_authorization = Arc::clone(&execution_for_task);
-            let authorization =
-                switchy_async::task::spawn_blocking(move || spawn_authorization.authorize_spawn())
-                    .await
-                    .map_err(|error| bmux_error::err!("spawn authorization worker failed: {error}"))
-                    .and_then(std::convert::identity);
-            if let Err(error) = authorization {
+            if let Err(error) = execution_for_task.authorize_spawn().await {
                 fail_startup!(format!("execution spawn authorization rejected: {error}"));
                 return;
             }
@@ -8573,7 +8567,7 @@ impl SessionRuntimeManager {
                 }};
             }
             let (startup_cleanup_tx, _) = watch::channel(None);
-            let spawned = match execution_for_task.authorize_spawn() {
+            let spawned = match execution_for_task.authorize_spawn().await {
                 Ok(()) => session_preparation
                     .spawn(&pty_pair.slave, &command)
                     .map(|child| StartupChild::new(&host, child))

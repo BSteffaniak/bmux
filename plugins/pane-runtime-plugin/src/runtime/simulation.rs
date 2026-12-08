@@ -790,23 +790,23 @@ impl Panes {
             cols,
             rows,
         };
-        let reserving = host.clone();
-        let reservation = self
-            .on_request_thread(move || {
-                super::reservations::reserve(&reserving, Uuid::from_u128(mutation), options, |_| {
-                    Ok(())
-                })
-                .map_err(|error| format!("reserving failed: {error:?}"))
-            })
-            .await?;
-        // Launching awaits its program's startup and its session's record, as the
-        // execution service's provider does.
+        // Reserving and launching await authorization, and launching its
+        // program's startup and its session's record, as the execution
+        // service's provider does.
         self.on_server(move |_| {
             Box::pin(async move {
-                super::reservations::launch(&host, &reservation, |_| Ok(()))
+                let reservation =
+                    super::reservations::reserve(&host, Uuid::from_u128(mutation), options, |_| {
+                        Box::pin(std::future::ready(Ok(())))
+                    })
                     .await
-                    .map(|receipt| Receipt::of(&receipt))
-                    .map_err(|error| format!("launching failed: {error:?}"))
+                    .map_err(|error| format!("reserving failed: {error:?}"))?;
+                super::reservations::launch(&host, &reservation, |_| {
+                    Box::pin(std::future::ready(Ok(())))
+                })
+                .await
+                .map(|receipt| Receipt::of(&receipt))
+                .map_err(|error| format!("launching failed: {error:?}"))
             })
         })
         .await

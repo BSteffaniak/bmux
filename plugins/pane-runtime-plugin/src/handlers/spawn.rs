@@ -54,7 +54,9 @@ pub fn authorize_read(ctx: &NativeServiceContext, session_id: Uuid) -> Result<()
     authorize_session(ctx, session_id, "read")
 }
 
-pub(super) fn authorize_creation(
+/// Authorize creating `session_id` for `ctx`'s caller, awaiting the
+/// permissions plugin's verdict.
+pub(super) async fn authorize_creation(
     ctx: &NativeServiceContext,
     session_id: Uuid,
     action: &str,
@@ -64,7 +66,26 @@ pub(super) fn authorize_creation(
             reason: "creation request cancelled".into(),
         });
     }
-    authorize_session(ctx, session_id, action)
+    match policy_subject(ctx)? {
+        None => Ok(()),
+        Some(subject) => check_policy(ctx, session_id, action, subject).await,
+    }
+}
+
+/// [`authorize_creation`] as a shareable check of any session id, for the
+/// launch steps that authorize again as they go.
+pub(super) fn creation_authorizer(
+    ctx: &NativeServiceContext,
+) -> impl Fn(Uuid) -> crate::runtime::execution::Authorization + Send + Sync + 'static {
+    let ctx = ctx.clone();
+    move |session_id| {
+        let ctx = ctx.clone();
+        Box::pin(async move {
+            authorize_creation(&ctx, session_id, "session.create")
+                .await
+                .map_err(crate::runtime::spawn_failure)
+        })
+    }
 }
 
 pub(super) fn authorize_session(
@@ -72,6 +93,15 @@ pub(super) fn authorize_session(
     session_id: Uuid,
     action: &str,
 ) -> Result<(), SpawnError> {
+    let Some(subject) = policy_subject(ctx)? else {
+        return Ok(());
+    };
+    bmux_plugin::block_on_typed_dispatch(check_policy(ctx, session_id, action, subject))
+}
+
+/// Who the permissions plugin is asked about (the caller's client and
+/// principal), or `None` for the local single-user fallback.
+fn policy_subject(ctx: &NativeServiceContext) -> Result<Option<(Uuid, Uuid)>, SpawnError> {
     use bmux_plugin::StreamOrigin as StreamProvenance;
     // Never infer local from absent admission, missing plugins, or wire identity.
     let provenance = caller_provenance(ctx)?;
@@ -82,7 +112,7 @@ pub(super) fn authorize_session(
     let Some(client_id) =
         check_read_identity(permissions_enabled, ctx.caller_client_id, &provenance)?
     else {
-        return Ok(());
+        return Ok(None);
     };
     let principal = match provenance {
         StreamProvenance::Admitted { subject_id, .. } => subject_id,
@@ -95,20 +125,28 @@ pub(super) fn authorize_session(
             });
         }
     };
+    Ok(Some((client_id, principal)))
+}
+
+async fn check_policy(
+    ctx: &NativeServiceContext,
+    session_id: Uuid,
+    action: &str,
+    (client_id, principal): (Uuid, Uuid),
+) -> Result<(), SpawnError> {
     let mut client = bmux_plugin::ServiceCallerDispatchClient::new(ctx);
-    let response = bmux_plugin::block_on_typed_dispatch(
-        bmux_permissions_plugin_api::session_policy_state::client::check(
-            &mut client,
-            session_id,
-            None,
-            client_id,
-            principal,
-            action.into(),
-            None,
-            None,
-            None,
-        ),
+    let response = bmux_permissions_plugin_api::session_policy_state::client::check(
+        &mut client,
+        session_id,
+        None,
+        client_id,
+        principal,
+        action.into(),
+        None,
+        None,
+        None,
     )
+    .await
     .map_err(|error| format!("directory policy check failed: {error}"));
     enforce_read_policy(response.map(|response| (response.allowed, response.reason)))
 }
