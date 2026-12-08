@@ -138,9 +138,7 @@ impl Stream {
             Self::Stdout(pipe) => Pin::new(pipe).poll_read(cx, buf),
             Self::Stderr(pipe) => Pin::new(pipe).poll_read(cx, buf),
             #[cfg(bmux_quic_local)]
-            Self::QuicRecv(stream) => Pin::new(stream)
-                .poll_read(cx, buf)
-                .map_err(super::quic_local::stream_error),
+            Self::QuicRecv(stream) => Pin::new(stream).poll_read(cx, buf),
             #[cfg(bmux_quic_local)]
             Self::QuicSend(_) => Poll::Ready(Err(unsupported("reading"))),
             Self::Signal(signal) => match signal.poll_recv(cx) {
@@ -167,8 +165,7 @@ impl Stream {
             Self::Udp(socket) => socket.poll_send(cx, data),
             Self::UdpBound(socket) => socket.poll_write(cx, data),
             #[cfg(bmux_quic_local)]
-            Self::QuicSend(stream) => AsyncWrite::poll_write(Pin::new(stream), cx, data)
-                .map_err(super::quic_local::stream_error),
+            Self::QuicSend(stream) => AsyncWrite::poll_write(Pin::new(stream), cx, data),
             #[cfg(bmux_quic_local)]
             Self::QuicRecv(_) => Poll::Ready(Err(unsupported("writing"))),
             Self::Stdout(_) | Self::Stderr(_) | Self::Signal(_) => {
@@ -185,9 +182,7 @@ impl Stream {
             // Datagrams leave as they are written.
             Self::Udp(_) | Self::UdpBound(_) => Poll::Ready(Ok(())),
             #[cfg(bmux_quic_local)]
-            Self::QuicSend(stream) => Pin::new(stream)
-                .poll_flush(cx)
-                .map_err(super::quic_local::stream_error),
+            Self::QuicSend(stream) => Pin::new(stream).poll_flush(cx),
             #[cfg(bmux_quic_local)]
             Self::QuicRecv(_) => Poll::Ready(Err(unsupported("writing"))),
             Self::Stdout(_) | Self::Stderr(_) | Self::Signal(_) => {
@@ -203,9 +198,7 @@ impl Stream {
             Self::Stdin(pipe) => Pin::new(pipe).poll_shutdown(cx),
             Self::Udp(_) | Self::UdpBound(_) => Poll::Ready(Ok(())),
             #[cfg(bmux_quic_local)]
-            Self::QuicSend(stream) => Pin::new(stream)
-                .poll_shutdown(cx)
-                .map_err(super::quic_local::stream_error),
+            Self::QuicSend(stream) => Pin::new(stream).poll_shutdown(cx),
             #[cfg(bmux_quic_local)]
             Self::QuicRecv(_) => Poll::Ready(Err(unsupported("writing"))),
             Self::Stdout(_) | Self::Stderr(_) | Self::Signal(_) => {

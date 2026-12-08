@@ -1004,9 +1004,7 @@ impl AsyncRead for RecvStream {
     ) -> Poll<io::Result<()>> {
         match &mut self.get_mut().inner {
             #[cfg(bmux_quic_local)]
-            RecvInner::Local(stream) => Pin::new(stream)
-                .poll_read(cx, buf)
-                .map_err(quic_local::stream_error),
+            RecvInner::Local(stream) => Pin::new(stream).poll_read(cx, buf),
             RecvInner::Remote(remote) => remote.object.poll_read(cx, buf),
         }
     }
@@ -1020,27 +1018,21 @@ impl AsyncWrite for SendStream {
     ) -> Poll<io::Result<usize>> {
         match &mut self.get_mut().inner {
             #[cfg(bmux_quic_local)]
-            SendInner::Local(stream) => {
-                AsyncWrite::poll_write(Pin::new(stream), cx, data).map_err(quic_local::stream_error)
-            }
+            SendInner::Local(stream) => AsyncWrite::poll_write(Pin::new(stream), cx, data),
             SendInner::Remote(remote) => remote.object.poll_write(cx, data),
         }
     }
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match &mut self.get_mut().inner {
             #[cfg(bmux_quic_local)]
-            SendInner::Local(stream) => Pin::new(stream)
-                .poll_flush(cx)
-                .map_err(quic_local::stream_error),
+            SendInner::Local(stream) => Pin::new(stream).poll_flush(cx),
             SendInner::Remote(remote) => remote.object.poll_flush(cx),
         }
     }
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match &mut self.get_mut().inner {
             #[cfg(bmux_quic_local)]
-            SendInner::Local(stream) => Pin::new(stream)
-                .poll_shutdown(cx)
-                .map_err(quic_local::stream_error),
+            SendInner::Local(stream) => Pin::new(stream).poll_shutdown(cx),
             SendInner::Remote(remote) => remote.object.poll_shutdown(cx),
         }
     }

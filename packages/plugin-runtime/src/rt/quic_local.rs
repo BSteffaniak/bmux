@@ -67,27 +67,21 @@ fn dial_error(error: impl std::fmt::Display) -> ConnectError {
     }
 }
 
-/// The library limits for `limits`. `switchy_p2p` never lets peers open
-/// unidirectional streams (plug-rt has none), so `max_concurrent_uni_streams`
-/// is always zero, whatever it says.
+/// The library limits for `limits`.
 const fn limits(limits: &TransportLimits) -> switchy_p2p::TransportLimits {
     switchy_p2p::TransportLimits {
         max_idle_timeout: limits.max_idle_timeout,
         max_concurrent_bidi_streams: limits.max_concurrent_bidi_streams,
+        max_concurrent_uni_streams: limits.max_concurrent_uni_streams,
         receive_window: limits.receive_window,
         stream_receive_window: None,
     }
 }
 
-/// Check `config` without binding: a bad relay URL fails here.
+/// Check `config` without binding: a bad relay URL or bind address fails
+/// here.
 pub(crate) fn check(config: &BindConfig) -> io::Result<()> {
-    if let RelayMode::Custom { urls } | RelayMode::Fallback { urls } = &config.relay {
-        for url in urls {
-            url.parse::<iroh_base::RelayUrl>()
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-        }
-    }
-    Ok(())
+    iroh_config(config).check()
 }
 
 fn iroh_config(config: &BindConfig) -> IrohConfig {
@@ -127,7 +121,6 @@ impl Deref for LocalEndpoint {
 /// Bind an endpoint as `config` says; with [`RelayMode::Fallback`] its
 /// fallback relays join once its own fail it (`switchy_p2p` watches them).
 pub(crate) async fn bind(config: &BindConfig) -> io::Result<LocalEndpoint> {
-    check(config)?;
     Ok(LocalEndpoint {
         endpoint: IrohEndpoint::bind(&iroh_config(config)).await?,
         transport: config.transport,
@@ -157,7 +150,7 @@ pub(crate) fn set_alpns(endpoint: &IrohEndpoint, alpns: Vec<Vec<u8>>) -> io::Res
 
 /// The plug-rt key of a `switchy_p2p` peer.
 pub(crate) fn public_key(id: &PeerId) -> io::Result<iroh_base::PublicKey> {
-    iroh_base::PublicKey::from_bytes(id.as_bytes())
+    iroh_base::PublicKey::try_from(id)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))
 }
 
@@ -309,26 +302,6 @@ pub(crate) fn stopped_outcome(
     outcome: Result<Option<u64>, switchy_p2p::CloseReason>,
 ) -> Result<Option<u64>, CloseReason> {
     outcome.map_err(close_reason)
-}
-
-/// A stream read or write failure with the [`io::ErrorKind`] plug-rt has
-/// always reported (QUIC's own: a peer's reset or stop is `ConnectionReset`,
-/// a lost connection or closed stream `NotConnected`) where `switchy_p2p`
-/// reports others; its [`switchy_p2p::StreamError`] stays inside.
-pub(crate) fn stream_error(error: io::Error) -> io::Error {
-    use switchy_p2p::StreamError;
-    let Some(stream) = StreamError::of(&error) else {
-        return error;
-    };
-    let kind = match stream {
-        StreamError::Reset { .. } | StreamError::Stopped { .. } => io::ErrorKind::ConnectionReset,
-        _ => io::ErrorKind::NotConnected,
-    };
-    if kind == error.kind() {
-        error
-    } else {
-        io::Error::new(kind, stream.clone())
-    }
 }
 
 #[cfg(test)]
