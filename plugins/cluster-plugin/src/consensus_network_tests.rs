@@ -133,7 +133,7 @@ fn append_v2_rejection_cannot_claim_progress_or_reuse_v1_signatures() {
 
 #[test]
 fn append_v2_requires_explicit_complete_negotiated_bundle() {
-    let (_, _, enrollment) = enrolled_forwarding_callers();
+    let (_, _, enrollment) = enrolled_forwarding_callers(None);
     let mut member = enrollment.members[0].clone();
     member.negotiated_protocol.features =
         vec![bmux_cluster_plugin_api::cluster_consensus_rpc::INTERFACE_ID.to_string()];
@@ -527,7 +527,11 @@ fn command(id: u128, workspace: u128) -> ControlCommand {
     }
 }
 
-fn enrolled_forwarding_callers() -> (
+/// A leader's and a joined member's callers; the member joins with
+/// `capabilities` (the default join role when `None`).
+fn enrolled_forwarding_callers(
+    capabilities: Option<bmux_cluster_plugin_api::cluster_types::ClusterNodeCapabilities>,
+) -> (
     Arc<ForwardingCaller>,
     Arc<ForwardingCaller>,
     crate::ClusterJoinResult,
@@ -548,7 +552,7 @@ fn enrolled_forwarding_callers() -> (
         "forwarding",
         "tls://leader:7443",
         Some(60_000),
-        None,
+        capabilities,
     )
     .unwrap();
     let signed =
@@ -646,7 +650,7 @@ fn expected_forwarded_requests() -> Vec<String> {
 async fn follower_forwards_mutations_and_linearizable_reads_once() {
     let leader_root = TempDir::new().unwrap();
     let follower_root = TempDir::new().unwrap();
-    let (leader_caller, caller, enrollment) = enrolled_forwarding_callers();
+    let (leader_caller, caller, enrollment) = enrolled_forwarding_callers(None);
     let leader_identity = crate::membership::load_node_identity(leader_caller.as_ref())
         .unwrap()
         .unwrap();
@@ -739,6 +743,115 @@ async fn follower_forwards_mutations_and_linearizable_reads_once() {
     assert_activated_forwarding(&caller, &follower_service, &leader).await;
     assert_incompatible_forwarding(&caller, &follower_service).await;
     assert_redirect_stops(&caller, &follower_service, follower_id, registry).await;
+    leader.shutdown().await.unwrap();
+    follower.shutdown().await.unwrap();
+}
+
+/// A request that reached this node on a remote member's admitted stream: it
+/// reads this node's storage, but the connections plugin refuses its endpoint
+/// invocations (only a local caller or the host's own work may invoke one).
+#[derive(Clone)]
+struct AdmittedRequest(Arc<ForwardingCaller>);
+
+impl ServiceCaller for AdmittedRequest {
+    fn host_connection(&self) -> Option<&bmux_plugin_sdk::HostConnectionInfo> {
+        self.0.host_connection()
+    }
+
+    fn call_service_raw(
+        &self,
+        capability: &str,
+        kind: ServiceKind,
+        interface_id: &str,
+        operation: &str,
+        payload: Vec<u8>,
+    ) -> PluginResult<Vec<u8>> {
+        if interface_id == connections_commands::INTERFACE_ID.as_str() {
+            return Err(PluginError::ServiceProtocol {
+                details: "endpoint invocation requires a local caller".into(),
+            });
+        }
+        self.0
+            .call_service_raw(capability, kind, interface_id, operation, payload)
+    }
+
+    fn execute_kernel_request(
+        &self,
+        request: bmux_ipc::Request,
+    ) -> PluginResult<bmux_ipc::ResponsePayload> {
+        self.0.execute_kernel_request(request)
+    }
+}
+
+/// A follower serving a remote member's request (a joining voter's promotion,
+/// say) reads authoritative membership from the leader as the plugin: the
+/// forwarded read is this node's own cluster work, not the remote caller's,
+/// whose origin may not invoke this machine's endpoints.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn follower_forwards_membership_reads_for_admitted_requests_as_the_plugin() {
+    let leader_root = TempDir::new().unwrap();
+    let follower_root = TempDir::new().unwrap();
+    let (leader_caller, plugin, enrollment) =
+        enrolled_forwarding_callers(Some(crate::membership::initializer_capabilities()));
+    let leader_id = *crate::membership::load_node_identity(leader_caller.as_ref())
+        .unwrap()
+        .unwrap()
+        .node_id();
+    let follower_id = *crate::membership::load_node_identity(plugin.as_ref())
+        .unwrap()
+        .unwrap()
+        .node_id();
+    let (leader, follower) = start_forwarding_nodes(
+        &leader_root,
+        &follower_root,
+        leader_id,
+        follower_id,
+        &enrollment.member.cluster_id,
+    )
+    .await;
+    let registry = ConsensusNodeRegistry::default();
+    registry.insert(leader_id, leader.clone()).unwrap();
+    registry.insert(follower_id, follower.clone()).unwrap();
+    crate::consensus_membership::publish_members(
+        leader.clone(),
+        &leader_id.to_string(),
+        enrollment.members.clone(),
+    )
+    .await
+    .unwrap();
+    // The follower finds the leader's endpoint in the membership it applied.
+    crate::consensus_runtime::tests::wait_for_revision(
+        &follower,
+        leader.read_stale_view().unwrap().revision,
+    )
+    .await;
+    plugin.set_leader(Arc::new(ControlServiceHandle::new(
+        leader_caller,
+        leader_id,
+        registry.clone(),
+    )));
+    let request = AdmittedRequest(plugin.clone());
+
+    let members = crate::authoritative_members_via(&request, &registry, Some(&plugin)).unwrap();
+    assert_eq!(
+        members
+            .members
+            .iter()
+            .map(|member| member.node_id.clone())
+            .collect::<std::collections::BTreeSet<_>>(),
+        enrollment
+            .members
+            .iter()
+            .map(|member| member.node_id.clone())
+            .collect()
+    );
+    assert_eq!(
+        *plugin.forwarded.lock().unwrap(),
+        [
+            "cluster-peer-auth/v1/challenge",
+            "cluster-peer-read/v1/read_linearizable"
+        ]
+    );
     leader.shutdown().await.unwrap();
     follower.shutdown().await.unwrap();
 }

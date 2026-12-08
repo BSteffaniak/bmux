@@ -1241,17 +1241,21 @@ fn authoritative_members(
     ctx: &NativeServiceContext,
     nodes: &consensus_network::ConsensusNodeRegistry,
 ) -> Result<ClusterMemberList, String> {
-    authoritative_members_via(ctx, nodes, None)
+    authoritative_members_via(ctx, nodes, None::<&Arc<bmux_plugin::TypedServiceCaller>>)
 }
 
 /// [`authoritative_members`], forwarding a read this node cannot serve (it does not lead)
 /// as `forwarder` when given. A request that arrived from a peer must forward as this
 /// plugin (its activation caller): the peer's remote stream may not dial endpoints.
-fn authoritative_members_via(
-    ctx: &NativeServiceContext,
+fn authoritative_members_via<C, F>(
+    ctx: &C,
     nodes: &consensus_network::ConsensusNodeRegistry,
-    forwarder: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
-) -> Result<ClusterMemberList, String> {
+    forwarder: Option<&Arc<F>>,
+) -> Result<ClusterMemberList, String>
+where
+    C: bmux_plugin::ServiceCaller + Clone + Send + Sync + 'static,
+    F: bmux_plugin::ServiceCaller + Send + Sync + 'static,
+{
     let local = local_members(ctx)?;
     let Some(cluster_id) = local.cluster_id.clone() else {
         return Ok(local);

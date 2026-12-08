@@ -186,7 +186,7 @@ pub fn command(id: u128, workspace: u128) -> ControlCommand {
     }
 }
 
-async fn wait_for_revision(node: &ConsensusNode, revision: u64) {
+pub async fn wait_for_revision(node: &ConsensusNode, revision: u64) {
     let mut applied = node.revision_watch();
     let replicated = applied.wait_for(|applied| *applied >= revision);
     assert!(
