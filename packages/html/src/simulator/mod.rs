@@ -34,6 +34,9 @@ use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
 use parse::Parsed;
 use select::SelectorList;
 
+/// Cells a range input's track takes.
+const RANGE_CELLS: u32 = 12;
+
 /// A DOM operation recorded by the simulator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomOperation {
@@ -1548,7 +1551,12 @@ impl Flow<'_> {
                 } else {
                     self.block_children(id, inner_x, y + border, inner_width, &style, link)
                 };
-                if let Some((text, placeholder)) =
+                if crate::controls::is_range(self.page, NodeId(id)) {
+                    let range = crate::controls::range(self.page, NodeId(id));
+                    let text = crate::controls::range_text(&range, inner_width.min(RANGE_CELLS));
+                    self.control_run(id, &text, inner_x, y + border, style.text);
+                    used = used.max(1);
+                } else if let Some((text, placeholder)) =
                     crate::controls::display_text(self.page, NodeId(id))
                 {
                     let mut text_style = style.text;

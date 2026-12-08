@@ -386,6 +386,7 @@ pub fn install<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>) -> rquickjs::Result<()>
         }
         if page.needs_layout() {
             page.layout(viewport).ok()?;
+            s.relaid.set(true);
         }
         let rect = page.node_rect(n)?;
         let (cw, ch) = (

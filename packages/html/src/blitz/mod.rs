@@ -99,11 +99,37 @@ select {{
   border-style: solid !important;
 }}
 select > * {{ display: none !important; }}
+/* A range input paints its track and thumb as text (see `controls`). */
+input[type=range i] {{
+  box-sizing: content-box !important;
+  width: {range}px;
+  height: {height}px !important;
+  padding: 0 !important;
+  margin: 0 {width}px 0 0 !important;
+  border-style: none !important;
+}}
+/* Controls the page leaves unstyled take the host's colors, like unstyled
+   text, instead of a light browser look (same selectors as the default
+   sheet, so these win by order). */
+input,
+textarea {{
+  background-color: transparent;
+  color: inherit;
+}}
+button,
+input[type=\"submit\"],
+input[type=\"reset\"],
+input[type=\"button\"] {{
+  background-color: transparent;
+  color: inherit;
+}}
+select {{ background-color: transparent; color: inherit; }}
 ",
         family = cellfont::FAMILY,
         font = u32::from(width) * 2,
         control = u32::from(width) * 3,
         select = u32::from(width) * 12,
+        range = u32::from(width) * 12,
     )
 }
 

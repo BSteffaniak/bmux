@@ -175,6 +175,59 @@ impl HtmlViewState {
     }
 }
 
+/// Rows one wheel notch scrolls a document by.
+pub const WHEEL_ROWS: i32 = 3;
+
+/// The document input a terminal mouse event at document cell `point` stands for.
+///
+/// Presses, drags and releases become pointer actions of their button (a drag
+/// is a move with the button held), a move without a button hovers, and wheel
+/// notches scroll [`WHEEL_ROWS`] rows (or columns).
+///
+/// A press followed by a release on the same element clicks it, so hosts
+/// forward both rather than synthesizing clicks.
+#[must_use]
+pub fn pointer_input(
+    mouse: &bmux_tui::event::MouseEvent,
+    point: CellPoint,
+) -> Option<bmux_html_models::InputEvent> {
+    use bmux_html_models::{InputEvent, Modifiers, PointerAction, PointerButton};
+    use bmux_tui::event::{MouseButton, MouseEventKind};
+    let modifiers = Modifiers {
+        shift: mouse.modifiers.shift,
+        ctrl: mouse.modifiers.ctrl,
+        alt: mouse.modifiers.alt,
+        meta: false,
+    };
+    let button = |button: MouseButton| match button {
+        MouseButton::Left => PointerButton::Primary,
+        MouseButton::Right => PointerButton::Secondary,
+        MouseButton::Middle | MouseButton::Other(_) => PointerButton::Auxiliary,
+    };
+    let pointer = |action, pressed| InputEvent::Pointer {
+        action,
+        point,
+        button: pressed,
+        modifiers,
+    };
+    let wheel = |delta_cols, delta_rows| InputEvent::Wheel {
+        point,
+        delta_cols,
+        delta_rows,
+        modifiers,
+    };
+    Some(match mouse.kind {
+        MouseEventKind::Down(pressed) => pointer(PointerAction::Down, button(pressed)),
+        MouseEventKind::Up(pressed) => pointer(PointerAction::Up, button(pressed)),
+        MouseEventKind::Drag(pressed) => pointer(PointerAction::Move, button(pressed)),
+        MouseEventKind::Move => pointer(PointerAction::Move, PointerButton::Primary),
+        MouseEventKind::ScrollUp => wheel(0, -WHEEL_ROWS),
+        MouseEventKind::ScrollDown => wheel(0, WHEEL_ROWS),
+        MouseEventKind::ScrollLeft => wheel(-WHEEL_ROWS, 0),
+        MouseEventKind::ScrollRight => wheel(WHEEL_ROWS, 0),
+    })
+}
+
 /// What a view hit region stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewHit {

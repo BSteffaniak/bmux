@@ -112,6 +112,126 @@ fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Whether `node` is an `<input type=range>`.
+pub fn is_range<D: Dom + ?Sized>(dom: &D, node: NodeId) -> bool {
+    dom.tag_name(node).as_deref() == Some("input") && input_type(dom, node) == "range"
+}
+
+/// The bounds and step of a range input, with its current value sanitized to them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Range {
+    /// Smallest value (`min`, default 0).
+    pub min: f64,
+    /// Largest value (`max`, default 100; never below `min`).
+    pub max: f64,
+    /// Step between allowed values (`step`, default 1; `any` allows every value).
+    pub step: Option<f64>,
+    /// The current value, clamped and snapped to the step.
+    pub value: f64,
+}
+
+fn number(text: Option<String>) -> Option<f64> {
+    text.and_then(|text| text.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+}
+
+impl Range {
+    /// A value clamped to the bounds and snapped to the step (counted from `min`).
+    #[must_use]
+    pub fn sanitize(&self, value: f64) -> f64 {
+        let mut value = value.clamp(self.min, self.max);
+        if let Some(step) = self.step {
+            let steps = ((value - self.min) / step).round();
+            value = steps.mul_add(step, self.min).min(self.max);
+            if value > self.max {
+                value -= step;
+            }
+        }
+        value
+    }
+
+    /// Where the value sits between `min` and `max`, from 0 to 1.
+    #[must_use]
+    pub fn fraction(&self) -> f64 {
+        if self.max > self.min {
+            (self.value - self.min) / (self.max - self.min)
+        } else {
+            0.0
+        }
+    }
+
+    /// The step keyboard arrows move by.
+    #[must_use]
+    pub fn arrow_step(&self) -> f64 {
+        self.step.unwrap_or_else(|| (self.max - self.min) / 100.0)
+    }
+}
+
+/// A range input's bounds and current value.
+pub fn range<D: Dom + ?Sized>(dom: &D, node: NodeId) -> Range {
+    let min = number(dom.attribute(node, "min")).unwrap_or(0.0);
+    let max = number(dom.attribute(node, "max")).unwrap_or(100.0).max(min);
+    let step = match dom.attribute(node, "step") {
+        Some(step) if step.trim().eq_ignore_ascii_case("any") => None,
+        step => Some(number(step).filter(|step| *step > 0.0).unwrap_or(1.0)),
+    };
+    let mut range = Range {
+        min,
+        max,
+        step,
+        value: 0.0,
+    };
+    let default = if max < min {
+        min
+    } else {
+        min + (max - min) / 2.0
+    };
+    range.value = range.sanitize(number(dom.attribute(node, "value")).unwrap_or(default));
+    range
+}
+
+/// A range value as the DOM writes it (`35`, `0.5`).
+#[must_use]
+pub fn format_number(value: f64) -> String {
+    let text = format!("{value}");
+    text.strip_suffix(".0")
+        .map_or_else(|| text.clone(), ToString::to_string)
+}
+
+/// What a range input paints `width` cells wide: the track filled up to a thumb at the
+/// current value.
+#[must_use]
+pub fn range_text(range: &Range, width: u32) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    // The fraction is within 0..=1, so the column is within the track.
+    let thumb = (range.fraction() * f64::from(width - 1)).round() as u32;
+    (0..width)
+        .map(|col| match col.cmp(&thumb) {
+            std::cmp::Ordering::Less => '━',
+            std::cmp::Ordering::Equal => '●',
+            std::cmp::Ordering::Greater => '─',
+        })
+        .collect()
+}
+
+/// The value a pointer at column `col` of a range track `width` cells wide sets.
+#[must_use]
+pub fn range_value_at(range: &Range, col: u32, width: u32) -> f64 {
+    let fraction = if width > 1 {
+        f64::from(col.min(width - 1)) / f64::from(width - 1)
+    } else {
+        0.0
+    };
+    range.sanitize(fraction.mul_add(range.max - range.min, range.min))
+}
+
 /// What a control paints in place of content, and whether it is a
 /// placeholder (painted dimmed). `None` for elements that paint their own
 /// content (buttons, hidden inputs, non-controls).

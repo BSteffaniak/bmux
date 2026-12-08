@@ -56,6 +56,9 @@ pub struct Shared {
     pub canvas_sizes: RefCell<BTreeMap<NodeId, PixelSize>>,
     /// A bound a nested evaluation hit (memory or CPU), for the turn to act on.
     pub fault: RefCell<Option<String>>,
+    /// A geometry query laid the changed document out during a turn, so the host's last
+    /// layout is stale even though the page no longer needs one.
+    pub relaid: Cell<bool>,
 }
 
 impl Shared {
@@ -181,6 +184,7 @@ impl QuickJs {
             canvases: RefCell::new(BTreeMap::new()),
             canvas_sizes: RefCell::new(BTreeMap::new()),
             fault: RefCell::new(None),
+            relaid: Cell::new(false),
         });
         let engine = Self {
             context,
@@ -398,6 +402,24 @@ fn detail_object<'js>(ctx: &Ctx<'js>, detail: &EventDetail) -> rquickjs::Result<
             object.set("buttons", buttons)?;
             modifiers(&object, m)?;
         }
+        EventDetail::Wheel {
+            client_x,
+            client_y,
+            delta_x,
+            delta_y,
+            modifiers: m,
+        } => {
+            object.set("kind", "wheel")?;
+            #[allow(clippy::cast_precision_loss)]
+            // CSS pixel coordinates and deltas of a terminal document, far below 2^52.
+            {
+                object.set("x", *client_x as f64)?;
+                object.set("y", *client_y as f64)?;
+                object.set("dx", *delta_x as f64)?;
+                object.set("dy", *delta_y as f64)?;
+            }
+            modifiers(&object, m)?;
+        }
         EventDetail::Key { key, modifiers: m } => {
             object.set("kind", "key")?;
             object.set("key", key.as_str())?;
@@ -537,6 +559,10 @@ impl ScriptEngine for QuickJs {
         std::mem::take(&mut *self.shared.console.borrow_mut())
     }
 
+    fn take_relaid(&mut self) -> bool {
+        self.shared.relaid.replace(false)
+    }
+
     fn take_painted(&mut self) -> bool {
         let revision = self.canvas_revision();
         let painted = self.pending_paint() || revision != self.painted_revision;
@@ -590,7 +616,7 @@ impl QuickJs {
     /// What changed in a turn: layout when the DOM changed, paint when a
     /// canvas was drawn on.
     fn dirty_since(&self, canvas_revision: u64) -> Dirty {
-        let layout = self.shared.page.borrow().needs_layout();
+        let layout = self.shared.page.borrow().needs_layout() | self.shared.relaid.replace(false);
         let painted = self.pending_paint() || self.canvas_revision() != canvas_revision;
         match (layout, painted) {
             (true, _) => Dirty::LAYOUT,

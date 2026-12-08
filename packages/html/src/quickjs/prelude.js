@@ -17,6 +17,7 @@
   const XHTML = "http://www.w3.org/1999/xhtml";
   const SVGNS = "http://www.w3.org/2000/svg";
   const LS = Symbol("listeners");
+  const HS = Symbol("handlers");
   const ID = Symbol("node");
   const STYLE = Symbol("style");
 
@@ -96,8 +97,14 @@
     return list;
   }
 
+  function hasHandlers(node) {
+    if (node[LS] && node[LS].size > 0) return true;
+    if (node[HS]) for (const fn of node[HS].values()) if (fn) return true;
+    return false;
+  }
+
   function pinIfListened(node) {
-    if (node[LS] && node[LS].size && H.connected(node[ID])) pinned.add(node);
+    if (hasHandlers(node) && H.connected(node[ID])) pinned.add(node);
   }
 
   function repin() {
@@ -325,7 +332,9 @@
       }
     }
     if (phase !== CAPTURING) {
-      const handler = Object.prototype.hasOwnProperty.call(node, "on" + ev.type) ? node["on" + ev.type] : attributeHandler(node, ev.type);
+      const handler = node[HS] && node[HS].has(ev.type)
+        ? node[HS].get(ev.type)
+        : Object.prototype.hasOwnProperty.call(node, "on" + ev.type) ? node["on" + ev.type] : attributeHandler(node, ev.type);
       if (typeof handler === "function") {
         try {
           const result = handler.call(node, ev);
@@ -364,7 +373,7 @@
     if (i >= 0) all.splice(i, 1);
     l.removed = true;
     if (all.length === 0) node[LS].delete(type);
-    if (node[LS].size === 0) pinned.delete(node);
+    if (!hasHandlers(node)) pinned.delete(node);
   }
 
   const EventTargetMethods = {
@@ -835,6 +844,39 @@
 
   function htmlFragmentInto(el, html) {
     H.setInner(el[ID], String(html));
+  }
+
+  // Event handler properties (`el.onclick = fn`) live with the node's listeners: a handler
+  // keeps its node's wrapper alive while the node is connected, like a listener does.
+  const HANDLER_EVENTS = [
+    "abort", "animationend", "animationiteration", "animationstart", "auxclick", "beforeinput",
+    "blur", "cancel", "change", "click", "close", "contextmenu", "copy", "cut", "dblclick",
+    "drag", "dragend", "dragenter", "dragleave", "dragover", "dragstart", "drop", "error",
+    "focus", "focusin", "focusout", "input", "invalid", "keydown", "keypress", "keyup", "load",
+    "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup",
+    "paste", "pointercancel", "pointerdown", "pointerenter", "pointerleave", "pointermove",
+    "pointerout", "pointerover", "pointerup", "reset", "resize", "scroll", "select", "submit",
+    "toggle", "transitionend", "wheel",
+  ];
+  for (const type of HANDLER_EVENTS) {
+    Object.defineProperty(Node.prototype, "on" + type, {
+      configurable: true,
+      enumerable: false,
+      get() {
+        if (this[HS] && this[HS].has(type)) return this[HS].get(type);
+        return attributeHandler(this, type);
+      },
+      set(fn) {
+        if (!this[HS]) Object.defineProperty(this, HS, { value: new Map(), configurable: true });
+        this[HS].set(type, typeof fn === "function" ? fn : null);
+        if (typeof fn === "function") {
+          listened.add(new WeakRef(this));
+          pinIfListened(this);
+        } else if (!hasHandlers(this)) {
+          pinned.delete(this);
+        }
+      },
+    });
   }
 
   class Element extends Node {
@@ -2774,6 +2816,12 @@
       init.offsetX = d.x - r.left;
       init.offsetY = d.y - r.top;
       ev = type.startsWith("pointer") ? new PointerEvent(type, init) : new MouseEvent(type, init);
+    } else if (d.kind === "wheel") {
+      const init = Object.assign({ bubbles, cancelable, clientX: d.x, clientY: d.y, deltaX: d.dx, deltaY: d.dy, view: G }, mods);
+      const r = clientRect(target);
+      init.offsetX = d.x - r.left;
+      init.offsetY = d.y - r.top;
+      ev = new WheelEvent(type, init);
     } else if (d.kind === "key") {
       ev = new KeyboardEvent(type, Object.assign({ bubbles, cancelable, key: d.key, code: d.code, view: G }, mods));
     } else if (d.kind === "input") {

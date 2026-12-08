@@ -447,6 +447,18 @@ pub enum InputEvent {
         /// Held modifiers.
         modifiers: Modifiers,
     },
+    /// A wheel turn over a document cell: `wheel` fires at the element there.
+    /// Deltas count cells (positive scrolls right and down).
+    Wheel {
+        /// Where.
+        point: CellPoint,
+        /// Columns scrolled.
+        delta_cols: i32,
+        /// Rows scrolled.
+        delta_rows: i32,
+        /// Held modifiers.
+        modifiers: Modifiers,
+    },
     /// A key press delivered to the focused element (or the document body).
     ///
     /// `key` uses DOM key values: a printable character (`"a"`, `"A"`,

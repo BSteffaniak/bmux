@@ -59,6 +59,10 @@ pub struct Hosted {
     pub requests: Vec<ScriptRequest>,
     /// The element a pointer button went down on.
     pub pressed: Option<NodeId>,
+    /// The range input a primary press is dragging, with its value at the press.
+    pub dragging: Option<(NodeId, String)>,
+    /// The element under the pointer.
+    pub hovered: Option<NodeId>,
     /// Whether the document's scripts still have to run (they run when the
     /// document is first laid out, or first used).
     pub scripts_pending: bool,
@@ -84,6 +88,8 @@ impl Hosted {
             console: Vec::new(),
             requests: Vec::new(),
             pressed: None,
+            dragging: None,
+            hovered: None,
             scripts_pending: false,
         }
     }
@@ -587,7 +593,10 @@ fn script_dirty(hosted: &mut Hosted) -> Dirty {
     let painted = hosted
         .script(|engine| Ok(engine.take_painted()))
         .unwrap_or(false);
-    let layout = hosted.page.borrow().needs_layout();
+    let relaid = hosted
+        .script(|engine| Ok(engine.take_relaid()))
+        .unwrap_or(false);
+    let layout = hosted.page.borrow().needs_layout() || relaid;
     match (layout, painted) {
         (true, _) => Dirty::LAYOUT,
         (false, true) => Dirty::PAINT,
@@ -608,6 +617,8 @@ fn layout(hosted: &mut Hosted, viewport: Viewport) -> Result<Arc<LayoutSnapshot>
             }
             snapshot = hosted.page.borrow_mut().layout(viewport)?;
         }
+        // This layout shows whatever scripts laid out on their own before it.
+        let _ = hosted.script(|engine| Ok(engine.take_relaid()));
         annotate_islands(hosted, &mut snapshot);
     }
     let snapshot = Arc::new(snapshot);
@@ -1152,6 +1163,18 @@ fn key(hosted: &mut Hosted, key: &str, modifiers: Modifiers) {
                     None => submit(hosted, form, None),
                 }
             }
+        } else if let Some(value) = focused
+            .then(|| {
+                let page = hosted.page.borrow();
+                (controls::is_range(&*page, target) && !controls::is_disabled(&*page, target))
+                    .then(|| range_key(&controls::range(&*page, target), key))
+                    .flatten()
+            })
+            .flatten()
+        {
+            if set_range(hosted, target, value) {
+                fire_plain(hosted, "change", target, true, false);
+            }
         } else if focused && select && matches!(key, "ArrowDown" | "ArrowRight") {
             step_select(hosted, target, 1);
         } else if focused && select && matches!(key, "ArrowUp" | "ArrowLeft") {
@@ -1166,6 +1189,125 @@ fn key(hosted: &mut Hosted, key: &str, modifiers: Modifiers) {
         }
     }
     hosted.fire(&event("keyup"));
+}
+
+/// Set a range input's value (sanitized to its bounds and step), firing `input`
+/// when it changed. Returns whether it changed.
+fn set_range(hosted: &mut Hosted, node: NodeId, value: f64) -> bool {
+    let changed = {
+        let mut page = hosted.page.borrow_mut();
+        let range = controls::range(&*page, node);
+        let value = range.sanitize(value);
+        #[allow(clippy::float_cmp)]
+        // Both values come from the same sanitizing arithmetic.
+        let same = value == range.value && page.attribute(node, "value").is_some();
+        !same
+            && page
+                .set_attribute(node, "value", &controls::format_number(value))
+                .is_ok()
+    };
+    if changed {
+        input_event(hosted, "input", node, None, "");
+    }
+    changed
+}
+
+/// Move a dragged range input's thumb to the pointer's column on the track the
+/// latest layout painted (the element's box when no track was painted).
+fn drag_range(hosted: &mut Hosted, node: NodeId, point: CellPoint) {
+    let track = hosted
+        .snapshot
+        .as_deref()
+        .and_then(|snapshot| snapshot.runs.iter().find(|run| run.node == node))
+        .map(|run| (run.origin.col, run.rect().width))
+        .or_else(|| {
+            hosted
+                .page
+                .borrow()
+                .node_rect(node)
+                .map(|rect| (rect.col, rect.width))
+        });
+    let Some((start, width)) = track else {
+        return;
+    };
+    let range = controls::range(&*hosted.page.borrow(), node);
+    let col = point.col.saturating_sub(start);
+    set_range(hosted, node, controls::range_value_at(&range, col, width));
+}
+
+/// Finish a range drag: `change` fires when the value differs from the press.
+fn end_range_drag(hosted: &mut Hosted) {
+    if let Some((node, before)) = hosted.dragging.take()
+        && controls::value(&*hosted.page.borrow(), node) != before
+    {
+        fire_plain(hosted, "change", node, true, false);
+    }
+}
+
+/// Track the element under the pointer: `mouseout`/`pointerout` leave the old
+/// one and `mouseover`/`pointerover` reach the new one (both bubble), with
+/// `mouseleave`/`mouseenter` on the elements themselves.
+fn hover(hosted: &mut Hosted, target: Option<NodeId>, at: (i64, i64), modifiers: Modifiers) {
+    if hosted.hovered == target {
+        return;
+    }
+    let button = PointerButton::Primary;
+    let previous = hosted
+        .hovered
+        .take()
+        .filter(|&previous| hosted.page.borrow().is_connected(previous));
+    if let Some(previous) = previous {
+        hosted.fire(&mouse_event("pointerout", previous, at, button, modifiers));
+        hosted.fire(&mouse_event("mouseout", previous, at, button, modifiers));
+        let mut leave = mouse_event("mouseleave", previous, at, button, modifiers);
+        leave.bubbles = false;
+        hosted.fire(&leave);
+    }
+    hosted.hovered = target;
+    if let Some(target) = target {
+        hosted.fire(&mouse_event("pointerover", target, at, button, modifiers));
+        hosted.fire(&mouse_event("mouseover", target, at, button, modifiers));
+        let mut enter = mouse_event("mouseenter", target, at, button, modifiers);
+        enter.bubbles = false;
+        hosted.fire(&enter);
+    }
+}
+
+/// A wheel turn over `point`: `wheel` fires at the element there.
+fn wheel(hosted: &mut Hosted, point: CellPoint, (cols, rows): (i32, i32), modifiers: Modifiers) {
+    let viewport = hosted.viewport();
+    let at = point_px(viewport, point);
+    let Some(target) = target_at(hosted, point) else {
+        return;
+    };
+    hosted.fire(&DomEvent {
+        kind: "wheel".to_string(),
+        target,
+        bubbles: true,
+        cancelable: true,
+        detail: EventDetail::Wheel {
+            client_x: at.0,
+            client_y: at.1,
+            delta_x: i64::from(cols) * i64::from(viewport.cell_px.width),
+            delta_y: i64::from(rows) * i64::from(viewport.cell_px.height),
+            modifiers,
+        },
+    });
+}
+
+/// The value a key moves a range input to, if it is a range key.
+fn range_key(range: &controls::Range, key: &str) -> Option<f64> {
+    let step = range.arrow_step();
+    let page = ((range.max - range.min) / 10.0).max(step);
+    Some(match key {
+        "ArrowRight" | "ArrowUp" => range.value + step,
+        "ArrowLeft" | "ArrowDown" => range.value - step,
+        "PageUp" => range.value + page,
+        "PageDown" => range.value - page,
+        "Home" => range.min,
+        "End" => range.max,
+        _ => return None,
+    })
 }
 
 fn dispatch(hosted: &mut Hosted, event: &InputEvent) -> DispatchOutcome {
@@ -1201,6 +1343,12 @@ fn dispatch(hosted: &mut Hosted, event: &InputEvent) -> DispatchOutcome {
             }
             click(hosted, *node, at, Modifiers::default(), 0);
         }
+        InputEvent::Wheel {
+            point,
+            delta_cols,
+            delta_rows,
+            modifiers,
+        } => wheel(hosted, *point, (*delta_cols, *delta_rows), *modifiers),
         InputEvent::Key {
             key: name,
             modifiers,
@@ -1249,9 +1397,25 @@ fn pointer(
 ) {
     let viewport = hosted.viewport();
     let at = point_px(viewport, point);
-    let Some(target) = target_at(hosted, point) else {
+    // A dragged range follows the pointer wherever it goes until the release.
+    if let Some((range, _)) = hosted.dragging.clone()
+        && action != PointerAction::Down
+    {
+        drag_range(hosted, range, point);
+        if action == PointerAction::Up {
+            end_range_drag(hosted);
+        }
+    }
+    let target = target_at(hosted, point);
+    if action == PointerAction::Move {
+        hover(hosted, target, at, modifiers);
+    }
+    let Some(target) = target else {
         if action == PointerAction::Down {
             set_focus(hosted, None);
+        }
+        if action == PointerAction::Up {
+            hosted.pressed = None;
         }
         return;
     };
@@ -1267,6 +1431,14 @@ fn pointer(
             if proceed && button == PointerButton::Primary {
                 let focus = focus_target(hosted, target);
                 set_focus(hosted, focus);
+                if let Some(range) = focus.filter(|&node| {
+                    let page = hosted.page.borrow();
+                    controls::is_range(&*page, node) && !controls::is_disabled(&*page, node)
+                }) {
+                    let value = controls::value(&*hosted.page.borrow(), range);
+                    hosted.dragging = Some((range, value));
+                    drag_range(hosted, range, point);
+                }
             }
         }
         PointerAction::Up => {

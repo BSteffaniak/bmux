@@ -538,6 +538,128 @@ macro_rules! script_suite {
                 document.dispatch(InputEvent::Click { point: cell_of(&document, "kept") }).unwrap();
                 assert_eq!(eval(&document, "window.keptClicked === true"), "true");
             }
+
+            #[test]
+            fn handler_properties_outlive_their_wrappers() {
+                let document = load(r#"<body><p id="out">idle</p><button id="b">Go</button>
+                <script>
+                    document.getElementById('b').onclick = () => {
+                        document.getElementById('out').textContent = 'clicked';
+                    };
+                    document.getElementById('b').onmouseover = () => { window.hovered = true; };
+                </script></body>"#);
+                let _ = document.layout(Viewport::new(40, 10));
+                // Nothing in the page holds the button's wrapper any more.
+                document.collect_garbage().unwrap();
+                let button = cell_of(&document, "b");
+                document.dispatch(InputEvent::Click { point: button }).unwrap();
+                let snapshot = document.layout(Viewport::new(40, 10));
+                assert!(text(&snapshot).contains("clicked"), "{}", text(&snapshot));
+                assert_eq!(eval(&document, "typeof document.getElementById('b').onclick"), "function");
+                document
+                    .dispatch(InputEvent::Pointer {
+                        action: bmux_html::models::PointerAction::Move,
+                        point: button,
+                        button: bmux_html::models::PointerButton::Primary,
+                        modifiers: Modifiers::default(),
+                    })
+                    .unwrap();
+                assert_eq!(eval(&document, "window.hovered === true"), "true");
+                eval(&document, "document.getElementById('b').onclick = null; 0");
+                eval(&document, "document.getElementById('out').textContent = 'reset'; 0");
+                document.dispatch(InputEvent::Click { point: button }).unwrap();
+                let snapshot = document.layout(Viewport::new(40, 10));
+                assert!(text(&snapshot).contains("reset"), "{}", text(&snapshot));
+            }
+
+            #[test]
+            fn range_inputs_paint_a_track_and_follow_keys_and_the_pointer() {
+                let document = load(r#"<body><input id="r" type="range" min="0" max="10" value="4">
+                <p id="v">none</p>
+                <script>
+                    window.changes = 0;
+                    const r = document.getElementById('r');
+                    r.oninput = (e) => { document.getElementById('v').textContent = 'v' + e.target.value; };
+                    r.addEventListener('change', () => { window.changes += 1; });
+                </script></body>"#);
+                let snapshot = document.layout(Viewport::new(40, 10));
+                let track = snapshot
+                    .runs
+                    .iter()
+                    .find(|run| run.text.contains('●'))
+                    .expect("a painted track")
+                    .clone();
+                assert!(track.text.starts_with('━'), "{track:?}");
+                assert!(track.text.ends_with('─'), "{track:?}");
+                let width = track.rect().width;
+                let range = node_of(&document, "r");
+                document.dispatch(InputEvent::Focus { node: Some(range) }).unwrap();
+                key(&document, "ArrowRight");
+                assert_eq!(eval(&document, "r.value"), "5");
+                assert_eq!(eval(&document, "changes"), "1");
+                key(&document, "End");
+                assert_eq!(eval(&document, "r.value"), "10");
+                key(&document, "Home");
+                assert_eq!(eval(&document, "r.value"), "0");
+                let snapshot = document.layout(Viewport::new(40, 10));
+                assert!(text(&snapshot).contains("v0"), "{}", text(&snapshot));
+                // A click on the track's last cell sets the largest value.
+                let end = CellPoint::new(track.origin.col + width - 1, track.origin.row);
+                document.dispatch(InputEvent::Click { point: end }).unwrap();
+                assert_eq!(eval(&document, "r.value"), "10");
+                assert_eq!(eval(&document, "changes"), "4");
+                // A drag follows the pointer and changes once, on release.
+                let pointer = |action, point| {
+                    document
+                        .dispatch(InputEvent::Pointer {
+                            action,
+                            point,
+                            button: bmux_html::models::PointerButton::Primary,
+                            modifiers: Modifiers::default(),
+                        })
+                        .unwrap();
+                };
+                use bmux_html::models::PointerAction;
+                pointer(PointerAction::Down, end);
+                // A layout between the press and the drag, as hosts lay out after each input.
+                let _ = document.layout(Viewport::new(40, 10));
+                let moved = document
+                    .dispatch(InputEvent::Pointer {
+                        action: PointerAction::Move,
+                        point: track.origin,
+                        button: bmux_html::models::PointerButton::Primary,
+                        modifiers: Modifiers::default(),
+                    })
+                    .unwrap();
+                assert!(moved.dirty.layout, "the drag changed the document: {moved:?}");
+                assert_eq!(eval(&document, "r.value"), "0");
+                assert_eq!(eval(&document, "changes"), "4");
+                pointer(PointerAction::Up, CellPoint::new(track.origin.col, track.origin.row + 3));
+                assert_eq!(eval(&document, "r.value"), "0");
+                assert_eq!(eval(&document, "changes"), "5");
+                let snapshot = document.layout(Viewport::new(40, 10));
+                let painted = snapshot.runs.iter().find(|run| run.text.contains('●')).unwrap();
+                assert!(painted.text.starts_with('●'), "{painted:?}");
+            }
+
+            #[test]
+            fn wheel_turns_reach_the_element_under_the_pointer() {
+                let document = load(r#"<body><div id="pane">scroll me</div><script>
+                    document.getElementById('pane').addEventListener('wheel', (e) => {
+                        window.wheel = e.deltaY > 0 ? 'down' : 'up';
+                    });
+                </script></body>"#);
+                let _ = document.layout(Viewport::new(40, 10));
+                document
+                    .dispatch(InputEvent::Wheel {
+                        point: cell_of(&document, "pane"),
+                        delta_cols: 0,
+                        delta_rows: 3,
+                        modifiers: Modifiers::default(),
+                    })
+                    .unwrap();
+                assert_eq!(eval(&document, "wheel"), "down");
+            }
         }
     };
 }

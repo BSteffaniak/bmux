@@ -325,6 +325,19 @@ pub enum EventDetail {
         /// Held modifiers.
         modifiers: Modifiers,
     },
+    /// A wheel event, at a point in CSS pixels relative to the viewport.
+    Wheel {
+        /// Horizontal position in CSS pixels.
+        client_x: i64,
+        /// Vertical position in CSS pixels.
+        client_y: i64,
+        /// Horizontal scroll in CSS pixels.
+        delta_x: i64,
+        /// Vertical scroll in CSS pixels.
+        delta_y: i64,
+        /// Held modifiers.
+        modifiers: Modifiers,
+    },
     /// A keyboard event.
     Key {
         /// The DOM key value.
@@ -458,6 +471,12 @@ pub trait ScriptEngine {
 
     /// Whether canvas pixels changed since the last call.
     fn take_painted(&mut self) -> bool;
+
+    /// Whether scripts laid the document out themselves since the last call (a geometry query
+    /// after a change), so the host's latest layout no longer shows the document.
+    fn take_relaid(&mut self) -> bool {
+        false
+    }
 
     /// When the next timer or animation frame is due, if any.
     fn next_wake(&self) -> Option<Duration>;

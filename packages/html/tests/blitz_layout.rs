@@ -148,3 +148,56 @@ fn the_page_sees_the_host_color_scheme() {
     assert_eq!(light.runs[0].style.color, Some(Rgba::rgb(0x11, 0x11, 0x11)));
     assert_eq!(dark.runs[0].style.color, Some(Rgba::rgb(0xee, 0xee, 0xee)));
 }
+
+#[test]
+fn unstyled_controls_keep_the_host_colors_and_page_backgrounds_stay() {
+    let controls = "<input value=\"typed\"> <input type=\"range\"> <button>Go</button> \
+        <textarea>notes</textarea> <select><option>one</option></select>";
+    let snapshot = layout(controls, Viewport::new(80, 10));
+    assert!(
+        snapshot
+            .boxes
+            .iter()
+            .all(|item| item.style.background.is_none()),
+        "{:?}",
+        snapshot.boxes
+    );
+    for text in ["typed", "Go", "notes"] {
+        let run = snapshot
+            .runs
+            .iter()
+            .find(|run| run.text.contains(text))
+            .unwrap();
+        assert_eq!(run.style.color, None, "{text}");
+    }
+    let painted = format!("<body style=\"background:#f7f2e5\">{controls}</body>");
+    let snapshot = layout(&painted, Viewport::new(80, 10));
+    assert_eq!(
+        snapshot.boxes[0].style.background,
+        Some(Rgba::rgb(0xf7, 0xf2, 0xe5))
+    );
+}
+
+#[test]
+fn auto_margins_center_a_bounded_column_at_every_width() {
+    let source = "<style>*{box-sizing:border-box} main{max-width:58rem;margin:auto;padding:2em 5%}\
+        h1{font:normal clamp(2.8rem,8vw,5.8rem)/1 Georgia}</style>\
+        <main><h1 id=\"t\">Title</h1><p>Body text.</p></main>";
+    for cols in [60u16, 120, 200, 277, 400] {
+        let snapshot = layout(source, Viewport::new(cols, 24));
+        let run = snapshot
+            .runs
+            .iter()
+            .find(|run| run.text.contains("Title"))
+            .unwrap();
+        let left = run.origin.col;
+        // The column is 58rem (116 cells) wide with 5% padding on each side.
+        let main = (u32::from(cols)).min(116);
+        let padding = (f64::from(cols) * 0.05).round() as u32;
+        let right = u32::from(cols) - (left + main - 2 * padding);
+        assert!(
+            left.abs_diff(right) <= 1,
+            "{cols} cols: content starts at {left}, leaves {right} on the right"
+        );
+    }
+}

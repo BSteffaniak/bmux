@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use bmux_html::HtmlEngine;
 use bmux_html::models::{
-    CellPixels, CellRect, ErrorKind, HtmlError, LayoutSnapshot, PagePolicy, PixelSize, RasterImage,
-    Viewport,
+    CellPixels, CellPoint, CellRect, ErrorKind, HtmlError, LayoutSnapshot, PagePolicy, PixelSize,
+    RasterImage, Viewport,
 };
 use bmux_html_view::{HtmlView, HtmlViewOptions, HtmlViewState, SelectionOptions, ViewHit};
 use bmux_tui::buffer::Buffer;
@@ -430,4 +430,48 @@ fn author_colors_can_yield_to_the_theme() {
         Some(Color::Rgb(0x10, 0x20, 0x30))
     );
     let _ = CellRect::default();
+}
+
+#[test]
+fn terminal_mouse_input_maps_to_document_pointer_input() {
+    use bmux_html::models::{InputEvent, PointerAction, PointerButton};
+    use bmux_tui::event::{MouseButton, MouseEvent, MouseEventKind};
+    let point = CellPoint::new(4, 7);
+    let of = |kind| bmux_html_view::pointer_input(&MouseEvent::new(kind, Point::new(9, 9)), point);
+    let action = |event: Option<InputEvent>| match event {
+        Some(InputEvent::Pointer {
+            action,
+            point: at,
+            button,
+            ..
+        }) => {
+            assert_eq!(at, point);
+            Some((action, button))
+        }
+        _ => None,
+    };
+    assert_eq!(
+        action(of(MouseEventKind::Down(MouseButton::Left))),
+        Some((PointerAction::Down, PointerButton::Primary))
+    );
+    assert_eq!(
+        action(of(MouseEventKind::Drag(MouseButton::Left))),
+        Some((PointerAction::Move, PointerButton::Primary))
+    );
+    assert_eq!(
+        action(of(MouseEventKind::Up(MouseButton::Right))),
+        Some((PointerAction::Up, PointerButton::Secondary))
+    );
+    assert_eq!(
+        action(of(MouseEventKind::Move)),
+        Some((PointerAction::Move, PointerButton::Primary))
+    );
+    assert!(matches!(
+        of(MouseEventKind::ScrollDown),
+        Some(InputEvent::Wheel { delta_rows, delta_cols: 0, .. }) if delta_rows == bmux_html_view::WHEEL_ROWS
+    ));
+    assert!(matches!(
+        of(MouseEventKind::ScrollUp),
+        Some(InputEvent::Wheel { delta_rows, .. }) if delta_rows < 0
+    ));
 }

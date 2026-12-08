@@ -231,6 +231,15 @@ impl<'doc> Walk<'doc> {
                     }
                 }
                 if !hidden
+                    && name.as_deref() == Some("input")
+                    && crate::controls::is_range(self.dom, facade_id(id))
+                {
+                    let range = crate::controls::range(self.dom, facade_id(id));
+                    let text = crate::controls::range_text(&range, content_rect.width);
+                    let style = self.text_style(id, id).0;
+                    self.control(id, &text, content_rect, style, clip);
+                }
+                if !hidden
                     && matches!(name.as_deref(), Some("input" | "select" | "textarea"))
                     && let Some((text, placeholder)) =
                         crate::controls::display_text(self.dom, facade_id(id))
