@@ -1486,6 +1486,19 @@ fn doctor_within(client: &Client, alias: &str, timeout: &str) -> (bool, serde_js
     (output.status.success(), report)
 }
 
+/// The kinds of the events in a doctor report's observation.
+fn event_kinds(observation: &serde_json::Value) -> Vec<&str> {
+    observation["events"]
+        .as_array()
+        .map(|events| {
+            events
+                .iter()
+                .filter_map(|event| event["kind"].as_str())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// [`doctor_within`] a host expected to answer.
 fn doctor(client: &Client, alias: &str) -> (bool, serde_json::Value) {
     doctor_within(client, alias, DOCTOR_ANSWERS)
@@ -1543,6 +1556,19 @@ fn operations_status_shows_hosting_devices_live_connections_and_saved_hosts() {
                 .any(|path| path["selected"] == true && path["kind"] == "direct"))),
         "{status}"
     );
+    // How the device reached the host: the hosting endpoint's accepted
+    // connection, and what the transport knows about the live one.
+    assert!(
+        event_kinds(&host["observation"]).contains(&"incoming_accepted"),
+        "{status}"
+    );
+    assert!(
+        host["live_observations"].as_array().is_some_and(|live| live
+            .iter()
+            .any(|connection| connection["name"] == DEVICE
+                && connection["observation"]["details"]["handshake"].is_object())),
+        "{status}"
+    );
     let text = fixture.host.ok(&["remote", "status"], "host status");
     for needle in [
         "Remote access: enabled (remote enable)",
@@ -1551,6 +1577,9 @@ fn operations_status_shows_hosting_devices_live_connections_and_saved_hosts() {
         "via direct",
         // A device with a live connection reads `connected`, not when it was last seen.
         "connected\n",
+        "Hosting endpoint:",
+        " incoming_accepted attempt=",
+        &format!("How {DEVICE} ("),
     ] {
         assert!(text.contains(needle), "`{needle}` missing: {text}");
     }
@@ -1637,12 +1666,30 @@ fn operations_doctor_times_each_step_and_names_offline_revoked_and_changed_hosts
             .is_some_and(|path| path["kind"] == "direct" && path["selected"] == true),
         "the selected direct path is listed first: {report}"
     );
+    // How it connected: the endpoint's dial with its outcome, and what the
+    // transport knows about the connection.
+    let dialed = event_kinds(&report["endpoint"]);
+    assert!(
+        dialed.contains(&"dial_started") && dialed.contains(&"dial_succeeded"),
+        "{report}"
+    );
+    assert!(
+        report["endpoint"]["details"]["relay_mode"].is_object(),
+        "{report}"
+    );
+    assert!(
+        report["connection"]["details"]["handshake"].is_object(),
+        "{report}"
+    );
     let text = fixture.client.ok(
         &["remote", "doctor", ALIAS, "--timeout", DOCTOR_ANSWERS],
         "doctor text",
     );
     assert!(text.contains("is reachable via direct"), "{text}");
     assert!(text.contains("round trip"), "{text}");
+    assert!(text.contains("This device's endpoint:"), "{text}");
+    assert!(text.contains(" dial_succeeded attempt="), "{text}");
+    assert!(text.contains("The connection:"), "{text}");
     // Informational log records stay in the log file, off the command's output.
     assert!(!text.contains("logging.initialized"), "{text}");
 
@@ -1656,6 +1703,12 @@ fn operations_doctor_times_each_step_and_names_offline_revoked_and_changed_hosts
     let (ok, report) = doctor_within(&fixture.client, ALIAS, DOCTOR_SILENT);
     assert!(!ok);
     assert_eq!(failure_kind(&report), "host_offline", "{report}");
+    // The failed attempt is still shown, from the endpoint that made it.
+    assert!(
+        event_kinds(&report["endpoint"]).contains(&"dial_started"),
+        "{report}"
+    );
+    assert!(report["connection"].is_null(), "{report}");
     let text = support::combined_output(&fixture.client.run(&[
         "remote",
         "doctor",

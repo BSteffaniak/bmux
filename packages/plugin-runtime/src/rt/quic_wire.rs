@@ -247,7 +247,7 @@ pub struct RelayInfo {
 /// and timing; a connection's are its paths opening, closing and being
 /// selected (relayed to direct is a hole punch). The history is bounded:
 /// the oldest events go first.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
     /// The latest events, oldest first.
     pub events: Vec<ObservedEvent>,
@@ -258,7 +258,7 @@ pub struct Observation {
 }
 
 /// One event an endpoint or connection recorded.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedEvent {
     /// Its number; numbers have no gaps, so a jump shows events the history
     /// no longer holds.

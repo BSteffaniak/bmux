@@ -207,6 +207,15 @@ impl Host {
         }
     }
 
+    /// What the hosting endpoint did lately (relays, incoming connections)
+    /// and its transport's details; empty when not hosting.
+    pub fn observation(&self) -> bmux_plugin_sdk::rt::quic::Observation {
+        lock(&self.hosting)
+            .as_ref()
+            .map(|hosting| hosting.listener.endpoint().observation())
+            .unwrap_or_default()
+    }
+
     /// Start hosting (idempotent). Fails when configuration prohibits it,
     /// another runtime hosts, or the server offers no stream ingress.
     pub fn start(&self, grants: &dyn RoleGrants) -> Result<()> {

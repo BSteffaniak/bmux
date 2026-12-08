@@ -141,6 +141,8 @@ pub struct LiveSummary {
     pub rtt: Option<Duration>,
     pub connected_secs: u64,
     pub paths: Vec<PathInfo>,
+    /// How the connection reached this host and its paths since.
+    pub observation: quic::Observation,
 }
 
 impl LiveRegistry {
@@ -201,6 +203,7 @@ impl LiveRegistry {
                     rtt,
                     connected_secs: live.since.elapsed().as_secs(),
                     paths: paths_of(&live.connection),
+                    observation: live.connection.observation(),
                 }
             })
             .collect();

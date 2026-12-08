@@ -10,15 +10,17 @@ use crate::host::{explain_source, offline_trust};
 use crate::service::{audit_event, device};
 use bmux_client::BmuxClient;
 use bmux_connections_plugin_api::hosting_types::{
-    AuditEvent, AuditEventKind, Device, HostingStatus, LiveConnection,
+    AuditEvent, AuditEventKind, Device, HostingStatus, LiveConnection, LiveObservation, Observation,
 };
 use bmux_connections_plugin_api::saved_host_types::SavedHost;
-use bmux_connections_plugin_api::{hosting_admin_state, hosting_state};
+use bmux_connections_plugin_api::{hosting_admin_state, hosting_observe, hosting_state};
 use bmux_error::{Result, ensure};
 use bmux_plugin_sdk::NativeCommandContext;
 use serde_json::{Value, json};
 
 const DEFAULT_LOG_LIMIT: u32 = 50;
+/// Events of each endpoint or connection the text status shows.
+const LATEST_EVENTS: usize = 20;
 const MAX_LOG_LIMIT: u32 = 1_000;
 
 /// The local server, when one runs for this runtime. Never starts one, and
@@ -39,6 +41,10 @@ struct HostView {
     live: Vec<LiveConnection>,
     /// Why the devices could not be read (for example, another runtime hosts).
     devices_note: Option<String>,
+    /// What the hosting endpoint recorded; empty without a server.
+    observation: Observation,
+    /// How each live connection was made.
+    live_observations: Vec<LiveObservation>,
 }
 
 async fn host_view(paths: &bmux_config::ConfigPaths) -> Result<HostView> {
@@ -46,12 +52,16 @@ async fn host_view(paths: &bmux_config::ConfigPaths) -> Result<HostView> {
         let status = hosting_state::client::status(&mut client).await?;
         let devices = hosting_admin_state::client::list_devices(&mut client).await?;
         let live = hosting_admin_state::client::live_connections(&mut client).await?;
+        let observation = hosting_observe::client::endpoint(&mut client).await?;
+        let live_observations = hosting_observe::client::live_connections(&mut client).await?;
         return Ok(HostView {
             server_running: true,
             status,
             devices,
             live,
             devices_note: None,
+            observation,
+            live_observations,
         });
     }
     let settings = crate::connector::remote_settings(paths)?;
@@ -86,6 +96,8 @@ async fn host_view(paths: &bmux_config::ConfigPaths) -> Result<HostView> {
         devices,
         live: Vec::new(),
         devices_note,
+        observation: crate::observe::empty(),
+        live_observations: Vec::new(),
     })
 }
 
@@ -164,6 +176,7 @@ fn status_json(host: &HostView, client: &ClientView) -> Value {
             "relay_connected": status.relay_connected,
             "relay_latency_ms": status.relay_latency_ms,
             "warning": status.warning,
+            "observation": crate::observe::to_json(&host.observation),
             "devices": host.devices.iter().map(device_json).collect::<Vec<_>>(),
             "devices_unavailable": host.devices_note,
             "live_connections": host.live.iter().map(|live| json!({
@@ -178,6 +191,12 @@ fn status_json(host: &HostView, client: &ClientView) -> Value {
                     "rtt_ms": path.rtt_ms,
                     "selected": path.selected,
                 })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "live_observations": host.live_observations.iter().map(|live| json!({
+                "device_key": live.device_key,
+                "name": live.name,
+                "connected_secs": live.connected_secs,
+                "observation": crate::observe::to_json(&live.observation),
             })).collect::<Vec<_>>(),
         },
         "client": {
@@ -223,6 +242,23 @@ fn print_live(live: &[LiveConnection]) {
     }
 }
 
+/// How each live connection was made.
+fn print_live_observations(live: &[LiveObservation]) {
+    for connection in live {
+        crate::observe::print(
+            &format!(
+                "How {} ({}) connected, {}s ago",
+                connection.name,
+                short(&connection.device_key),
+                connection.connected_secs
+            ),
+            "",
+            &connection.observation,
+            Some(LATEST_EVENTS),
+        );
+    }
+}
+
 fn print_status(host: &HostView, client: &ClientView) {
     let status = &host.status;
     if !host.server_running {
@@ -265,6 +301,12 @@ fn print_status(host: &HostView, client: &ClientView) {
     if let Some(warning) = &status.warning {
         println!("Warning: {warning}");
     }
+    crate::observe::print(
+        "Hosting endpoint",
+        "",
+        &host.observation,
+        Some(LATEST_EVENTS),
+    );
     println!();
     if let Some(note) = &host.devices_note {
         println!("Paired devices unavailable: {note}");
@@ -279,6 +321,7 @@ fn print_status(host: &HostView, client: &ClientView) {
     if host.server_running {
         println!();
         print_live(&host.live);
+        print_live_observations(&host.live_observations);
     }
     println!();
     match &client.device_key {

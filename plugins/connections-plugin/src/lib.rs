@@ -26,6 +26,7 @@ mod connector;
 mod forward;
 mod host;
 mod invoke;
+mod observe;
 pub mod paired_hosts;
 mod peer_trust;
 mod roles;
@@ -41,8 +42,9 @@ use bmux_remote_transport::{audit, identity, known_hosts, link, pairing, storage
 pub use cli::kiosk::KioskAttachPort;
 
 use bmux_connections_plugin_api::{
-    connections_commands, forward_tunnels, hosting_admin_state, hosting_commands, hosting_state,
-    pairing_client_commands, peer_trust_commands, peer_trust_state, saved_hosts_state, share_links,
+    connections_commands, forward_tunnels, hosting_admin_state, hosting_commands, hosting_observe,
+    hosting_state, pairing_client_commands, peer_trust_commands, peer_trust_state,
+    saved_hosts_state, share_links,
 };
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
@@ -198,6 +200,7 @@ impl Plugin for ConnectionsInstance {
             .provide::<dyn saved_hosts_state::v1::SavedHostsState>()
             .provide::<dyn hosting_commands::v1::HostingCommands>()
             .provide::<dyn hosting_admin_state::v1::HostingAdminState>()
+            .provide::<dyn hosting_observe::v1::HostingObserve>()
             .provide::<dyn hosting_state::v1::HostingState>()
             .provide::<dyn pairing_client_commands::v1::PairingClientCommands>()
             .provide::<dyn peer_trust_commands::v1::PeerTrustCommands>()

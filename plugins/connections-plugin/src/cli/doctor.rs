@@ -3,8 +3,12 @@
 //! delegate, hello, a typed round trip, the settled path, round-trip latency), timing
 //! each, and name the first failure:
 //! unknown host, host offline, device revoked or not paired, host key
-//! changed, relay unreachable, or incompatible version. Runs without a
-//! local server and never changes the saved host.
+//! changed, relay unreachable, or incompatible version. Then what the
+//! endpoint and the connection recorded on the way (relays connecting or
+//! refusing, each dial attempt and its outcome, paths opening and the
+//! connection going direct) and what the transport knows beyond that, so a
+//! slow or relayed connection can be explained. Runs without a local server
+//! and never changes the saved host.
 use super::{CLIENT_PROFILE, flag, option, positional};
 use crate::config::RelayPolicy;
 use crate::identity::DeviceKey;
@@ -17,6 +21,7 @@ use crate::transport::{
 };
 use bmux_client::{BmuxClient, ClientError};
 use bmux_connections_plugin_api::hosting_state;
+use bmux_connections_plugin_api::hosting_types::Observation;
 use bmux_error::Result;
 use bmux_plugin_sdk::NativeCommandContext;
 use serde_json::{Value, json};
@@ -77,6 +82,10 @@ struct Report {
     /// Median of the timed typed round trips.
     round_trip: Option<Duration>,
     failure: Option<(Failure, String)>,
+    /// What this device's endpoint recorded, kept even when the dial failed.
+    endpoint: Option<Observation>,
+    /// What the connection recorded, once there was one.
+    connection: Option<Observation>,
 }
 
 impl Report {
@@ -132,6 +141,8 @@ pub async fn run(context: &NativeCommandContext) -> Result<i32> {
         paths: Vec::new(),
         round_trip: None,
         failure: None,
+        endpoint: None,
+        connection: None,
     };
     let _ = diagnose(&paths, timeout, &mut report).await;
     if flag(args, "--json") {
@@ -169,6 +180,8 @@ fn report_json(report: &Report) -> Value {
             "ms": millis(step.elapsed),
             "detail": step.detail,
         })).collect::<Vec<_>>(),
+        "endpoint": report.endpoint.as_ref().map(crate::observe::to_json),
+        "connection": report.connection.as_ref().map(crate::observe::to_json),
     })
 }
 
@@ -196,6 +209,14 @@ fn print_report(report: &Report) {
                 .map_or_else(String::new, |rt| format!(", round trip {}ms", millis(rt)))
         ),
         Some((failure, message)) => println!("Problem ({}): {message}", failure.code()),
+    }
+    for (title, observation) in [
+        ("This device's endpoint", &report.endpoint),
+        ("The connection", &report.connection),
+    ] {
+        if let Some(observation) = observation {
+            crate::observe::print(title, "", observation, None);
+        }
     }
 }
 
@@ -253,9 +274,22 @@ async fn diagnose(
 ) -> std::result::Result<(), Stop> {
     let resolved = resolve(paths, report)?;
     let endpoint = bind(&resolved, report).await?;
-    let relay_ok = relay(&resolved.transport, &endpoint, timeout, report).await;
-    let connection = handshake(&resolved, &endpoint, relay_ok, timeout, report).await?;
-    let result = admit_and_call(&resolved, &connection, timeout, report).await;
+    let result = connect_and_call(&resolved, &endpoint, timeout, report).await;
+    report.endpoint = Some(crate::observe::typed(&endpoint.observation()));
+    result
+}
+
+/// The steps over `endpoint`: relay, handshake, then the calls.
+async fn connect_and_call(
+    resolved: &Resolved,
+    endpoint: &bmux_plugin_sdk::rt::quic::Endpoint,
+    timeout: Duration,
+    report: &mut Report,
+) -> std::result::Result<(), Stop> {
+    let relay_ok = relay(&resolved.transport, endpoint, timeout, report).await;
+    let connection = handshake(resolved, endpoint, relay_ok, timeout, report).await?;
+    let result = admit_and_call(resolved, &connection, timeout, report).await;
+    report.connection = Some(crate::observe::typed(&connection.observation()));
     connection.close(close::DONE, b"doctor done");
     result
 }

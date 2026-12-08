@@ -119,6 +119,37 @@ interface hosting-types {
         selected: bool,
     }
 
+    // One event an endpoint or connection recorded: a relay connecting or
+    // refusing, a dial or incoming connection and its outcome, a path
+    // opening or being selected (relayed to direct is a hole punch).
+    record observed-event {
+        // Numbered without gaps: a jump shows events no longer held.
+        seq: u64,
+        // Since the endpoint or connection started.
+        uptime_ms: u64,
+        // `dial_started`, `relay_refused`, `path_selected`, ...
+        kind: string,
+        // Its particulars: a JSON object, as the transport records them.
+        fields_json: string,
+    }
+
+    // What the transport knows beyond events (relay map, refused relays,
+    // the network report, a connection's handshake time), by name.
+    record observed-detail {
+        name: string,
+        // As people read it.
+        value: string,
+        // Lossless, as JSON.
+        json: string,
+    }
+
+    // What an endpoint or connection did lately, oldest event first, and
+    // what its transport knows beyond that.
+    record observation {
+        events: list<observed-event>,
+        details: list<observed-detail>,
+    }
+
     record live-connection {
         device_key: string,
         name: string,
@@ -128,6 +159,14 @@ interface hosting-types {
         connected_secs: u64,
         // Every open path, the selected one first.
         paths: list<connection-path>,
+    }
+
+    // How a live connection reached this host and its paths since.
+    record live-observation {
+        device_key: string,
+        name: string,
+        connected_secs: u64,
+        observation: observation,
     }
 
     record hosting-status {
@@ -215,6 +254,17 @@ interface hosting-admin-state {
     query live-connections() -> list<hosting-types.live-connection>;
     // The newest `limit` audit events, oldest first.
     query audit-log(limit: u32) -> list<hosting-types.audit-event>;
+}
+
+// How hosting connections are made: what the transport recorded and knows
+// about the hosting endpoint and each live connection.
+@capability(CONNECTIONS_HOSTING)
+@access(owner-local)
+interface hosting-observe {
+    // The hosting endpoint's (relays, incoming connections accepted or
+    // refused); empty when not hosting.
+    query endpoint() -> hosting-types.observation;
+    query live-connections() -> list<hosting-types.live-observation>;
 }
 
 @capability(CONNECTIONS_READ)
@@ -417,6 +467,7 @@ world connections {
     provide saved-hosts-state;
     provide hosting-commands;
     provide hosting-admin-state;
+    provide hosting-observe;
     provide hosting-state;
     provide pairing-client-commands;
     provide peer-trust-commands;

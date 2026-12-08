@@ -8,7 +8,7 @@ use crate::trust::{Device, DeviceState, Role};
 use bmux_connections_plugin_api::hosting_types::{self as api, DeviceRole, PairingEventKind};
 use bmux_connections_plugin_api::{
     connection_types, connections_commands, forward_tunnels, hosting_admin_state, hosting_commands,
-    hosting_state, pairing_client_commands, peer_trust_commands, peer_trust_state,
+    hosting_observe, hosting_state, pairing_client_commands, peer_trust_commands, peer_trust_state,
     peer_trust_types, saved_host_types, saved_hosts_state, share_links,
 };
 use bmux_plugin_sdk::author::{self, Call};
@@ -220,6 +220,28 @@ impl hosting_state::v1::HostingState for ConnectionsInstance {
     async fn status(&self, _cx: &Call) -> author::Result<api::HostingStatus> {
         let host = self.hosting()?;
         Ok(status(&host))
+    }
+}
+
+impl hosting_observe::v1::HostingObserve for ConnectionsInstance {
+    async fn endpoint(&self, cx: &Call) -> author::Result<api::Observation> {
+        require_local(cx).await?;
+        Ok(crate::observe::typed(&self.hosting()?.observation()))
+    }
+
+    async fn live_connections(&self, cx: &Call) -> author::Result<Vec<api::LiveObservation>> {
+        require_local(cx).await?;
+        Ok(self
+            .hosting()?
+            .live_connections()
+            .into_iter()
+            .map(|live| api::LiveObservation {
+                device_key: live.device_key,
+                name: live.device_name,
+                connected_secs: live.connected_secs,
+                observation: crate::observe::typed(&live.observation),
+            })
+            .collect())
     }
 }
 
