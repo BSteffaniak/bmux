@@ -1,0 +1,26 @@
+<!doctype html><html><head><title>Cell layout</title><style>
+body { margin: 0; }
+h1 { font-size: 40px; margin: 0 0 16px 0; }
+.row { display: flex; flex-direction: row; gap: 8px; }
+.card { flex: 1; border: 1px solid #888; padding: 0 8px; }
+.col { display: flex; flex-direction: column; }
+.grid { display: grid; grid-template-columns: 1fr 2fr; gap: 0 8px; border: 1px solid; margin-top: 16px; }
+table { border-collapse: collapse; margin-top: 16px; }
+td, th { border: 1px solid; padding: 0 8px; }
+.nest { border: 1px solid; padding: 0 8px; margin-top: 16px; }
+.nest .nest { margin: 0; }
+.round { border: 1px solid; border-radius: 6px; margin-top: 16px; padding: 0 8px; }
+</style></head><body>
+<h1>Cell Layout <em>big heading</em></h1>
+<div class="row">
+  <div class="card"><b>Flex A</b> The quick brown fox jumps over the lazy dog repeatedly.</div>
+  <div class="card col"><span>Flex B 中文字符测试</span><span>emoji 👨‍👩‍👧 🇺🇸 👍🏽 ❤️ ok</span></div>
+  <div class="card">Flex C café naïve e&#x301; combining</div>
+</div>
+<div class="grid"><div>Grid left</div><div>Grid right with a long line of wrapping text that should wrap within 2fr: 日本語のテキストも折り返します。</div></div>
+<table><tr><th>Key</th><th>Value</th></tr><tr><td>alpha</td><td>first value</td></tr><tr><td>βeta</td><td>第二の値</td></tr></table>
+<div class="nest">outer<div class="nest">inner block<div class="nest">innermost</div></div></div>
+<div class="round">rounded corners</div>
+<ul><li>list item one</li><li>list item two</li></ul>
+<ol><li>first</li><li>second</li></ol>
+</body></html>

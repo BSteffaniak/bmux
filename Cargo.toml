@@ -65,6 +65,7 @@ members = [
     "packages/markdown",
     "packages/html",
     "packages/html/models",
+    "packages/html-view",
     "packages/syntax-render",
     "packages/mermaid-render",
     "packages/presenter",
@@ -323,6 +324,7 @@ bmux_example_watcher_plugin = { version = "0.0.1-alpha.4", default-features = fa
 bmux_fonts = { version = "0.0.1-alpha.4", default-features = false, path = "packages/fonts" }
 bmux_html = { version = "0.0.1-alpha.4", default-features = false, path = "packages/html" }
 bmux_html_models = { version = "0.0.1-alpha.4", default-features = false, path = "packages/html/models" }
+bmux_html_view = { version = "0.0.1-alpha.4", default-features = false, path = "packages/html-view" }
 bmux_image = { version = "0.0.1-alpha.4", default-features = false, path = "packages/image" }
 bmux_ipc = { version = "0.0.1-alpha.4", default-features = false, path = "packages/ipc" }
 bmux_keybind = { version = "0.0.1-alpha.4", default-features = false, path = "packages/keybind" }

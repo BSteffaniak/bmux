@@ -1,0 +1,35 @@
+[package]
+authors     = { workspace = true }
+categories  = ["command-line-interface", "rendering"]
+description = "Paints bmux_html layout snapshots into BMUX terminal UI frames"
+edition     = { workspace = true }
+keywords    = ["bmux", "html", "terminal", "tui"]
+license     = { workspace = true }
+name        = "bmux_html_view"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_cell_geometry = { workspace = true }
+bmux_html_models   = { workspace = true }
+bmux_tui           = { workspace = true }
+
+[dev-dependencies]
+# Consumer tests run against the simulator; golden tests and the example use Blitz.
+bmux_html = { workspace = true, features = ["blitz", "resvg", "simulator"] }
+bmux_tui  = { workspace = true }
+insta     = { workspace = true }
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_cell_geometry/fail-on-warnings",
+    "bmux_html_models/fail-on-warnings",
+    "bmux_tui/fail-on-warnings",
+]
+
+# Never part of a simulation run.
+[package.metadata.switchy.simulation]
+reason = "Terminal page rendering for hosts; never inside a run."
+runs   = false
