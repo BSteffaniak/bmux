@@ -3276,7 +3276,12 @@ impl LoadedExecution {
             }
         }
         if let ExecutionBackend::Dynamic { artifact, handle } = &self.backend {
-            status(unsafe { (artifact.descriptor.cancel)(*handle, id) })?;
+            // The guest forgets a call once acknowledged; one acknowledged on
+            // another thread since it was listed is already settled.
+            match unsafe { (artifact.descriptor.cancel)(*handle, id) } {
+                abi::NOT_FOUND => {}
+                code => status(code)?,
+            }
         }
         // Cooperative authors may only check the flag when polled: cancellation
         // is host-side progress, so re-poll the operation through its observer.
