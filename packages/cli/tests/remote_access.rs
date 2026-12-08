@@ -499,6 +499,226 @@ fn gate5_relay_only_pairs_attaches_and_types() {
 }
 
 // ---------------------------------------------------------------------------------------
+// Gate 13: links, one connection over every route, and peers without them.
+// ---------------------------------------------------------------------------------------
+
+/// The host's `remote status --json`.
+fn host_status(host: &Host) -> serde_json::Value {
+    let output = host.run(&["remote", "status", "--json"]);
+    support::assert_success(&output, "host status --json");
+    json_of(&output, "host status")
+}
+
+/// The host's live links, each with its `switchy_connect` report under `link`.
+fn live_links(host: &Host) -> Vec<serde_json::Value> {
+    host_status(host)["host"]["live_links"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Wait (at most [`STEP`]) for the host's only live link to satisfy `ready`; returns its
+/// report.
+fn wait_link(
+    host: &Host,
+    what: &str,
+    ready: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let deadline = Instant::now() + STEP;
+    loop {
+        let links = live_links(host);
+        if let [only] = links.as_slice()
+            && ready(&only["link"])
+        {
+            return only["link"].clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hung waiting for {what}: {links:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The backend of a link report's current route.
+fn current_backend(link: &serde_json::Value) -> Option<String> {
+    link["routes"]
+        .as_array()?
+        .iter()
+        .find(|route| route["route"]["current"] == true)
+        .and_then(|route| route["route"]["backend"].as_str())
+        .map(str::to_owned)
+}
+
+/// Host and client homed on two relays each (custom relays with a standby): the link has a
+/// route through each. The relay under the current route goes away mid-session; the link
+/// moves to the other route and the attach's session stream resumes on it, so input typed
+/// across the failure arrives exactly once and the viewer never drops its connection.
+#[test]
+fn gate13_a_session_survives_the_route_under_its_link_failing() {
+    let mut relays = [Some(LocalRelay::start()), Some(LocalRelay::start())];
+    let urls: Vec<String> = relays
+        .iter()
+        .map(|relay| relay.as_ref().expect("relay").url().to_owned())
+        .collect();
+    let homed = |base: RemoteSettings| RemoteSettings {
+        relay_urls: Some(vec![urls[0].clone()]),
+        standby_relay_urls: vec![urls[1].clone()],
+        ..base
+    };
+    // IPv4-only host and IPv6-only client: only the relays join them.
+    let host = Host::start(
+        "linkfail-h",
+        homed(RemoteSettings::loopback_host(reserve_udp_port())),
+    );
+    host.new_session("work");
+    let mut owner = host.attach("work");
+    let client = Client::new(
+        "linkfail-c",
+        &homed(RemoteSettings {
+            bind_addr: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))),
+            ..RemoteSettings::default()
+        }),
+    );
+    pair_only(&host, &client, ALIAS, DEVICE, Role::Full);
+    let mut viewer = client.connect(ALIAS, "work");
+    let before = marker("before-failover");
+    viewer.type_marker(&before);
+    owner.wait_text(&before, STEP);
+    viewer.wait_text(&before, STEP);
+
+    // One route through each relay, one of them current.
+    let link = wait_link(&host, "a route through each relay", |link| {
+        link["routes"]
+            .as_array()
+            .is_some_and(|routes| routes.len() == 2)
+            && current_backend(link).is_some()
+    });
+    let failing = current_backend(&link).expect("a current route");
+    let (gone, kept) = if failing == "custom" {
+        (0, "standby")
+    } else {
+        (1, "custom")
+    };
+    drop(relays[gone].take());
+
+    // Typed while the route is failing: arrives once the stream resumes on the other one.
+    let across = marker("across-failover");
+    viewer.type_marker(&across);
+    owner.wait_text(&across, STEP);
+    let moved = wait_link(&host, "the link to move to the surviving route", |link| {
+        current_backend(link).as_deref() == Some(kept)
+    });
+    assert!(
+        moved["switches"]
+            .as_object()
+            .is_some_and(|switches| !switches.is_empty()),
+        "the host recorded no switch: {moved}"
+    );
+    let after = marker("after-failover");
+    viewer.type_marker(&after);
+    owner.wait_text(&after, STEP);
+    viewer.wait_text(&after, STEP);
+    // Typed once (the shell echoes it in octal), so printed once: never replayed.
+    assert_eq!(
+        owner.text().matches(across.as_str()).count(),
+        1,
+        "input lost or repeated across the failover: {}",
+        owner.text()
+    );
+    assert!(
+        !viewer.raw_contains(b"connection lost"),
+        "the viewer dropped its connection instead of resuming"
+    );
+    assert!(!viewer.has_exited());
+    let text = host.ok(&["remote", "status"], "host status text");
+    assert!(
+        text.contains("Link from") && text.contains(DEVICE),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("{kept}:")) && text.contains("[current]"),
+        "{text}"
+    );
+    drop(relays);
+}
+
+/// Peers without links: a client reaches a host that refuses links on the plain ALPN, and a
+/// client without links reaches a host that serves them on the plain ALPN; two hosts with
+/// links talk over a link.
+#[test]
+fn gate13_links_fall_back_for_peers_without_them() {
+    // A new client and an old host.
+    let old_host = Host::start(
+        "nolink-h",
+        RemoteSettings {
+            links: Some(false),
+            ..RemoteSettings::loopback_host(reserve_udp_port())
+        },
+    );
+    old_host.new_session("work");
+    let mut old_owner = old_host.attach("work");
+    let client = Client::new("link-c", &RemoteSettings::default());
+    pair_only(&old_host, &client, ALIAS, DEVICE, Role::Full);
+    let mut viewer = client.connect(ALIAS, "work");
+    let typed = marker("to-old-host");
+    viewer.type_marker(&typed);
+    old_owner.wait_text(&typed, STEP);
+    let status = host_status(&old_host);
+    assert_eq!(
+        status["host"]["live_connections"].as_array().map(Vec::len),
+        Some(1),
+        "{status}"
+    );
+    assert_eq!(
+        status["host"]["live_links"],
+        serde_json::json!([]),
+        "{status}"
+    );
+    assert!(status["host"]["links"].is_null(), "{status}");
+
+    // An old client and a new host.
+    let host = Host::start("link-h", RemoteSettings::loopback_host(reserve_udp_port()));
+    host.new_session("work");
+    let mut owner = host.attach("work");
+    let old_client = Client::new(
+        "nolink-c",
+        &RemoteSettings {
+            links: Some(false),
+            ..RemoteSettings::default()
+        },
+    );
+    pair_only(&host, &old_client, ALIAS, DEVICE, Role::Full);
+    let mut old_viewer = old_client.connect(ALIAS, "work");
+    let typed = marker("from-old-client");
+    old_viewer.type_marker(&typed);
+    owner.wait_text(&typed, STEP);
+    let status = host_status(&host);
+    assert_eq!(
+        status["host"]["live_connections"].as_array().map(Vec::len),
+        Some(1),
+        "{status}"
+    );
+    assert_eq!(
+        status["host"]["live_links"],
+        serde_json::json!([]),
+        "{status}"
+    );
+
+    // A new client and the new host: a link.
+    pair_only(&host, &client, "linked", "phone", Role::Full);
+    let mut linked = client.connect("linked", "work");
+    let typed = marker("over-a-link");
+    linked.type_marker(&typed);
+    owner.wait_text(&typed, STEP);
+    let link = wait_link(&host, "the new client's link", |link| {
+        current_backend(link).as_deref() == Some("direct")
+    });
+    assert_eq!(link["dialer"], false, "{link}");
+    assert!(host_status(&host)["host"]["links"]["backends"].is_array());
+}
+
+// ---------------------------------------------------------------------------------------
 // Gate 6: pre-auth surface.
 // ---------------------------------------------------------------------------------------
 
@@ -1645,10 +1865,17 @@ fn operations_doctor_times_each_step_and_names_offline_revoked_and_changed_hosts
             "hello",
             "round-trip",
             "path",
-            "latency"
+            "latency",
+            "link"
         ],
         "{report}"
     );
+    // The link step: this device's link to the host, one route per home (one here,
+    // relays disabled), and its homes' endpoints.
+    let routes = report["link"]["routes"].as_array().expect("link routes");
+    assert_eq!(routes.len(), 1, "{report}");
+    assert_eq!(routes[0]["route"]["current"], true, "{report}");
+    assert_eq!(report["links"]["backends"][0]["name"], "direct", "{report}");
     assert!(
         report["steps"]
             .as_array()
@@ -1690,6 +1917,10 @@ fn operations_doctor_times_each_step_and_names_offline_revoked_and_changed_hosts
     assert!(text.contains("This device's endpoint:"), "{text}");
     assert!(text.contains(" dial_succeeded attempt="), "{text}");
     assert!(text.contains("The connection:"), "{text}");
+    assert!(
+        text.contains("The link:") && text.contains("[current]"),
+        "{text}"
+    );
     // Informational log records stay in the log file, off the command's output.
     assert!(!text.contains("logging.initialized"), "{text}");
 

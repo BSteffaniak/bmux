@@ -166,6 +166,11 @@ pub struct RemoteSettings {
     pub external_addrs: Vec<SocketAddr>,
     /// Custom relay URLs; `None` disables relays entirely (never public infrastructure).
     pub relay_urls: Option<Vec<String>>,
+    /// `remote.relay.standby`: relays a second endpoint is homed on (custom relays only).
+    pub standby_relay_urls: Vec<String>,
+    /// `remote.links = false` when `Some(false)`: this side dials and serves only the plain
+    /// ALPNs, as bmux did before links (an old peer).
+    pub links: Option<bool>,
 }
 
 impl RemoteSettings {
@@ -190,12 +195,23 @@ impl RemoteSettings {
                 .collect();
             let _ = writeln!(text, "external_addrs = [{}]", addrs.join(", "));
         }
+        if let Some(links) = self.links {
+            let _ = writeln!(text, "links = {links}");
+        }
         text.push_str("\n[plugins.settings.\"bmux.connections\".remote.relay]\n");
         match &self.relay_urls {
             None => text.push_str("mode = \"disabled\"\n"),
             Some(urls) => {
-                let urls: Vec<String> = urls.iter().map(|url| format!("\"{url}\"")).collect();
-                let _ = writeln!(text, "mode = \"custom\"\nurls = [{}]", urls.join(", "));
+                let quote = |urls: &[String]| -> String {
+                    urls.iter()
+                        .map(|url| format!("\"{url}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let _ = writeln!(text, "mode = \"custom\"\nurls = [{}]", quote(urls));
+                if !self.standby_relay_urls.is_empty() {
+                    let _ = writeln!(text, "standby = [{}]", quote(&self.standby_relay_urls));
+                }
             }
         }
         text
