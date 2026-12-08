@@ -248,6 +248,10 @@ pub(crate) enum OpenRequest {
     QuicStopped {
         stream: u64,
     },
+    /// An endpoint's or connection's observer history and details.
+    QuicObserve {
+        object: u64,
+    },
     Signal {
         kind: super::signal::SignalKind,
     },
@@ -276,7 +280,8 @@ impl OpenRequest {
             | Self::QuicClosed { .. }
             | Self::QuicReset { .. }
             | Self::QuicStop { .. }
-            | Self::QuicStopped { .. } => HostIo::Quic,
+            | Self::QuicStopped { .. }
+            | Self::QuicObserve { .. } => HostIo::Quic,
             Self::Signal { .. } => HostIo::Signal,
         }
     }

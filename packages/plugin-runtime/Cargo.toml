@@ -52,7 +52,7 @@ switchy_async = { workspace = true, features = ["native"] }
 
 # Iroh runs only in images that drive endpoints: never inside a dynamic plugin.
 [target.'cfg(not(bmux_plugin_dylib))'.dependencies]
-switchy_p2p = { workspace = true, optional = true, features = ["iroh"] }
+switchy_p2p = { workspace = true, optional = true, features = ["iroh", "serde"] }
 
 [target.'cfg(windows)'.dependencies]
 switchy_async = { workspace = true, features = ["test-util", "tokio"] }

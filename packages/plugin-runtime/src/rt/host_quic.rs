@@ -7,8 +7,8 @@
 //! `open` enters. An endpoint's secret key lives only inside its iroh
 //! endpoint, which drops it when the object is closed.
 use super::super::quic_local::{
-    LocalEndpoint, accept, bind, check, checked_code, close_reason, connect, incoming_addr, paths,
-    relay_info, set_alpns, stopped_outcome, wire_addr,
+    LocalEndpoint, accept, bind, check, checked_code, close_reason, connect, incoming_addr,
+    observation, paths, relay_info, set_alpns, stopped_outcome, wire_addr,
 };
 use super::super::quic_wire::{IncomingAddr, QuicInfo};
 use super::{Object, OpenRequest, Opening, PlugRtHost, State, Stream, lock, settled};
@@ -304,6 +304,21 @@ impl PlugRtHost {
                 Step::Opening(Box::pin(async move {
                     Ok(settled(&stopped_outcome(stopped.await)))
                 }))
+            }
+            OpenRequest::QuicObserve { object } => {
+                let observed = self.with_quic(scope, object, |object| match object {
+                    QuicObject::Endpoint(endpoint) => {
+                        Ok(observation(&endpoint.observer(), endpoint.details()))
+                    }
+                    QuicObject::Connection(connection) => {
+                        Ok(observation(&connection.observer(), connection.details()))
+                    }
+                    _ => Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "not an endpoint or connection",
+                    )),
+                })?;
+                quic(settled(&observed))
             }
             other_request => {
                 return Err(io::Error::new(

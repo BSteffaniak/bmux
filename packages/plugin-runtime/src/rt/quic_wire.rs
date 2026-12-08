@@ -13,7 +13,12 @@
 // feature); the open requests are part of every build's boundary.
 #![cfg_attr(not(feature = "quic"), allow(dead_code))]
 use serde::{Deserialize, Serialize};
-use std::{fmt, net::SocketAddr, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    net::SocketAddr,
+    time::{Duration, SystemTime},
+};
 
 /// The TLS alert `no_application_protocol`, as QUIC reports it in a
 /// connection close (crypto errors are `0x100 | alert`).
@@ -232,6 +237,94 @@ pub struct RelayInfo {
     pub latencies: Vec<(String, Duration)>,
     /// The relay the network report prefers.
     pub preferred: Option<String>,
+}
+
+/// What an endpoint or connection did lately and what its backend knows
+/// beyond the contract: `switchy_p2p`'s observer history and details.
+///
+/// An endpoint's events are relays connecting, refusing and falling back,
+/// home relay changes, every dial and incoming connection with its outcome
+/// and timing; a connection's are its paths opening, closing and being
+/// selected (relayed to direct is a hole punch). The history is bounded:
+/// the oldest events go first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Observation {
+    /// The latest events, oldest first.
+    pub events: Vec<ObservedEvent>,
+    /// What the backend knows beyond events, by name (for iroh: relay mode,
+    /// relay map, refused relays, the network report, a connection's
+    /// handshake time and congestion state).
+    pub details: BTreeMap<String, Detail>,
+}
+
+/// One event an endpoint or connection recorded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservedEvent {
+    /// Its number; numbers have no gaps, so a jump shows events the history
+    /// no longer holds.
+    pub seq: u64,
+    /// When it happened, by the wall clock.
+    pub at: SystemTime,
+    /// When it happened, since the endpoint or connection started.
+    pub uptime: Duration,
+    /// What happened, in `snake_case` (`dial_started`, `relay_refused`,
+    /// `path_selected`, ...).
+    pub kind: String,
+    /// Its particulars, by name, as `switchy_p2p` serializes them.
+    pub fields: serde_json::Map<String, serde_json::Value>,
+}
+
+/// One value in [`Observation::details`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Detail {
+    Text(String),
+    Flag(bool),
+    Count(u64),
+    Number(i64),
+    /// A size in bytes.
+    Bytes(u64),
+    /// A rate in bytes per second.
+    Rate(u64),
+    Duration(Duration),
+    Addr(SocketAddr),
+    List(Vec<Self>),
+    Map(BTreeMap<String, Self>),
+}
+
+impl fmt::Display for Detail {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(text) => formatter.write_str(text),
+            Self::Flag(flag) => write!(formatter, "{flag}"),
+            Self::Count(count) => write!(formatter, "{count}"),
+            Self::Number(number) => write!(formatter, "{number}"),
+            Self::Bytes(bytes) => write!(formatter, "{bytes} B"),
+            Self::Rate(rate) => write!(formatter, "{rate} B/s"),
+            Self::Duration(duration) => write!(formatter, "{duration:?}"),
+            Self::Addr(addr) => write!(formatter, "{addr}"),
+            Self::List(items) => {
+                formatter.write_str("[")?;
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        formatter.write_str(", ")?;
+                    }
+                    write!(formatter, "{item}")?;
+                }
+                formatter.write_str("]")
+            }
+            Self::Map(entries) => {
+                formatter.write_str("{")?;
+                for (index, (name, value)) in entries.iter().enumerate() {
+                    if index > 0 {
+                        formatter.write_str(", ")?;
+                    }
+                    write!(formatter, "{name}: {value}")?;
+                }
+                formatter.write_str("}")
+            }
+        }
+    }
 }
 
 /// What `io_info` reports about a QUIC object.

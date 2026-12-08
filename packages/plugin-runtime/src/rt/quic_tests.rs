@@ -1,13 +1,13 @@
 //! QUIC through the bundled facade and through the exact dynamic boundary
 //! (`PlugRtV1` host table + plugin-side handles) in process: connect and
 //! accept, streams, close codes and reasons, reset, stopped, refusal before
-//! the handshake, waiting for online, grants and teardown.
+//! the handshake, waiting for online, observations, grants and teardown.
 use super::guest::Client;
 use super::host::PlugRtHost;
 use super::io::{HostIo, HostIoSet};
 use super::quic::{
-    CloseReason, ConnectStage, Endpoint, EndpointAddr, EndpointConfig, IncomingAddr, RelayMode,
-    SecretKey, TransportLimits,
+    CloseReason, ConnectStage, Connection, Endpoint, EndpointAddr, EndpointConfig, IncomingAddr,
+    Observation, RelayMode, SecretKey, TransportLimits,
 };
 use crate::background::BackgroundTasks;
 use std::{io, time::Duration};
@@ -107,6 +107,7 @@ async fn contract(server: Endpoint, client: Endpoint) {
     let (accepted, rest) = within(accepting).await.unwrap();
     assert_eq!(rest, large);
     assert_eq!(accepted.remote_id(), client.id());
+    observed(&server, &client, &connection);
 
     // Reset: the reader learns the stream was abandoned.
     let (mut send, _recv) = within(connection.open_bi()).await.unwrap();
@@ -225,6 +226,46 @@ async fn contract(server: Endpoint, client: Endpoint) {
     // A closed endpoint has nothing to accept: replacing its ALPNs is not
     // an error.
     server.set_alpns(vec![ALPN.to_vec()]).unwrap();
+}
+
+/// The endpoints' and the connection's observations cross the boundary:
+/// the dial and its acceptance with their outcomes, and backend details.
+fn observed(server: &Endpoint, client: &Endpoint, connection: &Connection) {
+    let kinds = |observation: &Observation| {
+        observation
+            .events
+            .iter()
+            .map(|event| event.kind.clone())
+            .collect::<Vec<_>>()
+    };
+    let dialed = client.observation();
+    let started = dialed
+        .events
+        .iter()
+        .find(|event| event.kind == "dial_started")
+        .unwrap_or_else(|| panic!("no dial_started in {:?}", kinds(&dialed)));
+    let succeeded = dialed
+        .events
+        .iter()
+        .find(|event| event.kind == "dial_succeeded")
+        .unwrap_or_else(|| panic!("no dial_succeeded in {:?}", kinds(&dialed)));
+    assert_eq!(started.fields["attempt"], succeeded.fields["attempt"]);
+    assert!(started.seq < succeeded.seq);
+    assert!(
+        dialed.details.contains_key("relay_mode"),
+        "{:?}",
+        dialed.details.keys()
+    );
+    let accepted = server.observation();
+    assert!(
+        kinds(&accepted)
+            .iter()
+            .any(|kind| kind == "incoming_accepted"),
+        "{:?}",
+        kinds(&accepted)
+    );
+    let details = connection.observation().details;
+    assert!(details.contains_key("handshake"), "{:?}", details.keys());
 }
 
 /// A dial with default limits keeps the limits `client` was bound with

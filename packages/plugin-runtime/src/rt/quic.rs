@@ -33,8 +33,8 @@ use std::{
 use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf};
 
 pub use super::quic_wire::{
-    CloseReason, ConnectError, ConnectStage, IncomingAddr, NO_APPLICATION_PROTOCOL, PathInfo,
-    RelayInfo, RelayMode, TransportLimits,
+    CloseReason, ConnectError, ConnectStage, Detail, IncomingAddr, NO_APPLICATION_PROTOCOL,
+    Observation, ObservedEvent, PathInfo, RelayInfo, RelayMode, TransportLimits,
 };
 pub use iroh_base::{EndpointAddr, EndpointId, PublicKey, RelayUrl, SecretKey, Signature};
 
@@ -186,6 +186,14 @@ async fn settle<T: DeserializeOwned>(route: Route, request: &OpenRequest) -> io:
         Outcome::Settled(value) => decode(value),
         Outcome::Object(..) => Err(unexpected()),
     }
+}
+
+/// A host-owned object's observation; empty when the host cannot say.
+fn observe_remote(remote: &Remote) -> Observation {
+    let request = OpenRequest::QuicObserve {
+        object: remote.object.id(),
+    };
+    settle_now(remote.route, &request).unwrap_or_default()
 }
 
 fn adopt(route: Route, id: u64) -> io::Result<RemoteObject> {
@@ -359,6 +367,20 @@ impl Endpoint {
             EndpointInner::Remote(remote, _) => {
                 Self::remote_info(remote).map_or_else(RelayInfo::default, |(.., relay)| relay)
             }
+        }
+    }
+
+    /// What the endpoint did lately (relays, dials, incoming connections)
+    /// and what its backend knows beyond that; empty when the host cannot
+    /// say.
+    #[must_use]
+    pub fn observation(&self) -> Observation {
+        match &self.inner {
+            #[cfg(bmux_quic_local)]
+            EndpointInner::Local(endpoint, _) => {
+                quic_local::observation(&endpoint.observer(), endpoint.details())
+            }
+            EndpointInner::Remote(remote, _) => observe_remote(remote),
         }
     }
 
@@ -688,6 +710,20 @@ impl Connection {
                         message: error.to_string(),
                     })
             }
+        }
+    }
+
+    /// What the connection did lately (paths opening, closing and being
+    /// selected: relayed to direct is a hole punch) and what its backend
+    /// knows beyond that; empty when the host cannot say.
+    #[must_use]
+    pub fn observation(&self) -> Observation {
+        match &self.inner {
+            #[cfg(bmux_quic_local)]
+            ConnectionInner::Local(connection) => {
+                quic_local::observation(&connection.observer(), connection.details())
+            }
+            ConnectionInner::Remote(remote) => observe_remote(remote),
         }
     }
 

@@ -7,8 +7,8 @@
 //! neutral types and plug-rt's wire forms ([`super::quic_wire`]), which keep
 //! their own shapes so the dynamic-plugin boundary does not change.
 use super::quic_wire::{
-    BindConfig, CloseReason, ConnectError, ConnectStage, IncomingAddr, PathInfo, RelayInfo,
-    RelayMode, TransportLimits, WireAddr,
+    BindConfig, CloseReason, ConnectError, ConnectStage, Detail, IncomingAddr, Observation,
+    ObservedEvent, PathInfo, RelayInfo, RelayMode, TransportLimits, WireAddr,
 };
 use std::{io, ops::Deref};
 use switchy_p2p::iroh::{IrohConfig, IrohConnection, IrohEndpoint, IrohIncoming};
@@ -213,6 +213,65 @@ pub(crate) fn paths(connection: &IrohConnection) -> Vec<PathInfo> {
             selected: route.selected,
         })
         .collect()
+}
+
+/// `observer`'s history and `details` in their wire form.
+pub(crate) fn observation<E: Clone + Send + serde::Serialize + 'static>(
+    observer: &switchy_p2p::observe::Observer<E>,
+    details: switchy_p2p::observe::Details,
+) -> Observation {
+    Observation {
+        events: observer.history().into_iter().map(observed_event).collect(),
+        details: details
+            .into_iter()
+            .map(|(name, value)| (name, detail(value)))
+            .collect(),
+    }
+}
+
+/// An event as its name and fields: `switchy_p2p` tags each with `event`.
+fn observed_event<E: serde::Serialize>(
+    observed: switchy_p2p::observe::Observed<E>,
+) -> ObservedEvent {
+    let mut fields = match serde_json::to_value(&observed.event) {
+        Ok(serde_json::Value::Object(fields)) => fields,
+        Ok(value) => serde_json::Map::from_iter([("value".to_owned(), value)]),
+        Err(error) => serde_json::Map::from_iter([("error".to_owned(), error.to_string().into())]),
+    };
+    let kind = match fields.remove("event") {
+        Some(serde_json::Value::String(kind)) => kind,
+        _ => "unknown".to_owned(),
+    };
+    ObservedEvent {
+        seq: observed.seq,
+        at: observed.at,
+        uptime: observed.uptime,
+        kind,
+        fields,
+    }
+}
+
+fn detail(value: switchy_p2p::observe::Detail) -> Detail {
+    use switchy_p2p::observe::Detail as P2p;
+    match value {
+        P2p::Text(text) => Detail::Text(text),
+        P2p::Flag(flag) => Detail::Flag(flag),
+        P2p::Count(count) => Detail::Count(count),
+        P2p::Number(number) => Detail::Number(number),
+        P2p::Bytes(bytes) => Detail::Bytes(bytes),
+        P2p::Rate(rate) => Detail::Rate(rate),
+        P2p::Duration(duration) => Detail::Duration(duration),
+        P2p::Addr(addr) => Detail::Addr(addr),
+        P2p::List(items) => Detail::List(items.into_iter().map(detail).collect()),
+        P2p::Map(entries) => Detail::Map(
+            entries
+                .into_iter()
+                .map(|(name, value)| (name, detail(value)))
+                .collect(),
+        ),
+        // A kind newer than this mapping still shows.
+        other => Detail::Text(format!("{other:?}")),
+    }
 }
 
 pub(crate) fn incoming_addr(incoming: &IrohIncoming) -> IncomingAddr {
