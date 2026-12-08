@@ -2,7 +2,11 @@
 required = ["mdformat"]
 
 [tools.clippier-md.files]
-exclude = ["/packages/markdown/tests/fixtures/**"]
+exclude = [
+    "/packages/markdown/tests/fixtures/**",
+    # Pinned byte for byte by its test; regenerate with BMUX_UPDATE_CLI_PIN=1.
+    "/packages/docs-site/ui/tests/fixtures/**",
+]
 
 [runner.tools]
 clippier_md = { mode = "enabled", capabilities = ["format"], format-extensions = ["md"] }

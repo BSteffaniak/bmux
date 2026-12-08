@@ -6,13 +6,13 @@ Server-backed terminal multiplexer CLI
 
 **Options:**
 
-| Flag            | Description                                                   | Values                                    | Default |
-| --------------- | ------------------------------------------------------------- | ----------------------------------------- | ------- |
-| `--config`      | Merge an additional config file (highest precedence layer)    |                                           |         |
-| `--target`      | Execute command against a configured target (local or remote) |                                           |         |
-| `--runtime`     | Select named runtime instance (default: `default`)            |                                           |         |
-| `-v, --verbose` | Enable verbose logging                                        | `true`, `false`                           |         |
-| `--log-level`   | Set log level for file logging                                | `error`, `warn`, `info`, `debug`, `trace` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--config` | Merge an additional config file (highest precedence layer) |  |  |
+| `--target` | Execute command against a configured target (local or remote) |  |  |
+| `--runtime` | Select named runtime instance (default: `default`) |  |  |
+| `-v, --verbose` | Enable verbose logging | `true`, `false` |  |
+| `--log-level` | Set log level for file logging | `error`, `warn`, `info`, `debug`, `trace` |  |
 
 **Subcommands:**
 
@@ -36,24 +36,24 @@ Attach to a session by name or UUID
 
 **Arguments:**
 
-| Name     | Description          | Required |
-| -------- | -------------------- | -------- |
-| `target` | Session name or UUID | no       |
+| Name | Description | Required |
+|------|-------------|----------|
+| `target` | Session name or UUID | no |
 
 **Options:**
 
-| Flag                  | Description                                                                           | Values          | Default |
-| --------------------- | ------------------------------------------------------------------------------------- | --------------- | ------- |
-| `--web`               | Mirror this terminal view read-only in a browser (assets are prepared lazily)         | `true`, `false` |         |
-| `--web-assets`        | Advanced asset-directory override; also enables browser mirroring                     |                 |         |
-| `--web-host`          | Listener IP (default 127.0.0.1); authentication is opt-in                             |                 |         |
-| `--web-public-host`   | Optional URL-display IP hint (not a request host restriction)                         |                 |         |
-| `--web-allowed-hosts` | Restrict exact HTTP Host authorities, including ports (repeat or comma-separate)      | repeatable      |         |
-| `--web-port`          | Browser port (default 8080); zero selects an ephemeral port                           |                 |         |
-| `--web-auth`          | Browser access: none (default) or token (opt-in)                                      | `none`, `token` |         |
-| `--web-only`          | Attach without terminal input/output; the first browser controls this view's viewport | `true`, `false` |         |
-| `--follow`            | Follow target client UUID and attach to its selected session                          |                 |         |
-| `--global`            | Keep following across target session switches (requires --follow)                     | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--web` | Mirror this terminal view read-only in a browser (assets are prepared lazily) | `true`, `false` |  |
+| `--web-assets` | Advanced asset-directory override; also enables browser mirroring |  |  |
+| `--web-host` | Listener IP (default 127.0.0.1); authentication is opt-in |  |  |
+| `--web-public-host` | Optional URL-display IP hint (not a request host restriction) |  |  |
+| `--web-allowed-hosts` | Restrict exact HTTP Host authorities, including ports (repeat or comma-separate) | repeatable |  |
+| `--web-port` | Browser port (default 8080); zero selects an ephemeral port |  |  |
+| `--web-auth` | Browser access: none (default) or token (opt-in) | `none`, `token` |  |
+| `--web-only` | Attach without terminal input/output; the first browser controls this view's viewport | `true`, `false` |  |
+| `--follow` | Follow target client UUID and attach to its selected session |  |  |
+| `--global` | Keep following across target session switches (requires --follow) | `true`, `false` |  |
 
 ### `bmux server`
 
@@ -75,26 +75,26 @@ Start local bmux server
 
 **Options:**
 
-| Flag                                    | Description                                                              | Values                                                                                                                                                          | Default |
-| --------------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `--daemon`                              | Run server in background daemon mode                                     | `true`, `false`                                                                                                                                                 |         |
-| `--pane-shell-integration`              | Force-enable pane shell integration hooks for this server start          | `true`, `false`                                                                                                                                                 |         |
-| `--no-pane-shell-integration`           | Disable pane shell integration hooks for this server start               | `true`, `false`                                                                                                                                                 |         |
-| `--rolling-recording`                   | Enable hidden rolling recording on server boot for this run              | `true`, `false`                                                                                                                                                 |         |
-| `--no-rolling-recording`                | Disable hidden rolling recording on server boot for this run             | `true`, `false`                                                                                                                                                 |         |
-| `--rolling-window-secs`                 | Override rolling recording window in seconds for this run                |                                                                                                                                                                 |         |
-| `--rolling-event-kind-all`              | Enable all supported rolling event kinds                                 | `true`, `false`                                                                                                                                                 |         |
-| `--rolling-event-kind`                  | Explicit rolling event kind allowlist (repeatable)                       | `pane-input-raw`, `pane-output-raw`, `protocol-reply-raw`, `pane-image`, `server-event`, `request-start`, `request-done`, `request-error`, `custom`, repeatable |         |
-| `--rolling-capture-input`               | Override rolling capture of pane input bytes for this run                | `true`, `false`                                                                                                                                                 |         |
-| `--no-rolling-capture-input`            | Disable rolling capture of pane input bytes for this run                 | `true`, `false`                                                                                                                                                 |         |
-| `--rolling-capture-output`              | Override rolling capture of pane output bytes for this run               | `true`, `false`                                                                                                                                                 |         |
-| `--no-rolling-capture-output`           | Disable rolling capture of pane output bytes for this run                | `true`, `false`                                                                                                                                                 |         |
-| `--rolling-capture-events`              | Override rolling capture of lifecycle/request/custom events for this run | `true`, `false`                                                                                                                                                 |         |
-| `--no-rolling-capture-events`           | Disable rolling capture of lifecycle/request/custom events for this run  | `true`, `false`                                                                                                                                                 |         |
-| `--rolling-capture-protocol-replies`    | Override rolling capture of protocol reply bytes for this run            | `true`, `false`                                                                                                                                                 |         |
-| `--no-rolling-capture-protocol-replies` | Disable rolling capture of protocol reply bytes for this run             | `true`, `false`                                                                                                                                                 |         |
-| `--rolling-capture-images`              | Override rolling capture of extracted pane images for this run           | `true`, `false`                                                                                                                                                 |         |
-| `--no-rolling-capture-images`           | Disable rolling capture of extracted pane images for this run            | `true`, `false`                                                                                                                                                 |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--daemon` | Run server in background daemon mode | `true`, `false` |  |
+| `--pane-shell-integration` | Force-enable pane shell integration hooks for this server start | `true`, `false` |  |
+| `--no-pane-shell-integration` | Disable pane shell integration hooks for this server start | `true`, `false` |  |
+| `--rolling-recording` | Enable hidden rolling recording on server boot for this run | `true`, `false` |  |
+| `--no-rolling-recording` | Disable hidden rolling recording on server boot for this run | `true`, `false` |  |
+| `--rolling-window-secs` | Override rolling recording window in seconds for this run |  |  |
+| `--rolling-event-kind-all` | Enable all supported rolling event kinds | `true`, `false` |  |
+| `--rolling-event-kind` | Explicit rolling event kind allowlist (repeatable) | `pane-input-raw`, `pane-output-raw`, `protocol-reply-raw`, `pane-image`, `server-event`, `request-start`, `request-done`, `request-error`, `custom`, repeatable |  |
+| `--rolling-capture-input` | Override rolling capture of pane input bytes for this run | `true`, `false` |  |
+| `--no-rolling-capture-input` | Disable rolling capture of pane input bytes for this run | `true`, `false` |  |
+| `--rolling-capture-output` | Override rolling capture of pane output bytes for this run | `true`, `false` |  |
+| `--no-rolling-capture-output` | Disable rolling capture of pane output bytes for this run | `true`, `false` |  |
+| `--rolling-capture-events` | Override rolling capture of lifecycle/request/custom events for this run | `true`, `false` |  |
+| `--no-rolling-capture-events` | Disable rolling capture of lifecycle/request/custom events for this run | `true`, `false` |  |
+| `--rolling-capture-protocol-replies` | Override rolling capture of protocol reply bytes for this run | `true`, `false` |  |
+| `--no-rolling-capture-protocol-replies` | Disable rolling capture of protocol reply bytes for this run | `true`, `false` |  |
+| `--rolling-capture-images` | Override rolling capture of extracted pane images for this run | `true`, `false` |  |
+| `--no-rolling-capture-images` | Disable rolling capture of extracted pane images for this run | `true`, `false` |  |
 
 #### `bmux server status`
 
@@ -104,9 +104,9 @@ Check server status
 
 **Options:**
 
-| Flag     | Description                 | Values          | Default |
-| -------- | --------------------------- | --------------- | ------- |
-| `--json` | Print server status as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print server status as JSON | `true`, `false` |  |
 
 #### `bmux server whoami-principal`
 
@@ -116,9 +116,9 @@ Show caller and server control principal identities
 
 **Options:**
 
-| Flag     | Description                      | Values          | Default |
-| -------- | -------------------------------- | --------------- | ------- |
-| `--json` | Print principal identity as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print principal identity as JSON | `true`, `false` |  |
 
 #### `bmux server stop`
 
@@ -136,10 +136,10 @@ Install or update native per-user login autostart
 
 **Options:**
 
-| Flag           | Description                                                  | Values          | Default |
-| -------------- | ------------------------------------------------------------ | --------------- | ------- |
-| `--no-start`   | Enable autostart without starting the service immediately    | `true`, `false` |         |
-| `--executable` | Executable path to persist in the native service declaration |                 |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--no-start` | Enable autostart without starting the service immediately | `true`, `false` |  |
+| `--executable` | Executable path to persist in the native service declaration |  |  |
 
 #### `bmux server autostart uninstall`
 
@@ -153,9 +153,9 @@ Show native autostart declaration, manager, and server status
 
 **Options:**
 
-| Flag     | Description          | Values          | Default |
-| -------- | -------------------- | --------------- | ------- |
-| `--json` | Print status as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print status as JSON | `true`, `false` |  |
 
 #### `bmux server autostart print`
 
@@ -165,9 +165,9 @@ Print the native service declaration without installing it
 
 **Options:**
 
-| Flag           | Description                                                 | Values | Default |
-| -------------- | ----------------------------------------------------------- | ------ | ------- |
-| `--executable` | Executable path to render in the native service declaration |        |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--executable` | Executable path to render in the native service declaration |  |  |
 
 ### `bmux logs`
 
@@ -186,9 +186,9 @@ Print effective log file path
 
 **Options:**
 
-| Flag     | Description          | Values          | Default |
-| -------- | -------------------- | --------------- | ------- |
-| `--json` | Print output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 #### `bmux logs level`
 
@@ -198,9 +198,9 @@ Print effective runtime log level
 
 **Options:**
 
-| Flag     | Description          | Values          | Default |
-| -------- | -------------------- | --------------- | ------- |
-| `--json` | Print output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 ### `bmux config`
 
@@ -223,9 +223,9 @@ Print the config file path
 
 **Options:**
 
-| Flag     | Description          | Values          | Default |
-| -------- | -------------------- | --------------- | ------- |
-| `--json` | Print output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 #### `bmux config show`
 
@@ -235,9 +235,9 @@ Print the effective configuration
 
 **Options:**
 
-| Flag     | Description                          | Values          | Default |
-| -------- | ------------------------------------ | --------------- | ------- |
-| `--json` | Print output as JSON instead of TOML | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print output as JSON instead of TOML | `true`, `false` |  |
 
 #### `bmux config get`
 
@@ -247,15 +247,15 @@ Get a configuration value by dotted key path
 
 **Arguments:**
 
-| Name  | Description                                                                         | Required |
-| ----- | ----------------------------------------------------------------------------------- | -------- |
-| `key` | Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled) | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `key` | Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled) | yes |
 
 **Options:**
 
-| Flag     | Description          | Values          | Default |
-| -------- | -------------------- | --------------- | ------- |
-| `--json` | Print output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 #### `bmux config set`
 
@@ -265,10 +265,10 @@ Set a configuration value in the config file
 
 **Arguments:**
 
-| Name    | Description                                                                         | Required |
-| ------- | ----------------------------------------------------------------------------------- | -------- |
-| `key`   | Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled) | yes      |
-| `value` | Value to set (booleans, integers, and strings are auto-detected)                    | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `key` | Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled) | yes |
+| `value` | Value to set (booleans, integers, and strings are auto-detected) | yes |
 
 #### `bmux config profiles`
 
@@ -282,9 +282,9 @@ List known profile ids
 
 **Options:**
 
-| Flag     | Description          | Values          | Default |
-| -------- | -------------------- | --------------- | ------- |
-| `--json` | Print output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 #### `bmux config profiles show`
 
@@ -294,15 +294,15 @@ Show one profile patch and inheritance metadata
 
 **Arguments:**
 
-| Name      | Description | Required |
-| --------- | ----------- | -------- |
-| `profile` | Profile id  | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `profile` | Profile id | yes |
 
 **Options:**
 
-| Flag     | Description          | Values          | Default |
-| -------- | -------------------- | --------------- | ------- |
-| `--json` | Print output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 #### `bmux config profiles resolve`
 
@@ -312,15 +312,15 @@ Show resolved active profile and effective layers
 
 **Arguments:**
 
-| Name      | Description                | Required |
-| --------- | -------------------------- | -------- |
-| `profile` | Optional forced profile id | no       |
+| Name | Description | Required |
+|------|-------------|----------|
+| `profile` | Optional forced profile id | no |
 
 **Options:**
 
-| Flag     | Description          | Values          | Default |
-| -------- | -------------------- | --------------- | ------- |
-| `--json` | Print output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 #### `bmux config profiles explain`
 
@@ -330,15 +330,15 @@ Explain layer-by-layer composition changes
 
 **Arguments:**
 
-| Name      | Description                | Required |
-| --------- | -------------------------- | -------- |
-| `profile` | Optional forced profile id | no       |
+| Name | Description | Required |
+|------|-------------|----------|
+| `profile` | Optional forced profile id | no |
 
 **Options:**
 
-| Flag     | Description          | Values          | Default |
-| -------- | -------------------- | --------------- | ------- |
-| `--json` | Print output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 #### `bmux config profiles switch`
 
@@ -348,16 +348,16 @@ Set active profile in config file
 
 **Arguments:**
 
-| Name      | Description            | Required |
-| --------- | ---------------------- | -------- |
-| `profile` | Profile id to activate | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `profile` | Profile id to activate | yes |
 
 **Options:**
 
-| Flag        | Description                            | Values          | Default |
-| ----------- | -------------------------------------- | --------------- | ------- |
-| `--dry-run` | Preview changes without writing config | `true`, `false` |         |
-| `--json`    | Print output as JSON                   | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--dry-run` | Preview changes without writing config | `true`, `false` |  |
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 #### `bmux config profiles diff`
 
@@ -367,16 +367,16 @@ Diff two resolved profile configurations
 
 **Arguments:**
 
-| Name   | Description     | Required |
-| ------ | --------------- | -------- |
-| `from` | From profile id | yes      |
-| `to`   | To profile id   | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `from` | From profile id | yes |
+| `to` | To profile id | yes |
 
 **Options:**
 
-| Flag     | Description          | Values          | Default |
-| -------- | -------------------- | --------------- | ------- |
-| `--json` | Print output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 #### `bmux config profiles lint`
 
@@ -386,9 +386,9 @@ Validate profile graph and layer rules
 
 **Options:**
 
-| Flag     | Description          | Values          | Default |
-| -------- | -------------------- | --------------- | ------- |
-| `--json` | Print output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 #### `bmux config profiles evaluate`
 
@@ -398,9 +398,9 @@ Evaluate auto-select rules in current environment
 
 **Options:**
 
-| Flag     | Description          | Values          | Default |
-| -------- | -------------------- | --------------- | ------- |
-| `--json` | Print output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 #### `bmux config scope`
 
@@ -414,11 +414,11 @@ Explain scoped source discovery and effective config
 
 **Options:**
 
-| Flag      | Description                                           | Values          | Default |
-| --------- | ----------------------------------------------------- | --------------- | ------- |
-| `--scope` | Scope name to resolve, e.g. pane, new-pane, or global |                 | `pane`  |
-| `--cwd`   | Cwd used for discovering local bmux.toml overlays     |                 |         |
-| `--json`  | Print output as JSON                                  | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--scope` | Scope name to resolve, e.g. pane, new-pane, or global |  | `pane` |
+| `--cwd` | Cwd used for discovering local bmux.toml overlays |  |  |
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 ### `bmux doctor`
 
@@ -428,9 +428,9 @@ Run system-wide health checks
 
 **Options:**
 
-| Flag     | Description          | Values          | Default |
-| -------- | -------------------- | --------------- | ------- |
-| `--json` | Print output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 ### `bmux keymap`
 
@@ -449,9 +449,9 @@ Print compiled keymap and overlap diagnostics
 
 **Options:**
 
-| Flag     | Description               | Values          | Default |
-| -------- | ------------------------- | --------------- | ------- |
-| `--json` | Print diagnostics as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print diagnostics as JSON | `true`, `false` |  |
 
 #### `bmux keymap explain`
 
@@ -461,16 +461,16 @@ Explain effective action for a key chord
 
 **Arguments:**
 
-| Name  | Description                                               | Required |
-| ----- | --------------------------------------------------------- | -------- |
-| `key` | Key chord to resolve (e.g. "ctrl+b n", "alt+h", "escape") | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `key` | Key chord to resolve (e.g. "ctrl+b n", "alt+h", "escape") | yes |
 
 **Options:**
 
-| Flag     | Description                             | Values          | Default |
-| -------- | --------------------------------------- | --------------- | ------- |
-| `--mode` | Resolve inside a specific modal mode id |                 |         |
-| `--json` | Print output as JSON                    | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--mode` | Resolve inside a specific modal mode id |  |  |
+| `--json` | Print output as JSON | `true`, `false` |  |
 
 ### `bmux terminal`
 
@@ -489,13 +489,13 @@ Show terminal capability profile used for panes
 
 **Options:**
 
-| Flag             | Description                            | Values              | Default |
-| ---------------- | -------------------------------------- | ------------------- | ------- |
-| `--json`         | Print diagnostics as JSON              | `true`, `false`     |         |
-| `--trace`        | Include recent protocol trace events   | `true`, `false`     |         |
-| `--trace-limit`  | Limit number of trace events shown     |                     | `50`    |
-| `--trace-family` | Filter trace events by protocol family | `csi`, `osc`, `dcs` |         |
-| `--trace-pane`   | Filter trace events by pane id         |                     |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Print diagnostics as JSON | `true`, `false` |  |
+| `--trace` | Include recent protocol trace events | `true`, `false` |  |
+| `--trace-limit` | Limit number of trace events shown |  | `50` |
+| `--trace-family` | Filter trace events by protocol family | `csi`, `osc`, `dcs` |  |
+| `--trace-pane` | Filter trace events by pane id |  |  |
 
 #### `bmux terminal install-terminfo`
 
@@ -505,10 +505,10 @@ Install bmux-256color terminfo entry
 
 **Options:**
 
-| Flag      | Description                                    | Values          | Default |
-| --------- | ---------------------------------------------- | --------------- | ------- |
-| `--yes`   | Proceed without interactive confirmation       | `true`, `false` |         |
-| `--check` | Check installability/status without installing | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--yes` | Proceed without interactive confirmation | `true`, `false` |  |
+| `--check` | Check installability/status without installing | `true`, `false` |  |
 
 ### `bmux sandbox`
 
@@ -542,21 +542,21 @@ Run bmux in a dev-friendly isolated sandbox using the invoked binary
 
 **Arguments:**
 
-| Name      | Description                                              | Required |
-| --------- | -------------------------------------------------------- | -------- |
-| `command` | Optional bmux arguments; defaults to interactive startup | no       |
+| Name | Description | Required |
+|------|-------------|----------|
+| `command` | Optional bmux arguments; defaults to interactive startup | no |
 
 **Options:**
 
-| Flag               | Description                                                      | Values                         | Default |
-| ------------------ | ---------------------------------------------------------------- | ------------------------------ | ------- |
-| `--inherit-config` | Snapshot normal settings while isolating all BMUX writable state | `true`, `false`                |         |
-| `--bmux-bin`       | Path to bmux binary to execute (default: current executable)     |                                |         |
-| `--env-mode`       | Sandbox environment mode                                         | `clean`, `inherit`, `hermetic` | `clean` |
-| `--json`           | Output sandbox metadata as JSON                                  | `true`, `false`                |         |
-| `--print-env`      | Print fully resolved environment map before executing command    | `true`, `false`                |         |
-| `--timeout`        | Kill sandbox command if it exceeds this timeout in seconds       |                                |         |
-| `--name`           | Optional human-friendly sandbox label                            |                                |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--inherit-config` | Snapshot normal settings while isolating all BMUX writable state | `true`, `false` |  |
+| `--bmux-bin` | Path to bmux binary to execute (default: current executable) |  |  |
+| `--env-mode` | Sandbox environment mode | `clean`, `inherit`, `hermetic` | `clean` |
+| `--json` | Output sandbox metadata as JSON | `true`, `false` |  |
+| `--print-env` | Print fully resolved environment map before executing command | `true`, `false` |  |
+| `--timeout` | Kill sandbox command if it exceeds this timeout in seconds |  |  |
+| `--name` | Optional human-friendly sandbox label |  |  |
 
 #### `bmux sandbox attach`
 
@@ -566,9 +566,9 @@ Attach to a retained inherited-config sandbox
 
 **Arguments:**
 
-| Name      | Description | Required |
-| --------- | ----------- | -------- |
-| `sandbox` |             | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `sandbox` |  | yes |
 
 #### `bmux sandbox stop`
 
@@ -578,9 +578,9 @@ Stop only a retained inherited-config sandbox's server
 
 **Arguments:**
 
-| Name      | Description | Required |
-| --------- | ----------- | -------- |
-| `sandbox` |             | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `sandbox` |  | yes |
 
 #### `bmux sandbox run`
 
@@ -590,21 +590,21 @@ Run bmux in an isolated ephemeral environment
 
 **Arguments:**
 
-| Name      | Description                                              | Required |
-| --------- | -------------------------------------------------------- | -------- |
-| `command` | bmux arguments to execute inside sandbox (pass after --) | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `command` | bmux arguments to execute inside sandbox (pass after --) | yes |
 
 **Options:**
 
-| Flag          | Description                                                   | Values                         | Default |
-| ------------- | ------------------------------------------------------------- | ------------------------------ | ------- |
-| `--bmux-bin`  | Path to bmux binary to execute (default: current executable)  |                                |         |
-| `--env-mode`  | Sandbox environment mode                                      | `clean`, `inherit`, `hermetic` | `clean` |
-| `--keep`      | Keep sandbox directory after command exits                    | `true`, `false`                |         |
-| `--json`      | Output sandbox metadata as JSON                               | `true`, `false`                |         |
-| `--print-env` | Print fully resolved environment map before executing command | `true`, `false`                |         |
-| `--timeout`   | Kill sandbox command if it exceeds this timeout in seconds    |                                |         |
-| `--name`      | Optional human-friendly sandbox label                         |                                |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--bmux-bin` | Path to bmux binary to execute (default: current executable) |  |  |
+| `--env-mode` | Sandbox environment mode | `clean`, `inherit`, `hermetic` | `clean` |
+| `--keep` | Keep sandbox directory after command exits | `true`, `false` |  |
+| `--json` | Output sandbox metadata as JSON | `true`, `false` |  |
+| `--print-env` | Print fully resolved environment map before executing command | `true`, `false` |  |
+| `--timeout` | Kill sandbox command if it exceeds this timeout in seconds |  |  |
+| `--name` | Optional human-friendly sandbox label |  |  |
 
 #### `bmux sandbox list`
 
@@ -614,12 +614,12 @@ List known sandbox directories and runtime status
 
 **Options:**
 
-| Flag       | Description                    | Values                                               | Default |
-| ---------- | ------------------------------ | ---------------------------------------------------- | ------- |
-| `--status` | Filter to matching status only | `running`, `stopped`, `failed`, `all`                | `all`   |
-| `--source` | Filter to a sandbox source     | `sandbox-cli`, `playbook`, `recording-verify`, `all` | `all`   |
-| `--limit`  | Maximum entries to show        |                                                      | `20`    |
-| `--json`   | Output as JSON                 | `true`, `false`                                      |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--status` | Filter to matching status only | `running`, `stopped`, `failed`, `all` | `all` |
+| `--source` | Filter to a sandbox source | `sandbox-cli`, `playbook`, `recording-verify`, `all` | `all` |
+| `--limit` | Maximum entries to show |  | `20` |
+| `--json` | Output as JSON | `true`, `false` |  |
 
 #### `bmux sandbox status`
 
@@ -629,9 +629,9 @@ Show a summary of sandbox runtime and index health
 
 **Options:**
 
-| Flag     | Description    | Values          | Default |
-| -------- | -------------- | --------------- | ------- |
-| `--json` | Output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Output as JSON | `true`, `false` |  |
 
 #### `bmux sandbox inspect`
 
@@ -641,19 +641,19 @@ Inspect a sandbox by id or absolute path
 
 **Arguments:**
 
-| Name      | Description                            | Required |
-| --------- | -------------------------------------- | -------- |
-| `sandbox` | Sandbox id (bmux-sbx-...) or full path | no       |
+| Name | Description | Required |
+|------|-------------|----------|
+| `sandbox` | Sandbox id (bmux-sbx-...) or full path | no |
 
 **Options:**
 
-| Flag              | Description                                              | Values                                               | Default |
-| ----------------- | -------------------------------------------------------- | ---------------------------------------------------- | ------- |
-| `--latest`        | Inspect the most recent sandbox                          | `true`, `false`                                      |         |
-| `--latest-failed` | Inspect the most recent failed sandbox                   | `true`, `false`                                      |         |
-| `--source`        | Filter source when resolving --latest or --latest-failed | `sandbox-cli`, `playbook`, `recording-verify`, `all` | `all`   |
-| `--tail`          | Number of log lines to tail from sandbox logs            |                                                      | `80`    |
-| `--json`          | Output as JSON                                           | `true`, `false`                                      |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--latest` | Inspect the most recent sandbox | `true`, `false` |  |
+| `--latest-failed` | Inspect the most recent failed sandbox | `true`, `false` |  |
+| `--source` | Filter source when resolving --latest or --latest-failed | `sandbox-cli`, `playbook`, `recording-verify`, `all` | `all` |
+| `--tail` | Number of log lines to tail from sandbox logs |  | `80` |
+| `--json` | Output as JSON | `true`, `false` |  |
 
 #### `bmux sandbox tail`
 
@@ -663,19 +663,19 @@ Print sandbox log tail without full manifest output
 
 **Arguments:**
 
-| Name      | Description                            | Required |
-| --------- | -------------------------------------- | -------- |
-| `sandbox` | Sandbox id (bmux-sbx-...) or full path | no       |
+| Name | Description | Required |
+|------|-------------|----------|
+| `sandbox` | Sandbox id (bmux-sbx-...) or full path | no |
 
 **Options:**
 
-| Flag              | Description                                              | Values                                               | Default |
-| ----------------- | -------------------------------------------------------- | ---------------------------------------------------- | ------- |
-| `--latest`        | Tail the most recent sandbox                             | `true`, `false`                                      |         |
-| `--latest-failed` | Tail the most recent failed sandbox                      | `true`, `false`                                      |         |
-| `--source`        | Filter source when resolving --latest or --latest-failed | `sandbox-cli`, `playbook`, `recording-verify`, `all` | `all`   |
-| `--tail`          | Number of log lines to tail from sandbox logs            |                                                      | `80`    |
-| `--json`          | Output as JSON                                           | `true`, `false`                                      |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--latest` | Tail the most recent sandbox | `true`, `false` |  |
+| `--latest-failed` | Tail the most recent failed sandbox | `true`, `false` |  |
+| `--source` | Filter source when resolving --latest or --latest-failed | `sandbox-cli`, `playbook`, `recording-verify`, `all` | `all` |
+| `--tail` | Number of log lines to tail from sandbox logs |  | `80` |
+| `--json` | Output as JSON | `true`, `false` |  |
 
 #### `bmux sandbox open`
 
@@ -685,18 +685,18 @@ Open sandbox paths and repro context quickly
 
 **Arguments:**
 
-| Name      | Description                            | Required |
-| --------- | -------------------------------------- | -------- |
-| `sandbox` | Sandbox id (bmux-sbx-...) or full path | no       |
+| Name | Description | Required |
+|------|-------------|----------|
+| `sandbox` | Sandbox id (bmux-sbx-...) or full path | no |
 
 **Options:**
 
-| Flag              | Description                                              | Values                                               | Default |
-| ----------------- | -------------------------------------------------------- | ---------------------------------------------------- | ------- |
-| `--latest`        | Open the most recent sandbox                             | `true`, `false`                                      |         |
-| `--latest-failed` | Open the most recent failed sandbox                      | `true`, `false`                                      |         |
-| `--source`        | Filter source when resolving --latest or --latest-failed | `sandbox-cli`, `playbook`, `recording-verify`, `all` | `all`   |
-| `--json`          | Output as JSON                                           | `true`, `false`                                      |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--latest` | Open the most recent sandbox | `true`, `false` |  |
+| `--latest-failed` | Open the most recent failed sandbox | `true`, `false` |  |
+| `--source` | Filter source when resolving --latest or --latest-failed | `sandbox-cli`, `playbook`, `recording-verify`, `all` | `all` |
+| `--json` | Output as JSON | `true`, `false` |  |
 
 #### `bmux sandbox rerun`
 
@@ -706,24 +706,24 @@ Rerun command from an existing sandbox manifest
 
 **Arguments:**
 
-| Name      | Description                            | Required |
-| --------- | -------------------------------------- | -------- |
-| `sandbox` | Sandbox id (bmux-sbx-...) or full path | no       |
+| Name | Description | Required |
+|------|-------------|----------|
+| `sandbox` | Sandbox id (bmux-sbx-...) or full path | no |
 
 **Options:**
 
-| Flag              | Description                                                   | Values                                               | Default |
-| ----------------- | ------------------------------------------------------------- | ---------------------------------------------------- | ------- |
-| `--latest`        | Rerun the most recent sandbox                                 | `true`, `false`                                      |         |
-| `--latest-failed` | Rerun the most recent failed sandbox                          | `true`, `false`                                      |         |
-| `--source`        | Filter source when resolving --latest or --latest-failed      | `sandbox-cli`, `playbook`, `recording-verify`, `all` | `all`   |
-| `--bmux-bin`      | Override bmux binary path from manifest                       |                                                      |         |
-| `--env-mode`      | Override sandbox environment mode from manifest               | `clean`, `inherit`, `hermetic`                       |         |
-| `--keep`          | Keep rerun sandbox directory after command exits              | `true`, `false`                                      |         |
-| `--json`          | Output sandbox metadata as JSON                               | `true`, `false`                                      |         |
-| `--print-env`     | Print fully resolved environment map before executing command | `true`, `false`                                      |         |
-| `--timeout`       | Kill rerun command if it exceeds this timeout in seconds      |                                                      |         |
-| `--name`          | Optional human-friendly sandbox label                         |                                                      |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--latest` | Rerun the most recent sandbox | `true`, `false` |  |
+| `--latest-failed` | Rerun the most recent failed sandbox | `true`, `false` |  |
+| `--source` | Filter source when resolving --latest or --latest-failed | `sandbox-cli`, `playbook`, `recording-verify`, `all` | `all` |
+| `--bmux-bin` | Override bmux binary path from manifest |  |  |
+| `--env-mode` | Override sandbox environment mode from manifest | `clean`, `inherit`, `hermetic` |  |
+| `--keep` | Keep rerun sandbox directory after command exits | `true`, `false` |  |
+| `--json` | Output sandbox metadata as JSON | `true`, `false` |  |
+| `--print-env` | Print fully resolved environment map before executing command | `true`, `false` |  |
+| `--timeout` | Kill rerun command if it exceeds this timeout in seconds |  |  |
+| `--name` | Optional human-friendly sandbox label |  |  |
 
 #### `bmux sandbox triage`
 
@@ -733,29 +733,29 @@ One-shot sandbox failure triage summary
 
 **Arguments:**
 
-| Name      | Description                            | Required |
-| --------- | -------------------------------------- | -------- |
-| `sandbox` | Sandbox id (bmux-sbx-...) or full path | no       |
+| Name | Description | Required |
+|------|-------------|----------|
+| `sandbox` | Sandbox id (bmux-sbx-...) or full path | no |
 
 **Options:**
 
-| Flag                     | Description                                                              | Values                                               | Default |
-| ------------------------ | ------------------------------------------------------------------------ | ---------------------------------------------------- | ------- |
-| `--latest`               | Triage the most recent sandbox                                           | `true`, `false`                                      |         |
-| `--latest-failed`        | Triage the most recent failed sandbox                                    | `true`, `false`                                      |         |
-| `--source`               | Filter source when resolving --latest or --latest-failed                 | `sandbox-cli`, `playbook`, `recording-verify`, `all` | `all`   |
-| `--tail`                 | Number of log lines to tail from sandbox logs                            |                                                      | `80`    |
-| `--rerun`                | Rerun command from selected sandbox manifest                             | `true`, `false`                                      |         |
-| `--bmux-bin`             | Override bmux binary path from manifest for rerun                        |                                                      |         |
-| `--env-mode`             | Override sandbox environment mode from manifest for rerun                | `clean`, `inherit`, `hermetic`                       |         |
-| `--keep`                 | Keep rerun sandbox directory after command exits                         | `true`, `false`                                      |         |
-| `--print-env`            | Print fully resolved environment map before rerun command                | `true`, `false`                                      |         |
-| `--timeout`              | Kill rerun command if it exceeds this timeout in seconds                 |                                                      |         |
-| `--name`                 | Optional human-friendly sandbox label for rerun                          |                                                      |         |
-| `--bundle`               | Bundle selected sandbox diagnostics after triage                         | `true`, `false`                                      |         |
-| `--bundle-output`        | Optional output directory for triage bundle (default: ./sandbox-bundles) |                                                      |         |
-| `--bundle-strict-verify` | Fail triage when bundle verification reports unexpected extra artifacts  | `true`, `false`                                      |         |
-| `--json`                 | Output as JSON                                                           | `true`, `false`                                      |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--latest` | Triage the most recent sandbox | `true`, `false` |  |
+| `--latest-failed` | Triage the most recent failed sandbox | `true`, `false` |  |
+| `--source` | Filter source when resolving --latest or --latest-failed | `sandbox-cli`, `playbook`, `recording-verify`, `all` | `all` |
+| `--tail` | Number of log lines to tail from sandbox logs |  | `80` |
+| `--rerun` | Rerun command from selected sandbox manifest | `true`, `false` |  |
+| `--bmux-bin` | Override bmux binary path from manifest for rerun |  |  |
+| `--env-mode` | Override sandbox environment mode from manifest for rerun | `clean`, `inherit`, `hermetic` |  |
+| `--keep` | Keep rerun sandbox directory after command exits | `true`, `false` |  |
+| `--print-env` | Print fully resolved environment map before rerun command | `true`, `false` |  |
+| `--timeout` | Kill rerun command if it exceeds this timeout in seconds |  |  |
+| `--name` | Optional human-friendly sandbox label for rerun |  |  |
+| `--bundle` | Bundle selected sandbox diagnostics after triage | `true`, `false` |  |
+| `--bundle-output` | Optional output directory for triage bundle (default: ./sandbox-bundles) |  |  |
+| `--bundle-strict-verify` | Fail triage when bundle verification reports unexpected extra artifacts | `true`, `false` |  |
+| `--json` | Output as JSON | `true`, `false` |  |
 
 #### `bmux sandbox doctor`
 
@@ -765,12 +765,12 @@ Diagnose sandbox readiness and health checks
 
 **Options:**
 
-| Flag        | Description                                                    | Values          | Default |
-| ----------- | -------------------------------------------------------------- | --------------- | ------- |
-| `--id`      | Optional sandbox id/path for targeted checks                   |                 |         |
-| `--fix`     | Apply automatic sandbox repair actions                         | `true`, `false` |         |
-| `--dry-run` | Preview repair actions without mutating state (requires --fix) | `true`, `false` |         |
-| `--json`    | Output as JSON                                                 | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--id` | Optional sandbox id/path for targeted checks |  |  |
+| `--fix` | Apply automatic sandbox repair actions | `true`, `false` |  |
+| `--dry-run` | Preview repair actions without mutating state (requires --fix) | `true`, `false` |  |
+| `--json` | Output as JSON | `true`, `false` |  |
 
 #### `bmux sandbox bundle`
 
@@ -780,20 +780,20 @@ Bundle sandbox diagnostics and logs into a single directory
 
 **Arguments:**
 
-| Name      | Description                            | Required |
-| --------- | -------------------------------------- | -------- |
-| `sandbox` | Sandbox id (bmux-sbx-...) or full path | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `sandbox` | Sandbox id (bmux-sbx-...) or full path | yes |
 
 **Options:**
 
-| Flag                    | Description                                                 | Values          | Default |
-| ----------------------- | ----------------------------------------------------------- | --------------- | ------- |
-| `--output`              | Optional output directory path (default: ./sandbox-bundles) |                 |         |
-| `--include-env`         | Include environment/context snapshot in bundle              | `true`, `false` |         |
-| `--include-index-state` | Include current sandbox index state in bundle               | `true`, `false` |         |
-| `--include-doctor`      | Include doctor checks snapshot in bundle                    | `true`, `false` |         |
-| `--verify`              | Verify generated bundle against recorded metadata           | `true`, `false` |         |
-| `--json`                | Output as JSON                                              | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--output` | Optional output directory path (default: ./sandbox-bundles) |  |  |
+| `--include-env` | Include environment/context snapshot in bundle | `true`, `false` |  |
+| `--include-index-state` | Include current sandbox index state in bundle | `true`, `false` |  |
+| `--include-doctor` | Include doctor checks snapshot in bundle | `true`, `false` |  |
+| `--verify` | Verify generated bundle against recorded metadata | `true`, `false` |  |
+| `--json` | Output as JSON | `true`, `false` |  |
 
 #### `bmux sandbox verify-bundle`
 
@@ -803,16 +803,16 @@ Verify a sandbox bundle against its recorded metadata
 
 **Arguments:**
 
-| Name         | Description           | Required |
-| ------------ | --------------------- | -------- |
-| `bundle_dir` | Bundle directory path | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `bundle_dir` | Bundle directory path | yes |
 
 **Options:**
 
-| Flag       | Description                                          | Values          | Default |
-| ---------- | ---------------------------------------------------- | --------------- | ------- |
-| `--strict` | Fail when bundle contains unexpected extra artifacts | `true`, `false` |         |
-| `--json`   | Output as JSON                                       | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--strict` | Fail when bundle contains unexpected extra artifacts | `true`, `false` |  |
+| `--json` | Output as JSON | `true`, `false` |  |
 
 #### `bmux sandbox cleanup`
 
@@ -822,14 +822,14 @@ Clean up sandbox temp directories from sandbox runs
 
 **Options:**
 
-| Flag            | Description                                                   | Values                                               | Default |
-| --------------- | ------------------------------------------------------------- | ---------------------------------------------------- | ------- |
-| `--dry-run`     | Only list orphaned dirs without deleting                      | `true`, `false`                                      |         |
-| `--failed-only` | Remove only failed/aborted sandboxes                          | `true`, `false`                                      |         |
-| `--all-status`  | Include both failed and non-failed sandboxes                  | `true`, `false`                                      |         |
-| `--older-than`  | Minimum age in seconds before sandbox is eligible for cleanup |                                                      |         |
-| `--source`      | Filter to a sandbox source                                    | `sandbox-cli`, `playbook`, `recording-verify`, `all` |         |
-| `--json`        | Output as JSON                                                | `true`, `false`                                      |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--dry-run` | Only list orphaned dirs without deleting | `true`, `false` |  |
+| `--failed-only` | Remove only failed/aborted sandboxes | `true`, `false` |  |
+| `--all-status` | Include both failed and non-failed sandboxes | `true`, `false` |  |
+| `--older-than` | Minimum age in seconds before sandbox is eligible for cleanup |  |  |
+| `--source` | Filter to a sandbox source | `sandbox-cli`, `playbook`, `recording-verify`, `all` |  |
+| `--json` | Output as JSON | `true`, `false` |  |
 
 #### `bmux sandbox clean`
 
@@ -839,13 +839,13 @@ Opinionated cleanup defaults for day-to-day sandbox hygiene
 
 **Options:**
 
-| Flag           | Description                                                   | Values                                               | Default |
-| -------------- | ------------------------------------------------------------- | ---------------------------------------------------- | ------- |
-| `--dry-run`    | Only list orphaned dirs without deleting                      | `true`, `false`                                      |         |
-| `--all-status` | Include both failed and non-failed sandboxes                  | `true`, `false`                                      |         |
-| `--older-than` | Minimum age in seconds before sandbox is eligible for cleanup |                                                      |         |
-| `--source`     | Filter to a sandbox source                                    | `sandbox-cli`, `playbook`, `recording-verify`, `all` |         |
-| `--json`       | Output as JSON                                                | `true`, `false`                                      |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--dry-run` | Only list orphaned dirs without deleting | `true`, `false` |  |
+| `--all-status` | Include both failed and non-failed sandboxes | `true`, `false` |  |
+| `--older-than` | Minimum age in seconds before sandbox is eligible for cleanup |  |  |
+| `--source` | Filter to a sandbox source | `sandbox-cli`, `playbook`, `recording-verify`, `all` |  |
+| `--json` | Output as JSON | `true`, `false` |  |
 
 #### `bmux sandbox rebuild-index`
 
@@ -855,9 +855,9 @@ Rebuild sandbox index from discovered sandbox manifests
 
 **Options:**
 
-| Flag     | Description    | Values          | Default |
-| -------- | -------------- | --------------- | ------- |
-| `--json` | Output as JSON | `true`, `false` |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--json` | Output as JSON | `true`, `false` |  |
 
 ### `bmux slot`
 
@@ -883,9 +883,9 @@ List all declared slots and the presentational default
 
 **Options:**
 
-| Flag       | Description   | Values                | Default |
-| ---------- | ------------- | --------------------- | ------- |
-| `--format` | Output format | `toml`, `json`, `nix` | `toml`  |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--format` | Output format | `toml`, `json`, `nix` | `toml` |
 
 #### `bmux slot show`
 
@@ -895,15 +895,15 @@ Show one slot's full resolved detail
 
 **Arguments:**
 
-| Name   | Description                            | Required |
-| ------ | -------------------------------------- | -------- |
-| `name` | Slot name. Defaults to the active slot | no       |
+| Name | Description | Required |
+|------|-------------|----------|
+| `name` | Slot name. Defaults to the active slot | no |
 
 **Options:**
 
-| Flag       | Description   | Values                | Default |
-| ---------- | ------------- | --------------------- | ------- |
-| `--format` | Output format | `toml`, `json`, `nix` | `toml`  |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--format` | Output format | `toml`, `json`, `nix` | `toml` |
 
 #### `bmux slot paths`
 
@@ -913,14 +913,13 @@ Print this slot's resolved paths (config/runtime/data/state/log)
 
 **Arguments:**
 
-| Name   | Description                            | Required |
-| ------ | -------------------------------------- | -------- |
-| `name` | Slot name. Defaults to the active slot | no       |
+| Name | Description | Required |
+|------|-------------|----------|
+| `name` | Slot name. Defaults to the active slot | no |
 
 #### `bmux slot doctor`
 
-Validate the slot manifest: names, duplicate runtime dirs, binaries, per-slot
-configs
+Validate the slot manifest: names, duplicate runtime dirs, binaries, per-slot configs
 
 #### `bmux slot install`
 
@@ -930,22 +929,22 @@ Register a new slot
 
 **Arguments:**
 
-| Name     | Description                                              | Required |
-| -------- | -------------------------------------------------------- | -------- |
-| `name`   | Slot name (validates as `[A-Za-z0-9._-]+`, not reserved) | yes      |
-| `binary` | Path to the source `bmux` binary                         | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `name` | Slot name (validates as `[A-Za-z0-9._-]+`, not reserved) | yes |
+| `binary` | Path to the source `bmux` binary | yes |
 
 **Options:**
 
-| Flag                | Description                                                                                                                               | Values                | Default   |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | --------- |
-| `--no-inherit-base` | Disable base-config inheritance for this slot                                                                                             | `true`, `false`       |           |
-| `--mode`            | Symlink (default) or copy the binary into bin_dir                                                                                         | `symlink`, `copy`     | `symlink` |
-| `--bin-dir`         | Destination bin dir for `bmux-<name>`. Defaults to ~/.local/bin (or `$BMUX_SLOTS_BIN_DIR`)                                                |                       |           |
-| `--format`          | Output format for the printed block                                                                                                       | `toml`, `json`, `nix` | `toml`    |
-| `--dry-run`         | Do not modify disk; only print what would happen                                                                                          | `true`, `false`       |           |
-| `--overwrite`       | Replace an existing slot with the same name. Without this flag duplicates are refused (after an interactive prompt, if a TTY is attached) | `true`, `false`       |           |
-| `-y, --yes`         | Skip interactive confirmation prompts. When replacing an existing slot, `--overwrite` is still required                                   | `true`, `false`       |           |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--no-inherit-base` | Disable base-config inheritance for this slot | `true`, `false` |  |
+| `--mode` | Symlink (default) or copy the binary into bin_dir | `symlink`, `copy` | `symlink` |
+| `--bin-dir` | Destination bin dir for `bmux-<name>`. Defaults to ~/.local/bin (or `$BMUX_SLOTS_BIN_DIR`) |  |  |
+| `--format` | Output format for the printed block | `toml`, `json`, `nix` | `toml` |
+| `--dry-run` | Do not modify disk; only print what would happen | `true`, `false` |  |
+| `--overwrite` | Replace an existing slot with the same name. Without this flag duplicates are refused (after an interactive prompt, if a TTY is attached) | `true`, `false` |  |
+| `-y, --yes` | Skip interactive confirmation prompts. When replacing an existing slot, `--overwrite` is still required | `true`, `false` |  |
 
 #### `bmux slot uninstall`
 
@@ -955,16 +954,16 @@ Remove a slot from the manifest and delete its `bmux-<name>` binary
 
 **Arguments:**
 
-| Name   | Description | Required |
-| ------ | ----------- | -------- |
-| `name` | Slot name   | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `name` | Slot name | yes |
 
 **Options:**
 
-| Flag        | Description                                       | Values          | Default |
-| ----------- | ------------------------------------------------- | --------------- | ------- |
-| `--purge`   | Also remove the slot's config/data/state/log dirs | `true`, `false` |         |
-| `--bin-dir` | Destination bin dir the slot binary lives in      |                 |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--purge` | Also remove the slot's config/data/state/log dirs | `true`, `false` |  |
+| `--bin-dir` | Destination bin dir the slot binary lives in |  |  |
 
 #### `bmux slot shell`
 
@@ -974,9 +973,9 @@ Print shell code that prepends `$BMUX_SLOTS_BIN_DIR` to `PATH`
 
 **Options:**
 
-| Flag      | Description | Values                                                          | Default |
-| --------- | ----------- | --------------------------------------------------------------- | ------- |
-| `--shell` |             | `auto`, `bash`, `zsh`, `fish`, `nushell`, `powershell`, `posix` | `auto`  |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--shell` |  | `auto`, `bash`, `zsh`, `fish`, `nushell`, `powershell`, `posix` | `auto` |
 
 #### `bmux slot exec`
 
@@ -986,10 +985,10 @@ Run a command with a slot's env applied (re-execs via execvp)
 
 **Arguments:**
 
-| Name   | Description           | Required |
-| ------ | --------------------- | -------- |
-| `slot` | Slot name to activate | yes      |
-| `argv` | Command and arguments | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `slot` | Slot name to activate | yes |
+| `argv` | Command and arguments | yes |
 
 #### `bmux slot print`
 
@@ -999,14 +998,13 @@ Print the resolved env-var set as structured data
 
 **Options:**
 
-| Flag       | Description | Values                         | Default |
-| ---------- | ----------- | ------------------------------ | ------- |
-| `--format` |             | `shell`, `json`, `nix`, `fish` | `shell` |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--format` |  | `shell`, `json`, `nix`, `fish` | `shell` |
 
 ### `bmux env`
 
-Alias for `bmux slot ...` (same subcommand tree; useful alongside the standalone
-`bmux-env` binary for symmetry)
+Alias for `bmux slot ...` (same subcommand tree; useful alongside the standalone `bmux-env` binary for symmetry)
 
 **Subcommands:**
 
@@ -1028,9 +1026,9 @@ List all declared slots and the presentational default
 
 **Options:**
 
-| Flag       | Description   | Values                | Default |
-| ---------- | ------------- | --------------------- | ------- |
-| `--format` | Output format | `toml`, `json`, `nix` | `toml`  |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--format` | Output format | `toml`, `json`, `nix` | `toml` |
 
 #### `bmux env show`
 
@@ -1040,15 +1038,15 @@ Show one slot's full resolved detail
 
 **Arguments:**
 
-| Name   | Description                            | Required |
-| ------ | -------------------------------------- | -------- |
-| `name` | Slot name. Defaults to the active slot | no       |
+| Name | Description | Required |
+|------|-------------|----------|
+| `name` | Slot name. Defaults to the active slot | no |
 
 **Options:**
 
-| Flag       | Description   | Values                | Default |
-| ---------- | ------------- | --------------------- | ------- |
-| `--format` | Output format | `toml`, `json`, `nix` | `toml`  |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--format` | Output format | `toml`, `json`, `nix` | `toml` |
 
 #### `bmux env paths`
 
@@ -1058,14 +1056,13 @@ Print this slot's resolved paths (config/runtime/data/state/log)
 
 **Arguments:**
 
-| Name   | Description                            | Required |
-| ------ | -------------------------------------- | -------- |
-| `name` | Slot name. Defaults to the active slot | no       |
+| Name | Description | Required |
+|------|-------------|----------|
+| `name` | Slot name. Defaults to the active slot | no |
 
 #### `bmux env doctor`
 
-Validate the slot manifest: names, duplicate runtime dirs, binaries, per-slot
-configs
+Validate the slot manifest: names, duplicate runtime dirs, binaries, per-slot configs
 
 #### `bmux env install`
 
@@ -1075,22 +1072,22 @@ Register a new slot
 
 **Arguments:**
 
-| Name     | Description                                              | Required |
-| -------- | -------------------------------------------------------- | -------- |
-| `name`   | Slot name (validates as `[A-Za-z0-9._-]+`, not reserved) | yes      |
-| `binary` | Path to the source `bmux` binary                         | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `name` | Slot name (validates as `[A-Za-z0-9._-]+`, not reserved) | yes |
+| `binary` | Path to the source `bmux` binary | yes |
 
 **Options:**
 
-| Flag                | Description                                                                                                                               | Values                | Default   |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | --------- |
-| `--no-inherit-base` | Disable base-config inheritance for this slot                                                                                             | `true`, `false`       |           |
-| `--mode`            | Symlink (default) or copy the binary into bin_dir                                                                                         | `symlink`, `copy`     | `symlink` |
-| `--bin-dir`         | Destination bin dir for `bmux-<name>`. Defaults to ~/.local/bin (or `$BMUX_SLOTS_BIN_DIR`)                                                |                       |           |
-| `--format`          | Output format for the printed block                                                                                                       | `toml`, `json`, `nix` | `toml`    |
-| `--dry-run`         | Do not modify disk; only print what would happen                                                                                          | `true`, `false`       |           |
-| `--overwrite`       | Replace an existing slot with the same name. Without this flag duplicates are refused (after an interactive prompt, if a TTY is attached) | `true`, `false`       |           |
-| `-y, --yes`         | Skip interactive confirmation prompts. When replacing an existing slot, `--overwrite` is still required                                   | `true`, `false`       |           |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--no-inherit-base` | Disable base-config inheritance for this slot | `true`, `false` |  |
+| `--mode` | Symlink (default) or copy the binary into bin_dir | `symlink`, `copy` | `symlink` |
+| `--bin-dir` | Destination bin dir for `bmux-<name>`. Defaults to ~/.local/bin (or `$BMUX_SLOTS_BIN_DIR`) |  |  |
+| `--format` | Output format for the printed block | `toml`, `json`, `nix` | `toml` |
+| `--dry-run` | Do not modify disk; only print what would happen | `true`, `false` |  |
+| `--overwrite` | Replace an existing slot with the same name. Without this flag duplicates are refused (after an interactive prompt, if a TTY is attached) | `true`, `false` |  |
+| `-y, --yes` | Skip interactive confirmation prompts. When replacing an existing slot, `--overwrite` is still required | `true`, `false` |  |
 
 #### `bmux env uninstall`
 
@@ -1100,16 +1097,16 @@ Remove a slot from the manifest and delete its `bmux-<name>` binary
 
 **Arguments:**
 
-| Name   | Description | Required |
-| ------ | ----------- | -------- |
-| `name` | Slot name   | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `name` | Slot name | yes |
 
 **Options:**
 
-| Flag        | Description                                       | Values          | Default |
-| ----------- | ------------------------------------------------- | --------------- | ------- |
-| `--purge`   | Also remove the slot's config/data/state/log dirs | `true`, `false` |         |
-| `--bin-dir` | Destination bin dir the slot binary lives in      |                 |         |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--purge` | Also remove the slot's config/data/state/log dirs | `true`, `false` |  |
+| `--bin-dir` | Destination bin dir the slot binary lives in |  |  |
 
 #### `bmux env shell`
 
@@ -1119,9 +1116,9 @@ Print shell code that prepends `$BMUX_SLOTS_BIN_DIR` to `PATH`
 
 **Options:**
 
-| Flag      | Description | Values                                                          | Default |
-| --------- | ----------- | --------------------------------------------------------------- | ------- |
-| `--shell` |             | `auto`, `bash`, `zsh`, `fish`, `nushell`, `powershell`, `posix` | `auto`  |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--shell` |  | `auto`, `bash`, `zsh`, `fish`, `nushell`, `powershell`, `posix` | `auto` |
 
 #### `bmux env exec`
 
@@ -1131,10 +1128,10 @@ Run a command with a slot's env applied (re-execs via execvp)
 
 **Arguments:**
 
-| Name   | Description           | Required |
-| ------ | --------------------- | -------- |
-| `slot` | Slot name to activate | yes      |
-| `argv` | Command and arguments | yes      |
+| Name | Description | Required |
+|------|-------------|----------|
+| `slot` | Slot name to activate | yes |
+| `argv` | Command and arguments | yes |
 
 #### `bmux env print`
 
@@ -1144,10 +1141,11 @@ Print the resolved env-var set as structured data
 
 **Options:**
 
-| Flag       | Description | Values                         | Default |
-| ---------- | ----------- | ------------------------------ | ------- |
-| `--format` |             | `shell`, `json`, `nix`, `fish` | `shell` |
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--format` |  | `shell`, `json`, `nix`, `fish` | `shell` |
 
 ### `bmux device-seal-broker`
 
 Internal sshenv device-seal broker used by panes
+

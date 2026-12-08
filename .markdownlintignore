@@ -11,3 +11,5 @@
 **/[Ll][Ii][Cc][Ee][Nn][Cc][Ee]_*.md
 # Parser fixtures intentionally exercise malformed and nonstandard Markdown.
 packages/markdown/tests/fixtures/**
+# Generated, pinned byte for byte by its test.
+packages/docs-site/ui/tests/fixtures/**
