@@ -85,11 +85,25 @@ pub enum ToastPlacement {
     Bottom,
 }
 
+/// What a click on a toast's body (outside its close button) does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum ToastBody {
+    /// Nothing: the body is text only.
+    #[default]
+    Inert,
+    /// A left click pressed and released on the same toast activates it (see
+    /// [`ToastStackState::take_activated`]), for example to show the full text of a truncated
+    /// toast.
+    Activate,
+}
+
 /// Runtime toast stack state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ToastStackState {
     hovered_close: Option<usize>,
     pressed_close: Option<usize>,
+    pressed_body: Option<usize>,
+    activated: Option<usize>,
 }
 
 impl ToastStackState {
@@ -97,6 +111,13 @@ impl ToastStackState {
     #[must_use]
     pub const fn hovered_close(&self) -> Option<usize> {
         self.hovered_close
+    }
+
+    /// Index of the toast whose body was clicked (see [`ToastBody::Activate`]) since the last
+    /// call; the event that clicked it was answered with [`ToastStackOutcome::Redraw`]. The
+    /// caller decides what it opens; the toast stays.
+    pub const fn take_activated(&mut self) -> Option<usize> {
+        self.activated.take()
     }
 }
 
@@ -122,6 +143,8 @@ pub struct ToastStackPolicy {
     pub padding: u16,
     /// Draw a severity-colored bar down each toast's left edge.
     pub accent_bar: bool,
+    /// What a click on a toast's body does (see [`ToastBody`]). Needs [`Self::mouse`].
+    pub body: ToastBody,
 }
 
 impl ToastStackPolicy {
@@ -138,6 +161,7 @@ impl ToastStackPolicy {
             max_body_lines: 1,
             padding: 0,
             accent_bar: false,
+            body: ToastBody::Inert,
         }
     }
 
@@ -154,6 +178,7 @@ impl ToastStackPolicy {
             max_body_lines: 1,
             padding: 0,
             accent_bar: false,
+            body: ToastBody::Inert,
         }
     }
 
@@ -172,6 +197,7 @@ impl ToastStackPolicy {
             max_body_lines: 3,
             padding: 1,
             accent_bar: true,
+            body: ToastBody::Inert,
         }
     }
 }
@@ -302,6 +328,16 @@ impl ToastStackComponent<'_, '_> {
             );
             cx.fill(local(rect.x, rect.y, 1, rect.height), "▌", bar);
         }
+        // The body region goes first so the close button, pushed after it, wins its cell.
+        if stack.policy.body == ToastBody::Activate && stack.policy.mouse {
+            cx.push_hit(
+                HitRegion::new(format!("{}.{}.activate", self.id.as_str(), toast.id), rect)
+                    .role(HitRole::Action)
+                    .pointer_intent(self.pointer_intent)
+                    .hoverable(true)
+                    .focusable(true),
+            );
+        }
         if stack.policy.close_button && stack.policy.mouse {
             cx.push_hit(
                 HitRegion::new(
@@ -376,6 +412,7 @@ impl Component for ToastStackComponent<'_, '_> {
         format!("{:?}", self.pointer_intent).hash(&mut paint);
         self.stack.policy.close_button.hash(&mut paint);
         self.stack.policy.mouse.hash(&mut paint);
+        self.stack.policy.body.hash(&mut paint);
         for toast in self.stack.toasts {
             toast.severity.hash(&mut paint);
         }
@@ -498,6 +535,7 @@ impl<'a> ToastStack<'a> {
                 max_body_lines: 1,
                 padding: 0,
                 accent_bar: false,
+                body: ToastBody::Inert,
             },
             styles: ToastStackStyles {
                 default: Style::new(),
@@ -554,33 +592,51 @@ impl<'a> ToastStack<'a> {
                 ..
             })
         ) && let Some(target) = semantic_target
-            && let Some(id) = target
+            && let Some(suffix) = target
                 .strip_prefix(id_prefix)
                 .and_then(|suffix| suffix.strip_prefix('.'))
-                .and_then(|suffix| suffix.strip_suffix(".close"))
-            && let Some((index, toast)) = self
+        {
+            let (id, close) = if let Some(id) = suffix.strip_suffix(".close") {
+                (id, true)
+            } else if let Some(id) = suffix
+                .strip_suffix(".activate")
+                .filter(|_| self.policy.body == ToastBody::Activate)
+            {
+                (id, false)
+            } else {
+                return self.handle_event(area, state, event);
+            };
+            if let Some((index, toast)) = self
                 .toasts
                 .iter()
                 .take(self.visible_count())
                 .enumerate()
                 .find(|(_, toast)| toast.id == id)
-        {
-            return ToastStackOutcome::CloseRequested {
-                index,
-                id: toast.id,
-            };
+            {
+                if close {
+                    return ToastStackOutcome::CloseRequested {
+                        index,
+                        id: toast.id,
+                    };
+                }
+                state.activated = Some(index);
+                return ToastStackOutcome::Redraw;
+            }
         }
         self.handle_event(area, state, event)
     }
 
-    /// Handle mouse close interaction.
+    /// Handle mouse interaction: close buttons, and toast bodies when
+    /// [`ToastStackPolicy::body`] is set.
     pub fn handle_event(
         &self,
         area: Rect,
         state: &mut ToastStackState,
         event: &Event,
     ) -> ToastStackOutcome<'a> {
-        if !self.policy.mouse || !self.policy.close_button {
+        if !self.policy.mouse
+            || !(self.policy.close_button || self.policy.body == ToastBody::Activate)
+        {
             return ToastStackOutcome::Ignored;
         }
         let Event::Mouse(mouse) = event else {
@@ -607,11 +663,17 @@ impl<'a> ToastStack<'a> {
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 state.pressed_close = self.close_at(area, mouse.position);
+                state.pressed_body = if state.pressed_close.is_some() {
+                    None
+                } else {
+                    self.body_at(area, mouse.position)
+                };
                 ToastStackOutcome::Redraw
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 let released = self.close_at(area, mouse.position);
                 let pressed = state.pressed_close.take();
+                let pressed_body = state.pressed_body.take();
                 if released == pressed
                     && let Some(index) = released
                     && let Some(toast) = self.toasts.get(index)
@@ -620,6 +682,12 @@ impl<'a> ToastStack<'a> {
                         index,
                         id: toast.id,
                     };
+                }
+                if released.is_none()
+                    && let Some(index) = pressed_body
+                    && self.body_at(area, mouse.position) == Some(index)
+                {
+                    state.activated = Some(index);
                 }
                 ToastStackOutcome::Redraw
             }
@@ -633,7 +701,26 @@ impl<'a> ToastStack<'a> {
         }
     }
 
+    /// The toast whose body is at `position`, when bodies are clickable.
+    fn body_at(&self, area: Rect, position: Point) -> Option<usize> {
+        if self.policy.body != ToastBody::Activate {
+            return None;
+        }
+        self.toasts
+            .iter()
+            .take(self.visible_count())
+            .enumerate()
+            .find_map(|(index, toast)| {
+                self.toast_area(area, index, toast)?
+                    .contains(position)
+                    .then_some(index)
+            })
+    }
+
     fn close_at(&self, area: Rect, position: Point) -> Option<usize> {
+        if !self.policy.close_button {
+            return None;
+        }
         self.toasts
             .iter()
             .take(self.visible_count())
@@ -806,7 +893,7 @@ mod tests {
     use bmux_tui::paint::{LocalRect, PaintCx};
 
     use super::{
-        ToastItem, ToastSeverity, ToastStack, ToastStackComponent, ToastStackOutcome,
+        ToastBody, ToastItem, ToastSeverity, ToastStack, ToastStackComponent, ToastStackOutcome,
         ToastStackPolicy, ToastStackState,
     };
 
@@ -1124,6 +1211,172 @@ mod tests {
                 id: "one"
             }
         );
+    }
+
+    fn click(stack: &ToastStack<'_>, area: Rect, state: &mut ToastStackState, at: Point) -> String {
+        let mut outcome = String::new();
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            outcome = format!(
+                "{:?}",
+                stack.handle_event(area, state, &Event::Mouse(MouseEvent::new(kind, at)))
+            );
+        }
+        format!("{outcome} {:?}", state.take_activated())
+    }
+
+    #[test]
+    fn clicking_an_activatable_toast_body_activates_it_and_its_close_button_still_closes() {
+        let toasts = [
+            ToastItem::new("one", "Stack layer failed").body("provider error: GitHub answered"),
+            ToastItem::new("two", "Saved"),
+        ];
+        let policy = ToastStackPolicy {
+            width: 24,
+            close_button: true,
+            mouse: true,
+            body: ToastBody::Activate,
+            ..ToastStackPolicy::cards()
+        };
+        let stack = ToastStack::new(&toasts).policy(policy);
+        let area = Rect::new(4, 2, 24, 8);
+        let rects = stack.toast_rects(area);
+        let first = rects[0].expect("first toast fits");
+        let second = rects[1].expect("second toast fits");
+        let mut state = ToastStackState::default();
+        // Any body cell of a toast, title or body row, activates that toast.
+        assert_eq!(
+            click(
+                &stack,
+                area,
+                &mut state,
+                Point::new(first.x + 2, first.y + 1)
+            ),
+            "Redraw Some(0)"
+        );
+        assert_eq!(
+            click(&stack, area, &mut state, Point::new(second.x, second.y)),
+            "Redraw Some(1)"
+        );
+        // The close cell closes rather than activates.
+        assert_eq!(
+            click(
+                &stack,
+                area,
+                &mut state,
+                Point::new(first.right() - 1, first.y)
+            ),
+            format!(
+                "{:?} None",
+                ToastStackOutcome::CloseRequested {
+                    index: 0,
+                    id: "one"
+                }
+            )
+        );
+        // A press on one toast released on another is not a click.
+        let _ = stack.handle_event(
+            area,
+            &mut state,
+            &Event::Mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                Point::new(first.x, first.y),
+            )),
+        );
+        assert_eq!(
+            stack.handle_event(
+                area,
+                &mut state,
+                &Event::Mouse(MouseEvent::new(
+                    MouseEventKind::Up(MouseButton::Left),
+                    Point::new(second.x, second.y),
+                )),
+            ),
+            ToastStackOutcome::Redraw
+        );
+        assert_eq!(state.take_activated(), None);
+        // The gap between toasts is nobody's.
+        assert_eq!(
+            click(
+                &stack,
+                area,
+                &mut state,
+                Point::new(first.x, first.bottom())
+            ),
+            "Redraw None"
+        );
+    }
+
+    #[test]
+    fn bodies_are_inert_unless_activation_is_on() {
+        let toasts = [ToastItem::new("one", "Saved").body("Changes persisted")];
+        let stack = ToastStack::new(&toasts);
+        let area = Rect::new(0, 0, 24, 2);
+        let mut state = ToastStackState::default();
+        assert_eq!(
+            click(&stack, area, &mut state, Point::new(1, 1)),
+            "Redraw None"
+        );
+        // Activation alone (no close button) still handles clicks.
+        let stack = stack.policy(ToastStackPolicy {
+            close_button: false,
+            body: ToastBody::Activate,
+            ..ToastStackPolicy::compact()
+        });
+        assert_eq!(
+            click(&stack, area, &mut state, Point::new(23, 0)),
+            "Redraw Some(0)"
+        );
+    }
+
+    #[test]
+    fn activatable_toasts_register_body_regions_under_their_close_buttons() {
+        let toasts = [ToastItem::new("one", "Saved").body("Changes persisted")];
+        let stack = ToastStack::new(&toasts).policy(ToastStackPolicy {
+            body: ToastBody::Activate,
+            ..ToastStackPolicy::compact()
+        });
+        let area = Rect::new(8, 3, 24, 2);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 40, 6));
+        let mut frame = Frame::new(&mut buffer);
+        stack.render_with_id_prefix(area, &ToastStackState::default(), &mut frame, "notice");
+        let regions: Vec<(String, Rect)> = frame
+            .hits()
+            .regions()
+            .iter()
+            .map(|region| (region.id.as_str().to_owned(), region.area))
+            .collect();
+        assert_eq!(
+            regions,
+            [
+                ("notice.one.activate".to_owned(), Rect::new(8, 3, 24, 2)),
+                ("notice.one.close".to_owned(), Rect::new(31, 3, 1, 1)),
+            ]
+        );
+        let hit = |x, y| {
+            frame
+                .hits()
+                .hit_test(Point::new(x, y))
+                .map(|hit| hit.region.id.as_str().to_owned())
+        };
+        assert_eq!(hit(31, 3).as_deref(), Some("notice.one.close"));
+        assert_eq!(hit(10, 4).as_deref(), Some("notice.one.activate"));
+        let mut state = ToastStackState::default();
+        assert_eq!(
+            stack.handle_event_for_target(
+                area,
+                &mut state,
+                &Event::Key(bmux_keyboard::KeyStroke::simple(
+                    bmux_keyboard::KeyCode::Enter
+                )),
+                Some("notice.one.activate"),
+                "notice",
+            ),
+            ToastStackOutcome::Redraw
+        );
+        assert_eq!(state.take_activated(), Some(0));
     }
 
     #[test]
