@@ -36,6 +36,24 @@ fn wait_pairing(
     }
 }
 
+/// Whether `host` reports a live connection from a remote device.
+fn has_live_connection(host: &Host) -> bool {
+    let output = host.run(&["remote", "status"]);
+    String::from_utf8_lossy(&output.stdout).contains("Live connections:")
+}
+
+/// Wait until `host` has no live remote connection: the phone closed its last.
+fn wait_no_live_connection(host: &Host, after: &str) {
+    let deadline = Instant::now() + STEP;
+    while has_live_connection(host) {
+        assert!(
+            Instant::now() < deadline,
+            "the phone kept its connection open after {after}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn mobile_core_pairs_with_a_host_and_attaches_a_terminal() {
     let host = Host::start(
@@ -103,6 +121,9 @@ fn mobile_core_pairs_with_a_host_and_attaches_a_terminal() {
         })
         .expect("the paired host accepts the phone");
     assert_eq!(connection.status, ConnectionStatus::Connected);
+    // Nothing uses the host now: the phone keeps no connection open (an idle one's
+    // keep-alives would hold its radio awake).
+    wait_no_live_connection(&host, "a reachability check");
 
     // Attach `work` with the full attach client, type, and see the output in the
     // phone's own frames and on the owner's view.
@@ -186,7 +207,9 @@ fn mobile_core_pairs_with_a_host_and_attaches_a_terminal() {
         std::thread::sleep(Duration::from_millis(100));
     };
     assert_eq!(link, "https://example.com/phone");
+    assert!(has_live_connection(&host), "the attachment is connected");
     view.close();
+    wait_no_live_connection(&host, "its terminal closed");
 
     // Forget: the saved host is gone on the phone.
     manager.forget_host(ALIAS).expect("forget the saved host");

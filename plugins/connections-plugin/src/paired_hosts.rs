@@ -191,6 +191,17 @@ impl PairedHosts {
         self.connector.open(alias, client_name).await
     }
 
+    /// Release this process's connections to every saved host, and the
+    /// endpoint they used: the next [`Self::open`] connects afresh, and the
+    /// returned future closes them (clients still open on them end).
+    ///
+    /// # Errors
+    /// Fails when the device key cannot be read.
+    pub fn release(&self) -> Result<impl Future<Output = ()> + Send + use<>> {
+        let device = DeviceKey::load_or_create(&self.paths.state_dir, CLIENT_PROFILE)?;
+        Ok(ConnectionManager::release_shared(device.secret()))
+    }
+
     fn known_hosts(&self) -> Result<KnownHosts> {
         KnownHosts::open(&self.paths.state_dir, CLIENT_PROFILE)
     }

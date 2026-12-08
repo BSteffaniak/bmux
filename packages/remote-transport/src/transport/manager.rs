@@ -142,14 +142,20 @@ pub fn unsupported_protocol(error: &bmux_error::Error) -> bool {
 
 type Shared = Mutex<HashMap<quic::PublicKey, Arc<ConnectionManager>>>;
 
+/// Every device key's process-wide manager.
+fn managers() -> std::sync::MutexGuard<'static, HashMap<quic::PublicKey, Arc<ConnectionManager>>> {
+    static MANAGERS: OnceLock<Shared> = OnceLock::new();
+    MANAGERS
+        .get_or_init(Shared::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl ConnectionManager {
     /// The process-wide manager for this device key.
+    #[must_use]
     pub fn shared(secret: &quic::SecretKey, transport: &ClientTransport) -> Arc<Self> {
-        static MANAGERS: OnceLock<Shared> = OnceLock::new();
-        let mut managers = MANAGERS
-            .get_or_init(Shared::default)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut managers = managers();
         Arc::clone(managers.entry(secret.public()).or_insert_with(|| {
             Arc::new(Self {
                 device: secret.clone(),
@@ -451,6 +457,35 @@ impl ConnectionManager {
         self.connections.lock().await.retain(|(host, _), cached| {
             *host != route.host_key || cached.stable_id() != connection.stable_id()
         });
+    }
+
+    /// Release this device key's process-wide manager: the next
+    /// [`Self::shared`] starts afresh at once, and the returned future closes
+    /// the released manager's cached connections and endpoints (streams still
+    /// open on them end). A process that reaches hosts only now and then (a
+    /// phone's app) releases it once nothing uses them: until then an idle
+    /// connection exchanges keep-alives, and an idle endpoint keeps up its
+    /// relay connection, which hold a phone's radio awake.
+    #[must_use = "the released manager closes only when the future runs"]
+    pub fn release_shared(secret: &quic::SecretKey) -> impl Future<Output = ()> + Send + use<> {
+        let released = managers().remove(&secret.public());
+        async move {
+            if let Some(manager) = released {
+                manager.close().await;
+            }
+        }
+    }
+
+    async fn close(&self) {
+        let connections: Vec<_> = self.connections.lock().await.drain().collect();
+        for (_, connection) in connections {
+            connection.close(super::close::DONE, b"released");
+        }
+        for endpoint in [&self.endpoint, &self.device_endpoint] {
+            if let Some(endpoint) = endpoint.get() {
+                endpoint.close().await;
+            }
+        }
     }
 
     /// Number of live cached connections.

@@ -154,7 +154,8 @@ fun NativeTerminalScreen(
                     tabsError = listed.exceptionOrNull()?.message
                 }
             }) { Text("☰") }
-            TextButton(onClick = onBack) { Text("Back") }
+            // Leaving the terminal (this, or the system Back) ends the attachment.
+            TextButton(onClick = onBack) { Text("Disconnect") }
             Text(
                 text = surfaceError?.let { "renderer: $it" } ?: status,
                 style = MaterialTheme.typography.labelMedium,

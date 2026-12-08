@@ -4,6 +4,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -19,6 +20,21 @@ class ConnectionForegroundServiceTest {
 
         val stopComponent = context.startService(ConnectionForegroundService.createStopIntent(context))
         assertNotNull(stopComponent)
+    }
+
+    @Test
+    fun theWatchedHostIsSavedUntilStopped() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        ConnectionForegroundService.start(context, "desktop", null)
+        val deadline = System.currentTimeMillis() + 5_000
+        while (ConnectionForegroundService.watchedHost(context) == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50)
+        }
+        // A restart by the system resumes this host.
+        assertEquals("desktop", ConnectionForegroundService.watchedHost(context))
+
+        ConnectionForegroundService.stop(context)
+        assertNull(ConnectionForegroundService.watchedHost(context))
     }
 
     @Test

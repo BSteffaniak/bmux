@@ -80,7 +80,7 @@ fn alert_for(pane: &PaneAgent, before: Option<AgentState>) -> Option<AgentAlert>
 /// plugin.
 pub fn list_agents(hosts: &PairedHostStore, alias: &str) -> Result<AgentSnapshot> {
     runtime().block_on(async {
-        let mut client = hosts.open_client(alias).await?;
+        let (mut client, _host_use) = hosts.open_client(alias).await?;
         bmux_agents_plugin_api::agents_state::client::list_agents(&mut client)
             .await
             .map_err(|error| MobileCoreError::ConnectionFailed(error.to_string()))

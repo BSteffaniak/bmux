@@ -35,10 +35,18 @@ Links: a program's hyperlinks (OSC 8, as `ls --hyperlink` or `gh` print them)
 open
 in the browser or mail app when tapped; other schemes are ignored.
 
+Connections: only an open terminal stays connected. "Disconnect" (or Back)
+leaves it; with the app in the background for 30 s it disconnects by itself, and
+returning reconnects. "Check" on a host card only tests that the host answers.
+
 Agents: "Watch agents" on a host card keeps a foreground service watching that
 host's coding agents (`bmux agents`). An agent that needs you (blocked on a
 question or an approval) or finished its work becomes a notification; tapping it
-opens the host's terminal on that agent's session. A selection that starts at
+opens the host's terminal on that agent's session. It checks once a minute over
+a fresh connection and keeps nothing open in between (an open connection's
+keep-alives would hold the radio awake), so a notification can lag by up to a
+minute. "Stop watching", or Stop on its notification, ends it; otherwise it
+survives the app being closed. A selection that starts at
 the screen's left
 edge is taken by Android's back gesture; start it from the other end. Opening a
 session only watches it at the size

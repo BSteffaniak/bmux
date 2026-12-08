@@ -320,7 +320,7 @@ impl NativeTerminalView {
     /// Returns an error when the host is unreachable or the catalog fails.
     pub fn list_tabs(&self) -> Result<Vec<NativeTab>> {
         let catalog = runtime().block_on(async {
-            let mut client = self.hosts.open_client(&self.alias).await?;
+            let (mut client, _host_use) = self.hosts.open_client(&self.alias).await?;
             bmux_tabs_plugin_api::tabs_catalog_v1::client::list_tabs(&mut client)
                 .await
                 .map_err(backend)?
@@ -729,9 +729,11 @@ impl NativeTerminalView {
         host.set_reconnect(move || {
             let (hosts, alias) = (Arc::clone(&reconnect_hosts), reconnect_alias.clone());
             async move {
+                // The attachment's own use covers the new connection.
                 hosts
                     .open_client(&alias)
                     .await
+                    .map(|(client, _host_use)| client)
                     .map_err(|error| bmux_error::err!("{error}"))
             }
         });
@@ -811,11 +813,12 @@ fn attach(
     host.set_embedder_frontend(frontend);
     *lock(actions) = Some(action_port);
     let outcome = runtime().block_on(async {
-        let client = hosts
+        let (client, _host_use) = hosts
             .open_client(alias)
             .await
             .map_err(|error| error.to_string())?;
         *lock(&shared.status) = NativeViewStatus::Attached;
+        // The use lasts the attachment, reconnects included.
         bmux_cli::attach::run_native_with_client(client, target, config, host)
             .await
             .map(|_| ())

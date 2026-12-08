@@ -147,6 +147,49 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// How many uses of saved hosts' connections this process has under way.
+static HOST_USES: Mutex<usize> = Mutex::new(0);
+
+/// One use of the connections to saved hosts: a terminal, an agent check, a
+/// pairing.
+///
+/// When the process's last use ends, its connections and endpoint close.
+/// Idle, they would exchange keep-alives every few seconds and keep the
+/// phone's radio awake.
+#[derive(Debug)]
+pub struct HostUse {
+    hosts: PairedHosts,
+}
+
+impl HostUse {
+    fn begin(hosts: &PairedHosts) -> Self {
+        *lock(&HOST_USES) += 1;
+        Self {
+            hosts: hosts.clone(),
+        }
+    }
+}
+
+impl Drop for HostUse {
+    // The count stays locked through the release on purpose: a use that begins
+    // meanwhile would otherwise take the manager about to close.
+    #[allow(clippy::significant_drop_tightening)]
+    fn drop(&mut self) {
+        let mut uses = lock(&HOST_USES);
+        *uses = uses.saturating_sub(1);
+        if *uses > 0 {
+            return;
+        }
+        match self.hosts.release() {
+            Ok(closing) => {
+                runtime().spawn(host_io().scoped(closing));
+            }
+            Err(error) => switchy_log::debug!(%error, "mobile.hosts.release_failed"),
+        }
+        drop(uses);
+    }
+}
+
 fn store_error(error: &bmux_error::Error) -> MobileCoreError {
     MobileCoreError::HostStore(format!("{error:#}"))
 }
@@ -248,7 +291,9 @@ impl PairedHostStore {
         }));
         let hosts = self.hosts.clone();
         let progress = Arc::clone(&state);
+        let host_use = HostUse::begin(&hosts);
         let task = runtime().spawn(async move {
+            let _host_use = host_use;
             let request = PairRequest {
                 link: request.link,
                 alias,
@@ -314,18 +359,21 @@ impl PairedHostStore {
         Ok(state)
     }
 
-    /// Open a client to saved host `alias` through the saved-host connector.
+    /// Open a client to saved host `alias` through the saved-host connector,
+    /// with the use it counts as: hold it as long as the client.
     ///
     /// # Errors
     /// Returns [`MobileCoreError::HostNotFound`] for an unknown alias and
     /// [`MobileCoreError::ConnectionFailed`] when the host is unreachable or
     /// refuses this device.
-    pub async fn open_client(&self, alias: &str) -> Result<BmuxClient> {
+    pub async fn open_client(&self, alias: &str) -> Result<(BmuxClient, HostUse)> {
         self.get(alias)?;
-        host_io()
+        let host_use = HostUse::begin(&self.hosts);
+        let client = host_io()
             .scoped(self.hosts.open(alias, CLIENT_NAME))
             .await
-            .map_err(|error| MobileCoreError::ConnectionFailed(format!("{error:#}")))
+            .map_err(|error| MobileCoreError::ConnectionFailed(format!("{error:#}")))?;
+        Ok((client, host_use))
     }
 }
 

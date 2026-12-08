@@ -42,6 +42,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.bmux.android.terminal.AndroidClipboard
@@ -50,6 +52,7 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.bmux_mobile_ffi.ConnectionStateFfi
@@ -160,7 +163,8 @@ data class MainUiState(
     val loading: Boolean = false,
     val hosts: List<HostUi> = emptyList(),
     val pairing: PairingUi? = null,
-    val reconnectServiceEnabled: Boolean = false,
+    /** The host whose agents are watched in the background, if any. */
+    val watchedHost: String? = null,
     val selectedSession: String = "",
     val activeTerminalHost: HostUi? = null,
     val lastConnection: String = "",
@@ -172,7 +176,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val gateway = MobileGateway(application)
     private var pairingPoll: Job? = null
 
-    var state by mutableStateOf(MainUiState(info = gateway.startupInfo))
+    var state by mutableStateOf(MainUiState(info = gateway.startupInfo, watchedHost = gateway.watchedHost()))
         private set
 
     var pairingLink by mutableStateOf("")
@@ -180,6 +184,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshHosts()
+        // The system may have stopped the watcher while the app was away: resume it.
+        state.watchedHost?.let { gateway.startReconnectService(it, null) }
     }
 
     fun refreshHosts() {
@@ -275,7 +281,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         AlphaEventKind.ConnectSuccess,
                         "host=${host.alias},status=${connection.status}",
                     )
-                    state.copy(loading = false, lastConnection = "${host.alias}: ${connection.status}")
+                    state.copy(loading = false, lastConnection = "${host.alias} is reachable")
                 },
                 onFailure = { error ->
                     AlphaTelemetry.log(
@@ -303,7 +309,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshWatching() {
+        state = state.copy(watchedHost = gateway.watchedHost())
+    }
+
     fun setReconnectService(host: HostUi, enabled: Boolean) {
+        val watched = if (enabled) host.alias else null
         if (enabled) {
             gateway.startReconnectService(host.alias, state.selectedSession.ifBlank { null })
             AlphaTelemetry.log(AlphaEventKind.ReconnectEnabled, "host=${host.alias}")
@@ -311,7 +322,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             gateway.stopReconnectService()
             AlphaTelemetry.log(AlphaEventKind.ReconnectDisabled, "host=${host.alias}")
         }
-        state = state.copy(reconnectServiceEnabled = enabled)
+        state = state.copy(watchedHost = watched)
     }
 
     fun openTerminal(host: HostUi) {
@@ -422,6 +433,8 @@ private class MobileGateway(application: Application) {
             }
         }
 
+    fun watchedHost(): String? = ConnectionForegroundService.watchedHost(context)
+
     fun startReconnectService(host: String, session: String?) {
         ConnectionForegroundService.start(context, host, session)
     }
@@ -485,8 +498,26 @@ private fun MainScreen(vm: MainViewModel) {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ -> }
 
+    // An attachment streams every change on the host's screen: in the background, after
+    // a grace period for quick app switches, it disconnects; returning reconnects.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var foreground by remember { mutableStateOf(true) }
+    LaunchedEffect(lifecycle) {
+        lifecycle.currentStateFlow.collectLatest { current ->
+            if (current.isAtLeast(Lifecycle.State.STARTED)) {
+                foreground = true
+                // The notification's Stop may have ended the watcher meanwhile.
+                vm.refreshWatching()
+            } else {
+                delay(BACKGROUND_DISCONNECT_MS)
+                foreground = false
+            }
+        }
+    }
+
     // The terminal takes the whole screen; it handles its own insets.
     state.activeTerminalHost?.let { activeHost ->
+        if (!foreground) return
         // A new host or session is a new attachment: fresh screen state and view.
         key(activeHost.alias, state.selectedSession) {
         NativeTerminalScreen(
@@ -585,15 +616,16 @@ private fun MainScreen(vm: MainViewModel) {
                 items(state.hosts, key = { it.alias }) { host ->
                     HostCard(
                         host = host,
-                        reconnectEnabled = state.reconnectServiceEnabled,
+                        watching = state.watchedHost == host.alias,
                         onConnect = { vm.connect(host) },
                         onTerminal = { vm.openTerminal(host) },
                         onForget = { vm.forget(host) },
                         onToggleReconnect = {
-                            if (!state.reconnectServiceEnabled && !hasAllPermissions(context, notificationPermissions)) {
+                            val watching = state.watchedHost == host.alias
+                            if (!watching && !hasAllPermissions(context, notificationPermissions)) {
                                 notificationPermissionLauncher.launch(notificationPermissions)
                             } else {
-                                vm.setReconnectService(host, !state.reconnectServiceEnabled)
+                                vm.setReconnectService(host, !watching)
                             }
                         },
                     )
@@ -658,7 +690,7 @@ private fun PairingCard(pairing: PairingUi, onCancel: () -> Unit, onDismiss: () 
 @Composable
 private fun HostCard(
     host: HostUi,
-    reconnectEnabled: Boolean,
+    watching: Boolean,
     onConnect: () -> Unit,
     onTerminal: () -> Unit,
     onForget: () -> Unit,
@@ -677,15 +709,27 @@ private fun HostCard(
                     (host.lastPath?.let { " | last path $it" } ?: ""),
                 style = MaterialTheme.typography.bodySmall,
             )
+            if (watching) {
+                Text(
+                    text = "Watching agents: checks once a minute while the app is closed",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onConnect) {
-                    Text("Connect")
-                }
                 Button(onClick = onTerminal) {
-                    Text("Terminal")
+                    Text("Open terminal")
                 }
-                Button(onClick = onToggleReconnect) {
-                    Text(if (reconnectEnabled) "Stop watching" else "Watch agents")
+                if (watching) {
+                    Button(onClick = onToggleReconnect) { Text("Stop watching") }
+                } else {
+                    OutlinedButton(onClick = onToggleReconnect) { Text("Watch agents") }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Only checks that the host answers: nothing stays connected.
+                OutlinedButton(onClick = onConnect) {
+                    Text("Check")
                 }
                 OutlinedButton(onClick = onForget) {
                     Text("Forget")
@@ -700,6 +744,9 @@ fun deviceLabel(): String = listOf(Build.MANUFACTURER, Build.MODEL)
     .filter { !it.isNullOrBlank() }
     .joinToString(" ")
     .ifBlank { "android" }
+
+/** How long the terminal stays attached with the app in the background. */
+private const val BACKGROUND_DISCONNECT_MS = 30_000L
 
 /** Terminal text size in logical points; the renderer scales by display density. */
 private const val NATIVE_FONT_SIZE = 13f

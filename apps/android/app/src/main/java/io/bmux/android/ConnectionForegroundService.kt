@@ -24,11 +24,21 @@ import uniffi.bmux_mobile_ffi.MobileApiFfi
  * Watches a paired host's coding agents while the app is in the background: an
  * agent that needs the user (blocked on a question or an approval), or one that
  * finished its work, becomes a notification that opens the host's terminal on that
- * agent's session. Unreachable hosts are retried with capped backoff.
+ * agent's session.
+ *
+ * It checks once a minute over a fresh connection and holds nothing open in
+ * between: an open connection exchanges keep-alives every few seconds, which keeps
+ * the phone's radio awake. Unreachable hosts are retried with capped backoff. The
+ * watched host is saved, so a restart after the system stopped the app resumes it,
+ * and the ongoing notification's Stop ends it.
  */
 class ConnectionForegroundService : Service() {
     private val scope = CoroutineScope(Dispatchers.IO)
     private var reconnectJob: Job? = null
+    private var shownStatus: String? = null
+
+    /** Set once stopping: a check still finishing must not post the status again. */
+    private var stopped = false
     private val ffi by lazy { runCatching { MobileApiFfi(mobileStorageDir(this)) }.getOrNull() }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -46,42 +56,59 @@ class ConnectionForegroundService : Service() {
             )
         }
 
+        // A null intent is the system restarting the service: resume the saved host.
         val action = intent?.action ?: ACTION_START
-        if (action == ACTION_STOP) {
+        val host = intent?.getStringExtra(EXTRA_HOST) ?: watchedHost(this)
+        if (action == ACTION_STOP || host == null) {
+            saveWatchedHost(this, null)
+            synchronized(this) { stopped = true }
             reconnectJob?.cancel()
+            // A service started with startForegroundService must enter the foreground
+            // before it may stop, or the system ends the app.
+            runCatching { startForeground(STATUS_NOTIFICATION, buildStatus("Stopping", null)) }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val host = intent?.getStringExtra(EXTRA_HOST)
-        startForeground(STATUS_NOTIFICATION, buildStatus("Connecting to ${host ?: "host"}"))
+        saveWatchedHost(this, host)
+        synchronized(this) {
+            stopped = false
+            shownStatus = null
+        }
+        val foreground = runCatching {
+            startForeground(STATUS_NOTIFICATION, buildStatus("Watching agents on $host", host))
+        }
+        if (foreground.isFailure) {
+            // The system may refuse a restart from the background; the app resumes it when opened.
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startWatching(host)
         return START_STICKY
     }
 
-    /** Poll [host]'s agents; while it is unreachable, retry with capped backoff. */
-    private fun startWatching(host: String?) {
-        val alias = host ?: return
+    /** Check [host]'s agents every minute; while it is unreachable, retry with capped backoff. */
+    private fun startWatching(host: String) {
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
-            val backoff = ReconnectBackoff()
+            val backoff = ReconnectBackoff(initialMs = RETRY_INITIAL_MS, maxMs = RETRY_MAX_MS)
             while (isActive) {
                 val client = ffi
                 val result = if (client != null) {
-                    runCatching { client.pollAgentAlerts(alias) }
+                    runCatching { client.pollAgentAlerts(host) }
                 } else {
                     Result.failure(IllegalStateException("bmux native library unavailable"))
                 }
                 result.fold(
                     onSuccess = { alerts ->
                         backoff.reset()
-                        notifyStatus("Watching agents on $alias")
-                        alerts.forEach { postAlert(alias, it) }
+                        notifyStatus("Watching agents on $host", host)
+                        alerts.forEach { postAlert(host, it) }
                         delay(POLL_MS)
                     },
                     onFailure = { error ->
-                        notifyStatus("Can't reach $alias: ${error.message ?: "unknown error"}")
+                        notifyStatus("Can't reach $host: ${error.message ?: "unknown error"}", host)
                         delay(backoff.nextDelayMs())
                     },
                 )
@@ -117,20 +144,43 @@ class ConnectionForegroundService : Service() {
         }
     }
 
-    private fun notifyStatus(text: String) {
-        getSystemService(NotificationManager::class.java).notify(STATUS_NOTIFICATION, buildStatus(text))
+    /** Replace the ongoing notification's text, only when it changed. */
+    @Synchronized
+    private fun notifyStatus(text: String, host: String) {
+        if (stopped || text == shownStatus) return
+        shownStatus = text
+        getSystemService(NotificationManager::class.java).notify(STATUS_NOTIFICATION, buildStatus(text, host))
     }
 
-    private fun buildStatus(text: String): Notification =
-        NotificationCompat.Builder(this, STATUS_CHANNEL)
-            .setContentTitle("bmux")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+    private fun buildStatus(text: String, host: String?): Notification {
+        val builder = NotificationCompat.Builder(this, STATUS_CHANNEL)
+            .setContentTitle(text)
+            .setContentText("Checks once a minute. Stop to end it.")
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
             .setOngoing(true)
-            .build()
+            .setOnlyAlertOnce(true)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    this,
+                    0,
+                    Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    PendingIntent.FLAG_IMMUTABLE,
+                ),
+            )
+        if (host != null) {
+            builder.addAction(
+                0,
+                "Stop",
+                PendingIntent.getService(this, 0, createStopIntent(this), PendingIntent.FLAG_IMMUTABLE),
+            )
+        }
+        return builder.build()
+    }
 
     override fun onDestroy() {
+        synchronized(this) { stopped = true }
         reconnectJob?.cancel()
+        getSystemService(NotificationManager::class.java).cancel(STATUS_NOTIFICATION)
         super.onDestroy()
     }
 
@@ -138,7 +188,11 @@ class ConnectionForegroundService : Service() {
         private const val STATUS_CHANNEL = "bmux_connection"
         private const val AGENTS_CHANNEL = "bmux_agents"
         private const val STATUS_NOTIFICATION = 1
-        private const val POLL_MS = 5_000L
+        private const val POLL_MS = 60_000L
+        private const val RETRY_INITIAL_MS = 15_000L
+        private const val RETRY_MAX_MS = 5 * 60_000L
+        private const val PREFS = "bmux-watch"
+        private const val PREF_HOST = "host"
 
         const val ACTION_START = "io.bmux.android.RECONNECT_START"
         const val ACTION_STOP = "io.bmux.android.RECONNECT_STOP"
@@ -163,8 +217,21 @@ class ConnectionForegroundService : Service() {
         }
 
         fun stop(context: Context) {
-            val intent = createStopIntent(context)
-            context.startService(intent)
+            saveWatchedHost(context, null)
+            // Through onStartCommand, not stopService: a start still pending must
+            // reach startForeground before the service may stop, or the system
+            // ends the app.
+            runCatching { context.startService(createStopIntent(context)) }
+        }
+
+        /** The host being watched, or null when watching is off. */
+        fun watchedHost(context: Context): String? =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_HOST, null)
+
+        private fun saveWatchedHost(context: Context, host: String?) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+                if (host == null) remove(PREF_HOST) else putString(PREF_HOST, host)
+            }.apply()
         }
     }
 }

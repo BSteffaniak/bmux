@@ -49,6 +49,7 @@ struct DialProbe(Arc<PairedHostStore>);
 
 impl HostProbe for DialProbe {
     fn probe(&self, host: &str) -> Result<()> {
+        // Dropping the client and its use closes the connection again.
         runtime().block_on(self.0.open_client(host)).map(drop)
     }
 }
