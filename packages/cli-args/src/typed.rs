@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -119,6 +119,30 @@ impl Value for PathBuf {
     }
 }
 
+impl Value for OsString {
+    fn parse(value: &str) -> Result<Self, Rejection> {
+        Ok(Self::from(value))
+    }
+}
+
+/// `true` or `false`, as an option's value (`--probe=false`).
+impl Value for bool {
+    fn configure(arg: Arg) -> Arg {
+        if arg.has_value_rules() {
+            return arg;
+        }
+        arg.possible_values([PossibleValue::new("true"), PossibleValue::new("false")])
+    }
+
+    fn parse(value: &str) -> Result<Self, Rejection> {
+        match value {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(Rejection::Reason(format!("invalid value '{value}'"))),
+        }
+    }
+}
+
 /// Values parsed with [`FromStr`], rejected with its error's text.
 macro_rules! from_str_values {
     ($($ty:ty),* $(,)?) => {$(
@@ -134,7 +158,7 @@ macro_rules! from_str_values {
     )*};
 }
 
-from_str_values!(usize, f64, IpAddr, u64);
+from_str_values!(usize, isize, f32, f64, IpAddr, SocketAddr, u64, u128, char);
 
 /// Integers read as `i64` and then bounded by their type's range.
 macro_rules! bounded_values {
@@ -152,7 +176,7 @@ macro_rules! bounded_values {
     )*};
 }
 
-bounded_values!(u8, u16, u32, i32, i64);
+bounded_values!(u8, u16, u32, i8, i16, i32, i64);
 
 fn from_str<T: FromStr>(value: &str) -> Result<T, Rejection>
 where
@@ -261,7 +285,8 @@ macro_rules! single_fields {
 }
 
 single_fields!(
-    String, PathBuf, usize, f64, IpAddr, u64, u8, u16, u32, i32, i64
+    String, OsString, PathBuf, usize, isize, f32, f64, IpAddr, SocketAddr, u64, u128, char, u8,
+    u16, u32, i8, i16, i32, i64
 );
 
 /// Wraps a value enum so it can be a plain field.

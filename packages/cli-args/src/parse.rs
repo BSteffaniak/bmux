@@ -46,7 +46,8 @@ enum Step {
 pub const EXTERNAL_ID: &str = "";
 
 impl Command {
-    /// Parses a command line whose first item is the program path.
+    /// Parses a command line whose first item is the program path (unless
+    /// the command has [`no_binary_name`](Self::no_binary_name)).
     ///
     /// # Errors
     /// Returns the help, version or usage error to print instead of running.
@@ -56,7 +57,8 @@ impl Command {
         T: Into<OsString>,
     {
         let mut raw = argv.into_iter().map(Into::into);
-        if let Some(program) = raw.next()
+        if !self.no_binary_name
+            && let Some(program) = raw.next()
             && self.bin_name.is_none()
             && let Some(name) = Path::new(&program)
                 .file_name()
@@ -832,19 +834,23 @@ impl Level<'_> {
 
     /// Explicit arguments that conflict with `id`, in the order they were given.
     fn conflicts_of(&self, id: &str, explicit: &[String]) -> Vec<String> {
-        let declared = |of: &str| {
-            self.cmd
-                .find_arg(of)
-                .map(|arg| arg.conflicts.clone())
-                .unwrap_or_default()
+        let cmd = self.cmd;
+        // Whether `arg` declares a conflict with `other` by id or by group.
+        let declares = |arg: &Arg, other: &Arg| {
+            arg.conflicts
+                .iter()
+                .any(|conflict| *conflict == other.id || other.in_group(conflict))
         };
-        let own = declared(id);
+        let Some(arg) = cmd.find_arg(id) else {
+            return Vec::new();
+        };
         explicit
             .iter()
             .filter(|other| other.as_str() != id)
             .filter(|other| {
-                own.iter().any(|conflict| conflict == *other)
-                    || declared(other).iter().any(|conflict| conflict == id)
+                cmd.find_arg(other).is_some_and(|other| {
+                    declares(arg, other) || declares(other, arg) || arg.shares_group(other)
+                })
             })
             .cloned()
             .collect()

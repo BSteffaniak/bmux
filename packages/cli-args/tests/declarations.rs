@@ -191,3 +191,54 @@ fn declaration_clashes_name_duplicate_flags_names_and_references() {
     );
     assert!(Cli::command().declaration_clashes().is_empty());
 }
+
+bmux_cli_args::args! {
+    #[derive(Debug)]
+    pub struct Checks {
+        pub text: Option<String> [.long().group("check")],
+        pub running: bool [.long().group("check")],
+        pub cursor: Option<Vec<u16>> [.long().num_args(2, 2).value_names(["ROW", "COL"]).group("check")],
+        pub quiet: bool [.long().conflicts_with("check")],
+        pub probe: Option<bool> [.long().num_args(0, 1).default_missing_value("true").require_equals(true)],
+        pub ratio: Option<f32> [.long()],
+    }
+}
+
+impl Parser for Checks {
+    fn command() -> Command {
+        <Self as bmux_cli_args::Args>::augment_args(Command::new("checks").no_binary_name(true))
+    }
+}
+
+#[test]
+fn groups_allow_one_member_and_can_be_named_in_conflicts() {
+    let checks = Checks::try_parse_from(["--cursor", "3", "4"]).unwrap();
+    assert_eq!(checks.cursor, Some(vec![3, 4]));
+    let error = Checks::try_parse_from(["--text", "a", "--running"]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains("the argument '--text <TEXT>' cannot be used with '--running'"),
+        "{rendered}"
+    );
+    let error = Checks::try_parse_from(["--quiet", "--running"]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+    assert!(Checks::try_parse_from(["--quiet"]).is_ok());
+}
+
+#[test]
+fn value_names_name_each_value() {
+    let help = Checks::command().render_help_at(&[], false).unwrap();
+    assert!(help.contains("--cursor <ROW> <COL>"), "{help}");
+}
+
+#[test]
+fn bool_and_float_values_decode() {
+    let checks = Checks::try_parse_from(["--probe"]).unwrap();
+    assert_eq!(checks.probe, Some(true));
+    let checks = Checks::try_parse_from(["--probe=false", "--ratio", "0.5"]).unwrap();
+    assert_eq!(checks.probe, Some(false));
+    assert_eq!(checks.ratio, Some(0.5));
+    assert!(Checks::try_parse_from(["--probe=maybe"]).is_err());
+    assert_eq!(Checks::try_parse_from([] as [&str; 0]).unwrap().probe, None);
+}

@@ -55,7 +55,6 @@ impl Arg {
 
     fn render_value(&self, required: bool) -> String {
         let arity = self.arity();
-        let name = self.value_name_or_id();
         let count = arity.min.max(1);
         let mut out = String::new();
         for position in 0..count {
@@ -67,6 +66,7 @@ impl Arg {
             if position != 0 {
                 out.push(' ');
             }
+            let name = self.value_name_at(position);
             if optional {
                 let _ = write!(out, "[{name}]");
             } else {

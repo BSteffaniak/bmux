@@ -127,6 +127,7 @@ pub struct Arg {
     pub(crate) short: Option<char>,
     pub(crate) index: Option<usize>,
     pub(crate) value_name: Option<Str>,
+    pub(crate) value_names: Vec<Str>,
     pub(crate) upper_id_value_name: bool,
     pub(crate) help: Help,
     pub(crate) action: Option<Action>,
@@ -144,6 +145,7 @@ pub struct Arg {
     pub(crate) require_equals: bool,
     pub(crate) conflicts: Vec<Str>,
     pub(crate) requires: Vec<Str>,
+    pub(crate) groups: Vec<Str>,
     pub(crate) display_order: Option<usize>,
 }
 
@@ -156,6 +158,7 @@ impl Arg {
             short: None,
             index: None,
             value_name: None,
+            value_names: Vec::new(),
             upper_id_value_name: false,
             help: Help::default(),
             action: None,
@@ -173,6 +176,7 @@ impl Arg {
             require_equals: false,
             conflicts: Vec::new(),
             requires: Vec::new(),
+            groups: Vec::new(),
             display_order: None,
         }
     }
@@ -222,6 +226,14 @@ impl Arg {
     #[must_use]
     pub fn value_name(mut self, name: impl Into<Str>) -> Self {
         self.value_name = Some(name.into());
+        self
+    }
+
+    /// Names each value of one occurrence in turn (`<ROW> <COL>`); the last
+    /// name repeats for further values.
+    #[must_use]
+    pub fn value_names<I: IntoIterator<Item = S>, S: Into<Str>>(mut self, names: I) -> Self {
+        self.value_names = names.into_iter().map(Into::into).collect();
         self
     }
 
@@ -358,6 +370,14 @@ impl Arg {
         self
     }
 
+    /// Joins a group: at most one argument of a group may be given, and
+    /// `conflicts_with` may name the group in place of its members.
+    #[must_use]
+    pub fn group(mut self, group: impl Into<Str>) -> Self {
+        self.groups.push(group.into());
+        self
+    }
+
     #[must_use]
     pub fn requires(mut self, id: impl Into<Str>) -> Self {
         self.requires.push(id.into());
@@ -484,6 +504,22 @@ impl Arg {
         self
     }
 
+    /// The name of the value at `position` within one occurrence.
+    pub(crate) fn value_name_at(&self, position: usize) -> std::borrow::Cow<'_, str> {
+        self.value_names
+            .get(position)
+            .or_else(|| self.value_names.last())
+            .map_or_else(|| self.value_name_or_id(), |name| std::borrow::Cow::Borrowed(name))
+    }
+
+    pub(crate) fn in_group(&self, group: &str) -> bool {
+        self.groups.iter().any(|own| own == group)
+    }
+
+    pub(crate) fn shares_group(&self, other: &Self) -> bool {
+        self.groups.iter().any(|group| other.in_group(group))
+    }
+
     pub(crate) fn value_name_or_id(&self) -> std::borrow::Cow<'_, str> {
         match &self.value_name {
             Some(name) => std::borrow::Cow::Borrowed(name),
@@ -559,6 +595,7 @@ pub struct Command {
     pub(crate) subcommand_required: bool,
     pub(crate) arg_required_else_help: bool,
     pub(crate) external_subcommands: bool,
+    pub(crate) no_binary_name: bool,
     pub(crate) prepared: bool,
 }
 
@@ -582,6 +619,7 @@ impl Command {
             subcommand_required: false,
             arg_required_else_help: false,
             external_subcommands: false,
+            no_binary_name: false,
             prepared: false,
         }
     }
@@ -703,6 +741,14 @@ impl Command {
     #[must_use]
     pub const fn allow_external_subcommands(mut self, allow: bool) -> Self {
         self.external_subcommands = allow;
+        self
+    }
+
+    /// Parses command lines that start with the first argument rather than
+    /// the program path.
+    #[must_use]
+    pub const fn no_binary_name(mut self, no_binary_name: bool) -> Self {
+        self.no_binary_name = no_binary_name;
         self
     }
 
