@@ -358,6 +358,34 @@ pub struct Terminal<W> {
     synchronized_output: bool,
 }
 
+/// Image output positions the cursor at each image it places, after the frame's cells already
+/// left the cursor where the frame wants it: put the cursor back (position and visibility)
+/// whenever the frame has images, so a visible text cursor never stays at an image's corner.
+fn restore_cursor_after_images<W: Write>(
+    writer: &mut W,
+    scene: &ImageScene,
+    delta: &ImageSceneDelta,
+    cursor: Option<crate::frame::Cursor>,
+) -> io::Result<()> {
+    if scene.placements().len() == 0 && delta.upserted.is_empty() && delta.removed.is_empty() {
+        return Ok(());
+    }
+    crate::ansi::write_ansi_cursor(writer, cursor)
+}
+
+/// [`restore_cursor_after_images`] for a prepared frame.
+fn restore_prepared_cursor<W: Write>(
+    writer: &mut W,
+    prepared: &PreparedPresentation,
+) -> io::Result<()> {
+    restore_cursor_after_images(
+        writer,
+        prepared.image_scene(),
+        prepared.image_delta(),
+        prepared.cursor(),
+    )
+}
+
 /// Write a frame with `frame`, inside a synchronized update (DEC mode 2026) when `synchronized`.
 /// The update is ended even when the frame fails, so the host does not stay frozen; the frame's
 /// error comes first.
@@ -1107,6 +1135,7 @@ impl<W: Write> Terminal<W> {
                     Written::Changes(FrameChanges { changes: &changes })
                 };
                 overlay(writer, image_scene, image_delta, &written)?;
+                restore_cursor_after_images(writer, image_scene, image_delta, cursor)?;
                 if let Some(transaction) = &transaction {
                     writer.write_all(transaction.bytes())?;
                 }
@@ -1281,6 +1310,7 @@ impl<W: Write> Terminal<W> {
                         )?;
                         writer.write_all(encoded)?;
                         overlay(writer, prepared.image_scene(), prepared.image_delta())?;
+                        restore_prepared_cursor(writer, prepared)?;
                         if let Some(transaction) = &transaction {
                             writer.write_all(transaction.bytes())?;
                         }
@@ -2450,6 +2480,52 @@ mod tests {
         assert!(terminal.retained_buffer().is_none());
         terminal.writer_mut().fail_flush = false;
         assert!(terminal.draw(|_| {}).unwrap().full_repaint);
+    }
+
+    #[test]
+    fn the_text_cursor_returns_to_its_cell_after_images_are_placed() {
+        let mut terminal = Terminal::new(Vec::new(), Rect::new(0, 0, 8, 4));
+        let image = |frame: &mut PaintCx<'_, '_>| {
+            frame.push_image(ImageContribution::Present(ImagePlacement {
+                fit: crate::image::ImageFit::Stretch,
+                allocation: None,
+                key: ImageKey::new("picture"),
+                payload: ImagePayload::Pixels {
+                    bytes: vec![1, 2, 3, 4].into(),
+                    width: 1,
+                    height: 1,
+                    format: crate::image::ImagePixelFormat::Rgba8,
+                },
+                destination: Rect::new(4, 0, 4, 2),
+                clip: Rect::new(4, 0, 4, 2),
+                lifecycle: ImageLifecycle::Frame,
+                z: 0,
+            }));
+            frame.set_cursor(Point::new(1, 3), true);
+        };
+        for frame in 0..2 {
+            terminal.writer_mut().clear();
+            if frame == 0 {
+                terminal
+                    .draw_with_overlay(image, |writer, _, _| writer.write_all(b"\x1b[1;5HIMAGE"))
+                    .unwrap();
+            } else {
+                terminal
+                    .draw_over_with_output_hooks(
+                        image,
+                        |_, _| Ok(super::Repaint::Changes),
+                        |writer, _, _, _| writer.write_all(b"\x1b[1;5HIMAGE"),
+                    )
+                    .unwrap();
+            }
+            let output = String::from_utf8_lossy(terminal.writer()).into_owned();
+            let image = output.rfind("IMAGE").expect("the image was placed");
+            let after = &output[image..];
+            assert!(
+                after.contains("\x1b[4;2H\x1b[?25h"),
+                "frame {frame}: the cursor follows the image output: {after:?}"
+            );
+        }
     }
 
     #[test]
