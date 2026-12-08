@@ -49,6 +49,7 @@ use bmux_plugin_sdk::ServiceResponse;
 use bmux_plugin_sdk::author::{self, Call};
 use switchy_uuid::Uuid;
 
+use super::attach_commands::settled_admitted;
 use super::attach_state::{
     self, AnchoredHistoryImagesArgs, AttachLayoutArgs, AttachPaneFramesArgs,
     AttachPaneFramesResetArgs, AttachPaneGridSnapshotArgs, AttachPaneGridWindowArgs,
@@ -219,11 +220,12 @@ impl pointer_grid_api::v1::PaneRuntimePointerGridV3 for crate::PaneRuntimePlugin
         format_version: u32,
         execution: TerminalExecutionRef,
     ) -> Execution<TerminalExecutionScreen> {
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = execution::authorize(&ctx, &execution, "read").await;
         answered(
-            settled(self, cx, move |host, ctx| {
+            settled_admitted(host, ctx, move |host, _| {
                 pointer_grid::select(format_version)?;
-                Ok(execution::authorize(ctx, &execution, "read")
-                    .and_then(|()| crate::runtime::execution::screen(host, &execution)))
+                Ok(authorized.and_then(|()| crate::runtime::execution::screen(host, &execution)))
             })
             .await?,
         )
@@ -238,20 +240,17 @@ impl pointer_grid_api::v1::PaneRuntimePointerGridV3 for crate::PaneRuntimePlugin
         timeout_ms: u32,
         max_bytes: u32,
     ) -> author::Result<Result<Option<PresentationFrame>, WaitError>> {
-        answered(
-            settled(self, cx, move |host, ctx| {
-                pointer_grid::select(format_version)?;
-                Ok(crate::runtime::execution::wait_present(
-                    host,
-                    &execution,
-                    after.as_deref(),
-                    timeout_ms,
-                    max_bytes,
-                    || execution::authorize(ctx, &execution, "read"),
-                ))
-            })
-            .await?,
+        let (host, ctx) = self.admitted(cx).await?;
+        answered(pointer_grid::select(format_version))?;
+        Ok(crate::runtime::execution::wait_present(
+            &host,
+            &execution,
+            after.as_deref(),
+            timeout_ms,
+            max_bytes,
+            || execution::authorize(&ctx, &execution, "read"),
         )
+        .await)
     }
 
     async fn live_read(
@@ -262,19 +261,9 @@ impl pointer_grid_api::v1::PaneRuntimePointerGridV3 for crate::PaneRuntimePlugin
         after: Option<LiveCursor>,
         max_bytes: u32,
     ) -> author::Result<Result<Option<LiveFrame>, LiveError>> {
-        answered(
-            settled(self, cx, move |host, ctx| {
-                pointer_grid::select(format_version)?;
-                Ok(live_presentation::read(
-                    host,
-                    ctx,
-                    &execution,
-                    after.as_ref(),
-                    max_bytes,
-                ))
-            })
-            .await?,
-        )
+        let (host, ctx) = self.admitted(cx).await?;
+        answered(pointer_grid::select(format_version))?;
+        Ok(live_presentation::read(&host, &ctx, &execution, after.as_ref(), max_bytes).await)
     }
 
     async fn live_wait_present(
@@ -286,20 +275,17 @@ impl pointer_grid_api::v1::PaneRuntimePointerGridV3 for crate::PaneRuntimePlugin
         timeout_ms: u32,
         max_bytes: u32,
     ) -> author::Result<Result<Option<LiveFrame>, LiveError>> {
-        answered(
-            settled(self, cx, move |host, ctx| {
-                pointer_grid::select(format_version)?;
-                Ok(live_presentation::wait_present(
-                    host,
-                    ctx,
-                    &execution,
-                    after.as_ref(),
-                    timeout_ms,
-                    max_bytes,
-                ))
-            })
-            .await?,
+        let (host, ctx) = self.admitted(cx).await?;
+        answered(pointer_grid::select(format_version))?;
+        Ok(live_presentation::wait_present(
+            &host,
+            &ctx,
+            &execution,
+            after.as_ref(),
+            timeout_ms,
+            max_bytes,
         )
+        .await)
     }
 }
 
@@ -315,18 +301,10 @@ impl live_api::v1::PaneRuntimeLivePresentationV1 for crate::PaneRuntimePlugin {
         after: Option<LiveCursor>,
         max_bytes: u32,
     ) -> author::Result<Result<Option<LiveFrame>, LiveError>> {
-        answered(
-            settled(self, cx, move |host, ctx| {
-                pointer_grid::legacy(live_presentation::read(
-                    host,
-                    ctx,
-                    &execution,
-                    after.as_ref(),
-                    max_bytes,
-                ))
-            })
-            .await?,
-        )
+        let (host, ctx) = self.admitted(cx).await?;
+        answered(pointer_grid::legacy(
+            live_presentation::read(&host, &ctx, &execution, after.as_ref(), max_bytes).await,
+        ))
     }
 
     async fn wait_present(
@@ -337,19 +315,18 @@ impl live_api::v1::PaneRuntimeLivePresentationV1 for crate::PaneRuntimePlugin {
         timeout_ms: u32,
         max_bytes: u32,
     ) -> author::Result<Result<Option<LiveFrame>, LiveError>> {
-        answered(
-            settled(self, cx, move |host, ctx| {
-                pointer_grid::legacy(live_presentation::wait_present(
-                    host,
-                    ctx,
-                    &execution,
-                    after.as_ref(),
-                    timeout_ms,
-                    max_bytes,
-                ))
-            })
-            .await?,
-        )
+        let (host, ctx) = self.admitted(cx).await?;
+        answered(pointer_grid::legacy(
+            live_presentation::wait_present(
+                &host,
+                &ctx,
+                &execution,
+                after.as_ref(),
+                timeout_ms,
+                max_bytes,
+            )
+            .await,
+        ))
     }
 }
 
@@ -369,19 +346,18 @@ impl wait_api::v1::PaneRuntimePresentationWaitV1 for crate::PaneRuntimePlugin {
         timeout_ms: u32,
         max_bytes: u32,
     ) -> author::Result<Result<Option<PresentationFrame>, WaitError>> {
-        answered(
-            settled(self, cx, move |host, ctx| {
-                pointer_grid::legacy(crate::runtime::execution::wait_present(
-                    host,
-                    &execution,
-                    after.as_deref(),
-                    timeout_ms,
-                    max_bytes,
-                    || execution::authorize(ctx, &execution, "read"),
-                ))
-            })
-            .await?,
-        )
+        let (host, ctx) = self.admitted(cx).await?;
+        answered(pointer_grid::legacy(
+            crate::runtime::execution::wait_present(
+                &host,
+                &execution,
+                after.as_deref(),
+                timeout_ms,
+                max_bytes,
+                || execution::authorize(&ctx, &execution, "read"),
+            )
+            .await,
+        ))
     }
 }
 
@@ -411,6 +387,8 @@ impl view_size_api::v1::PaneRuntimeViewSizeV1 for crate::PaneRuntimePlugin {
         cols: u16,
         rows: u16,
     ) -> Execution<()> {
+        // Its re-check runs under the execution's capture order, a synchronous
+        // lock, after the admitted capture prefix drained.
         settled(self, cx, move |host, ctx| {
             crate::runtime::execution::resize_alternate(
                 host,
@@ -418,7 +396,7 @@ impl view_size_api::v1::PaneRuntimeViewSizeV1 for crate::PaneRuntimePlugin {
                 expected_grid_revision,
                 cols,
                 rows,
-                || execution::authorize(ctx, &execution, "pane.resize"),
+                || execution::authorize_held(ctx, &execution, "pane.resize"),
             )
         })
         .await
@@ -432,8 +410,10 @@ impl shared_input_api::v1::PaneRuntimeSharedInputV1 for crate::PaneRuntimePlugin
         execution: TerminalExecutionRef,
         shared: bool,
     ) -> Execution<()> {
-        settled(self, cx, move |host, ctx| {
-            execution::authorize(ctx, &execution, "pane.direct_input")
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = execution::authorize(&ctx, &execution, "pane.direct_input").await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized
                 .and_then(|()| crate::runtime::execution::share_input(host, &execution, shared))
         })
         .await
@@ -460,8 +440,10 @@ impl presentation_api::v1::PaneRuntimePresentationV1 for crate::PaneRuntimePlugi
         cols: u16,
         rows: u16,
     ) -> Execution<()> {
-        settled(self, cx, move |host, ctx| {
-            execution::authorize(ctx, &execution, "pane.resize").and_then(|()| {
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = execution::authorize(&ctx, &execution, "pane.resize").await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized.and_then(|()| {
                 crate::runtime::execution::resize_ordered(host, &execution, cols, rows)
             })
         })
@@ -476,14 +458,14 @@ impl presentation_api::v1::PaneRuntimePresentationV1 for crate::PaneRuntimePlugi
         offset: u64,
         max_bytes: u32,
     ) -> Recovery<TerminalEventBatch> {
-        settled(self, cx, move |host, ctx| {
-            spawn::authorize_session(ctx, execution.session_id, "read")
-                .map_err(denied)
-                .and_then(|()| {
-                    crate::runtime::reservations::capture_events(
-                        host, &execution, format, offset, max_bytes,
-                    )
-                })
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = spawn::authorize_session(&ctx, execution.session_id, "read").await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized.map_err(denied).and_then(|()| {
+                crate::runtime::reservations::capture_events(
+                    host, &execution, format, offset, max_bytes,
+                )
+            })
         })
         .await
     }
@@ -493,11 +475,12 @@ impl presentation_api::v1::PaneRuntimePresentationV1 for crate::PaneRuntimePlugi
         cx: &Call,
         execution: TerminalExecutionRef,
     ) -> Execution<TerminalExecutionScreen> {
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = execution::authorize(&ctx, &execution, "read").await;
         answered(
-            settled(self, cx, move |host, ctx| {
+            settled_admitted(host, ctx, move |host, _| {
                 pointer_grid::legacy(
-                    execution::authorize(ctx, &execution, "read")
-                        .and_then(|()| crate::runtime::execution::screen(host, &execution)),
+                    authorized.and_then(|()| crate::runtime::execution::screen(host, &execution)),
                 )
             })
             .await?,
@@ -517,8 +500,10 @@ impl human_input_api::v1::PaneRuntimeHumanInputV1 for crate::PaneRuntimePlugin {
         cx: &Call,
         execution: TerminalExecutionRef,
     ) -> HumanInput<HumanInputStream> {
-        settled(self, cx, move |host, ctx| {
-            human_input::open(host, ctx, execution)
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = human_input::authorize(&ctx, &execution).await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized.and_then(|()| human_input::open(host, execution))
         })
         .await
     }
@@ -530,15 +515,19 @@ impl human_input_api::v1::PaneRuntimeHumanInputV1 for crate::PaneRuntimePlugin {
         sequence: u64,
         data: Vec<u8>,
     ) -> HumanInput<HumanInputAck> {
-        settled(self, cx, move |host, ctx| {
-            human_input::push(host, ctx, &stream, sequence, data)
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = human_input::authorize(&ctx, &stream.execution).await;
+        settled_admitted(host, ctx, move |host, ctx| {
+            authorized.and_then(|()| human_input::push(host, ctx, &stream, sequence, data))
         })
         .await
     }
 
     async fn close(&self, cx: &Call, stream: HumanInputStream) -> HumanInput<()> {
-        settled(self, cx, move |host, ctx| {
-            human_input::close(host, ctx, &stream)
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = human_input::authorize(&ctx, &stream.execution).await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized.and_then(|()| human_input::close(host, &stream))
         })
         .await
     }
@@ -548,8 +537,10 @@ type Spawn<T> = author::Result<Result<T, SpawnError>>;
 
 impl spawn_api::v1::PaneRuntimeSpawnV1 for crate::PaneRuntimePlugin {
     async fn home_directory(&self, cx: &Call, session_id: Uuid) -> Spawn<String> {
-        settled(self, cx, move |_, ctx| {
-            spawn::authorize_read(ctx, session_id).and_then(|()| spawn::home_directory())
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = spawn::authorize_read(&ctx, session_id).await;
+        settled_admitted(host, ctx, move |_, _| {
+            authorized.and_then(|()| spawn::home_directory())
         })
         .await
     }
@@ -560,8 +551,10 @@ impl spawn_api::v1::PaneRuntimeSpawnV1 for crate::PaneRuntimePlugin {
         session_id: Uuid,
         pane_id: Uuid,
     ) -> Spawn<SourceExecution> {
-        settled(self, cx, move |host, ctx| {
-            spawn::authorize_read(ctx, session_id)
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = spawn::authorize_read(&ctx, session_id).await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized
                 .and_then(|()| crate::runtime::capture_spawn_source(host, session_id, pane_id))
         })
         .await
@@ -572,9 +565,10 @@ impl spawn_api::v1::PaneRuntimeSpawnV1 for crate::PaneRuntimePlugin {
         cx: &Call,
         source: SourceExecution,
     ) -> Spawn<DirectoryObservation> {
-        settled(self, cx, move |host, ctx| {
-            spawn::authorize_read(ctx, source.session_id)
-                .and_then(|()| crate::runtime::observe_spawn_directory(host, &source))
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = spawn::authorize_read(&ctx, source.session_id).await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized.and_then(|()| crate::runtime::observe_spawn_directory(host, &source))
         })
         .await
     }

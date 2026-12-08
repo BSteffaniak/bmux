@@ -167,65 +167,52 @@ fn read_current_with(
 ///
 /// # Errors
 /// Returns authorization, coherence, budget or runtime-bridge failures.
-pub(crate) fn read(
+pub(crate) async fn read<A: std::future::Future<Output = Result<(), TerminalExecutionError>>>(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &TerminalExecutionRef,
     after: Option<&LiveCursor>,
     max_bytes: u32,
-    authorize: impl Fn() -> Result<(), TerminalExecutionError> + Sync,
+    authorize: impl Fn() -> A,
 ) -> Result<Option<LiveFrame>, LiveError> {
-    wait_present(host, reference, after, 0, max_bytes, authorize)
+    wait_present(host, reference, after, 0, max_bytes, authorize).await
 }
 
-/// Wait on the persistent pane owner runtime, never a transient request runtime.
+/// Wait for a live update newer than `after`, re-authorizing on every wake.
 ///
 /// # Errors
 /// Returns authorization, invalid cursor/budget, incoherent capture, oversized
-/// response, subscription or owner-runtime failures. Busy is safely retryable.
-pub(crate) fn wait_present(
+/// response or subscription failures. Busy is safely retryable.
+pub(crate) async fn wait_present<
+    A: std::future::Future<Output = Result<(), TerminalExecutionError>>,
+>(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &TerminalExecutionRef,
     after: Option<&LiveCursor>,
     timeout_ms: u32,
     max_bytes: u32,
-    authorize: impl Fn() -> Result<(), TerminalExecutionError> + Sync,
+    authorize: impl Fn() -> A,
 ) -> Result<Option<LiveFrame>, LiveError> {
     validate(reference, after, timeout_ms, max_bytes)?;
-    authorize().map_err(authority)?;
-    execution::drive_live(
-        host,
-        wait_on_owner(host, reference, after, timeout_ms, max_bytes, &authorize),
-    )
-    .map_err(authority)?
-}
-
-async fn wait_on_owner(
-    host: &crate::runtime::PaneRuntimeHost,
-    reference: &TerminalExecutionRef,
-    after: Option<&LiveCursor>,
-    timeout_ms: u32,
-    max_bytes: u32,
-    authorize: &(impl Fn() -> Result<(), TerminalExecutionError> + Sync),
-) -> Result<Option<LiveFrame>, LiveError> {
+    authorize().await.map_err(authority)?;
     // Subscribe before checking state; changes committed during reads remain
     // observable. Cancellation never advances server-side delivery state.
     let mut changes = execution::subscribe(host, reference).map_err(authority)?;
     let deadline =
-        switchy_async::time::Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        bmux_plugin_sdk::rt::time::Instant::now() + Duration::from_millis(u64::from(timeout_ms));
     loop {
-        authorize().map_err(authority)?;
+        authorize().await.map_err(authority)?;
         if let Some(frame) = read_current(host, reference, after, max_bytes)? {
-            authorize().map_err(authority)?;
+            authorize().await.map_err(authority)?;
             return Ok(Some(frame));
         }
-        if switchy_async::time::Instant::now() >= deadline {
+        if bmux_plugin_sdk::rt::time::Instant::now() >= deadline {
             return Ok(None);
         }
-        match switchy_async::time::timeout_at(deadline, changes.changed()).await {
+        match bmux_plugin_sdk::rt::time::timeout_at(deadline, changes.changed()).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => return Err(failed(&error)),
             Err(_) => {
-                authorize().map_err(authority)?;
+                authorize().await.map_err(authority)?;
                 return Ok(None);
             }
         }

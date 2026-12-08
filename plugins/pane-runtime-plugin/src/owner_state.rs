@@ -300,7 +300,7 @@ mod tests {
             if condition() {
                 return;
             }
-            switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
+            bmux_plugin_sdk::rt::time::sleep(std::time::Duration::from_millis(1)).await;
         }
         panic!("condition never held");
     }

@@ -6,14 +6,14 @@ use switchy_thread::thread::JoinHandle;
 pub(super) struct CaptureOwner {
     threads: Vec<JoinHandle<()>>,
     writer: Option<super::capture_writer::CaptureWriter>,
-    runtime: switchy_async::runtime::Handle,
+    runtime: bmux_plugin_sdk::rt::RuntimeContext,
 }
 impl CaptureOwner {
     pub(super) fn new(thread: JoinHandle<()>) -> Self {
         Self {
             threads: vec![thread],
             writer: None,
-            runtime: switchy_async::runtime::Handle::current(),
+            runtime: super::host_runtime(),
         }
     }
     pub(super) fn add_writer(
@@ -37,7 +37,7 @@ impl Drop for CaptureOwner {
             let threads = self.take();
             // Cancellation transfers ownership to the persistent runtime rather
             // than detaching the blocking thread or claiming completed cleanup.
-            self.runtime.spawn(async move {
+            super::spawn_on(&self.runtime, async move {
                 let mut threads: Vec<_> = threads.into_iter().map(Some).collect();
                 let mut join = super::supervision_join(&mut threads);
                 if let Err(error) = (&mut join)
@@ -426,7 +426,7 @@ mod tests {
         drop(owner);
         switchy_async::task::yield_now().await;
         release.send(()).unwrap();
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, finished)
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, finished)
             .await
             .unwrap()
             .unwrap();

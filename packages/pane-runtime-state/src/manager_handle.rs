@@ -20,6 +20,8 @@ use bmux_attach_layout_protocol::{
 };
 use bmux_session_models::{ClientId, SessionId};
 use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use switchy_uuid::Uuid;
 
@@ -388,26 +390,24 @@ impl std::fmt::Display for RuntimeStartPending {
 
 impl std::error::Error for RuntimeStartPending {}
 
+/// A runtime operation that waits for panes to start or stop.
+pub type RuntimeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
 /// Trait implemented by the pane-runtime plugin's
 /// `SessionRuntimeManager`. Server + other plugins consume pane
 /// runtime exclusively through this trait object.
 pub trait SessionRuntimeManagerApi: Send + Sync {
     // ── Session lifecycle ──────────────────────────────────────────
 
-    fn start_runtime(&self, session_id: SessionId) -> bmux_error::Result<()>;
-
-    /// [`Self::start_runtime`], waiting at most `budget` (`None`: until it
-    /// ends) for the runtime to be ready. A start that outlasts the budget
-    /// keeps going, a later start of the session joins it, and this returns
+    /// Start `session_id`'s runtime, waiting at most `budget` (`None`: until
+    /// it ends) for it to be ready. A start that outlasts the budget keeps
+    /// going, a later start of the session joins it, and this returns
     /// [`RuntimeStartPending`].
     fn start_runtime_within(
         &self,
         session_id: SessionId,
         budget: Option<std::time::Duration>,
-    ) -> bmux_error::Result<()> {
-        let _ = budget;
-        self.start_runtime(session_id)
-    }
+    ) -> RuntimeFuture<'_, bmux_error::Result<()>>;
 
     fn restore_runtime(
         &self,
@@ -423,12 +423,13 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
 
     // ── Pane lifecycle ─────────────────────────────────────────────
 
+    /// Split a pane with a fresh shell, answering once the shell started.
     fn split_pane(
         &self,
         session_id: SessionId,
         target: Option<PaneSelector>,
         direction: PaneSplitDirection,
-    ) -> bmux_error::Result<Uuid>;
+    ) -> RuntimeFuture<'_, bmux_error::Result<Uuid>>;
 
     fn launch_pane(
         &self,
@@ -892,9 +893,9 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
 
     fn list_session_ids(&self) -> Vec<SessionId>;
 
-    /// Drive the async shutdown for a `RemovedRuntimeInfo` produced
-    /// by `remove_runtime` / `remove_all_runtimes` / `close_pane`.
-    fn shutdown_removed_runtime(&self, info: RemovedRuntimeInfo);
+    /// Shut down the runtime a `RemovedRuntimeInfo` describes (produced by
+    /// `remove_runtime` / `remove_all_runtimes` / `close_pane`).
+    fn shutdown_removed_runtime(&self, info: RemovedRuntimeInfo) -> RuntimeFuture<'_, ()>;
 
     /// Composite operation for the per-connection push loop: for the
     /// given `(session, pane, client)` triple, atomically:
@@ -968,8 +969,14 @@ pub struct NoopSessionRuntimeManager;
 
 #[allow(unused_variables)]
 impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
-    fn start_runtime(&self, _session_id: SessionId) -> bmux_error::Result<()> {
-        bmux_error::bail!("pane-runtime plugin not active")
+    fn start_runtime_within(
+        &self,
+        _session_id: SessionId,
+        _budget: Option<std::time::Duration>,
+    ) -> RuntimeFuture<'_, bmux_error::Result<()>> {
+        Box::pin(std::future::ready(Err(bmux_error::err!(
+            "pane-runtime plugin not active"
+        ))))
     }
     fn restore_runtime(
         &self,
@@ -996,8 +1003,10 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
         _session_id: SessionId,
         _target: Option<PaneSelector>,
         _direction: PaneSplitDirection,
-    ) -> bmux_error::Result<Uuid> {
-        bmux_error::bail!("pane-runtime plugin not active")
+    ) -> RuntimeFuture<'_, bmux_error::Result<Uuid>> {
+        Box::pin(std::future::ready(Err(bmux_error::err!(
+            "pane-runtime plugin not active"
+        ))))
     }
     fn launch_pane(
         &self,
@@ -1387,7 +1396,9 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
     fn list_session_ids(&self) -> Vec<SessionId> {
         Vec::new()
     }
-    fn shutdown_removed_runtime(&self, _info: RemovedRuntimeInfo) {}
+    fn shutdown_removed_runtime(&self, _info: RemovedRuntimeInfo) -> RuntimeFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
     fn read_pane_output_for_push(
         &self,
         _session_id: SessionId,

@@ -1,4 +1,5 @@
 //! `spawn`, `spawn_blocking` and the handles they return.
+// simulation-safe: the Mutex guards a remote task's result slot (dynamic and linked handles), never held across a switch point
 use std::{
     fmt,
     future::Future,

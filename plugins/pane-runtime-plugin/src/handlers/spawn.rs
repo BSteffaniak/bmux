@@ -50,8 +50,11 @@ fn check_read_identity(
     })
 }
 
-pub fn authorize_read(ctx: &NativeServiceContext, session_id: Uuid) -> Result<(), SpawnError> {
-    authorize_session(ctx, session_id, "read")
+pub async fn authorize_read(
+    ctx: &NativeServiceContext,
+    session_id: Uuid,
+) -> Result<(), SpawnError> {
+    authorize_session(ctx, session_id, "read").await
 }
 
 /// Authorize creating `session_id` for `ctx`'s caller, awaiting the
@@ -88,7 +91,24 @@ pub(super) fn creation_authorizer(
     }
 }
 
-pub(super) fn authorize_session(
+/// Authorize `action` on `session_id` for `ctx`'s caller, awaiting the
+/// permissions plugin's verdict (none is asked without one: local
+/// single-user behavior).
+pub(super) async fn authorize_session(
+    ctx: &NativeServiceContext,
+    session_id: Uuid,
+    action: &str,
+) -> Result<(), SpawnError> {
+    let Some(subject) = policy_subject(ctx)? else {
+        return Ok(());
+    };
+    check_policy(ctx, session_id, action, subject).await
+}
+
+/// [`authorize_session`] for a re-check made while a synchronous lock is held
+/// (a resize holds its execution's capture order across its re-check), asking
+/// the permissions plugin through the invocation's synchronous host route.
+pub(super) fn authorize_session_held(
     ctx: &NativeServiceContext,
     session_id: Uuid,
     action: &str,

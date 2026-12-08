@@ -247,20 +247,22 @@ fn failed_session(reason: impl Into<String>) -> SessionRuntimeCommandError {
 
 /// Enforce the operation-specific policy at the execution owner. Only an
 /// absent permissions plugin enables the local single-user fallback.
-fn ensure_session_mutation_allowed(
+async fn ensure_session_mutation_allowed(
     ctx: &bmux_plugin_sdk::NativeServiceContext,
     session_id: SessionId,
     action: &str,
 ) -> Result<(), PaneCommandError> {
-    super::spawn::authorize_session(ctx, session_id.0, action).map_err(|error| {
-        let reason = match error {
-            bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError::Denied { reason } => {
-                reason
-            }
-            other => format!("session policy check failed: {other:?}"),
-        };
-        PaneCommandError::Denied { reason }
-    })
+    super::spawn::authorize_session(ctx, session_id.0, action)
+        .await
+        .map_err(|error| {
+            let reason = match error {
+                bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError::Denied {
+                    reason,
+                } => reason,
+                other => format!("session policy check failed: {other:?}"),
+            };
+            PaneCommandError::Denied { reason }
+        })
 }
 
 fn parse_split_direction(raw: &str) -> Result<PaneSplitDirection, PaneCommandError> {
@@ -386,7 +388,7 @@ fn emit_attach_view_changed_scene_all(host: &crate::runtime::PaneRuntimeHost) {
     }
 }
 
-pub fn split_pane(
+pub async fn split_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &SplitPaneArgs,
     ctx: &bmux_plugin_sdk::NativeServiceContext,
@@ -396,10 +398,11 @@ pub fn split_pane(
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let direction = parse_split_direction(&req.direction)?;
     let session_id = SessionId(req.session_id);
-    ensure_session_mutation_allowed(ctx, session_id, "pane.split")?;
+    ensure_session_mutation_allowed(ctx, session_id, "pane.split").await?;
     let pane_id = handle
         .0
         .split_pane(session_id, target_selector(req.target), direction)
+        .await
         .map_err(|e| failed_command(e.to_string()))?;
     emit_attach_view_changed_scene(host, session_id);
     Ok(PaneAck {
@@ -411,7 +414,6 @@ pub fn split_pane(
 pub fn launch_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: LaunchPaneArgs,
-    ctx: &bmux_plugin_sdk::NativeServiceContext,
 ) -> Result<PaneAck, PaneCommandError> {
     let handle = host
         .registered_session_runtime()
@@ -424,7 +426,6 @@ pub fn launch_pane(
         env: std::collections::BTreeMap::new(),
     };
     let session_id = SessionId(req.session_id);
-    ensure_session_mutation_allowed(ctx, session_id, "pane.launch")?;
     let pane_id = handle
         .0
         .launch_pane(
@@ -451,7 +452,6 @@ pub fn focus_pane(
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let session_id = SessionId(req.session_id);
-    ensure_session_mutation_allowed(ctx, session_id, "pane.focus")?;
     let pane_id = match (req.target, parse_focus_direction(&req.direction)?) {
         (Some(t), None) => handle
             .0
@@ -490,13 +490,11 @@ fn note_viewport_claim(
 pub fn resize_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &ResizePaneArgs,
-    ctx: &bmux_plugin_sdk::NativeServiceContext,
 ) -> Result<SessionAck, PaneCommandError> {
     let handle = host
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let session_id = SessionId(req.session_id);
-    ensure_session_mutation_allowed(ctx, session_id, "pane.resize")?;
     let direction = parse_resize_direction(&req.direction)?;
     handle
         .0
@@ -515,7 +513,7 @@ pub fn resize_pane(
 
 /// Close a pane. Its ack, and the session when closing it ended the session
 /// (whose records [`forget_ended_session`] then forgets).
-pub fn close_pane(
+pub async fn close_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &ClosePaneArgs,
     ctx: &bmux_plugin_sdk::NativeServiceContext,
@@ -524,7 +522,7 @@ pub fn close_pane(
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let session_id = SessionId(req.session_id);
-    ensure_session_mutation_allowed(ctx, session_id, "pane.close")?;
+    ensure_session_mutation_allowed(ctx, session_id, "pane.close").await?;
     if handle
         .0
         .list_panes(session_id)
@@ -548,7 +546,7 @@ pub fn close_pane(
     let session_closed = removed_runtime.is_some();
     if let Some(removed) = removed_runtime {
         let had_attached_clients = !removed.attached_clients.is_empty();
-        handle.0.shutdown_removed_runtime(removed);
+        handle.0.shutdown_removed_runtime(removed).await;
         if let Some(attach_tokens) = host.attach_tokens() {
             attach_tokens.remove_for_session(session_id);
         }
@@ -582,13 +580,11 @@ async fn forget_ended_session(host: &crate::runtime::PaneRuntimeHost, session_id
 pub fn restart_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &RestartPaneArgs,
-    ctx: &bmux_plugin_sdk::NativeServiceContext,
 ) -> Result<PaneAck, PaneCommandError> {
     let handle = host
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let session_id = SessionId(req.session_id);
-    ensure_session_mutation_allowed(ctx, session_id, "pane.restart")?;
     let pane_id = handle
         .0
         .restart_pane(session_id, target_selector(req.target))
@@ -613,7 +609,6 @@ pub fn zoom_pane(
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let session_id = SessionId(req.session_id);
-    ensure_session_mutation_allowed(ctx, session_id, "pane.zoom")?;
     let (pane_id, _zoomed) = handle
         .0
         .toggle_zoom(session_id)
@@ -635,7 +630,6 @@ pub fn create_floating_pane(
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let session_id = SessionId(req.session_id);
-    ensure_session_mutation_allowed(ctx, session_id, "pane.floating.create")?;
     let command = req.program.map(|program| PaneLaunchCommand {
         program,
         args: req.args,
@@ -676,7 +670,6 @@ pub fn move_floating_pane(
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let session_id = SessionId(req.session_id);
-    ensure_session_mutation_allowed(ctx, session_id, "pane.floating.move")?;
     // An attached client places the pane in its own screen coordinates, which
     // may sit offset from the session's (see `runtime::client_scene_offset`).
     let (dx, dy) = ctx.caller_client_id.map_or((0, 0), |client| {
@@ -701,13 +694,11 @@ pub fn move_floating_pane(
 pub fn resize_floating_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &ResizeFloatingPaneArgs,
-    ctx: &bmux_plugin_sdk::NativeServiceContext,
 ) -> Result<FloatingPaneAck, PaneCommandError> {
     let handle = host
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let session_id = SessionId(req.session_id);
-    ensure_session_mutation_allowed(ctx, session_id, "pane.floating.resize")?;
     let summary = handle
         .0
         .resize_floating_pane(session_id, req.pane_id, req.w.max(1), req.h.max(1))
@@ -719,8 +710,6 @@ pub fn resize_floating_pane(
 fn mutate_floating_target(
     host: &crate::runtime::PaneRuntimeHost,
     req: &FloatingPaneTargetArgs,
-    ctx: &bmux_plugin_sdk::NativeServiceContext,
-    action: &str,
     mutate: impl FnOnce(
         &bmux_pane_runtime_state::SessionRuntimeManagerHandle,
         SessionId,
@@ -731,7 +720,6 @@ fn mutate_floating_target(
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let session_id = SessionId(req.session_id);
-    ensure_session_mutation_allowed(ctx, session_id, action)?;
     let summary =
         mutate(&handle, session_id, req.pane_id).map_err(|e| failed_command(e.to_string()))?;
     emit_attach_view_changed_scene_all(host);
@@ -743,13 +731,9 @@ pub fn focus_floating_pane(
     req: &FloatingPaneTargetArgs,
     ctx: &bmux_plugin_sdk::NativeServiceContext,
 ) -> Result<FloatingPaneAck, PaneCommandError> {
-    let ack = mutate_floating_target(
-        host,
-        req,
-        ctx,
-        "pane.floating.focus",
-        |handle, session_id, pane_id| handle.0.focus_floating_pane(session_id, pane_id),
-    )?;
+    let ack = mutate_floating_target(host, req, |handle, session_id, pane_id| {
+        handle.0.focus_floating_pane(session_id, pane_id)
+    })?;
     note_viewport_claim(host, SessionId(req.session_id), ctx);
     Ok(ack)
 }
@@ -757,41 +741,29 @@ pub fn focus_floating_pane(
 pub fn raise_floating_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &FloatingPaneTargetArgs,
-    ctx: &bmux_plugin_sdk::NativeServiceContext,
 ) -> Result<FloatingPaneAck, PaneCommandError> {
-    mutate_floating_target(
-        host,
-        req,
-        ctx,
-        "pane.floating.raise",
-        |handle, session_id, pane_id| handle.0.raise_floating_pane(session_id, pane_id),
-    )
+    mutate_floating_target(host, req, |handle, session_id, pane_id| {
+        handle.0.raise_floating_pane(session_id, pane_id)
+    })
 }
 
 pub fn lower_floating_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &FloatingPaneTargetArgs,
-    ctx: &bmux_plugin_sdk::NativeServiceContext,
 ) -> Result<FloatingPaneAck, PaneCommandError> {
-    mutate_floating_target(
-        host,
-        req,
-        ctx,
-        "pane.floating.lower",
-        |handle, session_id, pane_id| handle.0.lower_floating_pane(session_id, pane_id),
-    )
+    mutate_floating_target(host, req, |handle, session_id, pane_id| {
+        handle.0.lower_floating_pane(session_id, pane_id)
+    })
 }
 
 pub fn set_floating_pane_z(
     host: &crate::runtime::PaneRuntimeHost,
     req: &SetFloatingPaneZArgs,
-    ctx: &bmux_plugin_sdk::NativeServiceContext,
 ) -> Result<FloatingPaneAck, PaneCommandError> {
     let handle = host
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let session_id = SessionId(req.session_id);
-    ensure_session_mutation_allowed(ctx, session_id, "pane.floating.set_z")?;
     let summary = handle
         .0
         .set_floating_pane_z(session_id, req.pane_id, req.z)
@@ -803,13 +775,11 @@ pub fn set_floating_pane_z(
 pub fn set_floating_pane_layer(
     host: &crate::runtime::PaneRuntimeHost,
     req: &SetFloatingPaneLayerArgs,
-    ctx: &bmux_plugin_sdk::NativeServiceContext,
 ) -> Result<FloatingPaneAck, PaneCommandError> {
     let handle = host
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let session_id = SessionId(req.session_id);
-    ensure_session_mutation_allowed(ctx, session_id, "pane.floating.set_layer")?;
     let summary = handle
         .0
         .set_floating_pane_layer(
@@ -822,7 +792,7 @@ pub fn set_floating_pane_layer(
     Ok(floating_ack(session_id, summary))
 }
 
-pub fn close_floating_pane(
+pub async fn close_floating_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &FloatingPaneTargetArgs,
     ctx: &bmux_plugin_sdk::NativeServiceContext,
@@ -834,7 +804,8 @@ pub fn close_floating_pane(
             target: Some(req.pane_id),
         },
         ctx,
-    )?;
+    )
+    .await?;
     emit_attach_view_changed_scene_all(host);
     Ok((
         FloatingPaneAck {
@@ -921,7 +892,7 @@ pub fn execution_pane_input(
     })
 }
 
-pub fn destroy_execution_pane(
+pub async fn destroy_execution_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &ExecutionPaneTargetArgs,
 ) -> Result<PaneAck, PaneCommandError> {
@@ -940,7 +911,7 @@ pub fn destroy_execution_pane(
         .0
         .remove_runtime(session_id)
         .ok_or_else(|| failed_command("execution runtime is missing"))?;
-    handle.0.shutdown_removed_runtime(removed);
+    handle.0.shutdown_removed_runtime(removed).await;
     Ok(PaneAck {
         session_id: req.session_id,
         pane_id: req.pane_id,
@@ -1111,19 +1082,13 @@ async fn new_session_with_runtime(
         ))));
     }
 
-    let started = settled(plugin, cx, move |host, _| {
-        host.registered_session_runtime()
-            .ok_or_else(|| bmux_error::err!("pane-runtime manager handle not registered"))?
-            .0
-            .start_runtime(session_id)
-    })
-    .await;
-    let error = match started {
-        Ok(Ok(())) => None,
-        Ok(Err(error)) => Some(error),
-        Err(error) => Some(bmux_error::err!("{error}")),
+    let started = match host.registered_session_runtime() {
+        Some(runtime) => runtime.0.start_runtime_within(session_id, None).await,
+        None => Err(bmux_error::err!(
+            "pane-runtime manager handle not registered"
+        )),
     };
-    if let Some(error) = error {
+    if let Err(error) = started {
         let rollback = records.forget(session_id).await.map(|_| ());
         return Ok(Err(runtime_creation_failure(session_id, &error, rollback)));
     }
@@ -1183,14 +1148,11 @@ async fn kill_session_runtime(
         Ok(false) => return Ok(Err(SessionRuntimeCommandError::SessionNotFound)),
         Err(error) => return Ok(Err(failed_session(format!("{error:#}")))),
     }
-    settled(plugin, cx, move |host, _| {
-        stop_session_runtime(host, session_id)
-    })
-    .await
+    Ok(stop_session_runtime(&host, session_id).await)
 }
 
 /// Stop a forgotten session's runtime and announce that it ended.
-fn stop_session_runtime(
+async fn stop_session_runtime(
     host: &crate::runtime::PaneRuntimeHost,
     session_id: SessionId,
 ) -> Result<SessionAck, SessionRuntimeCommandError> {
@@ -1211,7 +1173,10 @@ fn stop_session_runtime(
     };
 
     let had_attached_clients = !removed_runtime.attached_clients.is_empty();
-    runtime_handle.0.shutdown_removed_runtime(removed_runtime);
+    runtime_handle
+        .0
+        .shutdown_removed_runtime(removed_runtime)
+        .await;
     for ending in &endings {
         crate::runtime::reservations::settle_ended(host, ending);
     }
@@ -1272,6 +1237,29 @@ pub(super) async fn settled<T: Send + 'static>(
 }
 
 type Answer<T> = author::Result<Result<T, PaneCommandError>>;
+
+/// A pane command that mutates `session_id`: admitted, checked against the
+/// session policy for `action`, then run as every pane command is
+/// ([`settled`]).
+async fn mutating<T: Send + 'static>(
+    plugin: &crate::PaneRuntimePlugin,
+    cx: &Call,
+    session_id: Uuid,
+    action: &'static str,
+    handler: impl FnOnce(
+        &crate::runtime::PaneRuntimeHost,
+        &bmux_plugin_sdk::NativeServiceContext,
+    ) -> Result<T, PaneCommandError>
+    + Send
+    + 'static,
+) -> Answer<T> {
+    let (host, ctx) = plugin.admitted(cx).await?;
+    if let Err(denied) = ensure_session_mutation_allowed(&ctx, SessionId(session_id), action).await
+    {
+        return Ok(Err(denied));
+    }
+    super::attach_commands::settled_admitted(host, ctx, handler).await
+}
 type PaddingState = bmux_pane_runtime_plugin_api::pane_runtime_state::PanePaddingState;
 type PaddingSpec = bmux_pane_runtime_plugin_api::pane_runtime_state::PanePaddingSpec;
 
@@ -1407,19 +1395,18 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         direction: String,
         ratio_percent: u8,
     ) -> Answer<PaneAck> {
-        settled(self, cx, move |host, ctx| {
-            split_pane(
-                host,
-                &SplitPaneArgs {
-                    session_id,
-                    target,
-                    direction,
-                    ratio_percent,
-                },
-                ctx,
-            )
-        })
-        .await
+        let (host, ctx) = self.admitted(cx).await?;
+        Ok(split_pane(
+            &host,
+            &SplitPaneArgs {
+                session_id,
+                target,
+                direction,
+                ratio_percent,
+            },
+            &ctx,
+        )
+        .await)
     }
 
     async fn launch_pane(
@@ -1434,7 +1421,7 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         args: Vec<String>,
         cwd: Option<String>,
     ) -> Answer<PaneAck> {
-        settled(self, cx, move |host, ctx| {
+        mutating(self, cx, session_id, "pane.launch", move |host, _| {
             launch_pane(
                 host,
                 LaunchPaneArgs {
@@ -1447,7 +1434,6 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
                     args,
                     cwd,
                 },
-                ctx,
             )
         })
         .await
@@ -1460,7 +1446,7 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         target: Option<Uuid>,
         direction: String,
     ) -> Answer<PaneAck> {
-        settled(self, cx, move |host, ctx| {
+        mutating(self, cx, session_id, "pane.focus", move |host, ctx| {
             focus_pane(
                 host,
                 &FocusPaneArgs {
@@ -1482,7 +1468,7 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         direction: String,
         cells: u16,
     ) -> Answer<SessionAck> {
-        settled(self, cx, move |host, ctx| {
+        mutating(self, cx, session_id, "pane.resize", move |host, _| {
             resize_pane(
                 host,
                 &ResizePaneArgs {
@@ -1491,7 +1477,6 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
                     direction,
                     cells,
                 },
-                ctx,
             )
         })
         .await
@@ -1503,11 +1488,9 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         target: Option<Uuid>,
     ) -> Answer<PaneAck> {
-        let closed = settled(self, cx, move |host, ctx| {
-            close_pane(host, &ClosePaneArgs { session_id, target }, ctx)
-        })
-        .await?;
-        Ok(ended_after(&self.host(), closed).await)
+        let (host, ctx) = self.admitted(cx).await?;
+        let closed = close_pane(&host, &ClosePaneArgs { session_id, target }, &ctx).await;
+        Ok(ended_after(&host, closed).await)
     }
 
     async fn restart_pane(
@@ -1516,14 +1499,14 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         target: Option<Uuid>,
     ) -> Answer<PaneAck> {
-        settled(self, cx, move |host, ctx| {
-            restart_pane(host, &RestartPaneArgs { session_id, target }, ctx)
+        mutating(self, cx, session_id, "pane.restart", move |host, _| {
+            restart_pane(host, &RestartPaneArgs { session_id, target })
         })
         .await
     }
 
     async fn zoom_pane(&self, cx: &Call, session_id: Uuid) -> Answer<PaneAck> {
-        settled(self, cx, move |host, ctx| {
+        mutating(self, cx, session_id, "pane.zoom", move |host, ctx| {
             zoom_pane(host, &ZoomPaneArgs { session_id }, ctx)
         })
         .await
@@ -1551,30 +1534,36 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         args: Vec<String>,
         cwd: Option<String>,
     ) -> Answer<FloatingPaneAck> {
-        settled(self, cx, move |host, ctx| {
-            create_floating_pane(
-                host,
-                CreateFloatingPaneArgs {
-                    session_id,
-                    target,
-                    anchor_pane_id,
-                    context_id,
-                    client_id,
-                    x,
-                    y,
-                    w,
-                    h,
-                    z,
-                    layer,
-                    scope,
-                    name,
-                    program,
-                    args,
-                    cwd,
-                },
-                ctx,
-            )
-        })
+        mutating(
+            self,
+            cx,
+            session_id,
+            "pane.floating.create",
+            move |host, ctx| {
+                create_floating_pane(
+                    host,
+                    CreateFloatingPaneArgs {
+                        session_id,
+                        target,
+                        anchor_pane_id,
+                        context_id,
+                        client_id,
+                        x,
+                        y,
+                        w,
+                        h,
+                        z,
+                        layer,
+                        scope,
+                        name,
+                        program,
+                        args,
+                        cwd,
+                    },
+                    ctx,
+                )
+            },
+        )
         .await
     }
 
@@ -1586,18 +1575,24 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         x: u16,
         y: u16,
     ) -> Answer<FloatingPaneAck> {
-        settled(self, cx, move |host, ctx| {
-            move_floating_pane(
-                host,
-                &MoveFloatingPaneArgs {
-                    session_id,
-                    pane_id,
-                    x,
-                    y,
-                },
-                ctx,
-            )
-        })
+        mutating(
+            self,
+            cx,
+            session_id,
+            "pane.floating.move",
+            move |host, ctx| {
+                move_floating_pane(
+                    host,
+                    &MoveFloatingPaneArgs {
+                        session_id,
+                        pane_id,
+                        x,
+                        y,
+                    },
+                    ctx,
+                )
+            },
+        )
         .await
     }
 
@@ -1609,18 +1604,23 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         w: u16,
         h: u16,
     ) -> Answer<FloatingPaneAck> {
-        settled(self, cx, move |host, ctx| {
-            resize_floating_pane(
-                host,
-                &ResizeFloatingPaneArgs {
-                    session_id,
-                    pane_id,
-                    w,
-                    h,
-                },
-                ctx,
-            )
-        })
+        mutating(
+            self,
+            cx,
+            session_id,
+            "pane.floating.resize",
+            move |host, _| {
+                resize_floating_pane(
+                    host,
+                    &ResizeFloatingPaneArgs {
+                        session_id,
+                        pane_id,
+                        w,
+                        h,
+                    },
+                )
+            },
+        )
         .await
     }
 
@@ -1630,16 +1630,22 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         pane_id: Uuid,
     ) -> Answer<FloatingPaneAck> {
-        settled(self, cx, move |host, ctx| {
-            focus_floating_pane(
-                host,
-                &FloatingPaneTargetArgs {
-                    session_id,
-                    pane_id,
-                },
-                ctx,
-            )
-        })
+        mutating(
+            self,
+            cx,
+            session_id,
+            "pane.floating.focus",
+            move |host, ctx| {
+                focus_floating_pane(
+                    host,
+                    &FloatingPaneTargetArgs {
+                        session_id,
+                        pane_id,
+                    },
+                    ctx,
+                )
+            },
+        )
         .await
     }
 
@@ -1649,16 +1655,21 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         pane_id: Uuid,
     ) -> Answer<FloatingPaneAck> {
-        settled(self, cx, move |host, ctx| {
-            raise_floating_pane(
-                host,
-                &FloatingPaneTargetArgs {
-                    session_id,
-                    pane_id,
-                },
-                ctx,
-            )
-        })
+        mutating(
+            self,
+            cx,
+            session_id,
+            "pane.floating.raise",
+            move |host, _| {
+                raise_floating_pane(
+                    host,
+                    &FloatingPaneTargetArgs {
+                        session_id,
+                        pane_id,
+                    },
+                )
+            },
+        )
         .await
     }
 
@@ -1668,16 +1679,21 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         pane_id: Uuid,
     ) -> Answer<FloatingPaneAck> {
-        settled(self, cx, move |host, ctx| {
-            lower_floating_pane(
-                host,
-                &FloatingPaneTargetArgs {
-                    session_id,
-                    pane_id,
-                },
-                ctx,
-            )
-        })
+        mutating(
+            self,
+            cx,
+            session_id,
+            "pane.floating.lower",
+            move |host, _| {
+                lower_floating_pane(
+                    host,
+                    &FloatingPaneTargetArgs {
+                        session_id,
+                        pane_id,
+                    },
+                )
+            },
+        )
         .await
     }
 
@@ -1688,17 +1704,22 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         pane_id: Uuid,
         z: i32,
     ) -> Answer<FloatingPaneAck> {
-        settled(self, cx, move |host, ctx| {
-            set_floating_pane_z(
-                host,
-                &SetFloatingPaneZArgs {
-                    session_id,
-                    pane_id,
-                    z,
-                },
-                ctx,
-            )
-        })
+        mutating(
+            self,
+            cx,
+            session_id,
+            "pane.floating.set_z",
+            move |host, _| {
+                set_floating_pane_z(
+                    host,
+                    &SetFloatingPaneZArgs {
+                        session_id,
+                        pane_id,
+                        z,
+                    },
+                )
+            },
+        )
         .await
     }
 
@@ -1709,17 +1730,22 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         pane_id: Uuid,
         layer: String,
     ) -> Answer<FloatingPaneAck> {
-        settled(self, cx, move |host, ctx| {
-            set_floating_pane_layer(
-                host,
-                &SetFloatingPaneLayerArgs {
-                    session_id,
-                    pane_id,
-                    layer,
-                },
-                ctx,
-            )
-        })
+        mutating(
+            self,
+            cx,
+            session_id,
+            "pane.floating.set_layer",
+            move |host, _| {
+                set_floating_pane_layer(
+                    host,
+                    &SetFloatingPaneLayerArgs {
+                        session_id,
+                        pane_id,
+                        layer,
+                    },
+                )
+            },
+        )
         .await
     }
 
@@ -1729,18 +1755,17 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         pane_id: Uuid,
     ) -> Answer<FloatingPaneAck> {
-        let closed = settled(self, cx, move |host, ctx| {
-            close_floating_pane(
-                host,
-                &FloatingPaneTargetArgs {
-                    session_id,
-                    pane_id,
-                },
-                ctx,
-            )
-        })
-        .await?;
-        Ok(ended_after(&self.host(), closed).await)
+        let (host, ctx) = self.admitted(cx).await?;
+        let closed = close_floating_pane(
+            &host,
+            &FloatingPaneTargetArgs {
+                session_id,
+                pane_id,
+            },
+            &ctx,
+        )
+        .await;
+        Ok(ended_after(&host, closed).await)
     }
 
     async fn pane_direct_input(
@@ -1795,16 +1820,15 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         pane_id: Uuid,
     ) -> Answer<PaneAck> {
-        settled(self, cx, move |host, _| {
-            destroy_execution_pane(
-                host,
-                &ExecutionPaneTargetArgs {
-                    session_id,
-                    pane_id,
-                },
-            )
-        })
-        .await
+        let (host, _) = self.admitted(cx).await?;
+        Ok(destroy_execution_pane(
+            &host,
+            &ExecutionPaneTargetArgs {
+                session_id,
+                pane_id,
+            },
+        )
+        .await)
     }
 
     async fn ensure_execution_pane(

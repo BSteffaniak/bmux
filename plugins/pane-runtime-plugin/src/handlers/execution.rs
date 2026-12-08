@@ -111,46 +111,56 @@ pub(crate) fn local_input_authority(
     let ctx = ctx.clone();
     let host = host.clone();
     crate::runtime::input_authority::InputAuthority::new(move || {
-        if ctx.cancellation.is_cancelled() {
-            return Err("local input cancelled".into());
-        }
-        authorize_route(&ctx).map_err(|_| "local input authority ended".to_string())?;
-        super::spawn::authorize_session(&ctx, session_id, "pane.direct_input")
-            .map_err(|error| format!("{error:?}"))?;
-        if let Some(client) = ctx.caller_client_id
-            && !cluster_execution_input(&ctx)
-        {
-            let runtime = host
-                .registered_session_runtime()
-                .ok_or_else(|| "input runtime unavailable".to_string())?;
-            if !runtime.0.client_can_write(
-                bmux_session_models::SessionId(session_id),
-                bmux_session_models::ClientId(client),
-            ) {
-                return Err("local input write permission revoked".into());
+        let ctx = ctx.clone();
+        let host = host.clone();
+        async move {
+            if ctx.cancellation.is_cancelled() {
+                return Err("local input cancelled".into());
             }
+            authorize_route(&ctx).map_err(|_| "local input authority ended".to_string())?;
+            super::spawn::authorize_session(&ctx, session_id, "pane.direct_input")
+                .await
+                .map_err(|error| format!("{error:?}"))?;
+            if let Some(client) = ctx.caller_client_id
+                && !cluster_execution_input(&ctx)
+            {
+                let runtime = host
+                    .registered_session_runtime()
+                    .ok_or_else(|| "input runtime unavailable".to_string())?;
+                if !runtime.0.client_can_write(
+                    bmux_session_models::SessionId(session_id),
+                    bmux_session_models::ClientId(client),
+                ) {
+                    return Err("local input write permission revoked".into());
+                }
+            }
+            Ok(())
         }
-        Ok(())
     })
 }
 
-/// Retain the owned host bridge: deferred checks must never run under ambient
-/// worker identity or substitute caller-supplied IDs for admission authority.
+/// The authority queued input re-checks before each write: the invocation's
+/// own host bridge, never ambient worker identity or caller-supplied IDs.
+/// Its caller authorized the input before queueing it ([`authorize`]).
 pub(crate) fn input_authority(
     ctx: &NativeServiceContext,
     execution: &ExecutionRef,
-) -> Result<crate::runtime::input_authority::InputAuthority, ExecutionError> {
-    authorize(ctx, execution, "pane.direct_input")?;
+) -> crate::runtime::input_authority::InputAuthority {
     let ctx = ctx.clone();
     let execution = execution.clone();
-    Ok(crate::runtime::input_authority::InputAuthority::new(
-        move || {
-            authorize(&ctx, &execution, "pane.direct_input").map_err(|error| format!("{error:?}"))
-        },
-    ))
+    crate::runtime::input_authority::InputAuthority::new(move || {
+        let ctx = ctx.clone();
+        let execution = execution.clone();
+        async move {
+            authorize(&ctx, &execution, "pane.direct_input")
+                .await
+                .map_err(|error| format!("{error:?}"))
+        }
+    })
 }
 
-pub(crate) fn authorize(
+/// [`authorize`] for a re-check made while a synchronous lock is held.
+pub(crate) fn authorize_held(
     ctx: &NativeServiceContext,
     execution: &ExecutionRef,
     action: &str,
@@ -160,11 +170,29 @@ pub(crate) fn authorize(
             reason: "execution request cancelled".into(),
         });
     }
-    super::spawn::authorize_session(ctx, execution.session_id, action).map_err(|error| {
+    super::spawn::authorize_session_held(ctx, execution.session_id, action).map_err(|error| {
         ExecutionError::Denied {
             reason: format!("{error:?}"),
         }
     })
+}
+
+/// Authorize `action` on `execution`'s session for `ctx`'s caller.
+pub(crate) async fn authorize(
+    ctx: &NativeServiceContext,
+    execution: &ExecutionRef,
+    action: &str,
+) -> Result<(), ExecutionError> {
+    if ctx.cancellation.is_cancelled() {
+        return Err(ExecutionError::OperationFailed {
+            reason: "execution request cancelled".into(),
+        });
+    }
+    super::spawn::authorize_session(ctx, execution.session_id, action)
+        .await
+        .map_err(|error| ExecutionError::Denied {
+            reason: format!("{error:?}"),
+        })
 }
 
 #[cfg(test)]
@@ -379,8 +407,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn queued_service_input_rechecks_origin_and_cancellation() {
+    #[switchy_async::test]
+    async fn queued_service_input_rechecks_origin_and_cancellation() {
         let origin = Arc::new(Mutex::new(StreamProvenance::Local));
         TEST_ORIGIN.with(|current| *current.borrow_mut() = origin.clone());
         let cancellation = bmux_plugin_sdk::ServiceCancellation::new();
@@ -397,31 +425,47 @@ mod tests {
             execution_token: crate::ids::new_uuid(),
         };
         // No optional domain plugins: baseline local execution still works.
-        let authority = input_authority(&ctx, &execution).unwrap();
+        let authority = input_authority(&ctx, &execution);
         let mut output = Vec::new();
-        authority.write(&mut output, b"local").unwrap();
+        authority.write(&mut output, b"local").await.unwrap();
         assert_eq!(output, b"local");
         let (tx, rx) = switchy_thread::sync::mpsc::channel();
         tx.send(authority).unwrap();
         *origin.lock().unwrap() = StreamProvenance::Invalid;
-        assert!(rx.recv().unwrap().write(&mut output, b"revoked").is_err());
+        assert!(
+            rx.recv()
+                .unwrap()
+                .write(&mut output, b"revoked")
+                .await
+                .is_err()
+        );
         assert_eq!(output, b"local");
         *origin.lock().unwrap() = StreamProvenance::Local;
-        let authority = input_authority(&ctx, &execution).unwrap();
+        let authority = input_authority(&ctx, &execution);
         // The host port observes live cancellation; token clones are snapshots.
         cancellation.cancel();
-        assert!(authority.write(&mut output, b"cancelled").is_err());
+        assert!(authority.write(&mut output, b"cancelled").await.is_err());
         assert_eq!(output, b"local");
         *origin.lock().unwrap() = StreamProvenance::Admitted {
             subject_id: crate::ids::new_uuid(),
             connection_id: crate::ids::new_uuid(),
         };
         let remote = context("pane-runtime-execution-v4", "send", Vec::new());
-        assert!(input_authority(&remote, &execution).is_err());
+        assert!(
+            authorize(&remote, &execution, "pane.direct_input")
+                .await
+                .is_err()
+        );
+        assert!(
+            input_authority(&remote, &execution)
+                .write(&mut output, b"remote")
+                .await
+                .is_err()
+        );
     }
 
-    #[test]
-    fn legacy_local_queue_keeps_authority_after_ingress_scope() {
+    #[switchy_async::test]
+    async fn legacy_local_queue_keeps_authority_after_ingress_scope() {
         use crate::runtime::input_authority::{local_command, with_local};
         let host = crate::runtime::PaneRuntimeHost::detached();
         let host = &host;
@@ -443,10 +487,10 @@ mod tests {
             panic!("service input lost authority");
         };
         let mut output = Vec::new();
-        authority.write(&mut output, &bytes).unwrap();
+        authority.write(&mut output, &bytes).await.unwrap();
         assert_eq!(output, b"queued");
         cancellation.cancel();
-        assert!(authority.write(&mut output, &bytes).is_err());
+        assert!(authority.write(&mut output, &bytes).await.is_err());
         assert_eq!(output, b"queued");
         // Scope restoration keeps ordinary in-process terminal input unchanged.
         assert!(matches!(
@@ -499,9 +543,9 @@ mod tests {
         writer.join().unwrap();
     }
 
-    #[test]
+    #[switchy_async::test]
     #[allow(clippy::result_large_err)] // Test router must return the SDK's fixed error type.
-    fn service_boundary_denies_owner_local_remote_and_rechecks_mutations() {
+    async fn service_boundary_denies_owner_local_remote_and_rechecks_mutations() {
         let origin = Arc::new(Mutex::new(StreamProvenance::Admitted {
             subject_id: crate::ids::new_uuid(),
             connection_id: crate::ids::new_uuid(),
@@ -533,12 +577,14 @@ mod tests {
         ] {
             // Missing permissions cannot become remote local fallback.
             assert!(
-                super::super::spawn::authorize_session(&ctx, execution.session_id, action).is_err()
+                super::super::spawn::authorize_session(&ctx, execution.session_id, action)
+                    .await
+                    .is_err()
             );
         }
         // The execution provider's `send` checks this before it writes.
         assert!(matches!(
-            super::authorize(&ctx, &execution, "pane.direct_input"),
+            super::authorize(&ctx, &execution, "pane.direct_input").await,
             Err(ExecutionError::Denied { .. })
         ));
         *origin.lock().unwrap() = StreamProvenance::Invalid;
@@ -572,6 +618,7 @@ mod tests {
                 crate::ids::new_uuid(),
                 "pane.direct_input"
             )
+            .await
             .is_ok()
         );
         assert!(

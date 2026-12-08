@@ -41,8 +41,8 @@ pub use manager_handle::{
     AttachSnapshotState, FloatingPaneRuntimeSummary, ForegroundJob, ForegroundObservation,
     HistoryEnd, HistoryFetchError, NoopSessionRuntimeManager, PaneAgentReport, PaneClipboardWrite,
     PaneProcessIdentity, PaneProcessSignal, PaneScreenText, PaneScrollbackMetadata, PaneSignals,
-    RemovedRuntimeInfo, RestoreRuntimeRequest, RuntimeStartPending, SessionRuntimeManagerApi,
-    SessionRuntimeManagerHandle, SessionRuntimeSnapshot,
+    RemovedRuntimeInfo, RestoreRuntimeRequest, RuntimeFuture, RuntimeStartPending,
+    SessionRuntimeManagerApi, SessionRuntimeManagerHandle, SessionRuntimeSnapshot,
 };
 pub use meta::{PaneCommandSource, PaneLaunchSpec, PaneResurrectionSnapshot, PaneRuntimeMeta};
 pub use output::OutputRead;

@@ -450,7 +450,7 @@ impl CallerDeadline {
 /// Start `session_id`'s runtime, waiting no longer than the caller does.
 /// Only a start still running then stops the handler; any other failure is
 /// left to the attach that follows (it reports the session missing).
-fn start_runtime_by(
+async fn start_runtime_by(
     runtime: &bmux_pane_runtime_state::SessionRuntimeManagerHandle,
     session_id: SessionId,
     deadline: CallerDeadline,
@@ -458,6 +458,7 @@ fn start_runtime_by(
     match runtime
         .0
         .start_runtime_within(session_id, deadline.remaining())
+        .await
     {
         Err(error) => match error.downcast::<RuntimeStartPending>() {
             Ok(pending) => Err(AttachStop::StillStarting(pending)),
@@ -529,7 +530,7 @@ async fn session_action_allowed(
     clippy::too_many_arguments,
     reason = "handler forwards the wire retarget request's viewport dimensions to the runtime atomically"
 )]
-fn retarget_attach_stream(
+async fn retarget_attach_stream(
     host: &crate::runtime::PaneRuntimeHost,
     runtime: &bmux_pane_runtime_state::SessionRuntimeManagerHandle,
     deadline: CallerDeadline,
@@ -561,7 +562,7 @@ fn retarget_attach_stream(
     ) {
         Ok(viewport) => Ok(viewport),
         Err(SessionRuntimeError::NotFound) => {
-            let _ = start_runtime_by(runtime, next_session_id, deadline)?;
+            let _ = start_runtime_by(runtime, next_session_id, deadline).await?;
             runtime.0.retarget_attach_stream(
                 previous_to_detach,
                 next_session_id,
@@ -578,9 +579,9 @@ fn retarget_attach_stream(
         }
         Err(SessionRuntimeError::Closed) => {
             if let Some(removed) = runtime.0.remove_runtime(next_session_id) {
-                runtime.0.shutdown_removed_runtime(removed);
+                runtime.0.shutdown_removed_runtime(removed).await;
             }
-            let _ = start_runtime_by(runtime, next_session_id, deadline)?;
+            let _ = start_runtime_by(runtime, next_session_id, deadline).await?;
             runtime.0.retarget_attach_stream(
                 previous_to_detach,
                 next_session_id,
@@ -840,10 +841,7 @@ pub async fn attach_open(
     if !owners::session_exists(&owners, SessionId(req.session_id)).await? {
         return Err(AttachCommandError::SessionNotFound.into());
     }
-    let session_id = on_pool(host, ctx, move |host, _| {
-        begin_open_attach(host, &req, client_id, deadline)
-    })
-    .await?;
+    let session_id = begin_open_attach(host, &req, client_id, deadline).await?;
     let can_write = session_write_allowed(host, ctx, session_id, client_id).await?;
     on_pool(host, ctx, move |host, _| {
         finish_open_attach(host, client_id, session_id, can_write)
@@ -858,7 +856,7 @@ pub async fn attach_open(
 }
 
 /// `attach-open` up to its begun attach.
-fn begin_open_attach(
+async fn begin_open_attach(
     host: &crate::runtime::PaneRuntimeHost,
     req: &AttachOpenArgs,
     client_id: ClientId,
@@ -886,7 +884,7 @@ fn begin_open_attach(
     // Ensure the session runtime exists (start it if the sessions plugin
     // has the session but the runtime is missing).
     if !runtime.0.session_exists(session_id)
-        && let Err(err) = start_runtime_by(&runtime, session_id, deadline)?
+        && let Err(err) = start_runtime_by(&runtime, session_id, deadline).await?
     {
         return Err(failed(format!(
             "failed restarting missing session runtime {}: {err:#}",
@@ -920,14 +918,14 @@ fn begin_open_attach(
     let begin_result = match runtime.0.begin_attach(session_id, client_id) {
         Ok(()) => Ok(()),
         Err(SessionRuntimeError::NotFound) => {
-            let _ = start_runtime_by(&runtime, session_id, deadline)?;
+            let _ = start_runtime_by(&runtime, session_id, deadline).await?;
             runtime.0.begin_attach(session_id, client_id)
         }
         Err(SessionRuntimeError::Closed) => {
             if let Some(removed) = runtime.0.remove_runtime(session_id) {
-                runtime.0.shutdown_removed_runtime(removed);
+                runtime.0.shutdown_removed_runtime(removed).await;
             }
-            let _ = start_runtime_by(&runtime, session_id, deadline)?;
+            let _ = start_runtime_by(&runtime, session_id, deadline).await?;
             runtime.0.begin_attach(session_id, client_id)
         }
         Err(err) => Err(err),
@@ -1262,7 +1260,7 @@ fn set_viewport(
 }
 
 /// Move `client_id`'s attach stream to `next_session_id` at the requested size.
-fn retarget_stream(
+async fn retarget_stream(
     host: &crate::runtime::PaneRuntimeHost,
     req: &AttachRetargetContextArgs,
     deadline: CallerDeadline,
@@ -1287,6 +1285,7 @@ fn retarget_stream(
         req.cell_pixel_width,
         req.cell_pixel_height,
     )
+    .await
 }
 
 /// The session `context_id` runs, for a client retargeting to it: the one
@@ -1333,11 +1332,7 @@ pub async fn attach_retarget_context(
     let can_write = req.can_write && write_allowed;
 
     let reservation = reserve_selection(owners::invocation_port(ctx)?).await?;
-    let request = req;
-    let retargeted = on_pool(host, ctx, move |host, _| {
-        retarget_stream(host, &request, deadline, client_id, next_session_id)
-    })
-    .await;
+    let retargeted = retarget_stream(host, &req, deadline, client_id, next_session_id).await;
     let (cols, rows, top, right, bottom, left) = match retargeted {
         Ok(viewport) => viewport,
         Err(stop) => {
@@ -1638,6 +1633,23 @@ impl crate::PaneRuntimePlugin {
         let (host, ctx) = self.attach_invocation(cx)?;
         attach_sync(host, ctx, handler).await
     }
+}
+
+/// Run an admitted call's synchronous handler on the host's blocking pool
+/// under the invocation's input authority (its queued PTY writes settle
+/// before it answers).
+pub(super) async fn settled_admitted<T: Send + 'static>(
+    host: crate::runtime::PaneRuntimeHost,
+    ctx: Arc<NativeServiceContext>,
+    handler: impl FnOnce(&crate::runtime::PaneRuntimeHost, &NativeServiceContext) -> T + Send + 'static,
+) -> author::Result<T> {
+    blocking_step(&host, &ctx, move |host, ctx| {
+        crate::runtime::input_authority::with_local_settled(host, ctx.clone(), || {
+            handler(host, ctx)
+        })
+    })
+    .await?
+    .map_err(author::Error::failed)
 }
 
 /// Admit an attach call and run its synchronous handler on the host's

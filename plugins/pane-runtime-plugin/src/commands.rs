@@ -909,7 +909,9 @@ async fn install_global_padding(
 
 const NUMERIC_PREVIEW_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(60);
 
-fn numeric_preview_deadline(now: switchy_async::time::Instant) -> switchy_async::time::Instant {
+fn numeric_preview_deadline(
+    now: bmux_plugin_sdk::rt::time::Instant,
+) -> bmux_plugin_sdk::rt::time::Instant {
     now + NUMERIC_PREVIEW_DEBOUNCE
 }
 
@@ -977,15 +979,15 @@ impl Drop for PreviewCancelGuard {
             return;
         };
         let token = self.token;
-        if let Ok(runtime) = switchy_async::runtime::Handle::try_current() {
-            runtime.spawn(async move {
+        if bmux_plugin_sdk::rt::runtime_available() {
+            drop(bmux_plugin_sdk::rt::spawn(async move {
                 let result =
                     pane_runtime_commands::client::cancel_pane_padding_preview(&mut route, token)
                         .await;
                 if !matches!(result, Ok(Ok(_))) {
                     switchy_log::warn!(?result, "abandoned pane padding preview requires recovery");
                 }
-            });
+            }));
         } else {
             switchy_log::warn!("abandoned pane padding preview requires recovery");
         }
@@ -1027,9 +1029,11 @@ fn configure(
             ))
         })?
         .with_backpressure();
-    let runtime = switchy_async::runtime::Handle::try_current().map_err(|_| {
-        PluginCommandError::unavailable("pane padding configurator requires the attach runtime")
-    })?;
+    if !bmux_plugin_sdk::rt::runtime_available() {
+        return Err(PluginCommandError::unavailable(
+            "pane padding configurator requires the attach runtime",
+        ));
+    }
     let session_id = selected_session(host, context)?;
     let explicit_pane = target_pane(&context.arguments)?;
     let mut client = ServiceCallerDispatchClient::new(context);
@@ -1093,7 +1097,9 @@ fn configure(
         plugin_settings: context.settings.clone(),
         config_path: config_path(context),
     };
-    runtime.spawn(transaction.run(responses, events));
+    drop(bmux_plugin_sdk::rt::spawn(
+        transaction.run(responses, events),
+    ));
     Ok(())
 }
 
@@ -1127,7 +1133,8 @@ impl ConfigureTransaction {
     ) {
         let mut events_open = true;
         let mut pending_numeric: Option<(String, BTreeMap<String, PromptFormValue>)> = None;
-        let mut numeric_debounce = Box::pin(switchy_async::time::sleep(std::time::Duration::MAX));
+        let mut numeric_debounce =
+            Box::pin(bmux_plugin_sdk::rt::time::sleep(std::time::Duration::MAX));
         loop {
             switchy_async::select! {
                 response = &mut responses => {
@@ -1157,8 +1164,8 @@ impl ConfigureTransaction {
                     };
                     if is_numeric_configure_field(&field_id) {
                         pending_numeric = Some((field_id, values));
-                        numeric_debounce.set(switchy_async::time::sleep_until(
-                            numeric_preview_deadline(switchy_async::time::Instant::now()),
+                        numeric_debounce.set(bmux_plugin_sdk::rt::time::sleep_until(
+                            numeric_preview_deadline(bmux_plugin_sdk::rt::time::Instant::now()),
                         ));
                         continue;
                     }
@@ -1502,11 +1509,11 @@ mod tests {
 
     #[switchy_async::test]
     async fn numeric_preview_deadline_waits_for_the_settle_window() {
-        let start = switchy_async::time::Instant::now();
+        let start = bmux_plugin_sdk::rt::time::Instant::now();
         let deadline = numeric_preview_deadline(start);
         assert_eq!(deadline.duration_since(start), NUMERIC_PREVIEW_DEBOUNCE);
-        switchy_async::time::sleep_until(deadline).await;
-        assert!(switchy_async::time::Instant::now() >= deadline);
+        bmux_plugin_sdk::rt::time::sleep_until(deadline).await;
+        assert!(bmux_plugin_sdk::rt::time::Instant::now() >= deadline);
     }
 
     #[test]

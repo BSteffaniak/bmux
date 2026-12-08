@@ -2312,11 +2312,11 @@ fn pane_runtime_plugin_owns_orchestration() {
     let pane_src =
         std::fs::read_to_string(&pane_commands_path).expect("pane_commands.rs should be readable");
     for handler in [
-        "pub fn split_pane(",
+        "pub async fn split_pane(",
         "pub fn launch_pane(",
         "pub fn focus_pane(",
         "pub fn resize_pane(",
-        "pub fn close_pane(",
+        "pub async fn close_pane(",
         "pub fn restart_pane(",
         "pub fn zoom_pane(",
         "pub fn pane_direct_input(",
@@ -4208,11 +4208,11 @@ fn presentations_take_tab_order_from_the_personal_projection() {
 // counts in the same change. Never raise a ceiling: new code uses generated
 // providers, generated command handlers and async generated clients.
 const LEGACY_PLUGIN_FORM_CEILINGS: &[(&str, usize)] = &[
-    ("route_service!", 5),
+    ("route_service!", 4),
     ("blocking_command", 4),
     ("blocking_services", 2),
-    ("blocking_activate", 2),
-    ("blocking_deactivate", 2),
+    ("blocking_activate", 1),
+    ("blocking_deactivate", 1),
     ("blocking_events", 0),
     ("block_on_typed_dispatch", 22),
     ("typed_services", 1),

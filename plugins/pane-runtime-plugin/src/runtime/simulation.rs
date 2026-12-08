@@ -221,7 +221,7 @@ impl Server {
                 Some(Some((None, true))) => return Restarted::Failed,
                 Some(Some((None, false))) => {}
             }
-            switchy_async::time::sleep(std::time::Duration::from_millis(10)).await;
+            bmux_plugin_sdk::rt::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }
 
@@ -366,7 +366,7 @@ impl Panes {
         let stop = Arc::new(AtomicBool::new(false));
         let (pumped, stopped) = (runtime.clone(), Arc::clone(&stop));
         // On the current (the run's) executor, not the server's: it is the server's processor.
-        drop(switchy_async::task::spawn(async move {
+        drop(bmux_plugin_sdk::rt::spawn(async move {
             while !stopped.load(Ordering::SeqCst) && !pumped.is_shut_down() {
                 pumped.tick();
                 switchy_async::task::yield_now().await;
@@ -1016,11 +1016,7 @@ fn register_execution_service(
 ) {
     let pane_inputs = Arc::clone(&lock(manager).pane_input_index);
     host.install_runtime(|handles| {
-        handles.spawn = Some(super::SpawnRuntimeHandle(
-            Arc::clone(manager),
-            runtime.handle(),
-            pane_inputs,
-        ));
+        handles.spawn = Some(super::SpawnRuntimeHandle(Arc::clone(manager), pane_inputs));
         handles.session = Some(bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
             super::ServerSessionRuntimeAdapter::new(Arc::clone(manager)),
         ));

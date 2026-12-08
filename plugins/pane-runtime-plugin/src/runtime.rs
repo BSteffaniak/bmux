@@ -14,6 +14,7 @@ pub(crate) mod managed_idle;
 mod managed_scope;
 pub(crate) mod output_filters;
 pub(crate) mod pty;
+pub(crate) mod pty_writer;
 pub(crate) mod reservations;
 pub(crate) mod session_control;
 mod shell_callback;
@@ -47,6 +48,7 @@ use bmux_pane_runtime_state::{
     PaneResizeDirection, PaneResurrectionSnapshot, PaneRuntimeMeta, RestoreRuntimeRequest,
     SessionRuntimeError,
 };
+use bmux_plugin_sdk::rt::JoinHandle;
 use bmux_pty::{PtySize, SpawnCommand};
 use bmux_recording_protocol::{RecordingEventKind, RecordingPayload as ProtocolRecordingPayload};
 use bmux_recording_runtime::{RecordMeta, RecordingSinkHandle};
@@ -62,7 +64,6 @@ use std::path::Path;
 use std::time::Duration;
 use switchy_async::sync::watch;
 use switchy_async::sync::{mpsc, oneshot};
-use switchy_async::task::JoinHandle;
 use switchy_log::{trace, warn};
 use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use switchy_thread::sync::{Arc, Mutex, RwLock};
@@ -853,7 +854,7 @@ async fn await_pane_cleanup(
         .collect::<Vec<_>>();
     let mut acknowledged = vec![false; panes.len()];
     let mut pending = vec![true; panes.len()];
-    let mut diagnostic = Box::pin(switchy_async::time::sleep(Duration::from_secs(5)));
+    let mut diagnostic = Box::pin(bmux_plugin_sdk::rt::time::sleep(Duration::from_secs(5)));
     std::future::poll_fn(|cx| {
         use std::future::Future;
         if diagnostic.as_mut().poll(cx).is_ready() {
@@ -861,7 +862,7 @@ async fn await_pane_cleanup(
                 pending_tasks = pending.iter().filter(|pending| **pending).count(),
                 errors = ?errors,
                 "pane cleanup still waiting; owners/reapers retained, plugin unload fenced");
-            diagnostic.set(switchy_async::time::sleep(Duration::from_secs(5)));
+            diagnostic.set(bmux_plugin_sdk::rt::time::sleep(Duration::from_secs(5)));
             let _ = diagnostic.as_mut().poll(cx);
         }
         for (index, (pane, pending)) in panes.iter_mut().zip(&mut pending).enumerate() {
@@ -939,7 +940,7 @@ async fn shutdown_panes_owned(
     let (begin, admission) = oneshot::channel();
     let (settled, settlement) = oneshot::channel();
     let task_host = host.clone();
-    let owner = switchy_async::task::spawn(async move {
+    let owner = bmux_plugin_sdk::rt::spawn(async move {
         let host = &task_host;
         if admission.await.is_err() {
             return Ok(());
@@ -971,7 +972,7 @@ async fn shutdown_panes_owned(
         let mut revocations = Vec::with_capacity(lifetimes.len());
         for lifetime in lifetimes {
             let worker_host = host.clone();
-            revocations.push(switchy_async::task::spawn_blocking(move || {
+            revocations.push(bmux_plugin_sdk::rt::spawn_blocking(move || {
                 let host = &worker_host;
                 let frozen = lifetime
                     .resurrection
@@ -1063,10 +1064,10 @@ type PaneWaiterWork = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
 fn supervision_join(
     threads: &mut [Option<switchy_thread::thread::JoinHandle<()>>],
-) -> switchy_async::task::JoinHandle<std::result::Result<(), String>> {
+) -> bmux_plugin_sdk::rt::JoinHandle<std::result::Result<(), String>> {
     let handles: Vec<_> = threads.iter_mut().filter_map(Option::take).collect();
     // This owner retains every unreaped handle across the observer deadline.
-    switchy_async::task::spawn_blocking(move || {
+    bmux_plugin_sdk::rt::spawn_blocking(move || {
         let mut panicked = false;
         for thread in handles {
             panicked |= thread.join().is_err();
@@ -1081,10 +1082,10 @@ fn supervision_join(
 
 #[cfg(test)]
 async fn join_supervision_threads(
-    join: &mut switchy_async::task::JoinHandle<std::result::Result<(), String>>,
+    join: &mut bmux_plugin_sdk::rt::JoinHandle<std::result::Result<(), String>>,
     timeout: Duration,
 ) -> std::result::Result<(), String> {
-    switchy_async::time::timeout(timeout, join)
+    bmux_plugin_sdk::rt::time::timeout(timeout, join)
         .await
         .map_err(|_| "pane supervision threads did not exit before cleanup deadline".to_string())?
         .map_err(|error| format!("pane supervision join failed: {error}"))?
@@ -1095,7 +1096,7 @@ async fn stop_unpublished_pane(pane: &mut PaneRuntimeHandle) -> Result<()> {
     if let Some(stop) = pane.stop_tx.take() {
         let _ = stop.send(());
     }
-    switchy_async::time::timeout(Duration::from_secs(5), &mut pane.task)
+    bmux_plugin_sdk::rt::time::timeout(Duration::from_secs(5), &mut pane.task)
         .await
         .map_err(|_| bmux_error::err!("unpublished pane cleanup timed out"))?
         .map_err(|error| bmux_error::err!("unpublished pane task cleanup failed: {error}"))?;
@@ -1500,9 +1501,31 @@ fn kill_unreaped_leader(
     let _ = killer.kill();
 }
 
+/// The host runtime, as the calling thread reaches it.
+///
+/// # Panics
+/// Panics off the host runtime: pane runtime code always runs on it.
+pub(crate) fn host_runtime() -> bmux_plugin_sdk::rt::RuntimeContext {
+    bmux_plugin_sdk::rt::RuntimeContext::capture().expect("pane runtime runs on the host runtime")
+}
+
+/// Spawn `future` on `runtime` from any thread (an owner's drop may run off
+/// the runtime).
+pub(crate) fn spawn_on<F>(
+    runtime: &bmux_plugin_sdk::rt::RuntimeContext,
+    future: F,
+) -> bmux_plugin_sdk::rt::JoinHandle<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let _entered = runtime.enter();
+    bmux_plugin_sdk::rt::spawn(future)
+}
+
 struct StartupChild {
     child: Option<Box<dyn crate::runtime::pty::Child + Send + Sync>>,
-    runtime: switchy_async::runtime::Handle,
+    runtime: bmux_plugin_sdk::rt::RuntimeContext,
     host: PaneRuntimeHost,
 }
 
@@ -1513,7 +1536,7 @@ impl StartupChild {
     ) -> Self {
         Self {
             child: Some(child),
-            runtime: switchy_async::runtime::Handle::current(),
+            runtime: host_runtime(),
             host: host.clone(),
         }
     }
@@ -1561,13 +1584,7 @@ fn cleanup_failed_startup_child(
     child: Box<dyn crate::runtime::pty::Child + Send + Sync>,
     failure: String,
 ) -> impl std::future::Future<Output = String> {
-    let cleanup = cleanup_failed_startup_child_on(
-        host,
-        &switchy_async::runtime::Handle::current(),
-        child,
-        failure,
-        None,
-    );
+    let cleanup = cleanup_failed_startup_child_on(host, &host_runtime(), child, failure, None);
     async move { cleanup.await.0 }
 }
 
@@ -1579,7 +1596,7 @@ fn cleanup_failed_startup_child_acknowledged(
 ) -> impl std::future::Future<Output = String> + use<> {
     let cleanup = cleanup_failed_startup_child_on(
         host,
-        &switchy_async::runtime::Handle::current(),
+        &host_runtime(),
         child,
         failure,
         Some(acknowledgement.clone()),
@@ -1589,7 +1606,7 @@ fn cleanup_failed_startup_child_acknowledged(
 
 fn cleanup_failed_startup_child_on(
     host: &crate::runtime::PaneRuntimeHost,
-    runtime: &switchy_async::runtime::Handle,
+    runtime: &bmux_plugin_sdk::rt::RuntimeContext,
     mut child: Box<dyn crate::runtime::pty::Child + Send + Sync>,
     failure: String,
     acknowledgement: Option<watch::Sender<Option<std::result::Result<(), String>>>>,
@@ -1598,9 +1615,9 @@ fn cleanup_failed_startup_child_on(
     // future must not drop the only reaper for this newly spawned process.
     let fallback = failure.clone();
     let host = host.clone();
-    let cleanup = runtime.spawn(async move {
+    let cleanup = spawn_on(runtime, async move {
         let host = &host;
-        let reaper = switchy_async::task::spawn_blocking(move || {
+        let reaper = bmux_plugin_sdk::rt::spawn_blocking(move || {
             let kill_error = child.kill().err();
             (child.wait(), kill_error)
         });
@@ -1643,17 +1660,17 @@ async fn poll_failed_startup_child(
     kill_error: Option<std::io::Error>,
     timeout: Duration,
 ) -> Result<(), String> {
-    let deadline = switchy_async::time::Instant::now() + timeout;
+    let deadline = bmux_plugin_sdk::rt::time::Instant::now() + timeout;
     loop {
         match poll() {
             Ok(true) => return Ok(()),
             Err(error) => return Err(format!("wait failed: {error}; kill error: {kill_error:?}")),
             Ok(false) => {}
         }
-        if switchy_async::time::Instant::now() >= deadline {
+        if bmux_plugin_sdk::rt::time::Instant::now() >= deadline {
             return Err(format!("timed out; kill error: {kill_error:?}"));
         }
-        switchy_async::time::sleep(Duration::from_millis(10)).await;
+        bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -1756,7 +1773,7 @@ impl Drop for PendingPublicationGuard {
 
 struct PreparedCleanup {
     _admission: managed_idle::Admission,
-    runtime: switchy_async::runtime::Handle,
+    runtime: bmux_plugin_sdk::rt::RuntimeContext,
     _permit: switchy_async::sync::OwnedSemaphorePermit,
 }
 
@@ -1777,7 +1794,8 @@ impl PreparedCleanup {
         host: &PaneRuntimeHost,
         slots: Arc<switchy_async::sync::Semaphore>,
     ) -> Result<Arc<Self>> {
-        let runtime = switchy_async::runtime::Handle::try_current()?;
+        let runtime = bmux_plugin_sdk::rt::RuntimeContext::capture()
+            .ok_or_else(|| bmux_error::err!("pane cleanup needs the host runtime"))?;
         let permit = slots.try_acquire_owned().map_err(|_| {
             spawn_failure(bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError::Busy)
         })?;
@@ -1810,8 +1828,7 @@ fn supervise_unpublished_cleanup(mut pane: PaneRuntimeHandle, cleanup: Arc<Prepa
     }
     // The reservation captures the preparation runtime and holds admission
     // through late cleanup, even if the request owner is dropped elsewhere.
-    let runtime = cleanup.runtime.clone();
-    runtime.spawn(async move {
+    spawn_on(&cleanup.runtime.clone(), async move {
         let _cleanup = cleanup;
         if let Err(error) = stop_unpublished_pane(&mut pane).await {
             warn!(pane_id = %pane.meta.id, %error, "unpublished cleanup requires recovery");
@@ -7516,7 +7533,7 @@ async fn bounded_start_identity_probe(
         .ok()?;
     // Dropping this future abandons the result, not the admission permit.
     // A stalled native query continues to occupy one of the four slots.
-    switchy_async::time::timeout(Duration::from_millis(250), receiver)
+    bmux_plugin_sdk::rt::time::timeout(Duration::from_millis(250), receiver)
         .await
         .ok()?
         .ok()?
@@ -8168,7 +8185,7 @@ impl SessionRuntimeManager {
         let output_dirty_for_sync_timeout = Arc::clone(&output_dirty);
         let fence_input_for_reader = input_tx.clone();
         let task_host = host.clone();
-        let task = switchy_async::task::spawn(async move {
+        let task = bmux_plugin_sdk::rt::spawn(async move {
             let host = task_host;
             let _publication_guard = PendingPublicationGuard(Arc::clone(&publication_for_task));
             if let Some(permit) = launch_permit {
@@ -8449,9 +8466,7 @@ impl SessionRuntimeManager {
             let console_query = bmux_pty::behavior().startup_cursor_query;
             let early_writer = if console_query {
                 match pty_pair.master.take_writer() {
-                    Ok(writer) => Some(Arc::new(switchy_thread::sync::Mutex::new(
-                        Box::new(writer) as Box<dyn std::io::Write + Send>,
-                    ))),
+                    Ok(writer) => Some(pty_writer::PtyWriter::new(Box::new(writer))),
                     Err(error) => {
                         fail_startup!(format!("failed to open startup PTY writer: {error}"));
                         return;
@@ -8487,7 +8502,7 @@ impl SessionRuntimeManager {
                         let mut changes = writer.subscribe();
                         let execution = Arc::downgrade(&execution_for_task);
                         let observed = writer.clone();
-                        switchy_async::task::spawn(async move {
+                        bmux_plugin_sdk::rt::spawn(async move {
                             loop {
                                 let Some(execution) = execution.upgrade() else {
                                     break;
@@ -8712,11 +8727,9 @@ impl SessionRuntimeManager {
 
             let writer = match early_writer.map_or_else(
                 || {
-                    master.take_writer().map(|writer| {
-                        Arc::new(switchy_thread::sync::Mutex::new(
-                            Box::new(writer) as Box<dyn std::io::Write + Send>
-                        ))
-                    })
+                    master
+                        .take_writer()
+                        .map(|writer| pty_writer::PtyWriter::new(Box::new(writer)))
                 },
                 Ok,
             ) {
@@ -9305,7 +9318,7 @@ impl SessionRuntimeManager {
                 // the leader's exit on the blocking pool, as its thread would have.
                 let orphaned = waiter_work.lock().ok().and_then(|mut work| work.take());
                 if let Some(work) = orphaned
-                    && let Err(error) = switchy_async::task::spawn_blocking(work).await
+                    && let Err(error) = bmux_plugin_sdk::rt::spawn_blocking(work).await
                 {
                     execution_for_task
                         .record_cleanup_error(format!("pane waiter fallback failed: {error}"));
@@ -9326,7 +9339,7 @@ impl SessionRuntimeManager {
                     // even when every pane received stop concurrently.
                     // `inject_yields` cannot see inside a macro: yield here by hand.
                     let stopped =
-                        switchy_async::task::yield_after(switchy_async::task::spawn_blocking({
+                        switchy_async::task::yield_after(bmux_plugin_sdk::rt::spawn_blocking({
                             let host = host.clone();
                             move || {
                                 let frozen = resurrection
@@ -9372,7 +9385,7 @@ impl SessionRuntimeManager {
                     _ = sync_open_rx.changed() => {}
                     () = async {
                         if let Some(wait) = sync_timeout_wait {
-                            switchy_async::time::sleep(wait).await;
+                            bmux_plugin_sdk::rt::time::sleep(wait).await;
                         }
                     }, if sync_timeout_wait.is_some() => {
                         if let Some((expected_ended, _)) = sync_timeout_target {
@@ -9426,7 +9439,7 @@ impl SessionRuntimeManager {
                                 resurrection: Arc::clone(&resurrection_state_for_shutdown),
                             };
                             // `inject_yields` cannot see inside `select!`: yield here by hand.
-                            let cleanup = switchy_async::task::yield_after(switchy_async::task::spawn_blocking({ let host = host.clone(); move || {
+                            let cleanup = switchy_async::task::yield_after(bmux_plugin_sdk::rt::spawn_blocking({ let host = host.clone(); move || {
                                 if let Err(error) = lifetime.execution.signal_owned_group(&host, crate::platform::StopAction::Force) {
                                     lifetime.execution.record_cleanup_error(format!("reader-failure group cleanup failed: {error}"));
                                 }
@@ -9470,16 +9483,22 @@ impl SessionRuntimeManager {
                                 {
                                     Err("PTY input target retired".to_string())
                                 } else {
-                                    writer.lock().map_err(|_| "PTY writer lock poisoned".to_string()).and_then(|mut writer| authority.write(&mut *writer, &bytes).map_err(|error| format!("PTY input write failed ({error}); do not replay")))
+                                    // Lent for the whole input: no reply interleaves with it
+                                    // while each re-check is awaited. `inject_yields` cannot
+                                    // see inside `select!`: yield here by hand.
+                                    match writer.lend() {
+                                        Ok(mut lent) => switchy_async::task::yield_after(authority.write(&mut *lent, &bytes)).await.map_err(|error| format!("PTY input write failed ({error}); do not replay")),
+                                        Err(error) => Err(error.to_string()),
+                                    }
                                 };
                                 let _ = acknowledgement.send(result);
                             }
                             Some(PaneRuntimeCommand::AuthorizedInput(bytes, authority)) => {
                                 if !execution_for_task.terminal_session_ended.load(Ordering::SeqCst)
                                     && !execution_for_task.terminal_owner_retired.load(Ordering::SeqCst)
-                                    && let Ok(mut writer) = writer.lock()
+                                    && let Ok(mut lent) = writer.lend()
                                 {
-                                    let _ = authority.write(&mut *writer, &bytes);
+                                    let _ = switchy_async::task::yield_after(authority.write(&mut *lent, &bytes)).await;
                                 }
                             }
                             Some(PaneRuntimeCommand::InputFence(ack)) => {
@@ -10049,7 +10068,7 @@ impl SessionRuntimeManager {
                     index.remove(&floating_pane_id);
                 }
                 let shutdown_host = host.clone();
-                switchy_async::task::spawn(async move {
+                bmux_plugin_sdk::rt::spawn(async move {
                     shutdown_pane_handle(&shutdown_host, floating_pane).await;
                 });
             }
@@ -10079,7 +10098,7 @@ impl SessionRuntimeManager {
         }
 
         let shutdown_host = host.clone();
-        switchy_async::task::spawn(async move {
+        bmux_plugin_sdk::rt::spawn(async move {
             shutdown_pane_handle(&shutdown_host, pane).await;
         });
         self.apply_stored_attach_viewport(session_id);
@@ -10140,7 +10159,7 @@ impl SessionRuntimeManager {
         };
         self.unregister_pane_input(pane_meta.id);
         let shutdown_host = host.clone();
-        switchy_async::task::spawn(async move {
+        bmux_plugin_sdk::rt::spawn(async move {
             shutdown_pane_handle(&shutdown_host, old_pane).await;
         });
 
@@ -11605,65 +11624,58 @@ impl Drop for RuntimeStartEntry {
 }
 
 impl ServerSessionRuntimeAdapter {
-    fn split_fresh_shell(
+    async fn split_fresh_shell(
         &self,
         session_id: SessionId,
         target: Option<PaneSelector>,
         direction: PaneSplitDirection,
         options: Option<bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::InitialShellOptions>,
         ratio: f32,
-        authorize: impl Fn() -> Result<()>,
+        authorize: impl Fn() -> Result<()> + Sync,
     ) -> Result<Uuid> {
-        let runtime = switchy_async::runtime::Handle::try_current()?;
-        bmux_error::ensure!(
-            runtime.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread,
-            "synchronous split requires the server's multi-thread runtime"
-        );
         authorize()?;
         let mut prepared = self
             .with_lock(|m| m.prepare_split(session_id, target, direction, options))
             .ok_or_else(Self::lock_poisoned_error)??;
-        switchy_async::task::block_in_place(|| {
-            runtime.block_on(async {
-                let readiness = async {
-                    prepared
-                        .launch
-                        .take()
-                        .expect("split launch")
-                        .send(())
-                        .map_err(|()| bmux_error::err!("split startup task ended"))?;
-                    let mut startup = prepared.pane.as_ref().expect("split owner").startup.clone();
-                    switchy_async::time::timeout(Duration::from_secs(10), async {
-                        loop {
-                            if let Some(result) = startup.borrow_and_update().clone() {
-                                return result.map_err(bmux_error::Error::msg);
-                            }
-                            startup
-                                .changed()
-                                .await
-                                .map_err(|_| bmux_error::err!("split startup ended"))?;
-                        }
-                    })
-                    .await
-                    .map_err(|_| bmux_error::err!("split startup timed out"))??;
-                    authorize()?;
-                    self.with_lock(|m| m.commit_split(session_id, &mut prepared, direction, ratio))
-                        .ok_or_else(Self::lock_poisoned_error)?
-                }
-                .await;
-                if let Err(error) = readiness {
-                    stop_unpublished_pane(prepared.pane.as_mut().expect("rejected split owner"))
+        let readiness = async {
+            prepared
+                .launch
+                .take()
+                .expect("split launch")
+                .send(())
+                .map_err(|()| bmux_error::err!("split startup task ended"))?;
+            let mut startup = prepared.pane.as_ref().expect("split owner").startup.clone();
+            bmux_plugin_sdk::rt::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Some(result) = startup.borrow_and_update().clone() {
+                        return result.map_err(bmux_error::Error::msg);
+                    }
+                    startup
+                        .changed()
                         .await
-                        .map_err(|cleanup| spawn_failure(
-                            bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError::CleanupFailed {
-                                reason: format!("{error}; {cleanup}"),
-                            }
-                        ))?;
-                    return Err(error);
+                        .map_err(|_| bmux_error::err!("split startup ended"))?;
                 }
-                readiness
             })
-        })
+            .await
+            .map_err(|_| bmux_error::err!("split startup timed out"))??;
+            authorize()?;
+            self.with_lock(|m| m.commit_split(session_id, &mut prepared, direction, ratio))
+                .ok_or_else(Self::lock_poisoned_error)?
+        }
+        .await;
+        if let Err(error) = readiness {
+            stop_unpublished_pane(prepared.pane.as_mut().expect("rejected split owner"))
+                .await
+                .map_err(|cleanup| {
+                    spawn_failure(
+                        bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError::CleanupFailed {
+                            reason: format!("{error}; {cleanup}"),
+                        },
+                    )
+                })?;
+            return Err(error);
+        }
+        readiness
     }
 
     async fn start_fresh_runtime(&self, session_id: SessionId) -> Result<()> {
@@ -11693,11 +11705,13 @@ impl ServerSessionRuntimeAdapter {
             .ok_or_else(Self::lock_poisoned_error)??;
         // Startup must be driven without holding the manager: readers and
         // unrelated service requests need to make progress while the PTY starts.
-        let startup =
-            switchy_async::time::timeout(Duration::from_secs(10), prepared.wait_until_ready())
-                .await
-                .map_err(|_| bmux_error::err!("pane startup readiness timed out"))
-                .and_then(std::convert::identity);
+        let startup = bmux_plugin_sdk::rt::time::timeout(
+            Duration::from_secs(10),
+            prepared.wait_until_ready(),
+        )
+        .await
+        .map_err(|_| bmux_error::err!("pane startup readiness timed out"))
+        .and_then(std::convert::identity);
         if let Err(error) = startup {
             let mut cleanup_errors = Vec::new();
             for pane in prepared
@@ -11789,7 +11803,7 @@ impl ServerSessionRuntimeAdapter {
             starts: Arc::clone(&self.starts),
             session_id,
         };
-        drop(switchy_async::task::spawn(async move {
+        drop(bmux_plugin_sdk::rt::spawn(async move {
             let outcome = adapter
                 .start_fresh_runtime(session_id)
                 .await
@@ -12040,45 +12054,40 @@ fn frames_for_panes(
 }
 
 impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeAdapter {
-    fn start_runtime(&self, session_id: SessionId) -> bmux_error::Result<()> {
-        self.start_runtime_within(session_id, None)
-    }
-
     fn start_runtime_within(
         &self,
         session_id: SessionId,
         budget: Option<Duration>,
-    ) -> bmux_error::Result<()> {
-        let runtime = switchy_async::runtime::Handle::try_current()?;
-        bmux_error::ensure!(
-            runtime.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread,
-            "synchronous runtime creation requires the server's multi-thread runtime"
-        );
-        let mut start = self.join_runtime_start(session_id)?;
-        let outcome = switchy_async::task::block_in_place(|| {
-            runtime.block_on(async move {
-                let finished = async {
-                    start
-                        .wait_for(Option::is_some)
-                        .await
-                        .ok()
-                        .and_then(|outcome| outcome.clone())
-                };
-                match budget {
-                    None => Ok(finished.await),
-                    Some(budget) => switchy_async::time::timeout(budget, finished).await,
+    ) -> bmux_pane_runtime_state::RuntimeFuture<'_, bmux_error::Result<()>> {
+        Box::pin(async move {
+            let mut start = self.join_runtime_start(session_id)?;
+            // Clone each published outcome before awaiting again: a borrowed
+            // value held across a wait would make this future unsendable.
+            let finished = async {
+                loop {
+                    let outcome = start.borrow_and_update().clone();
+                    if outcome.is_some() {
+                        return outcome;
+                    }
+                    if start.changed().await.is_err() {
+                        return start.borrow().clone();
+                    }
                 }
-            })
-        });
-        match outcome {
-            Ok(Some(Ok(()))) => Ok(()),
-            Ok(Some(Err(error))) => Err(bmux_error::Error::msg(error)),
-            Ok(None) => bmux_error::bail!(
-                "runtime start for session {} ended unfinished",
-                session_id.0
-            ),
-            Err(_) => Err(bmux_pane_runtime_state::RuntimeStartPending { session_id }.into()),
-        }
+            };
+            let outcome = match budget {
+                None => Ok(finished.await),
+                Some(budget) => bmux_plugin_sdk::rt::time::timeout(budget, finished).await,
+            };
+            match outcome {
+                Ok(Some(Ok(()))) => Ok(()),
+                Ok(Some(Err(error))) => Err(bmux_error::Error::msg(error)),
+                Ok(None) => bmux_error::bail!(
+                    "runtime start for session {} ended unfinished",
+                    session_id.0
+                ),
+                Err(_) => Err(bmux_pane_runtime_state::RuntimeStartPending { session_id }.into()),
+            }
+        })
     }
 
     fn restore_runtime(
@@ -12126,8 +12135,8 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         session_id: SessionId,
         target: Option<PaneSelector>,
         direction: PaneSplitDirection,
-    ) -> bmux_error::Result<Uuid> {
-        self.split_fresh_shell(session_id, target, direction, None, 0.5, || Ok(()))
+    ) -> bmux_pane_runtime_state::RuntimeFuture<'_, bmux_error::Result<Uuid>> {
+        Box::pin(self.split_fresh_shell(session_id, target, direction, None, 0.5, || Ok(())))
     }
 
     fn launch_pane(
@@ -13835,24 +13844,23 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             .unwrap_or_default()
     }
 
-    fn shutdown_removed_runtime(&self, info: bmux_pane_runtime_state::RemovedRuntimeInfo) {
-        let host = &self.host;
-        let Some(handle) = Self::take_shutdown_handle(&info) else {
-            return;
-        };
-        if let Ok(rt) = switchy_async::runtime::Handle::try_current() {
-            switchy_async::task::block_in_place(|| {
-                rt.block_on(shutdown_runtime_handle(
-                    host,
-                    RemovedRuntime {
-                        session_id: info.session_id,
-                        handle,
-                    },
-                ));
-            });
-        } else {
-            drop(handle);
-        }
+    fn shutdown_removed_runtime(
+        &self,
+        info: bmux_pane_runtime_state::RemovedRuntimeInfo,
+    ) -> bmux_pane_runtime_state::RuntimeFuture<'_, ()> {
+        Box::pin(async move {
+            let Some(handle) = Self::take_shutdown_handle(&info) else {
+                return;
+            };
+            shutdown_runtime_handle(
+                &self.host,
+                RemovedRuntime {
+                    session_id: info.session_id,
+                    handle,
+                },
+            )
+            .await;
+        })
     }
 
     fn read_pane_output_for_push(
@@ -14196,7 +14204,6 @@ fn encode_captured_image_window(
 #[derive(Clone)]
 pub(crate) struct SpawnRuntimeHandle(
     Arc<Mutex<SessionRuntimeManager>>,
-    switchy_async::runtime::Handle,
     Arc<RwLock<BTreeMap<Uuid, PaneInputHandle>>>,
 );
 
@@ -14268,7 +14275,7 @@ pub(crate) fn capture_spawn_source(
     let handle = host
         .spawn_runtime_handle()
         .ok_or(SpawnError::SourceUnavailable)?;
-    indexed_spawn_source(&handle.2, SessionId(session_id), pane_id)
+    indexed_spawn_source(&handle.1, SessionId(session_id), pane_id)
 }
 
 // The snapshot bracket needs only the published incarnation, not mutable shell
@@ -14589,7 +14596,7 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
         let wait = refresh_at.saturating_duration_since(Instant::now());
         switchy_async::select! {
             () = wake.notified() => {}
-            () = switchy_async::time::sleep(wait) => {}
+            () = bmux_plugin_sdk::rt::time::sleep(wait) => {}
         }
         let now = Instant::now();
         let refresh = now >= refresh_at;
@@ -14628,7 +14635,7 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
             // A poisoned manager has no panes to look at; keep waiting, as
             // before, until the runtime is gone.
             drop(manager);
-            switchy_async::time::sleep(MIN_INTERVAL).await;
+            bmux_plugin_sdk::rt::time::sleep(MIN_INTERVAL).await;
             continue;
         };
         drop(manager);
@@ -14646,7 +14653,7 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
                 });
             }
         }
-        switchy_async::time::sleep(MIN_INTERVAL).await;
+        bmux_plugin_sdk::rt::time::sleep(MIN_INTERVAL).await;
     }
 }
 
@@ -15058,7 +15065,7 @@ pub(crate) async fn release_for_shutdown(
     let mut errors = result.err().into_iter().collect::<Vec<_>>();
     for (id, mut owner) in owners {
         loop {
-            match switchy_async::time::timeout(Duration::from_secs(5), &mut owner).await {
+            match bmux_plugin_sdk::rt::time::timeout(Duration::from_secs(5), &mut owner).await {
                 Ok(Ok(Ok(()))) => break,
                 Ok(Ok(Err(error))) => {
                     errors.push(error);
@@ -15133,18 +15140,12 @@ pub(crate) fn activate_pane_runtime(
     host.install_runtime(|handles| {
         handles.session = Some(runtime_handle);
         handles.padding = Some(PanePaddingRuntimeHandle(Arc::clone(&manager)));
-        handles.spawn = Some(SpawnRuntimeHandle(
-            Arc::clone(&manager),
-            switchy_async::runtime::Handle::current(),
-            pane_index,
-        ));
+        handles.spawn = Some(SpawnRuntimeHandle(Arc::clone(&manager), pane_index));
     });
     let expiry_manager = Arc::clone(&manager);
-    switchy_async::task::spawn(async move {
-        let mut interval = switchy_async::time::interval(PANE_PADDING_PREVIEW_SWEEP_INTERVAL);
-        interval.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
+    bmux_plugin_sdk::rt::spawn(async move {
+        // Sweep, then wait a whole interval: a late sweep never runs twice.
         loop {
-            interval.tick().await;
             if with_padding_manager(&expiry_manager, |manager| {
                 manager.cancel_expired_padding_previews(Instant::now());
                 Ok(())
@@ -15153,14 +15154,15 @@ pub(crate) fn activate_pane_runtime(
             {
                 break;
             }
+            bmux_plugin_sdk::rt::time::sleep(PANE_PADDING_PREVIEW_SWEEP_INTERVAL).await;
         }
     });
 
-    switchy_async::task::spawn(observe_foregrounds(Arc::downgrade(&manager)));
+    bmux_plugin_sdk::rt::spawn(observe_foregrounds(Arc::downgrade(&manager)));
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let exit_manager = Arc::clone(&manager);
-    switchy_async::task::spawn(async move {
+    bmux_plugin_sdk::rt::spawn(async move {
         // No external shutdown owner is wired here. Keep the sender alive for
         // this task's scope: exit_rx closure or runtime abort owns its lifetime.
         // A named binding (not `let _ = ...`) drops only after the await ends.
@@ -15355,18 +15357,19 @@ mod tests {
                 exited,
             })
             .unwrap();
-        let event = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
-            loop {
-                let event = events.recv().await.unwrap();
-                if matches!(&*event, PaneEvent::Exited { session_id: sid, pane_id: pid, .. }
+        let event =
+            bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+                loop {
+                    let event = events.recv().await.unwrap();
+                    if matches!(&*event, PaneEvent::Exited { session_id: sid, pane_id: pid, .. }
                     if *sid == session_id.0 && *pid == pane_id)
-                {
-                    break event;
+                    {
+                        break event;
+                    }
                 }
-            }
-        })
-        .await
-        .expect("activated consumer must publish the typed exit");
+            })
+            .await
+            .expect("activated consumer must publish the typed exit");
         assert!(
             matches!(&*event, PaneEvent::Exited { reason: Some(actual), .. } if actual == reason)
         );
@@ -15418,7 +15421,7 @@ mod tests {
                 exited: replaced,
             })
             .unwrap();
-        let published = switchy_async::time::timeout(Duration::from_millis(200), async {
+        let published = bmux_plugin_sdk::rt::time::timeout(Duration::from_millis(200), async {
             loop {
                 let event = events.recv().await.unwrap();
                 if matches!(&*event, PaneEvent::Exited { pane_id: pid, .. } if *pid == pane_id) {
@@ -15482,9 +15485,9 @@ mod tests {
             pane.input_tx
                 .send(PaneRuntimeCommand::Input(b"printf DIRECT_INPUT\n".to_vec()))
                 .unwrap();
-            switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+            bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
                 while execution.output_watermark.load(Ordering::SeqCst) < 12 {
-                    switchy_async::time::sleep(Duration::from_millis(10)).await;
+                    bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
@@ -15492,7 +15495,7 @@ mod tests {
             assert!(execution.session.lock().unwrap().is_some());
             assert!(!pane.exited.load(Ordering::SeqCst));
             let removed = manager.remove_runtime(session_id).unwrap();
-            switchy_async::time::timeout(
+            bmux_plugin_sdk::rt::time::timeout(
                 bmux_test_support::wait::HANG_GUARD,
                 shutdown_runtime_handle(host, removed),
             )
@@ -15545,7 +15548,7 @@ mod tests {
                 .execution,
         );
         let _cleanup = ExecutionTestCleanup(Arc::clone(&execution));
-        switchy_async::time::timeout(
+        bmux_plugin_sdk::rt::time::timeout(
             bmux_test_support::wait::HANG_GUARD,
             prepared.wait_until_ready(),
         )
@@ -15556,12 +15559,12 @@ mod tests {
             .commit_fresh_runtime(session_id, &mut prepared)
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !execution.output_drained.load(Ordering::SeqCst)
                 || !pane.exited.load(Ordering::SeqCst)
                 || !execution.terminal_owner_retired.load(Ordering::SeqCst)
             {
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -15628,11 +15631,11 @@ mod tests {
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
         let _cleanup = ExecutionTestCleanup(Arc::clone(&pane.execution));
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !pane.execution.output_drained.load(Ordering::SeqCst)
                 || !pane.exited.load(Ordering::SeqCst)
             {
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -15687,15 +15690,15 @@ mod tests {
             .commit_fresh_runtime(session_id, &mut prepared)
             .unwrap();
         let manager = Arc::new(Mutex::new(manager));
-        let observer = switchy_async::task::spawn(observe_foregrounds(Arc::downgrade(&manager)));
+        let observer = bmux_plugin_sdk::rt::spawn(observe_foregrounds(Arc::downgrade(&manager)));
 
         let wait_for = |done: fn(&Foreground) -> bool| {
             let foreground = Arc::clone(&foreground);
             async move {
                 let started = Instant::now();
-                switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+                bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
                     while !done(&foreground.current().1) {
-                        switchy_async::time::sleep(Duration::from_millis(5)).await;
+                        bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(5)).await;
                     }
                 })
                 .await
@@ -15769,9 +15772,9 @@ mod tests {
             .commit_fresh_runtime(session_id, &mut prepared)
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while pane.cleanup.borrow().is_none() {
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -15835,14 +15838,15 @@ mod tests {
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
         assert!(execution.session.lock().unwrap().is_some());
-        let drained = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
-            while !execution.output_drained.load(Ordering::SeqCst)
-                || !pane.exited.load(Ordering::SeqCst)
-            {
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await;
+        let drained =
+            bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+                while !execution.output_drained.load(Ordering::SeqCst)
+                    || !pane.exited.load(Ordering::SeqCst)
+                {
+                    bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
         assert!(
             drained.is_ok(),
             "supervised output must reach real EOF before sweep: exited={} drained={} watermark={} outcome={:?}",
@@ -15857,9 +15861,9 @@ mod tests {
         );
         assert_eq!(execution.outcome.lock().unwrap().0, Some(0));
         assert!(!execution.group_kill_issued.load(Ordering::SeqCst));
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while pane.cleanup.borrow().is_none() {
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -15913,14 +15917,15 @@ mod tests {
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
         assert!(execution.session.lock().unwrap().is_some());
-        let drained = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
-            while execution.output_watermark.load(Ordering::SeqCst) != 40 * 8192 + 4
-                || !pane.exited.load(Ordering::SeqCst)
-            {
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await;
+        let drained =
+            bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+                while execution.output_watermark.load(Ordering::SeqCst) != 40 * 8192 + 4
+                    || !pane.exited.load(Ordering::SeqCst)
+                {
+                    bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
         assert!(
             drained.is_ok(),
             "legacy capture must retain every byte and target outcome before explicit sweep: exited={} drained={} watermark={} outcome={:?}",
@@ -15937,11 +15942,11 @@ mod tests {
         // Conventional owner retirement must yield natural EOF without Sweep.
         // Completion is the reader watermark, never target exit or tcdrain.
         assert!(!execution.group_kill_issued.load(Ordering::SeqCst));
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !execution.output_drained.load(Ordering::SeqCst)
                 || pane.cleanup.borrow().is_none()
             {
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -15952,9 +15957,9 @@ mod tests {
         );
         assert_eq!(execution.outcome.lock().unwrap().0, Some(0));
         assert!(pane.cleanup.borrow().as_ref().unwrap().is_ok());
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while pane.cleanup.borrow().is_none() {
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -16095,9 +16100,9 @@ exit 7"#
             .commit_fresh_runtime(session_id, &mut prepared)
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !pane.exited.load(Ordering::SeqCst) {
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -16124,9 +16129,9 @@ exit 7"#
         };
         // Retiring the exact owner must not depend on a descendant closing the
         // PTY. Neither retirement nor session end is a capture EOF receipt.
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !pane.execution.terminal_owner_retired.load(Ordering::SeqCst) {
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -16148,9 +16153,9 @@ exit 7"#
         );
         assert_eq!(process_start_identity_for_pid(descendant), Some(identity));
         std::fs::write(witness.path().join("probe"), b"").unwrap();
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !witness.path().join("late-result").exists() {
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -16174,11 +16179,11 @@ exit 7"#
         );
         assert_eq!(process_start_identity_for_pid(descendant), Some(identity));
         std::fs::write(witness.path().join("release"), b"").unwrap();
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !witness.path().join("released").exists()
                 || !matches!(&*pane.cleanup.borrow(), Some(Ok(())))
             {
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -16257,9 +16262,9 @@ exit 7"#
             .commit_fresh_runtime(session_id, &mut prepared)
             .unwrap();
         let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while pane.cleanup.borrow().is_none() {
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -18550,7 +18555,7 @@ exit 7"#
         let state = Arc::clone(&pane.resurrection_state);
         let (stop, stopped) = oneshot::channel();
         pane.stop_tx = Some(stop);
-        let task = switchy_async::task::spawn(async move {
+        let task = bmux_plugin_sdk::rt::spawn(async move {
             stopped.await.unwrap();
         });
         let old = std::mem::replace(&mut pane.task, task);
@@ -18574,7 +18579,7 @@ exit 7"#
             let (stop, stopped) = oneshot::channel();
             pane.stop_tx = Some(stop);
             let barrier = Arc::clone(&barrier);
-            let task = switchy_async::task::spawn(async move {
+            let task = bmux_plugin_sdk::rt::spawn(async move {
                 stopped.await.unwrap();
                 barrier.wait().await;
             });
@@ -18586,7 +18591,7 @@ exit 7"#
                 handle: runtime,
             });
         }
-        switchy_async::time::timeout(
+        bmux_plugin_sdk::rt::time::timeout(
             bmux_test_support::wait::HANG_GUARD,
             shutdown_removed_runtimes(host, removed),
         )
@@ -18604,14 +18609,14 @@ exit 7"#
         let (cleanup, receiver) = watch::channel(None);
         pane.cleanup = receiver;
         let (finish, finished) = oneshot::channel();
-        let task = switchy_async::task::spawn(async move {
+        let task = bmux_plugin_sdk::rt::spawn(async move {
             cleanup.send_replace(Some(Err("injected acknowledgement failure".into())));
             let _ = finished.await;
         });
         let old = std::mem::replace(&mut pane.task, task);
         old.abort();
         let _ = old.await;
-        let error = switchy_async::time::timeout(
+        let error = bmux_plugin_sdk::rt::time::timeout(
             bmux_test_support::wait::HANG_GUARD,
             shutdown_panes_result(host, vec![pane]),
         )
@@ -18624,7 +18629,7 @@ exit 7"#
             "cleanup owner dropped before reaper settled"
         );
         finish.send(()).unwrap();
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while execution.upgrade().is_some() {
                 switchy_async::task::yield_now().await;
             }
@@ -18644,7 +18649,7 @@ exit 7"#
         pane.cleanup = receiver;
         let (acknowledged, acknowledgement) = oneshot::channel();
         let (finish, finished) = oneshot::channel();
-        let task = switchy_async::task::spawn(async move {
+        let task = bmux_plugin_sdk::rt::spawn(async move {
             cleanup.send_replace(Some(Err("late reaper".into())));
             acknowledged.send(()).unwrap();
             let _ = finished.await;
@@ -18653,7 +18658,7 @@ exit 7"#
         old.abort();
         let _ = old.await;
         let release_host = host.clone();
-        let mut release = switchy_async::task::spawn(async move {
+        let mut release = bmux_plugin_sdk::rt::spawn(async move {
             shutdown_removed_runtimes(
                 &release_host,
                 vec![RemovedRuntime {
@@ -18665,7 +18670,7 @@ exit 7"#
         });
         acknowledgement.await.unwrap();
         assert!(
-            switchy_async::time::timeout(Duration::from_millis(20), &mut release)
+            bmux_plugin_sdk::rt::time::timeout(Duration::from_millis(20), &mut release)
                 .await
                 .is_err(),
             "release authorized unloading before reaper settlement"
@@ -18685,7 +18690,7 @@ exit 7"#
             let (stop, stopped) = oneshot::channel();
             pane.stop_tx = Some(stop);
             let barrier = Arc::clone(&barrier);
-            let task = switchy_async::task::spawn(async move {
+            let task = bmux_plugin_sdk::rt::spawn(async move {
                 stopped.await.unwrap();
                 barrier.wait().await;
             });
@@ -18694,7 +18699,7 @@ exit 7"#
             let _ = old.await;
             panes.push(pane);
         }
-        switchy_async::time::timeout(
+        bmux_plugin_sdk::rt::time::timeout(
             bmux_test_support::wait::HANG_GUARD,
             shutdown_panes(host, panes),
         )
@@ -18713,7 +18718,7 @@ exit 7"#
         let (started, start) = oneshot::channel();
         let (finish, finished) = oneshot::channel();
         pane.stop_tx = Some(stop);
-        let task = switchy_async::task::spawn(async move {
+        let task = bmux_plugin_sdk::rt::spawn(async move {
             stopped.await.unwrap();
             let _ = started.send(());
             let _ = finished.await;
@@ -18723,7 +18728,7 @@ exit 7"#
         let _ = old.await;
         let waiter_host = host.clone();
         let waiter =
-            switchy_async::task::spawn(
+            bmux_plugin_sdk::rt::spawn(
                 async move { shutdown_pane_handle(&waiter_host, pane).await },
             );
         start.await.unwrap();
@@ -18734,7 +18739,7 @@ exit 7"#
             "cancellation dropped cleanup ownership"
         );
         finish.send(()).unwrap();
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while execution.upgrade().is_some() {
                 switchy_async::task::yield_now().await;
             }
@@ -18953,7 +18958,7 @@ exit 7"#
     fn dummy_pane(id: Uuid) -> PaneRuntimeHandle {
         let (input_tx, _input_rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = oneshot::channel();
-        let task = switchy_async::task::spawn(async move {
+        let task = bmux_plugin_sdk::rt::spawn(async move {
             let _ = stop_rx.await;
         });
         let execution = Arc::new(execution::ExecutionCapture::default());
@@ -19100,7 +19105,6 @@ exit 7"#
         host.install_runtime(|handles| {
             handles.spawn = Some(SpawnRuntimeHandle(
                 Arc::clone(&manager),
-                switchy_async::runtime::Handle::current(),
                 Arc::clone(&locked.pane_input_index),
             ));
         });
@@ -19273,18 +19277,19 @@ exit 7"#
             "cancelled request".into(),
             &acknowledgement,
         ));
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, cleanup.changed())
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, cleanup.changed())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(*cleanup.borrow(), Some(Ok(())));
-        let deadline = switchy_async::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
+        let deadline =
+            bmux_plugin_sdk::rt::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         while process_start_identity_for_pid(pid) == Some(identity) {
             assert!(
-                switchy_async::time::Instant::now() < deadline,
+                bmux_plugin_sdk::rt::time::Instant::now() < deadline,
                 "child was not reaped"
             );
-            switchy_async::time::sleep(Duration::from_millis(10)).await;
+            bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -19301,7 +19306,7 @@ exit 7"#
         let identity = process_start_identity_for_pid(pid).unwrap();
         let guard = StartupChild::new(host, child);
         let (started, ready) = oneshot::channel();
-        let task = switchy_async::task::spawn(async move {
+        let task = bmux_plugin_sdk::rt::spawn(async move {
             let _guard = guard;
             started.send(()).unwrap();
             std::future::pending::<()>().await;
@@ -19309,13 +19314,14 @@ exit 7"#
         ready.await.unwrap();
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
-        let deadline = switchy_async::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
+        let deadline =
+            bmux_plugin_sdk::rt::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         while process_start_identity_for_pid(pid) == Some(identity) {
             assert!(
-                switchy_async::time::Instant::now() < deadline,
+                bmux_plugin_sdk::rt::time::Instant::now() < deadline,
                 "aborted child was not reaped"
             );
-            switchy_async::time::sleep(Duration::from_millis(10)).await;
+            bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -19334,13 +19340,14 @@ exit 7"#
         switchy_thread::thread::spawn(move || drop(guard))
             .join()
             .unwrap();
-        let deadline = switchy_async::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
+        let deadline =
+            bmux_plugin_sdk::rt::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         while process_start_identity_for_pid(pid) == Some(identity) {
             assert!(
-                switchy_async::time::Instant::now() < deadline,
+                bmux_plugin_sdk::rt::time::Instant::now() < deadline,
                 "child was not reaped"
             );
-            switchy_async::time::sleep(Duration::from_millis(10)).await;
+            bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -19348,7 +19355,7 @@ exit 7"#
     async fn process_identity_probe_does_not_block_async_runtime() {
         let (release, blocked) = switchy_thread::sync::mpsc::channel();
         let (started, ready) = oneshot::channel();
-        let query = switchy_async::task::spawn(bounded_start_identity_probe(move || {
+        let query = bmux_plugin_sdk::rt::spawn(bounded_start_identity_probe(move || {
             started.send(()).unwrap();
             blocked.recv().unwrap();
             Some(ProcessStartIdentity(42, 0))
@@ -24001,7 +24008,7 @@ exit 7"#
 
         let mut pane = dummy_pane(crate::ids::new_uuid());
         pane.task.abort();
-        pane.task = switchy_async::task::spawn(async { panic!("injected cleanup failure") });
+        pane.task = bmux_plugin_sdk::rt::spawn(async { panic!("injected cleanup failure") });
         let error = stop_unpublished_pane(&mut pane).await.unwrap_err();
         assert!(error.to_string().contains("task cleanup failed"));
     }
@@ -24079,7 +24086,7 @@ exit 7"#
         let contender = Arc::clone(manager);
         let barrier = Arc::new(std::sync::Barrier::new(2));
         let competing = Arc::clone(&barrier);
-        let runtime = switchy_async::runtime::Handle::current();
+        let runtime = host_runtime();
         let thread = {
             let guard = manager.lock().unwrap();
             let thread = switchy_thread::thread::spawn(move || {
@@ -24170,7 +24177,7 @@ exit 7"#
                 Instant::now() < deadline,
                 "startup cleanup failed to settle"
             );
-            switchy_async::time::sleep(Duration::from_millis(5)).await;
+            bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(5)).await;
         }
         let manager = Arc::new(Mutex::new(manager));
         assert_managed_idle_rejects_racing_preparation(&manager, session);
@@ -24252,9 +24259,12 @@ exit 7"#
             launch: None,
         };
         assert!(
-            switchy_async::time::timeout(Duration::from_millis(10), prepared.wait_until_ready())
-                .await
-                .is_err()
+            bmux_plugin_sdk::rt::time::timeout(
+                Duration::from_millis(10),
+                prepared.wait_until_ready()
+            )
+            .await
+            .is_err()
         );
         assert!(prepared.runtime.is_some());
         ready.send_replace(Some(Ok(())));
@@ -24330,13 +24340,13 @@ exit 7"#
         let (ack, mut observation) = watch::channel(None);
         let waiter = cleanup_failed_startup_child_on(
             host,
-            &switchy_async::runtime::Handle::current(),
+            &host_runtime(),
             child,
             "injected startup failure".into(),
             Some(ack),
         );
         assert!(
-            switchy_async::time::timeout(Duration::from_millis(20), observation.changed())
+            bmux_plugin_sdk::rt::time::timeout(Duration::from_millis(20), observation.changed())
                 .await
                 .is_err()
         );
@@ -24346,7 +24356,7 @@ exit 7"#
         *exited.0.lock().unwrap() = true;
         exited.1.notify_all();
         let (reason, result) =
-            switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, waiter)
+            bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, waiter)
                 .await
                 .unwrap();
         assert!(still_owned);
@@ -24399,7 +24409,7 @@ exit 7"#
             .cleanup
             .clone();
         drop(prepared);
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 if let Some(result) = cleanup.borrow_and_update().clone() {
                     result.expect("unlaunched resource cleanup must be acknowledged");
@@ -24455,7 +24465,7 @@ exit 7"#
             panic!("dead startup must not transfer ownership");
         };
         assert!(error.to_string().contains("exited before launch"));
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !task.is_finished() {
                 switchy_async::task::yield_now().await;
             }
@@ -24480,7 +24490,7 @@ exit 7"#
             runtime: Some(runtime),
             launch: None,
         });
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while finished.iter().any(|task| !task.is_finished()) {
                 switchy_async::task::yield_now().await;
             }
@@ -24516,7 +24526,7 @@ exit 7"#
         switchy_async::task::yield_now().await;
         assert!(!marker.exists());
         drop(prepared);
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while tasks.iter().any(|task| !task.is_finished()) {
                 switchy_async::task::yield_now().await;
             }
@@ -24683,24 +24693,26 @@ exit 7"#
         let adapter = ServerSessionRuntimeAdapter::new(Arc::new(Mutex::new(manager)));
         let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let checks = AtomicUsize::new(0);
-        let denied = adapter.split_fresh_shell(
-            session,
-            Some(PaneSelector::ById(target)),
-            PaneSplitDirection::Horizontal,
-            Some(InitialShellOptions {
-                cwd: Some(directory.path().to_string_lossy().into_owned()),
-            }),
-            0.4,
-            || {
-                if checks.fetch_add(1, Ordering::SeqCst) == 0 {
-                    Ok(())
-                } else {
-                    Err(spawn_failure(SpawnError::Denied {
-                        reason: "revoked during startup".into(),
-                    }))
-                }
-            },
-        );
+        let denied = adapter
+            .split_fresh_shell(
+                session,
+                Some(PaneSelector::ById(target)),
+                PaneSplitDirection::Horizontal,
+                Some(InitialShellOptions {
+                    cwd: Some(directory.path().to_string_lossy().into_owned()),
+                }),
+                0.4,
+                || {
+                    if checks.fetch_add(1, Ordering::SeqCst) == 0 {
+                        Ok(())
+                    } else {
+                        Err(spawn_failure(SpawnError::Denied {
+                            reason: "revoked during startup".into(),
+                        }))
+                    }
+                },
+            )
+            .await;
         let denied = spawn_wire_error(denied.unwrap_err());
         assert!(
             matches!(denied, SpawnError::Denied { .. }),
@@ -24724,6 +24736,7 @@ exit 7"#
                 0.4,
                 || Ok(()),
             )
+            .await
             .unwrap();
         let runtime = adapter
             .inner
@@ -24805,6 +24818,7 @@ exit 7"#
         let session = SessionId(crate::ids::new_uuid());
         let pending = adapter
             .start_runtime_within(session, Some(Duration::ZERO))
+            .await
             .unwrap_err();
         assert_eq!(
             pending.downcast_ref::<bmux_pane_runtime_state::RuntimeStartPending>(),
@@ -24816,14 +24830,15 @@ exit 7"#
         // Joins the start in flight: a second start would fail "already exists".
         adapter
             .start_runtime_within(session, Some(Duration::from_secs(10)))
+            .await
             .unwrap();
         assert!(adapter.session_exists(session));
         // The start publishes its outcome before its entry ends (so a caller
         // joining in between reads it), so the entry may outlast the join
         // briefly.
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             while !adapter.starts.lock().unwrap().is_empty() {
-                switchy_async::time::sleep(Duration::from_millis(1)).await;
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(1)).await;
             }
         })
         .await
@@ -24834,7 +24849,7 @@ exit 7"#
             .unwrap()
             .remove_runtime(session)
             .unwrap();
-        switchy_async::time::timeout(
+        bmux_plugin_sdk::rt::time::timeout(
             bmux_test_support::wait::HANG_GUARD,
             shutdown_runtime_handle(&host, removed),
         )
@@ -24848,7 +24863,7 @@ exit 7"#
         directory: &Path,
     ) -> Result<std::path::PathBuf> {
         let mut startup = pane.startup.clone();
-        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
             loop {
                 if let Some(result) = startup.borrow_and_update().clone() {
                     break result.map_err(bmux_error::Error::msg);
@@ -24865,17 +24880,18 @@ exit 7"#
         pane.input_tx
             .send(PaneRuntimeCommand::Input(b"pwd -P > actual-cwd\n".to_vec()))
             .unwrap();
-        let result = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
-            loop {
-                if let Ok(value) = std::fs::read_to_string(directory.join("actual-cwd"))
-                    && !value.trim().is_empty()
-                {
-                    break value;
+        let result =
+            bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+                loop {
+                    if let Ok(value) = std::fs::read_to_string(directory.join("actual-cwd"))
+                        && !value.trim().is_empty()
+                    {
+                        break value;
+                    }
+                    bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
                 }
-                switchy_async::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await?;
+            })
+            .await?;
         Ok(std::path::PathBuf::from(result.trim()))
     }
 

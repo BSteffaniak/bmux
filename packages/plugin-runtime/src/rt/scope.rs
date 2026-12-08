@@ -20,6 +20,7 @@ pub(crate) enum Current {
     Remote(u64),
 }
 
+// simulation-safe: the scope entered for the poll running on this thread, restored when it returns
 thread_local! {
     // The initializer is const already; on Android, whose `thread_local!` uses the
     // OS-keyed implementation, clippy still reports it as one that can be made const.

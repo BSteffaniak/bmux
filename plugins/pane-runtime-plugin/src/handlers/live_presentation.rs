@@ -14,7 +14,7 @@ pub(crate) fn capabilities() -> LiveCapabilities {
 ///
 /// # Errors
 /// Returns authorization, budget, coherence or owner-runtime failures.
-pub(crate) fn read(
+pub(crate) async fn read(
     host: &crate::runtime::PaneRuntimeHost,
     ctx: &NativeServiceContext,
     execution: &TerminalExecutionRef,
@@ -24,13 +24,14 @@ pub(crate) fn read(
     crate::runtime::live_presentation::read(host, execution, after, max_bytes, || {
         super::execution::authorize(ctx, execution, "read")
     })
+    .await
 }
 
-/// Wait for an authorized live update on the persistent pane owner runtime.
+/// Wait for an authorized live update.
 ///
 /// # Errors
-/// Returns authorization, subscription, budget, coherence or runtime failures.
-pub(crate) fn wait_present(
+/// Returns authorization, subscription, budget or coherence failures.
+pub(crate) async fn wait_present(
     host: &crate::runtime::PaneRuntimeHost,
     ctx: &NativeServiceContext,
     execution: &TerminalExecutionRef,
@@ -46,4 +47,5 @@ pub(crate) fn wait_present(
         max_bytes,
         || super::execution::authorize(ctx, execution, "read"),
     )
+    .await
 }

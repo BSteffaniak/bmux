@@ -1541,7 +1541,7 @@ pub(crate) fn retire(
     clippy::too_many_arguments,
     reason = "the activation's host handles travel explicitly beside the resolution facts"
 )]
-pub(crate) fn resolve(
+pub(crate) async fn resolve(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
     mutation: switchy_uuid::Uuid,
@@ -1613,6 +1613,7 @@ pub(crate) fn resolve(
             super::execution::terminate(host, reference, grace, || {
                 crate::handlers::execution::authorize(ctx, reference, "pane.close")
             })
+            .await
             .map(|_| ())
             .map_err(|error| format!("{error:?}"))
         }

@@ -42,8 +42,15 @@ quic = ["dep:iroh-base", "dep:switchy_p2p", "switchy_async/tokio"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-# The pane runtime simulation runs only the shutdown progress tracker.
-only = ["shutdown_progress.rs"]
+# The pane runtime simulation runs the shutdown progress tracker and plug-rt's bundled
+# tasks, blocking work and timers (the simulated runtime behind them).
+only = [
+    "shutdown_progress.rs",
+    "rt/mod.rs",
+    "rt/scope.rs",
+    "rt/task.rs",
+    "rt/time.rs",
+]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.
@@ -52,7 +59,10 @@ switchy_async = { workspace = true, features = ["native"] }
 
 # Iroh runs only in images that drive endpoints: never inside a dynamic plugin.
 [target.'cfg(not(bmux_plugin_dylib))'.dependencies]
-switchy_p2p = { workspace = true, optional = true, features = ["iroh", "serde"] }
+switchy_p2p = { workspace = true, optional = true, features = [
+    "iroh",
+    "serde",
+] }
 
 [target.'cfg(windows)'.dependencies]
 switchy_async = { workspace = true, features = ["test-util", "tokio"] }

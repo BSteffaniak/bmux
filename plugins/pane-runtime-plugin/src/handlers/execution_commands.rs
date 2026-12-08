@@ -1,10 +1,11 @@
 //! The generated `pane-runtime-execution-v4` provider.
 //!
-//! Each operation is admitted as every pane command is. Reserving and
-//! creating a program's session (`reserve`, `launch`, `new-program-session`)
-//! await the caller's authorization, and creating awaits its startup and the
-//! session's record; every other operation runs its synchronous body on the
-//! host's blocking pool under the invocation's input authority.
+//! Each operation is admitted as every pane command is and awaits the
+//! caller's authorization. Creating a program's session awaits its startup
+//! and the session's record; waiting, terminating and resolving await the
+//! execution and re-authorize as they go; every other operation then runs its
+//! synchronous body on the host's blocking pool under the invocation's input
+//! authority.
 
 use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
     self as api, TerminalCaptureCursor, TerminalCaptureResponse, TerminalExecutionError,
@@ -16,7 +17,7 @@ use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
 use bmux_plugin_sdk::author::{self, Call};
 use switchy_uuid::Uuid;
 
-use super::pane_commands::settled;
+use super::attach_commands::settled_admitted;
 use super::{execution, pointer_grid, spawn};
 
 type Execution<T> = author::Result<Result<T, TerminalExecutionError>>;
@@ -50,9 +51,10 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         cx: &Call,
         execution: TerminalExecutionRef,
     ) -> Execution<TerminalExecutionStatus> {
-        settled(self, cx, move |host, ctx| {
-            execution::authorize(ctx, &execution, "read")
-                .and_then(|()| crate::runtime::execution::status(host, &execution))
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = execution::authorize(&ctx, &execution, "read").await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized.and_then(|()| crate::runtime::execution::status(host, &execution))
         })
         .await
     }
@@ -62,10 +64,11 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         cx: &Call,
         execution: TerminalExecutionRef,
     ) -> Execution<TerminalExecutionScreen> {
-        settled(self, cx, move |host, ctx| {
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = execution::authorize(&ctx, &execution, "read").await;
+        settled_admitted(host, ctx, move |host, _| {
             pointer_grid::legacy(
-                execution::authorize(ctx, &execution, "read")
-                    .and_then(|()| crate::runtime::execution::screen(host, &execution)),
+                authorized.and_then(|()| crate::runtime::execution::screen(host, &execution)),
             )
         })
         .await?
@@ -84,13 +87,15 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         execution: TerminalExecutionRef,
         data: Vec<u8>,
     ) -> Execution<()> {
-        settled(self, cx, move |host, ctx| {
-            execution::authorize(ctx, &execution, "pane.direct_input").and_then(|()| {
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = execution::authorize(&ctx, &execution, "pane.direct_input").await;
+        settled_admitted(host, ctx, move |host, ctx| {
+            authorized.and_then(|()| {
                 crate::runtime::execution::send(
                     host,
                     &execution,
                     data,
-                    execution::input_authority(ctx, &execution)?,
+                    execution::input_authority(ctx, &execution),
                 )
             })
         })
@@ -104,8 +109,10 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         cols: u16,
         rows: u16,
     ) -> Execution<()> {
-        settled(self, cx, move |host, ctx| {
-            execution::authorize(ctx, &execution, "pane.resize")
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = execution::authorize(&ctx, &execution, "pane.resize").await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized
                 .and_then(|()| crate::runtime::execution::resize(host, &execution, cols, rows))
         })
         .await
@@ -117,12 +124,13 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         execution: TerminalExecutionRef,
         grace_ms: u32,
     ) -> Execution<TerminalExecutionStatus> {
-        settled(self, cx, move |host, ctx| {
-            crate::runtime::execution::terminate(host, &execution, grace_ms, || {
-                execution::authorize(ctx, &execution, "pane.close")
+        let (host, ctx) = self.admitted(cx).await?;
+        Ok(
+            crate::runtime::execution::terminate(&host, &execution, grace_ms, || {
+                execution::authorize(&ctx, &execution, "pane.close")
             })
-        })
-        .await
+            .await,
+        )
     }
 
     async fn wait(
@@ -131,12 +139,13 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         execution: TerminalExecutionRef,
         timeout_ms: u32,
     ) -> Execution<TerminalExecutionStatus> {
-        settled(self, cx, move |host, ctx| {
-            crate::runtime::execution::wait(host, &execution, timeout_ms, || {
-                execution::authorize(ctx, &execution, "read")
+        let (host, ctx) = self.admitted(cx).await?;
+        Ok(
+            crate::runtime::execution::wait(&host, &execution, timeout_ms, || {
+                execution::authorize(&ctx, &execution, "read")
             })
-        })
-        .await
+            .await,
+        )
     }
 
     async fn reserve(
@@ -174,8 +183,10 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         cx: &Call,
         execution: TerminalExecutionRef,
     ) -> Recovery<TerminalReconciliation> {
-        settled(self, cx, move |host, ctx| {
-            spawn::authorize_session(ctx, execution.session_id, "read")
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = spawn::authorize_session(&ctx, execution.session_id, "read").await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized
                 .map_err(denied)
                 .and_then(|()| crate::runtime::reservations::reconcile(host, &execution))
         })
@@ -189,18 +200,19 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         input_mutation_id: Uuid,
         data: Vec<u8>,
     ) -> Recovery<TerminalInputReceipt> {
-        settled(self, cx, move |host, ctx| {
-            spawn::authorize_session(ctx, execution.session_id, "pane.direct_input")
-                .map_err(denied)
-                .and_then(|()| {
-                    crate::runtime::reservations::send_admitted(
-                        host,
-                        &execution,
-                        input_mutation_id,
-                        data,
-                        execution::input_authority(ctx, &execution).map_err(denied)?,
-                    )
-                })
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized =
+            spawn::authorize_session(&ctx, execution.session_id, "pane.direct_input").await;
+        settled_admitted(host, ctx, move |host, ctx| {
+            authorized.map_err(denied).and_then(|()| {
+                crate::runtime::reservations::send_admitted(
+                    host,
+                    &execution,
+                    input_mutation_id,
+                    data,
+                    execution::input_authority(ctx, &execution),
+                )
+            })
         })
         .await
     }
@@ -211,12 +223,12 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         execution: TerminalExecutionRef,
         input_mutation_id: Uuid,
     ) -> Recovery<TerminalInputReceipt> {
-        settled(self, cx, move |host, ctx| {
-            spawn::authorize_session(ctx, execution.session_id, "read")
-                .map_err(denied)
-                .and_then(|()| {
-                    crate::runtime::reservations::input_receipt(host, &execution, input_mutation_id)
-                })
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = spawn::authorize_session(&ctx, execution.session_id, "read").await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized.map_err(denied).and_then(|()| {
+                crate::runtime::reservations::input_receipt(host, &execution, input_mutation_id)
+            })
         })
         .await
     }
@@ -232,23 +244,22 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         input_mutation_id: Option<Uuid>,
         grace_ms: u32,
     ) -> Recovery<TerminalResolutionReceipt> {
-        settled(self, cx, move |host, ctx| {
-            spawn::authorize_session(ctx, execution.session_id, "pane.close")
-                .map_err(denied)
-                .and_then(|()| {
-                    crate::runtime::reservations::resolve(
-                        host,
-                        &execution,
-                        resolution_mutation_id,
-                        expected_revision,
-                        action,
-                        input_mutation_id,
-                        grace_ms,
-                        ctx,
-                    )
-                })
-        })
-        .await
+        let (host, ctx) = self.admitted(cx).await?;
+        if let Err(error) = spawn::authorize_session(&ctx, execution.session_id, "pane.close").await
+        {
+            return Ok(Err(denied(error)));
+        }
+        Ok(crate::runtime::reservations::resolve(
+            &host,
+            &execution,
+            resolution_mutation_id,
+            expected_revision,
+            action,
+            input_mutation_id,
+            grace_ms,
+            &ctx,
+        )
+        .await)
     }
 
     async fn capture_resume(
@@ -257,8 +268,10 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         cursor: TerminalCaptureCursor,
         max_bytes: u32,
     ) -> Recovery<TerminalCaptureResponse> {
-        settled(self, cx, move |host, ctx| {
-            spawn::authorize_session(ctx, cursor.execution.session_id, "read")
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = spawn::authorize_session(&ctx, cursor.execution.session_id, "read").await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized
                 .map_err(denied)
                 .and_then(|()| crate::runtime::reservations::capture(host, cursor, max_bytes))
         })
@@ -272,17 +285,17 @@ impl api::v1::PaneRuntimeExecutionV4 for crate::PaneRuntimePlugin {
         retirement_mutation_id: Uuid,
         expected_revision: u64,
     ) -> Recovery<TerminalRetirementReceipt> {
-        settled(self, cx, move |host, ctx| {
-            spawn::authorize_session(ctx, execution.session_id, "pane.close")
-                .map_err(denied)
-                .and_then(|()| {
-                    crate::runtime::reservations::retire(
-                        host,
-                        &execution,
-                        retirement_mutation_id,
-                        expected_revision,
-                    )
-                })
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = spawn::authorize_session(&ctx, execution.session_id, "pane.close").await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized.map_err(denied).and_then(|()| {
+                crate::runtime::reservations::retire(
+                    host,
+                    &execution,
+                    retirement_mutation_id,
+                    expected_revision,
+                )
+            })
         })
         .await
     }

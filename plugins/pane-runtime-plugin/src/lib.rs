@@ -232,7 +232,8 @@ impl Plugin for PaneRuntimePlugin {
                 .store(true, switchy_thread::sync::atomic::Ordering::Release);
             self.frontend.activate(cx.lifecycle())
         } else {
-            Ok(())
+            self.activate_runtime(&cx.native_with_capabilities(), cx.tasks().cloned())
+                .map_err(|error| author::Error::failed(error.message))
         };
         std::future::ready(bound)
     }
@@ -247,15 +248,14 @@ impl Plugin for PaneRuntimePlugin {
                 .close(cx.lifecycle())
                 .and_then(|()| self.frontend.drained(cx.lifecycle()))
         } else {
-            Ok(())
+            self.cancel_padding_previews()
+                .map_err(|error| author::Error::failed(error.message))
         };
         std::future::ready(released)
     }
 
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate)
-            .blocking_deactivate(Self::deactivate)
-            .blocking_command("pane-padding-show", Self::run_command)
+        d.blocking_command("pane-padding-show", Self::run_command)
             .blocking_command("pane-padding-set", Self::run_command)
             .blocking_command("pane-padding-configure", Self::run_command)
             .blocking_command("pane-padding-reset", Self::run_command)
@@ -379,18 +379,13 @@ fn terminal_settings(
 }
 
 impl PaneRuntimePlugin {
-    /// Activate this instance's runtime (synchronous body).
-    ///
-    /// # Errors
-    /// Returns the failure the synchronous body reports.
-    pub fn activate(
+    /// Activate this instance's runtime: its host handles, the channels it
+    /// publishes and follows, and the runtime manager with its tasks.
+    fn activate_runtime(
         &self,
         context: &NativeLifecycleContext,
         tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
     ) -> std::result::Result<(), PluginCommandError> {
-        if self.frontend_only() {
-            return Ok(());
-        }
         // The host handles this activation received; every runtime, handler
         // and task reaches the host through them.
         let events = bmux_plugin::activation_event_bus(context);
@@ -461,13 +456,8 @@ impl PaneRuntimePlugin {
         Ok(())
     }
 
-    fn deactivate(
-        &self,
-        _context: &NativeLifecycleContext,
-    ) -> std::result::Result<(), PluginCommandError> {
-        if self.frontend_only() {
-            return Ok(());
-        }
+    /// End every padding preview this instance's runtime holds.
+    fn cancel_padding_previews(&self) -> std::result::Result<(), PluginCommandError> {
         let host = &self.host();
         if let Some(handle) = host.pane_padding_handle() {
             handle

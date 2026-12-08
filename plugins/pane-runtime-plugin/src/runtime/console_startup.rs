@@ -6,9 +6,9 @@
 //! query so the ordinary terminal parser cannot answer it a second time later.
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
-use switchy_thread::sync::{Arc, Mutex};
+use switchy_thread::sync::Arc;
 
-pub(super) type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+pub(super) type Writer = Arc<super::pty_writer::PtyWriter>;
 const QUERY: &[u8] = b"\x1b[6n";
 const REPLY: &[u8] = b"\x1b[1;1R";
 
@@ -139,7 +139,7 @@ impl Read for BootstrapReader {
 /// Closing a retired console can synchronously wait for its output drain.
 /// Keep it off the executor; the independent reader remains the sole EOF owner.
 pub(super) async fn close_retired_console<T: Send + 'static>(console: T) -> bmux_error::Result<()> {
-    switchy_async::task::spawn_blocking(move || drop(console)).await?;
+    bmux_plugin_sdk::rt::spawn_blocking(move || drop(console)).await?;
     Ok(())
 }
 
@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn bootstrap_unblocks_startup_preserves_capture_and_leaves_application_queries_alone() {
         let (sent, replies) = mpsc::sync_channel(1);
-        let writer: Writer = Arc::new(Mutex::new(Box::new(ReplyWriter(sent))));
+        let writer: Writer = super::super::pty_writer::PtyWriter::new(Box::new(ReplyWriter(sent)));
         let raw = Box::new(WaitingReader { phase: 0, replies });
         let mut reader = BootstrapReader::new(raw, writer, crate::ids::new_uuid());
         let mut captured = Vec::new();

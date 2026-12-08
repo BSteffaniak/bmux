@@ -82,7 +82,7 @@ pub(super) struct Reservation {
 pub(super) struct WriterOwner {
     writer: CaptureWriter,
     thread: Option<JoinHandle<()>>,
-    runtime: switchy_async::runtime::Handle,
+    runtime: bmux_plugin_sdk::rt::RuntimeContext,
 }
 
 fn failed(message: impl Into<String>) -> io::Error {
@@ -102,7 +102,8 @@ impl CaptureWriter {
         capture: DurableCapture,
         before_run: impl FnOnce() + Send + 'static,
     ) -> io::Result<(Self, WriterOwner)> {
-        let runtime = switchy_async::runtime::Handle::try_current().map_err(io::Error::other)?;
+        let runtime = bmux_plugin_sdk::rt::RuntimeContext::capture()
+            .ok_or_else(|| failed("capture writer needs the host runtime"))?;
         let boundary = capture.committed_boundary();
         if boundary.bytes != 0
             || boundary.stream_bytes != 0
@@ -488,7 +489,7 @@ impl Drop for WriterOwner {
         if let Some(thread) = self.thread.take() {
             self.writer
                 .fail("capture writer owner cancelled before supervised finish");
-            self.runtime.spawn(async move {
+            super::spawn_on(&self.runtime, async move {
                 let mut join = super::supervision_join(&mut [Some(thread)]);
                 if let Err(error) = (&mut join)
                     .await

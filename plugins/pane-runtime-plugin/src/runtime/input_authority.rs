@@ -234,18 +234,24 @@ pub(crate) fn local_command(
     }
 }
 
+/// One authority re-check: a future, since it may ask the permissions plugin.
+type Check = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
+
 /// A bound host context (including cancellation and admission ownership), not a
 /// caller-supplied identity or a cached ingress decision.
 #[derive(Clone)]
-pub(crate) struct InputAuthority(Arc<dyn Fn() -> Result<(), String> + Send + Sync>);
+pub(crate) struct InputAuthority(Arc<dyn Fn() -> Check + Send + Sync>);
 
 impl InputAuthority {
-    pub(crate) fn new(check: impl Fn() -> Result<(), String> + Send + Sync + 'static) -> Self {
-        Self(Arc::new(check))
+    pub(crate) fn new<F>(check: impl Fn() -> F + Send + Sync + 'static) -> Self
+    where
+        F: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    {
+        Self(Arc::new(move || Box::pin(check())))
     }
 
-    pub(crate) fn check(&self) -> io::Result<()> {
-        (self.0)().map_err(io::Error::other)
+    pub(crate) async fn check(&self) -> io::Result<()> {
+        (self.0)().await.map_err(io::Error::other)
     }
 
     /// Recheck after acquiring the writer, and before every partial-write
@@ -254,9 +260,13 @@ impl InputAuthority {
     /// Once every byte is written the input is delivered: a check after the
     /// last write could only misreport delivered input as failed (the program
     /// may already have read it and exited, ending the authority).
-    pub(crate) fn write(&self, writer: &mut impl Write, mut bytes: &[u8]) -> io::Result<()> {
+    pub(crate) async fn write(
+        &self,
+        writer: &mut (impl Write + Send),
+        mut bytes: &[u8],
+    ) -> io::Result<()> {
         while !bytes.is_empty() {
-            self.check()?;
+            self.check().await?;
             let written = writer.write(bytes)?;
             if written == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
@@ -272,24 +282,26 @@ mod tests {
     use super::*;
     use switchy_thread::sync::atomic::{AtomicBool, Ordering};
 
-    #[test]
-    fn queued_revocation_and_cancellation_prevent_writes() {
+    #[switchy_async::test]
+    async fn queued_revocation_and_cancellation_prevent_writes() {
         for reason in ["admission revoked", "request cancelled"] {
             let allowed = Arc::new(AtomicBool::new(true));
             let current = allowed.clone();
             let authority = InputAuthority::new(move || {
-                current
-                    .load(Ordering::SeqCst)
-                    .then_some(())
-                    .ok_or(reason.into())
+                std::future::ready(
+                    current
+                        .load(Ordering::SeqCst)
+                        .then_some(())
+                        .ok_or(reason.into()),
+                )
             });
-            authority.check().unwrap(); // ingress, before enqueue
+            authority.check().await.unwrap(); // ingress, before enqueue
             let (tx, rx) = switchy_thread::sync::mpsc::channel();
             tx.send((authority, b"queued".to_vec())).unwrap();
             allowed.store(false, Ordering::SeqCst);
             let (authority, bytes) = rx.recv().unwrap();
             let mut output = Vec::new();
-            assert!(authority.write(&mut output, &bytes).is_err());
+            assert!(authority.write(&mut output, &bytes).await.is_err());
             assert_eq!(output, [] as [u8; 0]);
         }
     }
@@ -317,8 +329,8 @@ mod tests {
         worker.join().unwrap();
     }
 
-    #[test]
-    fn partial_write_revocation_stops_remaining_bytes_without_retry() {
+    #[switchy_async::test]
+    async fn partial_write_revocation_stops_remaining_bytes_without_retry() {
         struct Partial {
             allowed: Arc<AtomicBool>,
             output: Vec<u8>,
@@ -336,23 +348,25 @@ mod tests {
         let allowed = Arc::new(AtomicBool::new(true));
         let current = allowed.clone();
         let authority = InputAuthority::new(move || {
-            current
-                .load(Ordering::SeqCst)
-                .then_some(())
-                .ok_or("revoked".into())
+            std::future::ready(
+                current
+                    .load(Ordering::SeqCst)
+                    .then_some(())
+                    .ok_or("revoked".into()),
+            )
         });
         let mut writer = Partial {
             allowed,
             output: Vec::new(),
         };
-        assert!(authority.write(&mut writer, b"abc").is_err());
+        assert!(authority.write(&mut writer, b"abc").await.is_err());
         assert_eq!(writer.output, b"a");
     }
 
     /// Input whose delivery ends the authority (a program that exits on the
     /// Enter it was sent) was delivered: the write reports success.
-    #[test]
-    fn input_that_ends_its_authority_once_delivered_succeeds() {
+    #[switchy_async::test]
+    async fn input_that_ends_its_authority_once_delivered_succeeds() {
         struct ExitsOnInput {
             allowed: Arc<AtomicBool>,
             output: Vec<u8>,
@@ -370,16 +384,18 @@ mod tests {
         let allowed = Arc::new(AtomicBool::new(true));
         let current = allowed.clone();
         let authority = InputAuthority::new(move || {
-            current
-                .load(Ordering::SeqCst)
-                .then_some(())
-                .ok_or("exited".into())
+            std::future::ready(
+                current
+                    .load(Ordering::SeqCst)
+                    .then_some(())
+                    .ok_or("exited".into()),
+            )
         });
         let mut writer = ExitsOnInput {
             allowed,
             output: Vec::new(),
         };
-        authority.write(&mut writer, b"\r").unwrap();
+        authority.write(&mut writer, b"\r").await.unwrap();
         assert_eq!(writer.output, b"\r");
     }
 
@@ -400,11 +416,11 @@ mod tests {
         assert_eq!(settle(receipts).unwrap_err(), "authority denied at write");
     }
 
-    #[test]
-    fn admitted_input_writes_literal_bytes() {
-        let authority = InputAuthority::new(|| Ok(()));
+    #[switchy_async::test]
+    async fn admitted_input_writes_literal_bytes() {
+        let authority = InputAuthority::new(|| std::future::ready(Ok(())));
         let mut output = Vec::new();
-        authority.write(&mut output, b"\0\xff\n").unwrap();
+        authority.write(&mut output, b"\0\xff\n").await.unwrap();
         assert_eq!(output, b"\0\xff\n");
     }
 }

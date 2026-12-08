@@ -892,10 +892,9 @@ fn install_environment(
     Ok(())
 }
 
-/// Start a program's session and publish it. Its panes start on the
-/// persistent owner runtime (pane tasks inherit the runtime that starts
-/// them); the session is recorded before its runtime is published, and a
-/// commit that fails forgets it.
+/// Start a program's session and publish it. Its startup runs as a plug-rt
+/// task of its own; the session is recorded before its runtime is published,
+/// and a commit that fails forgets it.
 pub(super) async fn create_reserved_environment(
     host: &crate::runtime::PaneRuntimeHost,
     name: Option<String>,
@@ -917,10 +916,11 @@ pub(super) async fn create_reserved_environment(
         .spawn_runtime_handle()
         .ok_or_else(|| failed("pane execution runtime is not registered"))?;
     let records = host.session_records();
-    let owner = persistent_owner(&handle.1)?;
     let host = host.clone();
     let reserved = reserved.cloned();
-    let started = owner.spawn(async move {
+    // Owned by its own task: a caller that stops waiting leaves the startup
+    // to settle (or roll back) rather than abandoning a half-started session.
+    let started = bmux_plugin_sdk::rt::spawn(async move {
         let reserved = reserved.as_ref();
         let mut prepared = handle
             .0
@@ -1000,65 +1000,10 @@ pub(super) async fn create_reserved_environment(
         .map_err(|_| failed("program startup ended before it settled"))?
 }
 
-/// The owner runtime, when it has its own workers to drive a task spawned onto it.
-fn persistent_owner(
-    runtime: &switchy_async::runtime::Handle,
-) -> Result<switchy_async::runtime::Handle, ExecutionError> {
-    if runtime.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread {
-        Ok(runtime.clone())
-    } else {
-        Err(failed(
-            "pane owner requires a persistent multi-thread runtime",
-        ))
-    }
-}
-
-/// Drive plugin-local asynchronous live reads on the persistent owner runtime.
-pub(crate) fn drive_live<F>(
-    host: &crate::runtime::PaneRuntimeHost,
-    future: F,
-) -> Result<F::Output, ExecutionError>
-where
-    F: std::future::Future + Send,
-    F::Output: Send,
-{
-    let owner = host
-        .spawn_runtime_handle()
-        .ok_or_else(|| failed("pane execution runtime unavailable"))?;
-    drive_startup(&owner.1, future)
-}
-
-fn drive_startup<F>(
-    runtime: &switchy_async::runtime::Handle,
-    future: F,
-) -> Result<F::Output, ExecutionError>
-where
-    F: std::future::Future + Send,
-    F::Output: Send,
-{
-    if runtime.runtime_flavor() != switchy_async::RuntimeFlavor::MultiThread {
-        return Err(failed(
-            "pane owner requires a persistent multi-thread runtime",
-        ));
-    }
-    // Caller runtimes are transient; pane tasks inherit the persistent owner.
-    match switchy_async::runtime::Handle::try_current() {
-        Ok(current) if current.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread => {
-            Ok(switchy_async::task::block_in_place(|| {
-                runtime.block_on(future)
-            }))
-        }
-        // No runtime on this thread: drive the owner from it.
-        Err(_) => Ok(runtime.block_on(future)),
-        // A current-thread runtime cannot block in place, so another thread drives the owner.
-        // simulation-safe: simulated runtimes report MultiThread, so only native builds get here
-        Ok(_) => std::thread::scope(|scope| scope.spawn(|| runtime.block_on(future)).join())
-            .map_err(|_| failed("pane startup bridge thread panicked")),
-    }
-}
-
 async fn await_startup(prepared: &mut super::PreparedFreshRuntime) -> Result<(), ExecutionError> {
-    match switchy_async::time::timeout(Duration::from_secs(10), prepared.wait_until_ready()).await {
+    match bmux_plugin_sdk::rt::time::timeout(Duration::from_secs(10), prepared.wait_until_ready())
+        .await
+    {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => Err(ExecutionError::LaunchFailed {
             reason: error.to_string(),
@@ -1107,23 +1052,29 @@ fn queued_input_authority(
         .ok()
         .map(|state| state.observation_execution);
     super::input_authority::InputAuthority::new(move || {
-        authority.check().map_err(|error| error.to_string())?;
-        let current = generation
-            .lock()
-            .map_err(|_| "execution identity poisoned".to_string())?
-            .observation_execution;
-        if token != Some(current) {
-            return Err("queued input execution replaced".into());
+        let authority = authority.clone();
+        let execution = Arc::clone(&execution);
+        let exited = Arc::clone(&exited);
+        let generation = Arc::clone(&generation);
+        async move {
+            authority.check().await.map_err(|error| error.to_string())?;
+            let current = generation
+                .lock()
+                .map_err(|_| "execution identity poisoned".to_string())?
+                .observation_execution;
+            if token != Some(current) {
+                return Err("queued input execution replaced".into());
+            }
+            if exited.load(Ordering::SeqCst)
+                || execution.terminal_session_ended.load(Ordering::SeqCst)
+                || execution.terminal_owner_retired.load(Ordering::SeqCst)
+                || execution.capture_failure().is_some()
+                || deadline.is_some_and(|deadline| switchy_time::Instant::now() >= deadline)
+            {
+                return Err("queued input authority ended".into());
+            }
+            Ok(())
         }
-        if exited.load(Ordering::SeqCst)
-            || execution.terminal_session_ended.load(Ordering::SeqCst)
-            || execution.terminal_owner_retired.load(Ordering::SeqCst)
-            || execution.capture_failure().is_some()
-            || deadline.is_some_and(|deadline| switchy_time::Instant::now() >= deadline)
-        {
-            return Err("queued input authority ended".into());
-        }
-        Ok(())
     })
 }
 
@@ -1145,7 +1096,6 @@ pub(crate) fn send(
     data: Vec<u8>,
     authority: super::input_authority::InputAuthority,
 ) -> Result<(), ExecutionError> {
-    authority.check().map_err(failed)?;
     if data.len() > 65_536 {
         return Err(ExecutionError::InvalidOptions {
             reason: "send exceeds 65536 bytes".into(),
@@ -1425,13 +1375,13 @@ fn presentation_revision(
     Ok(switchy_digest::sha256(serde_json::to_vec(&(screen, state)).map_err(failed)?).to_vec())
 }
 
-pub(crate) fn wait_present(
+pub(crate) async fn wait_present<A: std::future::Future<Output = Result<(), ExecutionError>>>(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
     after: Option<&[u8]>,
     timeout_ms: u32,
     max_bytes: u32,
-    authorize: impl Fn() -> Result<(), ExecutionError> + Sync,
+    authorize: impl Fn() -> A,
 ) -> Result<
     Option<bmux_pane_runtime_plugin_api::pane_runtime_presentation_wait_v1::PresentationFrame>,
     bmux_pane_runtime_plugin_api::pane_runtime_presentation_wait_v1::WaitError,
@@ -1441,18 +1391,15 @@ pub(crate) fn wait_present(
     };
     validate_presentation_wait(after, timeout_ms, max_bytes)?;
     let authority = |error| WaitError::Authority { error };
-    let owner = host
-        .spawn_runtime_handle()
-        .ok_or_else(|| authority(failed("pane execution runtime unavailable")))?;
     // This bounded wait owns no cursor or journal. Dropping the client request
     // cannot consume a frame; a retry supplies the same immutable token.
-    drive_startup(&owner.1, async {
+    {
         let mut changes =
             with_pane(host, reference, |pane| Ok(pane.execution.subscribe())).map_err(authority)?;
-        let deadline =
-            switchy_async::time::Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        let deadline = bmux_plugin_sdk::rt::time::Instant::now()
+            + Duration::from_millis(u64::from(timeout_ms));
         loop {
-            authorize().map_err(authority)?;
+            authorize().await.map_err(authority)?;
             let screen = screen(host, reference).map_err(|error| match error {
                 ExecutionError::OperationFailed { ref reason }
                     if reason == "screen exceeds response budget" =>
@@ -1473,114 +1420,109 @@ pub(crate) fn wait_present(
                 }
                 return Ok(Some(frame));
             }
-            if switchy_async::time::Instant::now() >= deadline {
+            if bmux_plugin_sdk::rt::time::Instant::now() >= deadline {
                 return Ok(None);
             }
-            switchy_async::time::timeout_at(deadline, changes.changed())
+            bmux_plugin_sdk::rt::time::timeout_at(deadline, changes.changed())
                 .await
                 .map_or(Ok(()), |result| {
                     result.map_err(|error| authority(failed(error)))
                 })?;
         }
-    })
-    .map_err(authority)?
+    }
 }
 
-pub(crate) fn wait(
+pub(crate) async fn wait<A: std::future::Future<Output = Result<(), ExecutionError>>>(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
     timeout_ms: u32,
-    authorize: impl Fn() -> Result<(), ExecutionError> + Sync,
+    authorize: impl Fn() -> A,
 ) -> Result<ExecutionStatus, ExecutionError> {
     if timeout_ms > 30_000 {
         return Err(ExecutionError::InvalidOptions {
             reason: "wait timeout exceeds 30000ms; poll again".into(),
         });
     }
-    let owner = host
-        .spawn_runtime_handle()
-        .ok_or_else(|| failed("pane execution runtime is not registered for wait"))?;
-    drive_startup(&owner.1, async {
+    {
         // Subscribe before inspecting authority: a change racing the initial
         // snapshot remains pending, even before changed() is first awaited.
         let mut changes = with_pane(host, reference, |pane| Ok(pane.execution.subscribe()))?;
-        let deadline =
-            switchy_async::time::Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+        let deadline = bmux_plugin_sdk::rt::time::Instant::now()
+            + Duration::from_millis(u64::from(timeout_ms));
         loop {
-            authorize()?;
+            authorize().await?;
             let current = status(host, reference)?;
             if current.error.is_some()
                 || (!matches!(current.phase, ExecutionPhase::Running)
                     && current.output_drained
                     && current.terminal_session_ended)
-                || switchy_async::time::Instant::now() >= deadline
+                || bmux_plugin_sdk::rt::time::Instant::now() >= deadline
             {
                 return Ok(current);
             }
-            switchy_async::time::timeout_at(deadline, changes.changed())
+            bmux_plugin_sdk::rt::time::timeout_at(deadline, changes.changed())
                 .await
                 .map_or(Ok(()), |result| result.map_err(failed))?;
         }
-    })?
+    }
 }
 
-pub(crate) fn terminate(
+pub(crate) async fn terminate<A: std::future::Future<Output = Result<(), ExecutionError>>>(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
     grace_ms: u32,
-    authorize: impl Fn() -> Result<(), ExecutionError> + Sync,
+    authorize: impl Fn() -> A,
 ) -> Result<ExecutionStatus, ExecutionError> {
-    let owner = host
-        .spawn_runtime_handle()
-        .ok_or_else(|| failed("pane execution runtime is not registered for termination"))?;
-    drive_startup(&owner.1, async {
+    {
         if grace_ms > 30_000 {
             return Err(ExecutionError::InvalidOptions {
                 reason: "termination grace exceeds 30000ms".into(),
             });
         }
         let mut changes = with_pane(host, reference, |pane| Ok(pane.execution.subscribe()))?;
-        let signal = |signal| {
-            authorize()?;
+        let signal = async |signal| {
+            authorize().await?;
             with_pane(host, reference, |pane| {
                 pane.execution
                     .signal_owned_group(host, signal)
                     .map_err(failed)
             })
         };
-        signal(StopAction::Cooperative)?;
+        signal(StopAction::Cooperative).await?;
         let deadline =
-            switchy_async::time::Instant::now() + Duration::from_millis(u64::from(grace_ms));
+            bmux_plugin_sdk::rt::time::Instant::now() + Duration::from_millis(u64::from(grace_ms));
         loop {
-            authorize()?;
+            authorize().await?;
             let settled = with_pane(host, reference, |pane| {
                 Ok(pane.exited.load(Ordering::SeqCst)
                     && pane.execution.output_drained.load(Ordering::SeqCst))
             })?;
-            if settled || switchy_async::time::Instant::now() >= deadline {
+            if settled || bmux_plugin_sdk::rt::time::Instant::now() >= deadline {
                 break;
             }
-            switchy_async::time::timeout_at(deadline, changes.changed())
+            bmux_plugin_sdk::rt::time::timeout_at(deadline, changes.changed())
                 .await
                 .map_or(Ok(()), |result| result.map_err(failed))?;
         }
         // Failed phase is not evidence of process death.
-        signal(StopAction::Force)?;
+        signal(StopAction::Force).await?;
         await_cleanup_acknowledgement(host, reference, &authorize).await?;
-        authorize()?;
+        authorize().await?;
         status(host, reference)
-    })?
+    }
 }
 
-async fn await_cleanup_acknowledgement(
+async fn await_cleanup_acknowledgement<
+    A: std::future::Future<Output = Result<(), ExecutionError>>,
+>(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
-    authorize: impl Fn() -> Result<(), ExecutionError>,
+    authorize: impl Fn() -> A,
 ) -> Result<(), ExecutionError> {
     let mut cleanup = with_pane(host, reference, |pane| Ok(pane.cleanup.clone()))?;
-    let deadline = switchy_async::time::Instant::now() + Duration::from_secs(30);
+    let deadline = bmux_plugin_sdk::rt::time::Instant::now() + Duration::from_secs(30);
     loop {
-        authorize()?;
+        authorize().await?;
         // Revalidate the generation and session after every wake.
         with_pane(host, reference, |_| Ok(()))?;
         match cleanup.borrow_and_update().clone() {
@@ -1588,11 +1530,11 @@ async fn await_cleanup_acknowledgement(
             Some(Err(error)) => return Err(failed(error)),
             None => {}
         }
-        if switchy_async::time::timeout_at(deadline, cleanup.changed())
+        if bmux_plugin_sdk::rt::time::timeout_at(deadline, cleanup.changed())
             .await
             .is_err()
         {
-            authorize()?;
+            authorize().await?;
             return Err(failed(
                 "execution group/thread cleanup not acknowledged; recovery required",
             ));
@@ -1662,7 +1604,6 @@ pub(super) fn send_acknowledged(
     data: Vec<u8>,
     authority: super::input_authority::InputAuthority,
 ) -> Result<(), ExecutionError> {
-    authority.check().map_err(failed)?;
     let (sender, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
     with_pane(host, reference, |pane| {
         if pane.exited.load(Ordering::SeqCst)
@@ -2092,9 +2033,9 @@ mod tests {
     async fn idle_capture_has_only_one_deadline_and_no_lifecycle_wake() {
         let capture = super::ExecutionCapture::default();
         let mut changes = capture.subscribe();
-        let deadline = switchy_async::time::Instant::now() + super::Duration::from_millis(20);
+        let deadline = bmux_plugin_sdk::rt::time::Instant::now() + super::Duration::from_millis(20);
         assert!(
-            switchy_async::time::timeout_at(deadline, changes.changed())
+            bmux_plugin_sdk::rt::time::timeout_at(deadline, changes.changed())
                 .await
                 .is_err()
         );
@@ -2125,61 +2066,6 @@ mod tests {
             capture.outcome.lock().unwrap().2.as_deref(),
             Some("reader failed")
         );
-    }
-
-    /// A multi-thread runtime, as the server's, and a current-thread one, as a caller's.
-    fn runtimes() -> (
-        switchy_async::runtime::Runtime,
-        switchy_async::runtime::Runtime,
-    ) {
-        let mut owner = switchy_async::runtime::Builder::new();
-        owner
-            .flavor(switchy_async::RuntimeFlavor::MultiThread)
-            .worker_threads(2);
-        let owner = owner.build().unwrap();
-        let caller = switchy_async::runtime::Builder::new().build().unwrap();
-        (owner, caller)
-    }
-
-    #[test]
-    fn current_thread_control_preserves_cancellation_error() {
-        let (owner, caller) = runtimes();
-        let handle = owner.handle();
-        let cancelled = switchy_thread::sync::atomic::AtomicBool::new(true);
-        let authorize = || {
-            assert!(cancelled.load(super::Ordering::SeqCst));
-            Err::<(), _>(super::ExecutionError::OperationFailed {
-                reason: "execution request cancelled".into(),
-            })
-        };
-        let result = caller
-            .block_on(async { super::drive_startup(&handle, async { authorize() }).unwrap() });
-        assert!(
-            matches!(result, Err(super::ExecutionError::OperationFailed { reason }) if reason == "execution request cancelled")
-        );
-    }
-
-    #[test]
-    fn current_thread_caller_keeps_tasks_on_persistent_owner() {
-        let (owner, caller) = runtimes();
-        let handle = owner.handle();
-        let (sender, receiver) = switchy_async::sync::oneshot::channel();
-        caller.block_on(async {
-            super::drive_startup(&handle, async {
-                switchy_async::task::spawn(async move {
-                    switchy_async::time::sleep(std::time::Duration::from_millis(20)).await;
-                    sender.send(()).unwrap();
-                });
-            })
-            .unwrap();
-        });
-        drop(caller);
-        owner.block_on(async {
-            switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, receiver)
-                .await
-                .unwrap()
-                .unwrap();
-        });
     }
 
     use super::*;
