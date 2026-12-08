@@ -63,6 +63,8 @@ members = [
     "packages/ports-model",
     "packages/remote-transport",
     "packages/markdown",
+    "packages/html",
+    "packages/html/models",
     "packages/syntax-render",
     "packages/mermaid-render",
     "packages/presenter",
@@ -319,6 +321,8 @@ bmux_example_counter_plugin_api = { version = "0.0.1-alpha.4", default-features 
 bmux_example_native_plugin = { version = "0.0.1-alpha.4", default-features = false, path = "examples/native-plugin" }
 bmux_example_watcher_plugin = { version = "0.0.1-alpha.4", default-features = false, path = "examples/watcher-plugin" }
 bmux_fonts = { version = "0.0.1-alpha.4", default-features = false, path = "packages/fonts" }
+bmux_html = { version = "0.0.1-alpha.4", default-features = false, path = "packages/html" }
+bmux_html_models = { version = "0.0.1-alpha.4", default-features = false, path = "packages/html/models" }
 bmux_image = { version = "0.0.1-alpha.4", default-features = false, path = "packages/image" }
 bmux_ipc = { version = "0.0.1-alpha.4", default-features = false, path = "packages/ipc" }
 bmux_keybind = { version = "0.0.1-alpha.4", default-features = false, path = "packages/keybind" }
@@ -509,6 +513,14 @@ flate2 = { version = "1", default-features = false, features = [
 ] }
 font8x8 = { version = "0.3.1", features = ["unicode"] }
 fontdb = { version = "0.24.0" }
+# HTML engine (bmux_html `blitz`). Blitz pins exact Stylo and Parley versions;
+# keep these equal to its pins.
+blitz-dom = { version = "=0.3.0-beta.6", default-features = false }
+blitz-html = { version = "=0.3.0-beta.6", default-features = false }
+blitz-traits = { version = "=0.3.0-beta.6", default-features = false }
+icu_provider = { version = "2.4.0", default-features = false }
+parley = { version = "=0.13.0", default-features = false, features = ["std"] }
+stylo = { version = "=0.24.0", default-features = false }
 futures-core = { version = "0.3.34", default-features = false }
 futures-util = { version = "0.3.34", default-features = false }
 httparse = { version = "1.10", default-features = false, features = ["std"] }

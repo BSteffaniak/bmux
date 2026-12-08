@@ -1,0 +1,235 @@
+//! Backend-independent queries over a [`LayoutSnapshot`].
+//!
+//! Row bands, hit testing, text search and fragment lookup all read the same
+//! geometry, so painting, clipping, hit regions and scrolling agree.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use crate::models::{Band, CellPoint, CellRect, LayoutSnapshot, NodeId};
+
+/// Rows per band when a backend does not choose otherwise.
+pub const DEFAULT_BAND_ROWS: u32 = 32;
+
+/// Rebuild `snapshot.bands` so they cover `0..snapshot.rows` in slices of
+/// `band_rows` rows, listing every item that touches each slice.
+pub fn index_bands(snapshot: &mut LayoutSnapshot, band_rows: u32) {
+    let band_rows = band_rows.max(1);
+    let count = snapshot.rows.div_ceil(band_rows).max(1);
+    let mut bands: Vec<Band> = (0..count)
+        .map(|index| Band {
+            rows: index * band_rows..((index + 1) * band_rows).min(snapshot.rows.max(1)),
+            ..Band::default()
+        })
+        .collect();
+    let mut place = |rows: Range<u32>, push: &mut dyn FnMut(&mut Band)| {
+        if rows.is_empty() {
+            return;
+        }
+        let first = (rows.start / band_rows).min(count - 1);
+        let last = ((rows.end - 1) / band_rows).min(count - 1);
+        for band in &mut bands[first as usize..=last as usize] {
+            push(band);
+        }
+    };
+    for (index, item) in snapshot.boxes.iter().enumerate() {
+        let index = index_u32(index);
+        place(item.rect.rows(), &mut |band| band.boxes.push(index));
+    }
+    for (index, rule) in snapshot.rules.iter().enumerate() {
+        let index = index_u32(index);
+        let rows = match rule.axis {
+            crate::models::RuleAxis::Horizontal => rule.start.row..rule.start.row + 1,
+            crate::models::RuleAxis::Vertical => {
+                rule.start.row..rule.start.row.saturating_add(rule.length)
+            }
+        };
+        place(rows, &mut |band| band.rules.push(index));
+    }
+    for (index, run) in snapshot.runs.iter().enumerate() {
+        let index = index_u32(index);
+        place(run.origin.row..run.origin.row + 1, &mut |band| {
+            band.runs.push(index);
+        });
+    }
+    for (index, island) in snapshot.islands.iter().enumerate() {
+        let index = index_u32(index);
+        place(island.rect.rows(), &mut |band| band.islands.push(index));
+    }
+    snapshot.bands = bands;
+}
+
+fn index_u32(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
+}
+
+/// What lies under a document cell.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HitTarget {
+    /// The deepest element painted there.
+    pub node: Option<NodeId>,
+    /// The link (index into [`LayoutSnapshot::links`]) covering the cell.
+    pub link: Option<u32>,
+    /// The island (index into [`LayoutSnapshot::islands`]) covering the cell.
+    pub island: Option<u32>,
+}
+
+/// Hit test `point` against the snapshot's painted geometry: text and islands
+/// first (they paint above boxes), then boxes from the top of the paint order.
+#[must_use]
+pub fn hit_test(snapshot: &LayoutSnapshot, point: CellPoint) -> HitTarget {
+    let visible = |clip: Option<CellRect>| clip.is_none_or(|clip| clip.contains(point));
+    let link = snapshot
+        .links
+        .iter()
+        .position(|link| link.rects.iter().any(|rect| rect.contains(point)))
+        .map(index_u32);
+    if let Some(run) = snapshot
+        .runs
+        .iter()
+        .rev()
+        .find(|run| run.rect().contains(point) && visible(run.clip))
+    {
+        return HitTarget {
+            node: Some(run.node),
+            link: link.or(run.link),
+            island: None,
+        };
+    }
+    if let Some((index, island)) = snapshot
+        .islands
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, island)| island.rect.contains(point) && visible(island.clip))
+    {
+        return HitTarget {
+            node: Some(island.node),
+            link: link.or(island.link),
+            island: Some(index_u32(index)),
+        };
+    }
+    let node = snapshot
+        .boxes
+        .iter()
+        .rev()
+        .find(|item| item.rect.contains(point) && visible(item.clip))
+        .map(|item| item.node);
+    HitTarget {
+        node,
+        link,
+        island: None,
+    }
+}
+
+/// One occurrence of a search query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindMatch {
+    /// The block whose text matched.
+    pub context: NodeId,
+    /// Byte range of the match within the block's text.
+    pub source: Range<u32>,
+    /// The cells the match covers, one rectangle per row.
+    pub rects: Vec<CellRect>,
+}
+
+/// Find `query` in the laid-out text, ignoring ASCII case. Matches may span
+/// runs and wrapped lines within one block. Generated text (list markers) is
+/// not searched.
+#[must_use]
+pub fn find(snapshot: &LayoutSnapshot, query: &str) -> Vec<FindMatch> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let needle = query.to_ascii_lowercase();
+    let mut contexts: BTreeMap<NodeId, Vec<usize>> = BTreeMap::new();
+    for (index, run) in snapshot.runs.iter().enumerate() {
+        if run.kind == crate::models::TextRunKind::Content {
+            contexts.entry(run.context).or_default().push(index);
+        }
+    }
+    let mut matches = Vec::new();
+    for (context, mut runs) in contexts {
+        runs.sort_by_key(|&index| snapshot.runs[index].source.start);
+        // Reconstruct the block's text from its runs, with one space standing in
+        // for any collapsed gap, and map each byte back to its run and offset.
+        let mut text: Vec<u8> = Vec::new();
+        let mut map: Vec<(usize, u32, u32)> = Vec::new(); // (run, run byte, source byte)
+        let mut cursor: Option<u32> = None;
+        for &index in &runs {
+            let run = &snapshot.runs[index];
+            if cursor.is_some_and(|end| end < run.source.start) {
+                text.push(b' ');
+                map.push((usize::MAX, 0, run.source.start.saturating_sub(1)));
+            }
+            for (offset, byte) in run.text.bytes().enumerate() {
+                let offset = index_u32(offset);
+                text.push(byte.to_ascii_lowercase());
+                map.push((index, offset, run.source.start + offset));
+            }
+            cursor = Some(run.source.end);
+        }
+        let hay = text.as_slice();
+        let needle = needle.as_bytes();
+        let mut start = 0;
+        while start + needle.len() <= hay.len() {
+            if &hay[start..start + needle.len()] == needle {
+                let range = start..start + needle.len();
+                let rects = match_rects(snapshot, &map[range.clone()]);
+                matches.push(FindMatch {
+                    context,
+                    source: map[range.start].2..map[range.end - 1].2 + 1,
+                    rects,
+                });
+                start += needle.len();
+            } else {
+                start += 1;
+            }
+        }
+    }
+    matches
+}
+
+fn match_rects(snapshot: &LayoutSnapshot, bytes: &[(usize, u32, u32)]) -> Vec<CellRect> {
+    let mut per_run: BTreeMap<usize, (u32, u32)> = BTreeMap::new();
+    for &(run, offset, _) in bytes {
+        if run == usize::MAX {
+            continue;
+        }
+        let entry = per_run.entry(run).or_insert((offset, offset));
+        entry.0 = entry.0.min(offset);
+        entry.1 = entry.1.max(offset);
+    }
+    let mut rects = Vec::new();
+    for (run, (first, last)) in per_run {
+        let run = &snapshot.runs[run];
+        let covered: Vec<_> = run
+            .clusters
+            .iter()
+            .filter(|cluster| cluster.text.start <= last && cluster.text.end > first)
+            .collect();
+        let (Some(head), Some(tail)) = (covered.first(), covered.last()) else {
+            continue;
+        };
+        let col = run.origin.col + head.offset;
+        let right = run.origin.col + tail.offset + u32::from(tail.width);
+        rects.push(CellRect::new(
+            col,
+            run.origin.row,
+            right.saturating_sub(col),
+            1,
+        ));
+    }
+    rects
+}
+
+/// The border box of the element a fragment (`#name`) names.
+#[must_use]
+pub fn anchor_rect(snapshot: &LayoutSnapshot, fragment: &str) -> Option<CellRect> {
+    let name = fragment.strip_prefix('#').unwrap_or(fragment);
+    snapshot
+        .anchors
+        .iter()
+        .find(|anchor| anchor.name == name)
+        .map(|anchor| anchor.rect)
+}

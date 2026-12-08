@@ -1,0 +1,581 @@
+//! The Blitz backend: html5ever parsing, the Stylo cascade, and Taffy layout,
+//! measured on the terminal cell grid.
+//!
+//! * **Cell font.** Text is shaped with a synthetic font built from BMUX cell
+//!   widths ([`cellfont`]), so every grapheme measures 0, 1, or 2 cells.
+//! * **Forced metrics.** A user-agent stylesheet with `!important` forces font
+//!   size, line height, and border widths; user-agent `!important` beats page
+//!   `!important`. Every font size occupies one row, so headings and emphasis
+//!   become styling rather than glyph size.
+//! * **Snapping.** Edges round to the nearest cell (see [`walk`]).
+//! * **Threading.** Blitz documents are not `Send`; the facade hosts each page
+//!   on its own worker thread.
+
+mod cellfont;
+mod net;
+mod style;
+mod walk;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use blitz_dom::{
+    DocumentConfig, FontContext, LocalName, Namespace, NodeData, QualName, UserAgentStylesheet, ns,
+};
+use blitz_html::HtmlDocument;
+use blitz_traits::shell::{ColorScheme, Viewport as BlitzViewport};
+
+use crate::assets::AssetLoader;
+use crate::models::{
+    CellPixels, CellPoint, CellRect, ComputedStyle, Dirty, ErrorKind, HtmlError, IslandId,
+    LayoutSnapshot, NodeId, PixelSize, RasterImage, Viewport,
+};
+use crate::seams::{Dom, IslandContent, LayoutEngine, NodeKind, Page, StyleEngine};
+use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
+
+use self::net::PolicyNetProvider;
+use self::walk::facade_id;
+
+/// The user-agent stylesheet that puts layout on the cell grid.
+fn cell_stylesheet(cell: CellPixels) -> String {
+    let (width, height) = (cell.width, cell.height);
+    format!(
+        "*, *::before, *::after, *::marker {{
+  font-family: {family} !important;
+  font-size: {font}px !important;
+  line-height: {height}px !important;
+  letter-spacing: 0 !important;
+  word-spacing: 0 !important;
+  font-variant-ligatures: none !important;
+  border-top-width: {height}px !important;
+  border-bottom-width: {height}px !important;
+  border-left-width: {width}px !important;
+  border-right-width: {width}px !important;
+  outline-width: 0 !important;
+}}
+/* Tables draw one grid: cells keep their own borders without spacing, drop
+   the border shared with a previous cell or row, and the table's own border
+   is not drawn (see `walk`). */
+table {{
+  border-collapse: separate !important;
+  border-spacing: 0 !important;
+  border-style: none !important;
+}}
+td + td, td + th, th + td, th + th {{ border-left-style: none !important; }}
+tr + tr > td, tr + tr > th,
+thead + tbody > tr:first-child > td, thead + tbody > tr:first-child > th,
+tbody + tbody > tr:first-child > td, tbody + tbody > tr:first-child > th,
+thead + tfoot > tr:first-child > td, thead + tfoot > tr:first-child > th,
+tbody + tfoot > tr:first-child > td, tbody + tfoot > tr:first-child > th {{
+  border-top-style: none !important;
+}}
+body {{ margin: 0; }}
+img, svg, canvas, video {{ max-width: 100%; }}
+",
+        family = cellfont::FAMILY,
+        font = u32::from(width) * 2,
+    )
+}
+
+fn blitz_viewport(viewport: Viewport) -> BlitzViewport {
+    BlitzViewport::new(
+        u32::from(viewport.cols) * u32::from(viewport.cell_px.width),
+        u32::from(viewport.rows.max(1)) * u32::from(viewport.cell_px.height),
+        1.0,
+        ColorScheme::Light,
+    )
+}
+
+fn not_found(node: NodeId) -> HtmlError {
+    HtmlError::new(ErrorKind::NotFound, format!("no node {node}"))
+}
+
+fn qual(name: &str) -> QualName {
+    QualName::new(None, ns!(html), LocalName::from(name.to_ascii_lowercase()))
+}
+
+fn attr_name(name: &str) -> QualName {
+    QualName::new(
+        None,
+        Namespace::from(""),
+        LocalName::from(name.to_ascii_lowercase()),
+    )
+}
+
+/// A document in the Blitz backend.
+pub struct BlitzPage {
+    doc: HtmlDocument,
+    assets: AssetLoader,
+    net: Arc<PolicyNetProvider>,
+    cell: CellPixels,
+    cell_sheet: UserAgentStylesheet,
+    rects: Vec<(NodeId, CellRect)>,
+    islands: Vec<IslandId>,
+    completions: u64,
+    dirty: bool,
+}
+
+impl BlitzPage {
+    /// Parse `source`.
+    ///
+    /// # Errors
+    ///
+    /// * The cell font cannot be registered.
+    pub fn load(source: &str, assets: AssetLoader) -> Result<Self, HtmlError> {
+        let mut font_ctx = FontContext::default();
+        let registered = font_ctx
+            .collection
+            .register_fonts(cellfont::font().to_vec().into(), None);
+        if registered.is_empty() {
+            return Err(HtmlError::new(
+                ErrorKind::Load,
+                "the cell font did not register",
+            ));
+        }
+        let net = Arc::new(PolicyNetProvider::new(assets.clone()));
+        let cell = CellPixels::DEFAULT;
+        let cell_sheet = UserAgentStylesheet::parse(&cell_stylesheet(cell));
+        let config = DocumentConfig {
+            viewport: Some(blitz_viewport(Viewport::new(80, 24))),
+            base_url: Some(assets.base().to_string()),
+            ua_stylesheets: vec![UserAgentStylesheet::default_sheet(), cell_sheet.clone()],
+            net_provider: Some(Arc::clone(&net) as _),
+            font_ctx: Some(font_ctx),
+            html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        };
+        let doc = HtmlDocument::from_html(source, config);
+        Ok(Self {
+            doc,
+            assets,
+            net,
+            cell,
+            cell_sheet,
+            rects: Vec::new(),
+            islands: Vec::new(),
+            completions: 0,
+            dirty: true,
+        })
+    }
+
+    fn blitz(&self, node: NodeId) -> Option<blitz_dom::NodeId> {
+        let id = blitz_dom::NodeId::from_u64(node.0);
+        self.doc.get_node(id).map(|_| id)
+    }
+
+    fn set_cell(&mut self, cell: CellPixels) {
+        if cell == self.cell {
+            return;
+        }
+        let sheet = UserAgentStylesheet::parse(&cell_stylesheet(cell));
+        self.doc.remove_user_agent_stylesheet(&self.cell_sheet);
+        self.doc.add_user_agent_stylesheet(sheet.clone());
+        self.cell_sheet = sheet;
+        self.cell = cell;
+        self.dirty = true;
+    }
+
+    fn resolve(&mut self) {
+        self.doc.resolve(0.0);
+        self.completions = self.net.completions();
+        self.dirty = false;
+    }
+}
+
+impl Dom for BlitzPage {
+    fn document(&self) -> NodeId {
+        facade_id(self.doc.root_node().id)
+    }
+
+    fn parent(&self, node: NodeId) -> Option<NodeId> {
+        let id = self.blitz(node)?;
+        self.doc.get_node(id)?.parent.map(facade_id)
+    }
+
+    fn children(&self, node: NodeId) -> Vec<NodeId> {
+        self.blitz(node)
+            .and_then(|id| self.doc.get_node(id))
+            .map(|node| node.children.iter().copied().map(facade_id).collect())
+            .unwrap_or_default()
+    }
+
+    fn kind(&self, node: NodeId) -> Option<NodeKind> {
+        let node = self.doc.get_node(self.blitz(node)?)?;
+        Some(match node.data {
+            NodeData::Document(_) => NodeKind::Document,
+            NodeData::Element(_) => NodeKind::Element,
+            NodeData::Text(_) => NodeKind::Text,
+            NodeData::Comment { .. } => NodeKind::Comment,
+            NodeData::AnonymousBlock(_) => NodeKind::Other,
+        })
+    }
+
+    fn tag_name(&self, node: NodeId) -> Option<String> {
+        let node = self.doc.get_node(self.blitz(node)?)?;
+        node.element_data().map(|data| data.name.local.to_string())
+    }
+
+    fn attribute(&self, node: NodeId, name: &str) -> Option<String> {
+        let node = self.doc.get_node(self.blitz(node)?)?;
+        node.attr(LocalName::from(name.to_ascii_lowercase()))
+            .map(ToString::to_string)
+    }
+
+    fn attribute_names(&self, node: NodeId) -> Vec<String> {
+        self.blitz(node)
+            .and_then(|id| self.doc.get_node(id))
+            .and_then(|node| node.attrs())
+            .map(|attrs| {
+                attrs
+                    .iter()
+                    .map(|attr| attr.name.local.to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn text_content(&self, node: NodeId) -> String {
+        self.blitz(node)
+            .and_then(|id| self.doc.get_node(id))
+            .map(blitz_dom::Node::text_content)
+            .unwrap_or_default()
+    }
+
+    fn element_by_id(&self, id: &str) -> Option<NodeId> {
+        self.doc.get_element_by_id(id).map(facade_id)
+    }
+
+    fn query_selector_all(&self, selector: &str) -> Result<Vec<NodeId>, HtmlError> {
+        self.doc
+            .query_selector_all(selector)
+            .map(|ids| ids.into_iter().map(facade_id).collect())
+            .map_err(|_| {
+                HtmlError::new(
+                    ErrorKind::NotFound,
+                    format!("invalid selector {selector:?}"),
+                )
+            })
+    }
+
+    fn create_element(&mut self, tag: &str) -> NodeId {
+        facade_id(self.doc.mutate().create_element(qual(tag), Vec::new()))
+    }
+
+    fn create_text(&mut self, text: &str) -> NodeId {
+        facade_id(self.doc.mutate().create_text_node(text))
+    }
+
+    fn insert_before(
+        &mut self,
+        parent: NodeId,
+        child: NodeId,
+        before: Option<NodeId>,
+    ) -> Result<(), HtmlError> {
+        let parent_id = self.blitz(parent).ok_or_else(|| not_found(parent))?;
+        let child_id = self.blitz(child).ok_or_else(|| not_found(child))?;
+        let before_id = match before {
+            Some(before) => {
+                let id = self.blitz(before).ok_or_else(|| not_found(before))?;
+                if self.doc.get_node(id).and_then(|node| node.parent) != Some(parent_id) {
+                    return Err(HtmlError::new(
+                        ErrorKind::NotFound,
+                        format!("{before} is not a child of {parent}"),
+                    ));
+                }
+                Some(id)
+            }
+            None => None,
+        };
+        let mut mutator = self.doc.mutate();
+        if mutator.node_has_parent(child_id) {
+            mutator.remove_node(child_id);
+        }
+        match before_id {
+            Some(anchor) => mutator.insert_nodes_before(anchor, &[child_id]),
+            None => mutator.append_children(parent_id, &[child_id]),
+        }
+        drop(mutator);
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn remove(&mut self, node: NodeId) -> Result<(), HtmlError> {
+        let id = self.blitz(node).ok_or_else(|| not_found(node))?;
+        self.doc.mutate().remove_node(id);
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn set_attribute(&mut self, node: NodeId, name: &str, value: &str) -> Result<(), HtmlError> {
+        let id = self.blitz(node).ok_or_else(|| not_found(node))?;
+        if self.tag_name(node).is_none() {
+            return Err(not_found(node));
+        }
+        self.doc.mutate().set_attribute(id, attr_name(name), value);
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn remove_attribute(&mut self, node: NodeId, name: &str) -> Result<(), HtmlError> {
+        let id = self.blitz(node).ok_or_else(|| not_found(node))?;
+        if self.tag_name(node).is_none() {
+            return Err(not_found(node));
+        }
+        self.doc.mutate().clear_attribute(id, attr_name(name));
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn set_text_content(&mut self, node: NodeId, text: &str) -> Result<(), HtmlError> {
+        let id = self.blitz(node).ok_or_else(|| not_found(node))?;
+        let element = self.tag_name(node).is_some();
+        let mut mutator = self.doc.mutate();
+        if element {
+            mutator.remove_and_drop_all_children(id);
+            let text_node = mutator.create_text_node(text);
+            mutator.append_children(id, &[text_node]);
+        } else {
+            mutator.set_node_text(id, text);
+        }
+        drop(mutator);
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn release(&mut self, node: NodeId) {
+        let Some(id) = self.blitz(node) else {
+            return;
+        };
+        let detached_root = self
+            .doc
+            .get_node(id)
+            .is_some_and(|node| node.parent.is_none() && !node.flags.is_in_document());
+        if detached_root && id != self.doc.root_node().id {
+            self.doc.mutate().remove_and_drop_node(id);
+        }
+    }
+}
+
+impl StyleEngine for BlitzPage {
+    fn computed_style(&mut self, node: NodeId) -> Option<ComputedStyle> {
+        if self.dirty {
+            self.resolve();
+        }
+        let node = self.doc.get_node(self.blitz(node)?)?;
+        node.primary_styles().map(|styles| style::computed(&styles))
+    }
+
+    fn set_style_property(
+        &mut self,
+        node: NodeId,
+        property: &str,
+        value: &str,
+    ) -> Result<(), HtmlError> {
+        let id = self.blitz(node).ok_or_else(|| not_found(node))?;
+        self.doc.mutate().set_style_property(id, property, value);
+        self.dirty = true;
+        Ok(())
+    }
+}
+
+impl LayoutEngine for BlitzPage {
+    fn layout(&mut self, viewport: Viewport) -> Result<LayoutSnapshot, HtmlError> {
+        self.set_cell(viewport.cell_px);
+        self.doc.set_viewport(blitz_viewport(viewport));
+        self.resolve();
+        let cell_width = f32::from(self.cell.width);
+        let cell_height = f32::from(self.cell.height);
+        let walk =
+            walk::Walk::new(&self.doc, &self.assets, &self.net, cell_width, cell_height).run();
+        let mut snapshot = walk.snapshot;
+        snapshot.viewport = Some(viewport);
+        snapshot.title = self
+            .doc
+            .query_selector("title")
+            .ok()
+            .flatten()
+            .and_then(|id| self.doc.get_node(id))
+            .map(|node| {
+                node.text_content()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .filter(|title| !title.is_empty());
+        let extent = |rect: &CellRect| (rect.right(), rect.bottom());
+        let (cols, rows) = walk
+            .rects
+            .iter()
+            .map(|(_, rect)| extent(rect))
+            .chain(snapshot.runs.iter().map(|run| extent(&run.rect())))
+            .chain(snapshot.islands.iter().map(|island| extent(&island.rect)))
+            .fold(
+                (u32::from(viewport.cols), 0),
+                |(cols, rows), (right, bottom)| (cols.max(right), rows.max(bottom)),
+            );
+        snapshot.cols = cols;
+        snapshot.rows = rows;
+        snapshot.focusables.sort_by_key(|focusable| {
+            (
+                focusable.tab_index <= 0,
+                focusable.tab_index,
+                focusable.rect.row,
+                focusable.rect.col,
+            )
+        });
+        index_bands(&mut snapshot, DEFAULT_BAND_ROWS);
+        self.rects = walk.rects;
+        self.islands = snapshot.islands.iter().map(|island| island.id).collect();
+        Ok(snapshot)
+    }
+
+    fn node_rect(&self, node: NodeId) -> Option<CellRect> {
+        self.rects
+            .iter()
+            .find(|(id, _)| *id == node)
+            .map(|(_, rect)| *rect)
+    }
+
+    fn hit_test(&self, point: CellPoint) -> Option<NodeId> {
+        self.rects
+            .iter()
+            .rev()
+            .find(|(_, rect)| rect.contains(point))
+            .map(|(node, _)| *node)
+    }
+}
+
+impl Page for BlitzPage {
+    fn base_url(&self) -> &str {
+        self.assets.base()
+    }
+
+    fn island_content(&self, island: IslandId) -> Result<IslandContent, HtmlError> {
+        let missing = || HtmlError::new(ErrorKind::NotFound, format!("no island {island}"));
+        if !self.islands.contains(&island) {
+            return Err(missing());
+        }
+        let id = blitz_dom::NodeId::from_u64(island.0);
+        let node = self.doc.get_node(id).ok_or_else(missing)?;
+        let data = node.element_data().ok_or_else(missing)?;
+        match data.image_data() {
+            Some(blitz_dom::node::ImageData::Raster(raster)) => {
+                Ok(IslandContent::Pixels(RasterImage {
+                    size: PixelSize::new(raster.width, raster.height),
+                    rgba: raster.data.data().into(),
+                }))
+            }
+            #[cfg(feature = "resvg")]
+            Some(blitz_dom::node::ImageData::Svg(_)) => {
+                if &*data.name.local == "svg" {
+                    return Ok(IslandContent::Svg {
+                        source: node.svg_source().into(),
+                    });
+                }
+                let src = node
+                    .attr(blitz_dom::local_name!("src"))
+                    .ok_or_else(missing)?;
+                let url = self.assets.resolve_href(src);
+                if let Some(image) = self.net.decoded(&url) {
+                    return Ok(IslandContent::Pixels(image));
+                }
+                let bytes = self.net.bytes(&url).ok_or_else(missing)?;
+                Ok(IslandContent::Svg {
+                    source: String::from_utf8_lossy(&bytes).into_owned().into(),
+                })
+            }
+            _ => Err(HtmlError::new(
+                ErrorKind::Raster,
+                format!("island {island} has no content"),
+            )),
+        }
+    }
+
+    fn tick(&mut self, _now: Duration) -> Dirty {
+        self.doc.handle_messages();
+        if self.dirty || self.net.completions() != self.completions {
+            Dirty::LAYOUT
+        } else {
+            Dirty::CLEAN
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::NoAssets;
+    use crate::models::PagePolicy;
+
+    const TEXT: &str = "<body><p>ASCII words, café, naïve, e\u{301}, 中文字符测试, 日本語のテキスト, \
+        한국어, 👍🏽, 👨\u{200d}👩\u{200d}👧, 🇺🇸, ❤\u{fe0f}, ☺\u{fe0f}, 1\u{fe0f}\u{20e3}, \u{3000}, \u{ff21}\u{ff22}</p>\
+        <div style=\"display:flex\"><span>中文</span><b>bold 👍🏽</b></div>\
+        <table><tr><td>βeta</td><td>第二の値</td></tr></table></body>";
+
+    /// Every shaped cluster advances exactly its BMUX display width in cells.
+    fn mismatches(page: &BlitzPage) -> Vec<String> {
+        let width = f32::from(page.cell.width);
+        let mut found = Vec::new();
+        let mut stack = vec![page.doc.root_node().id];
+        while let Some(id) = stack.pop() {
+            let Some(node) = page.doc.get_node(id) else {
+                continue;
+            };
+            if let Some(tl) = node
+                .element_data()
+                .and_then(|data| data.inline_layout_data.as_deref())
+            {
+                for line in tl.layout.lines() {
+                    for run in line.runs() {
+                        for cluster in run.visual_clusters() {
+                            let text = &tl.text[cluster.text_range()];
+                            if text == "\n" || text == "\u{FFFC}" || cluster.is_space_or_nbsp() {
+                                continue;
+                            }
+                            let cells = cluster.advance() / width;
+                            #[allow(clippy::cast_precision_loss)]
+                            let expected = bmux_cell_geometry::display_width(text) as f32;
+                            if (cells - expected).abs() > 0.01 {
+                                found.push(format!("{text:?}: {cells} cells, BMUX {expected}"));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(children) = node.layout_children.borrow().as_ref() {
+                stack.extend(children.iter().copied());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn shaped_widths_agree_with_bmux_cell_geometry() {
+        let assets = AssetLoader::new(None, PagePolicy::default(), Arc::new(NoAssets)).unwrap();
+        let mut page = BlitzPage::load(TEXT, assets).unwrap();
+        for cols in [80, 40, 12] {
+            let snapshot = page.layout(Viewport::new(cols, 24)).unwrap();
+            assert!(snapshot.runs.len() > 10, "{}", snapshot.runs.len());
+            assert_eq!(mismatches(&page), Vec::<String>::new(), "{cols} columns");
+        }
+    }
+
+    #[test]
+    fn cell_pixel_changes_keep_the_grid() {
+        let assets = AssetLoader::new(None, PagePolicy::default(), Arc::new(NoAssets)).unwrap();
+        let mut page = BlitzPage::load(TEXT, assets).unwrap();
+        let small = page.layout(Viewport::new(40, 24)).unwrap();
+        let large = page
+            .layout(Viewport::new(40, 24).with_cell_px(CellPixels::new(10, 22)))
+            .unwrap();
+        assert_eq!(mismatches(&page), Vec::<String>::new());
+        let text = |snapshot: &LayoutSnapshot| {
+            snapshot
+                .runs
+                .iter()
+                .map(|run| (run.origin, run.text.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(text(&small), text(&large));
+    }
+}

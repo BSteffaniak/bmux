@@ -1,0 +1,75 @@
+[package]
+authors     = { workspace = true }
+categories  = ["rendering", "web-programming"]
+description = "HTML and CSS laid out on a terminal cell grid behind replaceable engine seams"
+edition     = { workspace = true }
+keywords    = ["bmux", "html", "layout", "terminal"]
+license     = { workspace = true }
+name        = "bmux_html"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[package.metadata.cargo-machete]
+# Enabled only for its `logging` feature (see the dependency's comment).
+ignored = ["icu_provider"]
+
+[dependencies]
+bmux_cell_geometry = { workspace = true }
+bmux_html_models   = { workspace = true }
+url                = { workspace = true, features = ["std"] }
+
+# blitz
+blitz-dom    = { workspace = true, optional = true }
+blitz-html   = { workspace = true, optional = true }
+blitz-traits = { workspace = true, optional = true }
+# Route ICU's data warnings (unsupported segmentation models) to `log` instead
+# of stderr, which would corrupt a terminal UI in debug builds.
+icu_provider = { workspace = true, optional = true, features = ["logging"] }
+parley       = { workspace = true, optional = true }
+stylo        = { workspace = true, optional = true }
+
+# resvg
+bmux_fonts  = { workspace = true, optional = true }
+bmux_raster = { workspace = true, optional = true, features = ["formats"] }
+resvg       = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Encodes PNG fixtures for the image island tests.
+bmux_raster = { workspace = true }
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_cell_geometry/fail-on-warnings",
+    "bmux_html_models/fail-on-warnings",
+    "bmux_raster?/fail-on-warnings",
+]
+
+# Html5ever, Stylo and Taffy through Blitz, measured in whole cells.
+blitz = [
+    "dep:blitz-dom",
+    "dep:blitz-html",
+    "dep:blitz-traits",
+    "dep:icu_provider",
+    "dep:parley",
+    "dep:stylo",
+]
+# Dictionary segmentation for scripts without spaces (Thai and similar).
+complex-scripts = ["blitz", "blitz-dom/complex-scripts"]
+# Inline SVG and images (SVG, PNG, JPEG, GIF first frame, BMP) as raster islands.
+resvg = [
+    "blitz",
+    "blitz-dom/svg",
+    "dep:bmux_fonts",
+    "dep:bmux_raster",
+    "dep:resvg",
+]
+serde = ["bmux_html_models/serde"]
+# The deterministic in-memory backend consumers test against.
+simulator = []
+
+# Never part of a simulation run.
+[package.metadata.switchy.simulation]
+reason = "Terminal page rendering for hosts; never inside a run."
+runs   = false

@@ -1,0 +1,19 @@
+[package]
+authors     = { workspace = true }
+categories  = ["rendering", "web-programming"]
+description = "Engine-neutral page, layout snapshot and policy models for bmux_html"
+edition     = { workspace = true }
+keywords    = ["bmux", "html", "layout", "models", "terminal"]
+license     = { workspace = true }
+name        = "bmux_html_models"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+serde = { workspace = true, features = ["derive", "rc"], optional = true }
+
+[features]
+default          = []
+fail-on-warnings = []
+serde            = ["dep:serde"]
