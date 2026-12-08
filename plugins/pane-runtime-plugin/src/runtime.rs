@@ -24815,7 +24815,16 @@ exit 7"#
             .start_runtime_within(session, Some(Duration::from_secs(10)))
             .unwrap();
         assert!(adapter.session_exists(session));
-        assert!(adapter.starts.lock().unwrap().is_empty());
+        // The start publishes its outcome before its entry ends (so a caller
+        // joining in between reads it), so the entry may outlast the join
+        // briefly.
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+            while !adapter.starts.lock().unwrap().is_empty() {
+                switchy_async::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the finished start's entry ends");
         let removed = adapter
             .inner
             .lock()
