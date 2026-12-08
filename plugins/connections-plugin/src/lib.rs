@@ -1,6 +1,9 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
+// `cli::client::connect` nests enough async state that laying out its future
+// needs more query depth than the default 128.
+#![recursion_limit = "256"]
 
 //! Remote access for bmux: a paired device reaches this machine's runtime
 //! over Iroh (QUIC), and `bmux connect <host>` attaches through a saved-host
