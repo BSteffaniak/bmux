@@ -73,9 +73,9 @@ enum Stream {
     Stdout(switchy_async::os::process::ChildStdout),
     Stderr(switchy_async::os::process::ChildStderr),
     #[cfg(bmux_quic_local)]
-    QuicSend(iroh::endpoint::SendStream),
+    QuicSend(switchy_p2p::iroh::IrohSendStream),
     #[cfg(bmux_quic_local)]
-    QuicRecv(iroh::endpoint::RecvStream),
+    QuicRecv(switchy_p2p::iroh::IrohRecvStream),
     /// Each delivery reads as one byte; end of stream once closed.
     Signal(NativeSignal),
     /// A connected socket: each read is one datagram, each write sends one.
@@ -138,7 +138,9 @@ impl Stream {
             Self::Stdout(pipe) => Pin::new(pipe).poll_read(cx, buf),
             Self::Stderr(pipe) => Pin::new(pipe).poll_read(cx, buf),
             #[cfg(bmux_quic_local)]
-            Self::QuicRecv(stream) => Pin::new(stream).poll_read(cx, buf),
+            Self::QuicRecv(stream) => Pin::new(stream)
+                .poll_read(cx, buf)
+                .map_err(super::quic_local::stream_error),
             #[cfg(bmux_quic_local)]
             Self::QuicSend(_) => Poll::Ready(Err(unsupported("reading"))),
             Self::Signal(signal) => match signal.poll_recv(cx) {
@@ -165,7 +167,8 @@ impl Stream {
             Self::Udp(socket) => socket.poll_send(cx, data),
             Self::UdpBound(socket) => socket.poll_write(cx, data),
             #[cfg(bmux_quic_local)]
-            Self::QuicSend(stream) => AsyncWrite::poll_write(Pin::new(stream), cx, data),
+            Self::QuicSend(stream) => AsyncWrite::poll_write(Pin::new(stream), cx, data)
+                .map_err(super::quic_local::stream_error),
             #[cfg(bmux_quic_local)]
             Self::QuicRecv(_) => Poll::Ready(Err(unsupported("writing"))),
             Self::Stdout(_) | Self::Stderr(_) | Self::Signal(_) => {
@@ -182,7 +185,9 @@ impl Stream {
             // Datagrams leave as they are written.
             Self::Udp(_) | Self::UdpBound(_) => Poll::Ready(Ok(())),
             #[cfg(bmux_quic_local)]
-            Self::QuicSend(stream) => Pin::new(stream).poll_flush(cx),
+            Self::QuicSend(stream) => Pin::new(stream)
+                .poll_flush(cx)
+                .map_err(super::quic_local::stream_error),
             #[cfg(bmux_quic_local)]
             Self::QuicRecv(_) => Poll::Ready(Err(unsupported("writing"))),
             Self::Stdout(_) | Self::Stderr(_) | Self::Signal(_) => {
@@ -198,7 +203,9 @@ impl Stream {
             Self::Stdin(pipe) => Pin::new(pipe).poll_shutdown(cx),
             Self::Udp(_) | Self::UdpBound(_) => Poll::Ready(Ok(())),
             #[cfg(bmux_quic_local)]
-            Self::QuicSend(stream) => Pin::new(stream).poll_shutdown(cx),
+            Self::QuicSend(stream) => Pin::new(stream)
+                .poll_shutdown(cx)
+                .map_err(super::quic_local::stream_error),
             #[cfg(bmux_quic_local)]
             Self::QuicRecv(_) => Poll::Ready(Err(unsupported("writing"))),
             Self::Stdout(_) | Self::Stderr(_) | Self::Signal(_) => {

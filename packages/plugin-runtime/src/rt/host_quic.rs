@@ -1,27 +1,33 @@
-//! Host side of plug-rt QUIC: Iroh endpoints, incoming connections,
-//! connections and streams owned by the host's runtime on behalf of a plugin
-//! scope (a child of `host_io`).
+//! Host side of plug-rt QUIC: `switchy_p2p` iroh endpoints, incoming
+//! connections, connections and streams owned by the host's runtime on
+//! behalf of a plugin scope (a child of `host_io`).
 //!
 //! Every operation names its objects by id and is refused for an object of
 //! another scope. Iroh runs each endpoint's tasks on the host runtime, which
-//! `open` enters. An endpoint's secret key lives only inside its Iroh
+//! `open` enters. An endpoint's secret key lives only inside its iroh
 //! endpoint, which drops it when the object is closed.
 use super::super::quic_local::{
-    bind, builder, close_reason, connect, connecting_error, incoming_addr, paths, relay_info,
-    stopped_outcome, varint, wire_addr,
+    accept, bind, check, checked_code, close_reason, connect, incoming_addr, paths, relay_info,
+    stopped_outcome, wire_addr,
 };
 use super::super::quic_wire::{IncomingAddr, QuicInfo};
 use super::{Object, OpenRequest, Opening, PlugRtHost, State, Stream, lock, settled};
 use std::io;
+use switchy_p2p::iroh::{
+    IrohConnection, IrohEndpoint, IrohIncoming, IrohRecvStream, IrohSendStream,
+};
+use switchy_p2p::{
+    Connection as _, Endpoint as _, Incoming as _, RecvStream as _, SendStream as _,
+};
 
 /// One QUIC object.
 pub(super) enum QuicObject {
-    Endpoint(iroh::Endpoint),
+    Endpoint(IrohEndpoint),
     /// Taken by the accept, refuse or ignore that consumes it.
-    Incoming(Option<Box<iroh::endpoint::Incoming>>),
-    Connection(iroh::endpoint::Connection),
+    Incoming(Option<Box<IrohIncoming>>),
+    Connection(IrohConnection),
     /// A new stream's halves, split into two objects when settled.
-    Pair(Box<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)>),
+    Pair(Box<(IrohSendStream, IrohRecvStream)>),
 }
 
 /// How an operation proceeds.
@@ -45,10 +51,10 @@ impl QuicObject {
                     .map_or(IncomingAddr::Other, |incoming| incoming_addr(incoming)),
             },
             Self::Connection(connection) => QuicInfo::Connection {
-                alpn: connection.alpn().to_vec(),
+                alpn: connection.protocol(),
                 remote_id: *connection.remote_id().as_bytes(),
-                stable_id: connection.stable_id() as u64,
-                close_reason: connection.close_reason().as_ref().map(close_reason),
+                stable_id: connection.stable_id(),
+                close_reason: connection.close_reason().map(close_reason),
                 paths: paths(connection),
             },
             Self::Pair(..) => QuicInfo::Settled {
@@ -87,7 +93,7 @@ impl PlugRtHost {
         }
     }
 
-    fn quic_endpoint(&self, scope: u64, id: u64) -> io::Result<iroh::Endpoint> {
+    fn quic_endpoint(&self, scope: u64, id: u64) -> io::Result<IrohEndpoint> {
         self.with_quic(scope, id, |object| match object {
             QuicObject::Endpoint(endpoint) => Ok(endpoint.clone()),
             _ => Err(io::Error::new(
@@ -97,7 +103,7 @@ impl PlugRtHost {
         })
     }
 
-    fn quic_connection(&self, scope: u64, id: u64) -> io::Result<iroh::endpoint::Connection> {
+    fn quic_connection(&self, scope: u64, id: u64) -> io::Result<IrohConnection> {
         self.with_quic(scope, id, |object| match object {
             QuicObject::Connection(connection) => Ok(connection.clone()),
             _ => Err(io::Error::new(
@@ -107,7 +113,7 @@ impl PlugRtHost {
         })
     }
 
-    fn quic_incoming(&self, scope: u64, id: u64) -> io::Result<iroh::endpoint::Incoming> {
+    fn quic_incoming(&self, scope: u64, id: u64) -> io::Result<IrohIncoming> {
         self.with_quic(scope, id, |object| match object {
             QuicObject::Incoming(incoming) => {
                 incoming.take().map(|incoming| *incoming).ok_or_else(|| {
@@ -152,7 +158,7 @@ impl PlugRtHost {
         Ok(match request {
             OpenRequest::QuicBind(config) => {
                 // A bad configuration fails the open, not the bind.
-                drop(builder(&config)?);
+                check(&config)?;
                 Step::Opening(Box::pin(async move {
                     bind(&config)
                         .await
@@ -174,11 +180,11 @@ impl PlugRtHost {
             OpenRequest::QuicIncomingAccept { incoming } => {
                 let incoming = self.quic_incoming(scope, incoming)?;
                 Step::Opening(Box::pin(async move {
-                    Ok(match incoming.await {
+                    Ok(match accept(incoming).await {
                         Ok(connection) => {
                             Object::Quic(Box::new(QuicObject::Connection(connection)))
                         }
-                        Err(error) => settled(&connecting_error(&error)),
+                        Err(error) => settled(&error),
                     })
                 }))
             }
@@ -207,7 +213,12 @@ impl PlugRtHost {
                 }))
             }
             OpenRequest::QuicSetAlpns { endpoint, alpns } => {
-                self.quic_endpoint(scope, endpoint)?.set_alpns(alpns);
+                let endpoint = self.quic_endpoint(scope, endpoint)?;
+                // A closed endpoint has nothing to accept: as before,
+                // replacing its ALPNs is not an error.
+                if !endpoint.is_closed() {
+                    endpoint.set_protocols(alpns)?;
+                }
                 quic(settled(&()))
             }
             OpenRequest::QuicOnline { endpoint } => {
@@ -231,7 +242,7 @@ impl PlugRtHost {
                         Ok((send, recv)) => {
                             Object::Quic(Box::new(QuicObject::Pair(Box::new((send, recv)))))
                         }
-                        Err(error) => settled(&Err::<(), _>(close_reason(&error))),
+                        Err(error) => settled(&Err::<(), _>(close_reason(error))),
                     })
                 }))
             }
@@ -242,7 +253,7 @@ impl PlugRtHost {
                         Ok((send, recv)) => {
                             Object::Quic(Box::new(QuicObject::Pair(Box::new((send, recv)))))
                         }
-                        Err(error) => settled(&Err::<(), _>(close_reason(&error))),
+                        Err(error) => settled(&Err::<(), _>(close_reason(error))),
                     })
                 }))
             }
@@ -251,7 +262,7 @@ impl PlugRtHost {
                 code,
                 reason,
             } => {
-                let code = varint(code)?;
+                let code = checked_code(code)?;
                 self.quic_connection(scope, connection)?
                     .close(code, &reason);
                 quic(settled(&()))
@@ -259,11 +270,11 @@ impl PlugRtHost {
             OpenRequest::QuicClosed { connection } => {
                 let connection = self.quic_connection(scope, connection)?;
                 Step::Opening(Box::pin(async move {
-                    Ok(settled(&close_reason(&connection.closed().await)))
+                    Ok(settled(&close_reason(connection.closed().await)))
                 }))
             }
             OpenRequest::QuicReset { stream, code } => {
-                let code = varint(code)?;
+                let code = checked_code(code)?;
                 let result = self.with_quic_stream(scope, stream, |stream| match stream {
                     Stream::QuicSend(send) => {
                         Ok(send.reset(code).map_err(|error| error.to_string()))
@@ -276,7 +287,7 @@ impl PlugRtHost {
                 quic(settled(&result))
             }
             OpenRequest::QuicStop { stream, code } => {
-                let code = varint(code)?;
+                let code = checked_code(code)?;
                 let result = self.with_quic_stream(scope, stream, |stream| match stream {
                     Stream::QuicRecv(recv) => {
                         Ok(recv.stop(code).map_err(|error| error.to_string()))

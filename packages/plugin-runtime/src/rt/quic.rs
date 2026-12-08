@@ -6,7 +6,8 @@
 //! streams that implement Tokio's runtime-agnostic [`AsyncRead`] and
 //! [`AsyncWrite`].
 //!
-//! Bundled builds with the `quic` feature drive Iroh in process. Dynamic
+//! Bundled builds with the `quic` feature drive `switchy_p2p`'s iroh backend
+//! in process. Dynamic
 //! builds hold host objects through the plug-rt table: the host binds and
 //! drives every endpoint on its runtime (Iroh's tasks never run inside the
 //! plugin), and every operation names its objects by id within the plugin's
@@ -39,6 +40,11 @@ pub use iroh_base::{EndpointAddr, EndpointId, PublicKey, RelayUrl, SecretKey, Si
 
 #[cfg(bmux_quic_local)]
 use super::quic_local;
+#[cfg(bmux_quic_local)]
+use switchy_p2p::{
+    Connection as _, Endpoint as _, Incoming as _, RecvStream as _, SendStream as _,
+    iroh::{IrohConnection, IrohEndpoint, IrohIncoming, IrohRecvStream, IrohSendStream},
+};
 
 /// What to bind.
 #[derive(Clone)]
@@ -218,7 +224,7 @@ fn connection_outcome(
 #[derive(Clone)]
 enum EndpointInner {
     #[cfg(bmux_quic_local)]
-    Local(iroh::Endpoint),
+    Local(IrohEndpoint, PublicKey),
     Remote(Arc<Remote>, PublicKey),
 }
 
@@ -272,9 +278,9 @@ impl Endpoint {
     async fn bind_local(config: &EndpointConfig) -> io::Result<EndpointInner> {
         #[cfg(bmux_quic_local)]
         {
-            quic_local::bind(&config.wire())
-                .await
-                .map(EndpointInner::Local)
+            let endpoint = quic_local::bind(&config.wire()).await?;
+            let id = quic_local::public_key(&endpoint.id())?;
+            Ok(EndpointInner::Local(endpoint, id))
         }
         #[cfg(not(bmux_quic_local))]
         {
@@ -292,7 +298,7 @@ impl Endpoint {
         match &self.inner {
             EndpointInner::Remote(remote, _) => Some(remote.object.id()),
             #[cfg(bmux_quic_local)]
-            EndpointInner::Local(_) => None,
+            EndpointInner::Local(..) => None,
         }
     }
 
@@ -301,7 +307,8 @@ impl Endpoint {
     pub fn id(&self) -> PublicKey {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            EndpointInner::Local(endpoint) => endpoint.id(),
+            #[cfg(bmux_quic_local)]
+            EndpointInner::Local(_, id) => *id,
             EndpointInner::Remote(_, id) => *id,
         }
     }
@@ -321,7 +328,10 @@ impl Endpoint {
     pub fn addr(&self) -> EndpointAddr {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            EndpointInner::Local(endpoint) => endpoint.addr(),
+            EndpointInner::Local(endpoint, id) => {
+                endpoint_addr(&quic_local::wire_addr(&endpoint.addr()))
+                    .unwrap_or_else(|_| EndpointAddr::new(*id))
+            }
             EndpointInner::Remote(remote, id) => Self::remote_info(remote)
                 .and_then(|(addr, ..)| endpoint_addr(&addr).ok())
                 .unwrap_or_else(|| EndpointAddr::new(*id)),
@@ -333,7 +343,7 @@ impl Endpoint {
     pub fn bound_sockets(&self) -> Vec<SocketAddr> {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            EndpointInner::Local(endpoint) => endpoint.bound_sockets(),
+            EndpointInner::Local(endpoint, _) => endpoint.bound_sockets(),
             EndpointInner::Remote(remote, _) => {
                 Self::remote_info(remote).map_or_else(Vec::new, |(_, bound, _)| bound)
             }
@@ -345,7 +355,7 @@ impl Endpoint {
     pub fn relay_info(&self) -> RelayInfo {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            EndpointInner::Local(endpoint) => quic_local::relay_info(endpoint),
+            EndpointInner::Local(endpoint, _) => quic_local::relay_info(endpoint),
             EndpointInner::Remote(remote, _) => {
                 Self::remote_info(remote).map_or_else(RelayInfo::default, |(.., relay)| relay)
             }
@@ -359,9 +369,13 @@ impl Endpoint {
     pub fn set_alpns(&self, alpns: Vec<Vec<u8>>) -> io::Result<()> {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            EndpointInner::Local(endpoint) => {
-                endpoint.set_alpns(alpns);
-                Ok(())
+            EndpointInner::Local(endpoint, _) => {
+                // A closed endpoint has nothing to accept: as before,
+                // replacing its ALPNs is not an error.
+                if endpoint.is_closed() {
+                    return Ok(());
+                }
+                endpoint.set_protocols(alpns)
             }
             EndpointInner::Remote(remote, _) => settle_now(
                 remote.route,
@@ -381,7 +395,7 @@ impl Endpoint {
     pub async fn accept(&self) -> io::Result<Option<Incoming>> {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            EndpointInner::Local(endpoint) => {
+            EndpointInner::Local(endpoint, _) => {
                 Ok(endpoint.accept().await.map(|incoming| Incoming {
                     remote: quic_local::incoming_addr(&incoming),
                     inner: IncomingInner::Local(Box::new(incoming)),
@@ -421,10 +435,10 @@ impl Endpoint {
     ) -> Result<Connection, ConnectError> {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            EndpointInner::Local(endpoint) => {
+            EndpointInner::Local(endpoint, _) => {
                 quic_local::connect(endpoint, &wire_addr(addr), alpn, &transport)
                     .await
-                    .map(Connection::local)
+                    .and_then(Connection::local)
             }
             EndpointInner::Remote(remote, _) => {
                 let request = OpenRequest::QuicConnect {
@@ -443,7 +457,7 @@ impl Endpoint {
     pub async fn online(&self) {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            EndpointInner::Local(endpoint) => endpoint.online().await,
+            EndpointInner::Local(endpoint, _) => endpoint.online().await,
             EndpointInner::Remote(remote, _) => {
                 let request = OpenRequest::QuicOnline {
                     endpoint: remote.object.id(),
@@ -460,7 +474,7 @@ impl Endpoint {
     pub async fn close(&self) {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            EndpointInner::Local(endpoint) => endpoint.close().await,
+            EndpointInner::Local(endpoint, _) => endpoint.close().await,
             EndpointInner::Remote(remote, _) => {
                 let request = OpenRequest::QuicEndpointClose {
                     endpoint: remote.object.id(),
@@ -475,7 +489,7 @@ impl Endpoint {
 
 enum IncomingInner {
     #[cfg(bmux_quic_local)]
-    Local(Box<iroh::endpoint::Incoming>),
+    Local(Box<IrohIncoming>),
     Remote(Remote),
 }
 
@@ -508,10 +522,9 @@ impl Incoming {
     pub async fn accept(self) -> Result<Connection, ConnectError> {
         match self.inner {
             #[cfg(bmux_quic_local)]
-            IncomingInner::Local(incoming) => (*incoming)
+            IncomingInner::Local(incoming) => quic_local::accept(*incoming)
                 .await
-                .map(Connection::local)
-                .map_err(|error| quic_local::connecting_error(&error)),
+                .and_then(Connection::local),
             IncomingInner::Remote(remote) => {
                 let request = OpenRequest::QuicIncomingAccept {
                     incoming: remote.object.id(),
@@ -555,7 +568,7 @@ impl Incoming {
 #[derive(Clone)]
 enum ConnectionInner {
     #[cfg(bmux_quic_local)]
-    Local(iroh::endpoint::Connection),
+    Local(IrohConnection),
     Remote(Arc<Remote>),
 }
 
@@ -579,13 +592,20 @@ impl fmt::Debug for Connection {
 
 impl Connection {
     #[cfg(bmux_quic_local)]
-    fn local(connection: iroh::endpoint::Connection) -> Self {
-        Self {
-            alpn: connection.alpn().into(),
-            remote_id: connection.remote_id(),
-            stable_id: connection.stable_id() as u64,
+    fn local(connection: IrohConnection) -> Result<Self, ConnectError> {
+        // The handshake proved the key, so it is always a valid one.
+        let remote_id =
+            quic_local::public_key(&connection.remote_id()).map_err(|error| ConnectError {
+                stage: ConnectStage::Handshake,
+                closed: None,
+                message: error.to_string(),
+            })?;
+        Ok(Self {
+            alpn: connection.protocol().into(),
+            remote_id,
+            stable_id: connection.stable_id(),
             inner: ConnectionInner::Local(connection),
-        }
+        })
     }
 
     fn remote(route: Route, object: RemoteObject, info: QuicInfo) -> io::Result<Self> {
@@ -628,7 +648,7 @@ impl Connection {
     pub fn close(&self, code: u32, reason: &[u8]) {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            ConnectionInner::Local(connection) => connection.close(code.into(), reason),
+            ConnectionInner::Local(connection) => connection.close(u64::from(code), reason),
             ConnectionInner::Remote(remote) => {
                 let request = OpenRequest::QuicClose {
                     connection: remote.object.id(),
@@ -645,10 +665,9 @@ impl Connection {
     pub fn close_reason(&self) -> Option<CloseReason> {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            ConnectionInner::Local(connection) => connection
-                .close_reason()
-                .as_ref()
-                .map(quic_local::close_reason),
+            ConnectionInner::Local(connection) => {
+                connection.close_reason().map(quic_local::close_reason)
+            }
             ConnectionInner::Remote(remote) => match remote.info() {
                 Ok(QuicInfo::Connection { close_reason, .. }) => close_reason,
                 // The host released it: closed with its scope.
@@ -662,7 +681,7 @@ impl Connection {
         match &self.inner {
             #[cfg(bmux_quic_local)]
             ConnectionInner::Local(connection) => {
-                quic_local::close_reason(&connection.closed().await)
+                quic_local::close_reason(connection.closed().await)
             }
             ConnectionInner::Remote(remote) => {
                 let request = OpenRequest::QuicClosed {
@@ -701,7 +720,7 @@ impl Connection {
                 .open_bi()
                 .await
                 .map(|(send, recv)| (SendStream::local(send), RecvStream::local(recv)))
-                .map_err(|error| quic_local::close_reason(&error)),
+                .map_err(quic_local::close_reason),
             ConnectionInner::Remote(remote) => {
                 let request = OpenRequest::QuicOpenBi {
                     connection: remote.object.id(),
@@ -722,7 +741,7 @@ impl Connection {
                 .accept_bi()
                 .await
                 .map(|(send, recv)| (SendStream::local(send), RecvStream::local(recv)))
-                .map_err(|error| quic_local::close_reason(&error)),
+                .map_err(quic_local::close_reason),
             ConnectionInner::Remote(remote) => {
                 let request = OpenRequest::QuicAcceptBi {
                     connection: remote.object.id(),
@@ -770,9 +789,12 @@ impl Connection {
 pub fn hand_off(send: SendStream, recv: RecvStream) -> io::Result<super::io::HandOff> {
     match (send.inner, recv.inner) {
         #[cfg(bmux_quic_local)]
-        (SendInner::Local(send), RecvInner::Local(recv)) => Ok(super::io::HandOff::Local(
-            Box::new(switchy_async::io::join(recv, send)),
-        )),
+        // Served through these halves, so its errors keep plug-rt's kinds.
+        (send @ SendInner::Local(_), recv @ RecvInner::Local(_)) => {
+            Ok(super::io::HandOff::Local(Box::new(
+                switchy_async::io::join(RecvStream { inner: recv }, SendStream { inner: send }),
+            )))
+        }
         (SendInner::Remote(send), RecvInner::Remote(recv)) => {
             Ok(super::io::HandOff::Remote(super::io::HostObjects {
                 read: recv.object,
@@ -786,7 +808,7 @@ pub fn hand_off(send: SendStream, recv: RecvStream) -> io::Result<super::io::Han
 
 enum SendInner {
     #[cfg(bmux_quic_local)]
-    Local(iroh::endpoint::SendStream),
+    Local(IrohSendStream),
     Remote(Remote),
 }
 
@@ -803,7 +825,7 @@ pub struct RecvStream {
 
 enum RecvInner {
     #[cfg(bmux_quic_local)]
-    Local(iroh::endpoint::RecvStream),
+    Local(IrohRecvStream),
     Remote(Remote),
 }
 
@@ -824,7 +846,7 @@ fn settled_unit(result: io::Result<Result<(), String>>) -> io::Result<()> {
 
 impl SendStream {
     #[cfg(bmux_quic_local)]
-    const fn local(stream: iroh::endpoint::SendStream) -> Self {
+    const fn local(stream: IrohSendStream) -> Self {
         Self {
             inner: SendInner::Local(stream),
         }
@@ -837,9 +859,7 @@ impl SendStream {
     pub fn finish(&mut self) -> io::Result<()> {
         match &mut self.inner {
             #[cfg(bmux_quic_local)]
-            SendInner::Local(stream) => stream
-                .finish()
-                .map_err(|error| io::Error::new(io::ErrorKind::NotConnected, error.to_string())),
+            SendInner::Local(stream) => stream.finish(),
             // Finishing never waits; a no-op waker serves the one poll.
             SendInner::Remote(remote) => {
                 match remote
@@ -860,9 +880,7 @@ impl SendStream {
     pub fn reset(&mut self, code: u32) -> io::Result<()> {
         match &mut self.inner {
             #[cfg(bmux_quic_local)]
-            SendInner::Local(stream) => stream
-                .reset(code.into())
-                .map_err(|error| io::Error::new(io::ErrorKind::NotConnected, error.to_string())),
+            SendInner::Local(stream) => stream.reset(u64::from(code)),
             SendInner::Remote(remote) => settled_unit(settle_now(
                 remote.route,
                 &OpenRequest::QuicReset {
@@ -900,7 +918,7 @@ impl SendStream {
 
 impl RecvStream {
     #[cfg(bmux_quic_local)]
-    const fn local(stream: iroh::endpoint::RecvStream) -> Self {
+    const fn local(stream: IrohRecvStream) -> Self {
         Self {
             inner: RecvInner::Local(stream),
         }
@@ -913,9 +931,7 @@ impl RecvStream {
     pub fn stop(&mut self, code: u32) -> io::Result<()> {
         match &mut self.inner {
             #[cfg(bmux_quic_local)]
-            RecvInner::Local(stream) => stream
-                .stop(code.into())
-                .map_err(|error| io::Error::new(io::ErrorKind::NotConnected, error.to_string())),
+            RecvInner::Local(stream) => stream.stop(u64::from(code)),
             RecvInner::Remote(remote) => settled_unit(settle_now(
                 remote.route,
                 &OpenRequest::QuicStop {
@@ -957,7 +973,9 @@ impl AsyncRead for RecvStream {
     ) -> Poll<io::Result<()>> {
         match &mut self.get_mut().inner {
             #[cfg(bmux_quic_local)]
-            RecvInner::Local(stream) => Pin::new(stream).poll_read(cx, buf),
+            RecvInner::Local(stream) => Pin::new(stream)
+                .poll_read(cx, buf)
+                .map_err(quic_local::stream_error),
             RecvInner::Remote(remote) => remote.object.poll_read(cx, buf),
         }
     }
@@ -971,21 +989,27 @@ impl AsyncWrite for SendStream {
     ) -> Poll<io::Result<usize>> {
         match &mut self.get_mut().inner {
             #[cfg(bmux_quic_local)]
-            SendInner::Local(stream) => AsyncWrite::poll_write(Pin::new(stream), cx, data),
+            SendInner::Local(stream) => {
+                AsyncWrite::poll_write(Pin::new(stream), cx, data).map_err(quic_local::stream_error)
+            }
             SendInner::Remote(remote) => remote.object.poll_write(cx, data),
         }
     }
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match &mut self.get_mut().inner {
             #[cfg(bmux_quic_local)]
-            SendInner::Local(stream) => Pin::new(stream).poll_flush(cx),
+            SendInner::Local(stream) => Pin::new(stream)
+                .poll_flush(cx)
+                .map_err(quic_local::stream_error),
             SendInner::Remote(remote) => remote.object.poll_flush(cx),
         }
     }
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match &mut self.get_mut().inner {
             #[cfg(bmux_quic_local)]
-            SendInner::Local(stream) => Pin::new(stream).poll_shutdown(cx),
+            SendInner::Local(stream) => Pin::new(stream)
+                .poll_shutdown(cx)
+                .map_err(quic_local::stream_error),
             SendInner::Remote(remote) => remote.object.poll_shutdown(cx),
         }
     }
