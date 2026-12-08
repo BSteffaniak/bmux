@@ -13,7 +13,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -1103,6 +1103,38 @@ pub struct LayoutSnapshot {
     /// Set when the snapshot stands in for a failed layout.
     pub error: Option<HtmlError>,
 }
+
+/// A laid-out document as a host shows it: its layout snapshot and the pixels of the islands
+/// it rasterized (none where the host shows no images).
+///
+/// Equality is identity: two renderings are equal when they share the same snapshot and
+/// rasters, so a host can tell an accepted rendering from a new one without comparing layouts.
+#[derive(Debug, Clone, Default)]
+pub struct Rendering {
+    /// The layout snapshot.
+    pub snapshot: Arc<LayoutSnapshot>,
+    /// Rasterized islands by island.
+    pub rasters: Arc<BTreeMap<IslandId, RasterImage>>,
+}
+
+impl Rendering {
+    /// A rendering of `snapshot` without rasters.
+    #[must_use]
+    pub fn of(snapshot: Arc<LayoutSnapshot>) -> Self {
+        Self {
+            snapshot,
+            rasters: Arc::default(),
+        }
+    }
+}
+
+impl PartialEq for Rendering {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.snapshot, &other.snapshot) && Arc::ptr_eq(&self.rasters, &other.rasters)
+    }
+}
+
+impl Eq for Rendering {}
 
 impl LayoutSnapshot {
     /// A snapshot that reports `error` and draws nothing else.
