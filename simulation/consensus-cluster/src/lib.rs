@@ -98,10 +98,9 @@ struct World {
 }
 
 fn event(world: &Shared, text: impl std::fmt::Display) {
-    let mut world = lock(world);
-    if world.diagnostics.debug {
+    if lock(world).diagnostics.debug {
         let now = switchy_async::time::Instant::now();
-        world.events.push(format!("{now:?} {text}"));
+        lock(world).events.push(format!("{now:?} {text}"));
     }
 }
 

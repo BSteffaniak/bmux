@@ -2684,7 +2684,7 @@ pub fn load_or_create_node_identity(
     if let Some(identity) = load_node_identity(caller)? {
         return Ok(identity);
     }
-    let secret_key = SecretKey::generate();
+    let secret_key = crate::ids::new_secret_key();
     let node_id = NodeId::from_secret_key(&secret_key);
     let record = StoredNodeIdentity {
         version: CLUSTER_IDENTITY_VERSION,

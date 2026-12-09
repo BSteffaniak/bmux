@@ -1,4 +1,4 @@
-//! Identifiers the cluster creates: commands, snapshots, incarnations and the like.
+//! Identifiers the cluster creates: commands, snapshots, incarnations, node keys and the like.
 //!
 //! Natively they are random (version 4) UUIDs. In a simulated run (the `simulator` feature)
 //! their random bits come from the run's seed, so a run replays with the same identifiers, and
@@ -8,7 +8,7 @@ use switchy_uuid::Uuid;
 
 /// A new identifier.
 #[must_use]
-pub(crate) fn new_uuid() -> Uuid {
+pub fn new_uuid() -> Uuid {
     #[cfg(feature = "simulator")]
     {
         let mut bytes = [0_u8; 16];
@@ -20,4 +20,23 @@ pub(crate) fn new_uuid() -> Uuid {
     }
     #[cfg(not(feature = "simulator"))]
     Uuid::new_v4()
+}
+
+/// A new node secret key.
+///
+/// Natively it is iroh's (from the operating system's cryptographic randomness). In a simulated
+/// run its bytes come from the run's seed, like the identifiers above.
+#[must_use]
+pub fn new_secret_key() -> iroh::SecretKey {
+    #[cfg(feature = "simulator")]
+    {
+        let mut bytes = [0_u8; 32];
+        switchy_simulation::stream("bmux_cluster_ids")
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .fill_bytes(&mut bytes);
+        iroh::SecretKey::from_bytes(&bytes)
+    }
+    #[cfg(not(feature = "simulator"))]
+    iroh::SecretKey::generate()
 }

@@ -24,6 +24,14 @@ forbid = [
     "core_foundation_sys",
     "security_framework_sys",
     "libsqlite3_sys",
+    "system_configuration_sys",
+    "objc2_core_foundation",
+    "objc2_security",
+    "objc2_system_configuration",
+    "SecretKey::generate",
+    "redb::Database::create",
+    "redb::Database::open",
+    "redb::backends::FileBackend",
 ]
 
 # Every crate the simulations link from a registry or git repository, as with `cargo vet`: a
@@ -40,6 +48,24 @@ name = "adler2"
 version = "^2"
 verdict = "pure"
 reason = "Adler-32."
+
+[[audit]]
+name = "aead"
+version = "=0.5.2"
+verdict = "not-run"
+reason = "Linked through aes-gcm; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "aes"
+version = "=0.8.4"
+verdict = "not-run"
+reason = "Linked through aes-gcm; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "aes-gcm"
+version = "=0.10.3"
+verdict = "not-run"
+reason = "Linked through noq-proto; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "ahash"
@@ -60,10 +86,34 @@ verdict = "pure"
 reason = "Error values (backtraces only when RUST_BACKTRACE asks)."
 
 [[audit]]
+name = "arc-swap"
+version = "=1.9.5"
+verdict = "not-run"
+reason = "Linked through iroh-dns; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "arrayvec"
+version = "=0.7.8"
+verdict = "not-run"
+reason = "Linked through blake3; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "atomic-waker"
 version = "=1.1.2"
 verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+
+[[audit]]
+name = "backon"
+version = "=1.6.0"
+verdict = "not-run"
+reason = "Linked through iroh; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "base16ct"
+version = "=1.0.0"
+verdict = "not-run"
+reason = "Linked through serdect; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "base64"
@@ -78,10 +128,22 @@ verdict = "pure"
 reason = "Base64 encoding."
 
 [[audit]]
+name = "base64ct"
+version = "=1.8.3"
+verdict = "not-run"
+reason = "Linked through pem-rfc7468, spki; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "bitflags"
 version = "^2"
 verdict = "pure"
 reason = "Flag types."
+
+[[audit]]
+name = "blake3"
+version = "=1.8.7"
+verdict = "not-run"
+reason = "Linked through iroh, iroh-relay; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "block-buffer"
@@ -114,10 +176,34 @@ verdict = "pure"
 reason = "Conditional compilation macro."
 
 [[audit]]
+name = "chacha20"
+version = "=0.10.2"
+verdict = "not-run"
+reason = "Linked through rand; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "chrono"
 version = "^0.4"
 verdict = "not-run"
 reason = "Linked through netwatch, switchy_database, switchy_time and others; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "cipher"
+version = "=0.4.4"
+verdict = "not-run"
+reason = "Linked through aes, aes-gcm, ctr; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "cmov"
+version = "=0.5.4"
+verdict = "not-run"
+reason = "Linked through ctutils; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "cobs"
+version = "=0.3.0"
+verdict = "not-run"
+reason = "Linked through postcard; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "color-backtrace"
@@ -130,6 +216,24 @@ name = "colored"
 version = "^3"
 verdict = "not-run"
 reason = "Linked through moosicbox_assert; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "const-oid"
+version = "=0.10.3"
+verdict = "not-run"
+reason = "Linked through der; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "constant_time_eq"
+version = "=0.4.2"
+verdict = "not-run"
+reason = "Linked through blake3; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "cordyceps"
+version = "=0.3.5"
+verdict = "not-run"
+reason = "Linked through futures-buffered; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "core-foundation"
@@ -150,6 +254,12 @@ verdict = "pure"
 reason = "CPU feature detection (fixed per host)."
 
 [[audit]]
+name = "cpufeatures"
+version = "=0.2.17"
+verdict = "not-run"
+reason = "Linked through aes, polyval; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "crc32fast"
 version = "^1"
 verdict = "pure"
@@ -162,16 +272,70 @@ verdict = "pure"
 reason = "Cryptography traits."
 
 [[audit]]
+name = "crypto-common"
+version = "=0.1.7"
+verdict = "not-run"
+reason = "Linked through aead, cipher, universal-hash; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "ctr"
+version = "=0.9.2"
+verdict = "not-run"
+reason = "Linked through aes-gcm; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "ctrlc"
 version = "^3"
 verdict = "restricted"
 reason = "simvar's Ctrl-C handler, installed once per process before any run: its thread waits for SIGINT and never enters a run. Forbidden in scanned crates (`ctrlc`)."
 
 [[audit]]
+name = "ctutils"
+version = "=0.4.8"
+verdict = "not-run"
+reason = "Linked through iroh; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "curve25519-dalek"
+version = "=5.0.0"
+verdict = "pure"
+reason = "Curve25519 arithmetic, run deriving node identities (ed25519 public keys) in consensus-cluster and consensus. Scanned clean by `switchy_cargo --scan-external` (2026-12-09); its CPU-feature backends compute the same results."
+
+[[audit]]
+name = "data-encoding"
+version = "=2.11.1"
+verdict = "not-run"
+reason = "Linked through data-encoding-macro, iroh, iroh-base, iroh-relay; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "data-encoding-macro"
+version = "=0.1.21"
+verdict = "not-run"
+reason = "Linked through iroh-base; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "der"
+version = "=0.8.3"
+verdict = "not-run"
+reason = "Linked through pkcs8, spki; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "deranged"
 version = "=0.5.9"
 verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+
+[[audit]]
+name = "derive_more"
+version = "=2.1.1"
+verdict = "not-run"
+reason = "Linked through iroh, iroh-base, iroh-dns, iroh-relay, n0-dns-resolver, n0-future, n0-watcher, netwatch, noq, noq-proto, portmapper; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "diatomic-waker"
+version = "=0.2.3"
+verdict = "not-run"
+reason = "Linked through futures-buffered; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "digest"
@@ -186,10 +350,34 @@ verdict = "restricted"
 reason = "macOS's Grand Central Dispatch, reached only through ctrlc's handler (a semaphore). Forbidden in scanned crates (`dispatch2`)."
 
 [[audit]]
+name = "ed25519"
+version = "=3.0.0"
+verdict = "not-run"
+reason = "Linked through ed25519-dalek; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "ed25519-dalek"
+version = "=3.0.0"
+verdict = "pure"
+reason = "Ed25519 keys and signatures, run deriving node identities in consensus-cluster and consensus; key generation takes the caller's generator. Scanned clean by `switchy_cargo --scan-external` (2026-12-09)."
+
+[[audit]]
 name = "either"
 version = "^1"
 verdict = "pure"
 reason = "A sum type."
+
+[[audit]]
+name = "embedded-io"
+version = "=0.4.0"
+verdict = "not-run"
+reason = "Linked through postcard; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "embedded-io"
+version = "=0.6.1"
+verdict = "not-run"
+reason = "Linked through postcard; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "equivalent"
@@ -228,6 +416,12 @@ verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
+name = "fixedbitset"
+version = "=0.5.9"
+verdict = "not-run"
+reason = "Linked through futures-buffered; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "flate2"
 version = "^1"
 verdict = "not-run"
@@ -264,6 +458,12 @@ verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
+name = "futures-buffered"
+version = "=0.2.14"
+verdict = "not-run"
+reason = "Linked through n0-future; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "futures-channel"
 version = "^0.3"
 verdict = "pure"
@@ -286,6 +486,12 @@ name = "futures-io"
 version = "=0.3.34"
 verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+
+[[audit]]
+name = "futures-lite"
+version = "=2.6.1"
+verdict = "not-run"
+reason = "Linked through n0-future; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "futures-sink"
@@ -318,6 +524,12 @@ verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
+name = "generic-array"
+version = "=0.14.7"
+verdict = "not-run"
+reason = "Linked through aead, crypto-common, inout; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "getrandom"
 version = "^0.2"
 verdict = "restricted"
@@ -334,6 +546,12 @@ name = "getrandom"
 version = "^0.4"
 verdict = "controlled"
 reason = "Simulation builds (`--cfg getrandom_backend=\"custom\"`, simulation/.cargo/config.toml) send every call to switchy_random's custom backend: bytes from the run's seed, and a panic outside a run."
+
+[[audit]]
+name = "ghash"
+version = "=0.5.1"
+verdict = "not-run"
+reason = "Linked through aes-gcm; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "h2"
@@ -480,6 +698,12 @@ verdict = "not-run"
 reason = "Linked through icu_normalizer, icu_properties; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "identity-hash"
+version = "=0.1.0"
+verdict = "not-run"
+reason = "Linked through noq-proto; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "idna"
 version = "=1.1.0"
 verdict = "pure"
@@ -504,16 +728,58 @@ verdict = "not-run"
 reason = "Linked through mdns-sd; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "igd-next"
+version = "=0.18.0"
+verdict = "not-run"
+reason = "Linked through portmapper; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "indexmap"
 version = "^2"
 verdict = "restricted"
 reason = "Insertion-ordered, but its default hasher is randomly seeded; HashMap-style use is forbidden in scanned crates."
 
 [[audit]]
+name = "inout"
+version = "=0.1.4"
+verdict = "not-run"
+reason = "Linked through cipher; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "ipnet"
 version = "=2.12.2"
 verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+
+[[audit]]
+name = "iroh"
+version = "=1.5.0"
+verdict = "not-run"
+reason = "Linked through bmux_cluster_plugin; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "iroh-base"
+version = "=1.5.0"
+verdict = "restricted"
+reason = "Node keys and addresses, run deriving node identities (SecretKey::from_bytes, public) in consensus-cluster and consensus. SecretKey::generate draws from rand's thread-local generator, process-wide state no run controls: forbidden in scanned crates (the cluster plugin's keys come from its ids module)."
+
+[[audit]]
+name = "iroh-dns"
+version = "=1.5.0"
+verdict = "not-run"
+reason = "Linked through iroh, iroh-relay; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "iroh-metrics"
+version = "=1.0.3"
+verdict = "not-run"
+reason = "Linked through iroh, iroh-relay, portmapper; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "iroh-relay"
+version = "=1.5.0"
+verdict = "not-run"
+reason = "Linked through iroh; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "itertools"
@@ -618,6 +884,30 @@ verdict = "restricted"
 reason = "Logging facade: records go to the process's logger and nothing comes back into a run, except the level (`log_enabled!`, `log::max_level`), process-wide state a run's logic must not branch on: forbidden in scanned crates."
 
 [[audit]]
+name = "lru"
+version = "=0.18.5"
+verdict = "not-run"
+reason = "Linked through n0-dns-resolver; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "lru"
+version = "=0.19.1"
+verdict = "not-run"
+reason = "Linked through iroh-relay; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "lru-slab"
+version = "=0.1.3"
+verdict = "not-run"
+reason = "Linked through noq-proto; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "mac-addr"
+version = "=0.3.0"
+verdict = "not-run"
+reason = "Linked through netdev; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "matchers"
 version = "=0.2.0"
 verdict = "pure"
@@ -678,10 +968,88 @@ verdict = "not-run"
 reason = "Linked through switchy_database; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "n0-dns-resolver"
+version = "=0.1.1"
+verdict = "not-run"
+reason = "Linked through iroh-dns; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "n0-error"
+version = "=1.0.3"
+verdict = "not-run"
+reason = "Linked through iroh, iroh-base, iroh-dns, iroh-metrics, iroh-relay, n0-dns-resolver, n0-watcher, netwatch, portmapper; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "n0-future"
+version = "=0.3.2"
+verdict = "not-run"
+reason = "Linked through iroh, iroh-dns, iroh-relay, n0-dns-resolver, n0-watcher, netwatch, portmapper; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "n0-watcher"
+version = "=1.0.1"
+verdict = "not-run"
+reason = "Linked through iroh, netwatch; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "netdev"
+version = "=0.47.0"
+verdict = "not-run"
+reason = "Linked through netwatch; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "netlink-packet-core"
+version = "=0.9.0"
+verdict = "not-run"
+reason = "Linked on Linux only, through netdev, netlink-packet-route, netlink-proto, netwatch (the cluster plugin's networking, which no consensus simulation starts); none of it runs in a run. Not built on macOS, where the coverage evidence (200 runs of consensus-cluster and the consensus model check's random walks, 2026-12-09) was taken; `cargo sim consensus-cluster --coverage` on Linux checks it."
+
+[[audit]]
+name = "netlink-packet-route"
+version = "=0.33.0"
+verdict = "not-run"
+reason = "Linked on Linux only, through netdev, netwatch (the cluster plugin's networking, which no consensus simulation starts); none of it runs in a run. Not built on macOS, where the coverage evidence (200 runs of consensus-cluster and the consensus model check's random walks, 2026-12-09) was taken; `cargo sim consensus-cluster --coverage` on Linux checks it."
+
+[[audit]]
+name = "netlink-proto"
+version = "=0.13.0"
+verdict = "not-run"
+reason = "Linked on Linux only, through netwatch (the cluster plugin's networking, which no consensus simulation starts); none of it runs in a run. Not built on macOS, where the coverage evidence (200 runs of consensus-cluster and the consensus model check's random walks, 2026-12-09) was taken; `cargo sim consensus-cluster --coverage` on Linux checks it."
+
+[[audit]]
+name = "netlink-sys"
+version = "=0.9.0"
+verdict = "not-run"
+reason = "Linked on Linux only, through netdev, netlink-proto, netwatch (the cluster plugin's networking, which no consensus simulation starts); none of it runs in a run. Not built on macOS, where the coverage evidence (200 runs of consensus-cluster and the consensus model check's random walks, 2026-12-09) was taken; `cargo sim consensus-cluster --coverage` on Linux checks it."
+
+[[audit]]
+name = "netwatch"
+version = "=0.20.2"
+verdict = "not-run"
+reason = "Linked through iroh, portmapper; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "nix"
 version = "^0.32"
 verdict = "restricted"
 reason = "System calls, reached only through ctrlc's handler (signals, a pipe). Forbidden in scanned crates (`nix`); native backends name it in their native-only files."
+
+[[audit]]
+name = "noq"
+version = "=1.5.0"
+verdict = "not-run"
+reason = "Linked through iroh, iroh-relay; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "noq-proto"
+version = "=1.5.0"
+verdict = "not-run"
+reason = "Linked through iroh, iroh-relay, noq; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "noq-udp"
+version = "=1.5.0"
+verdict = "not-run"
+reason = "Linked through iroh, netwatch, noq; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "nu-ansi-term"
@@ -702,10 +1070,22 @@ verdict = "pure"
 reason = "Numeric traits."
 
 [[audit]]
+name = "num_enum"
+version = "=0.7.6"
+verdict = "not-run"
+reason = "Linked through iroh-relay, portmapper; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "objc2"
 version = "^0.6"
 verdict = "not-run"
 reason = "Linked through block2, dispatch2, objc2-core-foundation and others; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "objc2-core-foundation"
+version = "=0.3.2"
+verdict = "restricted"
+reason = "Bindings to macOS's Core Foundation (coverage cannot see calls into them), reached only through netdev and netwatch (the cluster plugin's networking), which never run. Forbidden in scanned crates (`objc2_core_foundation`)."
 
 [[audit]]
 name = "objc2-encode"
@@ -714,10 +1094,28 @@ verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
+name = "objc2-security"
+version = "=0.3.2"
+verdict = "restricted"
+reason = "Bindings to macOS's Security framework (coverage cannot see calls into them), reached only through objc2-system-configuration, which never runs. Forbidden in scanned crates (`objc2_security`)."
+
+[[audit]]
+name = "objc2-system-configuration"
+version = "=0.3.2"
+verdict = "restricted"
+reason = "Bindings to macOS's System Configuration framework (coverage cannot see calls into them), reached only through netdev and netwatch (the cluster plugin's networking), which never run. Forbidden in scanned crates (`objc2_system_configuration`)."
+
+[[audit]]
 name = "once_cell"
 version = "^1"
 verdict = "not-run"
 reason = "Linked through ahash, dlopen2, netdev and others; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "opaque-debug"
+version = "=0.3.1"
+verdict = "not-run"
+reason = "Linked through ghash, polyval; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "openssl-probe"
@@ -756,6 +1154,24 @@ verdict = "not-run"
 reason = "Linked through opentelemetry-otlp, opentelemetry-proto, switchy_telemetry; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "papaya"
+version = "=0.2.5"
+verdict = "not-run"
+reason = "Linked through iroh; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "parking"
+version = "=2.2.1"
+verdict = "not-run"
+reason = "Linked through futures-lite; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "pem-rfc7468"
+version = "=1.0.0"
+verdict = "not-run"
+reason = "Linked through der; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "percent-encoding"
 version = "^2"
 verdict = "pure"
@@ -780,10 +1196,46 @@ verdict = "pure"
 reason = "Pin helpers."
 
 [[audit]]
+name = "pkcs8"
+version = "=0.11.0"
+verdict = "not-run"
+reason = "Linked through ed25519; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "plist"
+version = "=1.10.4"
+verdict = "not-run"
+reason = "Linked through netdev; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "png"
 version = "=0.18.1"
 verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+
+[[audit]]
+name = "polyval"
+version = "=0.6.2"
+verdict = "not-run"
+reason = "Linked through ghash; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "portable-atomic"
+version = "=1.15.0"
+verdict = "not-run"
+reason = "Linked through iroh, iroh-dns, iroh-metrics; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "portmapper"
+version = "=0.20.2"
+verdict = "not-run"
+reason = "Linked through iroh; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "postcard"
+version = "=1.2.0"
+verdict = "not-run"
+reason = "Linked through iroh-relay; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "potential_utf"
@@ -816,10 +1268,22 @@ verdict = "not-run"
 reason = "Linked through tonic-types; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "quick-xml"
+version = "=0.42.0"
+verdict = "not-run"
+reason = "Linked through plist; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "rand"
 version = "^0.9"
 verdict = "restricted"
 reason = "rand:: is forbidden by the shared rules; randomness comes from switchy_random."
+
+[[audit]]
+name = "rand"
+version = "=0.10.4"
+verdict = "not-run"
+reason = "Linked through igd-next, iroh, iroh-base, iroh-dns, iroh-relay, n0-dns-resolver, noq-proto, portmapper, tokio-websockets; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "rand_chacha"
@@ -838,6 +1302,18 @@ name = "rand_core"
 version = "^0.9"
 verdict = "restricted"
 reason = "Reached only through rand, which the shared rules forbid."
+
+[[audit]]
+name = "rand_pcg"
+version = "=0.10.3"
+verdict = "not-run"
+reason = "Linked through noq-proto; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "redb"
+version = "=4.1.0"
+verdict = "restricted"
+reason = "The owned consensus store: runs in consensus-cluster, on the cluster plugin's own StorageBackend over switchy_fs. Its file backend (Database::create and ::open, backends::FileBackend: std::fs, pread/pwrite) is forbidden in scanned crates; the plugin opens databases only with Builder::create_with_backend (the builder's path-taking create and open are method calls the scan cannot tell from switchy_fs's, and are not used). Its std locks and condition variable are taken only by the one storage worker using each database, which never waits on them. Its RandomState maps are internal lookups; iterating them orders per-table root updates in a commit, which left no observation different in process-verified runs (SIMULATOR_VERIFY_DETERMINISM=process). Scanned by `switchy_cargo --scan-external` (2026-12-09)."
 
 [[audit]]
 name = "regex"
@@ -894,6 +1370,12 @@ verdict = "not-run"
 reason = "Linked through switchy_database; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "rustc-hash"
+version = "=2.1.3"
+verdict = "not-run"
+reason = "Linked through iroh, n0-dns-resolver, noq, noq-proto; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "rustix"
 version = "^1"
 verdict = "restricted"
@@ -930,6 +1412,12 @@ verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
+name = "ryu"
+version = "=1.0.23"
+verdict = "not-run"
+reason = "Linked through iroh-metrics; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "scoped-tls"
 version = "^1"
 verdict = "restricted"
@@ -954,6 +1442,12 @@ verdict = "restricted"
 reason = "FFI declarations for macOS's Security framework (coverage cannot see calls into them), reached only through security-framework and rustls-platform-verifier, which never run. Forbidden in scanned crates (`security_framework_sys`)."
 
 [[audit]]
+name = "seize"
+version = "=0.5.1"
+verdict = "not-run"
+reason = "Linked through papaya; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "serde"
 version = "^1"
 verdict = "pure"
@@ -964,6 +1458,12 @@ name = "serde-querystring"
 version = "=0.3.0"
 verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+
+[[audit]]
+name = "serde_bytes"
+version = "=0.11.19"
+verdict = "not-run"
+reason = "Linked through iroh-relay; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "serde_core"
@@ -982,6 +1482,18 @@ name = "serde_spanned"
 version = "^1"
 verdict = "pure"
 reason = "Span-carrying values for serde."
+
+[[audit]]
+name = "serdect"
+version = "=0.4.3"
+verdict = "not-run"
+reason = "Linked through ed25519; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "sha1_smol"
+version = "=1.0.1"
+verdict = "not-run"
+reason = "Linked through tokio-websockets; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "sha2"
@@ -1008,10 +1520,28 @@ verdict = "not-run"
 reason = "Linked through tokio; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "signature"
+version = "=3.0.0"
+verdict = "not-run"
+reason = "Linked through ed25519, ed25519-dalek; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "simd-adler32"
 version = "^0.3"
 verdict = "pure"
 reason = "Adler-32."
+
+[[audit]]
+name = "simdutf8"
+version = "=0.1.5"
+verdict = "not-run"
+reason = "Linked through tokio-websockets; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "simple-dns"
+version = "=0.13.1"
+verdict = "not-run"
+reason = "Linked through iroh-dns, n0-dns-resolver; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "simvar"
@@ -1050,6 +1580,12 @@ verdict = "not-run"
 reason = "Linked through futures-util, h2, noq-proto and others; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "slotmap"
+version = "=1.1.1"
+verdict = "not-run"
+reason = "Linked through n0-watcher; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "smallvec"
 version = "^1"
 verdict = "pure"
@@ -1068,10 +1604,28 @@ verdict = "not-run"
 reason = "Linked through hyper-util, ipconfig, mdns-sd and others; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "sorted-index-buffer"
+version = "=0.2.1"
+verdict = "not-run"
+reason = "Linked through noq-proto; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "spin"
 version = "^0.9"
 verdict = "not-run"
 reason = "Linked through flume; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "spin"
+version = "=0.10.1"
+verdict = "not-run"
+reason = "Linked through futures-buffered; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "spki"
+version = "=0.8.1"
+verdict = "not-run"
+reason = "Linked through pkcs8; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "ssdp-client"
@@ -1248,6 +1802,18 @@ verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
+name = "system-configuration"
+version = "=0.8.0"
+verdict = "not-run"
+reason = "Linked through n0-dns-resolver; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "system-configuration-sys"
+version = "=0.6.0"
+verdict = "restricted"
+reason = "FFI declarations for macOS's System Configuration framework (coverage cannot see calls into them), reached only through system-configuration (n0-dns-resolver, the cluster plugin's networking), which never runs. Forbidden in scanned crates (`system_configuration_sys`)."
+
+[[audit]]
 name = "termcolor"
 version = "^1"
 verdict = "not-run"
@@ -1284,6 +1850,12 @@ verdict = "not-run"
 reason = "Linked through icu_locale_core; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "tinyvec"
+version = "=1.13.3"
+verdict = "not-run"
+reason = "Linked through noq-proto; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "tokio"
 version = "^1"
 verdict = "restricted"
@@ -1306,6 +1878,12 @@ name = "tokio-util"
 version = "^0.7"
 verdict = "not-run"
 reason = "Linked through h2, iroh, iroh-relay and others; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "tokio-websockets"
+version = "=0.13.3"
+verdict = "not-run"
+reason = "Linked through iroh-relay; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "toml"
@@ -1422,6 +2000,12 @@ verdict = "pure"
 reason = "Type-level numbers."
 
 [[audit]]
+name = "universal-hash"
+version = "=0.5.1"
+verdict = "not-run"
+reason = "Linked through polyval; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "untrusted"
 version = "=0.9.0"
 verdict = "pure"
@@ -1464,6 +2048,12 @@ verdict = "not-run"
 reason = "Linked through hyper; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "webpki-roots"
+version = "=1.0.12"
+verdict = "not-run"
+reason = "Linked through iroh-relay, n0-dns-resolver; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
 name = "winnow"
 version = "^1"
 verdict = "pure"
@@ -1480,6 +2070,18 @@ name = "xml"
 version = "^1"
 verdict = "not-run"
 reason = "Linked through switchy_upnp; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "xml-rs"
+version = "=0.8.29"
+verdict = "not-run"
+reason = "Linked through igd-next, xmltree; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "xmltree"
+version = "=0.10.3"
+verdict = "not-run"
+reason = "Linked through igd-next; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
 name = "yoke"

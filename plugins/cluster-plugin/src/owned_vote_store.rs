@@ -16,6 +16,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::path::PathBuf;
 use switchy_fs::sync::{File, OpenOptions};
+use switchy_thread::sync::atomic::{AtomicU8, Ordering};
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("owned_authority");
 const EMPTY_POSITIONS: [&str; 5] = [
@@ -40,8 +42,8 @@ const HEADER_MAGIC: &[u8; 8] = b"BMOWNDB1";
 /// Offsets exposed to redb never include the header.
 #[derive(Debug)]
 struct OwnedBackend {
-    file: switchy_thread::sync::Mutex<File>,
-    status: switchy_thread::sync::Arc<switchy_thread::sync::atomic::AtomicU8>,
+    file: Mutex<File>,
+    status: Arc<AtomicU8>,
 }
 
 impl OwnedBackend {
@@ -51,8 +53,8 @@ impl OwnedBackend {
         file.write_all(&header)?;
         file.sync_all()?;
         Ok(Self {
-            file: switchy_thread::sync::Mutex::new(file),
-            status: switchy_thread::sync::Arc::new(switchy_thread::sync::atomic::AtomicU8::new(0)),
+            file: Mutex::new(file),
+            status: Arc::new(AtomicU8::new(0)),
         })
     }
 
@@ -70,28 +72,22 @@ impl OwnedBackend {
             return Err(invalid("incomplete owned database"));
         }
         Ok(Self {
-            file: switchy_thread::sync::Mutex::new(file),
-            status: switchy_thread::sync::Arc::new(switchy_thread::sync::atomic::AtomicU8::new(0)),
+            file: Mutex::new(file),
+            status: Arc::new(AtomicU8::new(0)),
         })
     }
 
     fn operate<T>(&self, operation: impl FnOnce(&mut File) -> io::Result<T>) -> io::Result<T> {
         let mut file = self.file.lock().map_err(|_| {
-            self.status
-                .store(2, switchy_thread::sync::atomic::Ordering::SeqCst);
+            self.status.store(2, Ordering::SeqCst);
             io::Error::other("owned backend poisoned")
         })?;
-        if self
-            .status
-            .load(switchy_thread::sync::atomic::Ordering::SeqCst)
-            != 0
-        {
+        if self.status.load(Ordering::SeqCst) != 0 {
             return Err(io::Error::other("owned backend stopped"));
         }
         let result = operation(&mut file);
         if result.is_err() {
-            self.status
-                .store(2, switchy_thread::sync::atomic::Ordering::SeqCst);
+            self.status.store(2, Ordering::SeqCst);
         }
         // Publish failure before another operation can acquire this mutex.
         drop(file);
@@ -115,17 +111,15 @@ const APPLICATION_ENTRY_BUDGET: usize = 1024 * 1024;
 /// Each owner (a plugin instance, a simulated run) holds its own, so independent
 /// owners never contend through process-wide state.
 #[derive(Debug, Clone, Default)]
-pub struct PreflightAdmission(switchy_thread::sync::Arc<switchy_thread::sync::Mutex<()>>);
+pub struct PreflightAdmission(Arc<Mutex<()>>);
 
 impl PreflightAdmission {
-    fn admit(&self) -> io::Result<switchy_thread::sync::MutexGuard<'_, ()>> {
+    fn admit(&self) -> io::Result<MutexGuard<'_, ()>> {
         self.0.try_lock().map_err(|error| match error {
-            switchy_thread::sync::TryLockError::WouldBlock => {
+            TryLockError::WouldBlock => {
                 io::Error::new(io::ErrorKind::WouldBlock, "owned preflight busy")
             }
-            switchy_thread::sync::TryLockError::Poisoned(_) => {
-                io::Error::other("owned preflight stopped after panic")
-            }
+            TryLockError::Poisoned(_) => io::Error::other("owned preflight stopped after panic"),
         })
     }
 }
@@ -137,7 +131,7 @@ static TEST_PREFLIGHT: std::sync::LazyLock<PreflightAdmission> =
     std::sync::LazyLock::new(PreflightAdmission::default);
 
 #[cfg(test)]
-fn admit_preflight() -> io::Result<switchy_thread::sync::MutexGuard<'static, ()>> {
+fn admit_preflight() -> io::Result<MutexGuard<'static, ()>> {
     TEST_PREFLIGHT.admit()
 }
 
@@ -173,7 +167,7 @@ fn preflight_payload(
         .map_err(io::Error::other)?;
     let validation = read_vote(&database, cluster);
     drop(database);
-    if status.load(switchy_thread::sync::atomic::Ordering::SeqCst) != 1 {
+    if status.load(Ordering::SeqCst) != 1 {
         return Err(io::Error::other("owned preflight cleanup failed"));
     }
     drop(admission);
@@ -789,8 +783,7 @@ impl StorageBackend for OwnedBackend {
     fn close(&self) -> io::Result<()> {
         self.operate(|file| {
             file.sync_all()?;
-            self.status
-                .store(1, switchy_thread::sync::atomic::Ordering::SeqCst);
+            self.status.store(1, Ordering::SeqCst);
             Ok(())
         })
     }
@@ -822,7 +815,7 @@ fn payload_offset(offset: u64) -> io::Result<u64> {
 #[derive(Debug)]
 pub struct OwnedVoteStore {
     database: Database,
-    status: switchy_thread::sync::Arc<switchy_thread::sync::atomic::AtomicU8>,
+    status: Arc<AtomicU8>,
     state: HardState,
     failed: bool,
 }
@@ -1226,7 +1219,7 @@ impl OwnedVoteStore {
             ..
         } = self;
         drop(database);
-        if failed || status.load(switchy_thread::sync::atomic::Ordering::SeqCst) != 1 {
+        if failed || status.load(Ordering::SeqCst) != 1 {
             return Err(io::Error::other(
                 "owned database cleanup failed or incomplete",
             ));
@@ -1250,12 +1243,7 @@ impl OwnedVoteStore {
         &mut self,
         candidate: &[u8; INSTALL_RECEIPT_BYTES],
     ) -> io::Result<Option<bool>> {
-        if self.failed
-            || self
-                .status
-                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
-                != 0
-        {
+        if self.failed || self.status.load(Ordering::SeqCst) != 0 {
             return Err(io::Error::other("owned authority stopped"));
         }
         self.failed = true;
@@ -1290,12 +1278,7 @@ impl OwnedVoteStore {
         bytes: &[u8],
         receipt: Option<&[u8; INSTALL_RECEIPT_BYTES]>,
     ) -> io::Result<()> {
-        if self.failed
-            || self
-                .status
-                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
-                != 0
-        {
+        if self.failed || self.status.load(Ordering::SeqCst) != 0 {
             return Err(io::Error::other("owned authority stopped"));
         }
         if self.state != expected {
@@ -1634,12 +1617,7 @@ impl OwnedVoteStore {
     }
 
     fn compact_snapshot(&mut self) -> io::Result<()> {
-        if self.failed
-            || self
-                .status
-                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
-                != 0
-        {
+        if self.failed || self.status.load(Ordering::SeqCst) != 0 {
             return Err(io::Error::other("owned authority stopped"));
         }
         self.failed = true;
@@ -1686,12 +1664,7 @@ impl OwnedVoteStore {
     }
 
     fn publish_snapshot(&mut self) -> io::Result<Vec<u8>> {
-        if self.failed
-            || self
-                .status
-                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
-                != 0
-        {
+        if self.failed || self.status.load(Ordering::SeqCst) != 0 {
             return Err(io::Error::other("owned authority stopped"));
         }
         self.failed = true;
@@ -1741,12 +1714,7 @@ impl OwnedVoteStore {
     // One dispatcher and one transaction serve both legacy and tagged callers.
     #[allow(clippy::too_many_lines)]
     fn apply_committed_batch(&mut self) -> io::Result<AppliedBatch> {
-        if self.failed
-            || self
-                .status
-                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
-                != 0
-        {
+        if self.failed || self.status.load(Ordering::SeqCst) != 0 {
             return Err(io::Error::other("owned authority stopped"));
         }
         self.failed = true;
@@ -1858,12 +1826,7 @@ impl OwnedVoteStore {
     }
 
     fn published_snapshot(&mut self) -> io::Result<Option<Vec<u8>>> {
-        if self.failed
-            || self
-                .status
-                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
-                != 0
-        {
+        if self.failed || self.status.load(Ordering::SeqCst) != 0 {
             return Err(io::Error::other("owned authority stopped"));
         }
         self.failed = true;
@@ -1878,12 +1841,7 @@ impl OwnedVoteStore {
     }
 
     fn read_control_state(&mut self) -> io::Result<crate::control_state::ControlState> {
-        if self.failed
-            || self
-                .status
-                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
-                != 0
-        {
+        if self.failed || self.status.load(Ordering::SeqCst) != 0 {
             return Err(io::Error::other("owned authority stopped"));
         }
         self.failed = true;
@@ -1907,12 +1865,7 @@ impl OwnedVoteStore {
         crate::control_state::ControlState,
         Option<crate::consensus_model::StoredMembership>,
     )> {
-        if self.failed
-            || self
-                .status
-                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
-                != 0
-        {
+        if self.failed || self.status.load(Ordering::SeqCst) != 0 {
             return Err(io::Error::other("owned authority stopped"));
         }
         self.failed = true;
@@ -1956,12 +1909,7 @@ impl OwnedVoteStore {
         request: &AppendRequest,
         limits: (usize, usize),
     ) -> io::Result<AppendDecision> {
-        if self.failed
-            || self
-                .status
-                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
-                != 0
-        {
+        if self.failed || self.status.load(Ordering::SeqCst) != 0 {
             return Err(io::Error::other("owned authority stopped"));
         }
         validate_append_admission(request, limits)?;
@@ -2065,12 +2013,7 @@ impl OwnedVoteStore {
     /// # Errors
     /// Read or decode failure is an explicit recovery error, never empty state.
     pub fn recovered(&mut self) -> io::Result<crate::consensus_engine::Recovered> {
-        if self.failed
-            || self
-                .status
-                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
-                != 0
-        {
+        if self.failed || self.status.load(Ordering::SeqCst) != 0 {
             return Err(io::Error::other("owned authority stopped"));
         }
         let tx = self.database.begin_read().map_err(io::Error::other)?;
@@ -2118,12 +2061,7 @@ impl OwnedVoteStore {
     /// # Errors
     /// Any failure permanently stops the handle; the engine must stop too.
     pub fn write(&mut self, write: &crate::consensus_engine::Write) -> io::Result<()> {
-        if self.failed
-            || self
-                .status
-                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
-                != 0
-        {
+        if self.failed || self.status.load(Ordering::SeqCst) != 0 {
             return Err(io::Error::other("owned authority stopped"));
         }
         if let Some(state) = write.hard_state
@@ -2199,12 +2137,7 @@ impl OwnedVoteStore {
     /// # Errors
     /// Rejects regression; transaction failures permanently stop the handle.
     pub fn persist(&mut self, state: HardState) -> io::Result<()> {
-        if self.failed
-            || self
-                .status
-                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
-                == 2
-        {
+        if self.failed || self.status.load(Ordering::SeqCst) == 2 {
             return Err(io::Error::other("owned vote store stopped"));
         }
         if state.term < self.state.term
@@ -2610,9 +2543,7 @@ mod tests {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("vote.redb");
         let store = OwnedVoteStore::create(&path, "cluster-a").unwrap();
-        store
-            .status
-            .store(2, switchy_thread::sync::atomic::Ordering::SeqCst);
+        store.status.store(2, Ordering::SeqCst);
         assert!(store.close().is_err());
         OwnedVoteStore::open(&path, "cluster-a")
             .unwrap()
@@ -4216,9 +4147,7 @@ mod tests {
         );
     }
 
-    type Staged = switchy_thread::sync::Arc<
-        switchy_thread::sync::Mutex<(Vec<u8>, Vec<(NodeId, LogIdentity)>)>,
-    >;
+    type Staged = Arc<Mutex<(Vec<u8>, Vec<(NodeId, LogIdentity)>)>>;
 
     fn staged_storage(store: OwnedVoteStore, staged: &Staged) -> OwnedStorage {
         let staged = staged.clone();
