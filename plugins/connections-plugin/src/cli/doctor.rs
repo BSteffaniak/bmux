@@ -301,13 +301,11 @@ async fn diagnose(
 }
 
 /// How long the link step waits for routes through every home to join.
-#[cfg(not(bmux_plugin_dylib))]
 const LINK_SETTLE: Duration = Duration::from_secs(5);
 
 /// The link step: this device's link to the host, once its routes settled.
 /// A failure here is reported but does not end the diagnosis (the plain
 /// steps decide it).
-#[cfg(not(bmux_plugin_dylib))]
 async fn link_step(resolved: &Resolved, timeout: Duration, report: &mut Report) {
     if !resolved.transport.links {
         return;
@@ -353,10 +351,6 @@ async fn link_step(resolved: &Resolved, timeout: Duration, report: &mut Report) 
         report.links = serde_json::to_value(dialer.report()).ok();
     }
 }
-
-/// Dynamic plugin builds have no links.
-#[cfg(bmux_plugin_dylib)]
-async fn link_step(_resolved: &Resolved, _timeout: Duration, _report: &mut Report) {}
 
 /// The steps over `endpoint`: relay, handshake, then the calls.
 async fn connect_and_call(

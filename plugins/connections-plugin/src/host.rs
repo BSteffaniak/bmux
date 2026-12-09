@@ -207,10 +207,9 @@ impl Host {
         }
     }
 
-    /// Whether hosting serves links (on unless `remote.links = false`; never
-    /// in a dynamic plugin build, which has none).
+    /// Whether hosting serves links (on unless `remote.links = false`).
     const fn links(&self) -> bool {
-        self.settings.links && cfg!(not(bmux_plugin_dylib))
+        self.settings.links
     }
 
     /// The endpoints to host on, by home name, the primary first. Without

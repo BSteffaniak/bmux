@@ -495,8 +495,7 @@ fn auto_hosts_with_links_hint_the_standby_relay() {
         .unwrap();
         host.configured_relay()
     };
-    let expected = cfg!(not(bmux_plugin_dylib))
-        .then(|| bmux_remote_transport::relay::BMUX_RELAYS[0].to_owned());
+    let expected = Some(bmux_remote_transport::relay::BMUX_RELAYS[0].to_owned());
     assert_eq!(configured(true), expected);
     assert_eq!(configured(false), None);
 }

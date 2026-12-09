@@ -1,13 +1,16 @@
 //! The connections plugin hosting remote access in both packaging modes, by
 //! `TestHost`, over its real IO path: the owner enables hosting and opens a
 //! pairing session through the generated services; a device in this test
-//! pairs over QUIC (`bmux/pair/1`), then opens a session stream
-//! (`bmux/session/2`) that reaches the host's server ingress acting as the
-//! paired principal, and revoking the device ends it.
+//! pairs over QUIC (`bmux/pair/1`), then opens a session stream over a link
+//! (`switchy-link/1:bmux/session/2`, never the plain `bmux/session/2`
+//! fallback) that reaches the host's server ingress acting as the paired
+//! principal, and revoking the device ends it.
 //!
 //! Bundled, the plugin drives Iroh in process; as a dylib its endpoints are
-//! host objects behind plug-rt and its session streams reach the server
-//! through the host's stream admission service.
+//! host objects behind plug-rt, its links run on the executor plug-rt
+//! installs into the library (`switchy_async`'s injected backend over the
+//! host table), and its session streams reach the server through the host's
+//! stream admission service.
 
 // `contract()` drives pairing, a session stream and revocation in one async
 // body; laying out its future nests deeper than the default limit of 128.
@@ -189,8 +192,7 @@ async fn contract(mode: Mode) -> author::Result<()> {
         &ClientTransport {
             relay: RelayPolicy::Disabled,
             bind_addr: Some("127.0.0.1:0".parse().expect("address")),
-            // A bundled host serves links; a dynamic one refuses their
-            // ALPN, and the stream goes over the plain one.
+            // Both packagings serve links: the stream must go over one.
             links: true,
         },
     );
@@ -243,6 +245,16 @@ async fn contract(mode: Mode) -> author::Result<()> {
     .map(|(stream, path)| (ErasedIpcStream::new(Box::new(stream)), path))
     .map_err(|error| failed(mode, format!("{error:#}")))?;
     assert_eq!(path, "direct", "{mode:?}");
+    // Over a link, not the plain ALPN a linkless host gets.
+    let dialer = host_scope(manager.dialer())
+        .await
+        .map_err(|error| failed(mode, format!("{error:#}")))?;
+    let host_link = dialer
+        .existing(&route)
+        .await
+        .ok_or_else(|| failed(mode, "the session stream did not go over a link"))?;
+    assert!(!host_link.is_closed(), "{mode:?}: the link is up");
+    assert_eq!(dialer.live_links().await, 1, "{mode:?}");
     let ping = bmux_ipc::Envelope::new(7, bmux_ipc::EnvelopeKind::Request, b"ping".to_vec());
     stream
         .send_envelope(&ping)

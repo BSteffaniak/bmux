@@ -7,10 +7,8 @@
 //! Accepting connections (the host's listener) belongs to whoever serves them.
 pub mod delegation;
 pub mod forward;
-#[cfg(not(bmux_plugin_dylib))]
 pub mod links;
 pub mod manager;
-#[cfg(not(bmux_plugin_dylib))]
 pub mod resume;
 pub mod share;
 pub mod tunnel;

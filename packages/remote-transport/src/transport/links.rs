@@ -28,8 +28,10 @@
 //!   and its score, switches and why, throttling, counters), and each link's
 //!   own [`Link::report`]; they serialize as they are.
 //!
-//! Links spawn and sleep through `switchy_async` directly, so this module
-//! exists only outside dynamic plugin builds (see this crate's manifest).
+//! Links spawn and sleep through `switchy_async` directly: on the host's
+//! runtime in a host or bundled build, and on the executor plug-rt installs
+//! (`switchy_async::injected`, over the host's runtime) in a dynamic plugin
+//! build, so both packagings link the same way.
 use super::delegation;
 use super::manager::HostRoute;
 use super::resume::{self, Acceptor, Carrier, OpenFuture, Opener};

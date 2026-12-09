@@ -8,7 +8,7 @@
 //! forward targets: its streams go to the resolver's targets, not to the
 //! server (see [`bmux_remote_transport::transport::forward`]).
 //!
-//! With links (outside dynamic plugin builds), the host listens on one
+//! With links, the host listens on one
 //! endpoint per home of its relay policy, all with the host key, and every
 //! endpoint also accepts the link ALPN
 //! ([`bmux_remote_transport::transport::links::alpn`]). Each link channel is
@@ -31,7 +31,6 @@ use bmux_plugin::stream_admission::{
 };
 use bmux_plugin_sdk::rt::{self, quic};
 use bmux_remote_transport::transport::forward;
-#[cfg(not(bmux_plugin_dylib))]
 use bmux_remote_transport::transport::links;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -127,7 +126,6 @@ enum Carried {
     Connection(quic::Connection),
     /// A link, over any of the host's endpoints, with the host's links (for
     /// the connection under its current route).
-    #[cfg(not(bmux_plugin_dylib))]
     Link(links::Link, Arc<links::LinkHost>),
 }
 
@@ -135,7 +133,6 @@ impl Carried {
     fn close(&self, code: u32, reason: &[u8]) {
         match self {
             Self::Connection(connection) => connection.close(code, reason),
-            #[cfg(not(bmux_plugin_dylib))]
             Self::Link(link, _) => link.close(u64::from(code), reason),
         }
     }
@@ -143,7 +140,6 @@ impl Carried {
     fn path(&self) -> (&'static str, Option<Duration>) {
         match self {
             Self::Connection(connection) => path_of(connection),
-            #[cfg(not(bmux_plugin_dylib))]
             Self::Link(link, _) => links::path_of(link),
         }
     }
@@ -153,7 +149,6 @@ impl Carried {
     fn paths(&self) -> Vec<PathInfo> {
         match self {
             Self::Connection(connection) => paths_of(connection),
-            #[cfg(not(bmux_plugin_dylib))]
             Self::Link(link, _) => {
                 let mut paths: Vec<PathInfo> = link
                     .routes()
@@ -180,7 +175,6 @@ impl Carried {
             Self::Connection(connection) => connection.observation(),
             // The connection under its current route; the link's own
             // record is its report (`link_report`).
-            #[cfg(not(bmux_plugin_dylib))]
             Self::Link(link, link_host) => link_host
                 .current_connection(link)
                 .map(|connection| connection.observation())
@@ -193,7 +187,6 @@ impl Carried {
     fn link_report(&self) -> Option<serde_json::Value> {
         match self {
             Self::Connection(_) => None,
-            #[cfg(not(bmux_plugin_dylib))]
             Self::Link(link, _) => serde_json::to_value(link.report()).ok(),
         }
     }
@@ -212,12 +205,9 @@ struct LiveConnection {
 /// a session is open.
 fn alpns(links: bool, forwarding: bool, pairing: bool) -> Vec<Vec<u8>> {
     let mut alpns = Vec::new();
-    #[cfg(not(bmux_plugin_dylib))]
     if links {
         alpns.push(links::alpn());
     }
-    #[cfg(bmux_plugin_dylib)]
-    let _ = links;
     alpns.extend([SESSION_V2_ALPN.to_vec(), SESSION_ALPN.to_vec()]);
     if forwarding {
         alpns.push(FORWARD_ALPN.to_vec());
@@ -322,7 +312,6 @@ pub struct Listener {
     forwarding: bool,
     links: bool,
     live: Arc<LiveRegistry>,
-    #[cfg(not(bmux_plugin_dylib))]
     link_host: Option<Arc<links::LinkHost>>,
     stop: watch::Sender<bool>,
     tasks: Option<rt::JoinHandle<()>>,
@@ -331,14 +320,12 @@ pub struct Listener {
 impl Listener {
     /// Bind every endpoint of `configs` (home name and configuration, the
     /// primary first; each carries the host key) and start accepting.
-    /// `links` serves links on all of them (ignored where links do not
-    /// exist, in dynamic plugin builds).
+    /// `links` serves links on all of them.
     pub async fn start(
         configs: Vec<(&'static str, quic::EndpointConfig)>,
         context: ListenerContext,
         links: bool,
     ) -> Result<Self> {
-        let links = links && cfg!(not(bmux_plugin_dylib));
         let forwarding = context.forward.is_some();
         let mut endpoints = Vec::with_capacity(configs.len());
         for (home, config) in configs {
@@ -360,7 +347,6 @@ impl Listener {
             endpoints.push((home, endpoint));
         }
         bmux_error::ensure!(!endpoints.is_empty(), "no endpoint to host on");
-        #[cfg(not(bmux_plugin_dylib))]
         let link_host = links.then(|| {
             let named: Vec<(&str, quic::Endpoint)> = endpoints
                 .iter()
@@ -377,7 +363,6 @@ impl Listener {
                 endpoints.clone(),
                 context,
                 Arc::clone(&live),
-                #[cfg(not(bmux_plugin_dylib))]
                 link_host.clone(),
                 stopped,
             ),
@@ -387,7 +372,6 @@ impl Listener {
             forwarding,
             links,
             live,
-            #[cfg(not(bmux_plugin_dylib))]
             link_host,
             stop,
             tasks: Some(tasks),
@@ -415,7 +399,6 @@ impl Listener {
     /// backend, each link with its routes, counters), as JSON; `None` when
     /// links are not served.
     pub fn links_report(&self) -> Option<serde_json::Value> {
-        #[cfg(not(bmux_plugin_dylib))]
         if let Some(link_host) = &self.link_host {
             return serde_json::to_value(link_host.report()).ok();
         }
@@ -439,7 +422,6 @@ impl Listener {
         if let Some(tasks) = self.tasks.take() {
             let _ = tasks.await;
         }
-        #[cfg(not(bmux_plugin_dylib))]
         if let Some(link_host) = &self.link_host {
             link_host.close().await;
         }
@@ -552,7 +534,6 @@ struct Shared {
     /// QUIC.
     slots: Arc<Semaphore>,
     connections: Arc<Mutex<Vec<rt::JoinHandle<()>>>>,
-    #[cfg(not(bmux_plugin_dylib))]
     link_host: Option<Arc<links::LinkHost>>,
     stopped: watch::Receiver<bool>,
 }
@@ -561,7 +542,7 @@ async fn run(
     endpoints: Vec<(&'static str, quic::Endpoint)>,
     context: ListenerContext,
     live: Arc<LiveRegistry>,
-    #[cfg(not(bmux_plugin_dylib))] link_host: Option<Arc<links::LinkHost>>,
+    link_host: Option<Arc<links::LinkHost>>,
     mut stopped: watch::Receiver<bool>,
 ) {
     let mut changes = context.trust.subscribe();
@@ -577,7 +558,6 @@ async fn run(
         handshakes: Arc::new(Handshakes::default()),
         slots: Arc::new(Semaphore::new(MAX_CONNECTIONS + MAX_HANDSHAKES)),
         connections: Arc::default(),
-        #[cfg(not(bmux_plugin_dylib))]
         link_host: link_host.clone(),
         stopped: stopped.clone(),
     };
@@ -590,7 +570,6 @@ async fn run(
             )
         })
         .collect();
-    #[cfg(not(bmux_plugin_dylib))]
     if let Some(link_host) = link_host {
         loops.push(rt::spawn_named(
             "remote-listener-links",
@@ -682,15 +661,12 @@ async fn accept(
         .await
         .map_err(|_| bmux_error::err!("handshake timed out"))??;
     let alpn = connection.alpn().to_vec();
-    #[cfg(not(bmux_plugin_dylib))]
     if alpn == links::alpn()
         && let Some(link_host) = &shared.link_host
     {
         admit_link_channel(connection, handshake, home, link_host, context, limits).await;
         return Ok(());
     }
-    #[cfg(bmux_plugin_dylib)]
-    let _ = home;
     if alpn == SESSION_ALPN || alpn == SESSION_V2_ALPN {
         // The delegation is part of the handshake: an unproven peer holds a
         // handshake slot while it is read, never a live session's.
@@ -809,7 +785,6 @@ fn refusal(context: &ListenerContext, device_key: &str) -> (u32, &'static [u8]) 
 /// Admit one link channel the way a `bmux/session/2` connection is admitted
 /// (its delegation read while a handshake slot is held, an active device, a
 /// connection slot), then hand it to its link.
-#[cfg(not(bmux_plugin_dylib))]
 async fn admit_link_channel(
     connection: quic::Connection,
     handshake: HandshakeSlot,
@@ -851,7 +826,6 @@ async fn admit_link_channel(
 }
 
 /// Serve every link clients open, each in its own task.
-#[cfg(not(bmux_plugin_dylib))]
 async fn serve_links(link_host: Arc<links::LinkHost>, shared: Shared) {
     while let Some(accepted) = link_host.accept().await {
         let shared_for_task = shared.clone();
@@ -869,7 +843,6 @@ async fn serve_links(link_host: Arc<links::LinkHost>, shared: Shared) {
 
 /// Hand each stream of `accepted` to the server as one client, until the
 /// link closes, the binding is revoked, or hosting stops.
-#[cfg(not(bmux_plugin_dylib))]
 async fn serve_link_streams(
     accepted: &links::AcceptedLink,
     binding: &bmux_plugin::stream_admission::AdmissionBinding,
@@ -888,8 +861,17 @@ async fn serve_link_streams(
                     drop(stream);
                     continue;
                 };
+                // A dynamic plugin hands its in-process stream over through a
+                // host pipe; bundled, the stream itself crosses.
+                let stream = match rt::io::hand_off_local(stream).await {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        switchy_log::debug!(%error, "connections.link.stream_hand_off_failed");
+                        continue;
+                    }
+                };
                 // The permit is held until the server releases the stream.
-                match binding.admit(rt::io::HandOff::Local(Box::new(stream)), permit).await {
+                match binding.admit(stream, permit).await {
                     // A full server refuses this stream (it is dropped); others go on.
                     Ok(()) | Err(StreamIngressError::AtCapacity) => {}
                     Err(StreamIngressError::Revoked | StreamIngressError::Unavailable) => break,
@@ -902,7 +884,6 @@ async fn serve_link_streams(
 /// Serve a link from an admitted device: each resumable stream goes to the
 /// server as one client, until the link closes, the device is revoked, or
 /// hosting stops.
-#[cfg(not(bmux_plugin_dylib))]
 async fn serve_link(accepted: links::AcceptedLink, shared: Shared) {
     let Shared {
         context,

@@ -11,7 +11,7 @@
 //! Only pairing, and hosts from before `bmux/session/2`, see the device key as
 //! the endpoint key, on a second endpoint bound when one of them needs it.
 //!
-//! With links on (`ClientTransport::links`, outside dynamic plugin builds),
+//! With links on (`ClientTransport::links`),
 //! session streams go over one link per host instead (see [`super::links`]):
 //! the process binds one endpoint per home of its relay policy, all with its
 //! own key, and each stream is resumable, so it survives the link moving
@@ -108,7 +108,7 @@ pub struct ClientTransport {
     /// further homes bind its IP with any port.
     pub bind_addr: Option<SocketAddr>,
     /// Dial session streams over links ([`super::links`]) when the host
-    /// has them. Dynamic plugin builds have no links and ignore it.
+    /// has them.
     pub links: bool,
 }
 
@@ -126,10 +126,8 @@ pub struct ConnectionManager {
     connections: switchy_async::sync::Mutex<HashMap<(quic::PublicKey, Protocol), quic::Connection>>,
     /// Links to hosts, over one endpoint per home (the first is
     /// [`Self::endpoint`]).
-    #[cfg(not(bmux_plugin_dylib))]
     dialer: switchy_async::sync::OnceCell<super::links::Dialer>,
     /// Hosts found to refuse links.
-    #[cfg(not(bmux_plugin_dylib))]
     linkless_hosts: LegacyHosts,
 }
 
@@ -195,9 +193,7 @@ impl ConnectionManager {
             device_endpoint: switchy_async::sync::OnceCell::new(),
             legacy_hosts: LegacyHosts::default(),
             connections: switchy_async::sync::Mutex::default(),
-            #[cfg(not(bmux_plugin_dylib))]
             dialer: switchy_async::sync::OnceCell::new(),
-            #[cfg(not(bmux_plugin_dylib))]
             linkless_hosts: LegacyHosts::default(),
         })
     }
@@ -213,7 +209,7 @@ impl ConnectionManager {
     /// Whether session streams go over links when the host has them.
     #[must_use]
     pub const fn links_enabled(&self) -> bool {
-        cfg!(not(bmux_plugin_dylib)) && self.transport.links
+        self.transport.links
     }
 
     /// The relays of this process's own endpoint: the policy's primary home
@@ -492,7 +488,6 @@ impl ConnectionManager {
         route: &HostRoute,
         timeout: Duration,
     ) -> Result<(SessionStream, &'static str)> {
-        #[cfg(not(bmux_plugin_dylib))]
         if let Some(link) = self.link(route, timeout).await? {
             return self.open_link_stream(route, link, timeout).await;
         }
@@ -526,7 +521,6 @@ impl ConnectionManager {
     /// # Errors
     ///
     /// Fails when an endpoint can't be bound.
-    #[cfg(not(bmux_plugin_dylib))]
     pub async fn dialer(&self) -> Result<&super::links::Dialer> {
         self.dialer
             .get_or_try_init(|| async {
@@ -562,7 +556,6 @@ impl ConnectionManager {
     ///
     /// Fails when endpoints can't be bound, the host can't be reached within
     /// `timeout`, or it refuses this device ([`Refused`]).
-    #[cfg(not(bmux_plugin_dylib))]
     pub async fn link(
         &self,
         route: &HostRoute,
@@ -588,7 +581,6 @@ impl ConnectionManager {
         }
     }
 
-    #[cfg(not(bmux_plugin_dylib))]
     async fn open_link_stream(
         &self,
         route: &HostRoute,
@@ -634,7 +626,6 @@ impl ConnectionManager {
         route: &HostRoute,
         timeout: Duration,
     ) -> Result<(&'static str, Option<Duration>)> {
-        #[cfg(not(bmux_plugin_dylib))]
         if let Some(link) = self.link(route, timeout).await? {
             return Ok(super::links::path_of(link.link()));
         }
@@ -677,7 +668,6 @@ impl ConnectionManager {
         for (_, connection) in connections {
             connection.close(super::close::DONE, b"released");
         }
-        #[cfg(not(bmux_plugin_dylib))]
         if let Some(dialer) = self.dialer.get() {
             dialer.close().await;
         }
@@ -697,7 +687,6 @@ impl ConnectionManager {
             .values()
             .filter(|connection| connection.close_reason().is_none())
             .count();
-        #[cfg(not(bmux_plugin_dylib))]
         if let Some(dialer) = self.dialer.get() {
             return connections + dialer.live_links().await;
         }
