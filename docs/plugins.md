@@ -296,6 +296,18 @@ Examples currently in tree:
 - `plugins/permissions-plugin` (owns role/permission policy).
 - `plugins/cluster-plugin` (owns multi-session input broadcasting).
 
+The cluster plugin runs bundled or as a dynamic library. Its consensus
+driver, durable store worker, snapshot staging, reconcilers and watchers run
+their tasks, timers and blocking work on plug-rt (`bmux_plugin_sdk::rt`), and
+its commands and services await every host call and consensus wait instead
+of bridging them with `block_in_place`. Every interface it serves is a
+generated async provider (`provide_with_service_context`) that admits the
+invocation by its own context first, and its cross-plugin calls take the
+host's asynchronous route (`ServiceCallerDispatchClient::new_async`). Activation
+and
+deactivation run in `Plugin::activate`/`deactivate`: the host aborts the
+activation's tasks first, then deactivation shuts the consensus node down.
+
 #### Pane-runtime ownership
 
 The pane-runtime-plugin is the sole owner of session/pane lifecycle,

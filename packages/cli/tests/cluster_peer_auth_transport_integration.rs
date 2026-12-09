@@ -12,6 +12,16 @@ mod support;
 #[path = "remote_access/harness.rs"]
 mod harness;
 
+// Packages the cluster plugin as a dynamic library for servers that load it so.
+#[cfg(all(
+    unix,
+    feature = "bundled-plugin-cluster",
+    feature = "bundled-plugin-connections"
+))]
+#[allow(dead_code)] // Only the backend packager is used here.
+#[path = "support/packaging.rs"]
+mod packaging;
+
 // Pane replication through the cluster attach provider runs on this same process harness.
 #[cfg(all(
     unix,

@@ -1298,7 +1298,6 @@ component {
     name "bmux Server Clusters";
     roles backend frontend;
     execution native-fast;
-    bundled-only "uses block_in_place, Tokio tasks and timers directly instead of plug-rt";
 }
 
 cli-command cluster-init "Initialize durable cluster and node identities" {

@@ -261,3 +261,88 @@ fn three_paired_voters_form_membership_and_survive_one_node_restart() {
     let status = nodes[2].ok(&["remote", "status"], "hosting after restart");
     assert!(status.contains("enabled"), "{status}");
 }
+
+/// The configuration fragment that has a server load the cluster plugin from
+/// its packaged dynamic library (built once per test process).
+fn dynamic_cluster_config() -> &'static str {
+    static CONFIG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CONFIG.get_or_init(|| {
+        let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("workspace root");
+        let library = crate::packaging::package_plugin_dylib(
+            &workspace.join("plugins/cluster-plugin/Cargo.toml"),
+            "paired-membership-bmux.cluster",
+        );
+        let dir = library.with_file_name("paired-membership-bmux.cluster-sidecar");
+        std::fs::create_dir_all(&dir).expect("create sidecar dir");
+        let manifest = dir.join("plugin.toml");
+        std::fs::write(&manifest, crate::packaging::sidecar(&library)).expect("write sidecar");
+        format!(
+            "[plugins.sources.\"bmux.cluster\"]\nsource = \"dynamic\"\nmanifest = {:?}\n",
+            manifest.display().to_string()
+        )
+    })
+}
+
+/// Whether a server log under `dir` records loading `plugin_id` from its dynamic library.
+fn loaded_dynamic(dir: &std::path::Path, plugin_id: &str) -> bool {
+    let marker = format!(r#"plugin_id="{plugin_id}" backend="dynamic""#);
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                return loaded_dynamic(&path, plugin_id);
+            }
+            std::fs::read_to_string(&path).is_ok_and(|log| {
+                log.contains("server.startup.plugin.load.begin") && log.contains(&marker)
+            })
+        })
+}
+
+#[test]
+#[serial]
+fn paired_voters_form_membership_with_the_cluster_plugin_as_a_dylib() {
+    let names = ["dylib-voter-0", "dylib-voter-1"];
+    let nodes = names.map(|name| {
+        Host::start_with(
+            name,
+            RemoteSettings::loopback_host(reserve_udp_port()),
+            dynamic_cluster_config(),
+        )
+    });
+    for node in &nodes {
+        assert!(
+            loaded_dynamic(node.env.root(), "bmux.cluster"),
+            "{} loads the cluster plugin from its dynamic library:\n{}",
+            node.env.root().display(),
+            node.env.server_output()
+        );
+    }
+    pair_mesh(&[(&nodes[0], names[0]), (&nodes[1], names[1])]);
+    nodes[0].ok(
+        &["cluster", "init", "--endpoint", names[0]],
+        "initialize the cluster in a dynamic cluster plugin",
+    );
+    let token = enrollment_token(&nodes[0], names[0], true);
+    join(&nodes[0], &nodes[1], &token, names[0], names[1]);
+    // Both servers serve a linearizable membership read: two active voters.
+    for node in &nodes {
+        let output = read_members_through_leader_change(&node.env);
+        assert_success_with_server_logs(
+            &output,
+            "read membership from a dynamic cluster plugin",
+            &[&nodes[0].env, &nodes[1].env],
+        );
+        let members = combined_output(&output);
+        assert_eq!(
+            members.matches(" state=Active role=Voter ").count(),
+            2,
+            "{members}"
+        );
+    }
+}
