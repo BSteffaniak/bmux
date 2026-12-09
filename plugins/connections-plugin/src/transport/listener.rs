@@ -908,7 +908,12 @@ async fn serve_link_streams(
                 let stream = match rt::io::hand_off_local(stream).await {
                     Ok(stream) => stream,
                     Err(error) => {
-                        switchy_log::debug!(%error, "connections.link.stream_hand_off_failed");
+                        // Hosting probed for pipes, so this is a scope
+                        // closing or a host runtime that lost them.
+                        switchy_log::warn!(
+                            %error,
+                            "connections.link.stream_hand_off_failed: the host runtime did not take the stream (does it predate stream hand-off pipes?)"
+                        );
                         continue;
                     }
                 };

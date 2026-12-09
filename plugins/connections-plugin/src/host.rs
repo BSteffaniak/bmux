@@ -213,19 +213,22 @@ impl Host {
     }
 
     /// The endpoints to host on, by home name, the primary first. Without
-    /// links, one endpoint under the relay policy's own mode, as before
+    /// `links`, one endpoint under the relay policy's own mode, as before
     /// links. With them, one per home of the policy (n0's and bmux's under
     /// `auto`): the primary alone advertises the external addresses and
     /// publishes address lookups, so the others never replace its record;
     /// they bind the primary's IP with any port.
-    fn endpoint_configs(&self) -> Vec<(&'static str, bmux_plugin_sdk::rt::quic::EndpointConfig)> {
+    fn endpoint_configs(
+        &self,
+        links: bool,
+    ) -> Vec<(&'static str, bmux_plugin_sdk::rt::quic::EndpointConfig)> {
         let primary = crate::transport::config(
             self.key.secret(),
             &self.settings.relay,
             self.settings.bind_addr,
             &self.settings.external_addrs,
         );
-        if !self.links() {
+        if !links {
             return vec![("primary", primary)];
         }
         let homes = self.settings.relay.homes();
@@ -292,7 +295,17 @@ impl Host {
         if let Err(error) = trust.recover(|principal| Ok(grants.get(principal)?.is_some())) {
             switchy_log::warn!("pending device recovery deferred: {error:#}");
         }
-        let configs = self.endpoint_configs();
+        // Links hand their session streams to the server through the host
+        // runtime; a host that cannot take them (one from before pipes,
+        // under a dynamic plugin) gets no links, so clients dial the plain
+        // ALPNs instead of links whose every stream would fail.
+        let links = self.links() && wait(bmux_plugin_sdk::rt::io::hand_off_available())?;
+        if self.links() && !links {
+            switchy_log::warn!(
+                "connections.links.unavailable: the host runtime predates stream hand-off pipes; serving plain connections only"
+            );
+        }
+        let configs = self.endpoint_configs(links);
         let context = ListenerContext {
             trust: Arc::clone(&trust),
             sessions: Arc::clone(&self.sessions),
@@ -303,7 +316,7 @@ impl Host {
             forward: lock(&self.forward).clone(),
             link_tuning: self.settings.link_tuning.tuning(),
         };
-        let listener = wait(Listener::start(configs, context, self.links()))??;
+        let listener = wait(Listener::start(configs, context, links))??;
         *hosting = Some(Hosting {
             _lock: host_lock,
             trust,

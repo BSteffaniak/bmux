@@ -364,9 +364,7 @@ pub(crate) async fn hand_off_via(
     route: super::net::Route,
     stream: impl Duplex,
 ) -> io::Result<HandOff> {
-    use super::quic_wire::QuicInfo;
     use super::remote_io::RemoteObject;
-    let invalid = |error: serde_json::Error| io::Error::new(io::ErrorKind::InvalidData, error);
     // A dynamic plugin's route is always the host's; only a bundled build
     // has a local one, whose stream crosses as it is.
     let (table, matched) = match route {
@@ -374,18 +372,7 @@ pub(crate) async fn hand_off_via(
         #[cfg(not(bmux_plugin_dylib))]
         super::net::Route::Local => return Ok(HandOff::Local(Box::new(stream))),
     };
-    let opened = route.open(&OpenRequest::Pipe).await?;
-    let QuicInfo::Settled { value } =
-        serde_json::from_slice(&opened.info_bytes()?).map_err(invalid)?
-    else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unexpected host pipe answer",
-        ));
-    };
-    // Dropping the settled object releases it; the pipe's objects stay.
-    drop(opened);
-    let ids: PipeIds = serde_json::from_value(value).map_err(invalid)?;
+    let ids = open_pipe(route).await?;
     let adopt = |id| RemoteObject::adopt(table, matched, id);
     let near = (
         PipeEnd(adopt(ids.plugin_read)),
@@ -401,6 +388,68 @@ pub(crate) async fn hand_off_via(
         pump((local_read, local_write), near),
     ));
     Ok(HandOff::Remote(far))
+}
+
+/// Open a host pipe in `route`'s scope: its four objects' ids, each owned by
+/// the caller from here on.
+async fn open_pipe(route: super::net::Route) -> io::Result<PipeIds> {
+    use super::quic_wire::QuicInfo;
+    let invalid = |error: serde_json::Error| io::Error::new(io::ErrorKind::InvalidData, error);
+    let opened = route.open(&OpenRequest::Pipe).await?;
+    let QuicInfo::Settled { value } =
+        serde_json::from_slice(&opened.info_bytes()?).map_err(invalid)?
+    else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected host pipe answer",
+        ));
+    };
+    // Dropping the settled object releases it; the pipe's objects stay.
+    drop(opened);
+    serde_json::from_value(value).map_err(invalid)
+}
+
+/// Whether [`hand_off_local`] can hand streams over in the current scope.
+///
+/// Bundled, always. Inside a dynamic plugin, when the host opens a pipe in
+/// the current scope: a host from before pipes refuses the request (as
+/// invalid), and every hand-off would then fail. The probe's pipe is closed
+/// again at once.
+pub async fn hand_off_available() -> bool {
+    #[cfg(bmux_plugin_dylib)]
+    {
+        match super::net::Route::current() {
+            Ok(route) => probe_hand_off(route).await.is_ok(),
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(bmux_plugin_dylib))]
+    {
+        true
+    }
+}
+
+/// [`hand_off_available`] on `route` (always compiled, so the boundary is
+/// tested in process).
+#[cfg_attr(not(bmux_plugin_dylib), allow(dead_code))]
+pub(crate) async fn probe_hand_off(route: super::net::Route) -> io::Result<()> {
+    use super::remote_io::RemoteObject;
+    let (table, matched) = match route {
+        super::net::Route::Remote { table, matched, .. } => (table, matched),
+        #[cfg(not(bmux_plugin_dylib))]
+        super::net::Route::Local => return Ok(()),
+    };
+    let ids = open_pipe(route).await?;
+    // Adopting each object and dropping it closes the pipe.
+    for id in [
+        ids.plugin_read,
+        ids.plugin_write,
+        ids.host_read,
+        ids.host_write,
+    ] {
+        drop(RemoteObject::adopt(table, matched, id));
+    }
+    Ok(())
 }
 
 /// Copies both ways between a local stream and a host pipe's near end.
