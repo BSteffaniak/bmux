@@ -48,6 +48,13 @@ default = []
 # dynamic plugin build gets the facade and the `switchy_p2p` contract
 # without iroh or Tokio (its host runs the endpoints).
 quic = ["dep:async-trait", "dep:iroh-base", "dep:switchy_p2p"]
+# A dynamic plugin whose image runs `switchy_async` on Tokio by design (its
+# own dependencies enable `switchy_async/tokio`, which overrides the injected
+# backend): plug-rt then leaves `switchy_async` alone instead of refusing the
+# host table, and only plug-rt's own API runs on the host's runtime. Without
+# it, such an image fails to load, naming the cause. No effect outside
+# dynamic builds.
+dylib-tokio = []
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
@@ -62,7 +69,8 @@ only = [
 ]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
-# Windows driver is verified on Windows.
+# Windows driver is verified on Windows. (In a dynamic plugin it is only built: the
+# injected backend below takes precedence.)
 [target.'cfg(not(windows))'.dependencies]
 switchy_async = { workspace = true, features = ["native"] }
 
@@ -73,5 +81,14 @@ switchy_p2p = { workspace = true, optional = true, features = [
     "serde",
 ] }
 
-[target.'cfg(windows)'.dependencies]
+# A dynamic plugin's image runs `switchy_async` on the executor plug-rt
+# installs over the host table (`rt::injected`): its injected backend, which
+# wins over `native` but loses to `tokio` and `simulator`, so nothing in a
+# dynamic build may enable those. Only dynamic builds enable it: a host built
+# with it would be switched off its own runtime.
+[target.'cfg(bmux_plugin_dylib)'.dependencies]
+switchy_async = { workspace = true, features = ["injected"] }
+
+# Windows hosts keep Tokio (dynamic plugins never: see above).
+[target.'cfg(all(windows, not(bmux_plugin_dylib)))'.dependencies]
 switchy_async = { workspace = true, features = ["test-util", "tokio"] }

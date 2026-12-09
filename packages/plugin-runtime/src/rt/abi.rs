@@ -49,6 +49,10 @@ pub const RT_NOT_FOUND: RtStatus = 10;
 pub const RT_SCHEMA_MISMATCH: RtStatus = 11;
 /// An event channel uses the other delivery mode (broadcast or state).
 pub const RT_DELIVERY_MISMATCH: RtStatus = 12;
+/// The library's `switchy_async` does not run on the executor plug-rt
+/// installs (its `injected` backend): something in its build enables
+/// `switchy_async`'s `tokio` or `simulator` feature, which takes precedence.
+pub const RT_RUNTIME_MISMATCH: RtStatus = 13;
 
 /// Borrowed UTF-8 bytes, valid for one call.
 #[repr(C)]

@@ -1607,7 +1607,7 @@ impl LoadedExecution {
             return Err(failure("callback runtime owner already selected"));
         }
         if let Some(selected) = self.callback_runtime.get() {
-            if selected.id() != runtime.id() {
+            if !bmux_plugin_runtime::rt::same_runtime(selected, &runtime) {
                 return Err(failure("callback runtime owner reactor mismatch"));
             }
         } else {

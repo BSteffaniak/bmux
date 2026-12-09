@@ -280,10 +280,16 @@ pub(crate) enum OpenRequest {
     Signal {
         kind: super::signal::SignalKind,
     },
+    /// An in-memory pipe in the host: two connected ends, each a read and a
+    /// write object ([`PipeIds`]), one for the plugin and one to hand over
+    /// ([`hand_off_local`]). It reaches no OS resource, so it needs no
+    /// declared capability (newer hosts; older ones cannot parse it).
+    Pipe,
 }
 impl OpenRequest {
-    pub(crate) const fn capability(&self) -> HostIo {
-        match self {
+    /// The declared host IO the request needs, if any.
+    pub(crate) const fn capability(&self) -> Option<HostIo> {
+        Some(match self {
             Self::TcpConnect { .. } => HostIo::TcpConnect,
             Self::TcpBind { .. } => HostIo::TcpListen,
             Self::UnixConnect { .. } => HostIo::UnixConnect,
@@ -311,7 +317,138 @@ impl OpenRequest {
             | Self::QuicObserveNext { .. }
             | Self::QuicStreamError { .. } => HostIo::Quic,
             Self::Signal { .. } => HostIo::Signal,
-        }
+            Self::Pipe => return None,
+        })
+    }
+}
+
+/// A host pipe's objects ([`OpenRequest::Pipe`]): the plugin's end and the
+/// end handed over, each as a read and a write object.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct PipeIds {
+    pub(crate) plugin_read: u64,
+    pub(crate) plugin_write: u64,
+    pub(crate) host_read: u64,
+    pub(crate) host_write: u64,
+}
+
+/// Hand an in-process byte stream (one the plugin serves itself: a resumable
+/// stream over a link, say) over to the host, for a host call that serves
+/// it ([`HandOff`]).
+///
+/// Bundled, the stream itself crosses. Inside a dynamic plugin, whose
+/// memory the host does not read, the host opens a pipe in the calling
+/// scope: the pipe's far end crosses, and a plug-rt task of the scope copies
+/// between the stream and the near end until both directions end (each
+/// direction's end shuts down the other side's writing).
+///
+/// # Errors
+///
+/// Inside a dynamic plugin: no plugin scope is entered, the scope is
+/// closed, or the host predates pipes.
+pub async fn hand_off_local(stream: impl Duplex) -> io::Result<HandOff> {
+    #[cfg(bmux_plugin_dylib)]
+    {
+        hand_off_via(super::net::Route::current()?, stream).await
+    }
+    #[cfg(not(bmux_plugin_dylib))]
+    {
+        Ok(HandOff::Local(Box::new(stream)))
+    }
+}
+
+/// [`hand_off_local`] through a pipe the host of `route` opens (always
+/// compiled, so the boundary is tested in process).
+#[cfg_attr(not(bmux_plugin_dylib), allow(dead_code))]
+pub(crate) async fn hand_off_via(
+    route: super::net::Route,
+    stream: impl Duplex,
+) -> io::Result<HandOff> {
+    use super::quic_wire::QuicInfo;
+    use super::remote_io::RemoteObject;
+    let invalid = |error: serde_json::Error| io::Error::new(io::ErrorKind::InvalidData, error);
+    let super::net::Route::Remote { table, matched, .. } = route else {
+        return Ok(HandOff::Local(Box::new(stream)));
+    };
+    let opened = route.open(&OpenRequest::Pipe).await?;
+    let QuicInfo::Settled { value } =
+        serde_json::from_slice(&opened.info_bytes()?).map_err(invalid)?
+    else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected host pipe answer",
+        ));
+    };
+    // Dropping the settled object releases it; the pipe's objects stay.
+    drop(opened);
+    let ids: PipeIds = serde_json::from_value(value).map_err(invalid)?;
+    let adopt = |id| RemoteObject::adopt(table, matched, id);
+    let near = (
+        PipeEnd(adopt(ids.plugin_read)),
+        PipeEnd(adopt(ids.plugin_write)),
+    );
+    let far = HostObjects {
+        read: adopt(ids.host_read),
+        write: adopt(ids.host_write),
+    };
+    let (local_read, local_write) = switchy_async::io::split(stream);
+    drop(super::spawn_named(
+        "plug-rt-pipe",
+        pump((local_read, local_write), near),
+    ));
+    Ok(HandOff::Remote(far))
+}
+
+/// Copies both ways between a local stream and a host pipe's near end.
+async fn pump<R, W>(
+    (mut local_read, mut local_write): (R, W),
+    (mut near_read, mut near_write): (PipeEnd, PipeEnd),
+) where
+    R: switchy_async::io::AsyncRead + Unpin,
+    W: switchy_async::io::AsyncWrite + Unpin,
+{
+    use switchy_async::io::AsyncWriteExt as _;
+    let outbound = async {
+        let _ = switchy_async::io::copy(&mut local_read, &mut near_write).await;
+        let _ = near_write.shutdown().await;
+    };
+    let inbound = async {
+        let _ = switchy_async::io::copy(&mut near_read, &mut local_write).await;
+        let _ = local_write.shutdown().await;
+    };
+    switchy_async::join!(outbound, inbound);
+}
+
+/// One half of a host pipe's near end.
+struct PipeEnd(super::remote_io::RemoteObject);
+impl switchy_async::io::AsyncRead for PipeEnd {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut switchy_async::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        self.0.poll_read(cx, buf)
+    }
+}
+impl switchy_async::io::AsyncWrite for PipeEnd {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        self.0.poll_write(cx, data)
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        self.0.poll_flush(cx)
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        self.0.poll_shutdown(cx)
     }
 }
 

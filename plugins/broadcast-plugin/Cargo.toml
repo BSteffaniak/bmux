@@ -18,7 +18,8 @@ bmux_keyboard = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_plugin = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
-bmux_plugin_sdk = { workspace = true }
+# Its dependencies run `switchy_async` on Tokio, in a dynamic build too.
+bmux_plugin_sdk = { workspace = true, features = ["dylib-tokio"] }
 bmux_presentation_state = { workspace = true }
 bmux_sessions_plugin_api = { workspace = true }
 bmux_terminal = { workspace = true }

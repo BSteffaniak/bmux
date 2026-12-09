@@ -40,12 +40,13 @@
 //! The adapter itself runs in a dynamic plugin (its only background work,
 //! the observer mirror, is a plug-rt task on the host runtime). Code built
 //! on it that spawns or sleeps through `switchy_async` directly, as
-//! `switchy_connect`'s links, accept loop and multiplexer do, does not: a
-//! dynamic plugin's image has no `switchy_async` runtime of its own (its
-//! native backend panics without one, and a plugin must never build one),
-//! and `switchy_async` has no way yet to send an image's spawns and timers
-//! to an executor installed at load time, as plug-rt's table is. Until it
-//! does, `switchy_connect` belongs in hosts and bundled plugins.
+//! `switchy_connect`'s links, accept loop and multiplexer do, runs there too:
+//! a dynamic plugin's image selects `switchy_async`'s injected backend, and
+//! plug-rt installs an executor over the host table when the host installs
+//! the table ([`crate::rt::guest::install`]), so those tasks and timers run
+//! on the host's runtime like plug-rt's own. The image must not enable
+//! `switchy_async/tokio` (or `simulator`), which would take precedence; the
+//! install refuses such an image.
 use super::{
     CloseReason as WireCloseReason, ConnectError as WireConnectError, ConnectStage, Connection,
     ConnectionInner, Detail as WireDetail, Endpoint, EndpointInner, Incoming,

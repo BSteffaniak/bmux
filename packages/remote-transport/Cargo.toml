@@ -28,14 +28,14 @@ switchy_log = { workspace = true }
 switchy_random = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
-# Links (`transport::link`): one logical connection to a host over every
-# route that reaches it, switching between them. They spawn and sleep
-# through `switchy_async` directly, which a dynamic plugin's image cannot
-# (see `bmux_plugin_runtime::rt::quic::p2p`), so only hosts and bundled
-# builds have them; a dynamic build dials and serves the plain ALPNs.
-[target.'cfg(not(bmux_plugin_dylib))'.dependencies]
+# Links (`transport::links`): one logical connection to a host over every
+# route that reaches it, switching between them. They spawn and sleep through
+# `switchy_async` directly, so they run on whatever backend the image
+# selects: the host's runtime, or the executor plug-rt installs into a
+# dynamic plugin (`switchy_async/injected`, which `tokio` would override: so
+# no `tokio` here; hosts get Tokio from iroh, which needs it).
 async-trait     = { workspace = true }
-switchy_connect = { workspace = true, features = ["serde", "tokio"] }
+switchy_connect = { workspace = true, features = ["serde"] }
 switchy_p2p     = { workspace = true, features = ["serde"] }
 
 [target.'cfg(windows)'.dependencies]

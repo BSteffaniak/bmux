@@ -58,6 +58,9 @@ fail-on-warnings = [
     "bmux_perf_telemetry/fail-on-warnings",
 ]
 quic = ["bmux_plugin_runtime/quic"]
+# A dynamic plugin whose image runs `switchy_async` on Tokio by design; see
+# bmux_plugin_runtime's `dylib-tokio` feature.
+dylib-tokio = ["bmux_plugin_runtime/dylib-tokio"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]

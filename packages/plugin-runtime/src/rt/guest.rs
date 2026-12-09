@@ -84,6 +84,12 @@ pub unsafe fn install(table: *const PlugRtV1, guest: *mut PlugRtGuestV1) -> RtSt
             // This image's records go to the host's logger. Another
             // subscriber installed first (by the library itself) keeps them.
             let _ = switchy_log::set_global_default(super::log::HostLog { client: installed });
+            // `switchy_async` used directly (not through plug-rt) runs on the
+            // host's runtime too, through the same table.
+            #[cfg(bmux_plugin_dylib)]
+            if let Err(status) = super::injected::install(installed) {
+                return status;
+            }
             RT_READY
         } else {
             RT_INCOMPATIBLE
@@ -569,8 +575,13 @@ pub mod time {
                 .and_then(|nanos| self.0.checked_sub(nanos))
                 .map(Self)
         }
-        const fn nanos(self) -> u64 {
+        /// The host clock reading in nanoseconds.
+        pub(crate) const fn nanos(self) -> u64 {
             self.0
+        }
+        /// The instant of host clock reading `nanos`.
+        pub(crate) const fn from_nanos(nanos: u64) -> Self {
+            Self(nanos)
         }
     }
     impl std::ops::Add<Duration> for Instant {

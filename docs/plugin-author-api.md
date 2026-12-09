@@ -468,6 +468,20 @@ through `rt::linked` and `rt::time`, never Tokio directly: a dynamic
 plugin's image has no runtime of its own. (`bmux_client` does the same with
 its own task wrapper and `rt::net`.)
 
+`switchy_async` used directly (its tasks, `spawn_blocking`, timers and
+clock: `switchy_connect`'s links, say) runs on the host's runtime too: a
+dynamic build selects `switchy_async`'s `injected` backend (plug-rt enables
+it under `--cfg bmux_plugin_dylib` only), and plug-rt installs an executor
+over the host table when the host installs the table (`rt::injected`). Its
+sockets, processes and signals are not served this way; use plug-rt's. A
+dependency that enables `switchy_async/tokio` (or `simulator`) overrides the
+injected backend, and the host then refuses to load the plugin, naming the
+cause (`RT_RUNTIME_MISMATCH`; find it with `cargo tree -e features -i
+switchy_async` under the cfg). A plugin whose image runs on Tokio by design
+(broadcast and presenter, through their HTTP stacks) opts out with
+`bmux_plugin_sdk`'s `dylib-tokio` feature: plug-rt then leaves
+`switchy_async` alone.
+
 - `rt::linked::{spawn, spawn_blocking, JoinSet}` and
   `rt::linked::net::{bind, connect}` are exactly the image's runtime in hosts
   and bundled plugins (unscoped tasks, the runtime's own `JoinSet`, sockets

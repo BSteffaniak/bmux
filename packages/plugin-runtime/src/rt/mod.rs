@@ -27,6 +27,7 @@ pub mod guest;
 // graph, and the host side never depends on the packaging mode.
 pub mod host;
 mod host_io;
+pub mod injected;
 pub use host_io::HostDuplex;
 pub mod io;
 pub mod linked;
@@ -126,6 +127,27 @@ impl RuntimeContext {
     }
 }
 
+/// Whether two runtime handles drive the same runtime (reactor).
+///
+/// In a dynamic plugin's image (`switchy_async`'s injected backend) every
+/// handle is a view of the one executor plug-rt installs, so any two are the
+/// same; elsewhere their runtime ids decide.
+#[must_use]
+pub fn same_runtime(
+    first: &switchy_async::runtime::Handle,
+    second: &switchy_async::runtime::Handle,
+) -> bool {
+    #[cfg(all(bmux_plugin_dylib, not(feature = "dylib-tokio")))]
+    {
+        let _ = (first, second);
+        true
+    }
+    #[cfg(any(not(bmux_plugin_dylib), feature = "dylib-tokio"))]
+    {
+        first.id() == second.id()
+    }
+}
+
 /// Whether this build of the plugin runtime routes plug-rt through a host
 /// table (a dynamic plugin build) rather than Tokio directly.
 #[must_use]
@@ -133,6 +155,8 @@ pub const fn is_dynamic_build() -> bool {
     cfg!(bmux_plugin_dylib)
 }
 
+#[cfg(test)]
+mod injected_tests;
 #[cfg(test)]
 mod io_tests;
 #[cfg(test)]

@@ -83,7 +83,14 @@ enum Stream {
     /// A bound socket: each datagram read or written carries its peer in a
     /// [`net::PEER_HEADER`] ahead of it.
     UdpBound(Box<UdpBound>),
+    /// The read half of one end of a host pipe ([`OpenRequest::Pipe`]).
+    PipeRead(switchy_async::io::ReadHalf<switchy_async::io::DuplexStream>),
+    /// The write half of one end of a host pipe.
+    PipeWrite(switchy_async::io::WriteHalf<switchy_async::io::DuplexStream>),
 }
+
+/// Bytes a host pipe buffers each way before a writer waits for its reader.
+const PIPE_BUFFER: usize = 64 * 1024;
 
 struct UdpBound {
     socket: switchy_async::net::UdpSocket,
@@ -157,6 +164,8 @@ impl Stream {
             Self::Stdin(_) => Poll::Ready(Err(unsupported("reading"))),
             Self::Udp(socket) => socket.poll_recv(cx, buf),
             Self::UdpBound(socket) => socket.poll_read(cx, buf),
+            Self::PipeRead(half) => Pin::new(half).poll_read(cx, buf),
+            Self::PipeWrite(_) => Poll::Ready(Err(unsupported("reading"))),
         }
     }
     fn poll_write(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
@@ -167,6 +176,8 @@ impl Stream {
             Self::Stdin(pipe) => Pin::new(pipe).poll_write(cx, data),
             Self::Udp(socket) => socket.poll_send(cx, data),
             Self::UdpBound(socket) => socket.poll_write(cx, data),
+            Self::PipeWrite(half) => Pin::new(half).poll_write(cx, data),
+            Self::PipeRead(_) => Poll::Ready(Err(unsupported("writing"))),
             #[cfg(bmux_quic_local)]
             Self::QuicSend(half) => {
                 let polled = AsyncWrite::poll_write(Pin::new(&mut half.stream), cx, data);
@@ -185,6 +196,8 @@ impl Stream {
             #[cfg(unix)]
             Self::Unix(stream) => Pin::new(stream).poll_flush(cx),
             Self::Stdin(pipe) => Pin::new(pipe).poll_flush(cx),
+            Self::PipeWrite(half) => Pin::new(half).poll_flush(cx),
+            Self::PipeRead(_) => Poll::Ready(Err(unsupported("writing"))),
             // Datagrams leave as they are written.
             Self::Udp(_) | Self::UdpBound(_) => Poll::Ready(Ok(())),
             #[cfg(bmux_quic_local)]
@@ -205,6 +218,8 @@ impl Stream {
             #[cfg(unix)]
             Self::Unix(stream) => Pin::new(stream).poll_shutdown(cx),
             Self::Stdin(pipe) => Pin::new(pipe).poll_shutdown(cx),
+            Self::PipeWrite(half) => Pin::new(half).poll_shutdown(cx),
+            Self::PipeRead(_) => Poll::Ready(Err(unsupported("writing"))),
             Self::Udp(_) | Self::UdpBound(_) => Poll::Ready(Ok(())),
             #[cfg(bmux_quic_local)]
             Self::QuicSend(half) => {
@@ -348,7 +363,19 @@ impl PlugRtHost {
     fn open(&self, scope: u64, request: OpenRequest) -> Result<(u64, bool), (RtStatus, io::Error)> {
         let needed = request.capability();
         if scope == 0 {
-            return Err((RT_DENIED, denied(needed)));
+            // Objects belong to a plugin scope, even those needing no grant.
+            return Err((
+                RT_DENIED,
+                needed.map_or_else(
+                    || {
+                        io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "no plugin scope is entered",
+                        )
+                    },
+                    denied,
+                ),
+            ));
         }
         let granted = lock(&self.scopes)
             .get(&scope)
@@ -359,7 +386,9 @@ impl PlugRtHost {
                     io::Error::new(io::ErrorKind::NotConnected, "plugin scope is closed"),
                 )
             })?;
-        if !granted.allows(needed) {
+        if let Some(needed) = needed
+            && !granted.allows(needed)
+        {
             return Err((RT_DENIED, denied(needed)));
         }
         let _runtime = self.runtime.enter();
@@ -430,6 +459,22 @@ impl PlugRtHost {
                         scope,
                         State::Open(Box::new(Object::Stream(Stream::Signal(signal)))),
                     ),
+                    true,
+                ))
+            }
+            OpenRequest::Pipe => {
+                let (near, far) = switchy_async::io::duplex(PIPE_BUFFER);
+                let (near_read, near_write) = switchy_async::io::split(near);
+                let (far_read, far_write) = switchy_async::io::split(far);
+                let open = |stream| State::Open(Box::new(Object::Stream(stream)));
+                let ids = super::io::PipeIds {
+                    plugin_read: self.insert_io(scope, open(Stream::PipeRead(near_read))),
+                    plugin_write: self.insert_io(scope, open(Stream::PipeWrite(near_write))),
+                    host_read: self.insert_io(scope, open(Stream::PipeRead(far_read))),
+                    host_write: self.insert_io(scope, open(Stream::PipeWrite(far_write))),
+                };
+                Ok((
+                    self.insert_io(scope, State::Open(Box::new(settled(&ids)))),
                     true,
                 ))
             }
@@ -636,7 +681,6 @@ unsafe fn with_open<R>(
 }
 
 /// An operation's outcome as an object.
-#[cfg_attr(not(bmux_quic_local), allow(dead_code))]
 fn settled<T: serde::Serialize>(value: &T) -> Object {
     let info = super::quic_wire::QuicInfo::Settled {
         value: serde_json::to_value(value).unwrap_or(serde_json::Value::Null),

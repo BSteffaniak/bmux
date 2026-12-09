@@ -588,3 +588,75 @@ async fn signal_listeners_are_declared_host_io_and_woken_not_repolled() {
     assert_eq!(host.io_object_count(), 0);
     assert_eq!(remote.recv().await, None);
 }
+
+// ---- In-process streams handed over -----------------------------------------
+
+/// Bundled, an in-process stream crosses as it is.
+#[switchy_async::test]
+async fn bundled_hand_off_local_passes_the_stream() {
+    let (_app, ours) = switchy_async::io::duplex(64);
+    assert!(matches!(
+        super::io::hand_off_local(ours).await.unwrap(),
+        super::io::HandOff::Local(_)
+    ));
+}
+
+/// Inside a dynamic plugin an in-process stream crosses through a host pipe:
+/// bytes flow both ways and each side's end reaches the other, with no
+/// capability declared, and the pipe belongs to the scope.
+async fn dynamic_hand_off_local_pipes_both_ways(shim: bool) {
+    let (host, client) = dynamic(shim);
+    // A scope without any grant: pipes reach no OS resource.
+    host.bind_scope(61, BackgroundTasks::new());
+    let (mut app, ours) = switchy_async::io::duplex(64);
+    let super::io::HandOff::Remote(objects) = super::io::hand_off_via(client.io_route(61), ours)
+        .await
+        .unwrap()
+    else {
+        panic!("a dynamic hand-off crosses as host objects");
+    };
+    let (read, write) = objects.release();
+    let mut served = host.take_duplex(61, read, write).unwrap();
+
+    app.write_all(b"ping").await.unwrap();
+    let mut buffer = [0; 4];
+    served.read_exact(&mut buffer).await.unwrap();
+    assert_eq!(&buffer, b"ping");
+    // More than the pipe and the local stream buffer, so writers wait on readers.
+    let payload: Vec<u8> = (0..200_000u32).map(|i| i.to_le_bytes()[0]).collect();
+    let expected = payload.clone();
+    let writer = switchy_async::task::spawn(async move {
+        served.write_all(&payload).await.unwrap();
+        served.shutdown().await.unwrap();
+        served
+    });
+    let mut received = Vec::new();
+    app.read_to_end(&mut received).await.unwrap();
+    assert_eq!(received, expected, "the host's end reaches the plugin");
+    let mut served = writer.await.unwrap();
+    app.shutdown().await.unwrap();
+    let mut rest = Vec::new();
+    served.read_to_end(&mut rest).await.unwrap();
+    assert!(rest.is_empty(), "the plugin's end reaches the host");
+    drop((app, served));
+
+    // Outside any scope there is nothing to own the pipe.
+    let (_app, ours) = switchy_async::io::duplex(64);
+    let error = super::io::hand_off_via(client.io_route(0), ours)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    // Teardown releases the scope's remaining pipe objects.
+    host.unbind_scope(61);
+    assert_eq!(host.io_object_count(), 0);
+}
+
+#[switchy_async::test]
+async fn dynamic_hand_off_local_pipes_both_ways_through_rust_wakers() {
+    dynamic_hand_off_local_pipes_both_ways(false).await;
+}
+
+#[switchy_async::test]
+async fn dynamic_hand_off_local_pipes_both_ways_through_the_waker_shim() {
+    dynamic_hand_off_local_pipes_both_ways(true).await;
+}

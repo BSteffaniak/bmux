@@ -212,6 +212,12 @@ impl PlugRtHost {
                     self.label
                 ));
             }
+            super::abi::RT_RUNTIME_MISMATCH => {
+                return Err(format!(
+                    "plugin '{}' was built with switchy_async's `tokio` or `simulator` feature enabled, so its tasks cannot run on the host's runtime (a dynamic plugin must select switchy_async's injected backend); find what enables it with `cargo tree -e features -i switchy_async` under `--cfg bmux_plugin_dylib`, and rebuild it without (or enable bmux_plugin_sdk's `dylib-tokio` feature for an image that runs on Tokio by design)",
+                    self.label
+                ));
+            }
             other => {
                 return Err(format!(
                     "plugin '{}' refused the plug-rt host table (status {other})",

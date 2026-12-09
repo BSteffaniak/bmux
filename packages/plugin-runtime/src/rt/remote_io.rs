@@ -101,7 +101,9 @@ impl RemoteObject {
             RT_READY => Ok((Self::adopt(table, matched, id), true)),
             RT_PENDING => Ok((Self::adopt(table, matched, id), false)),
             // A host from before a request kind cannot parse it.
-            RT_INVALID if request.capability() == super::io::HostIo::Quic => Err(lacks_quic()),
+            RT_INVALID if matches!(request.capability(), Some(super::io::HostIo::Quic)) => {
+                Err(lacks_quic())
+            }
             other => Err(status_error(other, &error)),
         }
     }

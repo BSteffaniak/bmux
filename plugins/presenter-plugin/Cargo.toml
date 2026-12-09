@@ -23,7 +23,8 @@ bmux_playbook = { workspace = true }
 bmux_playbook_plugin_api = { workspace = true }
 bmux_plugin = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
-bmux_plugin_sdk = { workspace = true }
+# Its dependencies run `switchy_async` on Tokio, in a dynamic build too.
+bmux_plugin_sdk = { workspace = true, features = ["dylib-tokio"] }
 bmux_presenter = { workspace = true }
 bmux_presenter_plugin_api = { workspace = true }
 bmux_presenter_runtime = { workspace = true }
