@@ -476,6 +476,31 @@ async fn links_carry_external_addresses_and_the_configured_relay() {
     .await;
 }
 
+/// Under `auto` with links, the primary endpoint is homed on n0's relays
+/// alone: before any endpoint is on a relay, hints name bmux's (where the
+/// standby endpoint is homed), as `auto` hosts without links always did by
+/// falling back there.
+#[test]
+fn auto_hosts_with_links_hint_the_standby_relay() {
+    let configured = |links: bool| {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let host = Host::new(
+            root.path(),
+            RemoteSettings {
+                relay: RelayPolicy::Auto,
+                links,
+                ..settings()
+            },
+        )
+        .unwrap();
+        host.configured_relay()
+    };
+    let expected = cfg!(not(bmux_plugin_dylib))
+        .then(|| bmux_remote_transport::relay::BMUX_RELAYS[0].to_owned());
+    assert_eq!(configured(true), expected);
+    assert_eq!(configured(false), None);
+}
+
 /// Opens a stream to the host and sends one frame, so the host sees it.
 async fn open_and_send(
     manager: &ConnectionManager,

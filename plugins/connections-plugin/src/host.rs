@@ -191,7 +191,7 @@ impl Host {
                     .map(|addr| addr.to_string())
                     .collect();
                 bound.sort();
-                (bound, relay_state(endpoint))
+                (bound, homed_relay_state(&hosting.listener.endpoints()))
             },
         );
         Status {
@@ -502,7 +502,7 @@ impl Host {
         )?;
         let (addrs, relay) = lock(&self.hosting).as_ref().map_or_else(
             || (self.settings.external_addrs.clone(), None),
-            |hosting| self.address_hints(hosting.listener.endpoint()),
+            |hosting| self.address_hints(&hosting.listener.endpoints()),
         );
         Ok(crate::peer_trust::TransportIdentity {
             host_key: self.key.public().to_string(),
@@ -514,11 +514,16 @@ impl Host {
     }
 
     /// Address hints for this host: configured external addresses first,
-    /// then what the endpoint knows, and its relay.
+    /// then what the primary endpoint knows, and a relay: the first
+    /// endpoint's (in home order) that has one, so a host whose primary
+    /// home is unreachable still names the relay its next home is on.
     fn address_hints(
         &self,
-        endpoint: &bmux_plugin_sdk::rt::quic::Endpoint,
+        endpoints: &[bmux_plugin_sdk::rt::quic::Endpoint],
     ) -> (Vec<SocketAddr>, Option<String>) {
+        let Some(endpoint) = endpoints.first() else {
+            return (self.settings.external_addrs.clone(), None);
+        };
         let addr = endpoint.addr();
         let mut addrs = self.settings.external_addrs.clone();
         let mut known: Vec<_> = addr.ip_addrs().copied().collect();
@@ -534,13 +539,27 @@ impl Host {
                 addrs.push(addr);
             }
         }
-        let relay = addr
-            .relay_urls()
-            .next()
-            .map(ToString::to_string)
-            // Not connected to the relay yet: hint the configured one.
-            .or_else(|| self.settings.relay.fixed_relays().into_iter().next());
+        let relay = endpoints
+            .iter()
+            .find_map(|endpoint| endpoint.addr().relay_urls().next().map(ToString::to_string))
+            // Not connected to a relay yet: hint a configured one.
+            .or_else(|| self.configured_relay());
         (addrs, relay)
+    }
+
+    /// The relay to hint before any endpoint is on one: the policy's own
+    /// fixed relays, or with links the first relay a home names (bmux's,
+    /// under `auto`, whose standby endpoint is homed there).
+    fn configured_relay(&self) -> Option<String> {
+        if self.links() {
+            self.settings
+                .relay
+                .homes()
+                .into_iter()
+                .find_map(|home| home.hint_relays.into_iter().next())
+        } else {
+            self.settings.relay.fixed_relays().into_iter().next()
+        }
     }
 
     pub fn set_role(&self, selector: &str, role: Role, grants: &dyn RoleGrants) -> Result<Device> {
@@ -571,13 +590,13 @@ impl Host {
         if let Some(name) = &name {
             crate::known_hosts::valid_alias(name).context("invalid device name")?;
         }
-        let endpoint = lock(&self.hosting)
+        let endpoints = lock(&self.hosting)
             .as_ref()
-            .map(|hosting| hosting.listener.endpoint().clone())
+            .map(|hosting| hosting.listener.endpoints())
             .context("remote hosting is off; run `bmux remote enable` first")?;
         if !matches!(self.settings.relay, RelayPolicy::Disabled) {
             // Give the relay a moment so the link carries a relay hint.
-            let waiting = endpoint.clone();
+            let waiting = endpoints[0].clone();
             wait(async move {
                 let _ =
                     bmux_plugin_sdk::rt::time::timeout(Duration::from_secs(3), waiting.online())
@@ -590,7 +609,7 @@ impl Host {
             ttl
         };
         let opened = self.sessions.open(role, name, ttl)?;
-        let (addrs, relay) = self.address_hints(&endpoint);
+        let (addrs, relay) = self.address_hints(&endpoints);
         let link = PairingLink {
             host_key: self.key.public(),
             secret: opened.secret,
@@ -755,6 +774,20 @@ pub fn relay_state(endpoint: &bmux_plugin_sdk::rt::quic::Endpoint) -> RelayState
         connected: connected.is_some(),
         latency,
     }
+}
+
+/// The relay state of the first of `endpoints` (in home order) connected
+/// to a relay, else of the primary: a host whose primary home is
+/// unreachable shows the relay its next home is on.
+fn homed_relay_state(endpoints: &[bmux_plugin_sdk::rt::quic::Endpoint]) -> RelayState {
+    let mut states = endpoints.iter().map(relay_state);
+    let Some(primary) = states.next() else {
+        return RelayState::default();
+    };
+    if primary.connected {
+        return primary;
+    }
+    states.find(|state| state.connected).unwrap_or(primary)
 }
 
 /// What this machine has stored about hosting, read without a server and

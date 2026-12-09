@@ -399,6 +399,14 @@ impl Listener {
         &self.endpoints[0].1
     }
 
+    /// Every endpoint, the primary first (one per home with links).
+    pub fn endpoints(&self) -> Vec<quic::Endpoint> {
+        self.endpoints
+            .iter()
+            .map(|(_, endpoint)| endpoint.clone())
+            .collect()
+    }
+
     pub fn live(&self) -> &LiveRegistry {
         &self.live
     }
