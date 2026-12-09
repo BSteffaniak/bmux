@@ -143,23 +143,31 @@ async fn the_clock_is_the_hosts() {
 
 #[switchy_async::test]
 async fn timers_fire_reset_and_map_their_deadlines() {
+    // Pending checks use deadlines far beyond any scheduling stall of a
+    // loaded machine; only the "fires" halves wait on short real ones.
+    const FAR: Duration = Duration::from_secs(10);
+    const SOON: Duration = Duration::from_millis(20);
     let (_host, executor) = executor(true);
     let start = executor.now();
-    let deadline = start + Duration::from_millis(30);
-    let mut timer = executor.timer(deadline);
+    let far = start + FAR;
+    let mut timer = executor.timer(far);
     // Host clock nanos round-trip a `std::time::Instant` exactly.
-    assert_eq!(timer.deadline(), deadline);
+    assert_eq!(timer.deadline(), far);
     let waker = std::task::Waker::noop();
     assert!(
         timer
             .poll_elapsed(&mut std::task::Context::from_waker(waker))
             .is_pending()
     );
+    // Reset nearer: it fires then.
+    let soon = executor.now() + SOON;
+    timer.reset(soon);
+    assert_eq!(timer.deadline(), soon);
     std::future::poll_fn(|cx| timer.poll_elapsed(cx)).await;
-    assert!(executor.now() >= deadline);
+    assert!(executor.now() >= soon);
 
-    // Reset into the future: pending again until then.
-    let later = executor.now() + Duration::from_millis(20);
+    // Reset into the future after firing: pending again until then.
+    let later = executor.now() + FAR;
     timer.reset(later);
     assert_eq!(timer.deadline(), later);
     assert!(
@@ -167,8 +175,10 @@ async fn timers_fire_reset_and_map_their_deadlines() {
             .poll_elapsed(&mut std::task::Context::from_waker(waker))
             .is_pending()
     );
+    let soon = executor.now() + SOON;
+    timer.reset(soon);
     std::future::poll_fn(|cx| timer.poll_elapsed(cx)).await;
-    assert!(executor.now() >= later);
+    assert!(executor.now() >= soon);
 
     // A deadline already passed (even before the clock mapping was taken)
     // fires at once.
