@@ -126,11 +126,95 @@ fn policy(homes: &[Home]) -> RoutePolicy {
     policy
 }
 
-/// Every link event that changes which route streams should be on.
+/// `backend kind remote` of a route, as logs name it.
+fn describe_route(route: &switchy_connect::link::LinkRoute) -> String {
+    let kind = if route.route.kind.is_relayed() {
+        "relay"
+    } else {
+        "direct"
+    };
+    format!("{} {kind} {}", route.backend, route.route.remote)
+}
+
+/// Log what changes a dialed link's routes: switches with their reason
+/// (info), routes added, lost or refused, throttling, and each route
+/// decision with its scores (debug). Only the dialing side scores routes,
+/// so this is where a session link's choices are recorded.
+fn log_link_event(link: u64, event: &LinkEvent) {
+    match event {
+        LinkEvent::Switched { from, to, reason } => switchy_log::info!(
+            link,
+            from = %from.as_ref().map_or_else(|| "none".to_owned(), describe_route),
+            to = %describe_route(to),
+            reason = ?reason,
+            "connections.link.switched"
+        ),
+        LinkEvent::RouteAdded { route, standby } => switchy_log::debug!(
+            link,
+            route = %describe_route(route),
+            standby,
+            "connections.link.route_added"
+        ),
+        LinkEvent::RouteClosed { route, reason } => switchy_log::info!(
+            link,
+            route = %describe_route(route),
+            reason = %reason,
+            "connections.link.route_closed"
+        ),
+        LinkEvent::RouteRefused {
+            backend, reason, ..
+        } => switchy_log::info!(
+            link,
+            backend = %backend,
+            reason = %reason,
+            "connections.link.route_refused"
+        ),
+        LinkEvent::Throttled { route, evidence } => switchy_log::info!(
+            link,
+            route,
+            evidence = ?evidence,
+            "connections.link.throttled"
+        ),
+        LinkEvent::Unthrottled { route, source } => switchy_log::info!(
+            link,
+            route,
+            source = ?source,
+            "connections.link.unthrottled"
+        ),
+        LinkEvent::Decided { decision } => {
+            let scores: Vec<String> = decision
+                .candidates
+                .iter()
+                .map(|candidate| {
+                    format!(
+                        "{}#{}={:.3}",
+                        candidate.backend, candidate.route, candidate.total
+                    )
+                })
+                .collect();
+            switchy_log::debug!(
+                link,
+                outcome = ?decision.outcome,
+                chosen = ?decision.chosen,
+                scores = %scores.join(" "),
+                "connections.link.decided"
+            );
+        }
+        LinkEvent::Closed { reason } => {
+            switchy_log::info!(link, reason = %reason, "connections.link.closed");
+        }
+        _ => {}
+    }
+}
+
+/// Every link event that changes which route streams should be on (each
+/// one logged, see [`log_link_event`]).
 fn watch_link(link: Link) -> (watch::Receiver<u64>, rt::JoinHandle<()>) {
     let (sender, receiver) = watch::channel(0);
     let task = rt::spawn_named("remote-link-events", async move {
+        let id = link.stable_id();
         while let Ok(event) = link.next_event().await {
+            log_link_event(id, &event);
             if matches!(event, LinkEvent::Closed { .. }) {
                 break;
             }
