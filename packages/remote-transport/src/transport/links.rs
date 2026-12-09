@@ -46,7 +46,7 @@ use std::time::Duration;
 use switchy_async::io::DuplexStream;
 use switchy_async::sync::{Semaphore, mpsc, watch};
 pub use switchy_connect::Link;
-use switchy_connect::observe::BackendReport;
+use switchy_connect::observe::{BackendReport, ConnectorEvent};
 pub use switchy_connect::observe::{ConnectorReport, LinkReport};
 use switchy_connect::p2p::P2pSession;
 use switchy_connect::policy::{Criterion, RoutePolicy};
@@ -488,8 +488,7 @@ impl Dialer {
         let addr = self.addr(route);
         let link = rt::time::timeout(
             timeout,
-            self.connector
-                .connect_with(&addr, SESSION_V2_ALPN, &self.limits),
+            connect_unless_refused(&self.connector, &addr, &self.limits),
         )
         .await
         .map_err(|_| bmux_error::err!("the host did not answer within {}s", timeout.as_secs()))?
@@ -540,6 +539,56 @@ impl Dialer {
             link.close(close::DONE, b"released");
         }
         self.connector.close().await;
+    }
+}
+
+/// Connect a link to `addr`, ending the attempt as soon as any route's
+/// dial is refused for the link ALPN.
+///
+/// `Connector::connect_with` waits for every route's dial before it
+/// returns its best error, and a route through a home the host is not on
+/// (bmux's relays, for an old `auto` host on n0's) only ends when the
+/// handshake gives up. A refusal of the protocol is the host's answer for
+/// every route, so it ends the attempt at once with that refusal, which
+/// [`unsupported`] recognizes.
+async fn connect_unless_refused(
+    connector: &Connector,
+    addr: &PeerAddr,
+    limits: &TransportLimits,
+) -> std::result::Result<Link, ConnectError> {
+    // Subscribed before the connect starts, so its first event is seen.
+    let mut events = connector.observer().subscribe();
+    let peer = addr.id;
+    let refused = async move {
+        let mut attempt = None;
+        loop {
+            let Some(next) = events.next().await else {
+                // The connector closed; the connect ends on its own.
+                return std::future::pending().await;
+            };
+            // Missed events only delay the answer to the connect's own.
+            let Ok(observed) = next else { continue };
+            match observed.event {
+                ConnectorEvent::ConnectStarted {
+                    attempt: number,
+                    link: None,
+                    addr: started,
+                    ..
+                } if started.id == peer => attempt = Some(number),
+                ConnectorEvent::DialFailed {
+                    attempt: number,
+                    error,
+                    ..
+                } if Some(number) == attempt && error.is_no_application_protocol() => {
+                    return error;
+                }
+                _ => {}
+            }
+        }
+    };
+    switchy_async::select! {
+        link = connector.connect_with(addr, SESSION_V2_ALPN, limits) => link,
+        error = refused => Err(error),
     }
 }
 
@@ -958,3 +1007,7 @@ pub async fn bind_home(
         .map_err(bmux_error::Error::new)
         .with_context(|| format!("start the {} endpoint", home.name))
 }
+
+#[cfg(test)]
+#[path = "links_tests.rs"]
+mod tests;
