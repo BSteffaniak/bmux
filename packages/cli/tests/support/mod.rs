@@ -70,6 +70,7 @@ fn short_unique_suffix() -> String {
 #[derive(Debug)]
 pub struct TempDirGuard {
     path: PathBuf,
+    dir: bmux_test_tmp::FixtureDir,
     preserve_runtime: bool,
     retirement_fence: Option<std::fs::File>,
 }
@@ -77,10 +78,14 @@ pub struct TempDirGuard {
 impl TempDirGuard {
     #[must_use]
     pub fn new(label: &str) -> Self {
-        let path = test_tmp_root().join(format!("bmux-cp-{label}-{}", short_unique_suffix()));
-        std::fs::create_dir_all(&path).expect("create isolated process root");
+        let dir = bmux_test_tmp::FixtureDir::create(&format!(
+            "bmux-cp-{label}-{}",
+            short_unique_suffix()
+        ))
+        .expect("create isolated process root");
         Self {
-            path,
+            path: dir.path().to_path_buf(),
+            dir,
             preserve_runtime: false,
             retirement_fence: None,
         }
@@ -94,8 +99,20 @@ impl TempDirGuard {
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
-        if self.preserve_runtime || lifecycle::keep_artifacts() {
+        if lifecycle::keep_artifacts() {
+            if let Err(error) = self.dir.keep() {
+                eprintln!("failed marking {} kept: {error}", self.path.display());
+            }
             eprintln!("test runtime artifacts retained at {}", self.path.display());
+            return;
+        }
+        if self.preserve_runtime {
+            // A later run's first fixture sweeps it once its server's lifetime lock
+            // (a declared fence) is free.
+            eprintln!(
+                "test runtime retained until its server is gone: {}",
+                self.path.display()
+            );
             return;
         }
         if std::thread::panicking()
@@ -222,6 +239,10 @@ impl ServerEnv {
         let mut root = TempDirGuard::new(label);
         // Cleared only after this fixture verifies retirement, not merely process exit.
         root.preserve_runtime = true;
+        // An abandoned root is swept only once no server holds this lock.
+        root.dir
+            .fence("runtime/server-lifetime.lock")
+            .expect("declare server lifetime fence");
         let runtime_dir = root.path().join("runtime");
         let config_dir = root.path().join("config");
         let data_dir = root.path().join("data");
