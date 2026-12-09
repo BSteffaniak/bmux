@@ -5201,12 +5201,9 @@ macro_rules! sync_test_service_route {
 #[cfg(test)]
 pub(crate) use sync_test_service_route;
 
-// Compile-time guards: ensure the string literals used in `route_service!`
-// and the generated manifest stay in sync with the BPDL-declared interface ids.
-// Runtime assertion (executed once at the top of the test suite) that
-// the BPDL-generated interface ids exactly match the canonical strings
-// the plugin manifest and typed-service dispatch expect. A regression
-// in either side will surface immediately.
+// The BPDL-generated interface ids exactly match the canonical strings the
+// plugin manifest and typed-service dispatch expect. A regression in either
+// side will surface immediately.
 #[cfg(test)]
 #[test]
 fn interface_ids_match_bpdl_constants() {
