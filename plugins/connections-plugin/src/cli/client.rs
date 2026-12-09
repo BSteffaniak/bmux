@@ -169,12 +169,18 @@ async fn pair_interactively(
         alias,
         device_name: device_name.unwrap_or_else(crate::host::host_name),
     };
-    let saved = PairedHosts::new(paths.clone())
-        .pair(request, |phrase| {
+    let (saved, route) = PairedHosts::new(paths.clone())
+        .pair_with_route(request, |phrase| {
             println!("Verify on the host: {phrase}");
             println!("Waiting for the host owner to approve...");
         })
         .await?;
+    if let Some(failure) = &route.primary_failure {
+        println!(
+            "Paired through {} (the primary route failed: {failure}).",
+            route.describe()
+        );
+    }
     println!("Paired. Saved host: {}", saved.alias);
     Ok(saved.alias)
 }

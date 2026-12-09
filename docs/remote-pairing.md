@@ -49,6 +49,12 @@ the link's secret, and both sides show the same phrase:
 Approve only when the phrases match. The device then prints
 `Paired. Saved host: <name>` and attaches.
 
+Pairing dials the host over the route its link names (the host's primary
+relay and addresses). When that route fails (the host or its relay cannot be
+reached; a refusal is final), the device tries once more through its standby
+relay, bmux's under `auto`, where the host has an endpoint too, and prints
+`Paired through the bmux relay <url> (the primary route failed: ...)`.
+
 The phrase is derived from the host key, the device key, the link secret, the
 requested role and the protocol version, so a copied link used from another
 device shows a different phrase. The host refuses a session after five wrong

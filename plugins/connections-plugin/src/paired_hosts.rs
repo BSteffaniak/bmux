@@ -9,6 +9,7 @@ use crate::connector::{SavedHostConnector, client_transport};
 use crate::identity::DeviceKey;
 use crate::known_hosts::{KnownHost, KnownHosts, valid_alias};
 use crate::link::PairingLink;
+pub use crate::pairing::client::PairRoute;
 use crate::pairing::client::pair;
 use crate::pairing::protocol::sanitize_name;
 use crate::transport::manager::ConnectionManager;
@@ -134,6 +135,19 @@ impl PairedHosts {
         request: PairRequest,
         show_phrase: impl FnOnce(&str) + Send,
     ) -> Result<PairedHost> {
+        Ok(self.pair_with_route(request, show_phrase).await?.0)
+    }
+
+    /// [`Self::pair`], also returning the route the pairing went over (the
+    /// primary one, or the standby home's relay it retried through).
+    ///
+    /// # Errors
+    /// As [`Self::pair`].
+    pub async fn pair_with_route(
+        &self,
+        request: PairRequest,
+        show_phrase: impl FnOnce(&str) + Send,
+    ) -> Result<(PairedHost, PairRoute)> {
         if let Some(alias) = &request.alias {
             check_alias(alias)?;
         }
@@ -178,7 +192,7 @@ impl PairedHosts {
             last_runtime: None,
         };
         hosts.insert(&alias, host.clone())?;
-        Ok(PairedHost::new(alias, &host))
+        Ok((PairedHost::new(alias, &host), paired.route))
     }
 
     /// Open a client to saved host `alias` on a new stream of the shared

@@ -209,6 +209,14 @@ impl ConnectionManager {
         Self::new(secret, transport)
     }
 
+    /// This device's standby home (the relay policy's second, bmux's
+    /// relays under `auto`), when it has one: where pairing retries when
+    /// the primary route fails.
+    #[must_use]
+    pub fn standby_home(&self) -> Option<crate::relay::Home> {
+        self.transport.relay.homes().into_iter().nth(1)
+    }
+
     /// Whether session streams go over links when the host has them.
     #[must_use]
     pub const fn links_enabled(&self) -> bool {

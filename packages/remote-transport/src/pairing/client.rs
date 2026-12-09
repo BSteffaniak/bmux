@@ -2,7 +2,8 @@
 use super::protocol::{self, DeviceMessage, HostMessage};
 use crate::link::PairingLink;
 use crate::transport::PAIR_ALPN;
-use crate::transport::manager::{ConnectionManager, HostRoute, refusal};
+use crate::transport::links;
+use crate::transport::manager::{ConnectionManager, HostRoute, refusal, unsupported_protocol};
 use crate::trust::Role;
 use bmux_error::{Result, bail};
 use std::time::Duration;
@@ -16,14 +17,126 @@ pub struct Paired {
     pub host_name: String,
     /// The role the owner granted.
     pub role: Role,
+    /// How the pairing reached the host.
+    pub route: PairRoute,
+}
+
+/// The route a pairing went over.
+///
+/// Pairing runs on a plain connection from the device key's endpoint, to
+/// the addresses and relay the pairing link names (the host's primary
+/// home). When that dial fails for the route (the host or its relay could
+/// not be reached, not a refusal), it is tried once more through this
+/// device's standby home: bmux's relays under `auto`, a custom policy's
+/// `standby` relays, where the host homes an endpoint of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairRoute {
+    /// `primary`, or the standby home's name (`bmux`, `standby`).
+    pub home: String,
+    /// The relay the dial named, when it named one.
+    pub relay: Option<String>,
+    /// Why the primary route failed, when the pairing went through the
+    /// standby home.
+    pub primary_failure: Option<String>,
+}
+
+impl PairRoute {
+    /// The route as a sentence's object: `the primary route` or
+    /// `bmux's relay https://...`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match (&self.primary_failure, &self.relay) {
+            (None, _) => "the primary route".to_owned(),
+            (Some(_), Some(relay)) => format!("the {} relay {relay}", self.home),
+            (Some(_), None) => format!("the {} home", self.home),
+        }
+    }
+}
+
+/// Whether a failed pairing dial may go better over another route: the
+/// host was not reached, rather than reached and refusing (the pairing
+/// ALPN while no pairing is open, or a close code).
+fn route_failure(error: &bmux_error::Error) -> bool {
+    !unsupported_protocol(error) && links::close_code(error).is_none()
+}
+
+/// Dial the host for pairing: over the link's route, then once through
+/// the standby home when that fails for the route.
+async fn dial(
+    manager: &ConnectionManager,
+    link: &PairingLink,
+) -> Result<(bmux_plugin_runtime::rt::quic::Connection, PairRoute)> {
+    let primary = HostRoute {
+        host_key: link.host_key,
+        addrs: link.addrs.clone(),
+        relay: link.relay.clone(),
+    };
+    let error = match manager.dial(&primary, PAIR_ALPN, DIAL_TIMEOUT).await {
+        Ok(connection) => {
+            switchy_log::info!(
+                host = %link.host_key.fmt_short(),
+                relay = ?link.relay,
+                "connections.pair.route_primary"
+            );
+            return Ok((
+                connection,
+                PairRoute {
+                    home: "primary".to_owned(),
+                    relay: link.relay.clone(),
+                    primary_failure: None,
+                },
+            ));
+        }
+        Err(error) => error,
+    };
+    let standby = manager.standby_home().and_then(|home| {
+        let relay = home.hint_relays.into_iter().find(|relay| {
+            link.relay
+                .as_deref()
+                .is_none_or(|primary| primary.trim_end_matches('/') != relay.trim_end_matches('/'))
+        })?;
+        Some((home.name, relay))
+    });
+    let Some((home, relay)) = standby.filter(|_| route_failure(&error)) else {
+        return Err(error);
+    };
+    let primary_failure = format!("{error:#}");
+    switchy_log::info!(
+        host = %link.host_key.fmt_short(),
+        primary_relay = ?link.relay,
+        error = %primary_failure,
+        home,
+        relay = %relay,
+        "connections.pair.retry_standby"
+    );
+    let route = HostRoute {
+        relay: Some(relay.clone()),
+        ..primary
+    };
+    match manager.dial(&route, PAIR_ALPN, DIAL_TIMEOUT).await {
+        Ok(connection) => Ok((
+            connection,
+            PairRoute {
+                home: home.to_owned(),
+                relay: Some(relay),
+                primary_failure: Some(primary_failure),
+            },
+        )),
+        Err(retry) => Err(retry.context(format!(
+            "could not pair through the {home} relay {relay} either, after the primary route failed: {primary_failure}"
+        ))),
+    }
 }
 
 /// Prove the link secret, show the phrase through `show_phrase`, and wait
 /// for the owner's decision (pushed by the host; no polling).
 ///
+/// The host is dialed over the link's route, and once more through the
+/// standby home when that fails for the route ([`PairRoute`]).
+///
 /// # Errors
 ///
-/// Fails when the host can't be dialed, the exchange fails or the stream
+/// Fails when the host can't be dialed on either route, the exchange fails or the stream
 /// ends early, the host answers with a different phrase or an unexpected
 /// message, or the host refuses the request.
 pub async fn pair(
@@ -34,12 +147,7 @@ pub async fn pair(
     role: Role,
     show_phrase: impl FnOnce(&str) + Send,
 ) -> Result<Paired> {
-    let route = HostRoute {
-        host_key: link.host_key,
-        addrs: link.addrs.clone(),
-        relay: link.relay.clone(),
-    };
-    let connection = manager.dial(&route, PAIR_ALPN, DIAL_TIMEOUT).await?;
+    let (connection, route) = dial(manager, link).await?;
     let transcript = protocol::transcript(&link.host_key, &device_key, &link.secret, role);
     let hello = DeviceMessage::Hello {
         version: protocol::VERSION,
@@ -88,6 +196,7 @@ pub async fn pair(
             principal,
             host_name,
             role,
+            route,
         }),
         HostMessage::Refused { reason } => bail!("pairing refused: {}", reason.describe()),
         HostMessage::Pending { .. } => bail!("unexpected pairing message"),

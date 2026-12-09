@@ -820,6 +820,92 @@ fn gate13_a_throttled_route_is_left_for_the_other_without_dropping_the_session()
     drop(relays);
 }
 
+/// The pairing link names the host's primary relay, which the connecting device cannot reach
+/// (the proxy in front of it takes no new connections, while the host keeps its own): pairing
+/// fails over that route and is tried once more through the device's standby relay, where
+/// the host has an endpoint too, and says so.
+#[test]
+fn gate13_pairing_retries_through_the_standby_relay_when_the_primary_route_fails() {
+    let relays = [LocalRelay::start(), LocalRelay::start()];
+    let primary = TcpProxy::start(relays[0].url());
+    let homed = |base: RemoteSettings| RemoteSettings {
+        relay_urls: Some(vec![primary.url()]),
+        standby_relay_urls: vec![relays[1].url().to_owned()],
+        ..base
+    };
+    let host = Host::start(
+        "pairretry-h",
+        homed(RemoteSettings::loopback_host(reserve_udp_port())),
+    );
+    host.new_session("work");
+    let mut owner = host.attach("work");
+    let client = Client::new(
+        "pairretry-c",
+        &homed(RemoteSettings {
+            bind_addr: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))),
+            ..RemoteSettings::default()
+        }),
+    );
+    // The host's primary endpoint is homed through the proxy before it closes.
+    let deadline = Instant::now() + STEP;
+    while relays[0].admitted().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the host never reached its primary relay"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    primary.refuse_new(true);
+    let refused_before = primary.accepted();
+
+    let mut owner_pair = host.terminal(
+        "host-pair",
+        &["remote", "pair", "--role", "full", "--name", DEVICE],
+    );
+    let link = owner_pair.expect("Pairing link: (bmux-pair:[^ \\t\\r\\n\\x1b]+)", STEP)[1].clone();
+    let mut connecting = client.terminal(
+        "client-pair",
+        &[
+            "connect",
+            "--pair",
+            "--name",
+            ALIAS,
+            "--device-name",
+            DEVICE,
+        ],
+    );
+    connecting.expect("Pairing link \\(input hidden\\): ", STEP);
+    connecting.send(format!("{link}\r").as_bytes());
+    owner_pair.expect("Compare this phrase on the other device: ", STEP);
+    owner_pair.expect("\\[y/N\\]", STEP);
+    owner_pair.send(b"y\r");
+    connecting.expect(
+        &format!(
+            "Paired through the standby relay {} \\(the primary route failed",
+            // Its dots match themselves too.
+            relays[1].url()
+        ),
+        STEP,
+    );
+    connecting.expect(&format!("Paired\\. Saved host: {ALIAS}"), STEP);
+    let exit = owner_pair
+        .wait_exit(STEP)
+        .expect("`remote pair` exits after approval");
+    assert!(exit.success(), "`remote pair` failed: {exit:?}");
+    assert!(
+        primary.accepted() > refused_before,
+        "the device never tried the primary relay"
+    );
+    drop(connecting);
+
+    // Paired for real: the saved host attaches (over the standby relay; the primary still
+    // takes no new connections).
+    let mut viewer = client.connect(ALIAS, "work");
+    let typed = marker("after-pair-retry");
+    viewer.type_marker(&typed);
+    owner.wait_text(&typed, STEP);
+}
+
 /// The host's status once it has exactly one live connection: the attach's. The pairing
 /// terminal's own attach, which [`pair_only`] closes, is gone only once the host sees its
 /// connection end, which may take until the connection's idle timeout.
