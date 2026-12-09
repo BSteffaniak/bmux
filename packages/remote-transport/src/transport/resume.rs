@@ -892,9 +892,27 @@ impl Stream {
     }
 }
 
-/// Open a carrier for an existing stream and resume it on it.
-async fn reopen(opener: Arc<dyn Opener>, header: Header) -> io::Result<(Carrier, u64)> {
-    let mut carrier = opener.open().await?;
+/// Open a carrier on `opener`'s link, waiting at most `limit`: for a route
+/// while the link has none, and for the route's stream credit (QUIC makes
+/// an opener past it wait), so a carrier that cannot be had fails visibly
+/// instead of waiting for good.
+async fn open_carrier(opener: &dyn Opener, limit: Duration) -> io::Result<Carrier> {
+    rt::time::timeout(limit, opener.open()).await.map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "no carrier could be opened on the link in time",
+        )
+    })?
+}
+
+/// Open a carrier for an existing stream (waiting at most `limit` for it)
+/// and resume it on it.
+async fn reopen(
+    opener: Arc<dyn Opener>,
+    header: Header,
+    limit: Duration,
+) -> io::Result<(Carrier, u64)> {
+    let mut carrier = open_carrier(opener.as_ref(), limit).await?;
     let received = handshake(&mut carrier, &header).await?;
     Ok((carrier, received))
 }
@@ -1023,7 +1041,7 @@ async fn drive(
                             if let Side::Opener(opener) = &side
                                 && !stream.reopening
                             {
-                                start_reopen(&mut stream, opener, Duration::ZERO);
+                                start_reopen(&mut stream, opener, Duration::ZERO, window);
                             }
                         }
                     }
@@ -1051,7 +1069,7 @@ async fn drive(
                                     && let Side::Opener(opener) = &side
                                     && !link_closed
                                 {
-                                    start_reopen(&mut stream, opener, backoff);
+                                    start_reopen(&mut stream, opener, backoff, window);
                                     backoff = (backoff * 2).min(REOPEN_BACKOFF_MAX);
                                 }
                             }
@@ -1080,7 +1098,7 @@ async fn drive(
                     && opener.current_route().is_some_and(|route| route != current.route)
                 {
                     // The link moved: follow it, make-before-break.
-                    start_reopen(&mut stream, opener, Duration::ZERO);
+                    start_reopen(&mut stream, opener, Duration::ZERO, window);
                 }
             },
             () = sleep_until(deadline), if deadline.is_some() => {
@@ -1107,9 +1125,9 @@ async fn sleep_until(deadline: Option<rt::time::Instant>) {
     }
 }
 
-/// Open a carrier for `stream` after `delay`, reporting how it went as
-/// [`Event::Opened`].
-fn start_reopen(stream: &mut Stream, opener: &Arc<dyn Opener>, delay: Duration) {
+/// Open a carrier for `stream` after `delay` (waiting at most `limit` for
+/// it), reporting how it went as [`Event::Opened`].
+fn start_reopen(stream: &mut Stream, opener: &Arc<dyn Opener>, delay: Duration, limit: Duration) {
     stream.reopening = true;
     let header = stream.resume_header();
     let events = stream.events.clone();
@@ -1118,7 +1136,7 @@ fn start_reopen(stream: &mut Stream, opener: &Arc<dyn Opener>, delay: Duration) 
         if !delay.is_zero() {
             rt::time::sleep(delay).await;
         }
-        let result = reopen(opener, header).await;
+        let result = reopen(opener, header, limit).await;
         let _ = events.send(Event::Opened(result));
     }));
 }
@@ -1159,7 +1177,8 @@ fn spawn_stream(
 /// carrier.
 ///
 /// # Errors
-/// Fails when no carrier can be opened, or the acceptor refuses the stream:
+/// Fails when no carrier can be opened within `window`, or the acceptor
+/// refuses the stream:
 /// [`io::ErrorKind::ConnectionRefused`] when it has as many streams of
 /// `kind` as it takes, [`io::ErrorKind::Unsupported`] when it takes none.
 pub async fn open(
@@ -1170,7 +1189,7 @@ pub async fn open(
     ledger: Arc<Ledger>,
 ) -> io::Result<DuplexStream> {
     let id = stream_id()?;
-    let mut carrier = opener.open().await?;
+    let mut carrier = open_carrier(opener.as_ref(), window).await?;
     let received = handshake(&mut carrier, &Header::new_stream(kind, id)).await?;
     let (events_tx, events) = mpsc::unbounded_channel();
     let mut stream = Stream::new(id, kind, ledger, events_tx);
@@ -1216,7 +1235,7 @@ fn closed_by_peer(error: &io::Error) -> bool {
 /// Fails when no carrier can be opened, the acceptor answers something
 /// unreadable, or nothing comes back within the handshake timeout.
 pub async fn accepted_kinds(opener: &dyn Opener) -> io::Result<Accepts> {
-    let mut carrier = opener.open().await?;
+    let mut carrier = open_carrier(opener, RESUME_WINDOW).await?;
     let route = carrier.route;
     let header = Header {
         op: OP_KINDS,

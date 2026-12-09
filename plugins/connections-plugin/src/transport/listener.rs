@@ -58,6 +58,11 @@ const MAX_PAIRING_CONNECTIONS: usize = 8;
 /// server client; an attach uses three. Enforced by QUIC flow control, so a
 /// client opening more waits instead of failing.
 const MAX_STREAMS_PER_CONNECTION: u32 = 32;
+// A link's stream limits are sized to the credit each of its routes gets.
+const _: () = assert!(
+    MAX_STREAMS_PER_CONNECTION as usize + 1 == links::ROUTE_STREAM_CREDIT,
+    "links::ROUTE_STREAM_CREDIT must be the host's per-connection credit"
+);
 /// Remote streams served at once, every device together. The server's
 /// connection limit is shared with local clients, so remote streams never
 /// take all of it: past this, a new remote stream is reset.

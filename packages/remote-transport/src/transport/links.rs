@@ -97,18 +97,42 @@ pub fn close_code(error: &bmux_error::Error) -> Option<u64> {
 /// How long a stream waits for its link to give it a carrier again.
 pub const STREAM_RESUME_WINDOW: Duration = resume::RESUME_WINDOW;
 
-/// Session streams one host link carries at once (the host's
-/// per-connection stream limit, as on a plain connection).
-pub const MAX_STREAMS_PER_LINK: usize = 32;
+/// Bidirectional streams a host lets a peer have open on one QUIC
+/// connection: the stream credit of each route of a link (the host's
+/// per-connection limit, 32, plus one for a delegation stream).
+pub const ROUTE_STREAM_CREDIT: usize = 33;
+
+/// Streams of a route's credit that no carrier may count on.
+///
+/// The link's own control stream, one question of which kinds the host
+/// takes, and the slots QUIC announces late (it raises a peer's credit only
+/// once an eighth of it has closed, so up to that many closed streams may
+/// still count).
+pub const ROUTE_STREAMS_RESERVED: usize = 2 + ROUTE_STREAM_CREDIT / 8;
+
+/// Session streams one host link carries at once (six attaches and a few
+/// commands beside them).
+///
+/// Every carrier of a link on one route shares that route's QUIC stream
+/// credit ([`ROUTE_STREAM_CREDIT`]), and opening a stream past it waits for
+/// credit instead of failing, so the per-kind limits together stay within
+/// it: a stream past its kind's limit is refused as busy at once, and a
+/// stream within the limits always finds credit, also when every stream
+/// reopens its carrier on a new route at once.
+pub const MAX_STREAMS_PER_LINK: usize = 20;
 
 /// Forwarded streams one host link carries at once.
 ///
-/// A link's carriers on one route share that route's QUIC stream credit
-/// (the host's per-connection limit, 33), so forwards are bounded below it:
+/// A forward past it is refused as busy, and the client carries that one on its plain
+/// `bmux/forward/1` connection (with a credit of its own) instead, so
 /// however many a browser keeps open, an attach's session streams still
-/// find credit. A forward past it is refused as busy, and the client carries
-/// that one on its plain `bmux/forward/1` connection instead.
-pub const MAX_FORWARDS_PER_LINK: usize = 24;
+/// find credit.
+pub const MAX_FORWARDS_PER_LINK: usize = 6;
+
+const _: () = assert!(
+    MAX_STREAMS_PER_LINK + MAX_FORWARDS_PER_LINK + ROUTE_STREAMS_RESERVED <= ROUTE_STREAM_CREDIT,
+    "a link's stream limits must fit one route's stream credit"
+);
 
 /// The field of [`HostLink::report_json`] (and the host's link reports)
 /// that holds the link's streams by kind ([`resume::LedgerReport`]).
@@ -234,10 +258,17 @@ fn describe_route(route: &switchy_connect::link::LinkRoute) -> String {
     } else {
         "direct"
     };
-    format!("{} {kind} {}", route.backend, route.route.remote)
+    // A peer's routes carry names it chose: escape their control characters.
+    format!(
+        "{} {kind} {}",
+        route.backend.escape_debug(),
+        route.route.remote.escape_debug()
+    )
 }
 
-/// `backend#route=total` of each candidate of a decision, best first.
+/// `backend#route=total` of each candidate of a decision, best first (a
+/// peer's decision names backends it chose: their control characters are
+/// escaped).
 fn decision_scores(decision: &RouteDecision) -> String {
     decision
         .candidates
@@ -245,7 +276,9 @@ fn decision_scores(decision: &RouteDecision) -> String {
         .map(|candidate| {
             format!(
                 "{}#{}={:.3}",
-                candidate.backend, candidate.route, candidate.total
+                candidate.backend.escape_debug(),
+                candidate.route,
+                candidate.total
             )
         })
         .collect::<Vec<_>>()

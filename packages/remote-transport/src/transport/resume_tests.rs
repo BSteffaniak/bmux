@@ -412,6 +412,40 @@ async fn a_stream_without_a_carrier_past_its_window_fails() {
     assert!(matches!(at_host, Ok(0) | Err(_)), "{at_host:?}");
 }
 
+/// A link whose carriers never open (a route out of stream credit waits
+/// rather than failing).
+struct StalledOpener;
+
+impl Opener for StalledOpener {
+    fn open(&self) -> OpenFuture {
+        Box::pin(std::future::pending())
+    }
+
+    fn current_route(&self) -> Option<u32> {
+        Some(1)
+    }
+}
+
+/// Opening a stream whose carrier never comes fails within the window
+/// instead of hanging.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_whose_carrier_never_opens_fails_within_its_window() {
+    let (_changes_tx, changes) = watch::channel(0);
+    let opened = rt::time::timeout(
+        GUARD,
+        open(
+            Arc::new(StalledOpener),
+            changes,
+            Duration::from_millis(200),
+            StreamKind::Session,
+            Arc::new(Ledger::default()),
+        ),
+    )
+    .await
+    .expect("the open is bounded by the window");
+    assert_eq!(opened.unwrap_err().kind(), io::ErrorKind::TimedOut);
+}
+
 /// Past its stream limit an acceptor refuses new streams, and a resume of a
 /// stream it does not have is refused as unknown.
 #[tokio::test(flavor = "multi_thread")]
@@ -441,6 +475,7 @@ async fn an_acceptor_refuses_streams_past_its_limit_and_unknown_resumes() {
             received: 0,
             kind: 0,
         },
+        RESUME_WINDOW,
     )
     .await
     .unwrap_err();
