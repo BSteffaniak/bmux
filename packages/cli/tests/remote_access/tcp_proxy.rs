@@ -7,7 +7,8 @@
 //! bucket as a relay's own rate limit is: bytes through at a fixed rate however much is
 //! queued, while the queue (in the sockets' buffers) and so the round trip grow.
 //! Closed to new connections, it keeps the ones it has: an endpoint already homed there
-//! stays reachable, one that comes later cannot get through.
+//! stays reachable, one that comes later cannot get through. Delayed, every byte arrives that
+//! much later (a distant relay), at whatever rate.
 
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -20,6 +21,8 @@ use std::time::{Duration, Instant};
 struct Shared {
     /// Bytes per second each direction of each connection may pass; 0 for no limit.
     rate: AtomicU64,
+    /// Microseconds every byte is held before it is passed on.
+    delay_micros: AtomicU64,
     /// New connections are closed at once.
     refuse: AtomicBool,
     stopped: AtomicBool,
@@ -85,6 +88,14 @@ impl TcpProxy {
             .store(bytes_per_second.max(1), Ordering::SeqCst);
     }
 
+    /// Hold every byte `delay` before passing it on, each way, from now on.
+    pub fn delay(&self, delay: Duration) {
+        self.shared.delay_micros.store(
+            u64::try_from(delay.as_micros()).unwrap_or(u64::MAX),
+            Ordering::SeqCst,
+        );
+    }
+
     /// Close new connections at once (`true`), keeping the ones already made.
     pub fn refuse_new(&self, refuse: bool) {
         self.shared.refuse.store(refuse, Ordering::SeqCst);
@@ -145,8 +156,29 @@ fn join(shared: &Arc<Shared>, client: TcpStream, server: TcpStream) {
     }
 }
 
-/// Copy `from` to `to` until either ends, paced by the shared rate.
-fn pump(shared: &Shared, mut from: TcpStream, mut to: TcpStream) {
+/// Copy `from` to `to` until either ends: read paced by the shared rate, each chunk written
+/// once the shared delay after it was read has passed.
+fn pump(shared: &Arc<Shared>, mut from: TcpStream, mut to: TcpStream) {
+    // Bounded, so a stalled writer stops the reads behind it (backpressure, as a socket).
+    let (chunks, delayed) = std::sync::mpsc::sync_channel::<(Instant, Vec<u8>)>(64);
+    let writing = Arc::clone(shared);
+    let writer = std::thread::spawn(move || {
+        for (due, chunk) in delayed {
+            let wait = due.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                // The delay is the fixture's latency itself; nothing waits on it for an outcome.
+                std::thread::sleep(wait);
+            }
+            if to.write_all(&chunk).is_err() {
+                break;
+            }
+            writing.forwarded.fetch_add(
+                u64::try_from(chunk.len()).unwrap_or(u64::MAX),
+                Ordering::SeqCst,
+            );
+        }
+        let _ = to.shutdown(Shutdown::Write);
+    });
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut bucket = Bucket::default();
     loop {
@@ -165,14 +197,14 @@ fn pump(shared: &Shared, mut from: TcpStream, mut to: TcpStream) {
         if rate != 0 {
             bucket.take(rate, read);
         }
-        if to.write_all(&buffer[..read]).is_err() {
+        let due =
+            Instant::now() + Duration::from_micros(shared.delay_micros.load(Ordering::SeqCst));
+        if chunks.send((due, buffer[..read].to_vec())).is_err() {
             break;
         }
-        shared
-            .forwarded
-            .fetch_add(u64::try_from(read).unwrap_or(u64::MAX), Ordering::SeqCst);
     }
-    let _ = to.shutdown(Shutdown::Write);
+    drop(chunks);
+    let _ = writer.join();
     let _ = from.shutdown(Shutdown::Read);
 }
 

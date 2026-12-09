@@ -290,20 +290,47 @@ fn log_link_event(link: u64, event: &LinkEvent) {
     }
 }
 
-/// Every link event that changes which route streams should be on (each
-/// one logged, see [`log_link_event`]).
+/// Every link event that changes which route streams should be on, and a
+/// log of every event the link records (the diagnostic ones too:
+/// throttling, decisions and the peer's decisions, which
+/// [`Link::next_event`] does not queue; see [`log_link_event`]).
 fn watch_link(link: Link) -> (watch::Receiver<u64>, rt::JoinHandle<()>) {
     let (sender, receiver) = watch::channel(0);
     let task = rt::spawn_named("remote-link-events", async move {
         let id = link.stable_id();
-        while let Ok(event) = link.next_event().await {
-            log_link_event(id, &event);
-            if matches!(event, LinkEvent::Closed { .. }) {
-                break;
+        let mut recorded = link.observer().subscribe();
+        let changes = async {
+            while let Ok(event) = link.next_event().await {
+                if matches!(event, LinkEvent::Closed { .. }) {
+                    break;
+                }
+                sender.send_modify(|count| *count += 1);
             }
-            sender.send_modify(|count| *count += 1);
+        };
+        let logged = async {
+            while let Some(event) = recorded.next().await {
+                match event {
+                    Ok(observed) => log_link_event(id, &observed.event),
+                    Err(missed) => switchy_log::debug!(
+                        link = id,
+                        missed = missed.count,
+                        "connections.link.events_missed"
+                    ),
+                }
+            }
+        };
+        // The log ends when the link's record closes, which it does once
+        // the link closes: whichever ends first, the other is done.
+        switchy_async::select! {
+            () = changes => {}
+            () = logged => {}
         }
         // Dropping the sender tells every stream the link closed.
+        drop(sender);
+        // What the link recorded up to its close, logged before leaving.
+        while let Some(Ok(observed)) = recorded.try_next() {
+            log_link_event(id, &observed.event);
+        }
     });
     (receiver, task)
 }

@@ -719,18 +719,16 @@ fn gate13_a_throttled_route_is_left_for_the_other_without_dropping_the_session()
     pair_only(&host, &client, ALIAS, DEVICE, Role::Full);
     let mut viewer = client.connect(ALIAS, "work");
 
-    let link = wait_link(&host, "a route through each relay", |link| {
+    // The standby relay is far away, so the link settles on the custom route and stays:
+    // the standby can never score enough better to take it back unless it is throttled.
+    proxies[1].delay(Duration::from_millis(25));
+    wait_link(&host, "the link to settle on the near relay", |link| {
         link["routes"]
             .as_array()
             .is_some_and(|routes| routes.len() == 2)
-            && current_backend(link).is_some()
+            && current_backend(link).as_deref() == Some("custom")
     });
-    let throttled = current_backend(&link).expect("a current route");
-    let (proxy, kept) = if throttled == "custom" {
-        (&proxies[0], "standby")
-    } else {
-        (&proxies[1], "custom")
-    };
+    let (proxy, throttled, kept) = (&proxies[0], "custom", "standby");
 
     // Steady output in one pane, typing in the other: the left pane prints lines as fast as
     // the shell can, then a split gives the viewer a fresh shell on the right.
@@ -766,7 +764,7 @@ fn gate13_a_throttled_route_is_left_for_the_other_without_dropping_the_session()
         .as_array()
         .into_iter()
         .flatten()
-        .find(|route| route["route"]["backend"] == throttled.as_str())
+        .find(|route| route["route"]["backend"] == throttled)
         .map(|route| route["throttle"].clone())
         .unwrap_or_default();
     assert!(
