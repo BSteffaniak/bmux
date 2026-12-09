@@ -95,3 +95,81 @@ async fn observer_child_exit_is_reported_without_waiting_for_socket_timeout() {
     .unwrap();
     assert_eq!(result, Err("observer_exited"));
 }
+
+/// A selection of `script`, digest and version matching.
+#[cfg(unix)]
+fn scripted_runtime(root: &std::path::Path, script: &[u8]) -> RuntimeSelection {
+    let executable = root.join("runtime-fixture");
+    std::fs::write(&executable, script).unwrap();
+    std::fs::set_permissions(&executable, {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::Permissions::from_mode(0o700)
+    })
+    .unwrap();
+    RuntimeSelection {
+        executable,
+        sha256: switchy_digest::sha256_hex(script),
+        version: "fixture".into(),
+        paths: bmux_config::ConfigPaths::new(
+            root.join("config"),
+            root.join("runtime"),
+            root.join("data"),
+            root.join("state"),
+        ),
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runtime_that_never_answers_ends_when_its_caller_cancels() {
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    // Never prints, never exits: only the caller giving up ends the probe.
+    let selection = scripted_runtime(root.path(), b"#!/bin/sh\nexec sleep 1000\n");
+    let cancellation = bmux_plugin_sdk::ServiceCancellation::new();
+    let raise = cancellation.clone();
+    let result = crate::host_io_scope(tokio::time::timeout(
+        bmux_test_support::wait::HANG_GUARD,
+        async {
+            tokio::join!(
+                selection.verify(crate::identity::cancelled(Some(cancellation))),
+                async move {
+                    // Raised while the probe waits, as the host does when the
+                    // caller's deadline passes.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    raise.cancel();
+                }
+            )
+            .0
+        },
+    ))
+    .await
+    .unwrap();
+    assert_eq!(result, Err("runtime_cancelled"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runtime_flooding_its_version_report_is_refused_without_waiting_for_exit() {
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    // Prints without end and never exits on its own; nothing cancels.
+    let selection = scripted_runtime(root.path(), b"#!/bin/sh\nexec yes fixture\n");
+    let result = crate::host_io_scope(tokio::time::timeout(
+        bmux_test_support::wait::HANG_GUARD,
+        selection.verify(std::future::pending()),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(result, Err("runtime_version"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runtime_reporting_another_version_is_refused() {
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let selection = scripted_runtime(root.path(), b"#!/bin/sh\necho other\n");
+    let result = crate::host_io_scope(selection.verify(std::future::pending())).await;
+    assert_eq!(result, Err("runtime_version"));
+    let selection = scripted_runtime(root.path(), b"#!/bin/sh\necho fixture\n");
+    let result = crate::host_io_scope(selection.verify(std::future::pending())).await;
+    assert_eq!(result, Ok(()));
+}

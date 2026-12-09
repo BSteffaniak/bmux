@@ -274,7 +274,14 @@ impl broadcast_control_v1::v1::BroadcastControlV1 for BroadcastPlugin {
             ),
         };
         self.controller()?
-            .terminal(owner, source_id, selection, target, cols, rows)
+            .terminal(
+                owner,
+                source_id,
+                selection,
+                target,
+                (cols, rows),
+                cx.cancellation().cloned(),
+            )
             .await
             .map_err(error)
     }

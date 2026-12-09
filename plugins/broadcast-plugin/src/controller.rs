@@ -705,15 +705,21 @@ impl Controller {
         id: String,
         selection: crate::terminal::RuntimeSelection,
         target: Uuid,
-        cols: u16,
-        rows: u16,
+        (cols, rows): (u16, u16),
+        cancellation: Option<bmux_plugin_sdk::ServiceCancellation>,
     ) -> Result<Status, &'static str> {
-        let _operation = self.operation.lock().await;
         if !rt::runtime_available() {
             return Err("executor_unavailable");
         }
-        // Verify the explicit executable before registering any source authority.
-        selection.verify().await?;
+        // Verify the explicit executable before registering any source
+        // authority, and before taking the operation lock: the runtime is the
+        // caller's choice and may be slow or never answer, which must cost
+        // only this caller's wait (it ends when the caller stops waiting),
+        // never every other operation queued behind the lock.
+        selection
+            .verify(crate::identity::cancelled(cancellation))
+            .await?;
+        let _operation = self.operation.lock().await;
         self.source(owner, &id, true)?;
         let (stop, stopped) = watch::channel(false);
         {

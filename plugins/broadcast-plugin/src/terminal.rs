@@ -21,7 +21,13 @@ pub struct RuntimeSelection {
     pub paths: bmux_config::ConfigPaths,
 }
 impl RuntimeSelection {
-    pub(crate) async fn verify(&self) -> Result<(), &'static str> {
+    /// Check the executable's digest, then its `--version` report, which
+    /// stops when `abandoned` completes (see
+    /// [`crate::identity::report_version`]).
+    pub(crate) async fn verify(
+        &self,
+        abandoned: impl std::future::Future<Output = ()>,
+    ) -> Result<(), &'static str> {
         if !self.executable.is_absolute() || self.sha256.len() != 64 {
             return Err("runtime_identity");
         }
@@ -46,34 +52,14 @@ impl RuntimeSelection {
         if digest != self.sha256 {
             return Err("runtime_identity");
         }
-        let output = rt::time::timeout(
-            RUNTIME_PROBE_DEADLINE,
-            Command::new(&self.executable)
-                .arg("--version")
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .map_err(|_| "runtime_timeout")?
-        .map_err(|_| "runtime_unavailable")?;
-        if !output.status.success()
-            || output.stdout.len() > 256
-            || String::from_utf8_lossy(&output.stdout).trim() != self.version
-        {
+        // The digest pins the bytes; their report confirms the version the
+        // caller named for them.
+        if crate::identity::report_version(&self.executable, abandoned).await? != self.version {
             return Err("runtime_version");
         }
         Ok(())
     }
 }
-
-/// How long a runtime's `--version` probe may take before it counts as hung.
-///
-/// It guards against a runtime that never answers, not a slow one: spawning
-/// even a tiny executable can take seconds on a loaded machine, so the
-/// deadline leaves room for that and still bounds a hang.
-pub(crate) const RUNTIME_PROBE_DEADLINE: Duration = Duration::from_secs(15);
 
 /// How long a launched observer may take to connect to its rendezvous socket.
 const OBSERVER_ACCEPT_DEADLINE: Duration = Duration::from_secs(5);
@@ -109,8 +95,18 @@ async fn observe_within(
     mut stop: watch::Receiver<bool>,
     accept_deadline: Duration,
 ) -> Result<(), &'static str> {
-    selection.verify().await?;
-    if *stop.borrow() {
+    // A source stopped (or gone) while its runtime is still answering ends
+    // the probe with it, as a stop rather than a failure.
+    let mut probe_stop = stop.clone();
+    let verified = selection
+        .verify(async move {
+            let _ = probe_stop.wait_for(|stopped| *stopped).await;
+        })
+        .await;
+    if verified != Err("runtime_cancelled") {
+        verified?;
+    }
+    if *stop.borrow() || verified.is_err() {
         sender.send_replace(None);
         return Ok(());
     }
