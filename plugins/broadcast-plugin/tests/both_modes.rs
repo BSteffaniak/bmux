@@ -420,6 +420,15 @@ async fn publication_lifecycle_runs_on_plug_rt_in_both_modes() {
             std::fs::Permissions::from_mode(0o700)
         })
         .unwrap();
+        // Run the new fixture once outside any deadline: macOS checks an
+        // executable on its first launch, and while a full test suite is
+        // launching hundreds of fresh binaries that check can outlast the
+        // runtime probe's deadline.
+        let warmed = std::process::Command::new(&fixture)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(warmed.status.success(), "{warmed:?}");
         let observed = Uuid::new_v4().to_string();
         control
             .terminal(
