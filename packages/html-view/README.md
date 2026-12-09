@@ -4,7 +4,9 @@ Paints a `bmux_html` `LayoutSnapshot` into a BMUX `PaintCx`.
 
 * Text paints at the snapshot's cell columns and widths; borders and table grids
   join through a junction-aware line canvas (rounded corners where a radius meets
-  single lines).
+  single lines; heavy edges meet light ones in mixed-weight glyphs).
+* Translucent page colors blend with the base style's background when it is a known
+  color.
 * Raster islands become image contributions when the host shows images and
   supplies pixels (`HtmlView::visible_islands` says what to rasterize); otherwise
   alt text, the figure caption, or a labelled box is drawn.

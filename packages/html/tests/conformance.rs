@@ -170,6 +170,21 @@ macro_rules! conformance {
                 assert_eq!(matches[0].rects[0].width, "introduction".len() as u32);
 
                 assert!(!joined(&snapshot).contains("hidden body"));
+                // The summary shows its text behind a disclosure marker that
+                // follows the open state.
+                let marker = |snapshot: &LayoutSnapshot| {
+                    let text = snapshot.runs.iter().find(|run| run.text.contains("More")).expect("summary text");
+                    snapshot
+                        .runs
+                        .iter()
+                        .find(|run| {
+                            run.kind == TextRunKind::Marker
+                                && run.origin.row == text.origin.row
+                                && run.origin.col < text.origin.col
+                        })
+                        .map(|run| run.text.trim().to_string())
+                };
+                assert_eq!(marker(&snapshot).as_deref(), Some("▸"), "{:?}", snapshot.runs);
                 let summary = snapshot
                     .focusables
                     .iter()
@@ -182,6 +197,7 @@ macro_rules! conformance {
                 assert!(outcome.dirty.layout);
                 let opened = document.layout(Viewport::new(80, 24));
                 assert!(joined(&opened).contains("hidden body"), "{}", joined(&opened));
+                assert_eq!(marker(&opened).as_deref(), Some("▾"), "{:?}", opened.runs);
             }
 
             #[test]

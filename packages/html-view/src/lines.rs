@@ -17,6 +17,8 @@ const LEFT: u8 = 8;
 #[derive(Debug, Clone, Copy, Default)]
 struct Junction {
     arms: u8,
+    /// The arms drawn heavy (a subset of `arms`).
+    heavy: u8,
     line: LineStyle,
     color: Option<Rgba>,
     rounded: bool,
@@ -61,7 +63,14 @@ impl LineCanvas {
         let cell = self.cells.entry((col, row)).or_default();
         cell.arms |= arms;
         cell.rule |= rule;
-        cell.line = merge_line(cell.line, edge.line);
+        // Heavy and light solid arms meet in one mixed-weight glyph.
+        let line = if edge.line == LineStyle::Heavy {
+            cell.heavy |= arms;
+            LineStyle::Solid
+        } else {
+            edge.line
+        };
+        cell.line = merge_line(cell.line, line);
         if edge.color.is_some() {
             cell.color = edge.color;
         }
@@ -235,7 +244,6 @@ const fn merge_line(current: LineStyle, next: LineStyle) -> LineStyle {
         (LineStyle::None, next) => next,
         (current, LineStyle::None) => current,
         (LineStyle::Double, LineStyle::Double) => LineStyle::Double,
-        (LineStyle::Heavy, LineStyle::Heavy) => LineStyle::Heavy,
         (LineStyle::Dashed, LineStyle::Dashed) => LineStyle::Dashed,
         (LineStyle::Dotted, LineStyle::Dotted) => LineStyle::Dotted,
         _ => LineStyle::Solid,
@@ -253,7 +261,23 @@ const fn glyph(junction: Junction) -> char {
         LineStyle::Dotted if straight_v => return '┊',
         _ => {}
     }
+    if matches!(junction.line, LineStyle::Solid) && junction.heavy != 0 {
+        let heavy = junction.heavy & arms;
+        if heavy == arms {
+            return heavy_glyph(arms);
+        }
+        let light = arms & !heavy;
+        let mut index = 0;
+        while index < MIXED.len() {
+            let (l, h, glyph) = MIXED[index];
+            if l == light && h == heavy {
+                return glyph;
+            }
+            index += 1;
+        }
+    }
     if junction.rounded
+        && junction.heavy == 0
         && matches!(
             junction.line,
             LineStyle::Solid | LineStyle::Dashed | LineStyle::Dotted
@@ -269,9 +293,74 @@ const fn glyph(junction: Junction) -> char {
     }
     let set: &[char; 11] = match junction.line {
         LineStyle::Double => &['═', '║', '╔', '╗', '╚', '╝', '╠', '╣', '╦', '╩', '╬'],
-        LineStyle::Heavy => &['━', '┃', '┏', '┓', '┗', '┛', '┣', '┫', '┳', '┻', '╋'],
+        LineStyle::Heavy => &HEAVY,
         _ => &['─', '│', '┌', '┐', '└', '┘', '├', '┤', '┬', '┴', '┼'],
     };
+    pick(set, arms)
+}
+
+const HEAVY: [char; 11] = ['━', '┃', '┏', '┓', '┗', '┛', '┣', '┫', '┳', '┻', '╋'];
+
+const fn heavy_glyph(arms: u8) -> char {
+    pick(&HEAVY, arms)
+}
+
+/// Glyphs whose arms mix light and heavy lines: (light arms, heavy arms,
+/// glyph).
+const MIXED: [(u8, u8, char); 50] = [
+    (4, 2, '┍'),
+    (2, 4, '┎'),
+    (4, 8, '┑'),
+    (8, 4, '┒'),
+    (1, 2, '┕'),
+    (2, 1, '┖'),
+    (1, 8, '┙'),
+    (8, 1, '┚'),
+    (5, 2, '┝'),
+    (6, 1, '┞'),
+    (3, 4, '┟'),
+    (2, 5, '┠'),
+    (4, 3, '┡'),
+    (1, 6, '┢'),
+    (5, 8, '┥'),
+    (12, 1, '┦'),
+    (9, 4, '┧'),
+    (8, 5, '┨'),
+    (4, 9, '┩'),
+    (1, 12, '┪'),
+    (6, 8, '┭'),
+    (12, 2, '┮'),
+    (4, 10, '┯'),
+    (10, 4, '┰'),
+    (2, 12, '┱'),
+    (8, 6, '┲'),
+    (3, 8, '┵'),
+    (9, 2, '┶'),
+    (1, 10, '┷'),
+    (10, 1, '┸'),
+    (2, 9, '┹'),
+    (8, 3, '┺'),
+    (7, 8, '┽'),
+    (13, 2, '┾'),
+    (5, 10, '┿'),
+    (14, 1, '╀'),
+    (11, 4, '╁'),
+    (10, 5, '╂'),
+    (6, 9, '╃'),
+    (12, 3, '╄'),
+    (3, 12, '╅'),
+    (9, 6, '╆'),
+    (4, 11, '╇'),
+    (1, 14, '╈'),
+    (2, 13, '╉'),
+    (8, 7, '╊'),
+    (8, 2, '╼'),
+    (1, 4, '╽'),
+    (2, 8, '╾'),
+    (4, 1, '╿'),
+];
+
+const fn pick(set: &[char; 11], arms: u8) -> char {
     match arms {
         a if a == LEFT | RIGHT || a == LEFT || a == RIGHT => set[0],
         a if a == UP | DOWN || a == UP || a == DOWN => set[1],
@@ -369,6 +458,34 @@ mod tests {
         };
         canvas.add_box(CellRect::new(0, 0, 3, 3), &borders, None);
         assert_eq!(render(&canvas, 3, 3), "╭─╮\n│ │\n╰─╯");
+    }
+
+    #[test]
+    fn heavy_edges_join_light_ones_with_mixed_weight_corners() {
+        let mut canvas = LineCanvas::default();
+        let heavy = BorderEdge {
+            line: LineStyle::Heavy,
+            color: None,
+        };
+        let borders = Borders {
+            top: heavy,
+            right: solid(),
+            bottom: solid(),
+            left: solid(),
+            rounded: [true; 4],
+        };
+        canvas.add_box(CellRect::new(0, 0, 4, 3), &borders, None);
+        assert_eq!(render(&canvas, 4, 3), "┍━━┑\n│  │\n╰──╯");
+        let mut canvas = LineCanvas::default();
+        let borders = Borders {
+            top: heavy,
+            right: heavy,
+            bottom: heavy,
+            left: heavy,
+            rounded: [false; 4],
+        };
+        canvas.add_box(CellRect::new(0, 0, 3, 3), &borders, None);
+        assert_eq!(render(&canvas, 3, 3), "┏━┓\n┃ ┃\n┗━┛");
     }
 
     #[test]

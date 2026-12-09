@@ -356,10 +356,34 @@ impl<'a> HtmlView<'a> {
     }
 
     fn color(&self, color: Option<Rgba>) -> Option<Color> {
+        self.blended(color, false)
+    }
+
+    /// A page color as a terminal color. Colors the page left translucent
+    /// over the host's background blend with the base style's background when
+    /// it is a known color; otherwise faint background tints are left out
+    /// rather than painted at full strength.
+    fn blended(&self, color: Option<Rgba>, background: bool) -> Option<Color> {
         if self.options.colors == PageColors::Theme {
             return None;
         }
-        color.map(|color| Color::Rgb(color.r, color.g, color.b))
+        let color = color?;
+        if color.a == u8::MAX {
+            return Some(Color::Rgb(color.r, color.g, color.b));
+        }
+        if let Some(Color::Rgb(r, g, b)) = self.options.base.bg {
+            let alpha = u16::from(color.a);
+            let mix = |top: u8, bottom: u8| {
+                u8::try_from((u16::from(top) * alpha + u16::from(bottom) * (255 - alpha)) / 255)
+                    .unwrap_or(u8::MAX)
+            };
+            return Some(Color::Rgb(
+                mix(color.r, r),
+                mix(color.g, g),
+                mix(color.b, b),
+            ));
+        }
+        (!background || color.a >= 128).then_some(Color::Rgb(color.r, color.g, color.b))
     }
 
     fn text_style(&self, style: &TextStyle, background: Option<Rgba>) -> Style {
@@ -367,7 +391,7 @@ impl<'a> HtmlView<'a> {
         if let Some(color) = self.color(style.color) {
             out = out.fg(color);
         }
-        if let Some(color) = self.color(background) {
+        if let Some(color) = self.blended(background, true) {
             out = out.bg(color);
         }
         for (on, modifier) in [
@@ -469,7 +493,7 @@ impl<'a> HtmlView<'a> {
                 let Some(item) = snapshot.boxes.get(index as usize) else {
                     continue;
                 };
-                let Some(background) = item.style.background else {
+                let Some(background) = self.blended(item.style.background, true) else {
                     continue;
                 };
                 let mut rect = item.rect.intersection(&band_rect);
@@ -477,11 +501,7 @@ impl<'a> HtmlView<'a> {
                     rect = rect.intersection(&clip);
                 }
                 if !rect.is_empty() {
-                    cx.fill(
-                        self.local(rect),
-                        " ",
-                        Style::new().bg(Color::Rgb(background.r, background.g, background.b)),
-                    );
+                    cx.fill(self.local(rect), " ", Style::new().bg(background));
                 }
             }
         }

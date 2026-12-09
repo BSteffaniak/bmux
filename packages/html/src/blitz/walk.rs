@@ -36,6 +36,8 @@ pub struct Walk<'doc> {
     text_styles: BTreeMap<(BlitzId, BlitzId), (TextStyle, Option<Rgba>)>,
     anchored: std::collections::BTreeSet<BlitzId>,
     z: Vec<i32>,
+    heavy: Option<&'doc dyn Fn(BlitzId) -> [bool; 4]>,
+    bars: Option<&'doc dyn Fn(BlitzId) -> Option<bool>>,
 }
 
 fn round_cells(px: f32, cell: f32) -> u32 {
@@ -70,6 +72,39 @@ impl<'doc> Walk<'doc> {
             text_styles: BTreeMap::new(),
             anchored: std::collections::BTreeSet::new(),
             z: Vec::new(),
+            heavy: None,
+            bars: None,
+        }
+    }
+
+    /// Which elements are bars given one row (and whether each is heavy),
+    /// drawn as a line in their background color.
+    pub fn with_bars(mut self, bars: &'doc dyn Fn(BlitzId) -> Option<bool>) -> Self {
+        self.bars = Some(bars);
+        self
+    }
+
+    /// Which border edges (top, right, bottom, left) of an element the page
+    /// drew thick; their solid lines become heavy.
+    pub fn with_heavy_edges(mut self, heavy: &'doc dyn Fn(BlitzId) -> [bool; 4]) -> Self {
+        self.heavy = Some(heavy);
+        self
+    }
+
+    fn weigh(&self, id: BlitzId, borders: &mut crate::models::Borders) {
+        let Some(heavy) = self.heavy else {
+            return;
+        };
+        let [top, right, bottom, left] = heavy(id);
+        for (edge, heavy) in [
+            (&mut borders.top, top),
+            (&mut borders.right, right),
+            (&mut borders.bottom, bottom),
+            (&mut borders.left, left),
+        ] {
+            if heavy && edge.line == crate::models::LineStyle::Solid {
+                edge.line = crate::models::LineStyle::Heavy;
+            }
         }
     }
 
@@ -126,6 +161,14 @@ impl<'doc> Walk<'doc> {
         ) {
             return;
         }
+        // Generated text, controls, and markers of elements that are not
+        // rendered stay hidden with them.
+        if node
+            .primary_styles()
+            .is_some_and(|styles| conv::display_none(&styles))
+        {
+            return;
+        }
         let layout = *node.final_layout();
         let x = parent_x + layout.location.x;
         let y = parent_y + layout.location.y;
@@ -175,7 +218,14 @@ impl<'doc> Walk<'doc> {
                     tab_index: tab_index(node),
                 });
             }
-            if let Some(style) = styles {
+            if let Some(mut style) = styles {
+                self.weigh(id, &mut style.borders);
+                // Translucent backgrounds blend with what their ancestors paint.
+                if let Some(color) = style.background.filter(|color| color.a < u8::MAX)
+                    && let Some(under) = conv::backdrop(doc, id, false)
+                {
+                    style.background = Some(conv::composite(color, under));
+                }
                 if table_cell {
                     self.cell_rules(
                         rect,
@@ -214,10 +264,42 @@ impl<'doc> Walk<'doc> {
                     if layout.border.left <= 0.0 {
                         style.borders.left = BorderEdge::default();
                     }
-                    if style.background.is_some() || style.borders.any_visible() {
+                    let bar = self.bar(id, rect, &style).or_else(|| {
+                        self.thin_bar(
+                            (x, y),
+                            (layout.size.width, layout.size.height),
+                            &style,
+                            rect,
+                        )
+                    });
+                    if let Some((rect, borders)) = bar {
+                        // A line drawn as a box edge, so it does not join the
+                        // grid lines of neighbouring rules.
+                        let line = crate::models::ComputedStyle {
+                            background: None,
+                            borders,
+                            ..style
+                        };
+                        self.push_box(nid, rect, line, clip);
+                    } else if style.background.is_some() || style.borders.any_visible() {
+                        let rect = self.legend_row(node, x, y).map_or(rect, |row| {
+                            // A fieldset's top edge runs through its legend.
+                            CellRect::new(rect.col, row, rect.width, rect.bottom() - row)
+                        });
                         self.push_box(nid, rect, style, clip);
                     }
                 }
+            }
+            if !hidden && name.as_deref() == Some("legend") && self.is_fieldset_legend(node) {
+                // The legend interrupts the fieldset's top edge: blank cells
+                // under it, with its text painted over them.
+                self.control(
+                    id,
+                    &" ".repeat(rect.width as usize),
+                    CellRect::new(rect.col, rect.row, rect.width, 1),
+                    TextStyle::default(),
+                    clip,
+                );
             }
             if let Some(data) = node.element_data() {
                 table_children = matches!(data.special_data, SpecialElementData::TableRoot(_));
@@ -256,10 +338,12 @@ impl<'doc> Walk<'doc> {
                     )
                     && !hidden
                 {
-                    let text = match &item.marker {
-                        Marker::Char(ch) => format!("{ch} "),
-                        Marker::String(text) => text.clone(),
-                    };
+                    let text = self
+                        .ordinal_marker(node)
+                        .unwrap_or_else(|| match &item.marker {
+                            Marker::Char(ch) => format!("{ch} "),
+                            Marker::String(text) => text.clone(),
+                        });
                     let first_row = data
                         .inline_layout_data
                         .as_deref()
@@ -277,11 +361,30 @@ impl<'doc> Walk<'doc> {
             }
         }
 
+        let clips =
+            styles.is_some_and(|style| style.overflow_x.clips() || style.overflow_y.clips());
+        let child_clip = if clips && element {
+            let padding_box = self.rect(
+                x + layout.border.left,
+                y + layout.border.top,
+                layout.size.width - layout.border.left - layout.border.right,
+                layout.size.height - layout.border.top - layout.border.bottom,
+            );
+            Some(clip.map_or(padding_box, |clip| clip.intersection(&padding_box)))
+        } else {
+            clip
+        };
+        // An element that clips overflow clips its own inline text too.
+        let text_clip = if element { child_clip } else { clip };
+        let runs_before = self.snapshot.runs.len();
         if let Some(tl) = node
             .element_data()
             .and_then(|data| data.inline_layout_data.as_deref())
         {
             let origin_y = content_y + tl.block_offset;
+            // An inside marker (a list bullet or disclosure triangle) leads the
+            // element's inline text; its clusters become marker runs.
+            let marker_len = inside_marker_len(node);
             for line in tl.layout.lines() {
                 let row = self.row(origin_y + line.metrics().block_min_coord);
                 // A glyph run is one style's slice of a line's shaped run, whose
@@ -335,46 +438,49 @@ impl<'doc> Walk<'doc> {
                         }
                         let width =
                             u8::try_from(bmux_cell_geometry::display_width(text)).unwrap_or(2);
+                        let marker = range.start < marker_len;
                         if let Some(run) = pending.as_mut()
                             && run.col + run.width == col
+                            && run.marker == marker
                         {
                             run.push(text, width, range);
                             continue;
                         }
                         if let Some(run) = pending.take() {
-                            self.flush(run, brush, id, row, clip, hidden);
+                            self.flush(run, brush, id, row, text_clip, hidden);
                         }
                         let mut run = PendingRun::new(col);
+                        run.marker = marker;
                         run.push(text, width, range);
                         pending = Some(run);
                     }
                     if let Some(run) = pending.take() {
-                        self.flush(run, brush, id, row, clip, hidden);
+                        self.flush(run, brush, id, row, text_clip, hidden);
                     }
                 }
             }
         }
+        if element
+            && styles.is_some_and(|style| style.overflow_x.clips())
+            && node
+                .primary_styles()
+                .is_some_and(|styles| conv::ellipsis(&styles))
+            && let Some(clip) = text_clip
+        {
+            self.ellipsize(runs_before, clip);
+        }
 
-        let clips =
-            styles.is_some_and(|style| style.overflow_x.clips() || style.overflow_y.clips());
-        let child_clip = if clips && element {
-            let padding_box = self.rect(
-                x + layout.border.left,
-                y + layout.border.top,
-                layout.size.width - layout.border.left - layout.border.right,
-                layout.size.height - layout.border.top - layout.border.bottom,
-            );
-            Some(clip.map_or(padding_box, |clip| clip.intersection(&padding_box)))
-        } else {
-            clip
-        };
         let rules_before = self.snapshot.rules.len();
+        let closed_details = name.as_deref() == Some("details")
+            && node.attr(blitz_dom::local_name!("open")).is_none();
         let children = node.layout_children.borrow().clone();
         if let Some(children) = children {
             for child in children {
-                let in_flow = doc
-                    .get_node(child)
-                    .is_some_and(|child| child.oof_containing_block.get().is_none());
+                let in_flow = doc.get_node(child).is_some_and(|child| {
+                    child.oof_containing_block.get().is_none()
+                        // Bare text of a closed <details> stays hidden.
+                        && !(closed_details && matches!(child.data, NodeData::AnonymousBlock(_)))
+                });
                 if in_flow {
                     self.walk(child, x, y, child_clip, table_children);
                 }
@@ -394,6 +500,208 @@ impl<'doc> Walk<'doc> {
         let hoisted = node.hoisted_children.borrow().clone();
         for child in hoisted {
             self.walk(child, x, y, child_clip, false);
+        }
+    }
+
+    /// The first `<legend>` child of a `<fieldset>`.
+    fn fieldset_legend(&self, fieldset: &blitz_dom::Node) -> Option<&'doc blitz_dom::Node> {
+        if tag(fieldset) != Some("fieldset") {
+            return None;
+        }
+        let doc = self.doc;
+        fieldset
+            .children
+            .iter()
+            .filter_map(|&child| doc.get_node(child))
+            .find(|child| matches!(child.data, NodeData::Element(_)))
+            .filter(|child| tag(child) == Some("legend"))
+    }
+
+    fn is_fieldset_legend(&self, legend: &blitz_dom::Node) -> bool {
+        legend
+            .parent
+            .and_then(|parent| self.doc.get_node(parent))
+            .and_then(|fieldset| self.fieldset_legend(fieldset))
+            .is_some_and(|first| first.id == legend.id)
+    }
+
+    /// The row a fieldset's top edge moves down to so it runs through its
+    /// legend, when the legend sits inside the fieldset's box below its edge.
+    fn legend_row(&self, fieldset: &blitz_dom::Node, x: f32, y: f32) -> Option<u32> {
+        let legend = self.fieldset_legend(fieldset)?;
+        let layout = legend.final_layout();
+        let top = self.rect(x, y, 0.0, 0.0).row;
+        let row = self.row(y + layout.location.y);
+        let bottom = self.row(y + fieldset.final_layout().size.height);
+        (row > top && row + 1 < bottom).then_some(row)
+    }
+
+    /// A bar (see `with_bars`) as a line across its row.
+    fn bar(
+        &self,
+        id: BlitzId,
+        rect: CellRect,
+        style: &crate::models::ComputedStyle,
+    ) -> Option<(CellRect, crate::models::Borders)> {
+        let heavy = (self.bars?)(id)?;
+        if rect.is_empty() {
+            return None;
+        }
+        let edge = BorderEdge {
+            line: if heavy {
+                crate::models::LineStyle::Heavy
+            } else {
+                crate::models::LineStyle::Solid
+            },
+            color: style.background,
+        };
+        Some((
+            CellRect::new(rect.col, rect.row, rect.width, 1),
+            crate::models::Borders {
+                top: edge,
+                ..crate::models::Borders::default()
+            },
+        ))
+    }
+
+    /// A borderless filled box thinner than half a cell (a divider, a progress
+    /// bar) as a line in its color: heavy from 3px, along its longer side.
+    fn thin_bar(
+        &self,
+        (x, y): (f32, f32),
+        (width, height): (f32, f32),
+        style: &crate::models::ComputedStyle,
+        rect: CellRect,
+    ) -> Option<(CellRect, crate::models::Borders)> {
+        let color = style.background?;
+        if style.borders.any_visible() {
+            return None;
+        }
+        let line = |thickness: f32| {
+            if thickness >= 3.0 {
+                crate::models::LineStyle::Heavy
+            } else {
+                crate::models::LineStyle::Solid
+            }
+        };
+        let edge = |thickness| BorderEdge {
+            line: line(thickness),
+            color: Some(color),
+        };
+        if height > 0.0 && height < self.cell_height / 2.0 && rect.width > 0 {
+            let row = (y + height / 2.0) / self.cell_height;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // A non-negative document position in rows.
+            let row = row.floor().max(0.0) as u32;
+            return Some((
+                CellRect::new(rect.col, row, rect.width, 1),
+                crate::models::Borders {
+                    top: edge(height),
+                    ..crate::models::Borders::default()
+                },
+            ));
+        }
+        if width > 0.0 && width < self.cell_width / 2.0 && rect.height > 0 {
+            let col = (x + width / 2.0) / self.cell_width;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // A non-negative document position in columns.
+            let col = col.floor().max(0.0) as u32;
+            return Some((
+                CellRect::new(col, rect.row, 1, rect.height),
+                crate::models::Borders {
+                    left: edge(width),
+                    ..crate::models::Borders::default()
+                },
+            ));
+        }
+        None
+    }
+
+    /// An ordered list item's marker (`3. `, `iv. `, `c. `): its ordinal from
+    /// the list's `start` and `reversed` and the items' `value` attributes,
+    /// in the item's numeric counter style. `None` for other styles.
+    fn ordinal_marker(&self, item: &blitz_dom::Node) -> Option<String> {
+        let style = conv::counter_style_name(&*item.primary_styles()?)?;
+        let ordinal = self.ordinal(item)?;
+        Some(format!("{}. ", format_ordinal(ordinal, &style)?))
+    }
+
+    fn ordinal(&self, item: &blitz_dom::Node) -> Option<i64> {
+        let doc = self.doc;
+        let list = doc.get_node(item.parent?)?;
+        let items: Vec<&blitz_dom::Node> = list
+            .children
+            .iter()
+            .filter_map(|&child| doc.get_node(child))
+            .filter(|child| {
+                matches!(child.data, NodeData::Element(_))
+                    && child
+                        .primary_styles()
+                        .is_some_and(|styles| conv::is_list_item(&styles))
+            })
+            .collect();
+        let ordered = tag(list) == Some("ol");
+        let reversed = ordered && list.attr(blitz_dom::local_name!("reversed")).is_some();
+        let count = i64::try_from(items.len()).unwrap_or(i64::MAX);
+        let mut next = ordered
+            .then(|| list.attr(blitz_dom::local_name!("start")))
+            .flatten()
+            .and_then(|start| start.trim().parse::<i64>().ok())
+            .unwrap_or(if reversed { count } else { 1 });
+        for candidate in items {
+            let ordinal = candidate
+                .attr(blitz_dom::local_name!("value"))
+                .and_then(|value| value.trim().parse::<i64>().ok())
+                .unwrap_or(next);
+            if candidate.id == item.id {
+                return Some(ordinal);
+            }
+            next = if reversed { ordinal - 1 } else { ordinal + 1 };
+        }
+        None
+    }
+
+    /// End each row of the runs from `first` on that crosses the right edge
+    /// of `clip` with an ellipsis in its last visible cell.
+    fn ellipsize(&mut self, first: usize, clip: CellRect) {
+        let runs = &mut self.snapshot.runs[first..];
+        let right = clip.right();
+        let rows: std::collections::BTreeSet<u32> = runs
+            .iter()
+            .filter(|run| run.origin.col + run.width() > right)
+            .map(|run| run.origin.row)
+            .collect();
+        for row in rows {
+            // The last cell inside the clip on this row becomes the ellipsis;
+            // every cluster from there on is dropped.
+            let cut = right.saturating_sub(1);
+            for run in runs.iter_mut().filter(|run| run.origin.row == row) {
+                if run.origin.col + run.width() <= cut {
+                    continue;
+                }
+                let keep = run
+                    .clusters
+                    .iter()
+                    .take_while(|cluster| {
+                        run.origin.col + cluster.offset + u32::from(cluster.width) <= cut
+                    })
+                    .count();
+                run.clusters.truncate(keep);
+                let end = run.clusters.last().map_or(0, |cluster| cluster.text.end);
+                run.text.truncate(end as usize);
+                if run.origin.col <= cut {
+                    let start = u32::try_from(run.text.len()).unwrap_or(u32::MAX);
+                    run.text.push('…');
+                    let offset = cut - run.origin.col;
+                    run.clusters.push(TextCluster {
+                        offset,
+                        width: 1,
+                        text: start..start + 3,
+                    });
+                    // Only one run on the row carries the ellipsis.
+                    break;
+                }
+            }
         }
     }
 
@@ -476,10 +784,21 @@ impl<'doc> Walk<'doc> {
         if let Some(cached) = self.text_styles.get(&(brush, context)) {
             return *cached;
         }
-        let style = (
+        let mut style = (
             conv::text_style(self.doc, brush, context),
             conv::inline_background(self.doc, brush, context),
         );
+        // Translucent colors blend with the backgrounds beneath them.
+        if let Some(color) = style.1.filter(|color| color.a < u8::MAX)
+            && let Some(under) = conv::backdrop(self.doc, context, true)
+        {
+            style.1 = Some(conv::composite(color, under));
+        }
+        if let Some(color) = style.0.color.filter(|color| color.a < u8::MAX)
+            && let Some(under) = style.1.or_else(|| conv::backdrop(self.doc, brush, true))
+        {
+            style.0.color = Some(conv::composite(color, under));
+        }
         self.text_styles.insert((brush, context), style);
         style
     }
@@ -549,22 +868,35 @@ impl<'doc> Walk<'doc> {
         {
             return;
         }
+        let marker = run.marker;
         let (style, background) = self.text_style(brush, context);
-        let link = self.link_of(brush);
+        let link = if marker { None } else { self.link_of(brush) };
         let text_run = TextRun {
             node: facade_id(brush),
             context: facade_id(context),
             origin: CellPoint::new(run.col, row),
             text: run.text,
             clusters: run.clusters,
-            source: run.source_start..run.source_end,
+            source: if marker {
+                0..0
+            } else {
+                run.source_start..run.source_end
+            },
             style,
             background,
             link,
-            kind: TextRunKind::Content,
+            kind: if marker {
+                TextRunKind::Marker
+            } else {
+                TextRunKind::Content
+            },
             clip,
         };
         let rect = text_run.rect();
+        if marker {
+            self.snapshot.runs.push(text_run);
+            return;
+        }
         if let Some(link) = link
             && let Some(region) = self.snapshot.links.get_mut(link as usize)
         {
@@ -796,6 +1128,90 @@ fn figure_caption(doc: &BaseDocument, node: &blitz_dom::Node) -> Option<String> 
     None
 }
 
+/// `ordinal` in a numeric counter style, or `None` for styles that are not
+/// numeric (bullets, disclosure triangles) or ordinals they cannot show.
+fn format_ordinal(ordinal: i64, style: &str) -> Option<String> {
+    const LATIN: [char; 26] = [
+        'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r',
+        's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+    ];
+    const GREEK: [char; 24] = [
+        'α', 'β', 'γ', 'δ', 'ε', 'ζ', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο', 'π', 'ρ', 'σ',
+        'τ', 'υ', 'φ', 'χ', 'ψ', 'ω',
+    ];
+    let alphabetic = |letters: &[char]| -> Option<String> {
+        let mut value = u64::try_from(ordinal).ok().filter(|value| *value > 0)?;
+        let base = letters.len() as u64;
+        let mut out = Vec::new();
+        while value > 0 {
+            value -= 1;
+            out.push(letters[usize::try_from(value % base).ok()?]);
+            value /= base;
+        }
+        Some(out.into_iter().rev().collect())
+    };
+    Some(match style {
+        "decimal-leading-zero" if (0..10).contains(&ordinal) => format!("0{ordinal}"),
+        "decimal" | "decimal-leading-zero" => ordinal.to_string(),
+        "lower-alpha" | "lower-latin" => alphabetic(&LATIN)?,
+        "upper-alpha" | "upper-latin" => alphabetic(&LATIN)?.to_uppercase(),
+        "lower-greek" => alphabetic(&GREEK)?,
+        "lower-roman" => roman(ordinal)?,
+        "upper-roman" => roman(ordinal)?.to_uppercase(),
+        _ => return None,
+    })
+}
+
+fn roman(ordinal: i64) -> Option<String> {
+    let mut value = u32::try_from(ordinal)
+        .ok()
+        .filter(|value| (1..4000).contains(value))?;
+    let mut out = String::new();
+    for (step, digits) in [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ] {
+        while value >= step {
+            out.push_str(digits);
+            value -= step;
+        }
+    }
+    Some(out)
+}
+
+/// The byte length of the marker text Blitz places at the start of an
+/// inside-positioned list item's inline layout (zero for other elements).
+fn inside_marker_len(node: &blitz_dom::Node) -> usize {
+    let Some(item) = node
+        .element_data()
+        .and_then(|data| data.list_item_data.as_deref())
+    else {
+        return 0;
+    };
+    if !matches!(
+        item.position,
+        blitz_dom::node::ListItemLayoutPosition::Inside
+    ) {
+        return 0;
+    }
+    match &item.marker {
+        // A character marker is followed by a separating space.
+        Marker::Char(ch) => ch.len_utf8() + 1,
+        Marker::String(text) => text.len(),
+    }
+}
+
 fn focus_role(node: &blitz_dom::Node) -> Option<FocusRole> {
     let explicit = node
         .attr(blitz_dom::local_name!("tabindex"))
@@ -821,6 +1237,7 @@ fn tab_index(node: &blitz_dom::Node) -> i32 {
 
 struct PendingRun {
     col: u32,
+    marker: bool,
     width: u32,
     text: String,
     clusters: Vec<TextCluster>,
@@ -832,6 +1249,7 @@ impl PendingRun {
     const fn new(col: u32) -> Self {
         Self {
             col,
+            marker: false,
             width: 0,
             text: String::new(),
             clusters: Vec::new(),

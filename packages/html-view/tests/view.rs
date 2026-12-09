@@ -536,3 +536,34 @@ fn terminal_mouse_input_maps_to_document_pointer_input() {
         Some(InputEvent::Wheel { delta_rows, .. }) if delta_rows < 0
     ));
 }
+
+#[test]
+fn translucent_page_colors_blend_with_the_base_background() {
+    let mut snapshot = (*snapshot("<p>tinted</p>", 20)).clone();
+    snapshot.boxes.push(bmux_html::models::LayoutBox {
+        node: bmux_html::models::NodeId(1),
+        rect: CellRect::new(10, 0, 4, 1),
+        style: bmux_html::models::ComputedStyle {
+            background: Some(bmux_html::models::Rgba::new(0xff, 0x00, 0x00, 0x33)),
+            ..Default::default()
+        },
+        clip: None,
+    });
+    bmux_html::snapshot::index_bands(&mut snapshot, 32);
+    let state = HtmlViewState::default();
+    let mut options = HtmlViewOptions::new("page");
+    options.base = bmux_tui::style::Style::new().bg(Color::Rgb(0x00, 0x00, 0x00));
+    let painted = paint(&HtmlView::new(&snapshot, &state, &options), 20, 4);
+    // A fifth of red over black.
+    assert_eq!(
+        painted.cell(11, 0).style.bg,
+        Some(Color::Rgb(0x33, 0x00, 0x00))
+    );
+    // Over an unknown background a faint tint is left out.
+    let options = HtmlViewOptions::new("page");
+    let painted = paint(&HtmlView::new(&snapshot, &state, &options), 20, 4);
+    assert_ne!(
+        painted.cell(11, 0).style.bg,
+        Some(Color::Rgb(0xff, 0x00, 0x00))
+    );
+}

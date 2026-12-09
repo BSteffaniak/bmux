@@ -4,9 +4,10 @@
 //! * **Cell font.** Text is shaped with a synthetic font built from BMUX cell
 //!   widths ([`cellfont`]), so every grapheme measures 0, 1, or 2 cells.
 //! * **Forced metrics.** A user-agent stylesheet with `!important` forces font
-//!   size, line height, and border widths; user-agent `!important` beats page
-//!   `!important`. Every font size occupies one row, so headings and emphasis
-//!   become styling rather than glyph size.
+//!   size and line height; user-agent `!important` beats page `!important`.
+//!   Every font size occupies one row, so headings and emphasis become styling
+//!   rather than glyph size. Every border edge takes one cell; edges the page
+//!   draws thick become heavy lines (see `BlitzPage::normalize_lengths`).
 //! * **Snapping.** Edges round to the nearest cell (see [`walk`]).
 //! * **Threading.** Blitz documents are not `Send`; the facade hosts each page
 //!   on its own worker thread.
@@ -16,6 +17,7 @@ mod net;
 mod style;
 mod walk;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,11 +49,16 @@ fn cell_stylesheet(cell: CellPixels) -> String {
   letter-spacing: 0 !important;
   word-spacing: 0 !important;
   font-variant-ligatures: none !important;
+  outline-width: 0 !important;
+}}
+/* Element borders are normalized to one cell after the cascade, which keeps
+   the page's widths visible long enough to tell thick edges from thin ones;
+   generated boxes take one cell directly. */
+*::before, *::after, *::marker {{
   border-top-width: {height}px !important;
   border-bottom-width: {height}px !important;
   border-left-width: {width}px !important;
   border-right-width: {width}px !important;
-  outline-width: 0 !important;
 }}
 /* Unstyled text keeps the host's foreground: this sentinel stands for it
    (see `style::rgba`). */
@@ -79,6 +86,29 @@ thead + tfoot > tr:first-child > td, thead + tfoot > tr:first-child > th,
 tbody + tfoot > tr:first-child > td, tbody + tfoot > tr:first-child > th {{
   border-top-style: none !important;
 }}
+/* A closed <details> shows only its summary. The default sheet hides the
+   other elements; bare text has no selector, so its anonymous lines take no
+   height here and are not painted (see `walk`). */
+details:not([open]) {{ line-height: 0 !important; }}
+/* A rule is one line: its top edge. */
+hr {{
+  border-right-style: none;
+  border-bottom-style: none;
+  border-left-style: none;
+}}
+/* List types given as attributes (presentational hints the default sheet
+   leaves out). */
+ol[type=\"1\"], li[type=\"1\"] {{ list-style-type: decimal; }}
+ol[type=\"a\" s], li[type=\"a\" s] {{ list-style-type: lower-alpha; }}
+ol[type=\"A\" s], li[type=\"A\" s] {{ list-style-type: upper-alpha; }}
+ol[type=\"i\" s], li[type=\"i\" s] {{ list-style-type: lower-roman; }}
+ol[type=\"I\" s], li[type=\"I\" s] {{ list-style-type: upper-roman; }}
+ul[type=\"disc\" i], li[type=\"disc\" i] {{ list-style-type: disc; }}
+ul[type=\"circle\" i], li[type=\"circle\" i] {{ list-style-type: circle; }}
+ul[type=\"square\" i], li[type=\"square\" i] {{ list-style-type: square; }}
+/* A legend is as wide as its text, as in browsers (it interrupts the
+   fieldset's top edge; see `walk`). */
+legend {{ width: fit-content; max-width: 100%; }}
 body {{ margin: 0; }}
 img, svg, canvas, video {{ max-width: 100%; }}
 /* Form controls paint their state as text (see `controls`): boxes and
@@ -133,6 +163,13 @@ select {{ background-color: transparent; color: inherit; }}
     )
 }
 
+const BORDER_WIDTHS: [&str; 4] = [
+    "border-top-width",
+    "border-right-width",
+    "border-bottom-width",
+    "border-left-width",
+];
+
 fn blitz_viewport(viewport: Viewport) -> BlitzViewport {
     BlitzViewport::new(
         u32::from(viewport.cols) * u32::from(viewport.cell_px.width),
@@ -175,7 +212,30 @@ pub struct BlitzPage {
     islands: Vec<IslandId>,
     completions: u64,
     dirty: bool,
+    /// Per element, each border edge normalized to one cell: the width set
+    /// and whether the page drew the edge thick.
+    border_weights: BTreeMap<blitz_dom::NodeId, [Option<EdgeWeight>; 4]>,
+    /// Filled boxes thinner than half a row (dividers, bars), given one row
+    /// and drawn as a line in their color: the height set and whether the
+    /// line is heavy.
+    bars: BTreeMap<blitz_dom::NodeId, EdgeWeight>,
 }
+
+/// A border edge normalized to one cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EdgeWeight {
+    /// The width the normalization set, in pixels.
+    set_px: f32,
+    /// Whether the page's width was thick enough for a heavy line.
+    heavy: bool,
+}
+
+/// Page border widths from this many pixels draw heavy lines (`thick` is
+/// 5px, `medium` 3px).
+const HEAVY_BORDER_PX: f32 = 4.0;
+
+/// Bars from this many pixels thick draw heavy lines.
+const HEAVY_BAR_PX: f32 = 3.0;
 
 impl BlitzPage {
     /// Parse `source`.
@@ -194,6 +254,16 @@ impl BlitzPage {
                 "the cell font did not register",
             ));
         }
+        // Blitz shapes list markers (bullets, disclosure triangles) in a
+        // dedicated "Bullet" family. Serving that family from the cell font
+        // keeps markers measured in whole cells like all other text.
+        font_ctx.collection.register_fonts(
+            cellfont::font().to_vec().into(),
+            Some(parley::fontique::FontInfoOverride {
+                family_name: Some("Bullet"),
+                ..Default::default()
+            }),
+        );
         let net = Arc::new(PolicyNetProvider::new(assets.clone()));
         let cell = CellPixels::DEFAULT;
         let cell_sheet = UserAgentStylesheet::parse(&cell_stylesheet(cell));
@@ -217,6 +287,8 @@ impl BlitzPage {
             islands: Vec::new(),
             completions: 0,
             dirty: true,
+            border_weights: BTreeMap::new(),
+            bars: BTreeMap::new(),
         })
     }
 
@@ -270,7 +342,8 @@ fn cells(px: f32, cell: f32, horizontal: bool) -> f32 {
 impl BlitzPage {
     /// Replace padding, margin, and gap lengths that are not whole cells with
     /// their cell-normalized values, so layout itself happens on the grid and
-    /// identical boxes snap identically. The overrides live in each element's
+    /// identical boxes snap identically. Border edges become exactly one cell,
+    /// remembering which the page drew thick (`border_weights`). The overrides live in each element's
     /// parsed inline declarations (its `style` attribute text is unchanged).
     /// Returns whether anything changed.
     fn normalize_lengths(&mut self) -> bool {
@@ -294,6 +367,51 @@ impl BlitzPage {
                 if (normalized - px).abs() > 0.01 {
                     changes.push((id, property, normalized));
                 }
+            }
+            let widths = style::border_widths(&styles);
+            let previous = self.border_weights.get(&id).copied().unwrap_or_default();
+            let mut weights = [None; 4];
+            for (index, px) in widths.into_iter().enumerate() {
+                let Some(px) = px else {
+                    continue;
+                };
+                let cell = if index % 2 == 0 { height } else { width };
+                // A width this normalization set keeps its weight (the cell
+                // size may have changed since); any other width is the page's.
+                let heavy = match previous[index] {
+                    Some(weight) if (weight.set_px - px).abs() <= 0.01 => weight.heavy,
+                    _ => px >= HEAVY_BORDER_PX,
+                };
+                weights[index] = Some(EdgeWeight {
+                    set_px: cell,
+                    heavy,
+                });
+                if (cell - px).abs() > 0.01 {
+                    changes.push((id, BORDER_WIDTHS[index], cell));
+                }
+            }
+            if weights.iter().any(Option::is_some) {
+                self.border_weights.insert(id, weights);
+            } else {
+                self.border_weights.remove(&id);
+            }
+            let bar = style::bar_height(&styles).and_then(|px| match self.bars.get(&id) {
+                Some(bar) if (bar.set_px - px).abs() <= 0.01 => Some(EdgeWeight {
+                    set_px: height,
+                    heavy: bar.heavy,
+                }),
+                _ => (px < height / 2.0).then_some(EdgeWeight {
+                    set_px: height,
+                    heavy: px >= HEAVY_BAR_PX,
+                }),
+            });
+            if let Some(bar) = bar {
+                if (bar.set_px - style::bar_height(&styles).unwrap_or(0.0)).abs() > 0.01 {
+                    changes.push((id, "height", bar.set_px));
+                }
+                self.bars.insert(id, bar);
+            } else {
+                self.bars.remove(&id);
             }
         }
         let any = !changes.is_empty();
@@ -434,9 +552,23 @@ impl Dom for BlitzPage {
     fn set_attribute(&mut self, node: NodeId, name: &str, value: &str) -> Result<(), HtmlError> {
         let id = self.blitz(node).ok_or_else(|| not_found(node))?;
         let html = self.is_html(node).ok_or_else(|| not_found(node))?;
-        self.doc
-            .mutate()
-            .set_attribute(id, attr_name(name, html), value);
+        let qual = attr_name(name, html);
+        if html && qual.local == blitz_dom::local_name!("checked") && value != "true" {
+            // `checked` is a boolean attribute: present means checked, whatever
+            // its value. Blitz reads the value as a bool to update the state
+            // `:checked` matches, so the state is set with "true" and the
+            // page's value restored after.
+            self.doc.mutate().set_attribute(id, qual.clone(), "true");
+            if let Some(element) = self
+                .doc
+                .get_node_mut(id)
+                .and_then(|node| node.element_data_mut())
+            {
+                element.attrs.set(qual, value);
+            }
+        } else {
+            self.doc.mutate().set_attribute(id, qual, value);
+        }
         self.dirty = true;
         Ok(())
     }
@@ -577,6 +709,13 @@ impl LayoutEngine for BlitzPage {
         let cell_width = f32::from(self.cell.width);
         let cell_height = f32::from(self.cell.height);
         let page: &Self = self;
+        let heavy = |id: blitz_dom::NodeId| {
+            page.border_weights
+                .get(&id)
+                .map(|weights| weights.map(|weight| weight.is_some_and(|weight| weight.heavy)))
+                .unwrap_or_default()
+        };
+        let bar = |id: blitz_dom::NodeId| page.bars.get(&id).map(|bar| bar.heavy);
         let walk = walk::Walk::new(
             &page.doc,
             page,
@@ -585,6 +724,8 @@ impl LayoutEngine for BlitzPage {
             cell_width,
             cell_height,
         )
+        .with_heavy_edges(&heavy)
+        .with_bars(&bar)
         .run();
         let mut snapshot = walk.snapshot;
         snapshot.viewport = Some(viewport);

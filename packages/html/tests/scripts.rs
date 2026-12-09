@@ -308,6 +308,12 @@ macro_rules! script_suite {
                 assert_eq!(eval(&document, "toggles + ':' + document.getElementById('d').open"), "1:true");
                 let snapshot = document.layout(Viewport::new(40, 10));
                 assert!(text(&snapshot).contains("hidden body"));
+                // Clicking the painted summary text closes it again.
+                let label = snapshot.runs.iter().find(|run| run.text.contains("More")).expect("summary text").origin;
+                let outcome = document.dispatch(InputEvent::Click { point: label }).unwrap();
+                assert!(matches!(outcome.activations.as_slice(), [Activation::Toggled { open: false, .. }]), "{outcome:?}");
+                assert_eq!(eval(&document, "toggles + ':' + document.getElementById('d').open"), "2:false");
+                assert!(!text(&document.layout(Viewport::new(40, 10))).contains("hidden body"));
             }
 
             #[test]
