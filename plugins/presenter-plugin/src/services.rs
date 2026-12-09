@@ -191,14 +191,18 @@ pub(crate) fn reload(
 
 /// Reload a managed host when its source changes, until it is stopped. The
 /// task belongs to the instance's scope and ends with it.
+///
+/// The baseline fingerprint is taken before the task is spawned: a task that
+/// first runs late (a loaded machine) would otherwise take an edit made in
+/// the meantime as its baseline and never reload it.
 fn watch_source(hosts: Weak<HostMap>, id: String, source: PathBuf) {
+    let fingerprint = |path: &std::path::Path| {
+        std::fs::metadata(path)
+            .ok()
+            .map(|metadata| (metadata.modified().ok(), metadata.len()))
+    };
+    let mut modified = fingerprint(&source);
     drop(rt::spawn_named("presenter-managed-reload", async move {
-        let fingerprint = |path: &std::path::Path| {
-            std::fs::metadata(path)
-                .ok()
-                .map(|metadata| (metadata.modified().ok(), metadata.len()))
-        };
-        let mut modified = fingerprint(&source);
         loop {
             rt::time::sleep(Duration::from_millis(300)).await;
             let Some(registry) = hosts.upgrade() else {
