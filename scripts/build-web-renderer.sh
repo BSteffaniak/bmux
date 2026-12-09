@@ -39,8 +39,12 @@ if grep -Eq '^wasmtime v' <<< "$BROWSER_DEPS"; then
     echo "error: browser presenter depends on the native Wasmtime runtime" >&2
     exit 1
 fi
-cargo build --locked -p bmux_web_renderer --features wasm --target wasm32-unknown-unknown --release
-cargo build --locked -p bmux_presenter --features wasm --target wasm32-unknown-unknown --release
+# The crates are rlibs only, so native builds keep hashed artifact names; the
+# browser modules are linked as cdylibs here, for this target only.
+cargo rustc --locked -p bmux_web_renderer --lib --crate-type cdylib --features wasm \
+  --target wasm32-unknown-unknown --release
+cargo rustc --locked -p bmux_presenter --lib --crate-type cdylib --features wasm \
+  --target wasm32-unknown-unknown --release
 "$BINDGEN" "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/bmux_presenter.wasm" \
   --target web --out-dir "$OUTPUT" --out-name bmux_presenter
 cp scripts/presenter-adapter.js "$OUTPUT/"

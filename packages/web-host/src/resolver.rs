@@ -412,7 +412,7 @@ fn build_source(root: &Path, output: &Path, cache: &Path) -> io::Result<()> {
     verify_source(root)?;
     // The pinned Nix environment owns compiler and target selection. The shell reads the Nix-selected
     // target directory; never override CARGO_TARGET_DIR or call a PATH compiler directly.
-    let script = "set -eu; test -n \"$BMUX_NIX_TOOLCHAIN\"; test -n \"$CARGO_TARGET_DIR\"; cargo build --locked --release -p bmux_web_renderer --features wasm --target wasm32-unknown-unknown; cargo build --locked --release -p bmux_presenter --no-default-features --features wasm --target wasm32-unknown-unknown; \"$1\" \"$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/bmux_web_renderer.wasm\" --target web --out-dir \"$2\"; \"$1\" \"$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/bmux_presenter.wasm\" --target web --out-dir \"$2\"";
+    let script = "set -eu; test -n \"$BMUX_NIX_TOOLCHAIN\"; test -n \"$CARGO_TARGET_DIR\"; cargo rustc --locked --release -p bmux_web_renderer --lib --crate-type cdylib --features wasm --target wasm32-unknown-unknown; cargo rustc --locked --release -p bmux_presenter --lib --crate-type cdylib --no-default-features --features wasm --target wasm32-unknown-unknown; \"$1\" \"$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/bmux_web_renderer.wasm\" --target web --out-dir \"$2\"; \"$1\" \"$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/bmux_presenter.wasm\" --target web --out-dir \"$2\"";
     run_dev(
         root,
         &[

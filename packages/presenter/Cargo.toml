@@ -11,7 +11,11 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [lib]
-crate-type = ["rlib", "cdylib"]
+# rlib only, so Cargo gives the library a hashed file name and builds with
+# different feature sets never replace each other's artifact. The browser
+# module is linked as a cdylib on demand: scripts/build-web-renderer.sh runs
+# `cargo rustc --lib --crate-type cdylib` for wasm32-unknown-unknown.
+crate-type = ["rlib"]
 
 [dependencies]
 bmux_markdown = { workspace = true }

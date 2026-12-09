@@ -11,7 +11,10 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+# Only the shared library the Android app loads (and UniFFI reads bindings
+# from). No crate links this one, and a library that is also an rlib gets an
+# unhashed file name that builds with other feature sets overwrite.
+crate-type = ["cdylib"]
 
 [dependencies]
 bmux_frontend_runtime = { workspace = true }
