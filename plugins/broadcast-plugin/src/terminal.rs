@@ -47,7 +47,7 @@ impl RuntimeSelection {
             return Err("runtime_identity");
         }
         let output = rt::time::timeout(
-            Duration::from_secs(3),
+            RUNTIME_PROBE_DEADLINE,
             Command::new(&self.executable)
                 .arg("--version")
                 .stdin(Stdio::null())
@@ -67,6 +67,13 @@ impl RuntimeSelection {
         Ok(())
     }
 }
+
+/// How long a runtime's `--version` probe may take before it counts as hung.
+///
+/// It guards against a runtime that never answers, not a slow one: spawning
+/// even a tiny executable can take seconds on a loaded machine, so the
+/// deadline leaves room for that and still bounds a hang.
+pub(crate) const RUNTIME_PROBE_DEADLINE: Duration = Duration::from_secs(15);
 
 /// How long a launched observer may take to connect to its rendezvous socket.
 const OBSERVER_ACCEPT_DEADLINE: Duration = Duration::from_secs(5);

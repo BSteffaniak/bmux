@@ -3,7 +3,7 @@ use bmux_plugin_sdk::rt::{
     self,
     process::{Command, Stdio},
 };
-use std::{io::Read, path::PathBuf, time::Duration};
+use std::{io::Read, path::PathBuf};
 use switchy_digest::Sha256;
 pub(crate) async fn installed(
     explicit: Option<&str>,
@@ -36,7 +36,7 @@ pub(crate) async fn installed(
     .await
     .map_err(|_| "installed_executable_unavailable")??;
     let output = rt::time::timeout(
-        Duration::from_secs(3),
+        crate::terminal::RUNTIME_PROBE_DEADLINE,
         Command::new(&executable)
             .arg("--version")
             .stdin(Stdio::null())
