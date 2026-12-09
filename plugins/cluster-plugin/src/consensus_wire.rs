@@ -224,7 +224,7 @@ where
     C: crate::ClusterRuntimeOps + bmux_plugin::ServiceCaller + Sync,
 {
     let identity = crate::load_or_create_node_identity(caller).ok()?;
-    let peer = switchy_async::time::timeout(
+    let peer = bmux_plugin_sdk::rt::time::timeout(
         RPC_TIMEOUT,
         crate::endpoint::peer_authentication_proof(
             caller,
@@ -274,7 +274,7 @@ where
         .identity
         .sign(&crate::consensus_network::owned_vote_signing_payload(&request).ok()?);
     let mut remote = crate::endpoint::EndpointDispatchClient::new(caller, prepared.endpoint);
-    let response = switchy_async::time::timeout(
+    let response = bmux_plugin_sdk::rt::time::timeout(
         RPC_TIMEOUT,
         bmux_cluster_plugin_api::cluster_consensus_rpc::client::vote(&mut remote, request.clone()),
     )
@@ -303,7 +303,7 @@ where
         .identity
         .sign(&crate::consensus_network::owned_append_v2_signing_payload(&request).ok()?);
     let mut remote = crate::endpoint::EndpointDispatchClient::new(caller, prepared.endpoint);
-    let response = switchy_async::time::timeout(
+    let response = bmux_plugin_sdk::rt::time::timeout(
         RPC_TIMEOUT,
         bmux_cluster_plugin_api::cluster_consensus_rpc_v2::client::append(
             &mut remote,

@@ -75,13 +75,6 @@ fn flag(arguments: &[String], flag: &str) -> bool {
     arguments.iter().any(|argument| argument == flag)
 }
 
-/// Run `future` on the host runtime from this blocking command.
-pub fn block<T>(future: impl std::future::Future<Output = T>) -> Result<T, String> {
-    let handle = tokio::runtime::Handle::try_current()
-        .map_err(|error| format!("cluster commands require the host runtime: {error}"))?;
-    Ok(tokio::task::block_in_place(|| handle.block_on(future)))
-}
-
 /// A node name: what other members save this machine under, so it follows
 /// saved-host alias rules (1-64 letters, digits, `-` or `_`).
 fn validate_node_name(name: &str) -> Result<&str, String> {
@@ -102,14 +95,16 @@ fn validate_node_name(name: &str) -> Result<&str, String> {
 
 /// Turn remote hosting on so members can reach this machine. Says so when it
 /// was off.
-fn ensure_hosting(context: &NativeCommandContext) -> Result<(), String> {
-    let mut client = ServiceCallerDispatchClient::new(context);
-    let status = block(hosting_state::client::status(&mut client))?
+async fn ensure_hosting(context: &NativeCommandContext) -> Result<(), String> {
+    let mut client = ServiceCallerDispatchClient::new_async(context);
+    let status = hosting_state::client::status(&mut client)
+        .await
         .map_err(|error| format!("reading remote hosting status failed: {error}"))?;
     if status.enabled {
         return Ok(());
     }
-    block(hosting_commands::client::set_enabled(&mut client, true))?
+    hosting_commands::client::set_enabled(&mut client, true)
+        .await
         .map_err(|error| format!("turning remote hosting on failed: {error}"))?;
     println!(
         "Remote hosting is now on: cluster members and devices you pair can reach this machine."
@@ -123,9 +118,10 @@ fn node_name(context: &NativeCommandContext, host_name: String) -> Result<String
     validate_node_name(&name).map(ToString::to_string)
 }
 
-fn identity(context: &NativeCommandContext) -> Result<ClusterIdentityResponse, String> {
-    let mut client = ServiceCallerDispatchClient::new(context);
-    block(cluster_query::client::identity(&mut client))?
+async fn identity(context: &NativeCommandContext) -> Result<ClusterIdentityResponse, String> {
+    let mut client = ServiceCallerDispatchClient::new_async(context);
+    cluster_query::client::identity(&mut client)
+        .await
         .map_err(|error| format!("reading this node's cluster identity failed: {error}"))
 }
 
@@ -141,20 +137,18 @@ fn cluster_reference(identity: &ClusterIdentityResponse) -> Result<String, Strin
         })
 }
 
-pub fn run_cluster_create(context: &NativeCommandContext) -> Result<i32, String> {
+pub async fn run_cluster_create(context: &NativeCommandContext) -> Result<i32, String> {
     let name = positional(&context.arguments, &["--node-name"])
         .ok_or_else(|| "cluster create requires a cluster name".to_string())?;
     let name = validate_cluster_name(name)?.to_string();
-    ensure_hosting(context)?;
-    let (_, host_name) = block(crate::member_trust::local_transport(context))??;
+    ensure_hosting(context).await?;
+    let (_, host_name) = crate::member_trust::local_transport(context).await?;
     let node = node_name(context, host_name)?;
-    let mut client = ServiceCallerDispatchClient::new(context);
-    let identity = block(cluster_command::client::init(
-        &mut client,
-        Some(node.clone()),
-        Some(name.clone()),
-    ))?
-    .map_err(|error| format!("creating the cluster failed: {error}"))?;
+    let mut client = ServiceCallerDispatchClient::new_async(context);
+    let identity =
+        cluster_command::client::init(&mut client, Some(node.clone()), Some(name.clone()))
+            .await
+            .map_err(|error| format!("creating the cluster failed: {error}"))?;
     println!("Cluster '{name}' is ready; this machine ('{node}') is its first member.");
     println!();
     println!("Add a machine:       bmux cluster invite");
@@ -164,10 +158,11 @@ pub fn run_cluster_create(context: &NativeCommandContext) -> Result<i32, String>
 }
 
 /// This node's own member record, from authoritative membership.
-fn local_member(context: &NativeCommandContext) -> Result<ClusterMember, String> {
-    let identity = identity(context)?;
-    let mut client = ServiceCallerDispatchClient::new(context);
-    let members = block(cluster_query::client::members(&mut client))?
+async fn local_member(context: &NativeCommandContext) -> Result<ClusterMember, String> {
+    let identity = identity(context).await?;
+    let mut client = ServiceCallerDispatchClient::new_async(context);
+    let members = cluster_query::client::members(&mut client)
+        .await
         .map_err(|error| format!("reading cluster membership failed: {error}"))?;
     members
         .members
@@ -179,8 +174,8 @@ fn local_member(context: &NativeCommandContext) -> Result<ClusterMember, String>
 }
 
 #[allow(clippy::too_many_lines)] // One interactive workflow.
-pub fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, String> {
-    let member = local_member(context)?;
+pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, String> {
+    let member = local_member(context).await?;
     let endpoint = member.endpoint.clone().ok_or_else(|| {
         "this member advertises no endpoint; create the cluster with `bmux cluster create`"
             .to_string()
@@ -193,37 +188,29 @@ pub fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, String>
             "this member records no transport identity; recreate it with `bmux cluster create`"
                 .to_string()
         })?;
-    ensure_hosting(context)?;
-    let mut client = ServiceCallerDispatchClient::new(context);
-    let session = block(hosting_commands::client::begin_pairing(
+    ensure_hosting(context).await?;
+    let mut client = ServiceCallerDispatchClient::new_async(context);
+    let session = hosting_commands::client::begin_pairing(
         &mut client,
         DeviceRole::Full,
         None,
         INVITE_TTL.as_secs(),
-    ))?
+    )
+    .await
     .map_err(|error| format!("opening a pairing session failed: {error}"))?;
-    let token = block(cluster_command::client::enrollment_token_create(
+    let token = cluster_command::client::enrollment_token_create(
         &mut client,
         switchy_uuid::Uuid::new_v4().to_string(),
         endpoint,
         Some(u64::try_from(INVITE_TTL.as_millis()).unwrap_or(u64::MAX)),
         Some(crate::membership::initializer_capabilities()),
-    ));
+    )
+    .await;
     let token = match token {
-        Ok(Ok(token)) => token,
-        Ok(Err(error)) => {
-            let _ = block(hosting_commands::client::end_pairing(
-                &mut client,
-                session.session_id,
-            ));
-            return Err(format!("creating the enrollment token failed: {error}"));
-        }
+        Ok(token) => token,
         Err(error) => {
-            let _ = block(hosting_commands::client::end_pairing(
-                &mut client,
-                session.session_id,
-            ));
-            return Err(error);
+            let _ = hosting_commands::client::end_pairing(&mut client, session.session_id).await;
+            return Err(format!("creating the enrollment token failed: {error}"));
         }
     };
     let invite = Invite {
@@ -241,23 +228,25 @@ pub fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, String>
     // The invite is the authority: approve the first device that proves its
     // pairing secret, then wait for that device's machine to join.
     let device_key = loop {
-        let event = block(hosting_commands::client::next_pairing_event(
+        let event = hosting_commands::client::next_pairing_event(
             &mut client,
             session.session_id.clone(),
             PAIRING_EVENT_WAIT_MS,
-        ))?
+        )
+        .await
         .map_err(|error| format!("waiting for the new machine failed: {error}"))?;
         match event.kind {
             PairingEventKind::Request => {
                 let request_id = event
                     .request_id
                     .ok_or_else(|| "pairing request without an id".to_string())?;
-                let device = block(hosting_commands::client::decide_pairing(
+                let device = hosting_commands::client::decide_pairing(
                     &mut client,
                     session.session_id,
                     request_id,
                     true,
-                ))?
+                )
+                .await
                 .map_err(|error| format!("approving the new machine failed: {error}"))?
                 .ok_or_else(|| "the new machine's pairing was not approved".to_string())?;
                 println!("Paired with '{}'; joining...", device.name);
@@ -274,7 +263,7 @@ pub fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, String>
     };
     let deadline = std::time::Instant::now() + INVITE_TTL;
     loop {
-        let members = block(cluster_query::client::members(&mut client))?;
+        let members = cluster_query::client::members(&mut client).await;
         if let Ok(members) = members
             && let Some(joined) = members.members.iter().find(|member| {
                 member.state == ClusterMemberState::Active
@@ -301,13 +290,13 @@ pub fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, String>
         }
         if std::time::Instant::now() >= deadline {
             // The pairing exists only for the join; do not leave it behind.
-            let undone = block(crate::member_trust::undo_pairing(
+            let undone = crate::member_trust::undo_pairing(
                 context,
                 &Claim::Device {
                     device_key: &device_key,
                 },
-            ))
-            .and_then(|result| result);
+            )
+            .await;
             let note = undone
                 .err()
                 .map(|error| format!(" (revoking its pairing also failed: {error})"))
@@ -316,11 +305,11 @@ pub fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, String>
                 "the paired machine did not finish joining in time{note}"
             ));
         }
-        std::thread::sleep(Duration::from_millis(500));
+        bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(500)).await;
     }
 }
 
-pub fn run_join_invite(context: &NativeCommandContext, text: &str) -> Result<i32, String> {
+pub async fn run_join_invite(context: &NativeCommandContext, text: &str) -> Result<i32, String> {
     if value(&context.arguments, "--issuer").is_some()
         || value(&context.arguments, "--endpoint").is_some()
     {
@@ -330,8 +319,8 @@ pub fn run_join_invite(context: &NativeCommandContext, text: &str) -> Result<i32
     let token_text = invite.token_text()?;
     let token = decode_and_verify_enrollment_token(&token_text, now_unix_ms())?;
     let issuer = token.claims.issuer_endpoint.clone();
-    ensure_hosting(context)?;
-    let (transport, host_name) = block(crate::member_trust::local_transport(context))??;
+    ensure_hosting(context).await?;
+    let (transport, host_name) = crate::member_trust::local_transport(context).await?;
     let node = node_name(context, host_name)?;
     if node == issuer {
         return Err(format!(
@@ -339,7 +328,7 @@ pub fn run_join_invite(context: &NativeCommandContext, text: &str) -> Result<i32
         ));
     }
     // Reach the issuer: pair with it unless this machine already saved it.
-    let saved = endpoint::saved_hosts(context)?;
+    let saved = endpoint::saved_hosts(context).await?;
     let paired = Claim::Host {
         alias: &issuer,
         host_key: &invite.issuer_host_key,
@@ -353,15 +342,16 @@ pub fn run_join_invite(context: &NativeCommandContext, text: &str) -> Result<i32
             ));
         }
         None => {
-            let mut client = ServiceCallerDispatchClient::new(context);
-            block(pairing_client_commands::client::redeem_pairing(
+            let mut client = ServiceCallerDispatchClient::new_async(context);
+            pairing_client_commands::client::redeem_pairing(
                 &mut client,
                 PairingRedemption {
                     link: invite.link,
                     alias: Some(issuer.clone()),
                     device_name: Some(node.clone()),
                 },
-            ))?
+            )
+            .await
             .map_err(|error| format!("pairing with '{issuer}' failed: {error}"))?;
             paired_now = true;
         }
@@ -372,12 +362,14 @@ pub fn run_join_invite(context: &NativeCommandContext, text: &str) -> Result<i32
         &issuer,
         Some(node.clone()),
         Some(transport),
-    ) {
+    )
+    .await
+    {
         Ok(result) => result,
         Err(error) if paired_now => {
             // The pairing exists only for the join; do not leave it behind.
-            let undo_failure = block(crate::member_trust::undo_pairing(context, &paired))
-                .and_then(|result| result)
+            let undo_failure = crate::member_trust::undo_pairing(context, &paired)
+                .await
                 .err()
                 .map(|undo| format!(" (forgetting the pairing also failed: {undo})"))
                 .unwrap_or_default();
@@ -403,16 +395,23 @@ pub fn run_join_invite(context: &NativeCommandContext, text: &str) -> Result<i32
     Ok(EXIT_OK)
 }
 
-/// Run `bmux attach cluster://CLUSTER/WORKSPACE` in this process.
-fn attach(context: &NativeCommandContext, cluster: &str, workspace: &str) -> Result<i32, String> {
+/// Run `bmux attach cluster://CLUSTER/WORKSPACE` in this process. The attach
+/// blocks for the whole session, so it runs on the blocking pool.
+async fn attach(
+    context: &NativeCommandContext,
+    cluster: &str,
+    workspace: &str,
+) -> Result<i32, String> {
     let caller = TypedServiceCaller::from_command_context(context);
     let target = format!("cluster://{cluster}/{workspace}");
-    let response = tokio::task::block_in_place(|| {
+    let response = bmux_plugin_sdk::rt::spawn_blocking_named("bmux-cluster-attach", move || {
         caller.core_cli_command_run_path(&CoreCliCommandRequest::new(
             vec!["attach".to_string()],
             vec![target],
         ))
     })
+    .await
+    .map_err(|error| format!("attach failed: {error}"))?
     .map_err(|error| format!("attach failed: {error}"))?;
     if let Some(error) = response.error {
         return Err(error);
@@ -437,7 +436,7 @@ fn describe(error: &ControlServiceError, name: &str) -> String {
     }
 }
 
-pub fn run_cluster_workspace_create(context: &NativeCommandContext) -> Result<i32, String> {
+pub async fn run_cluster_workspace_create(context: &NativeCommandContext) -> Result<i32, String> {
     let arguments = &context.arguments;
     let name = positional(arguments, &["--on", "--program", "--arg"])
         .ok_or_else(|| "cluster workspace create requires a workspace name".to_string())?
@@ -450,10 +449,10 @@ pub fn run_cluster_workspace_create(context: &NativeCommandContext) -> Result<i3
     if program.is_none() && !args.is_empty() {
         return Err("--arg requires --program".to_string());
     }
-    let identity = identity(context)?;
+    let identity = identity(context).await?;
     let cluster = cluster_reference(&identity)?;
-    let mut client = ServiceCallerDispatchClient::new(context);
-    let created = block(cluster_workspace_command::client::create(
+    let mut client = ServiceCallerDispatchClient::new_async(context);
+    let created = cluster_workspace_command::client::create(
         &mut client,
         name.clone(),
         WorkspaceLaunch {
@@ -464,7 +463,8 @@ pub fn run_cluster_workspace_create(context: &NativeCommandContext) -> Result<i3
             cols: 80,
             rows: 24,
         },
-    ))?
+    )
+    .await
     .map_err(|error| format!("creating workspace '{name}' failed: {error}"))?
     .map_err(|error| describe(&error, &name))?;
     let node = created.endpoint.as_deref().unwrap_or(&created.node_id);
@@ -474,7 +474,7 @@ pub fn run_cluster_workspace_create(context: &NativeCommandContext) -> Result<i3
         println!("Finished creating workspace '{name}' on '{node}'.");
     }
     if flag(arguments, "--attach") {
-        return attach(context, &cluster, &name);
+        return attach(context, &cluster, &name).await;
     }
     println!(
         "Attach:  bmux cluster workspace attach {name}   (or bmux attach cluster://{cluster}/{name})"
@@ -482,12 +482,12 @@ pub fn run_cluster_workspace_create(context: &NativeCommandContext) -> Result<i3
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_workspace_list(context: &NativeCommandContext) -> Result<i32, String> {
-    let mut client = ServiceCallerDispatchClient::new(context);
-    let workspaces =
-        block(bmux_cluster_plugin_api::cluster_workspace_state::client::list(&mut client))?
-            .map_err(|error| format!("listing workspaces failed: {error}"))?
-            .map_err(|error| describe(&error, ""))?;
+pub async fn run_cluster_workspace_list(context: &NativeCommandContext) -> Result<i32, String> {
+    let mut client = ServiceCallerDispatchClient::new_async(context);
+    let workspaces = bmux_cluster_plugin_api::cluster_workspace_state::client::list(&mut client)
+        .await
+        .map_err(|error| format!("listing workspaces failed: {error}"))?
+        .map_err(|error| describe(&error, ""))?;
     if workspaces.is_empty() {
         println!("No workspaces yet. Create one: bmux cluster workspace create <name> --attach");
         return Ok(EXIT_OK);
@@ -511,12 +511,12 @@ pub fn run_cluster_workspace_list(context: &NativeCommandContext) -> Result<i32,
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_workspace_attach(context: &NativeCommandContext) -> Result<i32, String> {
+pub async fn run_cluster_workspace_attach(context: &NativeCommandContext) -> Result<i32, String> {
     let name = positional(&context.arguments, &[])
         .ok_or_else(|| "cluster workspace attach requires a workspace name".to_string())?
         .to_string();
-    let cluster = cluster_reference(&identity(context)?)?;
-    attach(context, &cluster, &name)
+    let cluster = cluster_reference(&identity(context).await?)?;
+    attach(context, &cluster, &name).await
 }
 
 #[cfg(test)]

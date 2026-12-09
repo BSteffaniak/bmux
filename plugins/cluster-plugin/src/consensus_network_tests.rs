@@ -401,6 +401,20 @@ fn forwarding_runtime() -> Result<tokio::runtime::Handle, Box<PluginError>> {
 }
 
 impl ServiceCaller for ForwardingCaller {
+    // The fake answers the asynchronous route as its synchronous one.
+    fn call_service_async(
+        &self,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+    ) -> bmux_plugin_sdk::definition::PluginFuture<'_, bmux_plugin_sdk::Result<Vec<u8>>> {
+        Box::pin(std::future::ready(self.call_service_raw(
+            &request.capability,
+            request.kind,
+            &request.interface,
+            &request.operation,
+            request.payload,
+        )))
+    }
+
     fn host_connection(&self) -> Option<&bmux_plugin_sdk::HostConnectionInfo> {
         Some(&self.connection)
     }
@@ -754,6 +768,20 @@ async fn follower_forwards_mutations_and_linearizable_reads_once() {
 struct AdmittedRequest(Arc<ForwardingCaller>);
 
 impl ServiceCaller for AdmittedRequest {
+    // The fake answers the asynchronous route as its synchronous one.
+    fn call_service_async(
+        &self,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+    ) -> bmux_plugin_sdk::definition::PluginFuture<'_, bmux_plugin_sdk::Result<Vec<u8>>> {
+        Box::pin(std::future::ready(self.call_service_raw(
+            &request.capability,
+            request.kind,
+            &request.interface,
+            &request.operation,
+            request.payload,
+        )))
+    }
+
     fn host_connection(&self) -> Option<&bmux_plugin_sdk::HostConnectionInfo> {
         self.0.host_connection()
     }
@@ -832,7 +860,9 @@ async fn follower_forwards_membership_reads_for_admitted_requests_as_the_plugin(
     )));
     let request = AdmittedRequest(plugin.clone());
 
-    let members = crate::authoritative_members_via(&request, &registry, Some(&plugin)).unwrap();
+    let members = crate::authoritative_members_via(&request, &registry, Some(&plugin))
+        .await
+        .unwrap();
     assert_eq!(
         members
             .members

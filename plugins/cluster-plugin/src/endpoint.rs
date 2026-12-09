@@ -72,7 +72,11 @@ where
         );
         let caller = self.caller;
         async move {
-            invoke_at_endpoint(&mut ServiceCallerDispatchClient::new(caller), invocation).await
+            invoke_at_endpoint(
+                &mut ServiceCallerDispatchClient::new_async(caller),
+                invocation,
+            )
+            .await
         }
     }
 }
@@ -87,9 +91,12 @@ const PROBE_OPTIONS: InvocationOptions = InvocationOptions {
 
 /// The hosts this machine has paired with, from the connections plugin's
 /// typed `saved-hosts-state` service.
-pub fn saved_hosts<C: ServiceCaller + Sync + ?Sized>(caller: &C) -> Result<Vec<SavedHost>, String> {
-    let mut client = ServiceCallerDispatchClient::new(caller);
-    bmux_plugin::block_on_typed_dispatch(saved_hosts_state::client::list_saved_hosts(&mut client))
+pub async fn saved_hosts<C: ServiceCaller + Sync + ?Sized>(
+    caller: &C,
+) -> Result<Vec<SavedHost>, String> {
+    let mut client = ServiceCallerDispatchClient::new_async(caller);
+    saved_hosts_state::client::list_saved_hosts(&mut client)
+        .await
         .map_err(|error| format!("listing saved hosts failed: {error}"))
 }
 
@@ -99,16 +106,17 @@ pub fn saved_hosts<C: ServiceCaller + Sync + ?Sized>(caller: &C) -> Result<Vec<S
 /// warning, under the host key this machine pinned when pairing.
 ///
 /// Never runs against the local runtime: `local` is not a member endpoint.
-pub fn probe_saved_host<C: ServiceCaller + Sync + ?Sized>(
+pub async fn probe_saved_host<C: ServiceCaller + Sync + ?Sized>(
     caller: &C,
     probe: crate::HealthProbe,
     target: &str,
 ) -> Result<(), String> {
-    bmux_plugin::block_on_typed_dispatch(probe_saved_host_via(
-        &mut ServiceCallerDispatchClient::new(caller),
+    probe_saved_host_via(
+        &mut ServiceCallerDispatchClient::new_async(caller),
         probe,
         target,
-    ))
+    )
+    .await
 }
 
 /// [`probe_saved_host`] over any typed dispatch transport `client`, such as
@@ -393,6 +401,21 @@ mod tests {
     }
 
     impl ServiceCaller for RecordingCaller {
+        // The fake answers the asynchronous route as its synchronous one.
+        fn call_service_async(
+            &self,
+            request: bmux_plugin_sdk::HostServiceOwnedRequest,
+        ) -> bmux_plugin_sdk::definition::PluginFuture<'_, bmux_plugin_sdk::Result<Vec<u8>>>
+        {
+            Box::pin(std::future::ready(self.call_service_raw(
+                &request.capability,
+                request.kind,
+                &request.interface,
+                &request.operation,
+                request.payload,
+            )))
+        }
+
         fn call_service_raw(
             &self,
             capability: &str,

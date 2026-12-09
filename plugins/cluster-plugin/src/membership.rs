@@ -2807,20 +2807,21 @@ pub enum HealthProbe {
     Doctor,
 }
 
-pub fn collect_statuses(
+pub async fn collect_statuses(
     context: &NativeCommandContext,
     probe: HealthProbe,
 ) -> Result<Vec<ClusterHostStatus>, String> {
-    let inventory = load_cluster_inventory(context)?;
+    let inventory = load_cluster_inventory(context).await?;
     collect_statuses_for_selector(
         context,
         &inventory,
         positional_argument(&context.arguments),
         probe,
     )
+    .await
 }
 
-pub fn collect_statuses_for_selector(
+pub async fn collect_statuses_for_selector(
     caller: &impl ClusterRuntimeOps,
     inventory: &ClusterInventory,
     selector: Option<&str>,
@@ -2842,7 +2843,8 @@ pub fn collect_statuses_for_selector(
                 &inventory.saved_hosts,
                 probe,
                 &mut statuses,
-            );
+            )
+            .await;
             return Ok(statuses);
         }
 
@@ -2858,7 +2860,8 @@ pub fn collect_statuses_for_selector(
                     &inventory.saved_hosts,
                     probe,
                     &mut statuses,
-                );
+                )
+                .await;
             }
         }
         if matched_any {
@@ -2876,12 +2879,13 @@ pub fn collect_statuses_for_selector(
             &inventory.saved_hosts,
             probe,
             &mut statuses,
-        );
+        )
+        .await;
     }
     Ok(statuses)
 }
 
-pub fn collect_cluster_statuses(
+pub async fn collect_cluster_statuses(
     caller: &impl ClusterRuntimeOps,
     cluster_name: &str,
     hosts: &[String],
@@ -2900,7 +2904,7 @@ pub fn collect_cluster_statuses(
             continue;
         }
 
-        match run_health_probe(caller, host, probe) {
+        match run_health_probe(caller, host, probe).await {
             Ok(()) => statuses.push(ClusterHostStatus {
                 cluster: cluster_name.to_string(),
                 target: host.clone(),
@@ -2917,32 +2921,35 @@ pub fn collect_cluster_statuses(
     }
 }
 
-pub fn run_health_probe(
+pub async fn run_health_probe(
     caller: &impl ClusterRuntimeOps,
     target: &str,
     probe: HealthProbe,
 ) -> Result<(), String> {
-    caller.probe_member(probe, target)
+    caller.probe_member(probe, target).await
 }
 
-pub fn load_cluster_inventory(context: &NativeCommandContext) -> Result<ClusterInventory, String> {
+pub async fn load_cluster_inventory(
+    context: &NativeCommandContext,
+) -> Result<ClusterInventory, String> {
     load_cluster_inventory_for_context(
         context,
         &context.connection.config_dir,
         context.settings.clone(),
     )
+    .await
 }
 
 /// The configured clusters, with the saved hosts (paired with this machine)
 /// that can be their members.
-pub fn load_cluster_inventory_for_context(
+pub async fn load_cluster_inventory_for_context(
     caller: &impl ClusterRuntimeOps,
     config_dir: &str,
     settings: Option<bmux_toml::Value>,
 ) -> Result<ClusterInventory, String> {
     Ok(ClusterInventory {
         clusters: load_cluster_definitions(config_dir, settings)?,
-        saved_hosts: caller.saved_hosts()?,
+        saved_hosts: caller.saved_hosts().await?,
     })
 }
 

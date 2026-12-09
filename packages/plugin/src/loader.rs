@@ -908,6 +908,22 @@ impl ServiceCaller for NativeCommandContext {
             key,
         ))
     }
+    /// The command's host services, awaited on the host's asynchronous
+    /// executor.
+    fn call_service_async(
+        &self,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+    ) -> bmux_plugin_sdk::definition::PluginFuture<'_, Result<Vec<u8>>> {
+        Box::pin(async move {
+            let port =
+                self.host_service_port
+                    .as_ref()
+                    .ok_or(PluginError::UnsupportedHostOperation {
+                        operation: "call_service_async",
+                    })?;
+            port.call_service_async(request).await
+        })
+    }
     fn host_connection(&self) -> Option<&HostConnectionInfo> {
         Some(&self.connection)
     }
@@ -962,6 +978,22 @@ impl ServiceCaller for NativeLifecycleContext {
             None,
             key,
         ))
+    }
+    /// The activation's host services, awaited on the host's asynchronous
+    /// executor.
+    fn call_service_async(
+        &self,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+    ) -> bmux_plugin_sdk::definition::PluginFuture<'_, Result<Vec<u8>>> {
+        Box::pin(async move {
+            let port =
+                self.host_service_port
+                    .as_ref()
+                    .ok_or(PluginError::UnsupportedHostOperation {
+                        operation: "call_service_async",
+                    })?;
+            port.call_service_async(request).await
+        })
     }
     fn host_connection(&self) -> Option<&HostConnectionInfo> {
         Some(&self.connection)
@@ -1027,6 +1059,27 @@ impl ServiceCaller for NativeServiceContext {
             Some(&self.cancellation),
             key,
         ))
+    }
+    /// The invocation's host services, awaited on the host's asynchronous
+    /// executor.
+    fn call_service_async(
+        &self,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+    ) -> bmux_plugin_sdk::definition::PluginFuture<'_, Result<Vec<u8>>> {
+        Box::pin(async move {
+            if self.cancellation.is_cancelled() {
+                return Err(PluginError::ServiceProtocol {
+                    details: "service invocation cancelled before nested dispatch".into(),
+                });
+            }
+            let port =
+                self.host_service_port
+                    .as_ref()
+                    .ok_or(PluginError::UnsupportedHostOperation {
+                        operation: "call_service_async",
+                    })?;
+            port.call_service_async(request).await
+        })
     }
     fn host_connection(&self) -> Option<&HostConnectionInfo> {
         Some(&self.connection)

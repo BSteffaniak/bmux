@@ -41,6 +41,7 @@ pub mod owned_vote_store;
 pub(crate) mod pane;
 pub mod placement;
 pub mod principal_bootstrap;
+mod providers;
 mod storage;
 pub mod transfer_staging;
 pub mod worker_pane_runtime;
@@ -54,7 +55,6 @@ use bmux_plugin_sdk::definition::ComponentRole;
 pub(crate) use commands::*;
 pub(crate) use events::*;
 pub(crate) use membership::*;
-use native_consensus_service::invoke_native_consensus_service;
 pub(crate) use onboarding::{
     run_cluster_create, run_cluster_invite, run_cluster_workspace_attach,
     run_cluster_workspace_create, run_cluster_workspace_list,
@@ -145,45 +145,22 @@ pub struct ClusterPlugin {
     control_watch: Arc<control_watch::ControlWatch>,
     /// The push sink the activation's host offered.
     wire_sink: std::sync::RwLock<Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>>,
-    /// Checked adapters of the typed providers registered for this instance,
-    /// by exact service key. Wire invocations that no hand route serves reach
-    /// the same provider objects in-process callers resolve.
-    wire_providers: std::sync::RwLock<
-        BTreeMap<
-            bmux_plugin_sdk::TypedServiceKey,
-            Arc<dyn bmux_plugin_sdk::PortableServiceProvider>,
-        >,
-    >,
+    /// The typed handles this activation's generated providers answer with.
+    handles: std::sync::RwLock<Option<Arc<providers::Handles>>>,
 }
 
 const NO_ACTIVATION: &str = "cluster consensus requires an active plugin activation";
 
 impl ClusterPlugin {
-    /// `cluster-worker-stream` `observe`: push the caller's connection frames of the executions
-    /// its leases authorize. `None` for any other service.
-    fn invoke_worker_stream(&self, context: &NativeServiceContext) -> Option<ServiceResponse> {
-        match (
-            context.request.service.interface_id.as_str(),
-            context.request.operation.as_str(),
-        ) {
-            ("cluster-worker-stream/v1", "observe") => Some(self.invoke_observe(context)),
-            ("cluster-control-watch/v1", "watch") => Some(self.invoke_control_watch(context)),
-            _ => None,
-        }
-    }
-
     /// `cluster-control-watch` `watch`: push the caller's connection each new control revision.
-    fn invoke_control_watch(&self, context: &NativeServiceContext) -> ServiceResponse {
+    fn control_watch_route(
+        &self,
+        context: &NativeServiceContext,
+        enabled: bool,
+    ) -> Result<u64, bmux_cluster_plugin_api::cluster_types::ControlServiceError> {
         use bmux_cluster_plugin_api::cluster_types::ControlServiceError;
-        let request = match bmux_plugin_sdk::decode_service_message::<
-            bmux_cluster_plugin_api::cluster_control_watch::client::WatchRequest,
-        >(&context.request.payload)
-        {
-            Ok(request) => request,
-            Err(error) => return ServiceResponse::error("watch_invalid", error.to_string()),
-        };
-        let result: Result<u64, ControlServiceError> = (|| {
-            let internal = |reason: String| ControlServiceError::Internal { reason };
+        let internal = |reason: String| ControlServiceError::Internal { reason };
+        (|| {
             let client = context
                 .caller_client_id
                 .ok_or_else(|| internal("watching needs a client connection".to_string()))?;
@@ -197,45 +174,44 @@ impl ClusterPlugin {
                 .map_err(internal)?;
             let sink = self.wire_sink.read().ok().and_then(|sink| sink.clone());
             self.control_watch
-                .watch(client, request.enabled, &node, sink)
+                .watch(client, enabled, &node, sink)
                 .map_err(internal)
-        })();
-        match bmux_plugin_sdk::encode_service_message(&result) {
-            Ok(payload) => ServiceResponse::ok(payload),
-            Err(error) => ServiceResponse::error("watch_failed", error.to_string()),
-        }
+        })()
     }
 
-    fn invoke_observe(&self, context: &NativeServiceContext) -> ServiceResponse {
-        let request = match bmux_plugin_sdk::decode_service_message::<
-            bmux_cluster_plugin_api::cluster_worker_stream::client::ObserveRequest,
-        >(&context.request.payload)
-        {
-            Ok(request) => request,
-            Err(error) => return ServiceResponse::error("observe_invalid", error.to_string()),
+    /// `cluster-worker-stream` `observe`: push the caller's connection frames of the executions
+    /// its leases authorize.
+    async fn observe_route(
+        &self,
+        context: &NativeServiceContext,
+        authorities: Vec<bmux_cluster_plugin_api::cluster_types::WorkerAuthority>,
+        max_history_lines: u32,
+    ) -> Result<
+        Result<
+            Vec<bmux_cluster_plugin_api::cluster_types::ObservedExecution>,
+            bmux_cluster_plugin_api::cluster_types::WorkerServiceError,
+        >,
+        ServiceResponse,
+    > {
+        use bmux_cluster_plugin_api::cluster_types::WorkerServiceError;
+        let Some(client_id) = context.caller_client_id else {
+            return Ok(Err(WorkerServiceError::InvalidRequest {
+                reason: "observing needs a client connection to push frames to".to_string(),
+            }));
         };
-        let result = (|| {
-            let client_id = context.caller_client_id.ok_or_else(|| {
-                bmux_cluster_plugin_api::cluster_types::WorkerServiceError::InvalidRequest {
-                    reason: "observing needs a client connection to push frames to".to_string(),
-                }
-            })?;
-            let observer = self
-                .observer
-                .read()
-                .ok()
-                .and_then(|observer| observer.clone())
-                .ok_or_else(|| {
-                    bmux_cluster_plugin_api::cluster_types::WorkerServiceError::Unavailable {
-                        reason: "this node is not running a worker".to_string(),
-                    }
-                })?;
-            observer.observe(client_id, &request.authorities, request.max_history_lines)
-        })();
-        match bmux_plugin_sdk::encode_service_message(&result) {
-            Ok(payload) => ServiceResponse::ok(payload),
-            Err(error) => ServiceResponse::error("observe_failed", error.to_string()),
-        }
+        let Some(observer) = self
+            .observer
+            .read()
+            .ok()
+            .and_then(|observer| observer.clone())
+        else {
+            return Ok(Err(WorkerServiceError::Unavailable {
+                reason: "this node is not running a worker".to_string(),
+            }));
+        };
+        Ok(observer
+            .observe(client_id, &authorities, max_history_lines)
+            .await)
     }
 
     fn activation_caller(&self) -> Result<Arc<bmux_plugin::TypedServiceCaller>, String> {
@@ -281,7 +257,7 @@ async fn settled_local_consensus_member(
             Ok(member) => return Ok(member),
             Err(error) if std::time::Instant::now() < deadline => {
                 switchy_log::debug!(%error, "retrying local consensus member read");
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                bmux_plugin_sdk::rt::time::sleep(std::time::Duration::from_millis(50)).await;
             }
             Err(error) => return Err(error),
         }
@@ -344,7 +320,7 @@ async fn ensure_persistent_consensus_runtime(
         // can establish quorum authority; a stale local view is not leadership.
         // A sole voter is its own quorum, so its election always ends; the
         // deadline only bounds a node that never runs one.
-        let deadline = switchy_async::time::Instant::now() + consensus_runtime::QUORUM_WAIT;
+        let deadline = bmux_plugin_sdk::rt::time::Instant::now() + consensus_runtime::QUORUM_WAIT;
         let ready = loop {
             let seen = node.status();
             match node.linearizable_control_state().await {
@@ -359,7 +335,7 @@ async fn ensure_persistent_consensus_runtime(
                     let mut status = node.status_watch();
                     let moved = status.wait_for(|now| *now != seen);
                     if !matches!(
-                        switchy_async::time::timeout_at(deadline, moved).await,
+                        bmux_plugin_sdk::rt::time::timeout_at(deadline, moved).await,
                         Ok(Ok(_))
                     ) {
                         break Err("timed out waiting for initial quorum authority".to_string());
@@ -385,11 +361,11 @@ async fn ensure_persistent_consensus_runtime(
     let trust_caller = Arc::clone(&caller);
     let trust_node = node.clone();
     let local_node_id = node_id.to_string();
-    tokio::spawn(async move {
+    bmux_plugin_sdk::rt::spawn(async move {
         reconcile_member_trust(trust_caller, trust_node, local_node_id).await;
     });
     let reconciler_nodes = nodes.clone();
-    tokio::spawn(async move {
+    bmux_plugin_sdk::rt::spawn(async move {
         worker_reconciler::run(caller, identity, reconciler_nodes).await;
     });
     switchy_log::info!(%node_id, %endpoint, "cluster consensus node started");
@@ -399,26 +375,13 @@ async fn ensure_persistent_consensus_runtime(
 /// Reconcile member transport trust as this plugin (its activation caller),
 /// not as the request being served: a redeem arrives on the joiner's remote
 /// stream, whose origin may not change this machine's connections state.
-fn reconcile_member_trust_now(
+async fn reconcile_member_trust_now(
     activation_caller: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
     local_node_id: &str,
     members: &[ClusterMember],
 ) {
     if let Some(caller) = activation_caller {
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                tokio::task::block_in_place(|| {
-                    handle.block_on(member_trust::reconcile(
-                        caller.as_ref(),
-                        local_node_id,
-                        members,
-                    ))
-                });
-            }
-            Err(error) => {
-                switchy_log::warn!(%error, "cluster member transport trust skipped: no host runtime");
-            }
-        }
+        member_trust::reconcile(caller.as_ref(), local_node_id, members).await;
     } else {
         switchy_log::warn!(
             "cluster member transport trust skipped: no activation caller in this process"
@@ -442,24 +405,8 @@ async fn reconcile_member_trust(
             && last.as_ref() != Some(&view.members)
         {
             let members = view.members;
-            // The cluster's durable mutation lock is thread-bound: the pass
-            // runs to completion on one blocking thread.
-            let handle = tokio::runtime::Handle::current();
-            let pass_caller = Arc::clone(&caller);
-            let local = local_node_id.clone();
-            let applied = members.clone();
-            let reconciled = tokio::task::spawn_blocking(move || {
-                handle.block_on(member_trust::reconcile(
-                    pass_caller.as_ref(),
-                    &local,
-                    &applied,
-                ))
-            })
-            .await
-            .unwrap_or_else(|error| member_trust::Reconciled {
-                problems: vec![error.to_string()],
-                recheck_at: None,
-            });
+            let reconciled =
+                member_trust::reconcile(caller.as_ref(), &local_node_id, &members).await;
             recheck_at = reconciled.recheck_at;
             // Retry problems on the next committed change.
             if reconciled.problems.is_empty() {
@@ -475,7 +422,7 @@ async fn reconcile_member_trust(
                     return;
                 }
             }
-            () = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {
+            () = bmux_plugin_sdk::rt::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {
                 last = None;
             }
         }
@@ -483,8 +430,7 @@ async fn reconcile_member_trust(
 }
 
 /// Generated command handlers: every command runs the plugin's command router
-/// (gateway routing, then the command) off the async executor, since command
-/// bodies drive the host runtime with blocking typed calls.
+/// (gateway routing, then the command), awaiting its host calls.
 macro_rules! cluster_commands {
     (own: [$($own:ident => $handler:ident),* $(,)?]; $($method:ident),* $(,)?) => {
         impl declaration::Commands for ClusterPlugin {
@@ -501,15 +447,12 @@ macro_rules! cluster_commands {
                 }
             )*
             $(
-                // `Commands` methods are async by signature; the router is
-                // synchronous and runs in place.
-                #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
                 async fn $method(
                     &self,
                     _cx: &bmux_plugin_sdk::author::Call,
                     context: NativeCommandContext,
                 ) -> bmux_plugin_sdk::author::Result<i32> {
-                    tokio::task::block_in_place(|| self.run_command(&context))
+                    self.run_command(&context).await
                 }
             )*
         }
@@ -553,58 +496,111 @@ cluster_commands!(
 );
 
 impl Plugin for ClusterPlugin {
-    /// Bind the prompt and action ports a frontend host supplied. A frontend
-    /// instance does nothing else; a backend instance without ports (the
-    /// server, a CLI process) asks no one and runs as before.
-    fn activate(
-        &self,
-        cx: &mut Activation,
-    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
-        let frontend = cx.lifecycle().scope.role == ComponentRole::Frontend;
-        let bound = match self.frontend.activate(cx.lifecycle()) {
-            Ok(()) if frontend => {
-                self.is_frontend
-                    .store(true, std::sync::atomic::Ordering::Release);
-                // A launch an attachment starts reaches this plugin's storage
-                // through the kept activation's host services.
-                slot_mut(&self.activation_caller).map(|mut caller| {
-                    *caller = Some(Arc::new(
-                        bmux_plugin::TypedServiceCaller::from_lifecycle_context(cx.native()),
-                    ));
-                })
-            }
-            Err(error) if frontend => Err(error),
-            Ok(()) | Err(_) => Ok(()),
+    /// A frontend instance binds the prompt and action ports its host
+    /// supplied and does nothing else. A backend instance loads the node's
+    /// identity, builds its typed providers and (outside a one-command
+    /// instance) starts the persistent consensus runtime on a task of this
+    /// activation.
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        if cx.lifecycle().scope.role == ComponentRole::Frontend {
+            self.frontend.activate(cx.lifecycle())?;
+            self.is_frontend
+                .store(true, std::sync::atomic::Ordering::Release);
+            // A launch an attachment starts reaches this plugin's storage
+            // through the kept activation's host services.
+            *slot_mut(&self.activation_caller)? = Some(Arc::new(
+                bmux_plugin::TypedServiceCaller::from_lifecycle_context(cx.native()),
+            ));
+            return Ok(());
+        }
+        // A backend host may still offer ports; without them it asks no one.
+        let _ = self.frontend.activate(cx.lifecycle());
+        let context = cx.native_with_capabilities();
+        self.activate_backend(&context).await?;
+        if self.command_scoped {
+            return Ok(());
+        }
+        let Some(tasks) = cx.tasks().cloned() else {
+            return Ok(());
         };
-        std::future::ready(bound)
+        let caller = self
+            .activation_caller()
+            .map_err(PluginCommandError::failed)?;
+        let state_dir = PathBuf::from(&context.connection.state_dir);
+        let nodes = self.nodes.clone();
+        let bootstrap = Arc::clone(&self.bootstrap);
+        let preflight = self.preflight.clone();
+        drop(tasks.spawn_with_name("bmux-cluster-consensus-bootstrap", async move {
+            if let Err(error) =
+                ensure_persistent_consensus_runtime(caller, state_dir, nodes, bootstrap, preflight)
+                    .await
+            {
+                switchy_log::error!(%error, "failed ensuring persistent cluster consensus runtime");
+            }
+        }));
+        Ok(())
     }
 
-    /// The host aborted this activation's tasks before this hook.
-    fn deactivate(
-        &self,
-        cx: &mut Deactivation,
-    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
-        if self.frontend_only()
-            && let Ok(mut caller) = slot_mut(&self.activation_caller)
-        {
-            *caller = None;
+    /// The host aborted this activation's tasks before this hook; the
+    /// consensus node is shut down here.
+    async fn deactivate(&self, cx: &mut Deactivation) -> author::Result<()> {
+        if self.frontend_only() {
+            *slot_mut(&self.activation_caller)? = None;
+            self.frontend.close(cx.lifecycle())?;
+            return self.frontend.drained(cx.lifecycle());
         }
-        std::future::ready(
-            self.frontend
-                .close(cx.lifecycle())
-                .and_then(|()| self.frontend.drained(cx.lifecycle())),
-        )
+        self.frontend
+            .close(cx.lifecycle())
+            .and_then(|()| self.frontend.drained(cx.lifecycle()))?;
+        *slot_mut(&self.activation_caller)? = None;
+        if let Ok(mut handles) = self.handles.write() {
+            *handles = None;
+        }
+        if let Some(identity) = self.node_identity().as_ref() {
+            let node_id = *identity.node_id();
+            if let Ok(node) = self.nodes.get(node_id) {
+                node.shutdown().await.map_err(|error| {
+                    PluginCommandError::failed(format!("consensus shutdown failed: {error}"))
+                })?;
+                self.nodes
+                    .remove(node_id)
+                    .map_err(PluginCommandError::failed)?;
+            }
+        }
+        Ok(())
     }
 
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate_with_async)
-            .blocking_deactivate(Self::deactivate)
-            .commands::<dyn declaration::Commands>()
-            .blocking_services(Self::invoke_service, None)
-            .typed_services(|plugin, context, registry| {
-                plugin.register_typed_services(&context, registry);
-                Ok(())
-            });
+        d.commands::<dyn declaration::Commands>()
+            // Every provider admits its invocation by the invocation's own
+            // context (the origin checks the cluster keeps for remote peers).
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_query::v1::ClusterQuery>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_protocol_refresh::v1::ClusterProtocolRefresh>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_principal_bootstrap::v1::ClusterPrincipalBootstrap>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_capability_publication::v1::ClusterCapabilityPublication>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_control_command_v1::v1::ClusterControlCommand>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_bounded_control_command::v1::ClusterBoundedControlCommand>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_control_command_v2::v2::ClusterControlCommand>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_control_state_v1::v1::ClusterControlState>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_control_state_v2::v2::ClusterControlState>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_attach_command::v1::ClusterAttachCommand>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_attach_state::v2::ClusterAttachState>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_worker_command::v2::ClusterWorkerCommand>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_worker_state::v2::ClusterWorkerState>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_control_watch::v1::ClusterControlWatch>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_worker_stream::v1::ClusterWorkerStream>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_consensus_transfer::v1::ClusterConsensusTransfer>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_consensus_rpc_v1::v1::ClusterConsensusRpc>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_consensus_rpc_v2::v2::ClusterConsensusRpc>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_consensus_snapshot::v1::ClusterConsensusSnapshot>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_auth::v1::ClusterPeerAuth>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_read::v1::ClusterPeerRead>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_mutate::v1::ClusterPeerMutate>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_voter_change::v1::ClusterPeerVoterChange>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_workspace_command::v1::ClusterWorkspaceCommand>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_workspace_state::v1::ClusterWorkspaceState>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_connection_events::v1::ClusterConnectionEvents>();
     }
 }
 
@@ -612,10 +608,9 @@ impl ClusterPlugin {
     // This plugin uses the default no-op event handler. Taking an event write
     // lock can prevent reentrant Raft RPC readers while a quorum read is pending.
 
-    fn activate(
+    async fn activate_backend(
         &self,
         context: &bmux_plugin_sdk::NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
     ) -> std::result::Result<(), PluginCommandError> {
         durable_storage::configure(&context.connection.data_dir)
             .map_err(PluginCommandError::failed)?;
@@ -632,11 +627,12 @@ impl ClusterPlugin {
             cluster_id = cluster_id.as_ref().map(ToString::to_string),
             "cluster identity loaded"
         );
-        *slot_mut(&self.node_identity)? = Some(node_identity);
+        *slot_mut(&self.node_identity)? = Some(node_identity.clone());
         *slot_mut(&self.cluster_id)? = cluster_id;
-        *slot_mut(&self.activation_caller)? = Some(Arc::new(
-            bmux_plugin::TypedServiceCaller::from_lifecycle_context(context),
+        let caller = Arc::new(bmux_plugin::TypedServiceCaller::from_lifecycle_context(
+            context,
         ));
+        *slot_mut(&self.activation_caller)? = Some(Arc::clone(&caller));
         *slot_mut(&self.wire_sink)? =
             bmux_plugin::wire_events::WireEventPort::for_activation(&context.capabilities)
                 .map(bmux_plugin::wire_events::WireEventPort::into_sink);
@@ -650,6 +646,8 @@ impl ClusterPlugin {
             // retained node endpoint/history from its existing authority.
             switchy_log::warn!(%error, "cluster consensus capability requires its retained authority");
         }
+        let handles = self.typed_handles(caller, &node_identity).await;
+        *slot_mut(&self.handles)? = handles.map(Arc::new);
         Ok(())
     }
 
@@ -657,152 +655,15 @@ impl ClusterPlugin {
         self.is_frontend.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    fn activate_with_async(
+    /// The typed handles this activation's generated providers answer with:
+    /// the control, attach, worker and consensus services, which reach the
+    /// host through the activation's services. `None` when the worker
+    /// registry cannot be restored.
+    async fn typed_handles(
         &self,
-        context: &NativeLifecycleContext,
-        async_handle: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> std::result::Result<(), PluginCommandError> {
-        if self.frontend_only() {
-            return Ok(());
-        }
-        self.activate(&context.clone(), None)?;
-        let Some(async_handle) = async_handle else {
-            return Ok(());
-        };
-        if self.command_scoped {
-            return Ok(());
-        }
-        let caller = self
-            .activation_caller()
-            .map_err(PluginCommandError::failed)?;
-        let state_dir = PathBuf::from(&context.connection.state_dir);
-        let nodes = self.nodes.clone();
-        let bootstrap = Arc::clone(&self.bootstrap);
-        let preflight = self.preflight.clone();
-        async_handle.spawn_with_name("bmux-cluster-consensus-bootstrap", async move {
-            if let Err(error) =
-                ensure_persistent_consensus_runtime(caller, state_dir, nodes, bootstrap, preflight)
-                    .await
-            {
-                switchy_log::error!(%error, "failed ensuring persistent cluster consensus runtime");
-            }
-        });
-        Ok(())
-    }
-
-    fn deactivate(
-        &self,
-        _context: &bmux_plugin_sdk::NativeLifecycleContext,
-    ) -> std::result::Result<(), PluginCommandError> {
-        if self.frontend_only() {
-            return Ok(());
-        }
-        *slot_mut(&self.activation_caller)? = None;
-        if let Some(identity) = self.node_identity().as_ref() {
-            let node_id = *identity.node_id();
-            if let Ok(node) = self.nodes.get(node_id) {
-                let handle = tokio::runtime::Handle::try_current().map_err(|error| {
-                    PluginCommandError::failed(format!(
-                        "consensus shutdown requires the host runtime: {error}"
-                    ))
-                })?;
-                tokio::task::block_in_place(|| handle.block_on(node.shutdown())).map_err(
-                    |error| {
-                        PluginCommandError::failed(format!("consensus shutdown failed: {error}"))
-                    },
-                )?;
-                self.nodes
-                    .remove(node_id)
-                    .map_err(PluginCommandError::failed)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Register the typed providers into the host registry and retain their
-    /// checked adapters, so the wire reaches exactly the registered providers.
-    fn register_typed_services(
-        &self,
-        context: &bmux_plugin_sdk::TypedServiceRegistrationContext<'_>,
-        registry: &mut bmux_plugin_sdk::TypedServiceRegistry,
-    ) {
-        let mut providers = bmux_plugin_sdk::TypedServiceRegistry::new();
-        self.register_typed_providers(context, &mut providers);
-        let wire = providers
-            .iter()
-            .filter_map(|(key, handle)| Some((key.clone(), handle.portable_provider()?)))
-            .collect();
-        if let Ok(mut slot) = self.wire_providers.write() {
-            *slot = wire;
-        }
-        for (_, handle) in providers.into_entries() {
-            registry.insert(handle);
-        }
-    }
-
-    /// Serve a wire invocation with the registered typed provider for its
-    /// exact service key. `None` when no typed provider serves the key.
-    fn invoke_typed_provider(&self, context: &NativeServiceContext) -> Option<ServiceResponse> {
-        let service = &context.request.service;
-        let provider = self
-            .wire_providers
-            .read()
-            .ok()?
-            .get(&(
-                service.capability.clone(),
-                service.kind,
-                bmux_plugin_sdk::InterfaceId::from_owned(service.interface_id.clone()),
-            ))
-            .cloned()?;
-        let result = (|| {
-            // The SDK hands this body the unframed payload and frames the
-            // response again for a checked caller; the adapter only accepts
-            // checked frames, so bind the payload to the provider's contract.
-            let descriptor = provider.descriptor();
-            let request = bmux_plugin_sdk::service_contract::encode(
-                service.interface_id.as_str(),
-                descriptor.contract,
-                &context.request.payload,
-            )
-            .map_err(|error| error.to_string())?;
-            let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
-                format!("typed cluster service dispatch requires the host runtime: {error}")
-            })?;
-            let response = tokio::task::block_in_place(|| {
-                runtime.block_on(bmux_plugin_sdk::typed_dispatch::dispatch_portable_checked(
-                    provider.as_ref(),
-                    &context.request.operation,
-                    &request,
-                    None,
-                ))
-            })
-            .map_err(|error| error.to_string())?;
-            bmux_plugin_sdk::service_contract::decode_response(&response)
-                .map(<[u8]>::to_vec)
-                .map_err(|error| error.to_string())
-        })();
-        Some(match result {
-            Ok(payload) => ServiceResponse::ok(payload),
-            Err(error) => ServiceResponse::error("typed_service_failed", error),
-        })
-    }
-
-    #[allow(clippy::too_many_lines)] // Registration keeps generated service wiring auditable in one place.
-    fn register_typed_providers(
-        &self,
-        context: &bmux_plugin_sdk::TypedServiceRegistrationContext<'_>,
-        registry: &mut bmux_plugin_sdk::TypedServiceRegistry,
-    ) {
-        if let Err(error) = durable_storage::configure(&context.connection.data_dir) {
-            switchy_log::error!(%error, "cluster durable storage unavailable during service registration");
-            return;
-        }
-        let caller = Arc::new(bmux_plugin::TypedServiceCaller::from_registration_context(
-            context,
-        ));
-        let Ok(identity) = load_or_create_node_identity(caller.as_ref()) else {
-            return;
-        };
+        caller: Arc<bmux_plugin::TypedServiceCaller>,
+        identity: &NodeIdentity,
+    ) -> Option<providers::Handles> {
         let nodes = self.nodes.clone();
         let consensus_rpc = Arc::new(consensus_network::ConsensusRpcHandle::new(
             *identity.node_id(),
@@ -813,66 +674,11 @@ impl ClusterPlugin {
             *identity.node_id(),
             nodes.clone(),
         ));
-        let publication: Arc<dyn bmux_cluster_plugin_api::cluster_capability_publication::ClusterCapabilityPublicationService + Send + Sync> = control.clone();
-        let _ = bmux_cluster_plugin_api::cluster_capability_publication::register_provider(
-            registry,
-            publication,
-        );
-        let refresh: Arc<
-            dyn bmux_cluster_plugin_api::cluster_protocol_refresh::ClusterProtocolRefreshService
-                + Send
-                + Sync,
-        > = control.clone();
-        let _ =
-            bmux_cluster_plugin_api::cluster_protocol_refresh::register_provider(registry, refresh);
-        let bootstrap: Arc<dyn bmux_cluster_plugin_api::cluster_principal_bootstrap::ClusterPrincipalBootstrapService + Send + Sync> = control.clone();
-        let _ = bmux_cluster_plugin_api::cluster_principal_bootstrap::register_provider(
-            registry, bootstrap,
-        );
-        let control_commands: Arc<
-            dyn bmux_cluster_plugin_api::cluster_control_command::ClusterControlCommandService
-                + Send
-                + Sync,
-        > = control.clone();
-        let bounded_commands: Arc<
-            dyn bmux_cluster_plugin_api::cluster_bounded_control_command::ClusterBoundedControlCommandService
-                + Send
-                + Sync,
-        > = control.clone();
-        let _ = bmux_cluster_plugin_api::cluster_bounded_control_command::register_provider(
-            registry,
-            bounded_commands,
-        );
-        let control_commands_v2: Arc<
-            dyn bmux_cluster_plugin_api::cluster_control_command_v2::ClusterControlCommandService
-                + Send
-                + Sync,
-        > = control.clone();
-        let control_state: Arc<
-            dyn bmux_cluster_plugin_api::cluster_control_state::ClusterControlStateService
-                + Send
-                + Sync,
-        > = control.clone();
-        let control_state_v2: Arc<
-            dyn bmux_cluster_plugin_api::cluster_control_state_v2::ClusterControlStateService
-                + Send
-                + Sync,
-        > = control.clone();
         let attach = Arc::new(attach_state::AttachStateServiceHandle::new(
             caller.clone(),
             *identity.node_id(),
-            control,
+            control.clone(),
         ));
-        let attach_commands: Arc<
-            dyn bmux_cluster_plugin_api::cluster_attach_command::ClusterAttachCommandService
-                + Send
-                + Sync,
-        > = attach.clone();
-        let attach_state: Arc<
-            dyn bmux_cluster_plugin_api::cluster_attach_state::ClusterAttachStateService
-                + Send
-                + Sync,
-        > = attach;
         let worker_registry = worker_pane_runtime::local_worker_registry(
             caller.clone(),
             identity.node_id().to_string(),
@@ -883,82 +689,46 @@ impl ClusterPlugin {
             ),
         );
         let durable_worker = worker_runtime::DurableWorkerRegistry::new(worker_registry, caller);
-        if let Err(error) = durable_worker.restore_and_reconcile() {
+        if let Err(error) = durable_worker.restore_and_reconcile().await {
             switchy_log::error!(%error, "failed restoring worker registry");
-            return;
+            return None;
         }
         let worker = Arc::new(worker_runtime::WorkerServiceHandle::from_durable(
             durable_worker,
         ));
-        let worker_commands: Arc<
-            dyn bmux_cluster_plugin_api::cluster_worker_command::ClusterWorkerCommandService
-                + Send
-                + Sync,
-        > = worker.clone();
         if let Ok(mut observer) = self.observer.write() {
             *observer = Some(worker.clone());
         }
-        let worker_state: Arc<
-            dyn bmux_cluster_plugin_api::cluster_worker_state::ClusterWorkerStateService
-                + Send
-                + Sync,
-        > = worker;
-        // Owned consensus: rpc v1/v2, staged transfer and snapshot install.
-        if let Err(error) = consensus_rpc.register(registry) {
-            switchy_log::error!(%error, "failed registering owned consensus providers");
-        }
-        let _ = bmux_cluster_plugin_api::cluster_control_command::register_provider(
-            registry,
-            control_commands,
-        );
-        let _ = bmux_cluster_plugin_api::cluster_control_command_v2::register_provider(
-            registry,
-            control_commands_v2,
-        );
-        let _ = bmux_cluster_plugin_api::cluster_control_state::register_provider(
-            registry,
-            control_state,
-        );
-        let _ = bmux_cluster_plugin_api::cluster_control_state_v2::register_provider(
-            registry,
-            control_state_v2,
-        );
-        let _ = bmux_cluster_plugin_api::cluster_attach_command::register_provider(
-            registry,
-            attach_commands,
-        );
-        let _ = bmux_cluster_plugin_api::cluster_attach_state::register_provider(
-            registry,
-            attach_state,
-        );
-        let _ = bmux_cluster_plugin_api::cluster_worker_command::register_provider(
-            registry,
-            worker_commands,
-        );
-        let _ = bmux_cluster_plugin_api::cluster_worker_state::register_provider(
-            registry,
-            worker_state,
-        );
+        Some(providers::Handles {
+            capability_publication: control.clone(),
+            protocol_refresh: control.clone(),
+            principal_bootstrap: control.clone(),
+            bounded_control_command: control.clone(),
+            control_command_v2: control.clone(),
+            control_state_v2: control,
+            attach_command: attach.clone(),
+            attach_state: attach,
+            worker_command: worker.clone(),
+            worker_state: worker,
+            consensus_rpc_v1: consensus_rpc.clone(),
+            consensus_rpc_v2: consensus_rpc.clone(),
+            consensus_transfer: consensus_rpc.clone(),
+            consensus_snapshot: consensus_rpc,
+        })
     }
 
-    fn run_command(&self, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
+    async fn run_command(&self, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
         durable_storage::configure(&context.connection.data_dir)
             .map_err(PluginCommandError::failed)?;
         let gateway_result = if gateway::routes_command(&context.command) {
-            let handle = tokio::runtime::Handle::try_current().map_err(|error| {
-                PluginCommandError::failed(format!(
-                    "cluster gateway dispatch requires the host tokio runtime: {error}"
-                ))
-            })?;
-            tokio::task::block_in_place(|| {
-                handle.block_on(gateway::run_command(
-                    &self.gateway,
-                    context,
-                    "bmux.cluster",
-                    &context.command,
-                    &context.arguments,
-                ))
-            })
+            gateway::run_command(
+                &self.gateway,
+                context,
+                "bmux.cluster",
+                &context.command,
+                &context.arguments,
+            )
+            .await
             .map_err(|error| PluginCommandError::failed(error.to_string()))?
         } else {
             None
@@ -968,26 +738,26 @@ impl ClusterPlugin {
         }
 
         bmux_plugin_sdk::route_command!(context, {
-            "cluster-init" => run_cluster_init(context).map_err(PluginCommandError::from),
-            "cluster-enrollment-token-create" => run_cluster_enrollment_token_create(context).map_err(PluginCommandError::from),
-            "cluster-enrollment-list" => run_cluster_enrollment_list(context).map_err(PluginCommandError::from),
-            "cluster-enrollment-revoke" => run_cluster_enrollment_revoke(context).map_err(PluginCommandError::from),
-            "cluster-credential-rotate" => run_cluster_credential_rotate(context).map_err(PluginCommandError::from),
-            "cluster-member-revoke" => run_cluster_member_revoke(context).map_err(PluginCommandError::from),
-            "cluster-create" => run_cluster_create(context).map_err(PluginCommandError::from),
-            "cluster-invite" => run_cluster_invite(context).map_err(PluginCommandError::from),
-            "cluster-join" => run_cluster_join(context).map_err(PluginCommandError::from),
-            "cluster-workspace-create" => run_cluster_workspace_create(context).map_err(PluginCommandError::from),
-            "cluster-workspace-list" => run_cluster_workspace_list(context).map_err(PluginCommandError::from),
-            "cluster-workspace-attach" => run_cluster_workspace_attach(context).map_err(PluginCommandError::from),
-            "cluster-leave" => run_cluster_leave(context).map_err(PluginCommandError::from),
-            "cluster-members" => run_cluster_members(context).map_err(PluginCommandError::from),
-            "cluster-hosts" => run_cluster_hosts(context).map_err(PluginCommandError::from),
-            "cluster-status" => run_cluster_status(context).map_err(PluginCommandError::from),
-            "cluster-doctor" => run_cluster_doctor(context).map_err(PluginCommandError::from),
+            "cluster-init" => run_cluster_init(context).await.map_err(PluginCommandError::from),
+            "cluster-enrollment-token-create" => run_cluster_enrollment_token_create(context).await.map_err(PluginCommandError::from),
+            "cluster-enrollment-list" => run_cluster_enrollment_list(context).await.map_err(PluginCommandError::from),
+            "cluster-enrollment-revoke" => run_cluster_enrollment_revoke(context).await.map_err(PluginCommandError::from),
+            "cluster-credential-rotate" => run_cluster_credential_rotate(context).await.map_err(PluginCommandError::from),
+            "cluster-member-revoke" => run_cluster_member_revoke(context).await.map_err(PluginCommandError::from),
+            "cluster-create" => run_cluster_create(context).await.map_err(PluginCommandError::from),
+            "cluster-invite" => run_cluster_invite(context).await.map_err(PluginCommandError::from),
+            "cluster-join" => run_cluster_join(context).await.map_err(PluginCommandError::from),
+            "cluster-workspace-create" => run_cluster_workspace_create(context).await.map_err(PluginCommandError::from),
+            "cluster-workspace-list" => run_cluster_workspace_list(context).await.map_err(PluginCommandError::from),
+            "cluster-workspace-attach" => run_cluster_workspace_attach(context).await.map_err(PluginCommandError::from),
+            "cluster-leave" => run_cluster_leave(context).await.map_err(PluginCommandError::from),
+            "cluster-members" => run_cluster_members(context).await.map_err(PluginCommandError::from),
+            "cluster-hosts" => run_cluster_hosts(context).await.map_err(PluginCommandError::from),
+            "cluster-status" => run_cluster_status(context).await.map_err(PluginCommandError::from),
+            "cluster-doctor" => run_cluster_doctor(context).await.map_err(PluginCommandError::from),
             "cluster-events" => run_cluster_events(context).map_err(PluginCommandError::from),
-            "cluster-pane-new" => run_cluster_pane_new(context).map_err(PluginCommandError::from),
-            "cluster-pane-move" => run_cluster_pane_move(context).map_err(PluginCommandError::from)
+            "cluster-pane-new" => run_cluster_pane_new(context).await.map_err(PluginCommandError::from),
+            "cluster-pane-move" => run_cluster_pane_move(context).await.map_err(PluginCommandError::from)
         })
     }
 
@@ -1017,7 +787,7 @@ impl ClusterPlugin {
             return Ok(i32::from(code));
         }
         if let Ok(ports) = self.frontend.ports() {
-            return self.start_attached_launch(cx, &context, ports);
+            return self.start_attached_launch(cx, &context, ports).await;
         }
         let result = if context.command == "cluster-up" {
             run_cluster_up(&context).await
@@ -1031,7 +801,7 @@ impl ClusterPlugin {
     /// the launch needs from the command's own route is gathered first; the
     /// launch then holds only the captured async route, which the attachment
     /// serves after the command returned.
-    fn start_attached_launch(
+    async fn start_attached_launch(
         &self,
         cx: &Call,
         context: &NativeCommandContext,
@@ -1048,7 +818,9 @@ impl ClusterPlugin {
             .activation_caller()
             .map_err(PluginCommandError::unavailable)?;
         let launch = AttachedLaunch::new(route, host);
-        let job = AttachedLaunchJob::plan(context).map_err(PluginCommandError::failed)?;
+        let job = AttachedLaunchJob::plan(context)
+            .await
+            .map_err(PluginCommandError::failed)?;
         cx.set_status_message(job.started());
         drop(bmux_plugin_sdk::rt::spawn_named(
             "bmux-cluster-attached-launch",
@@ -1079,175 +851,19 @@ impl ClusterPlugin {
         }
         std::future::ready(Ok(EXIT_OK))
     }
-
-    /// Serve one wire invocation. The worker's pane-runtime calls made while
-    /// serving it run under this invocation's caller.
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        let caller = Arc::new(bmux_plugin::TypedServiceCaller::from_service_context(
-            context,
-        ));
-        worker_pane_runtime::serving_invocation(caller, || self.serve(context))
-    }
-
-    fn serve(&self, context: &NativeServiceContext) -> ServiceResponse {
-        if let Err(response) = admission::authorize(context) {
-            return response;
-        }
-        if let Err(error) = durable_storage::configure(&context.connection.data_dir) {
-            return ServiceResponse::error("storage_authority_unavailable", error);
-        }
-        if let Some(response) = invoke_native_consensus_service(context, &self.nodes) {
-            return response;
-        }
-        if let Some(response) = self.invoke_worker_stream(context) {
-            return response;
-        }
-        if is_cluster_lifecycle_service(context) {
-            return invoke_cluster_lifecycle_service(
-                context,
-                &self.nodes,
-                &self.bootstrap,
-                &self.preflight,
-                self.activation_caller().ok().as_ref(),
-            );
-        }
-        if let Some(response) = self.invoke_typed_provider(context) {
-            return response;
-        }
-        route_cluster_services(context)
-    }
 }
 
-/// The hand-routed inventory, command and event services.
-fn route_cluster_services(context: &NativeServiceContext) -> ServiceResponse {
-    bmux_plugin_sdk::route_service!(context, {
-        "cluster-query/v1", "list_clusters" => |(): (), ctx| {
-            let clusters = load_cluster_definitions(&ctx.connection.config_dir, ctx.settings.clone())
-                .map_err(|error| ServiceResponse::error("list_clusters_failed", error))?;
-            Ok(ClusterQueryListClustersResponse { clusters })
-        },
-        "cluster-query/v1", "status" => |req: ClusterQueryStatusRequest, ctx| {
-            let inventory = load_cluster_inventory_for_context(ctx, &ctx.connection.config_dir, ctx.settings.clone())
-                .map_err(|error| ServiceResponse::error("status_failed", error))?;
-            let probe = if req.doctor.unwrap_or(false) {
-                HealthProbe::Doctor
-            } else {
-                HealthProbe::Test
-            };
-            let statuses = collect_statuses_for_selector(ctx, &inventory, req.selector.as_deref(), probe)
-                .map_err(|error| ServiceResponse::error("status_failed", error))?;
-            Ok(ClusterQueryStatusResponse { statuses })
-        },
-        "cluster-command/v1", "up" => |req: ClusterCommandUpRequest, ctx| {
-            let inventory = load_cluster_inventory_for_context(ctx, &ctx.connection.config_dir, ctx.settings.clone())
-                .map_err(|error| ServiceResponse::error("up_failed", error))?;
-            let result = settle(execute_cluster_up(
-                ctx,
-                None,
-                &inventory,
-                ClusterUpArgs {
-                    cluster: req.cluster,
-                    hosts: req.hosts,
-                    on_failure: RetryFailurePolicy::Continue,
-                    retries: 0,
-                },
-            ))
-            .map_err(|error| ServiceResponse::error("up_failed", error))?;
-            Ok(ClusterCommandUpResponse {
-                session_id: result.session_id,
-                statuses: result.statuses,
-            })
-        },
-        "cluster-command/v1", "pane_new" => |req: ClusterCommandPaneNewRequest, ctx| {
-            let result = settle(execute_cluster_pane_new(
-                ctx,
-                ClusterPaneNewArgs {
-                    host: req.host,
-                    name: req.name,
-                },
-            ))
-            .map_err(|error| ServiceResponse::error("pane_new_failed", error))?;
-            Ok(result)
-        },
-        "cluster-command/v1", "pane_retry" => |req: ClusterCommandPaneRetryRequest, ctx| {
-            let pane = parse_pane_retry_ref(req.pane.unwrap_or_else(|| "active".to_string()));
-            let result = settle(execute_cluster_pane_retry(ctx, None, &ClusterPaneRetryArgs {
-                pane,
-                on_failure: RetryFailurePolicy::Abort,
-                retries: 0,
-            }))
-                .map_err(|error| ServiceResponse::error("pane_retry_failed", error))?;
-            Ok(result)
-        },
-        "cluster-command/v1", "pane_move" => |req: ClusterCommandPaneMoveRequest, ctx| {
-            let pane = parse_pane_retry_ref(req.pane.unwrap_or_else(|| "active".to_string()));
-            let result = settle(execute_cluster_pane_move(
-                ctx,
-                ClusterPaneMoveArgs {
-                    pane,
-                    host: req.host,
-                },
-            ))
-            .map_err(|error| ServiceResponse::error("pane_move_failed", error))?;
-            Ok(result)
-        },
-        "cluster-connection-events/v1", "list" => |(): (), ctx| {
-            let events = get_cluster_connection_events(ctx)
-                .map_err(|error| ServiceResponse::error("connection_events_list_failed", error))?;
-            Ok(ClusterConnectionEventsListResponse { events })
-        },
-    })
-}
-
-fn is_cluster_lifecycle_service(context: &NativeServiceContext) -> bool {
-    matches!(
-        (
-            context.request.service.interface_id.as_str(),
-            context.request.operation.as_str()
-        ),
-        ("cluster-peer-voter-change/v1", "apply")
-            | (
-                "cluster-command/v1",
-                "join"
-                    | "leave_prepare"
-                    | "leave"
-                    | "accept_leave"
-                    | "enrollment_token_create"
-                    | "enrollment_revoke"
-                    | "credential_rotate_prepare"
-                    | "credential_rotate_accept"
-                    | "credential_rotate_commit"
-                    | "member_revoke"
-                    | "consensus_reconcile"
-                    | "consensus_reconcile_members"
-                    | "consensus_remove_voter"
-                    | "redeem_enrollment"
-                    | "init"
-            )
-            | ("cluster-workspace-command/v1", "create")
-            | ("cluster-workspace-state/v1", "list")
-            | (
-                "cluster-query/v1",
-                "identity" | "members" | "membership_status" | "enrollments"
-            )
-            | (
-                "cluster-peer-auth/v1",
-                "challenge" | "prove" | "authenticate"
-            )
-    )
-}
-
-fn authoritative_members(
+async fn authoritative_members(
     ctx: &NativeServiceContext,
     nodes: &consensus_network::ConsensusNodeRegistry,
 ) -> Result<ClusterMemberList, String> {
-    authoritative_members_via(ctx, nodes, None::<&Arc<bmux_plugin::TypedServiceCaller>>)
+    authoritative_members_via(ctx, nodes, None::<&Arc<bmux_plugin::TypedServiceCaller>>).await
 }
 
 /// [`authoritative_members`], forwarding a read this node cannot serve (it does not lead)
 /// as `forwarder` when given. A request that arrived from a peer must forward as this
 /// plugin (its activation caller): the peer's remote stream may not dial endpoints.
-fn authoritative_members_via<C, F>(
+async fn authoritative_members_via<C, F>(
     ctx: &C,
     nodes: &consensus_network::ConsensusNodeRegistry,
     forwarder: Option<&Arc<F>>,
@@ -1270,33 +886,29 @@ where
     }) {
         return Ok(local);
     }
-    let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
-        format!("authoritative membership read requires the host runtime: {error}")
-    })?;
-    let view = tokio::task::block_in_place(|| {
-        runtime.block_on(async {
-            match forwarder {
-                Some(forwarder) => {
-                    consensus_network::ControlServiceHandle::new(
-                        Arc::clone(forwarder),
-                        *identity.node_id(),
-                        nodes.clone(),
-                    )
-                    .read_linearizable_or_forward()
-                    .await
-                }
-                None => {
-                    consensus_network::ControlServiceHandle::new(
-                        Arc::new(ctx.clone()),
-                        *identity.node_id(),
-                        nodes.clone(),
-                    )
-                    .read_linearizable_or_forward()
-                    .await
-                }
+    let view = async {
+        match forwarder {
+            Some(forwarder) => {
+                consensus_network::ControlServiceHandle::new(
+                    Arc::clone(forwarder),
+                    *identity.node_id(),
+                    nodes.clone(),
+                )
+                .read_linearizable_or_forward()
+                .await
             }
-        })
-    })
+            None => {
+                consensus_network::ControlServiceHandle::new(
+                    Arc::new(ctx.clone()),
+                    *identity.node_id(),
+                    nodes.clone(),
+                )
+                .read_linearizable_or_forward()
+                .await
+            }
+        }
+    }
+    .await
     .map_err(|error| format!("authoritative membership read failed: {error:?}"))?;
     Ok(ClusterMemberList {
         cluster_id: Some(cluster_id),
@@ -1347,7 +959,7 @@ fn service_peer_authentication_members(
     )
 }
 
-fn reconcile_consensus_members(
+async fn reconcile_consensus_members(
     ctx: &NativeServiceContext,
     req: &bmux_cluster_plugin_api::cluster_command::client::ConsensusReconcileMembersRequest,
     nodes: &consensus_network::ConsensusNodeRegistry,
@@ -1358,7 +970,7 @@ fn reconcile_consensus_members(
     {
         return Err("membership reconciliation requires an add authorization".into());
     }
-    apply_signed_voter_transition(ctx, &req.authorization, &req.members, nodes, forwarder)
+    apply_signed_voter_transition(ctx, &req.authorization, &req.members, nodes, forwarder).await
 }
 
 /// Applies a signed voter transition where Raft requires it: at the leader.
@@ -1368,7 +980,7 @@ fn reconcile_consensus_members(
 /// again) as `forwarder`; when it knows none, or the leader it forwarded to no
 /// longer leads, it waits for the next leader and tries again. A transition
 /// refused for want of a leader was not proposed, so trying again is safe.
-fn apply_signed_voter_transition(
+async fn apply_signed_voter_transition(
     ctx: &NativeServiceContext,
     authorization: &bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
     proposed: &[ClusterMember],
@@ -1381,14 +993,14 @@ fn apply_signed_voter_transition(
         .clone()
         .active(*identity.node_id())
         .map_err(|error| format!("consensus transition unavailable: {error:?}"))?;
-    let handle = tokio::runtime::Handle::try_current().map_err(|error| error.to_string())?;
-    let deadline = switchy_async::time::Instant::now() + consensus_runtime::QUORUM_WAIT;
+    let deadline = bmux_plugin_sdk::rt::time::Instant::now() + consensus_runtime::QUORUM_WAIT;
     loop {
         let seen = node.status();
-        let refused = match tokio::task::block_in_place(|| {
-            handle.block_on(node.apply_voter_transition(authorization, proposed.to_vec()))
-        }) {
-            Ok(_) => return authoritative_members_via(ctx, nodes, forwarder),
+        let refused = match node
+            .apply_voter_transition(authorization, proposed.to_vec())
+            .await
+        {
+            Ok(_) => return authoritative_members_via(ctx, nodes, forwarder).await,
             Err(consensus_runtime::VoterTransitionError::Failed(reason)) => return Err(reason),
             Err(consensus_runtime::VoterTransitionError::NotLeader(not_leader)) => not_leader,
         };
@@ -1397,22 +1009,19 @@ fn apply_signed_voter_transition(
                 forwarder.as_ref(),
                 endpoint,
             );
-            let leader_answer = tokio::task::block_in_place(|| {
-                handle.block_on(
-                    bmux_cluster_plugin_api::cluster_peer_voter_change::client::apply(
-                        &mut leader,
-                        proposed.to_vec(),
-                        authorization.clone(),
-                    ),
-                )
-            })
+            let leader_answer = bmux_cluster_plugin_api::cluster_peer_voter_change::client::apply(
+                &mut leader,
+                proposed.to_vec(),
+                authorization.clone(),
+            )
+            .await
             .map_err(|error| {
                 format!("forwarding the voter change to the leader failed: {error}")
             })?;
             match leader_answer {
                 // Membership is read here: a leader that removed itself no
                 // longer hears who leads next.
-                Ok(_) => return authoritative_members_via(ctx, nodes, Some(forwarder)),
+                Ok(_) => return authoritative_members_via(ctx, nodes, Some(forwarder)).await,
                 // That node stopped leading before it applied the change.
                 Err(ControlServiceError::NotLeader { .. }) => {}
                 Err(error) => {
@@ -1420,8 +1029,7 @@ fn apply_signed_voter_transition(
                 }
             }
         }
-        if !tokio::task::block_in_place(|| handle.block_on(node.await_new_leader(&seen, deadline)))
-        {
+        if !node.await_new_leader(&seen, deadline).await {
             return Err(refused.to_string());
         }
     }
@@ -1430,7 +1038,7 @@ fn apply_signed_voter_transition(
 /// `cluster-peer-voter-change` `apply`: a member forwarded a signed voter change
 /// to this node as its leader. Applied here or refused as `NotLeader`; never
 /// forwarded again.
-fn apply_forwarded_voter_transition(
+async fn apply_forwarded_voter_transition(
     ctx: &NativeServiceContext,
     req: bmux_cluster_plugin_api::cluster_peer_voter_change::client::ApplyRequest,
     nodes: &consensus_network::ConsensusNodeRegistry,
@@ -1445,11 +1053,10 @@ fn apply_forwarded_voter_transition(
         .clone()
         .active(*identity.node_id())
         .map_err(|error| internal(format!("consensus transition unavailable: {error:?}")))?;
-    let handle =
-        tokio::runtime::Handle::try_current().map_err(|error| internal(error.to_string()))?;
-    match tokio::task::block_in_place(|| {
-        handle.block_on(node.apply_voter_transition(&req.authorization, req.members))
-    }) {
+    match node
+        .apply_voter_transition(&req.authorization, req.members)
+        .await
+    {
         Ok(applied) => Ok(bmux_cluster_plugin_api::cluster_types::VoterChangeAck {
             leader_removed_itself: applied
                 == consensus_runtime::VoterTransitionApplied::LeaderRemovedItself,
@@ -1464,7 +1071,7 @@ fn apply_forwarded_voter_transition(
     }
 }
 
-fn remove_consensus_voter(
+async fn remove_consensus_voter(
     ctx: &NativeServiceContext,
     req: &bmux_cluster_plugin_api::cluster_command::client::ConsensusRemoveVoterRequest,
     nodes: &consensus_network::ConsensusNodeRegistry,
@@ -1476,333 +1083,11 @@ fn remove_consensus_voter(
         return Err("voter removal requires a remove authorization".into());
     }
     // The departing voter asks over its remote stream, and may itself lead.
-    let membership = authoritative_members_via(ctx, nodes, activation_caller)?;
+    let membership = authoritative_members_via(ctx, nodes, activation_caller).await?;
     let proposed =
         consensus_membership::removal_plan(&membership.members, &req.authorization.target_node_id)?;
     apply_signed_voter_transition(ctx, &req.authorization, &proposed, nodes, activation_caller)
-}
-
-#[allow(clippy::too_many_lines)]
-fn invoke_cluster_lifecycle_service(
-    context: &NativeServiceContext,
-    nodes: &consensus_network::ConsensusNodeRegistry,
-    bootstrap: &Arc<tokio::sync::Mutex<()>>,
-    preflight: &owned_vote_store::PreflightAdmission,
-    activation_caller: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
-) -> ServiceResponse {
-    bmux_plugin_sdk::route_service!(context, {
-        "cluster-command/v1", "join" => |req: ClusterCommandJoinRequest, ctx| {
-            let result = adopt_join_result(ctx, &req)
-                .map_err(|error| ServiceResponse::error("join_failed", error))?;
-            // Reach every member (and be reachable) before consensus starts.
-            reconcile_member_trust_now(activation_caller, &result.member.node_id, &result.members);
-            if result.member.capabilities.consensus_role == ClusterConsensusRole::Voter {
-                // The node outlives this request: it holds activation services.
-                let caller = activation_caller
-                    .cloned()
-                    .ok_or_else(|| ServiceResponse::error("join_failed", NO_ACTIVATION))?;
-                let state_dir = PathBuf::from(&ctx.connection.state_dir);
-                let handle = tokio::runtime::Handle::try_current()
-                    .map_err(|error| ServiceResponse::error("join_failed", error.to_string()))?;
-                tokio::task::block_in_place(|| {
-                    handle.block_on(ensure_persistent_consensus_runtime(caller, state_dir, nodes.clone(), Arc::clone(bootstrap), preflight.clone()))
-                })
-                .map_err(|error| ServiceResponse::error("join_failed", error))?;
-            }
-            Ok(result)
-        },
-        "cluster-command/v1", "leave_prepare" => |(): (), ctx| {
-            prepare_leave(ctx)
-                .map_err(|error| ServiceResponse::error("leave_prepare_failed", error))
-        },
-        "cluster-command/v1", "leave" => |req: bmux_cluster_plugin_api::cluster_command::client::LeaveRequest, ctx| {
-            let result = commit_leave(ctx, &req.leave_id)
-                .map_err(|error| ServiceResponse::error("leave_failed", error))?;
-            // No cluster identity remains: release every saved host and
-            // device the cluster created on this machine.
-            reconcile_member_trust_now(activation_caller, &result.node_id, &[]);
-            Ok(result)
-        },
-        "cluster-command/v1", "accept_leave" => |req: ClusterCommandAcceptLeaveRequest, ctx| {
-            let prospective = accept_leave_prepare(ctx, &req)
-                .map_err(|error| ServiceResponse::error("accept_leave_failed", error))?;
-            if let Ok(node) = nodes.clone().get(
-                *load_or_create_node_identity(ctx)
-                    .map_err(|error| ServiceResponse::error("accept_leave_failed", error))?
-                    .node_id(),
-            ) {
-                let handle = tokio::runtime::Handle::try_current()
-                    .map_err(|error| ServiceResponse::error("accept_leave_failed", error.to_string()))?;
-                let principal_id = prospective.node_id.clone();
-                tokio::task::block_in_place(|| {
-                    handle.block_on(consensus_membership::publish_members(
-                        node,
-                        &principal_id,
-                        [prospective],
-                    ))
-                })
-                .map_err(|error| ServiceResponse::error("accept_leave_failed", error))?;
-            }
-            accept_leave(ctx, &req)
-                .map_err(|error| ServiceResponse::error("accept_leave_failed", error))
-        },
-        "cluster-command/v1", "enrollment_token_create" => |req: ClusterCommandEnrollmentTokenCreateRequest, ctx| {
-            create_enrollment_token(
-                ctx,
-                &req.request_id,
-                &req.endpoint,
-                req.ttl_ms,
-                req.capabilities,
-            )
-                .map_err(|error| ServiceResponse::error("enrollment_token_create_failed", error))
-        },
-        "cluster-command/v1", "enrollment_revoke" => |req: ClusterCommandEnrollmentRevokeRequest, ctx| {
-            revoke_enrollment(ctx, &req.enrollment_id)
-                .map_err(|error| ServiceResponse::error("enrollment_revoke_failed", error))
-        },
-        "cluster-command/v1", "credential_rotate_prepare" => |(): (), ctx| {
-            prepare_credential_rotation(ctx)
-                .map_err(|error| ServiceResponse::error("credential_rotate_prepare_failed", error))
-        },
-        "cluster-command/v1", "credential_rotate_accept" => |req: ClusterCommandCredentialRotateAcceptRequest, ctx| {
-            let result = accept_credential_rotation(ctx, &req.request)
-                .map_err(|error| ServiceResponse::error("credential_rotate_accept_failed", error))?;
-            if let Ok(node) = nodes.clone().get(
-                *load_or_create_node_identity(ctx)
-                    .map_err(|error| ServiceResponse::error("credential_rotate_accept_failed", error))?
-                    .node_id(),
-            ) {
-                let principal_id = result.member.node_id.clone();
-                let handle = tokio::runtime::Handle::try_current()
-                    .map_err(|error| ServiceResponse::error("credential_rotate_accept_failed", error.to_string()))?;
-                tokio::task::block_in_place(|| {
-                    handle.block_on(consensus_membership::publish_members(
-                        node,
-                        &principal_id,
-                        [result.member.clone()],
-                    ))
-                })
-                .map_err(|error| ServiceResponse::error("credential_rotate_accept_failed", error))?;
-            }
-            Ok(result)
-        },
-        "cluster-command/v1", "credential_rotate_commit" => |req: ClusterCommandCredentialRotateCommitRequest, ctx| {
-            commit_credential_rotation(ctx, &req.member)
-                .map_err(|error| ServiceResponse::error("credential_rotate_commit_failed", error))
-        },
-        "cluster-command/v1", "member_revoke" => |req: ClusterCommandMemberRevokeRequest, ctx| {
-            let result = revoke_member(ctx, &req.node_id)
-                .map_err(|error| ServiceResponse::error("member_revoke_failed", error))?;
-            if let Ok(node) = nodes.clone().get(
-                *load_or_create_node_identity(ctx)
-                    .map_err(|error| ServiceResponse::error("member_revoke_failed", error))?
-                    .node_id(),
-            ) {
-                let principal_id = result.member.credential_issuer_node_id.clone();
-                let handle = tokio::runtime::Handle::try_current()
-                    .map_err(|error| ServiceResponse::error("member_revoke_failed", error.to_string()))?;
-                tokio::task::block_in_place(|| {
-                    handle.block_on(consensus_membership::publish_members(
-                        node,
-                        &principal_id,
-                        [result.member.clone()],
-                    ))
-                })
-                .map_err(|error| ServiceResponse::error("member_revoke_failed", error))?;
-            }
-            Ok(result)
-        },
-        "cluster-command/v1", "consensus_reconcile" => |(): (), ctx| {
-            let identity = load_or_create_node_identity(ctx)
-                .map_err(|error| ServiceResponse::error("consensus_reconcile_failed", error))?;
-            let node_id = *identity.node_id();
-            let nodes = nodes.clone();
-            let handle = tokio::runtime::Handle::try_current()
-                .map_err(|error| ServiceResponse::error("consensus_reconcile_failed", error.to_string()))?;
-            let membership = authoritative_members(ctx, &nodes)
-                .map_err(|error| ServiceResponse::error("consensus_reconcile_failed", error))?;
-            tokio::task::block_in_place(|| {
-                handle.block_on(consensus_membership::reconcile_members(
-                    membership.members.clone(),
-                    node_id,
-                    &nodes,
-                ))
-            })
-            .map_err(|error| ServiceResponse::error("consensus_reconcile_failed", error))?;
-            let node = nodes.get(node_id)
-                .map_err(|error| ServiceResponse::error("consensus_reconcile_failed", error))?;
-            tokio::task::block_in_place(|| {
-                handle.block_on(consensus_membership::publish_members(
-                    node,
-                    &identity.node_id().to_string(),
-                    membership.members,
-                ))
-            })
-            .map_err(|error| ServiceResponse::error("consensus_reconcile_failed", error))?;
-            authoritative_members(ctx, &nodes)
-                .map_err(|error| ServiceResponse::error("consensus_reconcile_failed", error))
-        },
-        "cluster-command/v1", "consensus_reconcile_members" => |req: bmux_cluster_plugin_api::cluster_command::client::ConsensusReconcileMembersRequest, ctx| {
-            // A peer asks over its remote stream.
-            reconcile_consensus_members(ctx, &req, nodes, activation_caller)
-                .map_err(|error| ServiceResponse::error("consensus_reconcile_failed", error))
-        },
-        "cluster-peer-voter-change/v1", "apply" => |req: bmux_cluster_plugin_api::cluster_peer_voter_change::client::ApplyRequest, ctx| {
-            Ok::<_, ServiceResponse>(apply_forwarded_voter_transition(ctx, req, nodes))
-        },
-        "cluster-command/v1", "consensus_remove_voter" => |req: bmux_cluster_plugin_api::cluster_command::client::ConsensusRemoveVoterRequest, ctx| {
-            remove_consensus_voter(ctx, &req, nodes, activation_caller)
-                .map_err(|error| ServiceResponse::error("consensus_remove_voter_failed", error))
-        },
-        "cluster-command/v1", "redeem_enrollment" => |req: ClusterCommandRedeemEnrollmentRequest, ctx| {
-            let mut result = redeem_enrollment(ctx, &req)
-                .map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error))?;
-            if let Ok(node) = nodes.clone().get(
-                *load_or_create_node_identity(ctx)
-                    .map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error))?
-                    .node_id(),
-            ) {
-                let handle = tokio::runtime::Handle::try_current()
-                    .map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error.to_string()))?;
-                if result.member.capabilities.consensus_role != ClusterConsensusRole::Voter {
-                    tokio::task::block_in_place(|| {
-                        handle.block_on(consensus_membership::publish_members(
-                            node,
-                            &result.identity.node_id,
-                            result.members.clone(),
-                        ))
-                    })
-                    .map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error))?;
-                }
-            }
-            if result.member.capabilities.consensus_role == ClusterConsensusRole::Voter {
-                let committed = authoritative_members(ctx, nodes)
-                    .map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error))?;
-                let epoch = committed.membership_epoch.as_deref().ok_or_else(||
-                    ServiceResponse::error("redeem_enrollment_failed", "committed membership epoch unavailable"))?;
-                let identity = load_or_create_node_identity(ctx)
-                    .map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error))?;
-                let mut proposed = committed.members.clone();
-                if let Some(existing) = proposed.iter().find(|member| member.node_id == result.member.node_id) {
-                    if existing != &result.member {
-                        return Err(ServiceResponse::error("redeem_enrollment_failed", "enrollment retry conflicts with committed member"));
-                    }
-                    // A fresh signed exact-plan acknowledgement handles a lost
-                    // success response without reusing an old transition proof.
-                } else {
-                    proposed.push(result.member.clone());
-                }
-                let authorization = consensus_membership::authorize_voter_change(
-                    &result.member.cluster_id,
-                    bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAction::Add,
-                    &result.member.node_id, &identity, epoch, &committed.members, &proposed,
-                ).map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error))?;
-                consensus_membership::verify_voter_change_authorization(
-                    &authorization, &result.member.cluster_id, epoch, &committed.members, &proposed,
-                ).map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error))?;
-                result.members = proposed;
-                result.voter_authorization = Some(authorization);
-            }
-            // The issuer reaches the joiner (and admits its device) before
-            // the joiner asks to be promoted.
-            reconcile_member_trust_now(activation_caller, &result.identity.node_id, &result.members);
-            Ok(result)
-        },
-        "cluster-command/v1", "init" => |req: bmux_cluster_plugin_api::cluster_command::client::InitRequest, ctx| {
-            // Without a connections host (for example a server that never
-            // hosts) the member record has no transport; members then need
-            // saved hosts for it by hand.
-            let transport = match tokio::runtime::Handle::try_current()
-                .map_err(|error| error.to_string())
-                .and_then(|handle| {
-                    tokio::task::block_in_place(|| handle.block_on(member_trust::local_transport(ctx)))
-                }) {
-                Ok((transport, _)) => Some(transport),
-                Err(error) => {
-                    switchy_log::debug!(%error, "cluster init without a transport identity");
-                    None
-                }
-            };
-            let identity = initialize_cluster(ctx, req.name.as_deref(), transport)
-                .map_err(|error| ServiceResponse::error("cluster_init_failed", error))?;
-            let endpoint = req.endpoint.or(
-                configured_consensus_endpoint(ctx.settings.as_ref())
-                    .map_err(|error| ServiceResponse::error("cluster_init_failed", error))?
-            );
-            if let Some(endpoint) = endpoint {
-                configure_local_consensus_endpoint(ctx, Some(&endpoint))
-                    .map_err(|error| ServiceResponse::error("cluster_init_failed", error))?;
-                // This node reaches itself by its endpoint, over the local socket.
-                let local = local_members(ctx)
-                    .map_err(|error| ServiceResponse::error("cluster_init_failed", error))?;
-                reconcile_member_trust_now(activation_caller, &identity.node_id, &local.members);
-                // The node outlives this request: it holds activation services.
-                let caller = activation_caller
-                    .cloned()
-                    .ok_or_else(|| ServiceResponse::error("cluster_init_failed", NO_ACTIVATION))?;
-                let state_dir = PathBuf::from(&ctx.connection.state_dir);
-                let handle = tokio::runtime::Handle::try_current()
-                    .map_err(|error| ServiceResponse::error("cluster_init_failed", error.to_string()))?;
-                tokio::task::block_in_place(|| {
-                    handle.block_on(ensure_persistent_consensus_runtime(caller, state_dir, nodes.clone(), Arc::clone(bootstrap), preflight.clone()))
-                })
-                .map_err(|error| ServiceResponse::error("cluster_init_failed", error))?;
-            }
-            Ok(identity)
-        },
-        "cluster-workspace-command/v1", "create" => |req: bmux_cluster_plugin_api::cluster_workspace_command::client::CreateRequest, ctx| {
-            let handle = workspace_control_handle(ctx, nodes)
-                .map_err(|error| ServiceResponse::error("workspace_create_failed", error))?;
-            let runtime = tokio::runtime::Handle::try_current()
-                .map_err(|error| ServiceResponse::error("workspace_create_failed", error.to_string()))?;
-            Ok::<_, ServiceResponse>(tokio::task::block_in_place(|| {
-                runtime.block_on(workspace_service::create(&handle, &req.name, req.launch))
-            }))
-        },
-        "cluster-workspace-state/v1", "list" => |(): (), ctx| {
-            let handle = workspace_control_handle(ctx, nodes)
-                .map_err(|error| ServiceResponse::error("workspace_list_failed", error))?;
-            let runtime = tokio::runtime::Handle::try_current()
-                .map_err(|error| ServiceResponse::error("workspace_list_failed", error.to_string()))?;
-            Ok::<_, ServiceResponse>(tokio::task::block_in_place(|| {
-                runtime.block_on(workspace_service::list(&handle))
-            }))
-        },
-        "cluster-query/v1", "identity" => |(): (), ctx| {
-            current_node_identity(ctx)
-                .map_err(|error| ServiceResponse::error("identity_failed", error))
-        },
-        "cluster-query/v1", "members" => |(): (), ctx| {
-            authoritative_members(ctx, nodes)
-                .map_err(|error| ServiceResponse::error("members_failed", error))
-        },
-        "cluster-query/v1", "membership_status" => |(): (), ctx| {
-            let membership = authoritative_members(ctx, nodes)
-                .map_err(|error| ServiceResponse::error("membership_status_failed", error))?;
-            membership_status_for_members(ctx, &membership.members)
-                .map_err(|error| ServiceResponse::error("membership_status_failed", error))
-        },
-        "cluster-query/v1", "enrollments" => |(): (), ctx| {
-            list_enrollments(ctx)
-                .map_err(|error| ServiceResponse::error("enrollments_failed", error))
-        },
-        "cluster-peer-auth/v1", "challenge" => |req: ClusterPeerChallengeRequest, ctx| {
-            let members = service_peer_authentication_members(ctx, &req.claimant_node_id, nodes)
-                .map_err(|error| ServiceResponse::error("peer_auth_challenge_failed", error))?;
-            create_peer_auth_challenge_for_members(ctx, &req, &members)
-                .map_err(|error| ServiceResponse::error("peer_auth_challenge_failed", error))
-        },
-        "cluster-peer-auth/v1", "prove" => |req: ClusterPeerProveRequest, ctx| {
-            create_peer_auth_proof(ctx, req.challenge)
-                .map_err(|error| ServiceResponse::error("peer_auth_proof_failed", error))
-        },
-        "cluster-peer-auth/v1", "authenticate" => |req: ClusterPeerAuthenticateRequest, ctx| {
-            let members = service_peer_authentication_members(ctx, &req.proof.claimant_node_id, nodes)
-                .map_err(|error| ServiceResponse::error("peer_authentication_failed", error))?;
-            authenticate_peer_for_members(ctx, &req, &members)
-                .map_err(|error| ServiceResponse::error("peer_authentication_failed", error))
-        },
-    })
+        .await
 }
 
 /// Definition for a one-command instance.
@@ -1865,6 +1150,37 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
     use switchy_uuid::Uuid;
+
+    /// Serve `context` through the plugin's declared providers, as the host does.
+    async fn invoke_declared(context: NativeServiceContext) -> ServiceResponse {
+        use bmux_plugin_sdk::definition::PluginInstance;
+        let instance = bmux_plugin_sdk::author::DeclaredInstance::new(
+            ClusterPlugin::default(),
+            crate::declaration::PLUGIN_MANIFEST,
+            crate::declaration::SERVICE_CONTRACTS,
+        )
+        .expect("cluster declarations are valid");
+        let call = bmux_plugin_sdk::definition::PluginCallContext {
+            callback_execution: None,
+            invocation_id: context.cancellation.invocation_id.clone(),
+            cancellation: bmux_plugin_sdk::ServiceCancellation::new(),
+            host_services: None,
+        };
+        Box::pin(instance.invoke(call, context))
+            .await
+            .expect("declared invocation answers")
+    }
+
+    /// The code a cluster route refused with (`<code>: <reason>`), or the
+    /// response's own code.
+    fn refusal_code(response: &ServiceResponse) -> String {
+        let error = response.error.as_ref().expect("service call should fail");
+        error
+            .message
+            .split_once(": ")
+            .filter(|_| error.code == "provider_failed")
+            .map_or_else(|| error.code.clone(), |(code, _)| code.to_string())
+    }
 
     #[test]
     fn node_id_is_canonical_copyable_and_cryptographically_valid() {
@@ -2106,7 +1422,7 @@ mod tests {
             probe: HealthProbe,
             target: &str,
         ) -> impl std::future::Future<Output = Result<(), String>> + Send {
-            std::future::ready(ClusterRuntimeOps::probe_member(self, probe, target))
+            ClusterRuntimeOps::probe_member(self, probe, target)
         }
         fn session_list(
             &self,
@@ -2156,8 +1472,10 @@ mod tests {
         }
     }
 
+    // A fake answers at once; the trait is async by signature.
+    #[allow(clippy::unused_async_trait_impl)]
     impl ClusterRuntimeOps for FakeRuntime {
-        fn saved_hosts(&self) -> Result<BTreeSet<String>, String> {
+        async fn saved_hosts(&self) -> Result<BTreeSet<String>, String> {
             Ok(self
                 .inner
                 .lock()
@@ -2168,7 +1486,7 @@ mod tests {
                 .collect())
         }
 
-        fn probe_member(&self, _: HealthProbe, target: &str) -> Result<(), String> {
+        async fn probe_member(&self, _: HealthProbe, target: &str) -> Result<(), String> {
             let healthy = {
                 let mut guard = self.inner.lock().expect("runtime lock poisoned");
                 if let Some(sequence) = guard.health_sequences.get_mut(target)
@@ -2430,18 +1748,18 @@ mod tests {
 
     struct ServiceTestHarness {
         fixture: ServiceTestConfigDir,
-        plugin: ClusterPlugin,
     }
 
     impl ServiceTestHarness {
         fn new() -> Self {
             Self {
                 fixture: ServiceTestConfigDir::create(),
-                plugin: ClusterPlugin::default(),
             }
         }
 
-        fn invoke<T: Serialize>(
+        // The provenance override is this thread's: the test awaits on it.
+        #[allow(clippy::future_not_send)]
+        async fn invoke<T: Serialize>(
             &self,
             interface_id: &str,
             operation: &str,
@@ -2458,19 +1776,19 @@ mod tests {
                 request,
                 Some(cluster_settings_value()),
             );
-            self.plugin.invoke_service(&context)
+            invoke_declared(context).await
         }
 
-        fn expect_error_code<T: Serialize>(
+        #[allow(clippy::future_not_send)]
+        async fn expect_error_code<T: Serialize>(
             &self,
             interface_id: &str,
             operation: &str,
             request: &T,
             expected_code: &str,
         ) {
-            let response = self.invoke(interface_id, operation, request);
-            let error = response.error.expect("service call should fail");
-            assert_eq!(error.code, expected_code);
+            let response = self.invoke(interface_id, operation, request).await;
+            assert_eq!(refusal_code(&response), expected_code);
         }
     }
 
@@ -3643,31 +2961,114 @@ mod tests {
         ))
     }
 
-    #[test]
-    fn admitted_origin_cannot_invoke_admin_signing_or_control_services() {
+    #[switchy_async::test]
+    async fn admitted_origin_cannot_invoke_admin_signing_or_control_services() {
+        use bmux_cluster_plugin_api::cluster_types::{
+            CommandId, ControlCommand, ControlCommandRequest, WorkspaceId,
+        };
         use bmux_plugin::StreamOrigin;
+        fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+            bmux_plugin_sdk::encode_service_message(value).expect("encode request")
+        }
+        // Well-formed requests, so each reaches the provider and its admission.
+        let issuer = FakeRuntime::default();
+        load_or_create_node_identity(&issuer).unwrap();
+        initialize_cluster(&issuer, None, None).unwrap();
+        let joiner = FakeRuntime::default();
+        let token = create_enrollment_token(&issuer, "admitted-join", "issuer", Some(60_000), None)
+            .unwrap();
+        let signed = decode_and_verify_enrollment_token(&token.token, now_unix_ms()).unwrap();
+        let enrollment_result = redeem_enrollment(
+            &issuer,
+            &enrollment_request(&joiner, &signed, token.token.clone(), None),
+        )
+        .unwrap();
+        let challenge = create_peer_auth_challenge(
+            &issuer,
+            &ClusterPeerChallengeRequest {
+                claimant_node_id: enrollment_result.member.node_id.clone(),
+            },
+        );
+        let requests: Vec<(&str, &str, Vec<u8>)> = vec![
+            (
+                "cluster-command/v1",
+                "init",
+                encode(
+                    &bmux_cluster_plugin_api::cluster_command::client::InitRequest {
+                        endpoint: None,
+                        name: None,
+                    },
+                ),
+            ),
+            (
+                "cluster-command/v1",
+                "member_revoke",
+                encode(&ClusterCommandMemberRevokeRequest {
+                    node_id: enrollment_result.member.node_id.clone(),
+                }),
+            ),
+            (
+                "cluster-command/v1",
+                "enrollment_token_create",
+                encode(&ClusterCommandEnrollmentTokenCreateRequest {
+                    request_id: "admitted".to_string(),
+                    endpoint: "issuer".to_string(),
+                    ttl_ms: None,
+                    capabilities: None,
+                }),
+            ),
+            (
+                "cluster-command/v1",
+                "join",
+                encode(&ClusterCommandJoinRequest {
+                    token: token.token.clone(),
+                    issuer: "issuer".to_string(),
+                    enrollment_result: enrollment_result.clone(),
+                }),
+            ),
+            ("cluster-command/v1", "leave_prepare", encode(&())),
+            (
+                "cluster-peer-auth/v1",
+                "prove",
+                encode(&ClusterPeerProveRequest {
+                    challenge: challenge.unwrap_or_else(|error| panic!("challenge: {error}")),
+                }),
+            ),
+            (
+                "cluster-control-command/v1",
+                "mutate",
+                encode(
+                    &bmux_cluster_plugin_api::cluster_control_command::client::MutateRequest {
+                        request: ControlCommand {
+                            schema_version: 1,
+                            principal_id: "principal:admitted".to_string(),
+                            command_id: CommandId {
+                                value: Uuid::new_v4(),
+                            },
+                            issued_at_unix_ms: now_unix_ms(),
+                            request: ControlCommandRequest::CreateWorkspace {
+                                workspace_id: WorkspaceId {
+                                    value: Uuid::new_v4(),
+                                },
+                                name: Some("admitted".to_string()),
+                            },
+                        },
+                    },
+                ),
+            ),
+            ("cluster-query/v1", "members", encode(&())),
+        ];
         let _origin = provenance_router(StreamOrigin::Admitted {
             subject_id: Uuid::new_v4(),
             connection_id: Uuid::new_v4(),
         });
-        for (interface, operation) in [
-            ("cluster-command/v1", "init"),
-            ("cluster-command/v1", "member_revoke"),
-            ("cluster-command/v1", "enrollment_token_create"),
-            ("cluster-command/v1", "join"),
-            ("cluster-command/v1", "leave_prepare"),
-            ("cluster-peer-auth/v1", "prove"),
-            ("cluster-control-command/v1", "mutate"),
-            ("cluster-query/v1", "members"),
-        ] {
-            let context = service_test_context("/unused", interface, operation, &(), None);
+        for (interface, operation, payload) in requests {
+            let context =
+                service_test_context_from_payload("/unused", interface, operation, payload, None);
             assert_eq!(
-                ClusterPlugin::default()
-                    .invoke_service(&context)
-                    .error
-                    .unwrap()
-                    .code,
-                "cluster_admission_denied"
+                refusal_code(&invoke_declared(context).await),
+                "cluster_admission_denied",
+                "{interface} {operation}"
             );
         }
     }
@@ -3717,8 +3118,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn admitted_protocol_routes_require_independent_cluster_proofs() {
+    #[switchy_async::test]
+    async fn admitted_protocol_routes_require_independent_cluster_proofs() {
         use bmux_plugin::StreamOrigin;
         let _origin = provenance_router(StreamOrigin::Admitted {
             subject_id: Uuid::new_v4(),
@@ -3744,8 +3145,8 @@ mod tests {
         );
         assert!(admission::authorize(&context).is_ok());
         for _ in 0..2 {
-            let response = ClusterPlugin::default().invoke_service(&context.clone());
-            assert_eq!(response.error.unwrap().code, "redeem_enrollment_failed");
+            let response = invoke_declared(context.clone()).await;
+            assert_eq!(refusal_code(&response), "redeem_enrollment_failed");
         }
         let request = ClusterCommandAcceptLeaveRequest {
             leave_id: Uuid::new_v4().to_string(),
@@ -3762,11 +3163,7 @@ mod tests {
         );
         assert!(admission::authorize(&context).is_ok());
         assert_eq!(
-            ClusterPlugin::default()
-                .invoke_service(&context)
-                .error
-                .unwrap()
-                .code,
+            refusal_code(&invoke_declared(context.clone()).await),
             "accept_leave_failed"
         );
     }
@@ -3831,10 +3228,12 @@ mod tests {
         assert!(validate_advertised_endpoint("device://not-a-key").is_err());
     }
 
-    #[test]
-    fn invoke_service_list_clusters_returns_inventory_from_settings() {
+    #[switchy_async::test]
+    async fn invoke_service_list_clusters_returns_inventory_from_settings() {
         let harness = ServiceTestHarness::new();
-        let response = harness.invoke("cluster-query/v1", "list_clusters", &());
+        let response = harness
+            .invoke("cluster-query/v1", "list_clusters", &())
+            .await;
         assert!(
             response.error.is_none(),
             "list_clusters should succeed: {:?}",
@@ -3849,84 +3248,96 @@ mod tests {
         );
     }
 
-    #[test]
-    fn invoke_service_status_fails_when_saved_hosts_are_unavailable() {
+    #[switchy_async::test]
+    async fn invoke_service_status_fails_when_saved_hosts_are_unavailable() {
         // Members are saved hosts; without the connections service there are
         // none to probe, and nothing falls back to the local runtime.
         let harness = ServiceTestHarness::new();
-        harness.expect_error_code(
-            "cluster-query/v1",
-            "status",
-            &ClusterQueryStatusRequest {
-                selector: Some("prod".to_string()),
-                doctor: Some(false),
-            },
-            "status_failed",
-        );
+        harness
+            .expect_error_code(
+                "cluster-query/v1",
+                "status",
+                &ClusterQueryStatusRequest {
+                    selector: Some("prod".to_string()),
+                    doctor: Some(false),
+                },
+                "status_failed",
+            )
+            .await;
     }
 
-    #[test]
-    fn invoke_service_up_maps_runtime_failures_to_up_failed() {
+    #[switchy_async::test]
+    async fn invoke_service_up_maps_runtime_failures_to_up_failed() {
         let harness = ServiceTestHarness::new();
-        harness.expect_error_code(
-            "cluster-command/v1",
-            "up",
-            &ClusterCommandUpRequest {
-                cluster: "prod".to_string(),
-                hosts: Vec::new(),
-            },
-            "up_failed",
-        );
+        harness
+            .expect_error_code(
+                "cluster-command/v1",
+                "up",
+                &ClusterCommandUpRequest {
+                    cluster: "prod".to_string(),
+                    hosts: Vec::new(),
+                },
+                "up_failed",
+            )
+            .await;
     }
 
-    #[test]
-    fn invoke_service_pane_new_maps_runtime_failures_to_pane_new_failed() {
+    #[switchy_async::test]
+    async fn invoke_service_pane_new_maps_runtime_failures_to_pane_new_failed() {
         let harness = ServiceTestHarness::new();
-        harness.expect_error_code(
-            "cluster-command/v1",
-            "pane_new",
-            &ClusterCommandPaneNewRequest {
-                host: "db-a".to_string(),
-                name: None,
-            },
-            "pane_new_failed",
-        );
+        harness
+            .expect_error_code(
+                "cluster-command/v1",
+                "pane_new",
+                &ClusterCommandPaneNewRequest {
+                    host: "db-a".to_string(),
+                    name: None,
+                },
+                "pane_new_failed",
+            )
+            .await;
     }
 
-    #[test]
-    fn invoke_service_pane_retry_maps_runtime_failures_to_pane_retry_failed() {
+    #[switchy_async::test]
+    async fn invoke_service_pane_retry_maps_runtime_failures_to_pane_retry_failed() {
         let harness = ServiceTestHarness::new();
-        harness.expect_error_code(
-            "cluster-command/v1",
-            "pane_retry",
-            &ClusterCommandPaneRetryRequest { pane: None },
-            "pane_retry_failed",
-        );
+        harness
+            .expect_error_code(
+                "cluster-command/v1",
+                "pane_retry",
+                &ClusterCommandPaneRetryRequest { pane: None },
+                "pane_retry_failed",
+            )
+            .await;
     }
 
-    #[test]
-    fn invoke_service_pane_move_maps_runtime_failures_to_pane_move_failed() {
+    #[switchy_async::test]
+    async fn invoke_service_pane_move_maps_runtime_failures_to_pane_move_failed() {
         let harness = ServiceTestHarness::new();
-        harness.expect_error_code(
-            "cluster-command/v1",
-            "pane_move",
-            &ClusterCommandPaneMoveRequest {
-                pane: None,
-                host: "db-b".to_string(),
-            },
-            "pane_move_failed",
-        );
+        harness
+            .expect_error_code(
+                "cluster-command/v1",
+                "pane_move",
+                &ClusterCommandPaneMoveRequest {
+                    pane: None,
+                    host: "db-b".to_string(),
+                },
+                "pane_move_failed",
+            )
+            .await;
     }
 
-    #[test]
-    fn invoke_service_events_list_maps_runtime_failures_to_connection_events_list_failed() {
+    #[switchy_async::test]
+    async fn invoke_service_events_list_maps_runtime_failures_to_connection_events_list_failed() {
         let harness = ServiceTestHarness::new();
-        harness.expect_error_code(
-            "cluster-connection-events/v1",
-            "list",
-            &(),
-            "connection_events_list_failed",
-        );
+        harness
+            .expect_error_code(
+                "cluster-connection-events/v1",
+                "list",
+                &(),
+                "connection_events_list_failed",
+            )
+            .await;
     }
 
     #[test]
@@ -4253,8 +3664,8 @@ mod tests {
         assert!(error.contains("missing a unit"));
     }
 
-    #[test]
-    fn execute_cluster_up_tracks_ready_and_degraded_hosts() {
+    #[switchy_async::test]
+    async fn execute_cluster_up_tracks_ready_and_degraded_hosts() {
         let runtime = FakeRuntime::default();
         runtime.set_health("db-a", true);
         runtime.set_health("db-b", true);
@@ -4267,7 +3678,7 @@ mod tests {
             )]),
             saved_hosts: BTreeSet::from(["db-a".to_string(), "db-b".to_string()]),
         };
-        let result = settle(execute_cluster_up(
+        let result = execute_cluster_up(
             &runtime,
             None,
             &inventory,
@@ -4277,7 +3688,8 @@ mod tests {
                 on_failure: RetryFailurePolicy::Continue,
                 retries: 0,
             },
-        ))
+        )
+        .await
         .expect("cluster up should complete with partial start");
 
         let ready = result
@@ -4313,8 +3725,8 @@ mod tests {
         assert_eq!(binding.state, ClusterConnectionState::Ready);
     }
 
-    #[test]
-    fn execute_cluster_up_continue_policy_allows_partial_launch_with_mixed_failures() {
+    #[switchy_async::test]
+    async fn execute_cluster_up_continue_policy_allows_partial_launch_with_mixed_failures() {
         let runtime = FakeRuntime::default();
         runtime.set_health("db-precheck-fail", false);
         runtime.set_health("db-launch-fail", true);
@@ -4337,7 +3749,7 @@ mod tests {
             ]),
         };
 
-        let result = settle(execute_cluster_up(
+        let result = execute_cluster_up(
             &runtime,
             None,
             &inventory,
@@ -4347,7 +3759,8 @@ mod tests {
                 on_failure: RetryFailurePolicy::Continue,
                 retries: 0,
             },
-        ))
+        )
+        .await
         .expect("continue policy should allow partial launch");
 
         let precheck_failed = result
@@ -4393,8 +3806,8 @@ mod tests {
         assert_eq!(panes.len(), 1, "only db-ok should have launched a pane");
     }
 
-    #[test]
-    fn execute_cluster_up_abort_policy_stops_on_launch_failure() {
+    #[switchy_async::test]
+    async fn execute_cluster_up_abort_policy_stops_on_launch_failure() {
         let runtime = FakeRuntime::default();
         runtime.set_health("db-precheck-fail", false);
         runtime.set_health("db-launch-fail", true);
@@ -4417,7 +3830,7 @@ mod tests {
             ]),
         };
 
-        let error = settle(execute_cluster_up(
+        let error = execute_cluster_up(
             &runtime,
             None,
             &inventory,
@@ -4427,7 +3840,8 @@ mod tests {
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 0,
             },
-        ))
+        )
+        .await
         .expect_err("abort policy should stop cluster-up on launch failure");
         assert!(error.contains("pane launch failed"));
 
@@ -4438,8 +3852,8 @@ mod tests {
         assert!(panes.is_empty(), "abort should stop before launching db-ok");
     }
 
-    #[test]
-    fn execute_cluster_up_prompt_policy_falls_back_to_abort_without_runtime() {
+    #[switchy_async::test]
+    async fn execute_cluster_up_prompt_policy_falls_back_to_abort_without_runtime() {
         let runtime = FakeRuntime::default();
         runtime.set_health("db-launch-fail", true);
         runtime.set_health("db-ok", true);
@@ -4453,7 +3867,7 @@ mod tests {
             saved_hosts: BTreeSet::from(["db-launch-fail".to_string(), "db-ok".to_string()]),
         };
 
-        let error = settle(execute_cluster_up(
+        let error = execute_cluster_up(
             &runtime,
             None,
             &inventory,
@@ -4463,7 +3877,8 @@ mod tests {
                 on_failure: RetryFailurePolicy::Prompt,
                 retries: 0,
             },
-        ))
+        )
+        .await
         .expect_err("prompt policy should abort when prompt runtime is unavailable");
         assert!(error.contains("pane launch failed"));
 
@@ -4498,7 +3913,7 @@ mod tests {
             .unwrap();
         owner.mark_active().unwrap();
         let (prompts, mut inbox) = PromptPort::channel(owner.clone(), 1).unwrap();
-        let person = tokio::spawn(async move {
+        let person = bmux_plugin_sdk::rt::spawn(async move {
             let prompt = inbox.recv().await.unwrap();
             let title = prompt.request().title.clone();
             prompt
@@ -4534,8 +3949,8 @@ mod tests {
         owner.finish().unwrap();
     }
 
-    #[test]
-    fn execute_cluster_up_abort_keeps_already_launched_panes() {
+    #[switchy_async::test]
+    async fn execute_cluster_up_abort_keeps_already_launched_panes() {
         let runtime = FakeRuntime::default();
         runtime.set_health("db-ok", true);
         runtime.set_health("db-launch-fail", true);
@@ -4558,7 +3973,7 @@ mod tests {
             ]),
         };
 
-        let error = settle(execute_cluster_up(
+        let error = execute_cluster_up(
             &runtime,
             None,
             &inventory,
@@ -4568,7 +3983,8 @@ mod tests {
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 0,
             },
-        ))
+        )
+        .await
         .expect_err("abort should stop cluster-up on launch failure");
         assert!(error.contains("pane launch failed"));
 
@@ -4585,8 +4001,8 @@ mod tests {
         assert_eq!(binding.target, "db-ok");
     }
 
-    #[test]
-    fn execute_cluster_up_retries_post_launch_probe_until_ready() {
+    #[switchy_async::test]
+    async fn execute_cluster_up_retries_post_launch_probe_until_ready() {
         let runtime = FakeRuntime::default();
         runtime.set_health_sequence("db-a", vec![true, false, true]);
 
@@ -4595,7 +4011,7 @@ mod tests {
             saved_hosts: BTreeSet::from(["db-a".to_string()]),
         };
 
-        let result = settle(execute_cluster_up(
+        let result = execute_cluster_up(
             &runtime,
             None,
             &inventory,
@@ -4605,7 +4021,8 @@ mod tests {
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 1,
             },
-        ))
+        )
+        .await
         .expect("post-launch retry should recover to ready");
         assert_eq!(result.statuses.len(), 1);
         assert!(matches!(result.statuses[0].state, ClusterHostState::Ready));
@@ -4629,8 +4046,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn execute_cluster_pane_retry_falls_back_when_metadata_is_corrupt() {
+    #[switchy_async::test]
+    async fn execute_cluster_pane_retry_falls_back_when_metadata_is_corrupt() {
         let runtime = FakeRuntime::default();
         runtime.set_health("db-a", true);
         let old_pane = runtime.add_pane(Some("host:db-a".to_string()), true);
@@ -4641,7 +4058,7 @@ mod tests {
             ))
             .expect("seed corrupt pane metadata should succeed");
 
-        let result = settle(execute_cluster_pane_retry(
+        let result = execute_cluster_pane_retry(
             &runtime,
             None,
             &ClusterPaneRetryArgs {
@@ -4649,7 +4066,8 @@ mod tests {
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 0,
             },
-        ))
+        )
+        .await
         .expect("retry should fall back to pane naming when metadata is corrupt");
 
         assert_eq!(result.target, "db-a");
@@ -4660,8 +4078,8 @@ mod tests {
         assert_eq!(new_binding.source, "retry");
     }
 
-    #[test]
-    fn execute_cluster_pane_move_preserves_replacement_when_old_close_fails() {
+    #[switchy_async::test]
+    async fn execute_cluster_pane_move_preserves_replacement_when_old_close_fails() {
         let runtime = FakeRuntime::default();
         runtime.set_health("db-a", true);
         runtime.set_health("db-b", true);
@@ -4682,13 +4100,14 @@ mod tests {
         .expect("seed old pane binding should succeed");
         runtime.fail_close_for_pane(old_pane);
 
-        let error = settle(execute_cluster_pane_move(
+        let error = execute_cluster_pane_move(
             &runtime,
             ClusterPaneMoveArgs {
                 pane: PaneRetryRef::Active,
                 host: "db-b".to_string(),
             },
-        ))
+        )
+        .await
         .expect_err("move should surface old pane close failure");
         assert!(error.contains("failed closing old pane"));
 
@@ -4740,8 +4159,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn execute_cluster_pane_retry_replaces_pane_and_promotes_ready() {
+    #[switchy_async::test]
+    async fn execute_cluster_pane_retry_replaces_pane_and_promotes_ready() {
         let runtime = FakeRuntime::default();
         runtime.set_health("db-a", true);
         let old_pane = runtime.add_pane(Some("host:db-a".to_string()), true);
@@ -4760,7 +4179,7 @@ mod tests {
         )
         .expect("seed binding should succeed");
 
-        let result = settle(execute_cluster_pane_retry(
+        let result = execute_cluster_pane_retry(
             &runtime,
             None,
             &ClusterPaneRetryArgs {
@@ -4768,7 +4187,8 @@ mod tests {
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 0,
             },
-        ))
+        )
+        .await
         .expect("retry should succeed");
 
         assert_eq!(result.target, "db-a");
@@ -4796,8 +4216,8 @@ mod tests {
         assert_eq!(panes[0].id.to_string(), result.new_pane_id);
     }
 
-    #[test]
-    fn end_to_end_cluster_up_retry_and_events_flow_is_consistent() {
+    #[switchy_async::test]
+    async fn end_to_end_cluster_up_retry_and_events_flow_is_consistent() {
         let runtime = FakeRuntime::default();
         runtime.set_health("db-a", true);
         runtime.set_health_sequence("db-a", vec![true, false]);
@@ -4807,7 +4227,7 @@ mod tests {
             saved_hosts: BTreeSet::from(["db-a".to_string()]),
         };
 
-        let up = settle(execute_cluster_up(
+        let up = execute_cluster_up(
             &runtime,
             None,
             &inventory,
@@ -4817,7 +4237,8 @@ mod tests {
                 on_failure: RetryFailurePolicy::Continue,
                 retries: 0,
             },
-        ))
+        )
+        .await
         .expect("cluster up should return partial success");
         assert_eq!(up.statuses.len(), 1);
         assert!(matches!(up.statuses[0].state, ClusterHostState::Degraded));
@@ -4826,7 +4247,7 @@ mod tests {
             .clone()
             .expect("degraded launch should keep pane for retry");
 
-        let retry = settle(execute_cluster_pane_retry(
+        let retry = execute_cluster_pane_retry(
             &runtime,
             None,
             &ClusterPaneRetryArgs {
@@ -4834,7 +4255,8 @@ mod tests {
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 0,
             },
-        ))
+        )
+        .await
         .expect("retry should recover pane to ready");
         assert_eq!(retry.target, "db-a");
         assert_eq!(
@@ -4887,8 +4309,8 @@ mod tests {
         assert_eq!(filtered_ready[0].state, ClusterConnectionState::Ready);
     }
 
-    #[test]
-    fn end_to_end_cluster_up_abort_preserves_partial_state_and_event_tail() {
+    #[switchy_async::test]
+    async fn end_to_end_cluster_up_abort_preserves_partial_state_and_event_tail() {
         let runtime = FakeRuntime::default();
         runtime.set_health("db-ok", true);
         runtime.set_health("db-fail", true);
@@ -4910,7 +4332,7 @@ mod tests {
             ]),
         };
 
-        let error = settle(execute_cluster_up(
+        let error = execute_cluster_up(
             &runtime,
             None,
             &inventory,
@@ -4920,7 +4342,8 @@ mod tests {
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 0,
             },
-        ))
+        )
+        .await
         .expect_err("abort should stop on launch failure");
         assert!(error.contains("pane launch failed"));
 
@@ -4949,20 +4372,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn decide_failure_policy_action_non_prompt_modes_are_deterministic() {
-        let decide = |policy| {
-            settle(async {
-                Ok::<_, String>(decide_failure_policy_action(policy, None, "db-a", "boom").await)
-            })
-            .unwrap()
-        };
+    #[switchy_async::test]
+    async fn decide_failure_policy_action_non_prompt_modes_are_deterministic() {
         assert_eq!(
-            decide(RetryFailurePolicy::Abort),
+            decide_failure_policy_action(RetryFailurePolicy::Abort, None, "db-a", "boom").await,
             RetryPromptDecision::Abort
         );
         assert_eq!(
-            decide(RetryFailurePolicy::Continue),
+            decide_failure_policy_action(RetryFailurePolicy::Continue, None, "db-a", "boom").await,
             RetryPromptDecision::Continue
         );
     }

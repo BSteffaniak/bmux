@@ -16,8 +16,10 @@ struct RecordingRuntime {
     launches: Arc<Mutex<u32>>,
 }
 
+// A fake answers at once; the trait is async by signature.
+#[allow(clippy::unused_async_trait_impl)]
 impl WorkerPaneRuntime for RecordingRuntime {
-    fn launch(
+    async fn launch(
         &self,
         authority: &WorkerAuthority,
         _spec: &WorkerLaunchSpec,
@@ -26,7 +28,7 @@ impl WorkerPaneRuntime for RecordingRuntime {
         Ok((authority.execution_id.value, authority.pane_id.value))
     }
 
-    fn adopt(
+    async fn adopt(
         &self,
         _authority: &WorkerAuthority,
         _spec: &bmux_cluster_plugin_api::cluster_types::WorkerAdoptionSpec,
@@ -34,7 +36,7 @@ impl WorkerPaneRuntime for RecordingRuntime {
         unreachable!()
     }
 
-    fn input(
+    async fn input(
         &self,
         _: switchy_uuid::Uuid,
         _: switchy_uuid::Uuid,
@@ -43,7 +45,7 @@ impl WorkerPaneRuntime for RecordingRuntime {
         Ok(())
     }
 
-    fn observe(
+    async fn observe(
         &self,
         _client_id: switchy_uuid::Uuid,
         _targets: &[(switchy_uuid::Uuid, switchy_uuid::Uuid)],
@@ -52,7 +54,7 @@ impl WorkerPaneRuntime for RecordingRuntime {
         Ok(())
     }
 
-    fn resize(
+    async fn resize(
         &self,
         _: switchy_uuid::Uuid,
         _: switchy_uuid::Uuid,
@@ -61,7 +63,7 @@ impl WorkerPaneRuntime for RecordingRuntime {
     ) -> Result<(), WorkerServiceError> {
         Ok(())
     }
-    fn signal(
+    async fn signal(
         &self,
         _: switchy_uuid::Uuid,
         _: switchy_uuid::Uuid,
@@ -69,14 +71,14 @@ impl WorkerPaneRuntime for RecordingRuntime {
     ) -> Result<(), WorkerServiceError> {
         Ok(())
     }
-    fn close(
+    async fn close(
         &self,
         _: switchy_uuid::Uuid,
         _: switchy_uuid::Uuid,
     ) -> Result<(), WorkerServiceError> {
         Ok(())
     }
-    fn restart(
+    async fn restart(
         &self,
         _: switchy_uuid::Uuid,
         _: switchy_uuid::Uuid,
@@ -84,15 +86,18 @@ impl WorkerPaneRuntime for RecordingRuntime {
     ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError> {
         unreachable!()
     }
-    fn contains(&self, _: switchy_uuid::Uuid, _: switchy_uuid::Uuid) -> bool {
+    async fn contains(&self, _: switchy_uuid::Uuid, _: switchy_uuid::Uuid) -> bool {
         true
     }
 }
 
 struct IdentityVerifier(BTreeMap<String, NodeIdentity>);
 
+// A fake answers at once; the trait is async by signature.
+
+#[allow(clippy::unused_async_trait_impl)]
 impl WorkerLeaseVerifier for IdentityVerifier {
-    fn verify(&self, authority: &WorkerAuthority, payload: &[u8]) -> Result<(), String> {
+    async fn verify(&self, authority: &WorkerAuthority, payload: &[u8]) -> Result<(), String> {
         self.0
             .get(&authority.issuer_node_id)
             .ok_or_else(|| "unknown test lease issuer".to_string())?
@@ -101,11 +106,13 @@ impl WorkerLeaseVerifier for IdentityVerifier {
 }
 
 struct UnusedRuntimeOps;
+// A fake answers at once; the trait is async by signature.
+#[allow(clippy::unused_async_trait_impl)]
 impl crate::ClusterRuntimeOps for UnusedRuntimeOps {
-    fn saved_hosts(&self) -> Result<std::collections::BTreeSet<String>, String> {
+    async fn saved_hosts(&self) -> Result<std::collections::BTreeSet<String>, String> {
         unreachable!()
     }
-    fn probe_member(&self, _: crate::HealthProbe, _: &str) -> Result<(), String> {
+    async fn probe_member(&self, _: crate::HealthProbe, _: &str) -> Result<(), String> {
         unreachable!()
     }
     fn storage_get(

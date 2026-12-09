@@ -22,8 +22,11 @@ tokio::task_local! {
 /// Pane-runtime calls the worker makes while serving it carry that invocation's
 /// authority and provenance, which pane runtime authorizes; the caller captured
 /// at registration belongs to no invocation and is refused.
-pub fn serving_invocation<R>(caller: Arc<TypedServiceCaller>, work: impl FnOnce() -> R) -> R {
-    INVOCATION_CALLER.sync_scope(caller, work)
+pub async fn serving_invocation<F: std::future::Future>(
+    caller: Arc<TypedServiceCaller>,
+    work: F,
+) -> F::Output {
+    INVOCATION_CALLER.scope(caller, work).await
 }
 
 /// The local pane an execution runs in. Each execution of a logical pane gets
@@ -83,7 +86,7 @@ impl TypedPaneRuntime {
 }
 
 impl WorkerPaneRuntime for TypedPaneRuntime {
-    fn launch(
+    async fn launch(
         &self,
         authority: &WorkerAuthority,
         spec: &WorkerLaunchSpec,
@@ -103,71 +106,70 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
         let session_id = authority.execution_id.value;
         let pane_id = execution_pane_id(session_id);
         let caller = self.caller();
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller.as_ref());
-        let launch = bmux_plugin::block_on_typed_dispatch(
-            pane_runtime_commands::client::ensure_execution_pane(
-                &mut client,
-                session_id,
-                pane_id,
-                Some(format!("cluster:{}", authority.pane_id.value)),
-                program,
-                spec.args.clone(),
-                spec.cwd.clone(),
-                spec.env
-                    .iter()
-                    .map(|entry| pane_runtime_commands::EnvironmentEntry {
-                        key: entry.key.clone(),
-                        value: entry.value.clone(),
-                    })
-                    .collect(),
-                spec.rows,
-                spec.cols,
-            ),
+        let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(caller.as_ref());
+        let launch = pane_runtime_commands::client::ensure_execution_pane(
+            &mut client,
+            session_id,
+            pane_id,
+            Some(format!("cluster:{}", authority.pane_id.value)),
+            program,
+            spec.args.clone(),
+            spec.cwd.clone(),
+            spec.env
+                .iter()
+                .map(|entry| pane_runtime_commands::EnvironmentEntry {
+                    key: entry.key.clone(),
+                    value: entry.value.clone(),
+                })
+                .collect(),
+            spec.rows,
+            spec.cols,
         )
+        .await
         .map_err(|error| Self::dispatch_error("ensure execution pane", error))?;
         launch.map_err(|error| Self::service_error("ensure execution pane", error))?;
         Ok((session_id, pane_id))
     }
 
-    fn adopt(
+    async fn adopt(
         &self,
         _authority: &WorkerAuthority,
         spec: &WorkerAdoptionSpec,
     ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError> {
         let caller = self.caller();
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller.as_ref());
-        let result = bmux_plugin::block_on_typed_dispatch(
-            bmux_pane_runtime_plugin_api::pane_runtime_state::client::get_pane(
-                &mut client,
-                spec.local_session_id,
-                spec.local_pane_id,
-            ),
+        let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(caller.as_ref());
+        let result = bmux_pane_runtime_plugin_api::pane_runtime_state::client::get_pane(
+            &mut client,
+            spec.local_session_id,
+            spec.local_pane_id,
         )
+        .await
         .map_err(|error| Self::dispatch_error("adopt query", error))?;
         result.map_err(|error| Self::service_error("adopt query", error))?;
         Ok((spec.local_session_id, spec.local_pane_id))
     }
 
-    fn input(
+    async fn input(
         &self,
         session_id: switchy_uuid::Uuid,
         pane_id: switchy_uuid::Uuid,
         data: &[u8],
     ) -> Result<(), WorkerServiceError> {
         let caller = self.caller();
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller.as_ref());
-        bmux_plugin::block_on_typed_dispatch(pane_runtime_commands::client::execution_pane_input(
+        let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(caller.as_ref());
+        pane_runtime_commands::client::execution_pane_input(
             &mut client,
             session_id,
             pane_id,
             data.to_vec(),
-        ))
+        )
+        .await
         .map_err(|error| Self::dispatch_error("input", error))?
         .map(|_| ())
         .map_err(|error| Self::service_error("input", error))
     }
 
-    fn observe(
+    async fn observe(
         &self,
         client_id: switchy_uuid::Uuid,
         targets: &[(switchy_uuid::Uuid, switchy_uuid::Uuid)],
@@ -177,8 +179,8 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
         // pane runtime admits frame observers only from it, never from the
         // invocation being served.
         let caller = Arc::clone(&self.caller);
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller.as_ref());
-        bmux_plugin::block_on_typed_dispatch(attach_runtime_state::client::observe_pane_frames(
+        let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(caller.as_ref());
+        attach_runtime_state::client::observe_pane_frames(
             &mut client,
             client_id,
             targets
@@ -189,13 +191,14 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
                 })
                 .collect(),
             max_history_lines,
-        ))
+        )
+        .await
         .map_err(|error| Self::dispatch_error("observe", error))?
         .map(|_| ())
         .map_err(|error| Self::service_error("observe", error))
     }
 
-    fn resize(
+    async fn resize(
         &self,
         session_id: switchy_uuid::Uuid,
         pane_id: switchy_uuid::Uuid,
@@ -203,33 +206,35 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
         rows: u16,
     ) -> Result<(), WorkerServiceError> {
         let caller = self.caller();
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller.as_ref());
-        bmux_plugin::block_on_typed_dispatch(pane_runtime_commands::client::pane_set_pty_size(
+        let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(caller.as_ref());
+        pane_runtime_commands::client::pane_set_pty_size(
             &mut client,
             session_id,
             pane_id,
             rows,
             cols,
-        ))
+        )
+        .await
         .map_err(|error| Self::dispatch_error("resize", error))?
         .map(|_| ())
         .map_err(|error| Self::service_error("resize", error))
     }
 
-    fn signal(
+    async fn signal(
         &self,
         session_id: switchy_uuid::Uuid,
         pane_id: switchy_uuid::Uuid,
         signal: WorkerSignal,
     ) -> Result<(), WorkerServiceError> {
         let caller = self.caller();
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller.as_ref());
-        bmux_plugin::block_on_typed_dispatch(pane_runtime_commands::client::pane_signal(
+        let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(caller.as_ref());
+        pane_runtime_commands::client::pane_signal(
             &mut client,
             session_id,
             pane_id,
             Self::pane_signal(signal),
-        ))
+        )
+        .await
         .map_err(|error| Self::dispatch_error("signal", error))?
         .map(|_| ())
         .map_err(|error| Self::service_error("signal", error))
@@ -240,39 +245,37 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
         _session_id: switchy_uuid::Uuid,
         _pane_id: switchy_uuid::Uuid,
         _spec: &WorkerLaunchSpec,
-    ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError> {
-        Err(WorkerServiceError::Unavailable {
+    ) -> impl std::future::Future<
+        Output = Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError>,
+    > + Send {
+        std::future::ready(Err(WorkerServiceError::Unavailable {
             reason: "in-place restart is prohibited; commit a replacement execution".to_string(),
-        })
+        }))
     }
 
-    fn close(
+    async fn close(
         &self,
         session_id: switchy_uuid::Uuid,
         pane_id: switchy_uuid::Uuid,
     ) -> Result<(), WorkerServiceError> {
         let caller = self.caller();
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller.as_ref());
-        bmux_plugin::block_on_typed_dispatch(pane_runtime_commands::client::destroy_execution_pane(
+        let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(caller.as_ref());
+        pane_runtime_commands::client::destroy_execution_pane(&mut client, session_id, pane_id)
+            .await
+            .map_err(|error| Self::dispatch_error("close", error))?
+            .map(|_| ())
+            .map_err(|error| Self::service_error("close", error))
+    }
+
+    async fn contains(&self, session_id: switchy_uuid::Uuid, pane_id: switchy_uuid::Uuid) -> bool {
+        let caller = self.caller();
+        let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(caller.as_ref());
+        bmux_pane_runtime_plugin_api::pane_runtime_state::client::get_pane(
             &mut client,
             session_id,
             pane_id,
-        ))
-        .map_err(|error| Self::dispatch_error("close", error))?
-        .map(|_| ())
-        .map_err(|error| Self::service_error("close", error))
-    }
-
-    fn contains(&self, session_id: switchy_uuid::Uuid, pane_id: switchy_uuid::Uuid) -> bool {
-        let caller = self.caller();
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller.as_ref());
-        bmux_plugin::block_on_typed_dispatch(
-            bmux_pane_runtime_plugin_api::pane_runtime_state::client::get_pane(
-                &mut client,
-                session_id,
-                pane_id,
-            ),
         )
+        .await
         .is_ok_and(|result| result.is_ok())
     }
 }

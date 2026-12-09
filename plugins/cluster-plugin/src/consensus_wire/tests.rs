@@ -417,6 +417,20 @@ impl TestCaller {
 }
 
 impl bmux_plugin::ServiceCaller for TestCaller {
+    // The fake answers the asynchronous route as its synchronous one.
+    fn call_service_async(
+        &self,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+    ) -> bmux_plugin_sdk::definition::PluginFuture<'_, bmux_plugin_sdk::Result<Vec<u8>>> {
+        Box::pin(std::future::ready(self.call_service_raw(
+            &request.capability,
+            request.kind,
+            &request.interface,
+            &request.operation,
+            request.payload,
+        )))
+    }
+
     fn host_connection(&self) -> Option<&bmux_plugin_sdk::HostConnectionInfo> {
         Some(&self.scope.connection)
     }

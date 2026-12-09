@@ -56,14 +56,14 @@ pub const QUORUM_WAIT: Duration = Duration::from_secs(30);
 /// gives up if nothing moves (see [`QUORUM_WAIT`]).
 struct Progress {
     seen: Status,
-    deadline: switchy_async::time::Instant,
+    deadline: bmux_plugin_sdk::rt::time::Instant,
 }
 
 impl Progress {
     fn new(node: &ConsensusNode) -> Self {
         Self {
             seen: node.status(),
-            deadline: switchy_async::time::Instant::now() + QUORUM_WAIT,
+            deadline: bmux_plugin_sdk::rt::time::Instant::now() + QUORUM_WAIT,
         }
     }
 
@@ -75,7 +75,7 @@ impl Progress {
             || now.applied != self.seen.applied
             || (now.leader.is_some() && now.leader != self.seen.leader)
         {
-            self.deadline = switchy_async::time::Instant::now() + QUORUM_WAIT;
+            self.deadline = bmux_plugin_sdk::rt::time::Instant::now() + QUORUM_WAIT;
         }
         self.seen = now;
     }
@@ -568,7 +568,7 @@ struct Inner {
     status: tokio::sync::watch::Receiver<Status>,
     applied: Arc<AppliedCache>,
     members: MemberView,
-    background: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    background: std::sync::Mutex<Vec<bmux_plugin_sdk::rt::JoinHandle<()>>>,
     /// Serializes membership transitions with the writes that depend on them.
     membership_submission: tokio::sync::Mutex<()>,
     node_id: NodeId,
@@ -651,36 +651,41 @@ impl ConsensusNode {
         let staging_path = snapshot_staging_path(state_dir, cluster_id);
         let cluster = cluster_id.to_string();
         let admission = admission.clone();
-        let (store, recovered, staging) = tokio::task::spawn_blocking(move || -> io::Result<_> {
-            let mut store = open_or_initialize(&path, &cluster, node_id, &provisioning, &admission)
-                .map_err(|error| {
-                    io::Error::new(
-                        error.kind(),
-                        format!("owned consensus store {}: {error}", path.display()),
-                    )
-                })?;
-            // Staging is opened only by the store's single owner.
-            let opened = store.recovered().and_then(|recovered| {
-                open_staging(&staging_path)
-                    .map(|staging| (recovered, staging))
-                    .map_err(|error| {
-                        io::Error::new(
-                            error.kind(),
-                            format!("owned snapshot staging {}: {error}", staging_path.display()),
-                        )
-                    })
-            });
-            match opened {
-                Ok((recovered, staging)) => Ok((store, recovered, staging)),
-                Err(error) => {
-                    // Release durable ownership before reporting the failure.
-                    let _ = store.close();
-                    Err(error)
+        let (store, recovered, staging) =
+            bmux_plugin_sdk::rt::spawn_blocking(move || -> io::Result<_> {
+                let mut store =
+                    open_or_initialize(&path, &cluster, node_id, &provisioning, &admission)
+                        .map_err(|error| {
+                            io::Error::new(
+                                error.kind(),
+                                format!("owned consensus store {}: {error}", path.display()),
+                            )
+                        })?;
+                // Staging is opened only by the store's single owner.
+                let opened = store.recovered().and_then(|recovered| {
+                    open_staging(&staging_path)
+                        .map(|staging| (recovered, staging))
+                        .map_err(|error| {
+                            io::Error::new(
+                                error.kind(),
+                                format!(
+                                    "owned snapshot staging {}: {error}",
+                                    staging_path.display()
+                                ),
+                            )
+                        })
+                });
+                match opened {
+                    Ok((recovered, staging)) => Ok((store, recovered, staging)),
+                    Err(error) => {
+                        // Release durable ownership before reporting the failure.
+                        let _ = store.close();
+                        Err(error)
+                    }
                 }
-            }
-        })
-        .await
-        .map_err(|error| ConsensusRuntimeError::Fatal(error.to_string()))??;
+            })
+            .await
+            .map_err(|error| ConsensusRuntimeError::Fatal(error.to_string()))??;
         let (engine, effects) = Engine::recover(node_id, config, recovered)
             .map_err(|error| ConsensusRuntimeError::Storage(format!("{error:?}")))?;
         let mut storage = OwnedStorage::new(store, staging.reader());
@@ -806,12 +811,12 @@ impl ConsensusNode {
             snapshot: service,
         });
         let refresher = node.clone();
-        let task = tokio::spawn(async move {
+        let task = bmux_plugin_sdk::rt::spawn(async move {
             loop {
                 let changed = refresher.inner.applied.changed.notified();
                 tokio::select! {
                     () = changed => {}
-                    () = tokio::time::sleep(MEMBER_REFRESH_INTERVAL) => {}
+                    () = bmux_plugin_sdk::rt::time::sleep(MEMBER_REFRESH_INTERVAL) => {}
                 }
                 if refresher
                     .inner
@@ -903,14 +908,14 @@ impl ConsensusNode {
     pub async fn await_new_leader(
         &self,
         seen: &Status,
-        deadline: switchy_async::time::Instant,
+        deadline: bmux_plugin_sdk::rt::time::Instant,
     ) -> bool {
         let mut status = self.status_watch();
         let elected = status.wait_for(|now| {
             now.leader.is_some() && (now.leader != seen.leader || now.term != seen.term)
         });
         matches!(
-            switchy_async::time::timeout_at(deadline, elected).await,
+            bmux_plugin_sdk::rt::time::timeout_at(deadline, elected).await,
             Ok(Ok(_))
         )
     }
@@ -937,7 +942,7 @@ impl ConsensusNode {
                     let now = status.borrow_and_update().clone();
                     progress.observe(now);
                 }
-                () = switchy_async::time::sleep_until(progress.deadline) => return None,
+                () = bmux_plugin_sdk::rt::time::sleep_until(progress.deadline) => return None,
             }
         }
     }
@@ -1721,13 +1726,13 @@ impl ConsensusNode {
         {
             task.abort();
         }
-        let deadline = tokio::time::Instant::now() + SHUTDOWN_TIMEOUT;
+        let deadline = bmux_plugin_sdk::rt::time::Instant::now() + SHUTDOWN_TIMEOUT;
         let driver = loop {
             match Arc::try_unwrap(driver) {
                 Ok(driver) => break driver,
-                Err(shared) if tokio::time::Instant::now() < deadline => {
+                Err(shared) if bmux_plugin_sdk::rt::time::Instant::now() < deadline => {
                     driver = shared;
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
                 }
                 Err(_) => {
                     return Err("in-flight consensus calls outlived the shutdown deadline".into());
@@ -1743,7 +1748,11 @@ impl ConsensusNode {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(staging) = staging {
-            let closed = tokio::task::spawn_blocking(move || staging.close()).await;
+            let closed = bmux_plugin_sdk::rt::spawn_blocking_for_operation(
+                "bmux-cluster-staging-close",
+                move || staging.close(),
+            )
+            .await;
             if let Ok(Err(error)) = closed {
                 // Staging is disposable: the next start discards leftovers.
                 switchy_log::warn!(%error, "owned snapshot staging cleanup was incomplete");

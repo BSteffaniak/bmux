@@ -22,6 +22,7 @@ use bmux_cluster_plugin_api::cluster_consensus_transfer_types::{
     StoredMembership as WireMembership, TransferError, TransferHeader, TransferPurpose,
     TransferRequest, VoterConfiguration,
 };
+use bmux_plugin_sdk::rt::time::Instant;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io::{self, Read, Seek};
@@ -30,7 +31,6 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use switchy_async::time::Instant;
 
 /// Raw bytes per chunk, the contract's bound.
 pub(super) const CHUNK_BYTES: usize = 64 * 1024;
@@ -123,13 +123,13 @@ impl SnapshotStaging {
     /// Expire idle transfers once a second until the handle is dropped.
     pub fn spawn_expiry(self: &Arc<Self>) {
         let owner = Arc::downgrade(self);
-        switchy_async::task::spawn(async move {
+        bmux_plugin_sdk::rt::spawn(async move {
             loop {
-                switchy_async::time::sleep(Duration::from_secs(1)).await;
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_secs(1)).await;
                 let Some(staging) = owner.upgrade() else {
                     break;
                 };
-                let expired = switchy_async::task::spawn_blocking(move || staging.expire()).await;
+                let expired = bmux_plugin_sdk::rt::spawn_blocking(move || staging.expire()).await;
                 if let Ok(Err(error)) = expired {
                     switchy_log::error!(%error, "owned snapshot staging expiry failed");
                 }
@@ -156,7 +156,7 @@ impl SnapshotStaging {
         operation: impl FnOnce(&mut Staged, Instant) -> Result<T, TransferError> + Send + 'static,
     ) -> Result<T, TransferError> {
         let staging = self.clone();
-        switchy_async::task::spawn_blocking(move || {
+        bmux_plugin_sdk::rt::spawn_blocking(move || {
             let mut staged = staging.lock();
             let now = Instant::now();
             let result = staged
@@ -453,7 +453,7 @@ where
     let mut remote = crate::endpoint::EndpointDispatchClient::new(caller, endpoint);
     // A matching earlier transfer continues from its staged offset.
     let offset =
-        switchy_async::time::timeout(RPC_TIMEOUT, client::begin(&mut remote, whole(request)))
+        bmux_plugin_sdk::rt::time::timeout(RPC_TIMEOUT, client::begin(&mut remote, whole(request)))
             .await
             .ok()?
             .ok()?
@@ -462,7 +462,7 @@ where
         let (endpoint, request) =
             signed(caller, link, route, "chunk", header, offset, data).await?;
         let mut remote = crate::endpoint::EndpointDispatchClient::new(caller, endpoint);
-        switchy_async::time::timeout(RPC_TIMEOUT, client::chunk(&mut remote, request))
+        bmux_plugin_sdk::rt::time::timeout(RPC_TIMEOUT, client::chunk(&mut remote, request))
             .await
             .ok()?
             .ok()?
@@ -471,12 +471,14 @@ where
     .await?;
     let (endpoint, request) = signed(caller, link, route, "finish", header, 0, Vec::new()).await?;
     let mut remote = crate::endpoint::EndpointDispatchClient::new(caller, endpoint);
-    let FinishOutcome::Sealed =
-        switchy_async::time::timeout(RPC_TIMEOUT, client::finish(&mut remote, whole(request)))
-            .await
-            .ok()?
-            .ok()?
-            .ok()?;
+    let FinishOutcome::Sealed = bmux_plugin_sdk::rt::time::timeout(
+        RPC_TIMEOUT,
+        client::finish(&mut remote, whole(request)),
+    )
+    .await
+    .ok()?
+    .ok()?
+    .ok()?;
     Some(())
 }
 
@@ -486,7 +488,7 @@ where
 {
     let (endpoint, request) = signed(caller, link, route, "abort", header, 0, Vec::new()).await?;
     let mut remote = crate::endpoint::EndpointDispatchClient::new(caller, endpoint);
-    switchy_async::time::timeout(
+    bmux_plugin_sdk::rt::time::timeout(
         RPC_TIMEOUT,
         bmux_cluster_plugin_api::cluster_consensus_transfer::client::abort(
             &mut remote,
@@ -752,7 +754,7 @@ where
             .await?;
         let header = request.header.clone();
         let staging = self.staging.clone();
-        let validated = switchy_async::task::spawn_blocking(move || {
+        let validated = bmux_plugin_sdk::rt::spawn_blocking(move || {
             let status = AtomicU8::new(0);
             ticket.validate(|file, total| {
                 crate::consensus_network::validate_staged_object(
@@ -975,7 +977,7 @@ where
         let reference = request.reference.clone();
         let (key, binding) = (receipt.key, receipt.binding);
         let staging = self.staging.clone();
-        switchy_async::task::spawn_blocking(move || {
+        bmux_plugin_sdk::rt::spawn_blocking(move || {
             let mut staged = staging.lock();
             let result = sealed_bytes(&mut staged, key, binding, &reference, &staging.closing);
             drop(staged);

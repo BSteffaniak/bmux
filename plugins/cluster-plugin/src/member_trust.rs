@@ -249,13 +249,17 @@ pub async fn apply(
     problems
 }
 
-/// Reconcile this node's connections state with `members` under the cluster's
-/// durable mutation lock. A node that holds no cluster identity (it left)
-/// releases everything the cluster owns, whatever `members` says.
-// The cluster's durable mutation lock is thread-bound, so this future is not
-// `Send`: callers drive it to completion on one thread (`block_on` from a
-// service handler, or on a blocking thread for the background pass).
-#[allow(clippy::future_not_send)]
+/// Passes in this process run one at a time, so two member views never
+/// interleave their connections changes.
+static RECONCILING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Reconcile this node's connections state with `members`. A node that holds
+/// no cluster identity (it left) releases everything the cluster owns,
+/// whatever `members` says.
+///
+/// The cluster's durable mutation lock is held only to read the owned record
+/// and to write back what this pass changed (merged into the record as it is
+/// then), never across the connections calls in between.
 pub async fn reconcile<C>(caller: &C, local_node_id: &str, members: &[ClusterMember]) -> Reconciled
 where
     C: ServiceCaller + ClusterRuntimeOps + Sync,
@@ -264,27 +268,30 @@ where
         problems: vec![problem],
         recheck_at: None,
     };
-    let _guard = match caller.durable_mutation() {
-        Ok(guard) => guard,
-        Err(error) => return failed(format!("cluster storage is unavailable: {error}")),
+    let _pass = RECONCILING.lock().await;
+    let (plan, before, recheck_at) = {
+        let _guard = match caller.durable_mutation() {
+            Ok(guard) => guard,
+            Err(error) => return failed(format!("cluster storage is unavailable: {error}")),
+        };
+        let mut plan = match load_cluster_id(caller) {
+            Ok(Some(_)) => plan(members, local_node_id),
+            Ok(None) => Plan::RELEASE_ALL,
+            Err(error) => return failed(error),
+        };
+        let recheck_at = plan.settle(
+            Instant::now(),
+            &mut LEAVES_SEEN.lock().unwrap_or_else(PoisonError::into_inner),
+        );
+        match load_owned(caller) {
+            Ok(owned) => (plan, owned, recheck_at),
+            Err(error) => return failed(error),
+        }
     };
-    let mut plan = match load_cluster_id(caller) {
-        Ok(Some(_)) => plan(members, local_node_id),
-        Ok(None) => Plan::RELEASE_ALL,
-        Err(error) => return failed(error),
-    };
-    let recheck_at = plan.settle(
-        Instant::now(),
-        &mut LEAVES_SEEN.lock().unwrap_or_else(PoisonError::into_inner),
-    );
-    let mut owned = match load_owned(caller) {
-        Ok(owned) => owned,
-        Err(error) => return failed(error),
-    };
-    let before = owned.clone();
+    let mut owned = before.clone();
     let mut problems = apply(&Connections(caller), &mut owned, &plan).await;
     if owned != before
-        && let Err(error) = store_identity_record(caller, OWNED_STORAGE_KEY, &owned)
+        && let Err(error) = store_changes(caller, &before, &owned)
     {
         problems.push(error);
     }
@@ -295,6 +302,39 @@ where
         problems,
         recheck_at,
     }
+}
+
+/// Write what a pass changed (`before` to `after`) into the owned record as it
+/// is now, under the durable mutation lock: entries others recorded meanwhile
+/// (a claim) are kept.
+fn store_changes<C: ClusterRuntimeOps>(
+    caller: &C,
+    before: &OwnedTrust,
+    after: &OwnedTrust,
+) -> Result<(), String> {
+    fn merge<V: Clone + PartialEq>(
+        before: &BTreeMap<String, V>,
+        after: &BTreeMap<String, V>,
+        current: &mut BTreeMap<String, V>,
+    ) {
+        for key in before.keys().chain(after.keys()) {
+            if before.get(key) != after.get(key) {
+                match after.get(key) {
+                    Some(value) => current.insert(key.clone(), value.clone()),
+                    None => current.remove(key),
+                };
+            }
+        }
+    }
+    let _guard = caller.durable_mutation()?;
+    let mut current = load_owned(caller)?;
+    let loaded = current.clone();
+    merge(&before.devices, &after.devices, &mut current.devices);
+    merge(&before.hosts, &after.hosts, &mut current.hosts);
+    if current == loaded {
+        return Ok(());
+    }
+    store_identity_record(caller, OWNED_STORAGE_KEY, &current)
 }
 
 /// The outcome of one reconciliation pass.
@@ -393,7 +433,7 @@ fn load_owned<C: ClusterRuntimeOps>(caller: &C) -> Result<OwnedTrust, String> {
 pub async fn local_transport<C: ServiceCaller + Sync + ?Sized>(
     caller: &C,
 ) -> Result<(MemberTransport, String), String> {
-    let mut client = ServiceCallerDispatchClient::new(caller);
+    let mut client = ServiceCallerDispatchClient::new_async(caller);
     let identity = peer_trust_state::client::transport_identity(&mut client)
         .await
         .map_err(|error| format!("reading this machine's transport identity failed: {error}"))?;
@@ -416,7 +456,7 @@ impl<C: ServiceCaller + Sync + ?Sized> PeerTrust for Connections<'_, C> {
         alias: &str,
         transport: &MemberTransport,
     ) -> Result<bool, String> {
-        let mut client = ServiceCallerDispatchClient::new(self.0);
+        let mut client = ServiceCallerDispatchClient::new_async(self.0);
         peer_trust_commands::client::ensure_saved_host(
             &mut client,
             peer_trust_types::PeerHost {
@@ -432,7 +472,7 @@ impl<C: ServiceCaller + Sync + ?Sized> PeerTrust for Connections<'_, C> {
     }
 
     async fn forget_saved_host(&self, alias: &str, host_key: &str) -> Result<bool, String> {
-        let mut client = ServiceCallerDispatchClient::new(self.0);
+        let mut client = ServiceCallerDispatchClient::new_async(self.0);
         peer_trust_commands::client::forget_saved_host(
             &mut client,
             alias.to_string(),
@@ -443,7 +483,7 @@ impl<C: ServiceCaller + Sync + ?Sized> PeerTrust for Connections<'_, C> {
     }
 
     async fn admit_device(&self, device_key: &str, name: &str) -> Result<bool, String> {
-        let mut client = ServiceCallerDispatchClient::new(self.0);
+        let mut client = ServiceCallerDispatchClient::new_async(self.0);
         peer_trust_commands::client::admit_device(
             &mut client,
             device_key.to_string(),
@@ -455,7 +495,7 @@ impl<C: ServiceCaller + Sync + ?Sized> PeerTrust for Connections<'_, C> {
     }
 
     async fn revoke_device(&self, device_key: &str) -> Result<bool, String> {
-        let mut client = ServiceCallerDispatchClient::new(self.0);
+        let mut client = ServiceCallerDispatchClient::new_async(self.0);
         peer_trust_commands::client::revoke_device_key(&mut client, device_key.to_string())
             .await
             .map_err(|error| error.to_string())

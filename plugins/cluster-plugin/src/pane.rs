@@ -137,9 +137,15 @@ pub trait ClusterRuntimeOps: Sync {
     }
     /// Aliases of the hosts this machine has paired with: the only cluster member
     /// endpoints.
-    fn saved_hosts(&self) -> Result<BTreeSet<String>, String>;
+    fn saved_hosts(
+        &self,
+    ) -> impl std::future::Future<Output = Result<BTreeSet<String>, String>> + Send;
     /// A read-only check of one saved host over the paired transport.
-    fn probe_member(&self, probe: HealthProbe, target: &str) -> Result<(), String>;
+    fn probe_member(
+        &self,
+        probe: HealthProbe,
+        target: &str,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
     fn storage_get(
         &self,
         request: &StorageGetRequest,
@@ -157,15 +163,16 @@ impl<T: HostRuntimeApi + Sync> ClusterRuntimeOps for T {
             &std::path::Path::new(&connection.data_dir).join("plugin-storage"),
         ))
     }
-    fn saved_hosts(&self) -> Result<BTreeSet<String>, String> {
+    async fn saved_hosts(&self) -> Result<BTreeSet<String>, String> {
         crate::endpoint::saved_hosts(self)
+            .await
             .map(|hosts| hosts.into_iter().map(|host| host.alias).collect())
     }
 
-    fn probe_member(&self, probe: HealthProbe, target: &str) -> Result<(), String> {
+    async fn probe_member(&self, probe: HealthProbe, target: &str) -> Result<(), String> {
         // Connections owns target resolution and authorization; a denial
         // must never trigger a local fallback or a retry.
-        crate::endpoint::probe_saved_host(self, probe, target)
+        crate::endpoint::probe_saved_host(self, probe, target).await
     }
 
     fn storage_get(
@@ -236,7 +243,7 @@ impl<T: HostRuntimeApi + Sync> LaunchOps for T {
         probe: HealthProbe,
         target: &str,
     ) -> impl std::future::Future<Output = LaunchResult<()>> + Send {
-        std::future::ready(ClusterRuntimeOps::probe_member(self, probe, target))
+        ClusterRuntimeOps::probe_member(self, probe, target)
     }
     fn session_list(
         &self,
@@ -388,7 +395,7 @@ impl LaunchOps for AttachedLaunch {
 const fn dispatch_client<C: ServiceCaller + Sync + ?Sized>(
     caller: &C,
 ) -> bmux_plugin::ServiceCallerDispatchClient<'_, C> {
-    bmux_plugin::ServiceCallerDispatchClient::new(caller)
+    bmux_plugin::ServiceCallerDispatchClient::new_async(caller)
 }
 
 pub fn typed_service_error(operation: &'static str, err: impl std::fmt::Display) -> String {
@@ -1066,24 +1073,6 @@ pub async fn prompt_retry_decision(
     }
 }
 
-/// Run a cluster launch that no person decides. Without a prompt port no
-/// failure policy waits for an answer, and every host call a launch makes is
-/// synchronous, so it completes on its first poll.
-///
-/// # Errors
-/// The launch's own failure, or a launch that suspended anyway.
-pub fn settle<T>(
-    launch: impl std::future::Future<Output = Result<T, String>>,
-) -> Result<T, String> {
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    match std::future::Future::poll(std::pin::pin!(launch), &mut context) {
-        std::task::Poll::Ready(result) => result,
-        std::task::Poll::Pending => {
-            Err("cluster launch waited for an answer no prompt port can give".to_string())
-        }
-    }
-}
-
 pub async fn execute_cluster_pane_move(
     caller: &impl LaunchOps,
     args: ClusterPaneMoveArgs,
@@ -1389,6 +1378,21 @@ mod probe_authority_tests {
     }
 
     impl ServiceCaller for ProbePort {
+        // The fake answers the asynchronous route as its synchronous one.
+        fn call_service_async(
+            &self,
+            request: bmux_plugin_sdk::HostServiceOwnedRequest,
+        ) -> bmux_plugin_sdk::definition::PluginFuture<'_, bmux_plugin_sdk::Result<Vec<u8>>>
+        {
+            Box::pin(std::future::ready(self.call_service_raw(
+                &request.capability,
+                request.kind,
+                &request.interface,
+                &request.operation,
+                request.payload,
+            )))
+        }
+
         fn call_service_raw(
             &self,
             capability: &str,
@@ -1429,12 +1433,13 @@ mod probe_authority_tests {
     struct Probing<'a>(&'a ProbePort);
 
     impl ClusterRuntimeOps for Probing<'_> {
-        fn saved_hosts(&self) -> Result<BTreeSet<String>, String> {
+        async fn saved_hosts(&self) -> Result<BTreeSet<String>, String> {
             crate::endpoint::saved_hosts(self.0)
+                .await
                 .map(|hosts| hosts.into_iter().map(|host| host.alias).collect())
         }
-        fn probe_member(&self, probe: HealthProbe, target: &str) -> Result<(), String> {
-            crate::endpoint::probe_saved_host(self.0, probe, target)
+        async fn probe_member(&self, probe: HealthProbe, target: &str) -> Result<(), String> {
+            crate::endpoint::probe_saved_host(self.0, probe, target).await
         }
         fn storage_get(
             &self,
@@ -1447,24 +1452,26 @@ mod probe_authority_tests {
         }
     }
 
-    fn statuses(port: &ProbePort, probe: HealthProbe) -> Vec<ClusterHostStatus> {
+    async fn statuses(port: &ProbePort, probe: HealthProbe) -> Vec<ClusterHostStatus> {
         let probing = Probing(port);
         let inventory = ClusterInventory {
             clusters: BTreeMap::from([(
                 "fleet".into(),
                 vec!["fixture".into(), "unpaired".into(), "local".into()],
             )]),
-            saved_hosts: probing.saved_hosts().unwrap(),
+            saved_hosts: probing.saved_hosts().await.unwrap(),
         };
-        collect_statuses_for_selector(&probing, &inventory, Some("fleet"), probe).unwrap()
+        collect_statuses_for_selector(&probing, &inventory, Some("fleet"), probe)
+            .await
+            .unwrap()
     }
 
-    #[test]
-    fn only_saved_hosts_are_probed_and_only_over_the_paired_transport() {
+    #[switchy_async::test]
+    async fn only_saved_hosts_are_probed_and_only_over_the_paired_transport() {
         let port = ProbePort::new(vec![Answer::Status {
             endpoint_id: PINNED,
         }]);
-        let statuses = statuses(&port, HealthProbe::Test);
+        let statuses = statuses(&port, HealthProbe::Test).await;
         let state = |target: &str| {
             statuses
                 .iter()
@@ -1489,14 +1496,15 @@ mod probe_authority_tests {
         let direct = crate::endpoint::probe_saved_host(&port, HealthProbe::Test, "local");
         assert!(
             direct
+                .await
                 .unwrap_err()
                 .contains("not a cluster member endpoint")
         );
         assert_eq!(port.invocations.lock().unwrap().len(), 1);
     }
 
-    #[test]
-    fn a_refused_probe_is_degraded_once_and_doctor_checks_the_pinned_key() {
+    #[switchy_async::test]
+    async fn a_refused_probe_is_degraded_once_and_doctor_checks_the_pinned_key() {
         let port = ProbePort::new(vec![
             Answer::Refused,
             Answer::Status {
@@ -1506,7 +1514,7 @@ mod probe_authority_tests {
                 endpoint_id: PINNED,
             },
         ]);
-        let refused = statuses(&port, HealthProbe::Test);
+        let refused = statuses(&port, HealthProbe::Test).await;
         assert_eq!(refused[0].state, ClusterHostState::Degraded);
         assert!(
             refused[0]
@@ -1520,7 +1528,7 @@ mod probe_authority_tests {
         // One call per probe: the refusal was not retried.
         assert_eq!(port.invocations.lock().unwrap().len(), 1);
 
-        let mismatched = statuses(&port, HealthProbe::Doctor);
+        let mismatched = statuses(&port, HealthProbe::Doctor).await;
         assert_eq!(mismatched[0].state, ClusterHostState::Degraded);
         assert!(
             mismatched[0]
@@ -1529,7 +1537,7 @@ mod probe_authority_tests {
                 .unwrap()
                 .contains("is pinned to pinned-host-key")
         );
-        let healthy = statuses(&port, HealthProbe::Doctor);
+        let healthy = statuses(&port, HealthProbe::Doctor).await;
         assert_eq!(healthy[0].state, ClusterHostState::Ready);
         assert_eq!(port.invocations.lock().unwrap().len(), 3);
     }

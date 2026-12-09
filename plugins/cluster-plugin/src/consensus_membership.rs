@@ -391,7 +391,8 @@ async fn publish_command(
     bmux_cluster_plugin_api::cluster_types::ControlResponse,
     bmux_cluster_plugin_api::cluster_types::ControlServiceError,
 > {
-    let deadline = switchy_async::time::Instant::now() + crate::consensus_runtime::QUORUM_WAIT;
+    let deadline =
+        bmux_plugin_sdk::rt::time::Instant::now() + crate::consensus_runtime::QUORUM_WAIT;
     loop {
         let seen = node.status();
         let result = if locked {

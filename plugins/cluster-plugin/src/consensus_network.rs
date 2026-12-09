@@ -535,7 +535,7 @@ where
 {
     use bmux_cluster_plugin_api::cluster_consensus_snapshot_types::InstallError;
     let mut remote = crate::endpoint::EndpointDispatchClient::new(caller, endpoint);
-    let response = switchy_async::time::timeout(
+    let response = bmux_plugin_sdk::rt::time::timeout(
         std::time::Duration::from_secs(5),
         bmux_cluster_plugin_api::cluster_consensus_snapshot::client::install(
             &mut remote,
@@ -1166,12 +1166,15 @@ impl ConsensusNodeRegistry {
         node_id: NodeId,
         timeout: std::time::Duration,
     ) -> Result<ConsensusNode, String> {
-        tokio::time::timeout(timeout, async {
+        bmux_plugin_sdk::rt::time::timeout(timeout, async {
             loop {
                 match self.get(node_id) {
                     Ok(node) => return Ok(node),
                     Err(error) if error.contains("lock is poisoned") => return Err(error),
-                    Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+                    Err(_) => {
+                        bmux_plugin_sdk::rt::time::sleep(std::time::Duration::from_millis(10))
+                            .await;
+                    }
                 }
             }
         })
@@ -1264,7 +1267,8 @@ where
         // A mutation refused for want of a leader was not proposed (one the
         // leader forwarded to refuses was not either): submit it again, with the
         // same command id, once this node learns of the next leader.
-        let deadline = switchy_async::time::Instant::now() + crate::consensus_runtime::QUORUM_WAIT;
+        let deadline =
+            bmux_plugin_sdk::rt::time::Instant::now() + crate::consensus_runtime::QUORUM_WAIT;
         loop {
             let node = self.active()?;
             let seen = node.status();
@@ -1436,7 +1440,8 @@ where
         // its term. Neither read was served, so read again once this node
         // learns of the next leader, without weakening the linearizable read;
         // other errors remain immediately visible.
-        let deadline = switchy_async::time::Instant::now() + crate::consensus_runtime::QUORUM_WAIT;
+        let deadline =
+            bmux_plugin_sdk::rt::time::Instant::now() + crate::consensus_runtime::QUORUM_WAIT;
         loop {
             let node = self.active()?;
             let seen = node.status();
@@ -2100,6 +2105,21 @@ mod tests {
     }
 
     impl bmux_plugin::ServiceCaller for SnapshotAuthCaller {
+        // The fake answers the asynchronous route as its synchronous one.
+        fn call_service_async(
+            &self,
+            request: bmux_plugin_sdk::HostServiceOwnedRequest,
+        ) -> bmux_plugin_sdk::definition::PluginFuture<'_, bmux_plugin_sdk::Result<Vec<u8>>>
+        {
+            Box::pin(std::future::ready(self.call_service_raw(
+                &request.capability,
+                request.kind,
+                &request.interface,
+                &request.operation,
+                request.payload,
+            )))
+        }
+
         fn host_connection(&self) -> Option<&bmux_plugin_sdk::HostConnectionInfo> {
             Some(&self.scope.connection)
         }

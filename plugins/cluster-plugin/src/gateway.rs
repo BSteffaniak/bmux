@@ -4143,7 +4143,7 @@ async fn probe_gateway_candidate(
 ) -> GatewayProbeResult {
     let started = Instant::now();
     let probe_timeout_ms = gateway_probe_timeout_ms(definition);
-    let result = tokio::time::timeout(
+    let result = bmux_plugin_sdk::rt::time::timeout(
         Duration::from_millis(probe_timeout_ms),
         run_plugin_command_on_target(
             caller,

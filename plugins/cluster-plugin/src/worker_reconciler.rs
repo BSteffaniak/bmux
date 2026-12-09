@@ -35,7 +35,7 @@ where
                 delay = delay.saturating_mul(2).min(MAX_RECONCILE_BACKOFF);
             }
         }
-        tokio::time::sleep(delay).await;
+        bmux_plugin_sdk::rt::time::sleep(delay).await;
     }
 }
 

@@ -29,7 +29,9 @@ pub trait WorkerPaneRuntime: Send + Sync {
         &self,
         authority: &WorkerAuthority,
         spec: &bmux_cluster_plugin_api::cluster_types::WorkerLaunchSpec,
-    ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError>;
+    ) -> impl std::future::Future<
+        Output = Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError>,
+    > + Send;
 
     /// Adopts an existing local pane without restarting its process.
     ///
@@ -40,7 +42,9 @@ pub trait WorkerPaneRuntime: Send + Sync {
         &self,
         authority: &WorkerAuthority,
         spec: &bmux_cluster_plugin_api::cluster_types::WorkerAdoptionSpec,
-    ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError>;
+    ) -> impl std::future::Future<
+        Output = Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError>,
+    > + Send;
 
     /// Writes input to the exact bound local pane.
     ///
@@ -52,7 +56,7 @@ pub trait WorkerPaneRuntime: Send + Sync {
         session_id: switchy_uuid::Uuid,
         pane_id: switchy_uuid::Uuid,
         data: &[u8],
-    ) -> Result<(), WorkerServiceError>;
+    ) -> impl std::future::Future<Output = Result<(), WorkerServiceError>> + Send;
 
     /// Pushes frames of `targets` (local session, pane) to the connection `client_id`, which
     /// observes them; an empty set stops it.
@@ -65,7 +69,7 @@ pub trait WorkerPaneRuntime: Send + Sync {
         client_id: switchy_uuid::Uuid,
         targets: &[(switchy_uuid::Uuid, switchy_uuid::Uuid)],
         max_history_lines: u32,
-    ) -> Result<(), WorkerServiceError>;
+    ) -> impl std::future::Future<Output = Result<(), WorkerServiceError>> + Send;
 
     /// Applies the viewport size to the exact bound local pane/session.
     ///
@@ -78,7 +82,7 @@ pub trait WorkerPaneRuntime: Send + Sync {
         pane_id: switchy_uuid::Uuid,
         cols: u16,
         rows: u16,
-    ) -> Result<(), WorkerServiceError>;
+    ) -> impl std::future::Future<Output = Result<(), WorkerServiceError>> + Send;
 
     /// Signals the exact bound local pane process.
     ///
@@ -90,7 +94,7 @@ pub trait WorkerPaneRuntime: Send + Sync {
         session_id: switchy_uuid::Uuid,
         pane_id: switchy_uuid::Uuid,
         signal: bmux_cluster_plugin_api::cluster_types::WorkerSignal,
-    ) -> Result<(), WorkerServiceError>;
+    ) -> impl std::future::Future<Output = Result<(), WorkerServiceError>> + Send;
 
     /// Restarts the exact local pane using the supplied launch specification.
     ///
@@ -102,7 +106,9 @@ pub trait WorkerPaneRuntime: Send + Sync {
         session_id: switchy_uuid::Uuid,
         pane_id: switchy_uuid::Uuid,
         spec: &bmux_cluster_plugin_api::cluster_types::WorkerLaunchSpec,
-    ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError>;
+    ) -> impl std::future::Future<
+        Output = Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError>,
+    > + Send;
 
     /// Closes the exact local pane binding.
     ///
@@ -113,10 +119,14 @@ pub trait WorkerPaneRuntime: Send + Sync {
         &self,
         session_id: switchy_uuid::Uuid,
         pane_id: switchy_uuid::Uuid,
-    ) -> Result<(), WorkerServiceError>;
+    ) -> impl std::future::Future<Output = Result<(), WorkerServiceError>> + Send;
 
     /// Reports whether a local runtime binding still exists.
-    fn contains(&self, session_id: switchy_uuid::Uuid, pane_id: switchy_uuid::Uuid) -> bool;
+    fn contains(
+        &self,
+        session_id: switchy_uuid::Uuid,
+        pane_id: switchy_uuid::Uuid,
+    ) -> impl std::future::Future<Output = bool> + Send;
 }
 
 pub struct WorkerRegistry<R, V> {
@@ -170,7 +180,7 @@ where
     /// # Errors
     ///
     /// Returns fencing, conflict, local runtime, or registry lock failures.
-    pub fn launch(
+    pub async fn launch(
         &self,
         command_id: &CommandId,
         authority: WorkerAuthority,
@@ -178,28 +188,48 @@ where
         monotonic_now_ms: u64,
     ) -> Result<WorkerExecution, WorkerServiceError> {
         let fingerprint = fingerprint(&(authority.clone(), spec))?;
-        let mut inner = self.lock()?;
-        if let Some(outcome) = existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
+        // The lease is verified (its issuer read from consensus) without the
+        // registry held; what the registry decides is checked again after.
         {
-            return outcome_execution(outcome);
-        }
-        if let Some(existing) = inner.executions.get(&authority.execution_id.value) {
-            if existing.execution.authority == authority {
-                return Ok(existing.execution.clone());
+            let inner = self.lock()?;
+            if let Some(outcome) =
+                existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
+            {
+                return outcome_execution(outcome);
             }
-            return Err(WorkerServiceError::CommandConflict);
+            if let Some(existing) = inner.executions.get(&authority.execution_id.value) {
+                if existing.execution.authority == authority {
+                    return Ok(existing.execution.clone());
+                }
+                return Err(WorkerServiceError::CommandConflict);
+            }
+            ensure_new_execution(&inner.executions, &authority)?;
         }
-        ensure_new_execution(&inner.executions, &authority)?;
-        let expected = expected_authority(&self.local_node_id, &authority);
-        inner.fence.validate_mutation(
-            &expected,
-            &authority,
-            WorkerOperationClass::Lifecycle,
-            monotonic_now_ms,
-            &self.verifier,
-        )?;
-        drop(inner);
-        let (session_id, pane_id) = self.runtime.launch(&authority, spec)?;
+        let verified = verify_lease(&authority, &self.verifier).await?;
+        {
+            let mut inner = self.lock()?;
+            if let Some(outcome) =
+                existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
+            {
+                return outcome_execution(outcome);
+            }
+            if let Some(existing) = inner.executions.get(&authority.execution_id.value) {
+                if existing.execution.authority == authority {
+                    return Ok(existing.execution.clone());
+                }
+                return Err(WorkerServiceError::CommandConflict);
+            }
+            ensure_new_execution(&inner.executions, &authority)?;
+            let expected = expected_authority(&self.local_node_id, &authority);
+            inner.fence.validate_mutation(
+                &expected,
+                &authority,
+                WorkerOperationClass::Lifecycle,
+                monotonic_now_ms,
+                &verified,
+            )?;
+        }
+        let (session_id, pane_id) = self.runtime.launch(&authority, spec).await?;
         let execution = worker_execution(authority, session_id, pane_id);
         let mut inner = self.lock()?;
         let execution_id = execution.authority.execution_id.value;
@@ -230,7 +260,7 @@ where
     /// # Errors
     ///
     /// Returns fencing, conflict, missing-runtime, or registry lock failures.
-    pub fn adopt(
+    pub async fn adopt(
         &self,
         command_id: &CommandId,
         authority: WorkerAuthority,
@@ -238,22 +268,36 @@ where
         monotonic_now_ms: u64,
     ) -> Result<WorkerExecution, WorkerServiceError> {
         let fingerprint = fingerprint(&(authority.clone(), spec))?;
-        let mut inner = self.lock()?;
-        if let Some(outcome) = existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
+        // The lease is verified (its issuer read from consensus) without the
+        // registry held; what the registry decides is checked again after.
         {
-            return outcome_execution(outcome);
+            let inner = self.lock()?;
+            if let Some(outcome) =
+                existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
+            {
+                return outcome_execution(outcome);
+            }
+            ensure_new_execution(&inner.executions, &authority)?;
         }
-        ensure_new_execution(&inner.executions, &authority)?;
-        let expected = expected_authority(&self.local_node_id, &authority);
-        inner.fence.validate_mutation(
-            &expected,
-            &authority,
-            WorkerOperationClass::Lifecycle,
-            monotonic_now_ms,
-            &self.verifier,
-        )?;
-        drop(inner);
-        let (session_id, pane_id) = self.runtime.adopt(&authority, spec)?;
+        let verified = verify_lease(&authority, &self.verifier).await?;
+        {
+            let mut inner = self.lock()?;
+            if let Some(outcome) =
+                existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
+            {
+                return outcome_execution(outcome);
+            }
+            ensure_new_execution(&inner.executions, &authority)?;
+            let expected = expected_authority(&self.local_node_id, &authority);
+            inner.fence.validate_mutation(
+                &expected,
+                &authority,
+                WorkerOperationClass::Lifecycle,
+                monotonic_now_ms,
+                &verified,
+            )?;
+        }
+        let (session_id, pane_id) = self.runtime.adopt(&authority, spec).await?;
         let execution = worker_execution(authority, session_id, pane_id);
         let execution_id = execution.authority.execution_id.value;
         let mut inner = self.lock()?;
@@ -278,7 +322,7 @@ where
     /// # Errors
     ///
     /// Returns fencing, conflict, local runtime, or registry lock failures.
-    pub fn input(
+    pub async fn input(
         &self,
         command_id: &CommandId,
         authority: &WorkerAuthority,
@@ -303,6 +347,7 @@ where
                     .input(execution.local_session_id, execution.local_pane_id, data)
             },
         )
+        .await
     }
 
     /// Applies one generation-fenced resize mutation.
@@ -310,7 +355,7 @@ where
     /// # Errors
     ///
     /// Returns fencing, conflict, local runtime, or registry lock failures.
-    pub fn resize(
+    pub async fn resize(
         &self,
         command_id: &CommandId,
         authority: &WorkerAuthority,
@@ -333,6 +378,7 @@ where
                 )
             },
         )
+        .await
     }
 
     /// Applies one generation-fenced signal mutation.
@@ -340,7 +386,7 @@ where
     /// # Errors
     ///
     /// Returns fencing, conflict, local runtime, or registry lock failures.
-    pub fn signal(
+    pub async fn signal(
         &self,
         command_id: &CommandId,
         authority: &WorkerAuthority,
@@ -358,6 +404,7 @@ where
                     .signal(execution.local_session_id, execution.local_pane_id, signal)
             },
         )
+        .await
     }
 
     /// Launches a committed replacement as a distinct execution identity and
@@ -366,7 +413,7 @@ where
     /// # Errors
     ///
     /// Returns fencing, conflict, local runtime, or registry lock failures.
-    pub fn restart(
+    pub async fn restart(
         &self,
         command_id: &CommandId,
         authority: WorkerAuthority,
@@ -374,6 +421,7 @@ where
         monotonic_now_ms: u64,
     ) -> Result<WorkerExecution, WorkerServiceError> {
         self.launch(command_id, authority, spec, monotonic_now_ms)
+            .await
     }
 
     /// Applies one generation-fenced close and keeps a closed execution record
@@ -382,23 +430,25 @@ where
     /// # Errors
     ///
     /// Returns fencing, conflict, local runtime, or registry lock failures.
-    pub fn close(
+    pub async fn close(
         &self,
         command_id: &CommandId,
         authority: &WorkerAuthority,
         monotonic_now_ms: u64,
     ) -> Result<bmux_cluster_plugin_api::cluster_types::WorkerMutationAck, WorkerServiceError> {
-        let ack = self.mutate(
-            command_id,
-            authority,
-            WorkerOperationClass::Lifecycle,
-            authority,
-            monotonic_now_ms,
-            |execution| {
-                self.runtime
-                    .close(execution.local_session_id, execution.local_pane_id)
-            },
-        )?;
+        let ack = self
+            .mutate(
+                command_id,
+                authority,
+                WorkerOperationClass::Lifecycle,
+                authority,
+                monotonic_now_ms,
+                |execution| {
+                    self.runtime
+                        .close(execution.local_session_id, execution.local_pane_id)
+                },
+            )
+            .await?;
         let mut inner = self.lock()?;
         if let Some(entry) = inner.executions.get_mut(&authority.execution_id.value) {
             entry.execution.state = WorkerExecutionState::Closed;
@@ -449,7 +499,7 @@ where
     ///
     /// Returns missing execution, stale generation, invalid lease, local runtime, or lock
     /// failures; nothing is observed then.
-    pub fn observe(
+    pub async fn observe(
         &self,
         client_id: switchy_uuid::Uuid,
         authorities: &[WorkerAuthority],
@@ -458,32 +508,39 @@ where
     ) -> Result<Vec<bmux_cluster_plugin_api::cluster_types::ObservedExecution>, WorkerServiceError>
     {
         let mut observed = Vec::with_capacity(authorities.len());
-        let inner = self.lock()?;
+        let mut leases = Vec::with_capacity(authorities.len());
         for authority in authorities {
-            let entry = execution_entry(
-                &inner.executions,
-                &authority.execution_id,
-                authority.generation,
-            )?;
-            let expected = expected_authority(&self.local_node_id, &entry.execution.authority);
-            inner
-                .fence
-                .validate_observation(&expected, authority, now_unix_ms, &self.verifier)?;
-            observed.push(bmux_cluster_plugin_api::cluster_types::ObservedExecution {
-                execution_id: authority.execution_id.clone(),
-                generation: authority.generation,
-                session_id: entry.execution.local_session_id,
-                pane_id: entry.execution.local_pane_id,
-            });
+            leases.push(verify_lease(authority, &self.verifier).await?);
+        }
+        {
+            let inner = self.lock()?;
+            for (authority, verified) in authorities.iter().zip(&leases) {
+                let entry = execution_entry(
+                    &inner.executions,
+                    &authority.execution_id,
+                    authority.generation,
+                )?;
+                let expected = expected_authority(&self.local_node_id, &entry.execution.authority);
+                inner
+                    .fence
+                    .validate_observation(&expected, authority, now_unix_ms, verified)?;
+                observed.push(bmux_cluster_plugin_api::cluster_types::ObservedExecution {
+                    execution_id: authority.execution_id.clone(),
+                    generation: authority.generation,
+                    session_id: entry.execution.local_session_id,
+                    pane_id: entry.execution.local_pane_id,
+                });
+            }
+            drop(inner);
         }
         // The local runtime is called without the registry held.
-        drop(inner);
         let targets: Vec<(switchy_uuid::Uuid, switchy_uuid::Uuid)> = observed
             .iter()
             .map(|execution| (execution.session_id, execution.pane_id))
             .collect();
         self.runtime
-            .observe(client_id, &targets, max_history_lines)?;
+            .observe(client_id, &targets, max_history_lines)
+            .await?;
         Ok(observed)
     }
 
@@ -494,12 +551,13 @@ where
     /// # Errors
     ///
     /// Returns invalid authoritative inventory or registry lock failures.
-    pub fn reconcile(
+    pub async fn reconcile(
         &self,
         authoritative: Vec<WorkerExecution>,
     ) -> Result<WorkerRegistryStats, WorkerServiceError> {
         let mut seen = BTreeSet::new();
-        let mut inner = self.lock()?;
+        let mut checked = Vec::with_capacity(authoritative.len());
+        // The local runtime is asked without the registry held.
         for execution in authoritative {
             if execution.authority.audience_node_id != self.local_node_id
                 || !seen.insert(execution.authority.execution_id.value)
@@ -508,7 +566,12 @@ where
             }
             let exists = self
                 .runtime
-                .contains(execution.local_session_id, execution.local_pane_id);
+                .contains(execution.local_session_id, execution.local_pane_id)
+                .await;
+            checked.push((execution, exists));
+        }
+        let mut inner = self.lock()?;
+        for (execution, exists) in checked {
             let mut execution = execution;
             execution.state = if exists {
                 WorkerExecutionState::Ready
@@ -535,53 +598,78 @@ where
         Ok(registry_stats(&inner.executions))
     }
 
-    fn mutate<T: serde::Serialize>(
+    async fn mutate<T, F>(
         &self,
         command_id: &CommandId,
         authority: &WorkerAuthority,
         class: WorkerOperationClass,
         request: &T,
         monotonic_now_ms: u64,
-        effect: impl FnOnce(&WorkerExecution) -> Result<(), WorkerServiceError>,
-    ) -> Result<bmux_cluster_plugin_api::cluster_types::WorkerMutationAck, WorkerServiceError> {
+        effect: impl FnOnce(WorkerExecution) -> F + Send,
+    ) -> Result<bmux_cluster_plugin_api::cluster_types::WorkerMutationAck, WorkerServiceError>
+    where
+        T: serde::Serialize + Sync,
+        F: std::future::Future<Output = Result<(), WorkerServiceError>> + Send,
+    {
         let fingerprint = fingerprint(request)?;
-        let mut inner = self.lock()?;
-        if let Some(outcome) = existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
+        // The lease is verified (its issuer read from consensus) without the
+        // registry held; what the registry decides is checked again after.
         {
-            return outcome_mutation(outcome);
+            let inner = self.lock()?;
+            if let Some(outcome) =
+                existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
+            {
+                return outcome_mutation(outcome);
+            }
+            // A retry that arrives while the first attempt is still being applied waits for its
+            // outcome rather than applying the command a second time.
+            if inner.applying.contains(&command_id.value) {
+                return Err(WorkerServiceError::Unavailable {
+                    reason: "the command is still being applied".to_string(),
+                });
+            }
         }
-        // A retry that arrives while the first attempt is still being applied waits for its
-        // outcome rather than applying the command a second time.
-        if inner.applying.contains(&command_id.value) {
-            return Err(WorkerServiceError::Unavailable {
-                reason: "the command is still being applied".to_string(),
-            });
-        }
-        let expected = {
-            let entry = execution_entry(
+        let verified = verify_lease(authority, &self.verifier).await?;
+        let execution = {
+            let mut inner = self.lock()?;
+            if let Some(outcome) =
+                existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
+            {
+                return outcome_mutation(outcome);
+            }
+            // A retry that arrives while the first attempt is still being applied waits for its
+            // outcome rather than applying the command a second time.
+            if inner.applying.contains(&command_id.value) {
+                return Err(WorkerServiceError::Unavailable {
+                    reason: "the command is still being applied".to_string(),
+                });
+            }
+            let expected = {
+                let entry = execution_entry(
+                    &inner.executions,
+                    &authority.execution_id,
+                    authority.generation,
+                )?;
+                expected_authority(&self.local_node_id, &entry.execution.authority)
+            };
+            inner.fence.validate_mutation(
+                &expected,
+                authority,
+                class,
+                monotonic_now_ms,
+                &verified,
+            )?;
+            let execution = execution_entry(
                 &inner.executions,
                 &authority.execution_id,
                 authority.generation,
-            )?;
-            expected_authority(&self.local_node_id, &entry.execution.authority)
+            )?
+            .execution
+            .clone();
+            inner.applying.insert(command_id.value);
+            execution
         };
-        inner.fence.validate_mutation(
-            &expected,
-            authority,
-            class,
-            monotonic_now_ms,
-            &self.verifier,
-        )?;
-        let execution = execution_entry(
-            &inner.executions,
-            &authority.execution_id,
-            authority.generation,
-        )?
-        .execution
-        .clone();
-        inner.applying.insert(command_id.value);
-        drop(inner);
-        let applied = effect(&execution);
+        let applied = effect(execution).await;
         let mut inner = self.lock()?;
         inner.applying.remove(&command_id.value);
         applied?;
@@ -765,19 +853,18 @@ impl<C> WorkerLeaseVerifier for NodeSignatureLeaseVerifier<C>
 where
     C: crate::ClusterRuntimeOps + bmux_plugin::ServiceCaller + Send + Sync + 'static,
 {
-    fn verify(&self, authority: &WorkerAuthority, payload: &[u8]) -> Result<(), String> {
+    async fn verify(&self, authority: &WorkerAuthority, payload: &[u8]) -> Result<(), String> {
         let control = crate::consensus_network::ControlServiceHandle::new(
             self.caller.clone(),
             self.local_node_id,
             self.nodes.clone(),
         );
-        let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
-            format!("worker lease verification requires the host runtime: {error}")
-        })?;
-        let members = tokio::task::block_in_place(|| {
-            runtime.block_on(control.read_linearizable_or_forward())
-        })
-        .map_err(|error| format!("authoritative worker lease membership read failed: {error:?}"))?;
+        let members = control
+            .read_linearizable_or_forward()
+            .await
+            .map_err(|error| {
+                format!("authoritative worker lease membership read failed: {error:?}")
+            })?;
         let issuer = members
             .members
             .iter()
@@ -835,10 +922,11 @@ where
     /// # Errors
     ///
     /// Returns corrupt-state, storage, authority, or registry failures.
-    pub fn restore_and_reconcile(&self) -> Result<WorkerRegistryStats, String> {
+    pub async fn restore_and_reconcile(&self) -> Result<WorkerRegistryStats, String> {
         let executions = self.load()?;
         self.registry
             .reconcile(executions)
+            .await
             .map_err(|error| format!("worker registry reconciliation failed: {error:?}"))
     }
 
@@ -977,6 +1065,7 @@ where
             self.persist_after(
                 self.registry
                     .launch(&command_id, authority, &spec, self.monotonic_now_ms())
+                    .await
                     .map(launch_result),
             )
         })
@@ -998,6 +1087,7 @@ where
             self.persist_after(
                 self.registry
                     .adopt(&command_id, authority, &spec, self.monotonic_now_ms())
+                    .await
                     .map(launch_result),
             )
         })
@@ -1022,6 +1112,7 @@ where
         Box::pin(async move {
             self.registry
                 .input(&command_id, &authority, &data, self.monotonic_now_ms())
+                .await
         })
     }
 
@@ -1045,6 +1136,7 @@ where
         Box::pin(async move {
             self.registry
                 .resize(&command_id, &authority, cols, rows, self.monotonic_now_ms())
+                .await
         })
     }
 
@@ -1067,6 +1159,7 @@ where
         Box::pin(async move {
             self.registry
                 .signal(&command_id, &authority, signal, self.monotonic_now_ms())
+                .await
         })
     }
 
@@ -1085,6 +1178,7 @@ where
         Box::pin(async move {
             self.registry
                 .restart(&command_id, authority, &spec, self.monotonic_now_ms())
+                .await
                 .map(launch_result)
         })
     }
@@ -1107,6 +1201,7 @@ where
         Box::pin(async move {
             self.registry
                 .close(&command_id, &authority, self.monotonic_now_ms())
+                .await
         })
     }
 
@@ -1120,7 +1215,7 @@ where
                 + 'a,
         >,
     > {
-        Box::pin(async move { self.persist_after(self.registry.reconcile(executions)) })
+        Box::pin(async move { self.persist_after(self.registry.reconcile(executions).await) })
     }
 }
 
@@ -1162,7 +1257,56 @@ pub trait WorkerLeaseVerifier: Send + Sync {
     /// # Errors
     ///
     /// Returns a reason when the signature or signer is invalid.
-    fn verify(&self, authority: &WorkerAuthority, signed_payload: &[u8]) -> Result<(), String>;
+    fn verify(
+        &self,
+        authority: &WorkerAuthority,
+        signed_payload: &[u8],
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
+}
+
+/// Proof that a lease's duration is admissible and its signature verified
+/// ([`verify_lease`]): checked before the registry is locked, since the
+/// issuer's membership is read from consensus.
+pub struct VerifiedLease(());
+
+impl VerifiedLease {
+    /// A lease whose signature the test accepts.
+    #[cfg(test)]
+    pub(crate) const fn assumed() -> Self {
+        Self(())
+    }
+}
+
+/// Check a lease's duration and its issuer's signature.
+///
+/// # Errors
+///
+/// Returns a generated worker service error for an inadmissible duration or
+/// an invalid signature or signer.
+pub async fn verify_lease(
+    authority: &WorkerAuthority,
+    verifier: &impl WorkerLeaseVerifier,
+) -> Result<VerifiedLease, WorkerServiceError> {
+    validate_lease_duration(authority)?;
+    let signed = canonical_unsigned_authority(authority)?;
+    verifier
+        .verify(authority, &signed)
+        .await
+        .map_err(|reason| WorkerServiceError::InvalidRequest {
+            reason: format!("lease signature is invalid: {reason}"),
+        })?;
+    Ok(VerifiedLease(()))
+}
+
+fn validate_lease_duration(authority: &WorkerAuthority) -> Result<(), WorkerServiceError> {
+    if authority.lease_duration_ms == 0
+        || authority.lease_duration_ms > MAX_CONTROL_LEASE_DURATION_MS
+    {
+        return Err(WorkerServiceError::InvalidRequest {
+            reason: format!("lease duration must be within 1..={MAX_CONTROL_LEASE_DURATION_MS} ms"),
+        });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1207,24 +1351,10 @@ impl WorkerFenceState {
         authority: &WorkerAuthority,
         required_class: WorkerOperationClass,
         monotonic_now_ms: u64,
-        verifier: &impl WorkerLeaseVerifier,
+        _verified: &VerifiedLease,
     ) -> Result<(), WorkerServiceError> {
         validate_scope(expected, authority, required_class)?;
-        if authority.lease_duration_ms == 0
-            || authority.lease_duration_ms > MAX_CONTROL_LEASE_DURATION_MS
-        {
-            return Err(WorkerServiceError::InvalidRequest {
-                reason: format!(
-                    "lease duration must be within 1..={MAX_CONTROL_LEASE_DURATION_MS} ms"
-                ),
-            });
-        }
-        let signed = canonical_unsigned_authority(authority)?;
-        verifier.verify(authority, &signed).map_err(|reason| {
-            WorkerServiceError::InvalidRequest {
-                reason: format!("lease signature is invalid: {reason}"),
-            }
-        })?;
+        validate_lease_duration(authority)?;
 
         if let Some(previous) = self.accepted.get(&authority.execution_id.value) {
             if authority.control_term < previous.term {
@@ -1284,18 +1414,10 @@ impl WorkerFenceState {
         expected: &WorkerExecutionAuthority,
         authority: &WorkerAuthority,
         now_unix_ms: u64,
-        verifier: &impl WorkerLeaseVerifier,
+        _verified: &VerifiedLease,
     ) -> Result<(), WorkerServiceError> {
         validate_scope(expected, authority, WorkerOperationClass::Observe)?;
-        if authority.lease_duration_ms == 0
-            || authority.lease_duration_ms > MAX_CONTROL_LEASE_DURATION_MS
-        {
-            return Err(WorkerServiceError::InvalidRequest {
-                reason: format!(
-                    "lease duration must be within 1..={MAX_CONTROL_LEASE_DURATION_MS} ms"
-                ),
-            });
-        }
+        validate_lease_duration(authority)?;
         let expires = authority
             .lease_issued_at_unix_ms
             .saturating_add(authority.lease_duration_ms)
@@ -1303,12 +1425,6 @@ impl WorkerFenceState {
         if now_unix_ms >= expires {
             return Err(WorkerServiceError::LeaseExpired);
         }
-        let signed = canonical_unsigned_authority(authority)?;
-        verifier.verify(authority, &signed).map_err(|reason| {
-            WorkerServiceError::InvalidRequest {
-                reason: format!("lease signature is invalid: {reason}"),
-            }
-        })?;
         if let Some(previous) = self.accepted.get(&authority.execution_id.value)
             && authority.control_term < previous.term
         {
@@ -1329,13 +1445,26 @@ pub trait ExecutionObserver: Send + Sync {
     /// # Errors
     ///
     /// Returns lease, execution, or local runtime failures.
-    fn observe(
-        &self,
+    fn observe<'a>(
+        &'a self,
         client_id: switchy_uuid::Uuid,
-        authorities: &[WorkerAuthority],
+        authorities: &'a [WorkerAuthority],
         max_history_lines: u32,
-    ) -> Result<Vec<bmux_cluster_plugin_api::cluster_types::ObservedExecution>, WorkerServiceError>;
+    ) -> ObservedFuture<'a>;
 }
+
+/// What [`ExecutionObserver::observe`] resolves to.
+pub type ObservedFuture<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    Vec<bmux_cluster_plugin_api::cluster_types::ObservedExecution>,
+                    WorkerServiceError,
+                >,
+            > + Send
+            + 'a,
+    >,
+>;
 
 impl<R, V, C> ExecutionObserver for WorkerServiceHandle<R, V, C>
 where
@@ -1343,19 +1472,18 @@ where
     V: WorkerLeaseVerifier,
     C: Send + Sync,
 {
-    fn observe(
-        &self,
+    fn observe<'a>(
+        &'a self,
         client_id: switchy_uuid::Uuid,
-        authorities: &[WorkerAuthority],
+        authorities: &'a [WorkerAuthority],
         max_history_lines: u32,
-    ) -> Result<Vec<bmux_cluster_plugin_api::cluster_types::ObservedExecution>, WorkerServiceError>
-    {
-        self.registry.observe(
+    ) -> ObservedFuture<'a> {
+        Box::pin(self.registry.observe(
             client_id,
             authorities,
             max_history_lines,
             crate::now_unix_ms(),
-        )
+        ))
     }
 }
 
@@ -1466,8 +1594,10 @@ mod tests {
         }
     }
 
+    // A fake answers at once; the trait is async by signature.
+    #[allow(clippy::unused_async_trait_impl)]
     impl WorkerPaneRuntime for FakePaneRuntime {
-        fn launch(
+        async fn launch(
             &self,
             _authority: &WorkerAuthority,
             _spec: &WorkerLaunchSpec,
@@ -1476,7 +1606,7 @@ mod tests {
             Ok(self.binding())
         }
 
-        fn adopt(
+        async fn adopt(
             &self,
             _authority: &WorkerAuthority,
             spec: &WorkerAdoptionSpec,
@@ -1492,7 +1622,7 @@ mod tests {
             }
         }
 
-        fn input(
+        async fn input(
             &self,
             _session_id: switchy_uuid::Uuid,
             _pane_id: switchy_uuid::Uuid,
@@ -1502,7 +1632,7 @@ mod tests {
             Ok(())
         }
 
-        fn observe(
+        async fn observe(
             &self,
             _client_id: switchy_uuid::Uuid,
             _targets: &[(switchy_uuid::Uuid, switchy_uuid::Uuid)],
@@ -1511,7 +1641,7 @@ mod tests {
             Ok(())
         }
 
-        fn resize(
+        async fn resize(
             &self,
             _session_id: switchy_uuid::Uuid,
             _pane_id: switchy_uuid::Uuid,
@@ -1522,7 +1652,7 @@ mod tests {
             Ok(())
         }
 
-        fn signal(
+        async fn signal(
             &self,
             _session_id: switchy_uuid::Uuid,
             _pane_id: switchy_uuid::Uuid,
@@ -1532,7 +1662,7 @@ mod tests {
             Ok(())
         }
 
-        fn restart(
+        async fn restart(
             &self,
             _session_id: switchy_uuid::Uuid,
             _pane_id: switchy_uuid::Uuid,
@@ -1542,7 +1672,7 @@ mod tests {
             Ok(self.binding())
         }
 
-        fn close(
+        async fn close(
             &self,
             session_id: switchy_uuid::Uuid,
             pane_id: switchy_uuid::Uuid,
@@ -1552,7 +1682,11 @@ mod tests {
             Ok(())
         }
 
-        fn contains(&self, session_id: switchy_uuid::Uuid, pane_id: switchy_uuid::Uuid) -> bool {
+        async fn contains(
+            &self,
+            session_id: switchy_uuid::Uuid,
+            pane_id: switchy_uuid::Uuid,
+        ) -> bool {
             self.existing
                 .lock()
                 .unwrap()
@@ -1562,8 +1696,11 @@ mod tests {
 
     struct AcceptSignature;
 
+    // A fake answers at once; the trait is async by signature.
+
+    #[allow(clippy::unused_async_trait_impl)]
     impl WorkerLeaseVerifier for AcceptSignature {
-        fn verify(&self, _authority: &WorkerAuthority, signed: &[u8]) -> Result<(), String> {
+        async fn verify(&self, _authority: &WorkerAuthority, signed: &[u8]) -> Result<(), String> {
             if signed.is_empty() {
                 Err("empty signed payload".to_string())
             } else {
@@ -1628,7 +1765,7 @@ mod tests {
                     &candidate,
                     WorkerOperationClass::Interactive,
                     10,
-                    &AcceptSignature,
+                    &VerifiedLease::assumed(),
                 )
                 .unwrap_err();
             assert!(matches!(
@@ -1648,7 +1785,7 @@ mod tests {
                 &authority(2, 3),
                 WorkerOperationClass::Interactive,
                 100,
-                &AcceptSignature,
+                &VerifiedLease::assumed(),
             )
             .unwrap();
         assert!(matches!(
@@ -1657,7 +1794,7 @@ mod tests {
                 &authority(1, 4),
                 WorkerOperationClass::Interactive,
                 101,
-                &AcceptSignature,
+                &VerifiedLease::assumed(),
             ),
             Err(WorkerServiceError::StaleTerm { .. })
         ));
@@ -1667,7 +1804,7 @@ mod tests {
                 &authority(2, 2),
                 WorkerOperationClass::Interactive,
                 101,
-                &AcceptSignature,
+                &VerifiedLease::assumed(),
             ),
             Err(WorkerServiceError::StaleTerm { .. })
         ));
@@ -1679,7 +1816,7 @@ mod tests {
                 &conflicting,
                 WorkerOperationClass::Interactive,
                 101,
-                &AcceptSignature,
+                &VerifiedLease::assumed(),
             ),
             Err(WorkerServiceError::AuthorityMismatch)
         );
@@ -1689,7 +1826,7 @@ mod tests {
                 &authority(2, 3),
                 WorkerOperationClass::Interactive,
                 5_100,
-                &AcceptSignature,
+                &VerifiedLease::assumed(),
             ),
             Err(WorkerServiceError::LeaseExpired)
         );
@@ -1706,7 +1843,7 @@ mod tests {
                     &lease,
                     WorkerOperationClass::Interactive,
                     10,
-                    &AcceptSignature,
+                    &VerifiedLease::assumed(),
                 )
                 .unwrap();
         }
@@ -1717,13 +1854,13 @@ mod tests {
                 &authority(1, 1),
                 WorkerOperationClass::Interactive,
                 20,
-                &AcceptSignature,
+                &VerifiedLease::assumed(),
             )
             .unwrap();
     }
 
-    #[test]
-    fn registry_launch_is_idempotent_across_command_and_recovery_retries() {
+    #[switchy_async::test]
+    async fn registry_launch_is_idempotent_across_command_and_recovery_retries() {
         let registry =
             WorkerRegistry::new("node:local", FakePaneRuntime::default(), AcceptSignature);
         let mut authority = authority(1, 1);
@@ -1741,9 +1878,11 @@ mod tests {
         };
         let first = registry
             .launch(&command_id, authority.clone(), &spec, 10)
+            .await
             .unwrap();
         let replay = registry
             .launch(&command_id, authority.clone(), &spec, 11)
+            .await
             .unwrap();
         assert_eq!(first, replay);
         let recovered = registry
@@ -1755,6 +1894,7 @@ mod tests {
                 &spec,
                 12,
             )
+            .await
             .unwrap();
         assert_eq!(first, recovered);
         assert_eq!(
@@ -1771,8 +1911,8 @@ mod tests {
     /// The attach client retries an input whose reply it lost with the same command id; the
     /// ingress issues each attempt a fresh lease. The worker applies it once and answers the
     /// retry with the first outcome; the same id with other input is still a conflict.
-    #[test]
-    fn registry_input_retried_under_a_fresh_lease_is_applied_once() {
+    #[switchy_async::test]
+    async fn registry_input_retried_under_a_fresh_lease_is_applied_once() {
         let registry =
             WorkerRegistry::new("node:local", FakePaneRuntime::default(), AcceptSignature);
         let mut lifecycle = authority(1, 1);
@@ -1793,6 +1933,7 @@ mod tests {
                 },
                 10,
             )
+            .await
             .unwrap();
         let mut first = execution.authority;
         first.operation_class = WorkerOperationClass::Interactive;
@@ -1802,23 +1943,31 @@ mod tests {
         let command = CommandId {
             value: switchy_uuid::Uuid::from_u128(53),
         };
-        let applied = registry.input(&command, &first, b"typed\r", 11).unwrap();
+        let applied = registry
+            .input(&command, &first, b"typed\r", 11)
+            .await
+            .unwrap();
         let mut retry = first;
         retry.lease_sequence = 3;
         retry.lease_id = switchy_uuid::Uuid::from_u128(54);
         retry.lease_issued_at_unix_ms = 21;
         assert_eq!(
-            registry.input(&command, &retry, b"typed\r", 12).unwrap(),
+            registry
+                .input(&command, &retry, b"typed\r", 12)
+                .await
+                .unwrap(),
             applied
         );
         assert!(matches!(
-            registry.input(&command, &retry, b"other", 13),
+            registry.input(&command, &retry, b"other", 13).await,
             Err(WorkerServiceError::CommandConflict)
         ));
         let mut other_principal = retry;
         other_principal.principal_id = "principal:other".to_string();
         assert!(matches!(
-            registry.input(&command, &other_principal, b"typed\r", 14),
+            registry
+                .input(&command, &other_principal, b"typed\r", 14)
+                .await,
             Err(WorkerServiceError::CommandConflict)
         ));
         assert_eq!(
@@ -1827,8 +1976,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn registry_fences_mutations_before_calling_local_runtime() {
+    #[switchy_async::test]
+    async fn registry_fences_mutations_before_calling_local_runtime() {
         let registry =
             WorkerRegistry::new("node:local", FakePaneRuntime::default(), AcceptSignature);
         let mut lifecycle = authority(1, 1);
@@ -1849,6 +1998,7 @@ mod tests {
                 },
                 10,
             )
+            .await
             .unwrap();
         let mut interactive = execution.authority;
         interactive.operation_class = WorkerOperationClass::Interactive;
@@ -1863,18 +2013,21 @@ mod tests {
                 b"hello",
                 11,
             )
+            .await
             .unwrap();
         let mut stale = interactive;
         stale.generation -= 1;
         assert!(matches!(
-            registry.input(
-                &CommandId {
-                    value: switchy_uuid::Uuid::from_u128(54),
-                },
-                &stale,
-                b"bad",
-                12,
-            ),
+            registry
+                .input(
+                    &CommandId {
+                        value: switchy_uuid::Uuid::from_u128(54),
+                    },
+                    &stale,
+                    b"bad",
+                    12,
+                )
+                .await,
             Err(WorkerServiceError::StaleGeneration { .. })
         ));
         assert_eq!(
@@ -1883,8 +2036,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn registry_observation_and_reconciliation_classify_current_missing_and_orphaned() {
+    #[switchy_async::test]
+    async fn registry_observation_and_reconciliation_classify_current_missing_and_orphaned() {
         fn lifecycle_like(authority: &WorkerAuthority) -> WorkerAuthority {
             let mut other = authority.clone();
             other.operation_class = WorkerOperationClass::Lifecycle;
@@ -1910,6 +2063,7 @@ mod tests {
                 },
                 10,
             )
+            .await
             .unwrap();
         // An observe lease names the execution's local pane; another class, or a lease issued too
         // long ago, observes nothing.
@@ -1918,25 +2072,28 @@ mod tests {
         let client = switchy_uuid::Uuid::from_u128(77);
         let observed = registry
             .observe(client, std::slice::from_ref(&observe), 0, 100)
+            .await
             .unwrap();
         assert_eq!(observed.len(), 1);
         assert_eq!(observed[0].session_id, execution.local_session_id);
         assert_eq!(observed[0].pane_id, execution.local_pane_id);
         assert!(matches!(
-            registry.observe(
-                client,
-                std::slice::from_ref(&lifecycle_like(&observe)),
-                0,
-                100
-            ),
+            registry
+                .observe(
+                    client,
+                    std::slice::from_ref(&lifecycle_like(&observe)),
+                    0,
+                    100
+                )
+                .await,
             Err(WorkerServiceError::AuthorityMismatch)
         ));
         assert!(matches!(
-            registry.observe(client, &[observe], 0, 1_000_000),
+            registry.observe(client, &[observe], 0, 1_000_000).await,
             Err(WorkerServiceError::LeaseExpired)
         ));
 
-        registry.reconcile(vec![execution.clone()]).unwrap();
+        registry.reconcile(vec![execution.clone()]).await.unwrap();
         let WorkerQueryResult::Found { execution: current } =
             registry.get(&execution.authority.execution_id).unwrap()
         else {
@@ -1951,7 +2108,7 @@ mod tests {
             .lock()
             .unwrap()
             .remove(&(execution.local_session_id, execution.local_pane_id));
-        registry.reconcile(vec![execution.clone()]).unwrap();
+        registry.reconcile(vec![execution.clone()]).await.unwrap();
         let WorkerQueryResult::Found { execution: missing } =
             registry.get(&execution.authority.execution_id).unwrap()
         else {
@@ -1959,7 +2116,14 @@ mod tests {
         };
         assert_eq!(missing.state, WorkerExecutionState::Unavailable);
         assert_eq!(missing.authority, execution.authority);
-        assert_eq!(registry.reconcile(Vec::new()).unwrap().execution_count, 1);
+        assert_eq!(
+            registry
+                .reconcile(Vec::new())
+                .await
+                .unwrap()
+                .execution_count,
+            1
+        );
         let WorkerQueryResult::Found { execution: orphan } =
             registry.get(&execution.authority.execution_id).unwrap()
         else {
@@ -1968,19 +2132,21 @@ mod tests {
         assert_eq!(orphan.state, WorkerExecutionState::Quarantined);
     }
 
-    #[test]
+    #[switchy_async::test]
     #[allow(clippy::too_many_lines)]
-    fn durable_worker_registry_restores_and_reconciles_after_restart() {
+    async fn durable_worker_registry_restores_and_reconciles_after_restart() {
         #[derive(Default)]
         struct MemoryStorage {
             value: Mutex<Option<Vec<u8>>>,
         }
 
+        // A fake answers at once; the trait is async by signature.
+        #[allow(clippy::unused_async_trait_impl)]
         impl crate::ClusterRuntimeOps for MemoryStorage {
-            fn saved_hosts(&self) -> Result<std::collections::BTreeSet<String>, String> {
+            async fn saved_hosts(&self) -> Result<std::collections::BTreeSet<String>, String> {
                 Err("unused".to_string())
             }
-            fn probe_member(&self, _: crate::HealthProbe, _: &str) -> Result<(), String> {
+            async fn probe_member(&self, _: crate::HealthProbe, _: &str) -> Result<(), String> {
                 Err("unused".to_string())
             }
             fn storage_get(
@@ -2025,6 +2191,7 @@ mod tests {
                 },
                 1,
             )
+            .await
             .unwrap();
         let durable = DurableWorkerRegistry::new(registry, storage.clone());
         durable.persist().unwrap();
@@ -2032,7 +2199,7 @@ mod tests {
         let restored =
             std::sync::Arc::new(WorkerRegistry::new("node:local", runtime, AcceptSignature));
         let durable = DurableWorkerRegistry::new(restored.clone(), storage);
-        let stats = durable.restore_and_reconcile().unwrap();
+        let stats = durable.restore_and_reconcile().await.unwrap();
         assert_eq!(stats.execution_count, 1);
         let WorkerQueryResult::Found {
             execution: recovered,

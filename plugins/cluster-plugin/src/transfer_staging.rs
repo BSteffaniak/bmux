@@ -2,15 +2,15 @@
 //! Callers serialize authenticated current-term admission before each operation.
 //!
 //! All I/O goes through `switchy_fs::sync` capability handles and time through
-//! `switchy_async::time`, so staging runs unchanged on the native backend and
+//! plug-rt (`bmux_plugin_sdk::rt::time`), so staging runs unchanged on the native backend and
 //! under deterministic simulation.
 
+use bmux_plugin_sdk::rt::time::Instant;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use switchy_async::time::Instant;
 use switchy_digest::Sha256;
 use switchy_fs::sync::{Dir, File, FileKind, Metadata, OpenOptions};
 use switchy_uuid::Uuid;

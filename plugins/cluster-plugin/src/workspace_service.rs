@@ -489,7 +489,7 @@ where
                 _ => {}
             }
         }
-        match switchy_async::time::timeout(
+        match bmux_plugin_sdk::rt::time::timeout(
             crate::consensus_runtime::QUORUM_WAIT,
             revisions.changed(),
         )

@@ -11,13 +11,13 @@ use crate::consensus_engine::{
     Effect, Engine, Input, Message, NodeId, Rejection, StopReason, TimerKind, Write,
 };
 use crate::consensus_model::{LogIdentity, LogIndex, Membership, StoredMembership, Term};
+use bmux_plugin_sdk::rt::time::Instant;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use switchy_async::time::Instant;
 use tokio::sync::{mpsc, oneshot, watch};
 
 #[cfg(test)]
@@ -203,7 +203,7 @@ enum Completion<V> {
 pub struct Driver<V> {
     commands: mpsc::Sender<Command<V>>,
     status: watch::Receiver<Status>,
-    task: Option<switchy_async::task::JoinHandle<()>>,
+    task: Option<bmux_plugin_sdk::rt::JoinHandle<()>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,7 +237,7 @@ impl<V: Send + Unpin + 'static> Driver<V> {
         let (commands, inbox) = mpsc::channel(INBOX_CAPACITY);
         let (status_tx, status_rx) = watch::channel(status(&engine));
         let loopback = commands.downgrade();
-        let task = switchy_async::task::spawn(async move {
+        let task = bmux_plugin_sdk::rt::spawn(async move {
             run(Run {
                 engine,
                 initial,
@@ -399,7 +399,7 @@ async fn run<S: Storage, T: Transport>(run: Run<S, T>) {
     } = run;
     let (operations, storage_inbox) = mpsc::unbounded_channel::<Operation>();
     let (completions_tx, mut completions) = mpsc::unbounded_channel::<Completion<S::View>>();
-    let worker = switchy_async::task::spawn(storage_worker(storage, storage_inbox, completions_tx));
+    let worker = bmux_plugin_sdk::rt::spawn(storage_worker(storage, storage_inbox, completions_tx));
     let mut state = Loop {
         election: None,
         heartbeat: None,
@@ -435,7 +435,7 @@ async fn run<S: Storage, T: Transport>(run: Run<S, T>) {
             .min();
         let sleep = async move {
             match deadline {
-                Some(at) => switchy_async::time::sleep_until(at).await,
+                Some(at) => bmux_plugin_sdk::rt::time::sleep_until(at).await,
                 None => std::future::pending::<()>().await,
             }
         };
@@ -627,7 +627,7 @@ fn send_snapshot<V: Send + 'static, T: Transport>(
     };
     let call = transport.send_snapshot(to, term, seq, snapshot);
     let loopback = loopback.clone();
-    switchy_async::task::spawn(async move {
+    bmux_plugin_sdk::rt::spawn(async move {
         let reply = call.await;
         if let Some(sender) = loopback.upgrade() {
             // A failed attempt must not re-enter as a reply: the engine would
@@ -740,7 +740,7 @@ fn forward_reply<V: Send + 'static>(
     call: Reply,
     loopback: mpsc::WeakSender<Command<V>>,
 ) {
-    switchy_async::task::spawn(async move {
+    bmux_plugin_sdk::rt::spawn(async move {
         if let Some(message) = call.await
             && let Some(sender) = loopback.upgrade()
         {
@@ -770,7 +770,7 @@ async fn storage_worker<S: Storage>(
         let Some(mut owned) = storage.take() else {
             break;
         };
-        let joined = switchy_async::task::spawn_blocking(move || {
+        let joined = bmux_plugin_sdk::rt::spawn_blocking(move || {
             let completion = match operation {
                 Operation::Write(id, write) => {
                     owned.write(&write).map(|()| Completion::Durable(id))
@@ -804,6 +804,10 @@ async fn storage_worker<S: Storage>(
         }
     }
     if let Some(storage) = storage {
-        let _ = switchy_async::task::spawn_blocking(move || storage.close()).await;
+        let _ = bmux_plugin_sdk::rt::spawn_blocking_for_operation(
+            "bmux-cluster-storage-close",
+            move || storage.close(),
+        )
+        .await;
     }
 }

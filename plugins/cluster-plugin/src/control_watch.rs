@@ -18,7 +18,7 @@ pub struct ControlWatch {
     /// The latest applied control revision the watcher saw.
     revision: AtomicU64,
     /// The task following consensus, once started.
-    watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    watcher: Mutex<Option<bmux_plugin_sdk::rt::JoinHandle<()>>>,
     /// Whether the pull source is registered with the host (false when it cannot push).
     registered: OnceLock<bool>,
 }
@@ -94,11 +94,12 @@ impl ControlWatch {
         if watcher.as_ref().is_some_and(|task| !task.is_finished()) {
             return Ok(());
         }
-        let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|error| format!("following consensus needs the host runtime: {error}"))?;
+        if !bmux_plugin_sdk::rt::runtime_available() {
+            return Err("following consensus needs the host runtime".to_string());
+        }
         let watch = Arc::downgrade(self);
         let node = node.clone();
-        let task = runtime.spawn(async move {
+        let task = bmux_plugin_sdk::rt::spawn_named("bmux-cluster-control-watch", async move {
             let mut revisions = node.revision_watch();
             drop(node);
             while revisions.changed().await.is_ok() {

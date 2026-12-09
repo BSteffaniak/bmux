@@ -2,19 +2,13 @@
 
 use super::*;
 
-pub fn run_cluster_init(context: &NativeCommandContext) -> Result<i32, String> {
+pub async fn run_cluster_init(context: &NativeCommandContext) -> Result<i32, String> {
     let endpoint = option_value(&context.arguments, "--endpoint").map(ToString::to_string);
-    let handle = tokio::runtime::Handle::try_current()
-        .map_err(|error| format!("cluster init requires the host tokio runtime: {error}"))?;
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let identity = tokio::task::block_in_place(|| {
-        handle.block_on(bmux_cluster_plugin_api::cluster_command::client::init(
-            &mut client,
-            endpoint.clone(),
-            None,
-        ))
-    })
-    .map_err(|error| format!("cluster init service dispatch failed: {error}"))?;
+    let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let identity =
+        bmux_cluster_plugin_api::cluster_command::client::init(&mut client, endpoint.clone(), None)
+            .await
+            .map_err(|error| format!("cluster init service dispatch failed: {error}"))?;
     println!(
         "cluster initialized: cluster_id={} node_id={} public_key={}",
         identity.cluster_id.as_deref().unwrap_or("-"),
@@ -24,7 +18,9 @@ pub fn run_cluster_init(context: &NativeCommandContext) -> Result<i32, String> {
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_enrollment_token_create(context: &NativeCommandContext) -> Result<i32, String> {
+pub async fn run_cluster_enrollment_token_create(
+    context: &NativeCommandContext,
+) -> Result<i32, String> {
     let endpoint = option_value(&context.arguments, "--endpoint").ok_or_else(|| {
         "cluster enrollment-token create requires --endpoint <target>".to_string()
     })?;
@@ -36,36 +32,26 @@ pub fn run_cluster_enrollment_token_create(context: &NativeCommandContext) -> Re
         })
         .transpose()?;
     let capabilities = parse_enrollment_capabilities(&context.arguments)?;
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let handle = tokio::runtime::Handle::try_current()
-        .map_err(|error| format!("enrollment token creation requires the host runtime: {error}"))?;
-    let result = tokio::task::block_in_place(|| {
-        handle.block_on(
-            bmux_cluster_plugin_api::cluster_command::client::enrollment_token_create(
-                &mut client,
-                switchy_uuid::Uuid::new_v4().to_string(),
-                endpoint.to_string(),
-                ttl_ms,
-                Some(capabilities),
-            ),
-        )
-    })
+    let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let result = bmux_cluster_plugin_api::cluster_command::client::enrollment_token_create(
+        &mut client,
+        switchy_uuid::Uuid::new_v4().to_string(),
+        endpoint.to_string(),
+        ttl_ms,
+        Some(capabilities),
+    )
+    .await
     .map_err(|error| format!("enrollment token service dispatch failed: {error}"))?;
     println!("{}", result.token);
     eprintln!("expires_at_unix_ms={}", result.expires_at_unix_ms);
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_enrollment_list(context: &NativeCommandContext) -> Result<i32, String> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let handle = tokio::runtime::Handle::try_current()
-        .map_err(|error| format!("enrollment listing requires the host runtime: {error}"))?;
-    let result = tokio::task::block_in_place(|| {
-        handle.block_on(bmux_cluster_plugin_api::cluster_query::client::enrollments(
-            &mut client,
-        ))
-    })
-    .map_err(|error| format!("enrollment listing service dispatch failed: {error}"))?;
+pub async fn run_cluster_enrollment_list(context: &NativeCommandContext) -> Result<i32, String> {
+    let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let result = bmux_cluster_plugin_api::cluster_query::client::enrollments(&mut client)
+        .await
+        .map_err(|error| format!("enrollment listing service dispatch failed: {error}"))?;
     for enrollment in result.enrollments {
         println!(
             "{} request_id={} state={:?} expires_at_unix_ms={} consumed_by={}",
@@ -79,20 +65,15 @@ pub fn run_cluster_enrollment_list(context: &NativeCommandContext) -> Result<i32
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_enrollment_revoke(context: &NativeCommandContext) -> Result<i32, String> {
+pub async fn run_cluster_enrollment_revoke(context: &NativeCommandContext) -> Result<i32, String> {
     let enrollment_id = positional_argument(&context.arguments)
         .ok_or_else(|| "cluster enrollment revoke requires an enrollment ID".to_string())?;
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let handle = tokio::runtime::Handle::try_current()
-        .map_err(|error| format!("enrollment revocation requires the host runtime: {error}"))?;
-    let result = tokio::task::block_in_place(|| {
-        handle.block_on(
-            bmux_cluster_plugin_api::cluster_command::client::enrollment_revoke(
-                &mut client,
-                enrollment_id.to_string(),
-            ),
-        )
-    })
+    let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let result = bmux_cluster_plugin_api::cluster_command::client::enrollment_revoke(
+        &mut client,
+        enrollment_id.to_string(),
+    )
+    .await
     .map_err(|error| format!("enrollment revocation service dispatch failed: {error}"))?;
     println!(
         "enrollment {} {}",
@@ -106,14 +87,14 @@ pub fn run_cluster_enrollment_revoke(context: &NativeCommandContext) -> Result<i
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_join(context: &NativeCommandContext) -> Result<i32, String> {
+pub async fn run_cluster_join(context: &NativeCommandContext) -> Result<i32, String> {
     let token_text = crate::onboarding::positional(
         &context.arguments,
         &["--issuer", "--endpoint", "--node-name"],
     )
     .ok_or_else(|| "cluster join requires an invite or an enrollment token".to_string())?;
     if crate::invite::is_invite(token_text) {
-        return crate::onboarding::run_join_invite(context, token_text);
+        return crate::onboarding::run_join_invite(context, token_text).await;
     }
     let token = decode_and_verify_enrollment_token(token_text, now_unix_ms())?;
     let issuer = option_value(&context.arguments, "--issuer")
@@ -124,10 +105,11 @@ pub fn run_cluster_join(context: &NativeCommandContext) -> Result<i32, String> {
         .map(ToString::to_string)
         .or(configured_consensus_endpoint(context.settings.as_ref())?);
     // Members trust this machine's transport when it records one.
-    let transport = crate::onboarding::block(crate::member_trust::local_transport(context))?
+    let transport = crate::member_trust::local_transport(context)
+        .await
         .ok()
         .map(|(transport, _)| transport);
-    let result = join_with_token(context, token_text, &issuer, endpoint, transport)?;
+    let result = join_with_token(context, token_text, &issuer, endpoint, transport).await?;
     println!(
         "joined cluster: cluster_id={} node_id={}",
         result.identity.cluster_id.as_deref().unwrap_or("-"),
@@ -140,7 +122,7 @@ pub fn run_cluster_join(context: &NativeCommandContext) -> Result<i32, String> {
 /// `token_text`, advertising `endpoint` and `transport`: redeem on the
 /// issuer, commit locally, and for a voter, authenticate and be promoted.
 #[allow(clippy::too_many_lines)]
-pub fn join_with_token(
+pub async fn join_with_token(
     context: &NativeCommandContext,
     token_text: &str,
     issuer: &str,
@@ -160,15 +142,10 @@ pub fn join_with_token(
                 .to_string(),
         );
     }
-    let handle = tokio::runtime::Handle::try_current()
-        .map_err(|error| format!("cluster join requires the host runtime: {error}"))?;
-    let mut local = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let identity = tokio::task::block_in_place(|| {
-        handle.block_on(bmux_cluster_plugin_api::cluster_query::client::identity(
-            &mut local,
-        ))
-    })
-    .map_err(|error| format!("local identity service dispatch failed: {error}"))?;
+    let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let identity = bmux_cluster_plugin_api::cluster_query::client::identity(&mut local)
+        .await
+        .map_err(|error| format!("local identity service dispatch failed: {error}"))?;
     let possession_signature = create_enrollment_possession_proof(
         context,
         &token,
@@ -178,20 +155,17 @@ pub fn join_with_token(
     )?;
 
     let mut remote = endpoint::EndpointDispatchClient::new(context, issuer);
-    let enrollment = tokio::task::block_in_place(|| {
-        handle.block_on(
-            bmux_cluster_plugin_api::cluster_command::client::redeem_enrollment(
-                &mut remote,
-                token_text.to_string(),
-                identity.node_id,
-                identity.public_key,
-                endpoint,
-                transport,
-                identity.protocol,
-                possession_signature,
-            ),
-        )
-    })
+    let enrollment = bmux_cluster_plugin_api::cluster_command::client::redeem_enrollment(
+        &mut remote,
+        token_text.to_string(),
+        identity.node_id,
+        identity.public_key,
+        endpoint,
+        transport,
+        identity.protocol,
+        possession_signature,
+    )
+    .await
     .map_err(|error| format!("remote enrollment redemption failed: {error}"))?;
 
     let joining_voter =
@@ -206,47 +180,41 @@ pub fn join_with_token(
         );
     }
 
-    let mut local = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let result = tokio::task::block_in_place(|| {
-        handle.block_on(bmux_cluster_plugin_api::cluster_command::client::join(
-            &mut local,
-            token_text.to_string(),
-            issuer.to_string(),
-            enrollment,
-        ))
-    })
+    let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let result = bmux_cluster_plugin_api::cluster_command::client::join(
+        &mut local,
+        token_text.to_string(),
+        issuer.to_string(),
+        enrollment,
+    )
+    .await
     .map_err(|error| format!("local cluster join commit failed: {error}"))?;
     if joining_voter {
-        tokio::task::block_in_place(|| {
-            handle.block_on(endpoint::mutually_authenticate_endpoint(
-                context,
-                issuer,
-                &result.member.node_id,
-                &result.identity.node_id,
-            ))
-        })
-        .map_err(|error| format!("pre-promotion mutual peer authentication failed: {error}"))?;
-        let mut remote =
-            endpoint::EndpointDispatchClient::for_membership_transition(context, issuer);
-        tokio::task::block_in_place(|| {
-            handle.block_on(
-                bmux_cluster_plugin_api::cluster_command::client::consensus_reconcile_members(
-                    &mut remote,
-                    prospective_members,
-                    add_authorization.expect("voter authorization is present"),
-                ),
-            )
-        })
-        .map_err(|error| format!("joining voter promotion failed: {error}"))?;
-    }
-    let authenticated = tokio::task::block_in_place(|| {
-        handle.block_on(endpoint::mutually_authenticate_endpoint(
+        endpoint::mutually_authenticate_endpoint(
             context,
             issuer,
             &result.member.node_id,
             &result.identity.node_id,
-        ))
-    })
+        )
+        .await
+        .map_err(|error| format!("pre-promotion mutual peer authentication failed: {error}"))?;
+        let mut remote =
+            endpoint::EndpointDispatchClient::for_membership_transition(context, issuer);
+        bmux_cluster_plugin_api::cluster_command::client::consensus_reconcile_members(
+            &mut remote,
+            prospective_members,
+            add_authorization.expect("voter authorization is present"),
+        )
+        .await
+        .map_err(|error| format!("joining voter promotion failed: {error}"))?;
+    }
+    let authenticated = endpoint::mutually_authenticate_endpoint(
+        context,
+        issuer,
+        &result.member.node_id,
+        &result.identity.node_id,
+    )
+    .await
     .map_err(|error| format!("post-join mutual peer authentication failed: {error}"))?;
     if authenticated.node_id != result.member.node_id {
         return Err("post-join peer authentication returned the wrong claimant".to_string());
@@ -258,39 +226,37 @@ pub fn join_with_token(
 /// How long a membership read waits for an election in progress to settle.
 const MEMBERSHIP_ELECTION_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
-fn read_authoritative_members(context: &NativeCommandContext) -> Result<ClusterMemberList, String> {
-    let handle = tokio::runtime::Handle::try_current()
-        .map_err(|error| format!("cluster membership read requires the host runtime: {error}"))?;
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    tokio::task::block_in_place(|| {
-        handle.block_on(async {
-            // Wait out an election in progress (a voter that knows no leader yet)
-            // rather than failing a read that would succeed moments later. Any other
-            // answer is final: a known leader elsewhere, or `RuntimeUnavailable`,
-            // which a process without the consensus runtime always answers.
-            let deadline = tokio::time::Instant::now() + MEMBERSHIP_ELECTION_WAIT;
-            loop {
-                let result =
-                    bmux_cluster_plugin_api::cluster_control_state::client::read_linearizable(
-                        &mut client,
-                    )
-                    .await;
-                let electing = matches!(
-                    result,
-                    Ok(Err(
-                        bmux_cluster_plugin_api::cluster_types::ControlServiceError::NotLeader {
-                            leader_node_id: None,
-                            ..
-                        }
-                    ))
-                );
-                if !electing || tokio::time::Instant::now() >= deadline {
-                    return result;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+async fn read_authoritative_members(
+    context: &NativeCommandContext,
+) -> Result<ClusterMemberList, String> {
+    let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    async {
+        // Wait out an election in progress (a voter that knows no leader yet)
+        // rather than failing a read that would succeed moments later. Any other
+        // answer is final: a known leader elsewhere, or `RuntimeUnavailable`,
+        // which a process without the consensus runtime always answers.
+        let deadline = bmux_plugin_sdk::rt::time::Instant::now() + MEMBERSHIP_ELECTION_WAIT;
+        loop {
+            let result = bmux_cluster_plugin_api::cluster_control_state::client::read_linearizable(
+                &mut client,
+            )
+            .await;
+            let electing = matches!(
+                result,
+                Ok(Err(
+                    bmux_cluster_plugin_api::cluster_types::ControlServiceError::NotLeader {
+                        leader_node_id: None,
+                        ..
+                    }
+                ))
+            );
+            if !electing || bmux_plugin_sdk::rt::time::Instant::now() >= deadline {
+                return result;
             }
-        })
-    })
+            bmux_plugin_sdk::rt::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+    .await
     .map_err(|error| format!("replicated membership dispatch failed: {error}"))?
     .map(|view| ClusterMemberList {
         cluster_id: Some(view.cluster_id),
@@ -312,16 +278,13 @@ fn read_authoritative_members(context: &NativeCommandContext) -> Result<ClusterM
 }
 
 #[allow(clippy::too_many_lines)]
-pub fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, String> {
-    let handle = tokio::runtime::Handle::try_current()
-        .map_err(|error| format!("cluster leave requires the host runtime: {error}"))?;
-    let mut local = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let prepared = tokio::task::block_in_place(|| {
-        handle.block_on(bmux_cluster_plugin_api::cluster_command::client::leave_prepare(&mut local))
-    })
-    .map_err(|error| format!("cluster leave prepare failed: {error}"))?;
+pub async fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, String> {
+    let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let prepared = bmux_cluster_plugin_api::cluster_command::client::leave_prepare(&mut local)
+        .await
+        .map_err(|error| format!("cluster leave prepare failed: {error}"))?;
 
-    let committed = read_authoritative_members(context)?;
+    let committed = read_authoritative_members(context).await?;
     let epoch = committed.membership_epoch.as_deref();
     let membership = committed.members;
     let cluster_id = membership
@@ -361,8 +324,9 @@ pub fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, String> 
     };
 
     if let Some(issuer) = prepared.issuer_endpoint.as_deref() {
-        let authenticated = tokio::task::block_in_place(|| {
+        let authenticated = async {
             let members = read_authoritative_members(context)
+                .await
                 .map_err(endpoint::PeerAuthenticationFailure::Local)?;
             let expected_issuer_node_id = members
                 .members
@@ -374,13 +338,15 @@ pub fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, String> 
                         "leave issuer endpoint has no matching member".to_string(),
                     )
                 })?;
-            handle.block_on(endpoint::mutually_authenticate_endpoint(
+            endpoint::mutually_authenticate_endpoint(
                 context,
                 issuer,
                 &prepared.node_id,
                 expected_issuer_node_id,
-            ))
-        })
+            )
+            .await
+        }
+        .await
         .map_err(|error| format!("pre-leave mutual peer authentication failed: {error}"))?;
         if authenticated.node_id != prepared.node_id {
             return Err("pre-leave peer authentication returned the wrong claimant".to_string());
@@ -388,109 +354,81 @@ pub fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, String> 
         if departing_voter {
             let mut remote =
                 endpoint::EndpointDispatchClient::for_membership_transition(context, issuer);
-            tokio::task::block_in_place(|| {
-                handle.block_on(
-                    bmux_cluster_plugin_api::cluster_command::client::consensus_remove_voter(
-                        &mut remote,
-                        remove_authorization.clone().expect("departing voter proof"),
-                    ),
-                )
-            })
+            bmux_cluster_plugin_api::cluster_command::client::consensus_remove_voter(
+                &mut remote,
+                remove_authorization.clone().expect("departing voter proof"),
+            )
+            .await
             .map_err(|error| format!("departing voter removal failed: {error}"))?;
         }
         let mut remote = endpoint::EndpointDispatchClient::new(context, issuer);
-        tokio::task::block_in_place(|| {
-            handle.block_on(
-                bmux_cluster_plugin_api::cluster_command::client::accept_leave(
-                    &mut remote,
-                    prepared.leave_id.clone(),
-                    prepared.cluster_id.clone(),
-                    prepared.node_id.clone(),
-                    prepared.signature.clone(),
-                ),
-            )
-        })
+        bmux_cluster_plugin_api::cluster_command::client::accept_leave(
+            &mut remote,
+            prepared.leave_id.clone(),
+            prepared.cluster_id.clone(),
+            prepared.node_id.clone(),
+            prepared.signature.clone(),
+        )
+        .await
         .map_err(|error| format!("remote leave acceptance failed: {error}"))?;
     } else {
         if departing_voter {
-            let mut local = bmux_plugin::ServiceCallerDispatchClient::new(context);
-            tokio::task::block_in_place(|| {
-                handle.block_on(
-                    bmux_cluster_plugin_api::cluster_command::client::consensus_remove_voter(
-                        &mut local,
-                        remove_authorization.clone().expect("departing voter proof"),
-                    ),
-                )
-            })
+            let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+            bmux_cluster_plugin_api::cluster_command::client::consensus_remove_voter(
+                &mut local,
+                remove_authorization.clone().expect("departing voter proof"),
+            )
+            .await
             .map_err(|error| format!("departing voter removal failed: {error}"))?;
         }
-        let mut local = bmux_plugin::ServiceCallerDispatchClient::new(context);
-        tokio::task::block_in_place(|| {
-            handle.block_on(
-                bmux_cluster_plugin_api::cluster_command::client::accept_leave(
-                    &mut local,
-                    prepared.leave_id.clone(),
-                    prepared.cluster_id.clone(),
-                    prepared.node_id.clone(),
-                    prepared.signature.clone(),
-                ),
-            )
-        })
+        let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+        bmux_cluster_plugin_api::cluster_command::client::accept_leave(
+            &mut local,
+            prepared.leave_id.clone(),
+            prepared.cluster_id.clone(),
+            prepared.node_id.clone(),
+            prepared.signature.clone(),
+        )
+        .await
         .map_err(|error| format!("local leave acceptance failed: {error}"))?;
     }
 
-    let mut local = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let result = tokio::task::block_in_place(|| {
-        handle.block_on(bmux_cluster_plugin_api::cluster_command::client::leave(
-            &mut local,
-            prepared.leave_id,
-        ))
-    })
-    .map_err(|error| format!("cluster leave commit failed: {error}"))?;
+    let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let result =
+        bmux_cluster_plugin_api::cluster_command::client::leave(&mut local, prepared.leave_id)
+            .await
+            .map_err(|error| format!("cluster leave commit failed: {error}"))?;
     println!("left cluster: node_id={}", result.node_id);
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_credential_rotate(context: &NativeCommandContext) -> Result<i32, String> {
-    let handle = tokio::runtime::Handle::try_current()
-        .map_err(|error| format!("credential rotation requires the host runtime: {error}"))?;
-    let mut local = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let request = tokio::task::block_in_place(|| {
-        handle.block_on(
-            bmux_cluster_plugin_api::cluster_command::client::credential_rotate_prepare(&mut local),
-        )
-    })
-    .map_err(|error| format!("credential rotation preparation failed: {error}"))?;
+pub async fn run_cluster_credential_rotate(context: &NativeCommandContext) -> Result<i32, String> {
+    let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let request =
+        bmux_cluster_plugin_api::cluster_command::client::credential_rotate_prepare(&mut local)
+            .await
+            .map_err(|error| format!("credential rotation preparation failed: {error}"))?;
     let issuer = request.issuer_endpoint.as_deref().unwrap_or("local");
     let rotated = if issuer == "local" {
-        tokio::task::block_in_place(|| {
-            handle.block_on(
-                bmux_cluster_plugin_api::cluster_command::client::credential_rotate_accept(
-                    &mut local, request,
-                ),
-            )
-        })
+        bmux_cluster_plugin_api::cluster_command::client::credential_rotate_accept(
+            &mut local, request,
+        )
+        .await
     } else {
         let mut remote = endpoint::EndpointDispatchClient::new(context, issuer);
-        tokio::task::block_in_place(|| {
-            handle.block_on(
-                bmux_cluster_plugin_api::cluster_command::client::credential_rotate_accept(
-                    &mut remote,
-                    request,
-                ),
-            )
-        })
+        bmux_cluster_plugin_api::cluster_command::client::credential_rotate_accept(
+            &mut remote,
+            request,
+        )
+        .await
     }
     .map_err(|error| format!("credential rotation acceptance failed: {error}"))?;
-    let mut local = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let committed = tokio::task::block_in_place(|| {
-        handle.block_on(
-            bmux_cluster_plugin_api::cluster_command::client::credential_rotate_commit(
-                &mut local,
-                rotated.member,
-            ),
-        )
-    })
+    let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let committed = bmux_cluster_plugin_api::cluster_command::client::credential_rotate_commit(
+        &mut local,
+        rotated.member,
+    )
+    .await
     .map_err(|error| format!("credential rotation commit failed: {error}"))?;
     println!(
         "credential rotated: node_id={} serial={}",
@@ -499,12 +437,10 @@ pub fn run_cluster_credential_rotate(context: &NativeCommandContext) -> Result<i
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_member_revoke(context: &NativeCommandContext) -> Result<i32, String> {
+pub async fn run_cluster_member_revoke(context: &NativeCommandContext) -> Result<i32, String> {
     let node_id = positional_argument(&context.arguments)
         .ok_or_else(|| "cluster member revoke requires a node ID".to_string())?;
-    let handle = tokio::runtime::Handle::try_current()
-        .map_err(|error| format!("member revocation requires the host runtime: {error}"))?;
-    let committed = read_authoritative_members(context)?;
+    let committed = read_authoritative_members(context).await?;
     let target = committed
         .members
         .iter()
@@ -527,33 +463,27 @@ pub fn run_cluster_member_revoke(context: &NativeCommandContext) -> Result<i32, 
             &committed.members,
             &consensus_membership::removal_plan(&committed.members, node_id)?,
         )?;
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-        tokio::task::block_in_place(|| {
-            handle.block_on(
-                bmux_cluster_plugin_api::cluster_command::client::consensus_remove_voter(
-                    &mut client,
-                    authorization,
-                ),
-            )
-        })
+        let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+        bmux_cluster_plugin_api::cluster_command::client::consensus_remove_voter(
+            &mut client,
+            authorization,
+        )
+        .await
         .map_err(|error| format!("revoked voter removal failed: {error}"))?;
     }
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let result = tokio::task::block_in_place(|| {
-        handle.block_on(
-            bmux_cluster_plugin_api::cluster_command::client::member_revoke(
-                &mut client,
-                node_id.to_string(),
-            ),
-        )
-    })
+    let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let result = bmux_cluster_plugin_api::cluster_command::client::member_revoke(
+        &mut client,
+        node_id.to_string(),
+    )
+    .await
     .map_err(|error| format!("member revocation service dispatch failed: {error}"))?;
     println!("member revoked: node_id={}", result.member.node_id);
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_members(context: &NativeCommandContext) -> Result<i32, String> {
-    let result = read_authoritative_members(context)?;
+pub async fn run_cluster_members(context: &NativeCommandContext) -> Result<i32, String> {
+    let result = read_authoritative_members(context).await?;
     println!(
         "cluster {}",
         result.cluster_id.as_deref().unwrap_or("not-initialized")
@@ -621,8 +551,8 @@ fn option_value<'a>(arguments: &'a [String], flag: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
-pub fn run_cluster_hosts(context: &NativeCommandContext) -> Result<i32, String> {
-    let inventory = load_cluster_inventory(context)?;
+pub async fn run_cluster_hosts(context: &NativeCommandContext) -> Result<i32, String> {
+    let inventory = load_cluster_inventory(context).await?;
     let selected = positional_argument(&context.arguments);
 
     if inventory.clusters.is_empty() {
@@ -648,20 +578,20 @@ pub fn run_cluster_hosts(context: &NativeCommandContext) -> Result<i32, String> 
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_status(context: &NativeCommandContext) -> Result<i32, String> {
+pub async fn run_cluster_status(context: &NativeCommandContext) -> Result<i32, String> {
     if load_cluster_id(context)?.is_some() {
-        return run_membership_diagnostics(context, false);
+        return run_membership_diagnostics(context, false).await;
     }
-    let statuses = collect_statuses(context, HealthProbe::Test)?;
+    let statuses = collect_statuses(context, HealthProbe::Test).await?;
     print_status_summary(&statuses, "status");
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_doctor(context: &NativeCommandContext) -> Result<i32, String> {
+pub async fn run_cluster_doctor(context: &NativeCommandContext) -> Result<i32, String> {
     if load_cluster_id(context)?.is_some() {
-        return run_membership_diagnostics(context, true);
+        return run_membership_diagnostics(context, true).await;
     }
-    let statuses = collect_statuses(context, HealthProbe::Doctor)?;
+    let statuses = collect_statuses(context, HealthProbe::Doctor).await?;
     print_status_summary(&statuses, "doctor");
     Ok(
         if statuses
@@ -675,27 +605,24 @@ pub fn run_cluster_doctor(context: &NativeCommandContext) -> Result<i32, String>
     )
 }
 
-fn run_membership_diagnostics(context: &NativeCommandContext, doctor: bool) -> Result<i32, String> {
-    let handle = tokio::runtime::Handle::try_current()
-        .map_err(|error| format!("cluster diagnostics require the host runtime: {error}"))?;
-    let mut local = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let mut status = tokio::task::block_in_place(|| {
-        handle
-            .block_on(bmux_cluster_plugin_api::cluster_query::client::membership_status(&mut local))
-    })
-    .map_err(|error| format!("membership status service dispatch failed: {error}"))?;
+async fn run_membership_diagnostics(
+    context: &NativeCommandContext,
+    doctor: bool,
+) -> Result<i32, String> {
+    let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let mut status = bmux_cluster_plugin_api::cluster_query::client::membership_status(&mut local)
+        .await
+        .map_err(|error| format!("membership status service dispatch failed: {error}"))?;
     if doctor {
         let local_node_id = status.identity.node_id.clone();
-        status.members = tokio::task::block_in_place(|| {
-            handle.block_on(async {
-                let mut probed = Vec::with_capacity(status.members.len());
-                for member in status.members {
-                    probed
-                        .push(endpoint::probe_member_status(context, &local_node_id, member).await);
-                }
-                probed
-            })
-        });
+        status.members = async {
+            let mut probed = Vec::with_capacity(status.members.len());
+            for member in status.members {
+                probed.push(endpoint::probe_member_status(context, &local_node_id, member).await);
+            }
+            probed
+        }
+        .await;
     }
     println!(
         "cluster {} identity cluster_id={} node_id={} role={} worker={} ingress={}",
@@ -758,7 +685,7 @@ pub const PROMPT_NEEDS_ATTACHMENT: &str = "--on-failure prompt asks in an attach
 /// `cluster up` outside an attachment: the launch runs before the command
 /// returns, and its summary is printed.
 pub async fn run_cluster_up(context: &NativeCommandContext) -> Result<i32, String> {
-    let inventory = load_cluster_inventory(context)?;
+    let inventory = load_cluster_inventory(context).await?;
     let args = parse_cluster_up_args(&context.arguments)?;
     if args.on_failure == RetryFailurePolicy::Prompt {
         return Err(PROMPT_NEEDS_ATTACHMENT.to_string());
@@ -794,10 +721,10 @@ impl AttachedLaunchJob {
     ///
     /// # Errors
     /// Invalid arguments or an unreadable cluster inventory.
-    pub fn plan(context: &NativeCommandContext) -> Result<Self, String> {
+    pub async fn plan(context: &NativeCommandContext) -> Result<Self, String> {
         if context.command == "cluster-up" {
             Ok(Self::Up {
-                inventory: load_cluster_inventory(context)?,
+                inventory: load_cluster_inventory(context).await?,
                 args: parse_cluster_up_args(&context.arguments)?,
             })
         } else {
@@ -918,9 +845,9 @@ pub fn run_cluster_events(context: &NativeCommandContext) -> Result<i32, String>
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_pane_new(context: &NativeCommandContext) -> Result<i32, String> {
+pub async fn run_cluster_pane_new(context: &NativeCommandContext) -> Result<i32, String> {
     let args = parse_cluster_pane_new_args(&context.arguments)?;
-    let response = settle(execute_cluster_pane_new(context, args))?;
+    let response = execute_cluster_pane_new(context, args).await?;
 
     println!(
         "cluster pane new: target={} pane_id={} session_id={}",
@@ -948,9 +875,9 @@ pub async fn run_cluster_pane_retry(context: &NativeCommandContext) -> Result<i3
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_pane_move(context: &NativeCommandContext) -> Result<i32, String> {
+pub async fn run_cluster_pane_move(context: &NativeCommandContext) -> Result<i32, String> {
     let args = parse_cluster_pane_move_args(&context.arguments)?;
-    let result = settle(execute_cluster_pane_move(context, args))?;
+    let result = execute_cluster_pane_move(context, args).await?;
 
     println!(
         "cluster pane move: old_pane_id={} new_pane_id={} old_name={:?} new_target={} session_id={}",
