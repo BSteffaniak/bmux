@@ -387,17 +387,33 @@ impl view_size_api::v1::PaneRuntimeViewSizeV1 for crate::PaneRuntimePlugin {
         cols: u16,
         rows: u16,
     ) -> Execution<()> {
-        // Its re-check runs under the execution's capture order, a synchronous
-        // lock, after the admitted capture prefix drained.
-        settled(self, cx, move |host, ctx| {
-            crate::runtime::execution::resize_alternate(
-                host,
-                &execution,
-                expected_grid_revision,
-                cols,
-                rows,
-                || execution::authorize_held(ctx, &execution, "pane.resize"),
-            )
+        // Authorized before the admitted capture prefix drains and again
+        // after it (the drain may wait), before the resize commits.
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = execution::authorize(&ctx, &execution, "pane.resize").await;
+        let target = execution.clone();
+        let drained = settled_admitted(host.clone(), ctx.clone(), move |host, _| {
+            authorized.and_then(|()| {
+                crate::runtime::execution::drain_for_alternate_resize(host, &target, cols, rows)
+            })
+        })
+        .await?;
+        let drained = match drained {
+            Ok(drained) => drained,
+            Err(error) => return Ok(Err(error)),
+        };
+        let authorized = execution::authorize(&ctx, &execution, "pane.resize").await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized.and_then(|()| {
+                crate::runtime::execution::commit_alternate_resize(
+                    host,
+                    &execution,
+                    drained,
+                    expected_grid_revision,
+                    cols,
+                    rows,
+                )
+            })
         })
         .await
     }

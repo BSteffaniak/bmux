@@ -1162,28 +1162,22 @@ fn validate_view_size(cols: u16, rows: u16) -> Result<(), ExecutionError> {
     Ok(())
 }
 
-/// Conditional last-writer execution sizing, never view state or layout mutation.
-/// Reserve and drain outside the manager, then revalidate identity and mode in
-/// the same geometry transaction that commits the resize.
-pub(crate) fn resize_alternate(
-    host: &crate::runtime::PaneRuntimeHost,
-    reference: &ExecutionRef,
-    expected_grid_revision: u64,
-    cols: u16,
-    rows: u16,
-    authorize: impl Fn() -> Result<(), ExecutionError>,
+/// An alternate-screen resize whose admitted capture prefix has drained,
+/// waiting for its caller's authorization re-check before it commits
+/// ([`commit_alternate_resize`]).
+pub(crate) struct AlternateResize {
+    execution: Arc<ExecutionCapture>,
+    writer: Option<super::capture_writer::CaptureWriter>,
+    reservation: Option<super::capture_writer::Reservation>,
+}
+
+/// Wait until everything admitted to `execution`'s capture before now has
+/// been projected. The caller holds `execution.capture_order`.
+fn drain_admitted_prefix(
+    execution: &ExecutionCapture,
+    writer: Option<&super::capture_writer::CaptureWriter>,
 ) -> Result<(), ExecutionError> {
-    authorize()?;
-    validate_view_size(cols, rows)?;
-    let execution = with_pane(host, reference, |pane| Ok(Arc::clone(&pane.execution)))?;
-    let writer = execution.writer().map_err(failed)?;
-    let reservation = writer
-        .as_ref()
-        .map(super::capture_writer::CaptureWriter::reserve_resize)
-        .transpose()
-        .map_err(failed)?;
-    let order = execution.capture_order.lock().map_err(failed)?;
-    if let Some(writer) = &writer {
+    if let Some(writer) = writer {
         writer.check_open().map_err(failed)?;
         let boundary = writer.progress().map_err(failed)?.admitted.raw_end;
         writer
@@ -1199,7 +1193,57 @@ pub(crate) fn resize_alternate(
     if let Some(boundary) = boundary {
         execution.wait_for_projection(boundary).map_err(failed)?;
     }
-    authorize()?;
+    Ok(())
+}
+
+/// Conditional last-writer execution sizing, never view state or layout
+/// mutation, first step: reserve capacity and drain the admitted capture
+/// prefix outside the manager. The caller re-checks its authorization after
+/// this (the drain may wait) and before [`commit_alternate_resize`].
+pub(crate) fn drain_for_alternate_resize(
+    host: &crate::runtime::PaneRuntimeHost,
+    reference: &ExecutionRef,
+    cols: u16,
+    rows: u16,
+) -> Result<AlternateResize, ExecutionError> {
+    validate_view_size(cols, rows)?;
+    let execution = with_pane(host, reference, |pane| Ok(Arc::clone(&pane.execution)))?;
+    let writer = execution.writer().map_err(failed)?;
+    let reservation = writer
+        .as_ref()
+        .map(super::capture_writer::CaptureWriter::reserve_resize)
+        .transpose()
+        .map_err(failed)?;
+    let order = execution.capture_order.lock().map_err(failed)?;
+    let drained = drain_admitted_prefix(&execution, writer.as_ref());
+    drop(order);
+    drained?;
+    Ok(AlternateResize {
+        execution,
+        writer,
+        reservation,
+    })
+}
+
+/// Second step of [`drain_for_alternate_resize`], after the caller's
+/// re-check: under the capture order, drain what was admitted since (usually
+/// nothing), then revalidate identity and mode in the same geometry
+/// transaction that commits the resize.
+pub(crate) fn commit_alternate_resize(
+    host: &crate::runtime::PaneRuntimeHost,
+    reference: &ExecutionRef,
+    drained: AlternateResize,
+    expected_grid_revision: u64,
+    cols: u16,
+    rows: u16,
+) -> Result<(), ExecutionError> {
+    let AlternateResize {
+        execution,
+        writer,
+        reservation,
+    } = drained;
+    let order = execution.capture_order.lock().map_err(failed)?;
+    drain_admitted_prefix(&execution, writer.as_ref())?;
     let mut ticket = None;
     let result = with_pane(host, reference, |pane| {
         if !Arc::ptr_eq(&execution, &pane.execution) {
@@ -1689,21 +1733,16 @@ mod tests {
     }
 
     #[test]
-    fn alternate_resize_authorization_precedes_runtime_access() {
+    fn alternate_resize_size_is_validated_before_runtime_access() {
         let host = crate::runtime::PaneRuntimeHost::detached();
-        let host = &host;
         let execution = super::ExecutionRef {
             session_id: crate::ids::new_uuid(),
             pane_id: crate::ids::new_uuid(),
             execution_token: crate::ids::new_uuid(),
         };
         assert!(matches!(
-            super::resize_alternate(host, &execution, 0, 80, 24, || {
-                Err(super::ExecutionError::Denied {
-                    reason: "revoked".into(),
-                })
-            }),
-            Err(super::ExecutionError::Denied { .. })
+            super::drain_for_alternate_resize(&host, &execution, 0, 24),
+            Err(super::ExecutionError::InvalidOptions { .. })
         ));
     }
 

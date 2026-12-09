@@ -159,24 +159,6 @@ pub(crate) fn input_authority(
     })
 }
 
-/// [`authorize`] for a re-check made while a synchronous lock is held.
-pub(crate) fn authorize_held(
-    ctx: &NativeServiceContext,
-    execution: &ExecutionRef,
-    action: &str,
-) -> Result<(), ExecutionError> {
-    if ctx.cancellation.is_cancelled() {
-        return Err(ExecutionError::OperationFailed {
-            reason: "execution request cancelled".into(),
-        });
-    }
-    super::spawn::authorize_session_held(ctx, execution.session_id, action).map_err(|error| {
-        ExecutionError::Denied {
-            reason: format!("{error:?}"),
-        }
-    })
-}
-
 /// Authorize `action` on `execution`'s session for `ctx`'s caller.
 pub(crate) async fn authorize(
     ctx: &NativeServiceContext,

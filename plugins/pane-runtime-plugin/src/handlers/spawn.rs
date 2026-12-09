@@ -105,20 +105,6 @@ pub(super) async fn authorize_session(
     check_policy(ctx, session_id, action, subject).await
 }
 
-/// [`authorize_session`] for a re-check made while a synchronous lock is held
-/// (a resize holds its execution's capture order across its re-check), asking
-/// the permissions plugin through the invocation's synchronous host route.
-pub(super) fn authorize_session_held(
-    ctx: &NativeServiceContext,
-    session_id: Uuid,
-    action: &str,
-) -> Result<(), SpawnError> {
-    let Some(subject) = policy_subject(ctx)? else {
-        return Ok(());
-    };
-    bmux_plugin::block_on_typed_dispatch(check_policy(ctx, session_id, action, subject))
-}
-
 /// Who the permissions plugin is asked about (the caller's client and
 /// principal), or `None` for the local single-user fallback.
 fn policy_subject(ctx: &NativeServiceContext) -> Result<Option<(Uuid, Uuid)>, SpawnError> {
@@ -154,7 +140,7 @@ async fn check_policy(
     action: &str,
     (client_id, principal): (Uuid, Uuid),
 ) -> Result<(), SpawnError> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(ctx);
+    let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(ctx);
     let response = bmux_permissions_plugin_api::session_policy_state::client::check(
         &mut client,
         session_id,
