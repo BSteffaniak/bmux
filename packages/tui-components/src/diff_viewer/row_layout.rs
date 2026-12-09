@@ -341,6 +341,50 @@ pub struct DiffRowOptions {
     /// lane is a straight column. A side whose area cannot hold the lane, its gap and one
     /// content cell has no lane ([`DiffRowColumn::lane`] is `None`). Zero: no lane.
     pub lane: usize,
+    /// Blank cells kept at each end of a side's column, inside the column's share of the row,
+    /// indexed by side (old, new). The gutter, content and lane are laid out between them, so
+    /// a caller can paint chrome there (a frame around some rows) without covering content;
+    /// the split between sides stays the same, so other rows stay aligned. A unified row uses
+    /// the inset of the side it shows ([`DiffRowColumn::side`]). See
+    /// [`DiffRowOptions::granted_inset`] for when an inset is granted.
+    pub insets: [DiffColumnInset; 2],
+}
+
+/// Blank cells at the ends of a column ([`DiffRowOptions::insets`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct DiffColumnInset {
+    /// Cells before the gutter.
+    pub left: usize,
+    /// Cells after the content and lane.
+    pub right: usize,
+}
+
+impl DiffColumnInset {
+    /// No inset.
+    pub const NONE: Self = Self { left: 0, right: 0 };
+
+    /// An inset of `left` and `right` cells.
+    #[must_use]
+    pub const fn new(left: usize, right: usize) -> Self {
+        Self { left, right }
+    }
+
+    /// Whether the inset has no cells.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.left == 0 && self.right == 0
+    }
+
+    /// The inset a column of `width` cells with a `gutter_width` gutter gets: all of it when
+    /// the cells left still hold the whole gutter and one content cell, else none (an inset
+    /// never costs a column its gutter or all of its content).
+    const fn granted(self, width: usize, gutter_width: usize) -> Self {
+        if self.is_empty() || width < self.left + self.right + gutter_width + 1 {
+            Self::NONE
+        } else {
+            self
+        }
+    }
 }
 
 impl DiffRowOptions {
@@ -354,7 +398,41 @@ impl DiffRowOptions {
             columns: DiffSplitColumns::Even,
             tab_width: DEFAULT_DIFF_TAB_WIDTH,
             lane: 0,
+            insets: [DiffColumnInset::NONE; 2],
         }
+    }
+
+    /// Return these options with `inset` kept at the ends of `side`'s column.
+    #[must_use]
+    pub const fn with_inset(mut self, side: DiffSourceSide, inset: DiffColumnInset) -> Self {
+        self.insets[side_index(side)] = inset;
+        self
+    }
+
+    /// The inset `side`'s column gets in an item of `width` cells laid out side by side
+    /// (`side_by_side`) or unified: [`Self::insets`] when the column's cells left after it
+    /// still hold the whole gutter and one content cell, else none. [`layout_diff_row`] and
+    /// [`diff_row_height`] grant insets by this rule, and [`DiffRowColumn::inset`] reports the
+    /// result.
+    #[must_use]
+    pub const fn granted_inset(
+        &self,
+        side: DiffSourceSide,
+        side_by_side: bool,
+        width: u16,
+    ) -> DiffColumnInset {
+        let width = width as usize;
+        let (column, gutter) = if side_by_side {
+            let (old, _, new) = split_widths(width, self.columns);
+            let column = match side {
+                DiffSourceSide::Old => old,
+                DiffSourceSide::New => new,
+            };
+            (column, self.gutter.side_width())
+        } else {
+            (width, self.gutter.unified_width())
+        };
+        self.insets[side_index(side)].granted(column, gutter)
     }
 
     /// Return these options with a lane of `cells` at the end of every side's content area.
@@ -416,6 +494,9 @@ pub struct DiffRowColumn {
     pub gutter: DiffGutterMode,
     /// Cells of the side's lane ([`DiffRowOptions::lane`]) on every row, when it has one.
     pub lane: Option<Range<usize>>,
+    /// Blank cells kept at the column's ends ([`DiffRowOptions::insets`]), as granted: the
+    /// first `inset.left` and last `inset.right` of [`Self::cells`].
+    pub inset: DiffColumnInset,
 }
 
 /// Source mapping of one row of one column.
@@ -772,20 +853,32 @@ pub fn layout_diff_row(
 pub fn diff_row_height(item: DiffRowItem<'_>, width: u16, options: DiffRowOptions) -> usize {
     let width = usize::from(width);
     match item {
-        DiffRowItem::Unified { text, .. } => {
-            cell_height(text, width, options.gutter.unified_width(), options).max(1)
+        DiffRowItem::Unified {
+            kind,
+            old_line,
+            new_line,
+            text,
+        } => {
+            let (side, _) = unified_source(kind, old_line, new_line);
+            let gutter = options.gutter.unified_width();
+            let inset = options.insets[side_index(side)].granted(width, gutter);
+            cell_height(text, width - inset.left - inset.right, gutter, options).max(1)
         }
         DiffRowItem::SideBySide { old, new } => {
             if width == 0 {
                 return 1;
             }
             let (old_width, _, new_width) = split_widths(width, options.columns);
-            let side = |cell: Option<DiffRowCell<'_>>, width| {
+            let gutter = options.gutter.side_width();
+            let side = |cell: Option<DiffRowCell<'_>>, side: DiffSourceSide, width: usize| {
                 cell.map_or(1, |cell| {
-                    cell_height(cell.text, width, options.gutter.side_width(), options)
+                    let inset = options.insets[side_index(side)].granted(width, gutter);
+                    cell_height(cell.text, width - inset.left - inset.right, gutter, options)
                 })
             };
-            side(old, old_width).max(side(new, new_width)).max(1)
+            side(old, DiffSourceSide::Old, old_width)
+                .max(side(new, DiffSourceSide::New, new_width))
+                .max(1)
         }
     }
 }
@@ -919,7 +1012,8 @@ fn layout_unified(
         lane: options.lane,
         pad: style.row(kind),
     };
-    let laid = layout_cell(&cell, 0, style, &mut builder.placements);
+    let inset = options.insets[side_index(side)].granted(width, options.gutter.unified_width());
+    let laid = layout_inset_cell(&cell, 0, inset, style, &mut builder.placements);
     builder.columns.push(laid.column.clone());
     if let Some(cells) = laid.trailing.clone() {
         builder.trailing.push(DiffRowTrailingCells {
@@ -1049,7 +1143,48 @@ fn side_cell(
         lane: options.lane,
         pad: style.row(cell.kind).patch(style.line(cell.kind).2),
     };
-    layout_cell(&spec, x, style, &mut builder.placements)
+    let inset = options.insets[side_index(side)].granted(width, options.gutter.side_width());
+    layout_inset_cell(&spec, x, inset, style, &mut builder.placements)
+}
+
+/// [`layout_cell`] between `inset` blank cells at the ends of the column `spec` describes at
+/// `x`: the gutter, content and lane are laid out in the cells between, and the column reports
+/// its whole cells and the inset.
+fn layout_inset_cell(
+    spec: &CellSpec<'_>,
+    x: usize,
+    inset: DiffColumnInset,
+    style: &DiffViewerStyle,
+    placements: &mut Vec<Placement>,
+) -> LaidCell {
+    if inset.is_empty() {
+        return layout_cell(spec, x, style, placements);
+    }
+    let inner = CellSpec {
+        width: spec.width - inset.left - inset.right,
+        ..*spec
+    };
+    let mut laid = layout_cell(&inner, x + inset.left, style, placements);
+    let cells = x..x + spec.width;
+    laid.column.cells = cells.clone();
+    laid.column.inset = inset;
+    let pad = |spans: &mut Vec<Span>| {
+        let mut padded = blank_spans(inset.left, spec.pad);
+        padded.append(spans);
+        padded.extend(blank_spans(inset.right, spec.pad));
+        *spans = padded;
+    };
+    for row in &mut laid.rows {
+        pad(&mut row.spans);
+        if let Some(segment) = row.segment.as_mut() {
+            segment.cells = cells.clone();
+        }
+    }
+    pad(&mut laid.filler.spans);
+    if let Some(segment) = laid.filler.segment.as_mut() {
+        segment.cells = cells;
+    }
+    laid
 }
 
 const fn split_widths(width: usize, columns: DiffSplitColumns) -> (usize, usize, usize) {
@@ -1066,6 +1201,13 @@ const fn split_widths(width: usize, columns: DiffSplitColumns) -> (usize, usize,
         }
     };
     (old, divider, cells - old)
+}
+
+const fn side_index(side: DiffSourceSide) -> usize {
+    match side {
+        DiffSourceSide::Old => 0,
+        DiffSourceSide::New => 1,
+    }
 }
 
 const fn unified_source(
@@ -1089,6 +1231,7 @@ enum GutterNumbers {
     Side(Option<u32>),
 }
 
+#[derive(Clone, Copy)]
 struct CellSpec<'a> {
     kind: DiffLineKind,
     side: DiffSourceSide,
@@ -1163,6 +1306,7 @@ impl LaidCell {
                     DiffGutterMode::Hidden
                 },
                 lane: None,
+                inset: DiffColumnInset::NONE,
             },
             rows: vec![CellRow {
                 spans: spans.clone(),
@@ -1219,6 +1363,7 @@ fn cell_column(spec: &CellSpec<'_>, x: usize) -> (DiffRowColumn, usize) {
         content: x + prefix..x + prefix + content_width,
         gutter: mode,
         lane: (lane_width > 0).then(|| x + spec.width - lane_width..x + spec.width),
+        inset: DiffColumnInset::NONE,
     };
     (column, prefix)
 }

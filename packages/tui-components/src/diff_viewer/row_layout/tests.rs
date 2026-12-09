@@ -69,6 +69,9 @@ const fn options(shape: DiffGutterShape, overflow: DiffRowOverflow) -> DiffRowOp
     DiffRowOptions::new(DiffRowGutter::for_max_line_number(9_999, shape)).with_overflow(overflow)
 }
 
+/// An inset like a frame's: one cell before, an edge and a shadow cell after.
+const FRAME_INSET: DiffColumnInset = DiffColumnInset::new(1, 2);
+
 const SHAPES: [DiffGutterShape; 2] = [
     DiffGutterShape::LineNumbersThenMarker,
     DiffGutterShape::MarkerThenLineNumber,
@@ -116,8 +119,16 @@ impl Laid<'_> {
 fn all_layouts(text: &str, width: u16) -> Vec<Laid<'_>> {
     let mut output = Vec::new();
     for shape in SHAPES {
-        for overflow in OVERFLOWS {
-            let options = options(shape, overflow);
+        for (overflow, inset) in OVERFLOWS
+            .into_iter()
+            .flat_map(|overflow| [(overflow, None), (overflow, Some(FRAME_INSET))])
+        {
+            let plain = options(shape, overflow);
+            let options = inset.map_or(plain, |inset| {
+                plain
+                    .with_inset(DiffSourceSide::Old, inset)
+                    .with_inset(DiffSourceSide::New, inset)
+            });
             for kind in [
                 DiffLineKind::Added,
                 DiffLineKind::Removed,
@@ -800,10 +811,16 @@ fn height_only_measurement_matches_the_laid_out_rows() {
         for width in 0..48_u16 {
             for gutter in gutters {
                 for overflow in overflows {
-                    for columns in [DiffSplitColumns::Even, DiffSplitColumns::OldWidth(5)] {
+                    for (columns, inset) in [
+                        (DiffSplitColumns::Even, DiffColumnInset::NONE),
+                        (DiffSplitColumns::OldWidth(5), DiffColumnInset::NONE),
+                        (DiffSplitColumns::Even, FRAME_INSET),
+                        (DiffSplitColumns::OldWidth(20), DiffColumnInset::new(3, 0)),
+                    ] {
                         let options = DiffRowOptions::new(gutter)
                             .with_overflow(overflow)
-                            .with_columns(columns);
+                            .with_columns(columns)
+                            .with_inset(DiffSourceSide::New, inset);
                         let items = [
                             unified(DiffLineKind::Added, DiffRowText::plain(text)),
                             DiffRowItem::SideBySide {
@@ -1270,6 +1287,85 @@ fn rows_with_and_without_lane_content_wrap_alike() {
             );
             assert_eq!(with.segments(), without.segments(), "{text:?} {width}");
             assert_eq!(with.columns(), without.columns(), "{text:?} {width}");
+        }
+    }
+}
+
+#[test]
+fn insets_keep_blank_cells_at_a_columns_ends_and_the_split_between_sides() {
+    let options = options(
+        DiffGutterShape::LineNumbersThenMarker,
+        DiffRowOverflow::Wrap,
+    );
+    let framed = options.with_inset(DiffSourceSide::New, FRAME_INSET);
+    let text = "let retry = base * 2u32.pow(attempt);";
+    for width in [30_u16, 47, 80] {
+        let plain = layout_diff_row(side_by_side(text, text), width, options, &style());
+        let laid = layout_diff_row(side_by_side(text, text), width, framed, &style());
+        // The old side and the divider are untouched; the new column keeps its cells.
+        assert_eq!(plain.columns()[0], laid.columns()[0]);
+        let (before, after) = (&plain.columns()[1], &laid.columns()[1]);
+        assert_eq!(before.cells, after.cells, "{width}");
+        assert_eq!(after.inset, FRAME_INSET);
+        assert_eq!(
+            framed.granted_inset(DiffSourceSide::New, true, width),
+            FRAME_INSET
+        );
+        assert_eq!(after.content.start, before.content.start + 1);
+        assert_eq!(after.content.end, before.content.end - 2);
+        let buffer = paint(&laid);
+        for row in 0..laid.height() {
+            assert_eq!(
+                row_text(&buffer, after.cells.start..after.cells.start + 1, row),
+                " "
+            );
+            assert_eq!(
+                row_text(&buffer, after.cells.end - 2..after.cells.end, row),
+                "  ",
+                "{width} row {row}"
+            );
+            // Inset cells map to no source content.
+            assert!(
+                laid.hit(row, after.cells.start)
+                    .is_none_or(|hit| hit.target != DiffRowHitTarget::Content)
+            );
+        }
+        for segment in laid
+            .segments()
+            .iter()
+            .filter(|s| s.side == DiffSourceSide::New)
+        {
+            assert_eq!(segment.cells, after.cells);
+            assert!(segment.content.start > after.cells.start);
+            assert!(segment.content.end <= after.cells.end - 2);
+        }
+    }
+}
+
+#[test]
+fn an_inset_is_granted_only_when_the_gutter_and_a_content_cell_still_fit() {
+    let options = options(
+        DiffGutterShape::LineNumbersThenMarker,
+        DiffRowOverflow::Wrap,
+    )
+    .with_inset(DiffSourceSide::New, FRAME_INSET)
+    .with_inset(DiffSourceSide::Old, FRAME_INSET);
+    let gutter = options.gutter.unified_width();
+    for width in 0..40_u16 {
+        let granted = options.granted_inset(DiffSourceSide::New, false, width);
+        let fits = usize::from(width) > gutter + 3;
+        assert_eq!(granted.is_empty(), !fits, "{width}");
+        let layout = layout_diff_row(
+            unified(DiffLineKind::Added, DiffRowText::plain("界界界")),
+            width,
+            options,
+            &style(),
+        );
+        if let Some(column) = layout.columns().first() {
+            assert_eq!(column.inset, granted, "{width}");
+            if width > 0 {
+                assert_eq!(column.gutter, gutter_mode(usize::from(width), gutter).0);
+            }
         }
     }
 }

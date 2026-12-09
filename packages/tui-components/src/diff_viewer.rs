@@ -13,11 +13,11 @@ mod row_layout;
 
 pub use intraline::{IntralineChanges, intraline_changed_ranges};
 pub use row_layout::{
-    DEFAULT_DIFF_TAB_WIDTH, DiffGutterMode, DiffGutterShape, DiffRowCell, DiffRowCells,
-    DiffRowColumn, DiffRowGutter, DiffRowHit, DiffRowHitTarget, DiffRowItem, DiffRowLaneCells,
-    DiffRowLayout, DiffRowOptions, DiffRowOverflow, DiffRowSegment, DiffRowText, DiffRowTrailing,
-    DiffRowTrailingCells, DiffSplitColumns, DiffSyntaxRange, DiffTrailingFit, diff_row_height,
-    layout_diff_row,
+    DEFAULT_DIFF_TAB_WIDTH, DiffColumnInset, DiffGutterMode, DiffGutterShape, DiffRowCell,
+    DiffRowCells, DiffRowColumn, DiffRowGutter, DiffRowHit, DiffRowHitTarget, DiffRowItem,
+    DiffRowLaneCells, DiffRowLayout, DiffRowOptions, DiffRowOverflow, DiffRowSegment, DiffRowText,
+    DiffRowTrailing, DiffRowTrailingCells, DiffSplitColumns, DiffSyntaxRange, DiffTrailingFit,
+    diff_row_height, layout_diff_row,
 };
 
 /// Syntax-highlighted span content for diff lines.

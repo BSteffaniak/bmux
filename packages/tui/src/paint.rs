@@ -530,6 +530,26 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         }
     }
 
+    /// Shift the colors of the cells of a local rectangle by `blend` after translation and
+    /// clipping, keeping their symbols: a tint of their backgrounds, then a fade of their
+    /// foregrounds toward them (see [`CellBlend`](crate::blend::CellBlend)).
+    pub fn blend(&mut self, area: LocalRect, blend: crate::blend::CellBlend) {
+        if blend.is_identity() {
+            return;
+        }
+        let Some(area) = self.project_rect(area) else {
+            return;
+        };
+        let buffer = self.frame.buffer_mut(area);
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                if let Some(cell) = buffer.get_mut(Point::new(x, y)) {
+                    cell.style = blend.apply(cell.style);
+                }
+            }
+        }
+    }
+
     /// Write `text` from a local coordinate after translation and clipping,
     /// keeping each cell's style: only the symbols change. Glyphs that join
     /// already painted chrome (a tee interrupting a border line) take its

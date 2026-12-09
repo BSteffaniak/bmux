@@ -9,6 +9,7 @@
 //! helpers. Product behavior belongs in application crates and plugins.
 
 pub mod ansi;
+pub mod blend;
 pub mod buffer;
 pub mod capabilities;
 pub mod chrome;
@@ -41,6 +42,7 @@ pub mod measured_list;
 pub mod paint;
 pub mod pointer;
 pub mod presentation;
+pub mod raised_card;
 pub mod selection;
 pub mod semantic;
 pub mod sensitive_input;
@@ -55,12 +57,14 @@ pub mod terminal_io;
 pub mod text;
 pub mod text_block;
 pub mod text_width;
+pub mod transition;
 
 /// Common imports for building BMUX TUI surfaces.
 pub mod prelude {
     pub use crate::ansi::{
         AnsiFrameDiffStats, ansi_to_lines, write_ansi_frame, write_ansi_frame_diff,
     };
+    pub use crate::blend::CellBlend;
     pub use crate::buffer::{Buffer, Cell};
     pub use crate::capabilities::{
         TerminalBackground, TerminalCapabilities, TerminalColorDepth, TerminalColorReport,
@@ -103,6 +107,7 @@ pub mod prelude {
     pub use crate::measured_list::{MeasuredListIndex, MeasuredListItem, VisibleItemRange};
     pub use crate::paint::{LocalRect, PaintCx, SizedCell};
     pub use crate::pointer::{PointerIntent, PointerShape, resolve_pointer_intent};
+    pub use crate::raised_card::{CardRow, RaisedCard, RaisedCardGeometry};
     pub use crate::selection::{
         SelectionAffinity, SelectionAutoScrollPolicy, SelectionAutoScrollRequest, SelectionCapture,
         SelectionCell, SelectionContentId, SelectionController, SelectionEndpoint,
@@ -128,4 +133,5 @@ pub mod prelude {
         display_width, truncate_to_display_width, wrap_text_with_continuation,
         wrap_text_with_continuation_character,
     };
+    pub use crate::transition::Transition;
 }
