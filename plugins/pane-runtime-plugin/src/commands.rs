@@ -7,9 +7,9 @@ use bmux_plugin::ServiceCallerDispatchClient;
 use bmux_plugin::action_dispatch::ActionDispatchPort;
 use bmux_plugin::activation_ports::ActivationPorts;
 use bmux_plugin_sdk::{
-    COMMAND_OUTCOME_STATUS_MESSAGE_KEY, NativeCommandContext, PluginCommandError, PromptEvent,
-    PromptFormField, PromptFormFieldKind, PromptFormSection, PromptFormValue, PromptOption,
-    PromptPolicy, PromptRequest, PromptResponse, PromptValue, record_command_outcome_metadata,
+    NativeCommandContext, PluginCommandError, PromptEvent, PromptFormField, PromptFormFieldKind,
+    PromptFormSection, PromptFormValue, PromptOption, PromptPolicy, PromptRequest, PromptResponse,
+    PromptValue, author::Call,
 };
 use bmux_sessions_plugin_api::sessions_state;
 use std::collections::BTreeMap;
@@ -104,28 +104,26 @@ fn session_selector(
     }))
 }
 
-fn selected_session(
+async fn selected_session(
     host: &crate::runtime::PaneRuntimeHost,
     context: &NativeCommandContext,
 ) -> Result<SessionId, PluginCommandError> {
-    let mut client = ServiceCallerDispatchClient::new(context);
+    let mut client = ServiceCallerDispatchClient::new_async(context);
     if let Some(selector) = session_selector(&context.arguments)? {
-        let result = bmux_plugin::block_on_typed_dispatch(sessions_state::client::get_session(
-            &mut client,
-            selector,
-        ))
-        .map_err(|error| PluginCommandError::failed(format!("session lookup failed: {error}")))?
-        .map_err(|error| {
-            PluginCommandError::failed(format!("session selector did not resolve: {error:?}"))
-        })?;
+        let result = sessions_state::client::get_session(&mut client, selector)
+            .await
+            .map_err(|error| PluginCommandError::failed(format!("session lookup failed: {error}")))?
+            .map_err(|error| {
+                PluginCommandError::failed(format!("session selector did not resolve: {error:?}"))
+            })?;
         return Ok(SessionId(result.id));
     }
-    let selected =
-        bmux_plugin::block_on_typed_dispatch(clients_state::client::current_client(&mut client))
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|current| current.selected_session_id)
-            .map(SessionId);
+    let selected = clients_state::client::current_client(&mut client)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|current| current.selected_session_id)
+        .map(SessionId);
     if let Some(session_id) = selected {
         return Ok(session_id);
     }
@@ -195,9 +193,9 @@ fn status_text(state: &PanePaddingState) -> String {
     )
 }
 
-fn emit_result(context: &NativeCommandContext, state: PanePaddingState) {
+fn emit_result(cx: &Call, context: &NativeCommandContext, state: PanePaddingState) {
     let status = status_text(&state);
-    record_command_outcome_metadata(COMMAND_OUTCOME_STATUS_MESSAGE_KEY, status.clone().into());
+    cx.set_status_message(status.clone());
     if context.invocation_source.is_cli() {
         println!("{status}");
         println!("session: {}", state.session_id);
@@ -282,17 +280,19 @@ fn set_spec(
     Ok(spec)
 }
 
-pub(crate) fn run(
+pub(crate) async fn run(
     host: &crate::runtime::PaneRuntimeHost,
     frontend: &ActivationPorts,
-    context: &NativeCommandContext,
+    cx: &Call,
+    context: NativeCommandContext,
 ) -> Result<(), PluginCommandError> {
     if context.command == "pane-padding-configure" {
         // Runs on the attachment's kept frontend instance: it reaches the pane
         // runtime only through typed services, never a local runtime handle.
-        return configure(host, frontend, context);
+        return configure(host, frontend, cx, context).await;
     }
-    let session_id = selected_session(host, context)?;
+    let context = &context;
+    let session_id = selected_session(host, context).await?;
     let pane_id = target_pane(&context.arguments)?;
     let handle = handle(host)?;
     match context.command.as_str() {
@@ -300,7 +300,7 @@ pub(crate) fn run(
             let state = handle
                 .state(session_id, pane_id)
                 .map_err(|error| PluginCommandError::failed(error.to_string()))?;
-            emit_result(context, state.into_api());
+            emit_result(cx, context, state.into_api());
         }
         "pane-padding-set" => {
             let current = handle
@@ -310,13 +310,13 @@ pub(crate) fn run(
             let state = handle
                 .set_override(session_id, pane_id, Some(spec))
                 .map_err(|error| PluginCommandError::failed(error.to_string()))?;
-            emit_result(context, state.into_api());
+            emit_result(cx, context, state.into_api());
         }
         "pane-padding-reset" => {
             let state = handle
                 .set_override(session_id, pane_id, None)
                 .map_err(|error| PluginCommandError::failed(error.to_string()))?;
-            emit_result(context, state.into_api());
+            emit_result(cx, context, state.into_api());
         }
         command => return Err(PluginCommandError::unknown_command(command)),
     }
@@ -1011,10 +1011,14 @@ fn rect_size(rect: Option<&pane_runtime_state::PanePaddingRect>) -> String {
 /// (`host-instance`), whose activation holds the attachment's prompt and
 /// action ports; the prompt is submitted through them before the command
 /// returns, so a host that supplied none refuses the command.
-fn configure(
+///
+/// The host carries the command's async route into the command's callback
+/// entry, so it is captured inside one (`blocking_entered`).
+async fn configure(
     host: &crate::runtime::PaneRuntimeHost,
     frontend: &ActivationPorts,
-    context: &NativeCommandContext,
+    cx: &Call,
+    context: NativeCommandContext,
 ) -> Result<(), PluginCommandError> {
     let (prompt, actions) = frontend.ports().map_err(|error| {
         PluginCommandError::unavailable(format!(
@@ -1022,7 +1026,11 @@ fn configure(
             error.message
         ))
     })?;
-    let route = bmux_plugin::capture_async_command_route(bmux_plugin::ASYNC_SERVICE_ROUTE_V1)
+    let route = cx
+        .blocking_entered("pane-padding-configure-route", || {
+            bmux_plugin::capture_async_command_route(bmux_plugin::ASYNC_SERVICE_ROUTE_V1)
+        })
+        .await?
         .map_err(|error| {
             PluginCommandError::unavailable(format!(
                 "pane padding configurator requires an attach service route: {error}"
@@ -1034,16 +1042,19 @@ fn configure(
             "pane padding configurator requires the attach runtime",
         ));
     }
-    let session_id = selected_session(host, context)?;
+    let context = &context;
+    let session_id = selected_session(host, context).await?;
     let explicit_pane = target_pane(&context.arguments)?;
-    let mut client = ServiceCallerDispatchClient::new(context);
-    let current = bmux_plugin::block_on_typed_dispatch(pane_runtime_state::client::pane_padding(
-        &mut client,
-        session_id.0,
-        explicit_pane,
-    ))
-    .map_err(|error| PluginCommandError::failed(format!("pane padding lookup failed: {error}")))?
-    .map_err(|error| PluginCommandError::failed(format!("pane padding unavailable: {error:?}")))?;
+    let mut client = ServiceCallerDispatchClient::new_async(context);
+    let current =
+        pane_runtime_state::client::pane_padding(&mut client, session_id.0, explicit_pane)
+            .await
+            .map_err(|error| {
+                PluginCommandError::failed(format!("pane padding lookup failed: {error}"))
+            })?
+            .map_err(|error| {
+                PluginCommandError::failed(format!("pane padding unavailable: {error:?}"))
+            })?;
     let pane_id = current.pane_id;
     let initial_spec = crate::padding_api::spec_from_api(&current.effective)
         .map_err(PluginCommandError::failed)?;
@@ -1061,22 +1072,18 @@ fn configure(
             other => other,
         },
     );
-    let started = bmux_plugin::block_on_typed_dispatch(
-        pane_runtime_commands::client::begin_pane_padding_preview(
-            &mut client,
-            vec![pane_id],
-            preview_spec(initial_spec),
-        ),
+    let started = pane_runtime_commands::client::begin_pane_padding_preview(
+        &mut client,
+        vec![pane_id],
+        preview_spec(initial_spec),
     )
+    .await
     .map_err(|error| PluginCommandError::failed(format!("padding preview failed: {error}")))?
     .map_err(|error| PluginCommandError::failed(format!("padding preview rejected: {error:?}")))?;
     // Armed until the transaction settles; dropping it (including on a failed
     // submission below) cancels the preview through the async route.
     let guard = PreviewCancelGuard::new(route.clone(), started.token);
-    record_command_outcome_metadata(
-        COMMAND_OUTCOME_STATUS_MESSAGE_KEY,
-        preview_feedback(&started.panes).into(),
-    );
+    cx.set_status_message(preview_feedback(&started.panes));
     let request = configure_request(initial_spec, windows_available, Some(target_summary));
     let (event_tx, events) = switchy_async::sync::mpsc::channel(CONFIGURE_EVENT_CAPACITY);
     let responses = prompt
@@ -1325,7 +1332,7 @@ impl ConfigureTransaction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bmux_plugin_sdk::NativeCommandInvocationSource;
+    use bmux_plugin_sdk::{COMMAND_OUTCOME_STATUS_MESSAGE_KEY, NativeCommandInvocationSource};
     use switchy_fs::sync as fs;
 
     #[test]
@@ -1362,14 +1369,12 @@ mod tests {
             persist_runtime_overrides: true,
         };
         let context = test_context(NativeCommandInvocationSource::AttachKeybinding);
-        bmux_plugin_sdk::begin_command_outcome_capture();
+        let cx = Call::detached().with_outcome();
 
-        emit_result(&context, state);
+        emit_result(&cx, &context, state);
 
-        let outcome = bmux_plugin_sdk::finish_command_outcome_capture();
         assert_eq!(
-            outcome
-                .metadata
+            cx.outcome_metadata()
                 .get(COMMAND_OUTCOME_STATUS_MESSAGE_KEY)
                 .and_then(serde_json::Value::as_str),
             Some("pane padding: edges 1/1/0/0, max 80xnone, align center/top")

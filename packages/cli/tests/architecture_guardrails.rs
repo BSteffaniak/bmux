@@ -4209,12 +4209,12 @@ fn presentations_take_tab_order_from_the_personal_projection() {
 // providers, generated command handlers and async generated clients.
 const LEGACY_PLUGIN_FORM_CEILINGS: &[(&str, usize)] = &[
     ("route_service!", 2),
-    ("blocking_command", 4),
+    ("blocking_command", 0),
     ("blocking_services", 1),
     ("blocking_activate", 0),
     ("blocking_deactivate", 0),
     ("blocking_events", 0),
-    ("block_on_typed_dispatch", 12),
+    ("block_on_typed_dispatch", 8),
     ("typed_services", 0),
     ("native_services", 0),
     ("bundled_only", 0),

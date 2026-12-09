@@ -255,10 +255,10 @@ impl Plugin for PaneRuntimePlugin {
     }
 
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_command("pane-padding-show", Self::run_command)
-            .blocking_command("pane-padding-set", Self::run_command)
-            .blocking_command("pane-padding-configure", Self::run_command)
-            .blocking_command("pane-padding-reset", Self::run_command)
+        d.native_command("pane-padding-show", Self::run_command)
+            .native_command("pane-padding-set", Self::run_command)
+            .native_command("pane-padding-configure", Self::run_command)
+            .native_command("pane-padding-reset", Self::run_command)
             .native_command(
                 "claim-viewport",
                 |plugin: &Self, _cx: &Call, context: NativeCommandContext| {
@@ -378,6 +378,7 @@ fn terminal_settings(
     Ok(config)
 }
 
+#[switchy_async::inject_yields]
 impl PaneRuntimePlugin {
     /// Activate this instance's runtime: its host handles, the channels it
     /// publishes and follows, and the runtime manager with its tasks.
@@ -467,11 +468,8 @@ impl PaneRuntimePlugin {
         Ok(())
     }
 
-    fn run_command(
-        &self,
-        context: &NativeCommandContext,
-    ) -> std::result::Result<i32, PluginCommandError> {
-        commands::run(&self.host(), &self.frontend, context)?;
+    async fn run_command(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        commands::run(&self.host(), &self.frontend, cx, context).await?;
         Ok(bmux_plugin_sdk::EXIT_OK)
     }
 }
