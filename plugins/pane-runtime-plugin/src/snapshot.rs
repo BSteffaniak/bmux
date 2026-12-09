@@ -298,11 +298,7 @@ impl participant::Behavior for crate::PaneRuntimePlugin {
 
     async fn quiesce(&self, _cx: &author::Call, participant_id: String) -> author::Result<()> {
         let host = self.snapshot_participant(&participant_id)?;
-        author::blocking("pane-runtime-snapshot", move || {
-            host.freeze_for_final_snapshot()
-        })
-        .await?
-        .map_err(failed)
+        host.freeze_for_final_snapshot().await.map_err(failed)
     }
 }
 

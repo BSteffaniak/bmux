@@ -16,6 +16,7 @@ pub(crate) mod output_filters;
 pub(crate) mod pty;
 pub(crate) mod pty_writer;
 pub(crate) mod reservations;
+mod resurrection_link;
 pub(crate) mod session_control;
 mod shell_callback;
 #[cfg(feature = "simulator")]
@@ -169,7 +170,11 @@ fn admit_retained_pin(
 }
 
 /// How an activation settles its panes before the final snapshot.
-type SnapshotFreeze = Box<dyn Fn() -> Result<()> + Send + Sync>;
+type SnapshotFreeze = Box<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// The runtime an activation runs, once it exists: the handles its handlers,
 /// commands and snapshots reach it through.
@@ -298,8 +303,12 @@ impl PaneRuntimeHost {
 
     /// Serve the snapshot participant from now on: the runtime exists, and
     /// `freeze` settles its panes before the final snapshot.
-    pub(crate) fn serve_snapshots(&self, freeze: impl Fn() -> Result<()> + Send + Sync + 'static) {
-        if self.snapshot_freeze.set(Box::new(freeze)).is_err() {
+    pub(crate) fn serve_snapshots<F>(&self, freeze: impl Fn() -> F + Send + Sync + 'static)
+    where
+        F: std::future::Future<Output = Result<()>> + Send + 'static,
+    {
+        let freeze: SnapshotFreeze = Box::new(move || Box::pin(freeze()));
+        if self.snapshot_freeze.set(freeze).is_err() {
             warn!("pane runtime snapshot participant already served");
         }
     }
@@ -310,10 +319,13 @@ impl PaneRuntimeHost {
     }
 
     /// Settle the panes before the final snapshot.
-    pub(crate) fn freeze_for_final_snapshot(&self) -> Result<()> {
-        self.snapshot_freeze
+    pub(crate) async fn freeze_for_final_snapshot(&self) -> Result<()> {
+        let freeze = self
+            .snapshot_freeze
             .get()
-            .ok_or_else(|| bmux_error::err!("pane runtime snapshots are not served"))?()
+            .ok_or_else(|| bmux_error::err!("pane runtime snapshots are not served"))?(
+        );
+        freeze.await
     }
 
     pub(crate) fn managed_scope(&self) -> &managed_scope::ManagedScope {
@@ -972,36 +984,39 @@ async fn shutdown_panes_owned(
         let mut revocations = Vec::with_capacity(lifetimes.len());
         for lifetime in lifetimes {
             let worker_host = host.clone();
-            revocations.push(bmux_plugin_sdk::rt::spawn_blocking(move || {
-                let host = &worker_host;
-                let frozen = lifetime
-                    .resurrection
-                    .lock()
-                    .map_err(|_| bmux_error::err!("resurrection lock poisoned"))
-                    .and_then(|mut state| state.freeze());
-                if let Err(error) = frozen {
+            revocations.push(bmux_plugin_sdk::rt::spawn(async move {
+                if let Err(error) = resurrection_link::freeze(&lifetime.resurrection).await {
                     lifetime
                         .execution
                         .record_cleanup_error(format!("checkpoint freeze failed: {error}"));
                 }
-                // Prefer the acknowledged operation so the original target
-                // outcome is retained. Lease EOF is the mandatory fallback,
-                // even when that operation failed or remained uncertain.
-                if let Err(error) = lifetime
-                    .execution
-                    .signal_owned_group(host, crate::platform::StopAction::Force)
-                {
-                    lifetime
+                bmux_plugin_sdk::rt::spawn_blocking(move || {
+                    let host = &worker_host;
+                    // Prefer the acknowledged operation so the original target
+                    // outcome is retained. Lease EOF is the mandatory fallback,
+                    // even when that operation failed or remained uncertain.
+                    if let Err(error) = lifetime
                         .execution
-                        .record_cleanup_error(format!("group stop failed: {error}"));
-                }
-                lifetime.revoke();
+                        .signal_owned_group(host, crate::platform::StopAction::Force)
+                    {
+                        lifetime
+                            .execution
+                            .record_cleanup_error(format!("group stop failed: {error}"));
+                    }
+                    lifetime.revoke();
+                })
+                .await
+                .map_err(|error| error.to_string())
             }));
         }
         let mut settled = Some(settled);
         let mut errors = Vec::new();
         for revocation in revocations {
-            if let Err(error) = revocation.await {
+            if let Err(error) = revocation
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(std::convert::identity)
+            {
                 errors.push(format!("pane lifetime revocation worker failed: {error}"));
             }
         }
@@ -2180,8 +2195,9 @@ fn encode_grid_window(
 #[derive(Debug, Clone)]
 struct PaneResurrectionRuntime {
     frozen: bool,
-    freeze_error: Option<String>,
-    launch: Option<crate::application_resurrection::Launch>,
+    /// The pane's application-resurrection launch, when it has one; while
+    /// linked, its task alone freezes this state.
+    link: Option<resurrection_link::Link>,
     /// Ephemeral process incarnation; never persisted or reused on restart.
     observation_execution: Uuid,
     /// Changes on every authenticated shell event, including repeated prompts.
@@ -2204,8 +2220,7 @@ impl PaneResurrectionRuntime {
     fn from_snapshot(snapshot: &PaneResurrectionSnapshot) -> Self {
         Self {
             frozen: false,
-            freeze_error: None,
-            launch: None,
+            link: None,
             observation_execution: crate::ids::new_uuid(),
             metadata_revision: 0,
             observed_cwd: None,
@@ -2216,42 +2231,40 @@ impl PaneResurrectionRuntime {
         }
     }
 
-    fn freeze(&mut self) -> bmux_error::Result<()> {
-        self.freeze_with(|launch| {
-            launch.map_or(Ok(()), |launch| {
-                launch.close_checked().map_err(bmux_error::Error::msg)
-            })
-        })
-    }
-
-    fn freeze_with(
-        &mut self,
-        close: impl FnOnce(Option<&crate::application_resurrection::Launch>) -> bmux_error::Result<()>,
-    ) -> bmux_error::Result<()> {
-        // In-memory fencing is unconditional: a failed durable close must not
-        // allow final prompt events to erase the invocation we are preserving.
-        // Keep one close attempt and its result: a stale-endpoint error from a
-        // repeated close must not replace success, nor may a repeated freeze
-        // hide an earlier durable failure. This lock also orders metadata
-        // boundary commits before close; no manager lock is held by callers.
-        if self.frozen {
-            return self
-                .freeze_error
-                .clone()
-                .map_or(Ok(()), |error| Err(bmux_error::Error::msg(error)));
+    /// Start freezing: an unlinked pane is fenced at once; a linked one is
+    /// fenced by its link's task, in order with the metadata queued before,
+    /// which then closes the launch durably (see [`resurrection_link::freeze`]).
+    fn begin_freeze(&mut self) -> resurrection_link::Freezing {
+        if let Some(link) = &self.link {
+            if let Some(result) = link.freeze() {
+                return resurrection_link::Freezing::Pending(result);
+            }
+            self.frozen = true;
+            return resurrection_link::Freezing::Done(
+                Err(resurrection_link::LINK_ENDED.to_owned()),
+            );
         }
         self.frozen = true;
-        if let Err(error) = close(self.launch.as_ref()) {
-            self.freeze_error = Some(error.to_string());
-            return Err(error);
-        }
-        self.launch = None;
-        Ok(())
+        resurrection_link::Freezing::Done(Ok(()))
     }
 
-    fn close_launch(&mut self) {
-        if let Some(launch) = self.launch.take() {
-            launch.close();
+    /// The leader exited: a linked launch closes first (its task then
+    /// forgets the command), else the command is forgotten now.
+    fn leader_exited(&mut self) {
+        if self
+            .link
+            .as_ref()
+            .is_some_and(resurrection_link::Link::leader_exited)
+        {
+            return;
+        }
+        self.forget_exited_command();
+    }
+
+    fn forget_exited_command(&mut self) {
+        if !self.frozen {
+            self.active_command = None;
+            self.active_command_source = None;
         }
     }
 
@@ -2350,6 +2363,30 @@ enum PaneShellMetadataEvent {
     },
 }
 
+/// Apply one shell metadata event (not a nested replay, which a linked
+/// launch answers), taking the pending prompt replay at the first prompt when
+/// the batch has no replay yet.
+fn apply_shell_metadata_event(
+    state: &mut PaneResurrectionRuntime,
+    pending_replay_command: &mut Option<String>,
+    replay_command: &mut Option<String>,
+    event: PaneShellMetadataEvent,
+) {
+    let is_prompt = matches!(event, PaneShellMetadataEvent::Prompt { .. });
+    state.apply_event(event);
+    if is_prompt
+        && !state.frozen
+        && replay_command.is_none()
+        && let Some(command) = pending_replay_command.take()
+    {
+        state.active_command = Some(command.clone());
+        state.active_command_source = Some(PaneCommandSource::Verbatim);
+        *replay_command = Some(command);
+    }
+}
+
+/// Apply an unlinked pane's batch of shell metadata (no launch answers a
+/// nested replay); returns the replay it produced.
 fn apply_shell_metadata_events_and_take_prompt_replay(
     state: &mut PaneResurrectionRuntime,
     pending_replay_command: &mut Option<String>,
@@ -2357,28 +2394,8 @@ fn apply_shell_metadata_events_and_take_prompt_replay(
 ) -> Option<String> {
     let mut replay_command = None;
     for event in events {
-        if matches!(event, PaneShellMetadataEvent::NestedReplay) {
-            if !state.frozen
-                && replay_command.is_none()
-                && let Some(launch) = &state.launch
-            {
-                match launch.take_replay() {
-                    Ok(command) => replay_command = command,
-                    Err(error) => warn!(%error, "nested replay unavailable"),
-                }
-            }
-            continue;
-        }
-        let is_prompt = matches!(event, PaneShellMetadataEvent::Prompt { .. });
-        state.apply_event(event);
-        if is_prompt
-            && !state.frozen
-            && replay_command.is_none()
-            && let Some(command) = pending_replay_command.take()
-        {
-            state.active_command = Some(command.clone());
-            state.active_command_source = Some(PaneCommandSource::Verbatim);
-            replay_command = Some(command);
+        if !matches!(event, PaneShellMetadataEvent::NestedReplay) {
+            apply_shell_metadata_event(state, pending_replay_command, &mut replay_command, event);
         }
     }
     replay_command
@@ -2400,11 +2417,17 @@ impl PaneLifetime {
         // Handle drop is also a lifetime boundary, not just explicit shutdown.
         // Fence checkpoint writers before any resulting shell prompt can mutate
         // the invocation needed by the last durable restoration snapshot.
+        // Explicit stops await the freeze (and a linked launch's durable
+        // close) first; here it is only started: a linked pane's task fences
+        // it ahead of any prompt the release below provokes.
         let frozen = self
             .resurrection
             .lock()
             .map_err(|_| bmux_error::err!("resurrection lock poisoned"))
-            .and_then(|mut resurrection| resurrection.freeze());
+            .and_then(|mut resurrection| match resurrection.begin_freeze() {
+                resurrection_link::Freezing::Done(result) => result.map_err(bmux_error::Error::msg),
+                resurrection_link::Freezing::Pending(_) => Ok(()),
+            });
         if let Err(error) = frozen {
             self.execution.record_cleanup_error(format!(
                 "failed freezing resurrection before pane lifetime end: {error}"
@@ -8258,17 +8281,20 @@ impl SessionRuntimeManager {
                     )) {
                 None
             } else {
+                let expected_invocation = resurrection_state_for_reader
+                    .lock()
+                    .ok()
+                    .and_then(|state| state.execution_token.clone());
                 match crate::application_resurrection::prepare(
                     &host,
                     pane_id.to_string(),
                     restoring,
                     launch.is_none(),
                     replay_command.is_some(),
-                    resurrection_state_for_reader
-                        .lock()
-                        .ok()
-                        .and_then(|state| state.execution_token.clone()),
-                ) {
+                    expected_invocation,
+                )
+                .await
+                {
                     Ok(value) => value,
                     Err(error) => {
                         fail_startup!(format!("application resurrection failed: {error}"));
@@ -8277,8 +8303,18 @@ impl SessionRuntimeManager {
                 }
             };
             if let Some(resume) = &application_resume {
+                let link = resurrection_link::spawn(
+                    resume.clone(),
+                    resurrection_link::LinkedPane {
+                        host: host.clone(),
+                        session_id,
+                        pane_id,
+                        state: Arc::downgrade(&resurrection_state_for_reader),
+                        pending_replay: Arc::clone(&pending_prompt_replay_for_reader),
+                    },
+                );
                 if let Ok(mut state) = resurrection_state_for_reader.lock() {
-                    state.launch = Some(resume.clone());
+                    state.link = Some(link);
                     state.execution_token = Some(resume.invocation.clone());
                 }
                 host.mark_snapshot_dirty();
@@ -8440,7 +8476,7 @@ impl SessionRuntimeManager {
             // abandoned request. Check again at the process side-effect boundary.
             if startup_stop_requested(&mut stop_rx) {
                 if let Some(resume) = &application_resume {
-                    resume.close();
+                    resume.close().await;
                 }
                 fail_startup!("pane startup cancelled before spawn".to_string());
                 return;
@@ -8658,9 +8694,10 @@ impl SessionRuntimeManager {
                 }
             }
             if let Some(resume) = &application_resume {
-                let result = target_pid
-                    .ok_or_else(|| "terminal target has no acknowledged PID".to_owned())
-                    .and_then(|pid| resume.bind(pid));
+                let result = match target_pid {
+                    Some(pid) => resume.bind(pid).await,
+                    None => Err("terminal target has no acknowledged PID".to_owned()),
+                };
                 if let Err(error) = result {
                     // Kill the adopted session as a whole, not just its leader.
                     if let Err(cleanup) = execution_for_task.release_session() {
@@ -8675,7 +8712,7 @@ impl SessionRuntimeManager {
                         &startup_cleanup_tx,
                     )
                     .await;
-                    resume.close();
+                    resume.close().await;
                     fail_captured_startup!(reason, startup_cleanup_tx.borrow().clone());
                     return;
                 }
@@ -8705,7 +8742,7 @@ impl SessionRuntimeManager {
                 )
                 .await;
                 if let Some(resume) = &application_resume {
-                    resume.close();
+                    resume.close().await;
                 }
                 fail_captured_startup!(reason, startup_cleanup_tx.borrow().clone());
                 return;
@@ -8820,11 +8857,7 @@ impl SessionRuntimeManager {
                         drop(child.take());
                     }
                     if let Ok(mut resurrection) = resurrection_state_for_waiter.lock() {
-                        resurrection.close_launch();
-                        if !resurrection.frozen {
-                            resurrection.active_command = None;
-                            resurrection.active_command_source = None;
-                        }
+                        resurrection.leader_exited();
                     }
                     execution_for_waiter.record_exit(&wait_result);
                     execution_for_waiter.settle_after_leader_exit(
@@ -8894,6 +8927,10 @@ impl SessionRuntimeManager {
             // prompt/output can otherwise reset the saved invocation after the
             // server has finalized the restoration snapshot.
             let resurrection_state_for_shutdown = Arc::clone(&resurrection_state_for_reader);
+            let resurrection_link = resurrection_state_for_reader
+                .lock()
+                .ok()
+                .and_then(|state| state.link.clone());
             let reader_thread = switchy_thread::thread::Builder::new()
                 .name(format!("bmux-server-pane-{pane_id}"))
                 .spawn({ let host = host.clone(); move || {
@@ -9145,26 +9182,24 @@ impl SessionRuntimeManager {
                                 }
                                 // Metadata callbacks can acquire the runtime manager. Never
                                 // invoke them while holding image/grid/output capture locks.
-                                if !metadata_events.is_empty() {
+                                // A linked launch's task applies the batch, in order with
+                                // its boundary commits and the pane's freeze.
+                                let unlinked = if metadata_events.is_empty() {
+                                    None
+                                } else if let Some(link) = &resurrection_link {
+                                    if !link.metadata(metadata_events, Arc::clone(&writer_for_reader)) {
+                                        warn!(%pane_id, "resurrection link ended; shell metadata dropped");
+                                    }
+                                    None
+                                } else {
+                                    Some(metadata_events)
+                                };
+                                if let Some(metadata_events) = unlinked {
                                     let padding_before = pane_padding_state(&host, session_id, pane_id);
                                     let mut replay_command = None;
                                     if let Ok(mut resurrection_state) =
                                         resurrection_state_for_reader.lock()
                                     {
-                                        if let Some(resume) = resurrection_state.launch.clone()
-                                            && !resurrection_state.frozen
-                                        {
-                                            for event in &metadata_events {
-                                                if matches!(event, PaneShellMetadataEvent::NestedReplay) { continue; }
-                                                match resume.boundary(matches!(event, PaneShellMetadataEvent::Prompt { .. })) {
-                                                    Ok(identity) => resurrection_state.execution_token = Some(identity),
-                                                    Err(error) => {
-                                                        warn!(%error, "resurrection lifecycle update failed");
-                                                        resurrection_state.close_launch();
-                                                    }
-                                                }
-                                            }
-                                        }
                                         if let Ok(mut pending_replay) =
                                             pending_prompt_replay_for_reader.lock()
                                         {
@@ -9338,19 +9373,19 @@ impl SessionRuntimeManager {
                     // executor workers, otherwise multipane shutdown is serial
                     // even when every pane received stop concurrently.
                     // `inject_yields` cannot see inside a macro: yield here by hand.
+                    // The freeze (a linked launch's durable close) settles
+                    // before the session's group is signalled.
+                    let frozen =
+                        switchy_async::task::yield_after(resurrection_link::freeze(&resurrection))
+                            .await;
+                    if let Err(error) = frozen {
+                        execution
+                            .record_cleanup_error(format!("checkpoint freeze failed: {error}"));
+                    }
                     let stopped =
                         switchy_async::task::yield_after(bmux_plugin_sdk::rt::spawn_blocking({
                             let host = host.clone();
                             move || {
-                                let frozen = resurrection
-                                    .lock()
-                                    .map_err(|_| bmux_error::err!("resurrection lock poisoned"))
-                                    .and_then(|mut state| state.freeze());
-                                if let Err(error) = frozen {
-                                    execution.record_cleanup_error(format!(
-                                        "checkpoint freeze failed: {error}"
-                                    ));
-                                }
                                 if let Err(error) = execution
                                     .signal_owned_group(&host, crate::platform::StopAction::Force)
                                 {
@@ -15171,30 +15206,30 @@ pub(crate) fn activate_pane_runtime(
     });
 
     host.serve_snapshots(move || {
-        let states = {
-            let manager = manager
-                .lock()
-                .map_err(|_| bmux_error::err!("runtime lock poisoned"))?;
-            manager
-                .runtimes
-                .values()
-                .flat_map(|runtime| {
-                    runtime
-                        .panes
-                        .values()
-                        .map(|pane| Arc::clone(&pane.resurrection_state))
-                })
-                .collect::<Vec<_>>()
-        };
-        for state in states {
-            let mut state = state
-                .lock()
-                .map_err(|_| bmux_error::err!("resurrection lock poisoned"))?;
-            // The metadata reader holds this same lock across boundary commit and
-            // identity publication. Closing drains descriptor writers as well.
-            state.freeze()?;
+        let states = manager
+            .lock()
+            .map_err(|_| bmux_error::err!("runtime lock poisoned"))
+            .map(|manager| {
+                manager
+                    .runtimes
+                    .values()
+                    .flat_map(|runtime| {
+                        runtime
+                            .panes
+                            .values()
+                            .map(|pane| Arc::clone(&pane.resurrection_state))
+                    })
+                    .collect::<Vec<_>>()
+            });
+        async move {
+            for state in states? {
+                // A linked pane's task commits boundaries and publishes
+                // identities in order with this freeze. Closing drains
+                // descriptor writers as well.
+                resurrection_link::freeze(&state).await?;
+            }
+            Ok(())
         }
-        Ok(())
     });
     Ok(())
 }
@@ -18512,38 +18547,6 @@ exit 7"#
         );
     }
 
-    #[test]
-    fn failed_checkpoint_close_still_fences_prompt_and_invocation() {
-        let mut state = PaneResurrectionRuntime {
-            execution_token: Some("saved-invocation".into()),
-            active_command: Some("bcode tui".into()),
-            active_command_source: Some(PaneCommandSource::Verbatim),
-            ..PaneResurrectionRuntime::default()
-        };
-        let result = state.freeze_with(|_| bmux_error::bail!("injected durable close failure"));
-        assert!(result.is_err());
-        state.apply_event(PaneShellMetadataEvent::Prompt {
-            cwd: "/late".into(),
-        });
-        assert!(state.frozen);
-        assert_eq!(state.execution_token.as_deref(), Some("saved-invocation"));
-        assert_eq!(state.active_command.as_deref(), Some("bcode tui"));
-        assert_eq!(
-            state
-                .freeze_with(|_| panic!("close retried"))
-                .unwrap_err()
-                .to_string(),
-            "injected durable close failure"
-        );
-    }
-
-    #[test]
-    fn successful_checkpoint_freeze_is_idempotent() {
-        let mut state = PaneResurrectionRuntime::default();
-        state.freeze_with(|_| Ok(())).unwrap();
-        state.freeze_with(|_| panic!("close retried")).unwrap();
-    }
-
     #[switchy_async::test]
     async fn pane_shutdown_pending_startup_keeps_cleanup_authority_with_startup_owner() {
         let host = crate::runtime::PaneRuntimeHost::detached();
@@ -19476,7 +19479,10 @@ exit 7"#
             active_command_source: Some(PaneCommandSource::Verbatim),
             last_known_cwd: Some("/saved".into()),
         });
-        state.freeze().unwrap();
+        assert!(matches!(
+            state.begin_freeze(),
+            resurrection_link::Freezing::Done(Ok(()))
+        ));
         let mut pending = Some("must-not-replay".into());
         let replay = apply_shell_metadata_events_and_take_prompt_replay(
             &mut state,
