@@ -42,9 +42,8 @@ no generated wrapper crate.
 
 Surfaces whose bodies are not generated providers yet are declared too:
 `native_services`/`native_command` take async raw-context handlers, and
-`blocking_services`, `blocking_command`, `blocking_events`,
-`blocking_activate` and `blocking_deactivate` run synchronous bodies on the
-host's blocking pool inside the call's callback entry. `typed_services` and
+`blocking_services` runs synchronous service bodies on the host's blocking
+pool inside the call's callback entry. `typed_services` and
 `registrations` register typed handles and activation-time contributions. See
 `docs/plugin-author-api.md` for the full contract.
 
@@ -507,8 +506,8 @@ Use `route_command!` to match on the command name and auto-generate the
 unknown-command fallback:
 
 ```rust
-// Declared with `d.blocking_command("list", Self::run_command)` (one per name).
-fn run_command(&self, ctx: NativeCommandContext) -> Result<i32, PluginCommandError> {
+// Declared with `d.native_command("list", Self::run_command)` (one per name).
+async fn run_command(&self, _cx: &Call, ctx: NativeCommandContext) -> Result<i32, PluginCommandError> {
     bmux_plugin_sdk::route_command!(ctx, {
         "list"   => handle_list(&ctx),
         "create" => handle_create(&ctx),

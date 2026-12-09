@@ -48,7 +48,7 @@ capture a separate baseline on the target platform.
 check` verifies explicit manifest CLI exposure, canonical or alias path,
 matching native callback registration, and no residual core execution row for
 these leaves. The source-side registration reader handles literal and
-literal-array `blocking_command` registrations; add a verified reader if a
+literal-array `native_command` registrations; add a verified reader if a
 plugin switches styles. `python3 -B -m unittest discover -s
 scripts/cli-ownership` exercises hidden and dangling commands and verifies
 disposition strictness.

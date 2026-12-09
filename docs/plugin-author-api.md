@@ -111,24 +111,21 @@ bmux_plugin_sdk::plugin!(Counter);
 `Declarations<P>` stores type-erased entries built from the generated
 markers; nothing in it is product specific:
 
-| Method                                      | Entry                                                                                                                                                                         |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provide::<dyn I>()`                        | `I::DESCRIPTOR` plus the generated `dispatch`, `dispatch_streaming`, `register` and `portable` functions. Does not compile unless `P: I`.                                     |
-| `require::<C>()`                            | The client's descriptor; `Activation::service::<C>()` refuses undeclared requirements.                                                                                        |
-| `command(decl, handler)`                    | A BPDL command with typed arguments; `handler` is a free `async fn(&Call, Args) -> Result<()>`, with no provider receiver.                                                    |
-| `commands::<dyn declaration::Commands>()`   | Every manifest command through the generated handler trait (see below): one `async fn(&self, ..)` per command, on this instance.                                              |
-| `native_command(name, handler)`             | A BPDL `cli-command` (raw argv), handled with the raw `NativeCommandContext` (`native-plugin` uses it).                                                                       |
-| `extend::<E>(data)`                         | A contribution to extension point `E` with `P` implementing its `Behavior`.                                                                                                   |
-| `emits::<E>()`                              | A contract event `P` publishes: its channel is registered for the activation before `activate` runs.                                                                          |
-| `subscribe::<C>()`                          | An events interface `P` follows; `Activation::events::<C>()` refuses undeclared subscriptions.                                                                                |
-| `on_event(handler)`                         | Host events delivered to the plugin.                                                                                                                                          |
-| `native_services(handler)`                  | One async handler over the raw service context for every manifest service not `provide`d with generated bindings (opaque or hand-routed interfaces). It owns checked framing. |
-| `blocking_services(unary, streaming)`       | The same with synchronous bodies, run on the host's blocking pool inside the call's callback entry; checked frames are decoded with the generated contract and re-framed.     |
-| `blocking_command(name, handler)`           | A BPDL `cli-command` with a synchronous body run inside its callback entry; command-outcome metadata it records is returned.                                                  |
-| `blocking_events(handler)`                  | Host events with a synchronous body run inside the event's entry.                                                                                                             |
-| `blocking_activate` / `blocking_deactivate` | Synchronous lifecycle bodies run inside the lifecycle entry, after `Plugin::activate` / `Plugin::deactivate`.                                                                 |
-| `typed_services(register)`                  | Context-aware registration of typed handles that are not generated providers; may refuse.                                                                                     |
-| `registrations(register)`                   | Activation-time contributions (state, readiness, frontend extensions).                                                                                                        |
+| Method                                    | Entry                                                                                                                                                                         |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provide::<dyn I>()`                      | `I::DESCRIPTOR` plus the generated `dispatch`, `dispatch_streaming`, `register` and `portable` functions. Does not compile unless `P: I`.                                     |
+| `require::<C>()`                          | The client's descriptor; `Activation::service::<C>()` refuses undeclared requirements.                                                                                        |
+| `command(decl, handler)`                  | A BPDL command with typed arguments; `handler` is a free `async fn(&Call, Args) -> Result<()>`, with no provider receiver.                                                    |
+| `commands::<dyn declaration::Commands>()` | Every manifest command through the generated handler trait (see below): one `async fn(&self, ..)` per command, on this instance.                                              |
+| `native_command(name, handler)`           | A BPDL `cli-command` (raw argv), handled with the raw `NativeCommandContext` (`native-plugin` uses it).                                                                       |
+| `extend::<E>(data)`                       | A contribution to extension point `E` with `P` implementing its `Behavior`.                                                                                                   |
+| `emits::<E>()`                            | A contract event `P` publishes: its channel is registered for the activation before `activate` runs.                                                                          |
+| `subscribe::<C>()`                        | An events interface `P` follows; `Activation::events::<C>()` refuses undeclared subscriptions.                                                                                |
+| `on_event(handler)`                       | Host events delivered to the plugin.                                                                                                                                          |
+| `native_services(handler)`                | One async handler over the raw service context for every manifest service not `provide`d with generated bindings (opaque or hand-routed interfaces). It owns checked framing. |
+| `blocking_services(unary, streaming)`     | The same with synchronous bodies, run on the host's blocking pool inside the call's callback entry; checked frames are decoded with the generated contract and re-framed.     |
+| `typed_services(register)`                | Context-aware registration of typed handles that are not generated providers; may refuse.                                                                                     |
+| `registrations(register)`                 | Activation-time contributions (state, readiness, frontend extensions).                                                                                                        |
 
 `DeclaredInstance::new` validates the declarations against the generated
 manifest before any instance runs: every interface the world provides with
@@ -215,7 +212,7 @@ from detached work (spawned tasks) do not carry it. The legacy async forms
 entry, and so do generated command handlers (see above). A command handler
 whose synchronous work needs the entry (a nested plugin command through
 `plugin_command_run`) runs it with `cx.blocking_entered(name, work)`, on the
-blocking pool inside the command's entry, as `blocking_command` bodies run.
+blocking pool inside the command's entry.
 
 The provider-bound base call that registered typed handles use (the
 bundled direct fast path, `Client::from_handle`) carries the activation's

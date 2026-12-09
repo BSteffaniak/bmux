@@ -20,9 +20,9 @@ use crate::definition::{
     PluginHostServices, PluginInstance, PluginLifecycleContext, PluginResult,
 };
 use crate::{
-    ContributionRegistrar, HostAsyncHandle, NativeCommandContext, NativeLifecycleContext,
-    NativeServiceContext, NativeStreamingServiceContext, PluginCallbackContext, PluginEvent,
-    PluginEventKind, PortableServiceProvider, ServiceInterfaceDescriptor, ServiceResponse,
+    ContributionRegistrar, NativeCommandContext, NativeLifecycleContext, NativeServiceContext,
+    NativeStreamingServiceContext, PluginCallbackContext, PluginEvent, PluginEventKind,
+    PortableServiceProvider, ServiceInterfaceDescriptor, ServiceResponse,
     TypedServiceRegistrationContext, TypedServiceRegistry,
 };
 
@@ -176,16 +176,6 @@ type NativeStreamingFn<P> = Box<
 pub type BlockingServiceFn<P> = fn(&P, &NativeServiceContext) -> ServiceResponse;
 /// A synchronous streaming service body.
 pub type BlockingStreamingFn<P> = fn(&P, &NativeStreamingServiceContext) -> ServiceResponse;
-/// A synchronous command body returning its exit code.
-pub type BlockingCommandFn<P> = fn(&P, &NativeCommandContext) -> Result<i32>;
-/// A synchronous host-event body.
-pub type BlockingEventFn<P> = fn(&P, &PluginEvent) -> Result<()>;
-/// A synchronous activation body, with the activation's task scope when the
-/// host provides one.
-pub type BlockingActivateFn<P> =
-    fn(&P, &NativeLifecycleContext, Option<HostAsyncHandle>) -> Result<()>;
-/// A synchronous deactivation body.
-pub type BlockingDeactivateFn<P> = fn(&P, &NativeLifecycleContext) -> Result<()>;
 /// Registers typed handles for interfaces whose providers are not generated
 /// author bindings, with the host's registration context.
 pub type TypedServicesFn<P> =
@@ -211,7 +201,6 @@ enum CommandRun<P> {
     Async(CommandFn<P>),
     /// One command of a generated handler set (`commands::<dyn C>()`).
     Typed(TypedCommandFn<P>),
-    Blocking(BlockingCommandFn<P>),
 }
 
 struct Command<P> {
@@ -231,12 +220,6 @@ enum NativeServices<P> {
     },
 }
 
-/// Host events: async, or a synchronous body run under the event's entry.
-enum Events<P> {
-    Async(EventFn<P>),
-    Blocking(BlockingEventFn<P>),
-}
-
 struct Contribution<P> {
     id: &'static str,
     data: std::result::Result<Vec<u8>, String>,
@@ -249,12 +232,10 @@ pub struct Declarations<P> {
     required: Vec<ServiceInterfaceDescriptor>,
     commands: Vec<Command<P>>,
     contributions: Vec<Contribution<P>>,
-    events: Option<Events<P>>,
+    events: Option<EventFn<P>>,
     emitted: Vec<(PluginEventKind, EventDelivery)>,
     subscribed: Vec<PluginEventKind>,
     native_services: Option<NativeServices<P>>,
-    blocking_activate: Option<BlockingActivateFn<P>>,
-    blocking_deactivate: Option<BlockingDeactivateFn<P>>,
     typed_services: Option<TypedServicesFn<P>>,
     registrations: Option<RegistrationsFn<P>>,
     host_io: Vec<crate::rt::io::HostIo>,
@@ -271,8 +252,6 @@ impl<P> Default for Declarations<P> {
             emitted: Vec::new(),
             subscribed: Vec::new(),
             native_services: None,
-            blocking_activate: None,
-            blocking_deactivate: None,
             typed_services: None,
             registrations: None,
             host_io: Vec::new(),
@@ -418,9 +397,9 @@ impl<P: Send + Sync + 'static> Declarations<P> {
     where
         F: for<'a> EventHandler<'a, P> + Copy + 'static,
     {
-        self.events = Some(Events::Async(Box::new(move |plugin, event| {
+        self.events = Some(Box::new(move |plugin, event| {
             Box::pin(async move { handler.call(plugin, event).await })
-        })));
+        }));
         self
     }
 
@@ -466,43 +445,6 @@ impl<P: Send + Sync + 'static> Declarations<P> {
         streaming: Option<BlockingStreamingFn<P>>,
     ) -> &mut Self {
         self.native_services = Some(NativeServices::Blocking { unary, streaming });
-        self
-    }
-
-    /// A BPDL `cli-command` (raw argv), with a synchronous body run
-    /// on the host's blocking pool inside the command's callback entry.
-    /// Command-outcome metadata the body records is returned with it.
-    pub fn blocking_command(
-        &mut self,
-        name: &'static str,
-        handler: BlockingCommandFn<P>,
-    ) -> &mut Self {
-        self.commands.push(Command {
-            name,
-            run: CommandRun::Blocking(handler),
-        });
-        self
-    }
-
-    /// Host events with a synchronous body run inside the event's callback
-    /// entry.
-    pub fn blocking_events(&mut self, handler: BlockingEventFn<P>) -> &mut Self {
-        self.events = Some(Events::Blocking(handler));
-        self
-    }
-
-    /// Synchronous activation work, run on the host's blocking pool inside
-    /// the activation's callback entry after [`Plugin::activate`]. Its
-    /// lifecycle context carries the activation's host-supplied capabilities.
-    pub fn blocking_activate(&mut self, handler: BlockingActivateFn<P>) -> &mut Self {
-        self.blocking_activate = Some(handler);
-        self
-    }
-
-    /// Synchronous deactivation work, run inside the deactivation's callback
-    /// entry after [`Plugin::deactivate`].
-    pub fn blocking_deactivate(&mut self, handler: BlockingDeactivateFn<P>) -> &mut Self {
-        self.blocking_deactivate = Some(handler);
         self
     }
 
@@ -709,8 +651,7 @@ impl Activation {
     }
 
     /// The host lifecycle context with this activation's host-supplied
-    /// capabilities attached: what a `blocking_activate` body received, for
-    /// host helpers that read activation capabilities from a
+    /// capabilities attached, for host helpers that read activation capabilities from a
     /// [`NativeLifecycleContext`].
     #[must_use]
     pub fn native_with_capabilities(&self) -> NativeLifecycleContext {
@@ -831,7 +772,7 @@ impl Deactivation {
     }
 
     /// The host lifecycle context with the host-supplied capabilities
-    /// attached, as a `blocking_deactivate` body received it.
+    /// attached.
     #[must_use]
     pub fn native_with_capabilities(&self) -> NativeLifecycleContext {
         let mut native = self.context.native.clone();
@@ -1113,40 +1054,12 @@ impl<P: Plugin> DeclaredInstance<P> {
         })
     }
 
-    /// Run a blocking activation or deactivation body.
-    fn lifecycle(
-        &self,
-        context: &PluginLifecycleContext,
-        work: impl FnOnce(&P, &NativeLifecycleContext) -> Result<()> + Send + 'static,
-    ) -> PluginFuture<'static, Result<()>> {
-        let mut native = context.native.clone();
-        native.capabilities = context.capabilities.clone();
-        self.entered(context.callback_execution.clone(), move |plugin| {
-            work(plugin, &native)
-        })
-    }
-
     async fn activate_declared(
         &self,
         context: PluginLifecycleContext,
         tasks: Option<crate::HostAsyncHandle>,
     ) -> PluginResult<()> {
-        let blocking = self.declarations.blocking_activate.map(|activate| {
-            let runtime = tasks.clone();
-            self.lifecycle(&context, move |plugin, native| {
-                activate(plugin, native, runtime)
-            })
-        });
-        self.run_activation(self.activation(context, tasks)?)
-            .await?;
-        let result = match blocking {
-            Some(work) => work.await,
-            None => Ok(()),
-        };
-        if result.is_err() {
-            self.unbind_events();
-        }
-        result
+        self.run_activation(self.activation(context, tasks)?).await
     }
 
     fn register_provided(
@@ -1269,18 +1182,8 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
 
     fn deactivate(&self, context: PluginLifecycleContext) -> PluginFuture<'_, PluginResult<()>> {
         Box::pin(async move {
-            let blocking = self
-                .declarations
-                .blocking_deactivate
-                .map(|deactivate| self.lifecycle(&context, deactivate));
             let mut cx = Deactivation { context };
-            let result = match self.plugin.deactivate(&mut cx).await {
-                Ok(()) => match blocking {
-                    Some(work) => work.await,
-                    None => Ok(()),
-                },
-                Err(error) => Err(error),
-            };
+            let result = self.plugin.deactivate(&mut cx).await;
             // The activation's channels go with it.
             self.unbind_events();
             result
@@ -1319,17 +1222,6 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
                         })
                     })
                     .await
-                }
-                CommandRun::Blocking(run) => {
-                    if let Err(error) = cancelled(&call) {
-                        return Err(error).into();
-                    }
-                    let run = *run;
-                    self.entered(call.callback_execution, move |plugin| {
-                        Ok(CommandOutcome::capture(|| run(plugin, &context)))
-                    })
-                    .await
-                    .unwrap_or_else(|error| Err(error).into())
                 }
             }
         })
@@ -1424,33 +1316,10 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
         })
     }
 
-    fn event_scoped(
-        &self,
-        call: PluginCallContext,
-        event: PluginEvent,
-    ) -> PluginFuture<'_, PluginResult<()>> {
-        Box::pin(async move {
-            match &self.declarations.events {
-                Some(Events::Async(handler)) => handler(&self.plugin, event).await,
-                Some(Events::Blocking(handler)) => {
-                    let handler = *handler;
-                    self.entered(call.callback_execution, move |plugin| {
-                        handler(plugin, &event)
-                    })
-                    .await
-                }
-                None => Ok(()),
-            }
-        })
-    }
-
     fn event(&self, event: PluginEvent) -> PluginFuture<'_, PluginResult<()>> {
         Box::pin(async move {
             match &self.declarations.events {
-                Some(Events::Async(handler)) => handler(&self.plugin, event).await,
-                Some(Events::Blocking(_)) => Err(Error::unavailable(
-                    "event requires scoped callback authority",
-                )),
+                Some(handler) => handler(&self.plugin, event).await,
                 None => Ok(()),
             }
         })

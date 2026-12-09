@@ -119,8 +119,9 @@ def registered_commands(source):
     # Read the two registration forms used by the migrated owners. Fail closed
     # for new registration styles rather than matching arbitrary handler strings.
     declare = source.split('fn declare(', 1)[1].split('\n    }', 1)[0]
-    names = set(re.findall(r'\.blocking_command\(\s*"([^"]+)"', declare))
-    for literals in re.findall(r'for name in \[([^\]]*)\]\s*\{\s*d\.blocking_command\(name,', declare):
+    names = set(re.findall(r'\.native_command\(\s*"([^"]+)"', declare))
+    for literals in re.findall(r'for (\w+) in \[([^\]]*)\]\s*\{\s*d\.native_command\(\1,', declare):
+        literals = literals[1]
         names.update(re.findall(r'"([^"]+)"', literals))
     return names
 

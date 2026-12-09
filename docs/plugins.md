@@ -724,7 +724,7 @@ text and a generic metadata map, and the shared ABI returns it as data for
 statically bundled and dynamically loaded packaging alike. A synchronous
 command body is wrapped in `CommandOutcome::capture(|| ...)`, which brackets
 the recording in the plugin's own SDK copy and returns the map with the
-outcome (`Declarations::blocking_command` does this around its body). There is
+outcome; an async command records through `Call::record_outcome`. There is
 no exported "take last outcome" symbol and no
 cross-call thread-local slot. Keys are host-interpreted; the SDK attaches no
 domain meaning to them.

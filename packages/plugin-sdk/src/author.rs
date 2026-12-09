@@ -31,8 +31,7 @@ mod blocking_tests;
 mod commands_tests;
 mod plugin;
 pub use plugin::{
-    Activation, BlockingActivateFn, BlockingCommandFn, BlockingDeactivateFn, BlockingEventFn,
-    BlockingServiceFn, BlockingStreamingFn, CommandHandler, Deactivation, Declarations,
+    Activation, BlockingServiceFn, BlockingStreamingFn, CommandHandler, Deactivation, Declarations,
     DeclaredInstance, EventHandler, NativeCommandHandler, NativeServiceHandler, Plugin,
     PluginCrate, RegistrationsFn, ServiceClient, TypedServicesFn, definition, packaged,
 };
@@ -226,8 +225,7 @@ impl Call {
     }
 
     /// Run synchronous work on the host's blocking pool inside this call's
-    /// callback entry, as `blocking_command` bodies run, keeping the outcome
-    /// metadata it records. Generated command handlers run outside an entry;
+    /// callback entry, keeping the outcome metadata it records. Generated command handlers run outside an entry;
     /// use this for work that needs one, such as starting a nested plugin
     /// command (`plugin_command_run`). Without a host execution authority
     /// (tests, detached calls) it runs like [`Self::blocking_captured`].

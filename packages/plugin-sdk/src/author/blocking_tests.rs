@@ -1,9 +1,9 @@
-//! Synchronous declared bodies: entered execution, checked framing and
-//! command-outcome metadata.
+//! Synchronous declared service bodies: entered execution and checked
+//! framing.
 use super::{Declarations, DeclaredInstance, Plugin};
 use crate::definition::{LoadedInstanceId, PluginCallContext, PluginInstance};
 use crate::{
-    CapabilityId, InterfaceId, NativeCommandContext, NativeServiceContext, PluginBlockingCallback,
+    CapabilityId, InterfaceId, NativeServiceContext, PluginBlockingCallback,
     PluginCallbackAuthority, PluginCallbackAuthoritySource, PluginCallbackContext,
     PluginCallbackEntryGuard, PluginCallbackExecution, PluginCallbackExecutor,
     PluginCallbackSettlement, PluginCommandError, PluginResult, ServiceInterfaceDescriptor,
@@ -25,9 +25,6 @@ const MANIFEST: &str = r#"
 id = "example.body"
 version = "1"
 component_roles = ["backend"]
-
-[[commands]]
-name = "status"
 "#;
 
 /// Test-only host authority: always live, never cancelled.
@@ -88,14 +85,7 @@ struct Body;
 
 impl Plugin for Body {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_services(Self::serve, None)
-            .blocking_command("status", |_, _| {
-                crate::record_command_outcome_metadata(
-                    crate::COMMAND_OUTCOME_STATUS_MESSAGE_KEY,
-                    serde_json::Value::String("done".into()),
-                );
-                Ok(crate::EXIT_OK)
-            });
+        d.blocking_services(Self::serve, None);
     }
 }
 
@@ -197,33 +187,5 @@ async fn blocking_bodies_need_callback_authority_and_an_instance_binding() {
         unbound
             .message
             .contains("callback instance binding missing")
-    );
-}
-
-#[switchy_async::test]
-async fn blocking_command_returns_the_metadata_its_body_records() {
-    let context: NativeCommandContext = serde_json::from_value(serde_json::json!({
-        "plugin_id": "example.body",
-        "command": "status",
-        "arguments": [],
-        "required_capabilities": [],
-        "provided_capabilities": [],
-        "services": [],
-        "available_capabilities": [],
-        "enabled_plugins": [],
-        "plugin_search_roots": [],
-        "host": {"product_name": "test", "product_version": "1",
-            "plugin_api_version": {"major": 1, "minor": 0},
-            "plugin_abi_version": {"major": 2, "minor": 0}},
-        "connection": {"config_dir": "", "runtime_dir": "", "data_dir": "", "state_dir": ""}
-    }))
-    .unwrap();
-    let outcome = instance().command(call(Some(execution())), context).await;
-    assert_eq!(outcome.exit_code, 0);
-    assert_eq!(
-        outcome
-            .metadata
-            .get(crate::COMMAND_OUTCOME_STATUS_MESSAGE_KEY),
-        Some(&serde_json::Value::String("done".into()))
     );
 }

@@ -22,7 +22,7 @@ class OwnershipTests(unittest.TestCase):
                 assert count == 1, 'access-init mutation did not apply'
                 return mutated
             if path.as_posix().endswith('connections-plugin/src/lib.rs'):
-                mutated = text.replace('.blocking_command("remote-upgrade",', '.blocking_command("wrong-name",')
+                mutated = text.replace('"remote-upgrade",', '"wrong-name",', 1)
                 assert mutated != text, 'remote-upgrade mutation did not apply'
                 return mutated
             return text
