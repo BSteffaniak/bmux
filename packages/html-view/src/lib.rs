@@ -81,7 +81,12 @@ pub struct HtmlViewOptions {
     pub colors: PageColors,
     /// Selection registration, when the host supports selection.
     pub selection: Option<SelectionOptions>,
-    /// Base style under everything the page paints.
+    /// Base style under everything the page paints. Its foreground colors
+    /// text the page leaves uncolored; its background is the host canvas the
+    /// view is painted over, which translucent page colors blend with. The
+    /// view does not paint that background itself: cells keep whatever is
+    /// beneath them (the host's canvas or a page box) unless the page colors
+    /// them.
     pub base: Style,
     /// Style added to the focused element's text.
     pub focus: Style,
@@ -805,7 +810,17 @@ impl Component for HtmlView<'_> {
         if width == 0 || layout.size.height == 0 {
             return;
         }
-        cx.with_style(self.options.base, |cx| {
+        // Backgrounds come from the page's own boxes over the host's canvas,
+        // which is already under the view. An inherited background (the base
+        // style's or an enclosing host's) would repaint that canvas under
+        // every text and line cell, hiding the page boxes those cells sit in.
+        // Without one, unset colors keep the cell beneath (see
+        // `PaintCx::set_cell`).
+        let inherited = Style {
+            bg: None,
+            ..cx.inherited_style().patch(self.options.base)
+        };
+        cx.with_inherited_style(inherited, |cx| {
             if let Some(error) = &self.snapshot.error {
                 let line = CellRect::new(0, self.state.scroll_row, u32_of(width), 1);
                 self.paint_label(

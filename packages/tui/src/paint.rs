@@ -308,6 +308,26 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         paint(&mut child);
     }
 
+    /// Paint with `style` as the whole inherited style, replacing what
+    /// enclosing [`Self::with_style`] calls set. A content component that
+    /// paints its own backgrounds uses this to drop an inherited background,
+    /// so cells it paints with unset colors keep the cell beneath (its own
+    /// fills) rather than the inherited color.
+    pub fn with_inherited_style(
+        &mut self,
+        style: Style,
+        paint: impl FnOnce(&mut PaintCx<'_, 'buffer>),
+    ) {
+        let mut child = PaintCx {
+            frame: self.frame,
+            origin_x: self.origin_x,
+            origin_y: self.origin_y,
+            clip: self.clip,
+            inherited_style: style,
+        };
+        paint(&mut child);
+    }
+
     /// Paint one symbol at a local coordinate after translation and clipping,
     /// layering `style` over the cell beneath: colors `style` leaves unset
     /// keep the existing cell's (so a foreground-only border keeps the
@@ -1085,6 +1105,32 @@ mod tests {
             Style::new().fg(Color::Green).bg(Color::Blue)
         );
         assert_eq!(buffer.get(Point::new(1, 0)).unwrap().symbol, "b");
+    }
+
+    #[test]
+    fn a_replaced_inherited_style_lets_unset_colors_keep_the_cell_beneath() {
+        let mut buffer = filled(4);
+        {
+            let mut frame = Frame::new(&mut buffer);
+            let mut paint = PaintCx::new(&mut frame);
+            paint.with_style(Style::new().bg(Color::Black), |paint| {
+                paint.fill(LocalRect::new(1, 0, 2, 1), " ", Style::new().bg(Color::Red));
+                // An inherited background repaints the filled cell.
+                paint.set_cell(1, 0, "a", Style::new().fg(Color::Green));
+                let inherited = Style {
+                    bg: None,
+                    ..paint.inherited_style()
+                };
+                paint.with_inherited_style(inherited, |paint| {
+                    paint.set_cell(2, 0, "b", Style::new().fg(Color::Green));
+                });
+            });
+        }
+        assert_eq!(style_at(&buffer, 1).bg, Some(Color::Black));
+        assert_eq!(
+            style_at(&buffer, 2),
+            Style::new().fg(Color::Green).bg(Color::Red)
+        );
     }
 
     #[test]

@@ -7,6 +7,11 @@ Paints a `bmux_html` `LayoutSnapshot` into a BMUX `PaintCx`.
   single lines; heavy edges meet light ones in mixed-weight glyphs).
 * Translucent page colors blend with the base style's background when it is a known
   color.
+* The view paints over the host's canvas without repainting it: text and line cells
+  the page leaves uncolored keep the background beneath them, so text inside a
+  colored box (a pill, a card, a flex item) sits on that box's color. Neither the
+  base style's background nor one inherited from an enclosing host is repainted;
+  the base background is the canvas color the host has already painted.
 * Raster islands become image contributions when the host shows images and
   supplies pixels (`HtmlView::visible_islands` says what to rasterize); otherwise
   alt text, the figure caption, or a labelled box is drawn.
