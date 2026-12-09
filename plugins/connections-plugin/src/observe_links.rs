@@ -9,6 +9,15 @@ use std::fmt::Write as _;
 /// How many of a link's latest events the text shows.
 const LATEST_EVENTS: usize = 12;
 
+/// `text` with every control character (C0, DEL and C1: escape sequences
+/// included) replaced, so text a peer chose (the names, relay URLs and
+/// criteria in the decisions it sends) cannot drive the reader's terminal.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect()
+}
+
 /// Milliseconds of a serialized `Duration` (`{"secs": .., "nanos": ..}`).
 fn millis(duration: &Value) -> Option<u64> {
     let secs = duration.get("secs")?.as_u64()?;
@@ -91,7 +100,7 @@ pub fn route_lines(report: &Value) -> Vec<String> {
                     let _ = write!(line, " [{label}]");
                 }
             }
-            line
+            printable(&line)
         })
         .collect()
 }
@@ -344,7 +353,8 @@ pub fn link_lines(report: &Value) -> Vec<String> {
             ));
         }
     }
-    lines
+    // Decisions and throttle evidence may come from the peer.
+    lines.iter().map(|line| printable(line)).collect()
 }
 
 /// A link report as text, under `title` (see [`link_lines`]).
@@ -396,12 +406,13 @@ pub fn print_connector(title: &str, report: &Value) {
                 .and_then(Value::as_u64)
                 .unwrap_or_default()
         };
+        let name = printable(name);
         println!(
             "  {name}: relays {}; dials {} ({} connected, {} failed), inbound {}, throttled {}, went direct {}",
             if relays.is_empty() {
                 "none".to_owned()
             } else {
-                relays.join(", ")
+                printable(&relays.join(", "))
             },
             count("dials"),
             count("dials_connected"),
@@ -452,6 +463,32 @@ mod tests {
             !link_lines(&json!({"routes": []}))
                 .iter()
                 .any(|line| line.starts_with("Streams:"))
+        );
+    }
+
+    /// Names, relays and criteria the peer chose reach the terminal with
+    /// their control characters (escape sequences) replaced.
+    #[test]
+    fn link_lines_replace_control_characters_from_the_peer() {
+        let report = json!({
+            "routes": [],
+            "peer_decision": {"current": 1, "chosen": 2,
+                "outcome": {"outcome": "switch", "reason": "throttled"},
+                "candidates": [
+                    {"route": 2, "backend": "evil\u{1b}]0;owned\u{7}",
+                        "kind": {"Relayed": {"relay": "https://r\u{1b}[2J.example/"}},
+                        "rtt": null, "throughput": null, "throttled": false, "total": 1.0,
+                        "breakdown": [{"criterion": "x\u{9b}31m", "weight": 1.0, "score": 1.0}]},
+                ]},
+        });
+        let lines = link_lines(&report);
+        assert!(
+            lines.iter().all(|line| !line.chars().any(char::is_control)),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"  #2 evil\u{fffd}]0;owned\u{fffd}: relay https://r\u{fffd}[2J.example/, score 1.00 (x\u{fffd}31m 1.00x1)".to_owned()),
+            "{lines:?}"
         );
     }
 
