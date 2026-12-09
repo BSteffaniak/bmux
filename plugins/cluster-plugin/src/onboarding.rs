@@ -200,7 +200,7 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
     .map_err(|error| format!("opening a pairing session failed: {error}"))?;
     let token = cluster_command::client::enrollment_token_create(
         &mut client,
-        switchy_uuid::Uuid::new_v4().to_string(),
+        crate::ids::new_uuid().to_string(),
         endpoint,
         Some(u64::try_from(INVITE_TTL.as_millis()).unwrap_or(u64::MAX)),
         Some(crate::membership::initializer_capabilities()),

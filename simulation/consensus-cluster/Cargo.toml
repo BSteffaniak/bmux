@@ -8,10 +8,10 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_cluster_plugin     = { workspace = true }
+bmux_cluster_plugin     = { workspace = true, features = ["simulator"] }
 bmux_cluster_plugin_api = { workspace = true }
-simvar                  = { workspace = true, features = ["fs", "random", "time"] }
-switchy_async           = { workspace = true, features = ["simulator", "time"] }
+simvar                  = { workspace = true, features = ["fs", "random", "thread", "time"] }
+switchy_async           = { workspace = true, features = ["thread-simulator", "time"] }
 switchy_fs              = { workspace = true, features = ["simulator", "sync"] }
 switchy_time            = { workspace = true, features = ["simulator"] }
 # The cluster plugin's networking (iroh) still reaches `getrandom` 0.4, which simulation

@@ -32,6 +32,7 @@ pub(crate) mod durable_storage;
 pub(crate) mod endpoint;
 pub(crate) mod events;
 mod gateway;
+mod ids;
 pub(crate) mod invite;
 pub(crate) mod member_trust;
 pub(crate) mod membership;

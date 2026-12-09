@@ -392,7 +392,7 @@ where
             let mut routes = Vec::with_capacity(executions.len());
             for execution in executions {
                 let lease = bmux_cluster_plugin_api::cluster_types::CommandId {
-                    value: switchy_uuid::Uuid::new_v4(),
+                    value: crate::ids::new_uuid(),
                 };
                 let (endpoint, authority) = self
                     .worker_authority(

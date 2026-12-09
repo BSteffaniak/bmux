@@ -309,7 +309,7 @@ where
         }
         Existing::None => {
             let workspace_id = WorkspaceId {
-                value: switchy_uuid::Uuid::new_v4(),
+                value: crate::ids::new_uuid(),
             };
             let revision = submit(
                 control,

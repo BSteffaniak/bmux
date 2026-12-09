@@ -35,7 +35,7 @@ pub async fn run_cluster_enrollment_token_create(
     let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
     let result = bmux_cluster_plugin_api::cluster_command::client::enrollment_token_create(
         &mut client,
-        switchy_uuid::Uuid::new_v4().to_string(),
+        crate::ids::new_uuid().to_string(),
         endpoint.to_string(),
         ttl_ms,
         Some(capabilities),

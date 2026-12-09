@@ -179,7 +179,7 @@ pub struct ClusterId(Uuid);
 impl ClusterId {
     #[must_use]
     pub fn generate() -> Self {
-        Self(Uuid::new_v4())
+        Self(crate::ids::new_uuid())
     }
 }
 
@@ -565,7 +565,7 @@ pub fn prepare_leave(caller: &impl ClusterRuntimeOps) -> Result<ClusterLeaveRequ
     let state = require_membership_state(caller, cluster_id)?;
     let claims = LeaveClaims {
         version: CLUSTER_IDENTITY_VERSION,
-        leave_id: Uuid::new_v4().to_string(),
+        leave_id: crate::ids::new_uuid().to_string(),
         cluster_id: cluster_id.to_string(),
         node_id: identity.node_id().to_string(),
     };
@@ -860,7 +860,7 @@ pub fn create_peer_auth_challenge_for_members(
         verifier_node_id: identity.node_id().to_string(),
         verifier_credential_serial: verifier.credential_serial.clone(),
         audience_node_id: claimant_node_id.clone(),
-        nonce: Uuid::new_v4().to_string(),
+        nonce: crate::ids::new_uuid().to_string(),
         issued_at_unix_ms: now,
         expires_at_unix_ms: now
             .checked_add(PEER_AUTH_CHALLENGE_TTL_MS)
@@ -1243,7 +1243,7 @@ pub fn issue_membership_credential(
         .ok_or_else(|| "membership credential expiry overflow".to_string())?;
     let claims = MembershipCredentialClaims {
         version: CLUSTER_IDENTITY_VERSION,
-        serial: Uuid::new_v4().to_string(),
+        serial: crate::ids::new_uuid().to_string(),
         cluster_id: cluster_id.to_string(),
         node_id: node_id.clone(),
         public_key: public_key.clone(),
@@ -1564,7 +1564,7 @@ pub fn prepare_credential_rotation(
         cluster_id: cluster_id.to_string(),
         node_id: current.node_id.clone(),
         current_serial: current.credential_serial.clone(),
-        nonce: Uuid::new_v4().to_string(),
+        nonce: crate::ids::new_uuid().to_string(),
         issued_at_unix_ms: now,
         expires_at_unix_ms: now
             .checked_add(CREDENTIAL_ROTATION_TTL_MS)
@@ -2073,7 +2073,7 @@ pub fn create_enrollment_token(
         issuer_endpoint: endpoint.to_string(),
         capabilities,
         request_id: request_id.to_string(),
-        nonce: Uuid::new_v4().to_string(),
+        nonce: crate::ids::new_uuid().to_string(),
         issued_at_unix_ms: now,
         expires_at_unix_ms,
         cluster_name: load_cluster_name(caller)?,

@@ -1695,7 +1695,7 @@ impl OwnedVoteStore {
             let cluster = String::from_utf8(get("cluster")?).map_err(io::Error::other)?;
             let bytes = crate::consensus_storage::encode_owned_snapshot(
                 &cluster,
-                &switchy_uuid::Uuid::new_v4().to_string(),
+                &crate::ids::new_uuid().to_string(),
                 applied,
                 &membership,
                 &get("control")?,

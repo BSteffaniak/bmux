@@ -376,6 +376,9 @@ dependencies = [
  "switchy_digest",
  "switchy_fs",
  "switchy_log",
+ "switchy_simulation",
+ "switchy_thread",
+ "switchy_time",
  "switchy_uuid",
  "tokio",
 ]

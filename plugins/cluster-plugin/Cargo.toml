@@ -38,6 +38,9 @@ switchy_async = { workspace = true, features = [
 switchy_digest = { workspace = true }
 switchy_fs = { workspace = true, features = ["std", "sync"] }
 switchy_log = { workspace = true }
+switchy_simulation = { workspace = true, optional = true }
+switchy_thread = { workspace = true, features = ["std"] }
+switchy_time = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true, features = ["native"] }
 tokio = { workspace = true, features = [
     "rt",
@@ -64,6 +67,15 @@ fail-on-warnings = [
     "bmux_codec/fail-on-warnings",
     "bmux_pane_runtime_plugin_api/fail-on-warnings",
     "bmux_sessions_plugin_api/fail-on-warnings",
+]
+# Run on simulated tasks, threads, time, files and identifiers, for deterministic simulation
+# (never enabled in the main workspace; see simulation/).
+simulator = [
+    "dep:switchy_simulation",
+    "switchy_async/thread-simulator",
+    "switchy_fs/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
 ]
 
 [dev-dependencies]
