@@ -128,7 +128,7 @@ pub async fn start_node_as(
 const HANG_GUARD: Duration = Duration::from_secs(120);
 
 /// Resolves once any of `watches` sees a status newer than the one it last saw.
-async fn any_status_change(watches: &[tokio::sync::watch::Receiver<Status>]) {
+async fn any_status_change(watches: &[switchy_async::sync::watch::Receiver<Status>]) {
     let (changed, mut any) = tokio::sync::mpsc::channel(watches.len().max(1));
     let tasks: Vec<_> = watches
         .iter()

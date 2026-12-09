@@ -19,7 +19,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bmux_cluster_plugin::consensus_driver::{
@@ -36,6 +35,7 @@ use simvar::switchy::random::rng;
 use simvar::{Sim, SimBootstrap, SimConfig, fault, fault::network, fault::network::LinkPolicy};
 use switchy_async::time::{sleep, timeout};
 use switchy_fs::simulator::{CrashPolicy, Filesystem, with_filesystem};
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 fn name(index: usize) -> String {
     format!("n{}", index + 1)
@@ -55,10 +55,23 @@ fn boxed(message: impl Into<String>) -> Box<dyn std::error::Error + Send> {
     Box::new(io::Error::other(message.into()))
 }
 
+/// Diagnostics a run prints, chosen before any run starts (by `main`, from `SIM_DEBUG`,
+/// `SIM_TRACE` and `SIM_SUMMARY`), so no run reads the environment.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Diagnostics {
+    /// A fault/membership/acknowledgement history and per-node differences on failure.
+    pub debug: bool,
+    /// Every storage operation, per node.
+    pub trace: bool,
+    /// State after each storage operation (perturbs the schedule).
+    pub summary: bool,
+}
+
 /// What the hosts, workload and nemesis share outside the network.
 #[derive(Default)]
 struct World {
     nodes: usize,
+    diagnostics: Diagnostics,
     filesystems: Vec<Arc<Filesystem>>,
     /// Per run, so parallel runs never contend through process-wide state.
     preflight: bmux_cluster_plugin::owned_vote_store::PreflightAdmission,
@@ -80,20 +93,21 @@ struct World {
     removed: Option<usize>,
     membership_changes: usize,
     snapshot_installs: usize,
-    /// Debug history (`SIM_DEBUG`): faults, membership changes and acknowledgements.
+    /// Debug history ([`Diagnostics::debug`]): faults, membership changes and acknowledgements.
     events: Vec<String>,
 }
 
 fn event(world: &Shared, text: impl std::fmt::Display) {
-    if std::env::var("SIM_DEBUG").is_ok() {
+    let mut world = lock(world);
+    if world.diagnostics.debug {
         let now = switchy_async::time::Instant::now();
-        lock(world).events.push(format!("{now:?} {text}"));
+        world.events.push(format!("{now:?} {text}"));
     }
 }
 
 type Shared = Arc<Mutex<World>>;
 
-fn lock(world: &Shared) -> std::sync::MutexGuard<'_, World> {
+fn lock(world: &Shared) -> MutexGuard<'_, World> {
     world.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -102,17 +116,18 @@ struct Scoped {
     filesystem: Arc<Filesystem>,
     inner: OwnedStorage,
     index: usize,
-}
-
-fn trace(index: usize, text: impl FnOnce() -> String) {
-    if std::env::var("SIM_TRACE").is_ok() {
-        eprintln!("store n{} {}", index + 1, text());
-    }
+    diagnostics: Diagnostics,
 }
 
 impl Scoped {
+    fn trace(&self, text: impl FnOnce() -> String) {
+        if self.diagnostics.trace {
+            eprintln!("store n{} {}", self.index + 1, text());
+        }
+    }
+
     fn state_summary(&mut self) -> String {
-        if std::env::var("SIM_SUMMARY").is_err() {
+        if !self.diagnostics.summary {
             return String::new();
         }
         let filesystem = self.filesystem.clone();
@@ -126,7 +141,7 @@ impl Storage for Scoped {
     type View = ControlState;
 
     fn write(&mut self, write: &Write) -> io::Result<()> {
-        trace(self.index, || {
+        self.trace(|| {
             format!(
                 "write hs={:?} truncate={:?} entries={:?} commit={:?}",
                 write.hard_state.map(|h| h.term.0),
@@ -165,7 +180,7 @@ impl Storage for Scoped {
         let filesystem = self.filesystem.clone();
         let result = with_filesystem(&filesystem, || self.inner.write(write));
         let summary = self.state_summary();
-        trace(self.index, || format!("  after write{summary}"));
+        self.trace(|| format!("  after write{summary}"));
         result
     }
 
@@ -175,7 +190,7 @@ impl Storage for Scoped {
         last_included: LogIdentity,
         membership: &StoredMembership,
     ) -> io::Result<()> {
-        trace(self.index, || {
+        self.trace(|| {
             format!(
                 "install {:?}",
                 (last_included.term.0, last_included.index.0)
@@ -191,8 +206,8 @@ impl Storage for Scoped {
         let filesystem = self.filesystem.clone();
         let result = with_filesystem(&filesystem, || self.inner.apply(through));
         let summary = self.state_summary();
-        trace(self.index, || format!("  after apply{summary}"));
-        trace(self.index, || {
+        self.trace(|| format!("  after apply{summary}"));
+        self.trace(|| {
             format!(
                 "apply through={:?} outcomes={:?}",
                 (through.term.0, through.index.0),
@@ -208,8 +223,8 @@ impl Storage for Scoped {
         let filesystem = self.filesystem.clone();
         let result = with_filesystem(&filesystem, || self.inner.compact());
         let summary = self.state_summary();
-        trace(self.index, || format!("  after compact{summary}"));
-        trace(self.index, || {
+        self.trace(|| format!("  after compact{summary}"));
+        self.trace(|| {
             format!(
                 "compact {:?}",
                 result.as_ref().map(|r| r.as_ref().map(|(b, _)| b.index.0))
@@ -226,7 +241,7 @@ impl Storage for Scoped {
     fn read(&mut self) -> io::Result<ControlState> {
         let filesystem = self.filesystem.clone();
         let result = with_filesystem(&filesystem, || self.inner.read());
-        trace(self.index, || {
+        self.trace(|| {
             format!(
                 "read {:?}",
                 result
@@ -341,9 +356,13 @@ fn jitter() -> Jitter {
 
 /// Open (or provision) this host's store and start its driver.
 fn start(index: usize, world: &Shared) -> io::Result<Driver<ControlState>> {
-    let (filesystem, preflight) = {
+    let (filesystem, preflight, diagnostics) = {
         let world = lock(world);
-        (world.filesystems[index].clone(), world.preflight.clone())
+        (
+            world.filesystems[index].clone(),
+            world.preflight.clone(),
+            world.diagnostics,
+        )
     };
     let path = std::path::PathBuf::from(format!("/node-{}/owned.redb", index + 1));
     let mut store = with_filesystem(&filesystem, || -> io::Result<OwnedVoteStore> {
@@ -368,6 +387,7 @@ fn start(index: usize, world: &Shared) -> io::Result<Driver<ControlState>> {
         .map_err(|error| io::Error::other(format!("{error:?}")))?;
     let storage = Scoped {
         index,
+        diagnostics,
         filesystem,
         inner: OwnedStorage::new(store, {
             let world = world.clone();
@@ -768,7 +788,7 @@ async fn converge(world: &Shared) -> simvar::client::ClientResult {
     let mut world = lock(world);
     if states.len() == world.nodes {
         let reference = states[0].1.clone();
-        if std::env::var("SIM_DEBUG").is_ok() {
+        if world.diagnostics.debug {
             for (index, workspaces) in &states {
                 let only = workspaces.difference(&reference).collect::<Vec<_>>();
                 let missing = reference.difference(workspaces).collect::<Vec<_>>();
@@ -780,7 +800,7 @@ async fn converge(world: &Shared) -> simvar::client::ClientResult {
                 );
             }
         }
-        if std::env::var("SIM_DEBUG").is_ok() {
+        if world.diagnostics.debug {
             for line in &world.events {
                 eprintln!("event {line}");
             }
@@ -842,11 +862,15 @@ async fn converge(world: &Shared) -> simvar::client::ClientResult {
 /// Consensus hosts (three by default), a workload and a nemesis.
 pub struct ClusterBootstrap {
     pub nodes: usize,
+    pub diagnostics: Diagnostics,
 }
 
 impl Default for ClusterBootstrap {
     fn default() -> Self {
-        Self { nodes: 3 }
+        Self {
+            nodes: 3,
+            diagnostics: Diagnostics::default(),
+        }
     }
 }
 
@@ -860,6 +884,7 @@ impl SimBootstrap for ClusterBootstrap {
         switchy_time::simulator::set_step_multiplier(1);
         let world = Shared::default();
         lock(&world).nodes = self.nodes;
+        lock(&world).diagnostics = self.diagnostics;
         lock(&world).filesystems = (0..self.nodes)
             .map(|_| Arc::new(Filesystem::new()))
             .collect();
@@ -869,7 +894,7 @@ impl SimBootstrap for ClusterBootstrap {
             let crash_world = world.clone();
             sim.on_crash(name(index), move |_| {
                 let mut world = lock(&crash_world);
-                if std::env::var("SIM_DEBUG").is_ok() {
+                if world.diagnostics.debug {
                     let now = switchy_async::time::Instant::now();
                     world.events.push(format!("{now:?} crash n{}", index + 1));
                 }

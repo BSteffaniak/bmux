@@ -378,7 +378,6 @@ dependencies = [
  "switchy_log",
  "switchy_simulation",
  "switchy_thread",
- "switchy_time",
  "switchy_uuid",
  "tokio",
 ]
@@ -1188,6 +1187,7 @@ dependencies = [
  "switchy_async",
  "switchy_fs",
  "switchy_random",
+ "switchy_thread",
  "switchy_time",
  "switchy_uuid",
 ]

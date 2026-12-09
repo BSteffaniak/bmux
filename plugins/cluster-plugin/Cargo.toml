@@ -32,6 +32,7 @@ serde_json = { workspace = true }
 switchy_async = { workspace = true, features = [
     "macros",
     "rt-multi-thread",
+    "sync",
     "time",
     "tokio",
 ] }
@@ -40,7 +41,6 @@ switchy_fs = { workspace = true, features = ["std", "sync"] }
 switchy_log = { workspace = true }
 switchy_simulation = { workspace = true, optional = true }
 switchy_thread = { workspace = true, features = ["std"] }
-switchy_time = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true, features = ["native"] }
 tokio = { workspace = true, features = [
     "rt",
@@ -75,7 +75,6 @@ simulator = [
     "switchy_async/thread-simulator",
     "switchy_fs/simulator",
     "switchy_thread/simulator",
-    "switchy_time/simulator",
 ]
 
 [dev-dependencies]
@@ -84,3 +83,26 @@ bmux_plugin_test    = { workspace = true }
 bmux_test_support   = { workspace = true }
 serial_test         = { workspace = true }
 switchy_uuid        = { workspace = true }
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+# The consensus simulations run the engine and its driver over the owned redb store, with the
+# control state and codecs it applies, and node identities (membership.rs's NodeId, derived
+# from keys; principal_bootstrap.rs recognizing bootstrap commands among applied ones). The
+# plugin around them (activation, gateway, networking, onboarding, workers) never runs in a
+# simulation.
+only = [
+    "consensus_driver.rs",
+    "consensus_engine.rs",
+    "consensus_model.rs",
+    "consensus_storage.rs",
+    "control_codec.rs",
+    "control_state.rs",
+    "control_state_codec.rs",
+    "ids.rs",
+    "membership.rs",
+    "owned_vote_store.rs",
+    "principal_bootstrap.rs",
+]
+# The controlled version itself.
+exempt = ["ids.rs"]

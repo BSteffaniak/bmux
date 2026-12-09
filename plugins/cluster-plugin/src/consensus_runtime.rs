@@ -367,13 +367,13 @@ fn open_staging(path: &Path) -> io::Result<Arc<SnapshotStaging>> {
 /// Cached applied view, refreshed after every durable application.
 struct AppliedCache {
     view: std::sync::RwLock<AppliedView>,
-    revision: tokio::sync::watch::Sender<u64>,
+    revision: switchy_async::sync::watch::Sender<u64>,
     changed: tokio::sync::Notify,
 }
 
 impl AppliedCache {
     fn new(view: AppliedView) -> Self {
-        let (revision, _) = tokio::sync::watch::channel(view.state.revision);
+        let (revision, _) = switchy_async::sync::watch::channel(view.state.revision);
         Self {
             view: std::sync::RwLock::new(view),
             revision,
@@ -565,7 +565,7 @@ struct Inner {
     rpc: std::sync::Mutex<Option<RpcProviders>>,
     /// Inbound snapshot staging, closed during shutdown before the store.
     staging: std::sync::Mutex<Option<Arc<SnapshotStaging>>>,
-    status: tokio::sync::watch::Receiver<Status>,
+    status: switchy_async::sync::watch::Receiver<Status>,
     applied: Arc<AppliedCache>,
     members: MemberView,
     background: std::sync::Mutex<Vec<bmux_plugin_sdk::rt::JoinHandle<()>>>,
@@ -896,7 +896,7 @@ impl ConsensusNode {
 
     /// The engine status as it changes.
     #[must_use]
-    pub fn status_watch(&self) -> tokio::sync::watch::Receiver<Status> {
+    pub fn status_watch(&self) -> switchy_async::sync::watch::Receiver<Status> {
         self.inner.status.clone()
     }
 
@@ -1692,7 +1692,7 @@ impl ConsensusNode {
 
     /// The applied control revision as it changes.
     #[must_use]
-    pub fn revision_watch(&self) -> tokio::sync::watch::Receiver<u64> {
+    pub fn revision_watch(&self) -> switchy_async::sync::watch::Receiver<u64> {
         self.inner.applied.revision.subscribe()
     }
 

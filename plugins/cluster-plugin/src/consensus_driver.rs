@@ -18,7 +18,8 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, watch};
+use switchy_async::sync::watch;
+use tokio::sync::{mpsc, oneshot};
 
 #[cfg(test)]
 mod tests;
