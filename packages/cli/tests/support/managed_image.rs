@@ -43,6 +43,16 @@ impl Image {
                 .expect("sign fixture companion")
                 .success()
         );
+        // Launch the new image once here, outside the test's hang guard:
+        // Darwin's first-launch validation of a fresh Mach-O queues behind
+        // every other fresh binary a full test suite is launching, and has
+        // outlasted the guard while the server never reached main.
+        let warmed = std::process::Command::new(&path)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("launch fixture companion");
+        assert!(warmed.status.success(), "{warmed:?}");
         let sha256 = bmux_plugin::executable_sha256(&path.canonicalize().unwrap()).unwrap();
         // The frontend is never executed in this server-side handshake test.
         std::fs::write(directory.join("frontend"), b"test frontend").unwrap();
