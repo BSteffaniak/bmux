@@ -504,14 +504,27 @@ impl<'a> HtmlView<'a> {
                 self.paint_run(cx, run);
             }
         }
-        for &index in &band.islands {
-            if let Some(island) = snapshot.islands.get(index as usize) {
-                let mut rect = island.rect.intersection(&band_rect);
-                if let Some(clip) = island.clip {
-                    rect = rect.intersection(&clip);
+    }
+
+    /// Paint each island touching `rows` once, over all of those rows: an island spanning
+    /// several bands is one image placement, not one per band.
+    fn paint_islands(&self, cx: &mut PaintCx<'_, '_>, rows: &Range<u32>, width: u64) {
+        let snapshot = self.snapshot;
+        let shown = CellRect::new(0, rows.start, u32_of(width), rows.end - rows.start);
+        let mut painted = BTreeSet::new();
+        for band in snapshot.bands_in(rows.clone()) {
+            for &index in &band.islands {
+                if !painted.insert(index) {
+                    continue;
                 }
-                if !rect.is_empty() {
-                    self.paint_island(cx, island, rect);
+                if let Some(island) = snapshot.islands.get(index as usize) {
+                    let mut rect = island.rect.intersection(&shown);
+                    if let Some(clip) = island.clip {
+                        rect = rect.intersection(&clip);
+                    }
+                    if !rect.is_empty() {
+                        self.paint_island(cx, island, rect);
+                    }
                 }
             }
         }
@@ -805,6 +818,13 @@ impl Component for HtmlView<'_> {
                     self.paint_band(cx, band, &(start..end), width);
                 });
             }
+            let shown = LocalRect::new(
+                0,
+                self.local_y(rows.start),
+                clip_width,
+                u16::try_from(rows.end - rows.start).unwrap_or(u16::MAX),
+            );
+            cx.with_child(0, 0, shown, |cx| self.paint_islands(cx, &rows, width));
             self.paint_interaction(cx, &rows, width);
             self.paint_selection(cx, &rows, width);
         });

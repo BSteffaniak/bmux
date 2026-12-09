@@ -365,6 +365,67 @@ fn islands_show_text_without_graphics_and_images_with_them() {
     );
 }
 
+/// An island crossing a band boundary (the snapshot indexes rows in bands of 32) is placed
+/// once over all of its visible rows, not once per band with only the last band's slice left.
+#[test]
+fn an_island_spanning_bands_is_one_whole_placement() {
+    let filler = "<p>line</p>".repeat(14);
+    let source = format!(
+        r#"{filler}<img src="data:,x" alt="Diagram" width="160" height="320"><p>after</p>"#
+    );
+    let snapshot = snapshot(&source, 30);
+    let island = &snapshot.islands[0];
+    assert!(
+        island.rect.row < 32 && island.rect.bottom() > 32,
+        "the island straddles the first band boundary: {:?}",
+        island.rect
+    );
+    let mut rasters = BTreeMap::new();
+    rasters.insert(
+        island.id,
+        RasterImage {
+            size: PixelSize::new(1, 2),
+            rgba: vec![255; 8].into(),
+        },
+    );
+    let graphics = HtmlViewOptions {
+        graphics: true,
+        ..HtmlViewOptions::new("page")
+    };
+    let height = u16::try_from(snapshot.rows).unwrap();
+    for scroll_row in [0, island.rect.row + 3] {
+        let state = HtmlViewState {
+            scroll_row,
+            focus: None,
+        };
+        let painted = paint(
+            &HtmlView::new(&snapshot, &state, &graphics).with_rasters(&rasters),
+            30,
+            height,
+        );
+        let [ImageContribution::Present(placement)] = painted.images.as_slice() else {
+            panic!("one placement per island: {:?}", painted.images);
+        };
+        let top = i32::try_from(island.rect.row).unwrap() - i32::try_from(scroll_row).unwrap();
+        let allocation = placement.allocation.unwrap();
+        assert_eq!(allocation.y, top);
+        assert_eq!(u32::from(allocation.height), island.rect.height);
+        let shown_top = u16::try_from(top.max(0)).unwrap();
+        let shown_rows = island.rect.bottom() - island.rect.row.max(scroll_row);
+        assert_eq!(
+            placement.destination,
+            Rect::new(
+                u16::try_from(island.rect.col).unwrap(),
+                shown_top,
+                u16::try_from(island.rect.width).unwrap(),
+                u16::try_from(shown_rows).unwrap()
+            ),
+            "the destination is every visible row of the island"
+        );
+        assert_eq!(placement.clip, placement.destination);
+    }
+}
+
 #[test]
 fn focus_moves_in_tab_order_scrolls_into_view_and_highlights() {
     let mut source = String::from("<p><a href=\"/a\">first</a></p>");

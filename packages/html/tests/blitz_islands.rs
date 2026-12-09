@@ -104,3 +104,74 @@ fn islands_rasterize_lazily_within_the_pixel_bound() {
     );
     let _ = CellRect::default();
 }
+
+/// The bounding box of the opaque pixels of `rgba`, `width` pixels wide: `(x, y, w, h)`.
+fn painted_box(rgba: &[u8], width: u32) -> (u32, u32, u32, u32) {
+    let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
+    for (index, pixel) in rgba.chunks(4).enumerate() {
+        if pixel[3] > 200 {
+            let (x, y) = (index as u32 % width, index as u32 / width);
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+    }
+    (left, top, right - left, bottom - top)
+}
+
+/// SVG sized as Mermaid sizes its diagrams (`width="100%"`, a `max-width` style and a
+/// viewBox), inline or as an image, gets an island with the viewBox's aspect ratio and draws
+/// at that ratio across the island: no stretched content, no empty band.
+#[test]
+fn percentage_width_viewbox_svg_keeps_its_aspect_ratio() {
+    const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100%" style="max-width: 400px;" viewBox="-8 -8 400 100"><rect x="-8" y="-8" width="400" height="100" fill="#00ff00"/></svg>"##;
+    let page =
+        format!("<body><p>before</p>{SVG}<p>between</p><img src=\"wide.svg\"><p>after</p></body>");
+    let document = HtmlEngine::blitz()
+        .with_resolver(Arc::new(|request: &AssetRequest| {
+            (request.relative_path.as_deref()? == "wide.svg").then(|| SVG.as_bytes().to_vec())
+        }))
+        .load(&page, None, PagePolicy::default())
+        .unwrap();
+    for cols in [120_u16, 30] {
+        let snapshot = document.layout(Viewport::new(cols, 24));
+        assert_eq!(snapshot.islands.len(), 2, "{:#?}", snapshot.islands);
+        for (index, island) in snapshot.islands.iter().enumerate() {
+            assert_eq!(island.source, IslandSource::Lazy, "{island:?}");
+            let size = PixelSize::new(island.rect.width * 8, island.rect.height * 16);
+            // The inline SVG is as wide as its max-width allows; each island is as tall as
+            // its viewBox ratio makes its width (to whole rows).
+            if index == 0 {
+                let expected = (u32::from(cols) * 8).min(400);
+                assert!(
+                    size.width.abs_diff(expected) <= 8,
+                    "{cols} cols: {island:?}"
+                );
+            }
+            let ideal = f64::from(size.width) / 4.0;
+            assert!(
+                (f64::from(size.height) - ideal).abs() <= 16.0,
+                "{cols} cols: {size:?} for a 4:1 viewBox"
+            );
+            let raster = document.rasterize(island.id, size).unwrap();
+            let (x, y, w, h) = painted_box(&raster.rgba, raster.size.width);
+            let ratio = f64::from(w) / f64::from(h);
+            assert!(
+                (ratio - 4.0).abs() < 0.15,
+                "{cols} cols: drawn {w}x{h} at ({x}, {y})"
+            );
+            // The drawing fills the island along its limiting axis, centered on the other.
+            assert!(
+                w + 2 >= raster.size.width || h + 2 >= raster.size.height,
+                "{cols} cols: drawn {w}x{h} in {:?}",
+                raster.size
+            );
+            let (spare_top, spare_bottom) = (y, raster.size.height - y - h);
+            assert!(
+                spare_top.abs_diff(spare_bottom) <= 2,
+                "{cols} cols: centered vertically, not pinned: {spare_top} above, {spare_bottom} below"
+            );
+        }
+    }
+}

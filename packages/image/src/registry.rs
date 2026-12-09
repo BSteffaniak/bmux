@@ -1006,6 +1006,9 @@ impl ImageRegistry {
         let Some(transmitted) = self.kitty_transmitted.get(&placement.image_id) else {
             return Err("ENOENT: no such image");
         };
+        // A placement with a source rectangle shows only that part of the image; the
+        // retained image is that part, so it fills the placement's cells unstretched.
+        let transmitted = kitty_source_pixels(transmitted, placement.source_rect)?;
         let pixel_size = ImagePixelSize {
             width: transmitted.width,
             height: transmitted.height,
@@ -1358,6 +1361,76 @@ impl Default for ImageRegistry {
     }
 }
 
+/// The pixels a Kitty placement shows: the whole transmitted image, or the part its source
+/// rectangle (`x`, `y`, `w`, `h`; a zero size reaches the image edge) selects, as RGBA.
+///
+/// # Errors
+///
+/// * The rectangle starts outside the image or selects no pixels.
+/// * The image data does not match its size or cannot be decoded.
+#[cfg(feature = "kitty")]
+fn kitty_source_pixels(
+    transmitted: &crate::model::KittyTransmittedImage,
+    crop: Option<crate::model::KittySourceRect>,
+) -> Result<std::borrow::Cow<'_, crate::model::KittyTransmittedImage>, &'static str> {
+    use crate::model::KittyFormat;
+    let (width, height) = (transmitted.width, transmitted.height);
+    let Some(crop) = crop else {
+        return Ok(std::borrow::Cow::Borrowed(transmitted));
+    };
+    if crop.x >= width || crop.y >= height {
+        return Err("EINVAL: source rectangle outside the image");
+    }
+    let crop_width = match crop.width {
+        0 => width - crop.x,
+        w => w.min(width - crop.x),
+    };
+    let crop_height = match crop.height {
+        0 => height - crop.y,
+        h => h.min(height - crop.y),
+    };
+    if (crop.x, crop.y, crop_width, crop_height) == (0, 0, width, height) {
+        return Ok(std::borrow::Cow::Borrowed(transmitted));
+    }
+    let (channels, rgba) = match transmitted.format {
+        KittyFormat::Rgb => (3_usize, None),
+        KittyFormat::Rgba => (4, None),
+        KittyFormat::Png => {
+            let limit = u64::from(width) * u64::from(height) * 4;
+            let decoded = bmux_raster::decode(&transmitted.data, width, height, limit)
+                .map_err(|_| "EINVAL: image cannot be decoded")?;
+            if (decoded.width, decoded.height) != (width, height) {
+                return Err("EINVAL: image data does not match its size");
+            }
+            (4, Some(decoded.rgba))
+        }
+    };
+    let source = rgba.as_deref().unwrap_or(&transmitted.data);
+    let stride = width as usize * channels;
+    if source.len() != stride * height as usize {
+        return Err("EINVAL: image data does not match its size");
+    }
+    let row_bytes = crop_width as usize * channels;
+    let mut data = Vec::with_capacity(row_bytes * crop_height as usize);
+    for row in crop.y..crop.y + crop_height {
+        let start = row as usize * stride + crop.x as usize * channels;
+        data.extend_from_slice(&source[start..start + row_bytes]);
+    }
+    Ok(std::borrow::Cow::Owned(
+        crate::model::KittyTransmittedImage {
+            image_id: transmitted.image_id,
+            format: if channels == 3 {
+                KittyFormat::Rgb
+            } else {
+                KittyFormat::Rgba
+            },
+            data,
+            width: crop_width,
+            height: crop_height,
+        },
+    ))
+}
+
 /// Convert pixel dimensions to cell dimensions.
 #[allow(dead_code)] // Called from feature-gated image processing paths
 fn pixel_size_to_cells(
@@ -1554,6 +1627,76 @@ mod tests {
             registry.handle_kitty_command(command, 8, 16);
             let image = registry.images().last().unwrap();
             assert_eq!(image.cell_size, ImageCellSize { cols, rows });
+        }
+    }
+
+    /// A placement with a source rectangle shows that part of the image in its cells: the
+    /// retained image is the cropped part (RGBA or PNG transmissions alike), so the host does
+    /// not squeeze the whole image into the cropped placement's cells.
+    #[cfg(feature = "kitty")]
+    #[test]
+    fn kitty_source_rectangles_retain_only_the_selected_pixels() {
+        use crate::codec::kitty::parse_command;
+        // Rows of 4x4 pixels: row y has red = y * 10.
+        let mut rgba = Vec::new();
+        for y in 0..4_u8 {
+            for x in 0..4_u8 {
+                rgba.extend_from_slice(&[y * 10, x * 10, 0, 255]);
+            }
+        }
+        let png = bmux_raster::encode_png(4, 4, 4, &rgba).unwrap();
+        for (format, data) in [
+            (crate::model::KittyFormat::Rgba, rgba.clone()),
+            (crate::model::KittyFormat::Png, png),
+        ] {
+            let mut registry = ImageRegistry::default();
+            registry.handle_kitty_command(
+                crate::model::KittyCommand::Transmit {
+                    image_id: 7,
+                    format,
+                    data,
+                    width: 4,
+                    height: 4,
+                    more_chunks: false,
+                    details: crate::model::KittyTransmitDetails::default(),
+                },
+                8,
+                16,
+            );
+            let body = "Ga=p,i=7,p=1,c=2,r=1,x=1,y=2,w=2,h=2";
+            let command = parse_command(body.as_bytes(), ImagePosition { row: 0, col: 0 }).unwrap();
+            registry.handle_kitty_command(command, 8, 16);
+            let image = registry.images().last().unwrap();
+            assert_eq!(image.cell_size, ImageCellSize { cols: 2, rows: 1 });
+            assert_eq!(
+                (image.pixel_size.width, image.pixel_size.height),
+                (2, 2),
+                "{format:?}"
+            );
+            let pixels = image.payload.pixels.as_ref().unwrap();
+            assert_eq!((pixels.width, pixels.height), (2, 2));
+            assert_eq!(pixels.format, crate::model::PixelFormat::Rgba8);
+            let first: Vec<_> = pixels.data.chunks(4).map(|p| (p[0], p[1])).collect();
+            assert_eq!(
+                first,
+                vec![(20, 10), (20, 20), (30, 10), (30, 20)],
+                "{format:?}"
+            );
+            // A zero size reaches the image edge; a whole-image rectangle keeps the payload.
+            let command =
+                parse_command(b"Ga=p,i=7,p=2,x=0,y=3", ImagePosition { row: 0, col: 0 }).unwrap();
+            registry.handle_kitty_command(command, 8, 16);
+            let image = registry.images().last().unwrap();
+            assert_eq!((image.pixel_size.width, image.pixel_size.height), (4, 1));
+            let outside =
+                parse_command(b"Ga=p,i=7,p=3,x=4", ImagePosition { row: 0, col: 0 }).unwrap();
+            let before = registry.images().len();
+            registry.handle_kitty_command(outside, 8, 16);
+            assert_eq!(
+                registry.images().len(),
+                before,
+                "an empty rectangle shows nothing"
+            );
         }
     }
 
