@@ -12,6 +12,7 @@ use bmux_plugin::stream_admission::{
 };
 use bmux_plugin_runtime::rt::io::{HostIo, HostIoSet};
 use bmux_remote_transport::transport::forward::{Refusal, Resolution, Resolver, Target};
+use bmux_remote_transport::transport::resume::StreamKind;
 use bmux_test_support::wait::HANG_GUARD;
 use std::sync::atomic::Ordering;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -915,6 +916,11 @@ async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
         drop(udp);
         // Forwarded streams never reach the server.
         assert!(fixture.accepted.try_recv().is_err());
+        // A device without links forwards on `bmux/forward/1`, though the
+        // host serves links.
+        let live = fixture.host.live_connections();
+        assert_eq!(live.len(), 1);
+        assert!(live[0].link.is_none(), "an old client's plain connection");
 
         fixture.host.revoke("laptop", &fixture.grants).unwrap();
         let mut rest = Vec::new();
@@ -963,6 +969,12 @@ fn linked_device() -> Arc<ConnectionManager> {
 
 /// A host that does or does not serve links.
 fn hosting_links(links: bool) -> Fixture {
+    hosting_links_with(links, None)
+}
+
+/// A host that does or does not serve links, resolving forward targets
+/// with `forward`.
+fn hosting_links_with(links: bool, forward: Option<Arc<dyn Resolver>>) -> Fixture {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(
         root.path(),
@@ -972,6 +984,7 @@ fn hosting_links(links: bool) -> Fixture {
         },
     )
     .unwrap();
+    host.set_forward(forward);
     let (sender, accepted) = tokio::sync::mpsc::unbounded_channel();
     host.set_ingress(Some(IngressPort::Local(StreamIngressHandle::new(
         Arc::new(FakeIngress(sender)),
@@ -1099,6 +1112,141 @@ async fn links_fall_back_to_plain_both_ways() {
         let live = new_host.host.live_connections();
         assert_eq!(live.len(), 1);
         assert!(live[0].link.is_none(), "an old client's plain connection");
+    })
+    .await;
+}
+
+/// The forward streams of a link report (the side's `bmux_streams`).
+fn forward_streams(report: &serde_json::Value) -> serde_json::Value {
+    report["bmux_streams"]["kinds"]
+        .as_array()
+        .and_then(|kinds| kinds.iter().find(|kind| kind["kind"] == "forward"))
+        .cloned()
+        .unwrap_or_else(|| panic!("no forward streams in {report}"))
+}
+
+/// New client, new host: a forward goes over the device's link as a
+/// stream of its own kind, answered by the host's resolver as on
+/// `bmux/forward/1` (refusals, UDP targets), with no forward connection
+/// beside the link. Both sides count the link's forwards and their bytes,
+/// and revoking the device ends the forwarded stream.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_device_forwards_over_its_link_until_revoked() {
+    host_scope(async move {
+        let mut fixture =
+            hosting_links_with(true, Some(Arc::new(EchoTarget(echo_service().await))));
+        let manager = linked_device();
+        pair_device(&fixture, &manager, true).await.unwrap();
+        let route = route(&fixture);
+        let forwarded = manager
+            .open_forward(&route, "echo", HANG_GUARD)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!forwarded.datagrams);
+        let mut stream = forwarded.stream;
+        stream.write_all(b"ping").await.unwrap();
+        let mut echoed = [0; 4];
+        stream.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(&echoed, b"ping");
+        assert_eq!(
+            manager
+                .open_forward(&route, "nothing", HANG_GUARD)
+                .await
+                .unwrap()
+                .err(),
+            Some(Refusal::NotFound)
+        );
+        let udp = manager
+            .open_forward(&route, "udp-echo", HANG_GUARD)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(udp.datagrams);
+        drop(udp);
+        assert!(fixture.accepted.try_recv().is_err());
+
+        // One link and nothing else: no `bmux/forward/1` connection.
+        assert_eq!(manager.live_connections().await, 1);
+        let link = manager
+            .link(&route, HANG_GUARD)
+            .await
+            .unwrap()
+            .expect("the host serves links");
+        let ours = forward_streams(&link.report_json());
+        assert_eq!(ours["opened"], 3, "{ours}");
+        // Each request (version, length, name), and the echoed `ping`.
+        assert_eq!(
+            ours["bytes_sent"].as_u64().unwrap(),
+            (3 + 4) + 4 + (3 + 7) + (3 + 8),
+            "{ours}"
+        );
+        let live = fixture.host.live_connections();
+        assert_eq!(live.len(), 1);
+        let report = live[0].link.as_ref().expect("a link, not a connection");
+        let theirs = forward_streams(report);
+        assert_eq!(theirs["opened"], 3, "{report}");
+        assert!(theirs["open"].as_u64().unwrap() >= 1, "{report}");
+        assert!(theirs["bytes_received"].as_u64().unwrap() >= 4, "{report}");
+
+        fixture.host.revoke("laptop", &fixture.grants).unwrap();
+        let mut rest = Vec::new();
+        let ended = tokio::time::timeout(HANG_GUARD, stream.read_to_end(&mut rest))
+            .await
+            .expect("a revoked device's forwarded stream ends");
+        assert!(ended.is_err() || rest.is_empty());
+        let refused = manager
+            .open_forward(&route, "echo", HANG_GUARD)
+            .await
+            .unwrap_err();
+        assert!(refusal_of(&refused).is_revoked(), "{refused:#}");
+        blocking(|| fixture.host.stop()).unwrap();
+    })
+    .await;
+}
+
+/// New client, hosts that take no forwards on links: one without links
+/// gets the forward on `bmux/forward/1`; one with links but no forward
+/// targets says so when asked, and the client's forward then meets the plain
+/// ALPN's refusal, as it would without links.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_linked_device_forwards_on_bmux_forward_to_hosts_without_link_forwards() {
+    host_scope(async move {
+        let old_host = hosting_links_with(false, Some(Arc::new(EchoTarget(echo_service().await))));
+        let manager = linked_device();
+        pair_device(&old_host, &manager, true).await.unwrap();
+        let mut stream = manager
+            .open_forward(&route(&old_host), "echo", HANG_GUARD)
+            .await
+            .unwrap()
+            .unwrap()
+            .stream;
+        stream.write_all(b"ping").await.unwrap();
+        let mut echoed = [0; 4];
+        stream.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(&echoed, b"ping");
+        let live = old_host.host.live_connections();
+        assert_eq!(live.len(), 1);
+        assert!(live[0].link.is_none(), "a plain forward connection");
+
+        let no_forwards = hosting_links(true);
+        let manager = linked_device();
+        pair_device(&no_forwards, &manager, true).await.unwrap();
+        let link = manager
+            .link(&route(&no_forwards), HANG_GUARD)
+            .await
+            .unwrap()
+            .expect("the host serves links");
+        assert!(link.accepts(StreamKind::Session).await.unwrap());
+        assert!(!link.accepts(StreamKind::Forward).await.unwrap());
+        let error = manager
+            .open_forward(&route(&no_forwards), "echo", HANG_GUARD)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("does not forward streams"),
+            "{error:#}"
+        );
     })
     .await;
 }

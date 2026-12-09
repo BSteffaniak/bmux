@@ -19,14 +19,21 @@
 //!   session byte crosses one; all channels of one link speak for the same
 //!   device (the host refuses a channel whose device differs from the one
 //!   already serving that client endpoint key).
-//! * **Streams.** Each session stream is a resumable stream
-//!   ([`super::resume`]) over the link: it moves to the link's current route
-//!   when the link switches, and resumes on another route when its route
-//!   fails, without a byte lost or repeated.
+//! * **Streams.** Each session stream, and each forwarded stream
+//!   ([`super::forward`]), is a resumable stream ([`super::resume`]) over
+//!   the link, tagged with its [`StreamKind`]: it moves to the link's
+//!   current route when the link switches, and resumes on another route
+//!   when its route fails, without a byte lost or repeated. The host takes
+//!   each kind up to its own limit ([`stream_limits`]); a client asks the
+//!   host which kinds it takes ([`HostLink::accepts`]) before it opens a
+//!   forward on the link, and a host from before forwards on links (or one
+//!   that forwards nothing) is reached on `bmux/forward/1` instead.
 //! * **Observing.** [`Dialer::report`] and [`LinkHost::report`] are
 //!   `switchy_connect`'s connector reports (backends, links with every route
 //!   and its score, switches and why, throttling, counters), and each link's
 //!   own [`Link::report`]; they serialize as they are.
+//!   [`HostLink::report_json`] adds each kind's streams and bytes on the
+//!   link (this side's [`Ledger`]) under [`STREAMS_FIELD`].
 //!
 //! Links spawn and sleep through `switchy_async` directly: on the host's
 //! runtime in a host or bundled build, and on the executor plug-rt installs
@@ -34,7 +41,7 @@
 //! build, so both packagings link the same way.
 use super::delegation;
 use super::manager::HostRoute;
-use super::resume::{self, Acceptor, Carrier, OpenFuture, Opener};
+use super::resume::{self, Acceptor, Accepts, Carrier, Ledger, OpenFuture, Opener, StreamKind};
 use super::{SESSION_V2_ALPN, close};
 use crate::relay::Home;
 use async_trait::async_trait;
@@ -90,9 +97,46 @@ pub fn close_code(error: &bmux_error::Error) -> Option<u64> {
 /// How long a stream waits for its link to give it a carrier again.
 pub const STREAM_RESUME_WINDOW: Duration = resume::RESUME_WINDOW;
 
-/// Streams one host link carries at once (the host's per-connection stream
-/// limit, as on a plain connection).
+/// Session streams one host link carries at once (the host's
+/// per-connection stream limit, as on a plain connection).
 pub const MAX_STREAMS_PER_LINK: usize = 32;
+
+/// Forwarded streams one host link carries at once.
+///
+/// A link's carriers on one route share that route's QUIC stream credit
+/// (the host's per-connection limit, 33), so forwards are bounded below it:
+/// however many a browser keeps open, an attach's session streams still
+/// find credit. A forward past it is refused as busy, and the client carries
+/// that one on its plain `bmux/forward/1` connection instead.
+pub const MAX_FORWARDS_PER_LINK: usize = 24;
+
+/// The field of [`HostLink::report_json`] (and the host's link reports)
+/// that holds the link's streams by kind ([`resume::LedgerReport`]).
+pub const STREAMS_FIELD: &str = "bmux_streams";
+
+/// The kinds of stream a host's links take, each with how many at once:
+/// session streams always, forwards when the host forwards streams.
+#[must_use]
+pub fn stream_limits(forwarding: bool) -> Vec<(StreamKind, usize)> {
+    let mut limits = vec![(StreamKind::Session, MAX_STREAMS_PER_LINK)];
+    if forwarding {
+        limits.push((StreamKind::Forward, MAX_FORWARDS_PER_LINK));
+    }
+    limits
+}
+
+/// `report` as JSON, with `ledger`'s streams under [`STREAMS_FIELD`].
+#[must_use]
+pub fn report_with_streams(report: &LinkReport, ledger: &Ledger) -> serde_json::Value {
+    let mut value = serde_json::to_value(report).unwrap_or(serde_json::Value::Null);
+    if let serde_json::Value::Object(map) = &mut value {
+        map.insert(
+            STREAMS_FIELD.to_owned(),
+            serde_json::to_value(ledger.report()).unwrap_or(serde_json::Value::Null),
+        );
+    }
+    value
+}
 
 /// Carriers of one link being set up at once on the host.
 const MAX_PENDING_CARRIERS: usize = 16;
@@ -505,6 +549,11 @@ pub struct HostLink {
     link: Link,
     changes: watch::Receiver<u64>,
     watcher: rt::JoinHandle<()>,
+    /// This side's streams on the link, by kind, and their buffered bytes.
+    ledger: Arc<Ledger>,
+    /// The kinds the other side takes, once it said (or left the question
+    /// unanswered: session streams only).
+    kinds: switchy_async::sync::Mutex<Option<Vec<StreamKind>>>,
 }
 
 impl std::fmt::Debug for HostLink {
@@ -529,7 +578,15 @@ impl HostLink {
             link,
             changes,
             watcher,
+            ledger: Arc::default(),
+            kinds: switchy_async::sync::Mutex::new(None),
         }
+    }
+
+    /// This side's streams on the link, by kind.
+    #[must_use]
+    pub const fn ledger(&self) -> &Arc<Ledger> {
+        &self.ledger
     }
 
     /// The link.
@@ -550,12 +607,78 @@ impl HostLink {
     /// # Errors
     /// Fails when the link closed or the host refuses the stream.
     pub async fn open_stream(&self) -> io::Result<DuplexStream> {
+        self.open_stream_of(StreamKind::Session).await
+    }
+
+    /// A new stream of `kind` on the link: resumable, so it follows the
+    /// link from route to route.
+    ///
+    /// # Errors
+    /// Fails when the link closed, or the host refuses the stream: as busy
+    /// ([`io::ErrorKind::ConnectionRefused`]) at its limit for `kind`, as
+    /// unsupported ([`io::ErrorKind::Unsupported`]) when it takes none.
+    pub async fn open_stream_of(&self, kind: StreamKind) -> io::Result<DuplexStream> {
         resume::open(
             Arc::new(LinkOpener(self.link.clone())),
             self.changes.clone(),
             STREAM_RESUME_WINDOW,
+            kind,
+            Arc::clone(&self.ledger),
         )
         .await
+    }
+
+    /// Whether the other side takes streams of `kind` on this link; asked
+    /// once per link (session streams are always taken).
+    ///
+    /// A host from before kinds closes the question unanswered: then only
+    /// session streams are taken, once the route the question went on is
+    /// still up (a question lost with its route says nothing, and is asked
+    /// again next time).
+    ///
+    /// # Errors
+    /// Fails when the question cannot be asked or answered (the link
+    /// closed, or its route failed meanwhile).
+    pub async fn accepts(&self, kind: StreamKind) -> io::Result<bool> {
+        if kind == StreamKind::Session {
+            return Ok(true);
+        }
+        let mut kinds = self.kinds.lock().await;
+        if let Some(known) = kinds.as_ref() {
+            return Ok(known.contains(&kind));
+        }
+        let known = match resume::accepted_kinds(&LinkOpener(self.link.clone())).await? {
+            Accepts::Kinds(known) => known,
+            Accepts::Unanswered { route } => {
+                let up = self
+                    .link
+                    .routes()
+                    .iter()
+                    .any(|candidate| candidate.id == route && !candidate.draining);
+                if !up || self.is_closed() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionAborted,
+                        "the route went away while asking which streams the host takes",
+                    ));
+                }
+                switchy_log::info!(
+                    link = self.link.stable_id(),
+                    "connections.link.session_streams_only"
+                );
+                vec![StreamKind::Session]
+            }
+        };
+        let accepted = known.contains(&kind);
+        *kinds = Some(known);
+        drop(kinds);
+        Ok(accepted)
+    }
+
+    /// The link's report ([`Self::report`]) as JSON, with this side's
+    /// streams by kind under [`STREAMS_FIELD`].
+    #[must_use]
+    pub fn report_json(&self) -> serde_json::Value {
+        report_with_streams(&self.report(), &self.ledger)
     }
 
     /// The application code the host closed the link with, once it has.
@@ -1108,16 +1231,21 @@ impl AcceptedLink {
         }
     }
 
-    /// The session streams the client opens, as they come: each a
-    /// resumable stream, set up off the caller's task. The receiver ends
-    /// when the link closes.
+    /// The streams the client opens, as they come, each with its kind:
+    /// each a resumable stream, set up off the caller's task. Only the
+    /// kinds in `limits` are taken, each at most its count at once (see
+    /// [`stream_limits`]). The receiver ends when the link closes.
     #[must_use]
-    pub fn streams(&self) -> mpsc::BoundedReceiver<DuplexStream> {
+    pub fn streams(
+        &self,
+        limits: &[(StreamKind, usize)],
+    ) -> mpsc::BoundedReceiver<(StreamKind, DuplexStream)> {
         let (streams, received) = mpsc::channel(4);
         let acceptor = Acceptor::new(
             self.link.changes.clone(),
             STREAM_RESUME_WINDOW,
-            MAX_STREAMS_PER_LINK,
+            limits,
+            Arc::clone(&self.link.ledger),
         );
         let link = self.link.link.clone();
         let pending = Arc::new(Semaphore::new(MAX_PENDING_CARRIERS));

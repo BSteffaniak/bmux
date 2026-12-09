@@ -17,11 +17,15 @@
 //! own key, and each stream is resumable, so it survives the link moving
 //! between routes. A host that refuses the link ALPN is dialed on the plain
 //! ALPNs as before, and marked for a while so the next dial goes there first.
+//! Forwarded streams go over the same link when the host takes them there
+//! (see [`super::forward`]), and over a `bmux/forward/1` connection
+//! otherwise.
 //!
 //! Iroh runs an endpoint's tasks on the runtime that binds it, and the shared
 //! endpoint lives for the process, so it must only be used from the process's
 //! host runtime: every plugin entry, and the CLI attach that dials through the
 //! saved-host connector, runs there.
+use super::resume::StreamKind;
 use super::{
     FORWARD_ALPN, SESSION_ALPN, SESSION_V2_ALPN, close, delegation, endpoint_addr, forward, path_of,
 };
@@ -403,8 +407,10 @@ impl ConnectionManager {
         Ok(connection)
     }
 
-    /// A forwarded stream to `target` on `route`, over this process's shared
-    /// forward connection to the host.
+    /// A forwarded stream to `target` on `route`: over the host's link when
+    /// links are on and the host takes forwards on it (so the stream
+    /// survives the link moving between routes), else over this process's
+    /// shared forward connection to the host.
     ///
     /// The outer result is the transport; the inner one is the host's answer
     /// (see [`forward::open`]).
@@ -421,6 +427,11 @@ impl ConnectionManager {
         target: &str,
         timeout: Duration,
     ) -> Result<std::result::Result<forward::Forwarded, forward::Refusal>> {
+        if let Some(link) = self.link(route, timeout).await?
+            && let Some(answer) = self.open_link_forward(route, link, target, timeout).await?
+        {
+            return Ok(answer);
+        }
         for attempt in 0..2 {
             let connection = self.cached(route, Protocol::Forward, timeout).await?;
             match forward::open(&connection, target).await {
@@ -593,20 +604,97 @@ impl ConnectionManager {
         }
     }
 
+    /// A forwarded stream to `target` over `link`, when the host takes
+    /// forwards there and has room for one more; `None` to carry it on a
+    /// plain forward connection instead.
+    async fn open_link_forward(
+        &self,
+        route: &HostRoute,
+        link: Arc<super::links::HostLink>,
+        target: &str,
+        timeout: Duration,
+    ) -> Result<Option<std::result::Result<forward::Forwarded, forward::Refusal>>> {
+        // An invalid name never reaches the host, whichever way it would go.
+        if target.is_empty() || target.len() > forward::MAX_TARGET {
+            return Err(bmux_error::err!(
+                "forward target must be 1..={} bytes",
+                forward::MAX_TARGET
+            ));
+        }
+        match link.accepts(StreamKind::Forward).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(error) => {
+                switchy_log::debug!(error = %error, "connections.forward.link_kinds_unknown");
+                return Ok(None);
+            }
+        }
+        let stream = match self
+            .open_link_stream_of(route, link, StreamKind::Forward, timeout)
+            .await
+        {
+            Ok((stream, _)) => stream,
+            Err(error)
+                if error.chain().any(|cause| {
+                    cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                        matches!(
+                            error.kind(),
+                            std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::Unsupported
+                        )
+                    })
+                }) =>
+            {
+                // The link has no room for another forward (or no longer
+                // takes them): this one goes on a plain connection.
+                switchy_log::debug!(error = %format!("{error:#}"), "connections.forward.link_busy");
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        forward::request_on(stream, target).await.map(Some)
+    }
+
     async fn open_link_stream(
         &self,
         route: &HostRoute,
-        mut link: Arc<super::links::HostLink>,
+        link: Arc<super::links::HostLink>,
         timeout: Duration,
     ) -> Result<(SessionStream, &'static str)> {
+        let (stream, path) = self
+            .open_link_stream_of(route, link, StreamKind::Session, timeout)
+            .await?;
+        Ok((Box::new(stream), path))
+    }
+
+    /// A new stream of `kind` on `route`'s link, dialing the link again
+    /// once when the cached one turns out stale. A host at its limit for
+    /// `kind` refuses the stream, not the link: that error is returned with
+    /// the link kept.
+    async fn open_link_stream_of(
+        &self,
+        route: &HostRoute,
+        mut link: Arc<super::links::HostLink>,
+        kind: StreamKind,
+        timeout: Duration,
+    ) -> Result<(switchy_async::io::DuplexStream, &'static str)> {
         let dialer = self.dialer().await?;
         for attempt in 0..2 {
             let path = super::links::path_of(link.link()).0;
-            match link.open_stream().await {
-                Ok(stream) => return Ok((Box::new(stream), path)),
+            match link.open_stream_of(kind).await {
+                Ok(stream) => return Ok((stream, path)),
                 Err(error) => {
                     if let Some(refused) = link.close_code().and_then(refused_code) {
                         return Err(refused.into());
+                    }
+                    if !link.is_closed()
+                        && matches!(
+                            error.kind(),
+                            std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::Unsupported
+                        )
+                    {
+                        // The host refused this stream; the link is fine.
+                        return Err(bmux_error::Error::new(error)
+                            .context(format!("open a {kind} stream to the host")));
                     }
                     dialer.forget(route, &link).await;
                     if attempt == 1 {

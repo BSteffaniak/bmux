@@ -166,24 +166,49 @@ impl Opener for LinkOpener {
     }
 }
 
-/// The accepting side: every new stream goes to `streams`.
-fn serve(
+/// The accepting side: every new stream goes to `streams`, with its kind.
+fn serve_kinds(
     acceptor: Acceptor,
     mut carriers: mpsc::UnboundedReceiver<Carrier>,
-) -> mpsc::UnboundedReceiver<DuplexStream> {
+) -> mpsc::UnboundedReceiver<(StreamKind, DuplexStream)> {
     let (streams_tx, streams) = mpsc::unbounded_channel();
     drop(rt::spawn_named("test-accept", async move {
         while let Some(carrier) = carriers.recv().await {
             let acceptor = acceptor.clone();
             let streams_tx = streams_tx.clone();
             drop(rt::spawn_named("test-accept-one", async move {
-                if let Ok(Some(stream)) = acceptor.accept(carrier).await {
-                    let _ = streams_tx.send(stream);
+                if let Ok(Some(accepted)) = acceptor.accept(carrier).await {
+                    let _ = streams_tx.send(accepted);
                 }
             }));
         }
     }));
     streams
+}
+
+/// [`serve_kinds`] for session streams alone.
+fn serve(
+    acceptor: Acceptor,
+    carriers: mpsc::UnboundedReceiver<Carrier>,
+) -> mpsc::UnboundedReceiver<DuplexStream> {
+    let mut accepted = serve_kinds(acceptor, carriers);
+    let (streams_tx, streams) = mpsc::unbounded_channel();
+    drop(rt::spawn_named("test-sessions", async move {
+        while let Some((kind, stream)) = accepted.recv().await {
+            assert_eq!(kind, StreamKind::Session);
+            let _ = streams_tx.send(stream);
+        }
+    }));
+    streams
+}
+
+/// A session stream over `opener`, counted in a ledger of its own.
+async fn open_session(
+    opener: Arc<dyn Opener>,
+    changes: watch::Receiver<u64>,
+    window: Duration,
+) -> io::Result<DuplexStream> {
+    open(opener, changes, window, StreamKind::Session, Arc::default()).await
 }
 
 struct Pair {
@@ -195,9 +220,14 @@ struct Pair {
 
 async fn pair(window: Duration) -> Pair {
     let (link, carriers) = FakeLink::new();
-    let acceptor = Acceptor::new(link.changes.subscribe(), window, 8);
+    let acceptor = Acceptor::new(
+        link.changes.subscribe(),
+        window,
+        &[(StreamKind::Session, 8)],
+        Arc::default(),
+    );
     let mut streams = serve(acceptor.clone(), carriers);
-    let client = open(
+    let client = open_session(
         Arc::new(LinkOpener(Arc::clone(&link))),
         link.changes.subscribe(),
         window,
@@ -387,23 +417,29 @@ async fn a_stream_without_a_carrier_past_its_window_fails() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_acceptor_refuses_streams_past_its_limit_and_unknown_resumes() {
     let (link, carriers) = FakeLink::new();
-    let acceptor = Acceptor::new(link.changes.subscribe(), RESUME_WINDOW, 1);
+    let acceptor = Acceptor::new(
+        link.changes.subscribe(),
+        RESUME_WINDOW,
+        &[(StreamKind::Session, 1)],
+        Arc::default(),
+    );
     let mut streams = serve(acceptor.clone(), carriers);
     let opener: Arc<dyn Opener> = Arc::new(LinkOpener(Arc::clone(&link)));
-    let first = open(Arc::clone(&opener), link.changes.subscribe(), RESUME_WINDOW)
+    let first = open_session(Arc::clone(&opener), link.changes.subscribe(), RESUME_WINDOW)
         .await
         .unwrap();
     let _first_host = streams.recv().await.unwrap();
-    let refused = open(Arc::clone(&opener), link.changes.subscribe(), RESUME_WINDOW)
+    let refused = open_session(Arc::clone(&opener), link.changes.subscribe(), RESUME_WINDOW)
         .await
         .unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
     let unknown = reopen(
         opener,
         Header {
-            kind: KIND_RESUME,
+            op: OP_RESUME,
             id: [7; 16],
             received: 0,
+            kind: 0,
         },
     )
     .await
@@ -456,7 +492,7 @@ fn frames_round_trip_and_malformed_ones_are_refused() {
 #[test]
 fn a_stream_refuses_data_past_what_it_received_and_acks_of_unsent_bytes() {
     let (events, _) = mpsc::unbounded_channel();
-    let mut stream = Stream::new([0; 16], events);
+    let mut stream = Stream::new([0; 16], StreamKind::Session, Arc::default(), events);
     assert!(
         stream
             .frame(Frame::Data {
@@ -492,5 +528,202 @@ fn a_stream_refuses_data_past_what_it_received_and_acks_of_unsent_bytes() {
     assert!(
         stream.frame(Frame::End { offset: 2 }).is_err(),
         "an end before received data"
+    );
+}
+
+/// An acceptor that takes forwards next to sessions, each kind up to its own
+/// limit: it says which kinds it takes, hands each stream over with its
+/// kind, refuses a kind it does not take, and counts each kind's streams and
+/// bytes in its ledger.
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_carry_their_kind_within_each_kinds_limit() {
+    let (link, carriers) = FakeLink::new();
+    let host_ledger = Arc::new(Ledger::default());
+    let acceptor = Acceptor::new(
+        link.changes.subscribe(),
+        RESUME_WINDOW,
+        &[(StreamKind::Session, 2), (StreamKind::Forward, 1)],
+        Arc::clone(&host_ledger),
+    );
+    let mut streams = serve_kinds(acceptor.clone(), carriers);
+    let opener: Arc<dyn Opener> = Arc::new(LinkOpener(Arc::clone(&link)));
+    assert_eq!(
+        accepted_kinds(opener.as_ref()).await.unwrap(),
+        Accepts::Kinds(vec![StreamKind::Session, StreamKind::Forward])
+    );
+    let client_ledger = Arc::new(Ledger::default());
+    let open_kind = |kind| {
+        open(
+            Arc::clone(&opener),
+            link.changes.subscribe(),
+            RESUME_WINDOW,
+            kind,
+            Arc::clone(&client_ledger),
+        )
+    };
+    let mut forward = open_kind(StreamKind::Forward).await.unwrap();
+    let (kind, mut at_host) = rt::time::timeout(GUARD, streams.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kind, StreamKind::Forward);
+    // The forward limit is the forward kind's alone.
+    let busy = open_kind(StreamKind::Forward).await.unwrap_err();
+    assert_eq!(busy.kind(), io::ErrorKind::ConnectionRefused);
+    let _session = open_kind(StreamKind::Session).await.unwrap();
+    let (kind, _session_at_host) = streams.recv().await.unwrap();
+    assert_eq!(kind, StreamKind::Session);
+
+    forward.write_all(b"ping").await.unwrap();
+    let mut buffer = [0; 4];
+    at_host.read_exact(&mut buffer).await.unwrap();
+    assert_eq!(&buffer, b"ping");
+    at_host.write_all(b"pong!").await.unwrap();
+    let mut buffer = [0; 5];
+    forward.read_exact(&mut buffer).await.unwrap();
+    let report = client_ledger.report();
+    let forwards = &report.kinds[1];
+    assert_eq!(forwards.kind, "forward");
+    assert_eq!((forwards.open, forwards.opened), (1, 1));
+    assert_eq!((forwards.bytes_sent, forwards.bytes_received), (4, 5));
+    assert_eq!((report.kinds[0].open, report.kinds[0].opened), (1, 1));
+    let host_forwards = &host_ledger.report().kinds[1];
+    assert_eq!(
+        (host_forwards.bytes_sent, host_forwards.bytes_received),
+        (5, 4)
+    );
+
+    // Ended on both sides: the forward's slot is free again.
+    drop(forward);
+    drop(at_host);
+    until("the forward to end", || {
+        client_ledger.report().kinds[1].open == 0 && host_ledger.report().kinds[1].open == 0
+    })
+    .await;
+    let _again = open_kind(StreamKind::Forward).await.unwrap();
+
+    // An acceptor that takes sessions only refuses a forward, and says so.
+    let (link, carriers) = FakeLink::new();
+    let sessions_only = Acceptor::new(
+        link.changes.subscribe(),
+        RESUME_WINDOW,
+        &[(StreamKind::Session, 2)],
+        Arc::default(),
+    );
+    let _streams = serve_kinds(sessions_only, carriers);
+    let opener: Arc<dyn Opener> = Arc::new(LinkOpener(Arc::clone(&link)));
+    assert_eq!(
+        accepted_kinds(opener.as_ref()).await.unwrap(),
+        Accepts::Kinds(vec![StreamKind::Session])
+    );
+    let refused = open(
+        opener,
+        link.changes.subscribe(),
+        RESUME_WINDOW,
+        StreamKind::Forward,
+        Arc::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+}
+
+/// An acceptor from before kinds reads a header's fixed part, knows neither
+/// a new stream of a kind nor the question, and closes the carrier without
+/// an answer: the opener reads that as [`Accepts::Unanswered`], on the
+/// carrier's route.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_acceptor_from_before_kinds_leaves_the_question_unanswered() {
+    let (link, mut carriers) = FakeLink::new();
+    drop(rt::spawn_named("test-old-acceptor", async move {
+        while let Some(mut carrier) = carriers.recv().await {
+            let mut header = [0; 29];
+            if carrier.recv.read_exact(&mut header).await.is_ok() {
+                // What an old acceptor does with an operation it does not know.
+                assert!(header[4] > OP_RESUME, "{header:?}");
+            }
+            drop(carrier);
+        }
+    }));
+    let opener = LinkOpener(Arc::clone(&link));
+    assert_eq!(
+        accepted_kinds(&opener).await.unwrap(),
+        Accepts::Unanswered { route: 1 }
+    );
+}
+
+/// Streams that together write far more than the link's budget all finish
+/// with their bytes intact: past the budget each sends a frame at a time,
+/// and what the ledger holds never strays much past it and drains to
+/// nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_share_the_links_budget_and_all_finish() {
+    const BUDGET: usize = 256 * 1024;
+    const STREAMS: u8 = 4;
+    let (link, carriers) = FakeLink::new();
+    let host_ledger = Arc::new(Ledger::with_budget(BUDGET));
+    let acceptor = Acceptor::new(
+        link.changes.subscribe(),
+        RESUME_WINDOW,
+        &[(StreamKind::Forward, usize::from(STREAMS))],
+        Arc::clone(&host_ledger),
+    );
+    let mut streams = serve_kinds(acceptor, carriers);
+    let client_ledger = Arc::new(Ledger::with_budget(BUDGET));
+    let opener: Arc<dyn Opener> = Arc::new(LinkOpener(Arc::clone(&link)));
+    let mut transfers = Vec::new();
+    for seed in 0..STREAMS {
+        let client = open(
+            Arc::clone(&opener),
+            link.changes.subscribe(),
+            RESUME_WINDOW,
+            StreamKind::Forward,
+            Arc::clone(&client_ledger),
+        )
+        .await
+        .unwrap();
+        let (_, host) = streams.recv().await.unwrap();
+        let bytes = pattern(3 * BUDGET, seed);
+        let (_client_read, client_write) = split(client);
+        let (host_read, _host_write) = split(host);
+        let ledger = Arc::clone(&client_ledger);
+        transfers.push(tokio::spawn(async move {
+            // The host reads slowly, so the client's bytes pile up unacknowledged.
+            let reader = async move {
+                let mut host_read = host_read;
+                let mut out = Vec::new();
+                let mut buffer = vec![0; 16 * 1024];
+                loop {
+                    let count = host_read.read(&mut buffer).await.unwrap();
+                    if count == 0 {
+                        return out;
+                    }
+                    out.extend_from_slice(&buffer[..count]);
+                    assert!(
+                        ledger.buffered() <= BUDGET + usize::from(STREAMS) * 2 * MAX_FRAME,
+                        "the link holds {} bytes",
+                        ledger.buffered()
+                    );
+                    tokio::task::yield_now().await;
+                }
+            };
+            let (read, ()) = tokio::join!(reader, write_then_finish(client_write, bytes.clone()));
+            assert!(read == bytes, "stream {seed} read other bytes");
+        }));
+    }
+    rt::time::timeout(GUARD, async {
+        for transfer in transfers {
+            transfer.await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    until("the link's budget to drain", || {
+        client_ledger.buffered() == 0
+    })
+    .await;
+    assert_eq!(
+        client_ledger.report().kinds[1].bytes_sent,
+        3 * u64::try_from(BUDGET).unwrap() * u64::from(STREAMS)
     );
 }

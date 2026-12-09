@@ -16,6 +16,22 @@
 //! key vouches for the connection's endpoint key ([`super::delegation`]).
 //! Admission is the listener's job; [`serve`] starts after it.
 //!
+//! **Over a link.** A device with a link to the host ([`super::links`])
+//! carries each forwarded stream on it instead, as a resumable stream of
+//! kind [`StreamKind::Forward`](super::resume::StreamKind::Forward), so a
+//! forwarded TCP connection survives the link moving between routes, with
+//! no byte lost or repeated. The stream carries exactly what a
+//! `bmux/forward/1` stream does (the request, the answer, then the bytes or
+//! datagrams), and the host answers it the same way, with the same
+//! resolver and the device its link was admitted for ([`serve_on`]). A host
+//! that takes no forwards on its links (one from before them, or one that
+//! forwards nothing) is reached on `bmux/forward/1` as before, and so is a
+//! forward the link has no room for. UDP targets keep their length-prefixed
+//! datagrams on the resumable stream: reliable and in order, as on a QUIC
+//! stream, and they move with the link too (unreliable link datagrams would
+//! neither resume nor keep their order, which a forward never promised to
+//! lose).
+//!
 //! ```text
 //! device -> host  version (1) | target length (u16 BE) | target (UTF-8)
 //! host -> device  OPEN (0), then raw bytes both ways
@@ -36,13 +52,14 @@
 //! reliable); a UDP service sees them as any client's.
 use crate::trust::Device;
 use bmux_error::{Context, Result, ensure};
+use bmux_plugin_runtime::rt::io::Duplex;
 use bmux_plugin_runtime::rt::{self, quic};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 /// Wire version of a forward request.
 const VERSION: u8 = 1;
@@ -164,10 +181,18 @@ pub async fn read_datagram<R: switchy_async::io::AsyncRead + Unpin>(
 
 /// An opened forward stream, and whether it carries datagrams (a UDP
 /// target) rather than bytes.
-#[derive(Debug)]
 pub struct Forwarded {
     pub stream: ForwardStream,
     pub datagrams: bool,
+}
+
+impl std::fmt::Debug for Forwarded {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Forwarded")
+            .field("datagrams", &self.datagrams)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A boxed resolution, so resolvers can be shared as `dyn Resolver`.
@@ -181,9 +206,12 @@ pub trait Resolver: Send + Sync {
     fn resolve<'a>(&'a self, device: &'a Device, target: &'a str) -> Resolution<'a>;
 }
 
-/// A forwarded stream on the device's side: write to reach the target, read
-/// what it sends back. Shutting down writing finishes the stream.
-pub type ForwardStream = switchy_async::io::Join<quic::RecvStream, quic::SendStream>;
+/// A forwarded stream on the device's side.
+///
+/// Write to reach the target, read what it sends back. Shutting down writing
+/// finishes the stream. A QUIC stream of a `bmux/forward/1` connection, or a
+/// resumable stream on a link.
+pub type ForwardStream = Box<dyn Duplex>;
 
 /// Serve the forward streams of an admitted `connection` from `device` until
 /// the connection closes.
@@ -197,12 +225,50 @@ pub async fn serve(
     resolver: Arc<dyn Resolver>,
     streams: Arc<switchy_async::sync::Semaphore>,
 ) {
+    serve_requests(connection, device_resolve(device, resolver), streams).await;
+}
+
+/// `resolver`'s answers for `device`, as a [`Resolve`].
+///
+/// What [`serve`] answers a device's forward connection with, and what a
+/// link from that device answers its forward streams with ([`serve_on`]).
+#[must_use]
+pub fn device_resolve(device: Device, resolver: Arc<dyn Resolver>) -> Resolve {
     let device = Arc::new(device);
-    let resolve: Resolve = Arc::new(move |target: String| {
+    Arc::new(move |target: String| {
         let (device, resolver) = (Arc::clone(&device), Arc::clone(&resolver));
         Box::pin(async move { resolver.resolve(&device, &target).await })
-    });
-    serve_requests(connection, resolve, streams).await;
+    })
+}
+
+/// Serve the one forward request `stream` carries.
+///
+/// `stream` is a forward stream of a link (see [`super::links`]): its
+/// request is resolved with `resolve` and the stream joined to its target
+/// until either side ends, as [`serve_requests`] does for each stream of a
+/// connection.
+///
+/// The stream holds one permit of `streams` while it is joined; when none
+/// is left it is answered [`Refusal::Busy`].
+pub async fn serve_on(
+    stream: impl Duplex,
+    resolve: Resolve,
+    streams: Arc<switchy_async::sync::Semaphore>,
+) {
+    let (mut recv, mut send) = switchy_async::io::split(stream);
+    let Ok(permit) = streams.try_acquire_owned() else {
+        let _ = refuse(&mut send, &Refusal::Busy).await;
+        return;
+    };
+    let served = async {
+        // A request that never comes or can't be read ends the stream.
+        let target = timed_request(&mut recv).await?;
+        answer(recv, send, target, &resolve).await
+    };
+    if let Err(error) = served.await {
+        switchy_log::debug!(error = %format!("{error:#}"), "remote.forward.stream_ended");
+    }
+    drop(permit);
 }
 
 /// What a request's target means, decided by whoever serves the requests: a
@@ -251,17 +317,31 @@ async fn serve_stream(
     mut recv: quic::RecvStream,
     resolve: &Resolve,
 ) -> Result<()> {
-    let target = rt::time::timeout(REQUEST_TIMEOUT, read_request(&mut recv))
-        .await
-        .context("forward request timed out")
-        .and_then(|request| request);
-    let target = match target {
+    let target = match timed_request(&mut recv).await {
         Ok(target) => target,
         Err(error) => {
             let _ = send.reset(MALFORMED_REQUEST);
             return Err(error);
         }
     };
+    answer(recv, send, target, resolve).await
+}
+
+/// A stream's request, within the request timeout.
+async fn timed_request<R: AsyncRead + Unpin>(recv: &mut R) -> Result<String> {
+    rt::time::timeout(REQUEST_TIMEOUT, read_request(recv))
+        .await
+        .context("forward request timed out")
+        .and_then(|request| request)
+}
+
+/// Resolve `target` and join the stream (`recv`, `send`) to it, or answer
+/// why not.
+async fn answer<R, W>(recv: R, mut send: W, target: String, resolve: &Resolve) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let address = match resolve(target).await {
         Ok(Target::Tcp(address)) => address,
         Ok(Target::Udp(address)) => return serve_datagrams(send, recv, address).await,
@@ -287,11 +367,11 @@ async fn serve_stream(
 /// Copy both ways between `service` and a stream until both directions
 /// ended. Finishing one direction half-closes the other side's writing in
 /// that direction, as TCP does; a failure in either ends both.
-async fn join(
-    service: rt::net::TcpStream,
-    mut recv: quic::RecvStream,
-    mut send: quic::SendStream,
-) -> std::io::Result<()> {
+async fn join<R, W>(service: rt::net::TcpStream, mut recv: R, mut send: W) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let (mut from_service, mut to_service) = switchy_async::io::split(service);
     let inbound = async {
         switchy_async::io::copy(&mut recv, &mut to_service).await?;
@@ -308,11 +388,11 @@ async fn join(
 /// sends go to the service from a socket bound for this stream alone, and
 /// what the service sends back to that socket comes back on the stream.
 /// The device finishing the stream ends it.
-async fn serve_datagrams(
-    mut send: quic::SendStream,
-    mut recv: quic::RecvStream,
-    address: SocketAddr,
-) -> Result<()> {
+async fn serve_datagrams<R, W>(mut send: W, mut recv: R, address: SocketAddr) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let socket = match rt::net::UdpSocket::connect(address).await {
         Ok(socket) => socket,
         Err(error) => {
@@ -350,7 +430,7 @@ async fn serve_datagrams(
         ended = outbound => ended,
     };
     ended.context("forwarded datagrams")?;
-    send.finish()?;
+    send.shutdown().await?;
     Ok(())
 }
 
@@ -367,7 +447,7 @@ fn transient(error: &std::io::Error) -> bool {
     )
 }
 
-async fn read_request(recv: &mut quic::RecvStream) -> Result<String> {
+async fn read_request<R: AsyncRead + Unpin>(recv: &mut R) -> Result<String> {
     let version = recv.read_u8().await?;
     ensure!(version == VERSION, "unsupported forward request version");
     let length = usize::from(recv.read_u16().await?);
@@ -381,7 +461,7 @@ async fn read_request(recv: &mut quic::RecvStream) -> Result<String> {
 }
 
 /// Answer with `refusal` and finish the stream.
-async fn refuse(send: &mut quic::SendStream, refusal: &Refusal) -> Result<()> {
+async fn refuse<W: AsyncWrite + Unpin>(send: &mut W, refusal: &Refusal) -> Result<()> {
     let reason = truncate(refusal.reason(), MAX_REASON).as_bytes();
     let length = u16::try_from(reason.len()).expect("reason is at most MAX_REASON bytes");
     let mut frame = Vec::with_capacity(3 + reason.len());
@@ -389,7 +469,7 @@ async fn refuse(send: &mut quic::SendStream, refusal: &Refusal) -> Result<()> {
     frame.extend_from_slice(&length.to_be_bytes());
     frame.extend_from_slice(reason);
     send.write_all(&frame).await?;
-    send.finish()?;
+    send.shutdown().await?;
     Ok(())
 }
 
@@ -406,6 +486,14 @@ fn truncate(text: &str, limit: usize) -> &str {
     &text[..end]
 }
 
+/// `target`'s length as a request carries it, when it is a valid name.
+fn target_length(target: &str) -> Result<u16> {
+    u16::try_from(target.len())
+        .ok()
+        .filter(|length| (1..=MAX_TARGET).contains(&usize::from(*length)))
+        .ok_or_else(|| bmux_error::err!("forward target must be 1..={MAX_TARGET} bytes"))
+}
+
 /// Open a stream to `target` on an admitted forward `connection`.
 ///
 /// The outer result is the transport; the inner one is the host's answer.
@@ -419,28 +507,43 @@ pub async fn open(
     connection: &quic::Connection,
     target: &str,
 ) -> Result<std::result::Result<Forwarded, Refusal>> {
-    let length = u16::try_from(target.len())
-        .ok()
-        .filter(|length| (1..=MAX_TARGET).contains(&usize::from(*length)))
-        .ok_or_else(|| bmux_error::err!("forward target must be 1..={MAX_TARGET} bytes"))?;
-    let (mut send, mut recv) = connection
+    target_length(target)?;
+    let (send, recv) = connection
         .open_bi()
         .await
         .context("open a forward stream")?;
+    request_on(switchy_async::io::join(recv, send), target).await
+}
+
+/// Ask for `target` on `stream`, a stream the host serves forward requests
+/// on (a QUIC stream of a forward connection, or a forward stream of a
+/// link), and wait for its answer.
+///
+/// The outer result is the transport; the inner one is the host's answer.
+///
+/// # Errors
+///
+/// Fails when `target` is not a valid name, or when the host doesn't
+/// answer within the answer timeout or answers with something unreadable.
+pub async fn request_on(
+    mut stream: impl Duplex,
+    target: &str,
+) -> Result<std::result::Result<Forwarded, Refusal>> {
+    let length = target_length(target)?;
     let mut request = Vec::with_capacity(3 + target.len());
     request.push(VERSION);
     request.extend_from_slice(&length.to_be_bytes());
     request.extend_from_slice(target.as_bytes());
-    send.write_all(&request).await?;
+    stream.write_all(&request).await?;
     let answer = async {
-        let code = recv.read_u8().await?;
+        let code = stream.read_u8().await?;
         if code == OPEN || code == OPEN_DATAGRAMS {
             return Ok(Ok(code == OPEN_DATAGRAMS));
         }
-        let length = usize::from(recv.read_u16().await?);
+        let length = usize::from(stream.read_u16().await?);
         ensure!(length <= MAX_REASON, "forward refusal reason is too long");
         let mut reason = vec![0; length];
-        recv.read_exact(&mut reason).await?;
+        stream.read_exact(&mut reason).await?;
         let reason = String::from_utf8_lossy(&reason).into_owned();
         Refusal::from_wire(code, reason)
             .map(Err)
@@ -450,7 +553,7 @@ pub async fn open(
         .await
         .context("the host did not answer the forward request in time")??;
     Ok(answer.map(|datagrams| Forwarded {
-        stream: switchy_async::io::join(recv, send),
+        stream: Box::new(stream) as ForwardStream,
         datagrams,
     }))
 }

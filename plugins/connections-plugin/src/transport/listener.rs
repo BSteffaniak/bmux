@@ -14,9 +14,13 @@
 //! ([`bmux_remote_transport::transport::links::alpn`]). Each link channel is
 //! admitted like a `bmux/session/2` connection (the delegation, an active
 //! device, a connection slot) before it joins its link; a link's streams are
-//! resumable streams, each handed to the server as one client, so a session
-//! survives the client's link moving between routes. Revoking a device
-//! closes its links as it closes its connections.
+//! resumable streams, so a session survives the client's link moving
+//! between routes. Each is dispatched by its kind: a session stream goes to
+//! the server as one client, and a forward stream (when the host resolves
+//! forward targets) to its target, answered exactly as on `bmux/forward/1`
+//! (the same resolver, for the device the link was admitted for, within the
+//! same limit of forwarded streams). Revoking a device closes its links as
+//! it closes its connections, and ends every stream on them.
 use super::{
     FORWARD_ALPN, PAIR_ALPN, PathInfo, SESSION_ALPN, SESSION_V2_ALPN, close, delegation, path_of,
     paths_of,
@@ -32,6 +36,7 @@ use bmux_plugin::stream_admission::{
 use bmux_plugin_sdk::rt::{self, quic};
 use bmux_remote_transport::transport::forward;
 use bmux_remote_transport::transport::links;
+use bmux_remote_transport::transport::resume::{Ledger, StreamKind};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -127,22 +132,22 @@ enum Carried {
     /// One plain QUIC connection.
     Connection(quic::Connection),
     /// A link, over any of the host's endpoints, with the host's links (for
-    /// the connection under its current route).
-    Link(links::Link, Arc<links::LinkHost>),
+    /// the connection under its current route) and the link's streams.
+    Link(links::Link, Arc<links::LinkHost>, Arc<Ledger>),
 }
 
 impl Carried {
     fn close(&self, code: u32, reason: &[u8]) {
         match self {
             Self::Connection(connection) => connection.close(code, reason),
-            Self::Link(link, _) => link.close(u64::from(code), reason),
+            Self::Link(link, ..) => link.close(u64::from(code), reason),
         }
     }
 
     fn path(&self) -> (&'static str, Option<Duration>) {
         match self {
             Self::Connection(connection) => path_of(connection),
-            Self::Link(link, _) => links::path_of(link),
+            Self::Link(link, ..) => links::path_of(link),
         }
     }
 
@@ -151,7 +156,7 @@ impl Carried {
     fn paths(&self) -> Vec<PathInfo> {
         match self {
             Self::Connection(connection) => paths_of(connection),
-            Self::Link(link, _) => {
+            Self::Link(link, ..) => {
                 let mut paths: Vec<PathInfo> = link
                     .routes()
                     .into_iter()
@@ -177,7 +182,7 @@ impl Carried {
             Self::Connection(connection) => connection.observation(),
             // The connection under its current route; the link's own
             // record is its report (`link_report`).
-            Self::Link(link, link_host) => link_host
+            Self::Link(link, link_host, _) => link_host
                 .current_connection(link)
                 .map(|connection| connection.observation())
                 .unwrap_or_default(),
@@ -185,11 +190,12 @@ impl Carried {
     }
 
     /// A link's report (its routes and their scores, switches, throttling,
-    /// traffic, recent events), as JSON; `None` for a plain connection.
+    /// traffic, recent events, and its streams by kind), as JSON; `None`
+    /// for a plain connection.
     fn link_report(&self) -> Option<serde_json::Value> {
         match self {
             Self::Connection(_) => None,
-            Self::Link(link, _) => serde_json::to_value(link.report()).ok(),
+            Self::Link(link, _, ledger) => Some(links::report_with_streams(&link.report(), ledger)),
         }
     }
 }
@@ -847,21 +853,46 @@ async fn serve_links(link_host: Arc<links::LinkHost>, shared: Shared) {
     }
 }
 
-/// Hand each stream of `accepted` to the server as one client, until the
-/// link closes, the binding is revoked, or hosting stops.
+/// How a link answers its forward streams: the device's resolver, and the
+/// host's limit of forwarded streams.
+struct LinkForwards {
+    resolve: forward::Resolve,
+    streams: Arc<Semaphore>,
+}
+
+/// Serve each stream of `accepted` by its kind until the link closes, the
+/// binding is revoked, or hosting stops: a session stream goes to the server
+/// as one client, a forward stream to its target (taken only with
+/// `forwards`). Every forward still joined then ends.
 async fn serve_link_streams(
     accepted: &links::AcceptedLink,
     binding: &bmux_plugin::stream_admission::AdmissionBinding,
     remote_streams: &Arc<Semaphore>,
+    forwards: Option<LinkForwards>,
     stopped: &mut watch::Receiver<bool>,
 ) {
-    let mut streams = accepted.streams();
+    let mut streams = accepted.streams(&links::stream_limits(forwards.is_some()));
+    let mut forwarding: Vec<rt::JoinHandle<()>> = Vec::new();
     loop {
         switchy_async::select! {
             _ = stopped.changed() => break,
             () = binding.revoked() => break,
             stream = streams.recv() => {
-                let Some(stream) = stream else { break };
+                let Some((kind, stream)) = stream else { break };
+                if kind == StreamKind::Forward {
+                    // The acceptor takes forwards only when there are some.
+                    let Some(forwards) = &forwards else { continue };
+                    forwarding.retain(|task| !task.is_finished());
+                    forwarding.push(rt::spawn_named(
+                        "remote-link-forward",
+                        forward::serve_on(
+                            stream,
+                            Arc::clone(&forwards.resolve),
+                            Arc::clone(&forwards.streams),
+                        ),
+                    ));
+                    continue;
+                }
                 let Ok(permit) = Arc::clone(remote_streams).try_acquire_owned() else {
                     // Too many remote streams: refuse this one (it ends), keep the link.
                     drop(stream);
@@ -885,11 +916,15 @@ async fn serve_link_streams(
             }
         }
     }
+    // The link is done (or its device revoked): so is every forward on it.
+    for task in forwarding {
+        task.abort();
+    }
 }
 
 /// Serve a link from an admitted device: each resumable stream goes to the
-/// server as one client, until the link closes, the device is revoked, or
-/// hosting stops.
+/// server as one client, or to its forward target, until the link closes,
+/// the device is revoked, or hosting stops.
 async fn serve_link(accepted: links::AcceptedLink, shared: Shared) {
     let Shared {
         context,
@@ -940,7 +975,7 @@ async fn serve_link(accepted: links::AcceptedLink, shared: Shared) {
         LiveConnection {
             device_key: device_key.clone(),
             device_name,
-            carried: Carried::Link(link.clone(), link_host),
+            carried: Carried::Link(link.clone(), link_host, Arc::clone(accepted.link.ledger())),
             revocation: revocation.clone(),
             since,
         },
@@ -956,7 +991,17 @@ async fn serve_link(accepted: links::AcceptedLink, shared: Shared) {
             trust.touch(&key);
         }));
     }
-    serve_link_streams(&accepted, &binding, &limits.streams, &mut stopped).await;
+    // Forwards on the link are answered as on a `bmux/forward/1` connection
+    // from this device: the same resolver, for the device as admitted.
+    let forwards = context
+        .forward
+        .clone()
+        .zip(device.clone())
+        .map(|(resolver, device)| LinkForwards {
+            resolve: forward::device_resolve(device, resolver),
+            streams: Arc::clone(&limits.forwards),
+        });
+    serve_link_streams(&accepted, &binding, &limits.streams, forwards, &mut stopped).await;
     live.lock().remove(&connection_id);
     revocation.revoke();
     let device_revoked =

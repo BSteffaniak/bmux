@@ -2,7 +2,8 @@
 //!
 //! A link (see [`super::links`]) survives losing a route, but a stream stays on
 //! the route it opened on and fails with it. A bmux session stream lives as
-//! long as an attach, so it would break whenever a link moves away from a
+//! long as an attach, and a forwarded TCP connection as long as its program
+//! keeps it, so either would break whenever a link moves away from a
 //! failing or throttled route. A resumable stream is one logical byte stream
 //! carried by a carrier stream at a time: when the carrier fails, or the link
 //! moves to another route, the opening side opens a new carrier on the
@@ -10,13 +11,25 @@
 //! got to, so the bytes each side reads are exactly the bytes the other
 //! wrote, in order, with no gap and no repeat.
 //!
+//! Every stream has a [`StreamKind`], which the opener names when it opens
+//! the stream and the acceptor hands over with it, so the accepting side
+//! dispatches each stream by what it carries (a bmux session stream to the
+//! server, a forward to its target). An acceptor takes only the kinds it was
+//! made for, each up to its own limit; an opener asks which with
+//! [`accepted_kinds`] before it opens a kind other than
+//! [`StreamKind::Session`].
+//!
 //! Both sides keep what they wrote until the other acknowledges reading it
-//! (at most [`WINDOW`] bytes; past that, writing waits), and number every
-//! byte by its offset in the stream. A new carrier starts with a header
-//! naming the stream and how much of the other side's bytes this side has
-//! received; the answer says the same back; each side then sends again
-//! everything past what the other received. Bytes that arrive twice (on the
-//! old carrier and again on the new one) are dropped by offset.
+//! (at most the kind's window, [`StreamKind::window`], bytes; past that,
+//! writing waits), and number every byte by its offset in the stream. All
+//! streams of one link side share a [`Ledger`]: it counts each kind's
+//! streams and bytes, and bounds the bytes they hold unacknowledged
+//! together ([`LINK_BUDGET`]; past it, each stream sends at most a frame at
+//! a time until acknowledgements free some). A new carrier starts with a
+//! header naming the stream and how much of the other side's bytes this
+//! side has received; the answer says the same back; each side then sends
+//! again everything past what the other received. Bytes that arrive twice
+//! (on the old carrier and again on the new one) are dropped by offset.
 //!
 //! The application sees an ordinary in-memory duplex stream
 //! ([`DuplexStream`]); a task per stream moves its bytes to and from the
@@ -24,8 +37,13 @@
 //! fails: the application reads its end and writes fail.
 //!
 //! ```text
-//! opener -> acceptor  "BRS1" | kind (0 new, 1 resume) | stream id (16) | received (u64)
-//! acceptor -> opener  status (0 ok, 1 unknown, 2 busy) | received (u64)
+//! opener -> acceptor  "BRS1" | op | stream id (16) | received (u64) [| kind (u8)]
+//!   op 0  a new session stream (no kind byte: what openers sent before kinds)
+//!   op 1  a new carrier for an open stream (no kind byte)
+//!   op 2  a new stream of the kind that follows (1 forward)
+//!   op 3  which kinds do you take? (stream id and received are zero)
+//! acceptor -> opener  status (0 ok, 1 unknown, 2 busy, 3 unsupported kind) | received (u64)
+//!   after op 3: count (u8) | kinds (count bytes), then the acceptor finishes
 //! then frames, both ways:
 //!   1 data   | offset (u64) | length (u32) | bytes
 //!   2 ack    | delivered (u64) | end delivered (u8)
@@ -33,8 +51,13 @@
 //!   4 reset
 //! ```
 //!
+//! An acceptor from before kinds reads only ops 0 and 1: it closes the
+//! carrier of any other op without answering, which [`accepted_kinds`]
+//! reports as [`Accepts::Unanswered`], so the opener knows to carry other
+//! kinds some other way (a forward on its own `bmux/forward/1` connection).
+//!
 //! Integers are big-endian. Acknowledgements count bytes the application
-//! has read, so a side never holds more than [`WINDOW`] of the other's bytes
+//! has read, so a side never holds more than a window of the other's bytes
 //! unread (twice that across a resume).
 use bmux_plugin_runtime::rt;
 use std::collections::{HashMap, VecDeque};
@@ -86,9 +109,17 @@ pub trait Opener: Send + Sync + 'static {
     fn current_route(&self) -> Option<u32>;
 }
 
-/// The most of its own bytes a side holds unacknowledged; writing waits past
-/// it.
+/// The most of its own bytes a session stream holds unacknowledged; writing
+/// waits past it.
 pub const WINDOW: usize = 2 * 1024 * 1024;
+/// The most of its own bytes a forward stream holds unacknowledged. A link
+/// carries many more forwards than session streams (a browser opens several
+/// per page), so each holds less.
+pub const FORWARD_WINDOW: usize = 1024 * 1024;
+/// The most bytes all streams of one link side hold unacknowledged
+/// together ([`Ledger`]). Past it, a stream sends at most one frame at a
+/// time until acknowledgements free some, so every stream still moves.
+pub const LINK_BUDGET: usize = 8 * 1024 * 1024;
 /// The largest data frame.
 const MAX_FRAME: usize = 64 * 1024;
 /// A side acknowledges at least every this many bytes its application read.
@@ -106,11 +137,18 @@ const REOPEN_BACKOFF_MIN: Duration = Duration::from_millis(100);
 const REOPEN_BACKOFF_MAX: Duration = Duration::from_secs(2);
 
 const MAGIC: &[u8; 4] = b"BRS1";
-const KIND_NEW: u8 = 0;
-const KIND_RESUME: u8 = 1;
+/// A new session stream (what openers sent before kinds).
+const OP_NEW: u8 = 0;
+/// A new carrier for an open stream.
+const OP_RESUME: u8 = 1;
+/// A new stream of the kind named after the header.
+const OP_NEW_KIND: u8 = 2;
+/// Which kinds the acceptor takes.
+const OP_KINDS: u8 = 3;
 const STATUS_OK: u8 = 0;
 const STATUS_UNKNOWN: u8 = 1;
 const STATUS_BUSY: u8 = 2;
+const STATUS_UNSUPPORTED: u8 = 3;
 
 const FRAME_DATA: u8 = 1;
 const FRAME_ACK: u8 = 2;
@@ -125,20 +163,245 @@ fn len_u64(length: usize) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
 }
 
+/// What a stream carries, which decides who serves it on the accepting
+/// side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StreamKind {
+    /// A bmux session stream (`bmux/session/2`): one server client. An
+    /// attach uses several.
+    Session,
+    /// A forwarded stream (`bmux/forward/1`'s request and answer, then the
+    /// target's bytes or datagrams; see [`super::forward`]).
+    Forward,
+}
+
+impl StreamKind {
+    /// Every kind, in wire order.
+    pub const ALL: [Self; 2] = [Self::Session, Self::Forward];
+
+    const fn code(self) -> u8 {
+        match self {
+            Self::Session => 0,
+            Self::Forward => 1,
+        }
+    }
+
+    const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Session),
+            1 => Some(Self::Forward),
+            _ => None,
+        }
+    }
+
+    const fn index(self) -> usize {
+        self.code() as usize
+    }
+
+    /// Its name in reports and logs.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::Forward => "forward",
+        }
+    }
+
+    /// The most of its own bytes a stream of this kind holds
+    /// unacknowledged; both sides know it, so the receiver refuses a peer
+    /// that sends past it.
+    #[must_use]
+    pub const fn window(self) -> usize {
+        match self {
+            Self::Session => WINDOW,
+            Self::Forward => FORWARD_WINDOW,
+        }
+    }
+}
+
+impl std::fmt::Display for StreamKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
+/// One kind's counters in a [`Ledger`].
+#[derive(Debug, Default)]
+struct KindCounters {
+    open: std::sync::atomic::AtomicU64,
+    opened: std::sync::atomic::AtomicU64,
+    sent: std::sync::atomic::AtomicU64,
+    received: std::sync::atomic::AtomicU64,
+}
+
+/// What all streams of one link side share: each kind's streams and bytes,
+/// and the bytes they hold unacknowledged together, bounded by a budget.
+#[derive(Debug)]
+pub struct Ledger {
+    buffered: std::sync::atomic::AtomicUsize,
+    budget: usize,
+    /// Bumped whenever acknowledgements free buffered bytes, for streams
+    /// waiting on the budget.
+    freed: watch::Sender<u64>,
+    kinds: [KindCounters; StreamKind::ALL.len()],
+}
+
+impl Default for Ledger {
+    fn default() -> Self {
+        Self::with_budget(LINK_BUDGET)
+    }
+}
+
+/// One kind's streams in a [`LedgerReport`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct KindReport {
+    /// [`StreamKind::name`].
+    pub kind: String,
+    /// Streams open now.
+    pub open: u64,
+    /// Streams opened (or accepted) since the link started.
+    pub opened: u64,
+    /// Bytes this side's applications wrote to them.
+    pub bytes_sent: u64,
+    /// Bytes this side's applications read from them.
+    pub bytes_received: u64,
+}
+
+/// A [`Ledger`] now, as reports show it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LedgerReport {
+    /// Bytes held unacknowledged now, every stream together.
+    pub buffered: u64,
+    /// The most they hold before streams slow to a frame at a time.
+    pub budget: u64,
+    /// Every kind, in wire order.
+    pub kinds: Vec<KindReport>,
+}
+
+impl Ledger {
+    /// A ledger whose streams hold at most `budget` bytes unacknowledged
+    /// together.
+    #[must_use]
+    pub fn with_budget(budget: usize) -> Self {
+        Self {
+            buffered: std::sync::atomic::AtomicUsize::new(0),
+            budget,
+            freed: watch::channel(0).0,
+            kinds: Default::default(),
+        }
+    }
+
+    const fn counters(&self, kind: StreamKind) -> &KindCounters {
+        &self.kinds[kind.index()]
+    }
+
+    fn opened(&self, kind: StreamKind) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let counters = self.counters(kind);
+        counters.open.fetch_add(1, Relaxed);
+        counters.opened.fetch_add(1, Relaxed);
+    }
+
+    fn closed(&self, kind: StreamKind) {
+        self.counters(kind)
+            .open
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// `count` bytes written by an application of `kind`, held until
+    /// acknowledged.
+    fn hold(&self, kind: StreamKind, count: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.counters(kind).sent.fetch_add(len_u64(count), Relaxed);
+        self.buffered.fetch_add(count, Relaxed);
+    }
+
+    /// `count` held bytes acknowledged (or dropped with their stream).
+    fn release(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.buffered
+            .fetch_sub(count, std::sync::atomic::Ordering::Relaxed);
+        self.freed
+            .send_modify(|freed| *freed = freed.wrapping_add(1));
+    }
+
+    fn delivered(&self, kind: StreamKind, count: usize) {
+        self.counters(kind)
+            .received
+            .fetch_add(len_u64(count), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the streams hold less than the budget.
+    fn has_room(&self) -> bool {
+        self.buffered.load(std::sync::atomic::Ordering::Relaxed) < self.budget
+    }
+
+    /// Bytes held unacknowledged now, every stream together.
+    #[must_use]
+    pub fn buffered(&self) -> usize {
+        self.buffered.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Every kind's streams and bytes now.
+    #[must_use]
+    pub fn report(&self) -> LedgerReport {
+        use std::sync::atomic::Ordering::Relaxed;
+        LedgerReport {
+            buffered: len_u64(self.buffered()),
+            budget: len_u64(self.budget),
+            kinds: StreamKind::ALL
+                .iter()
+                .map(|kind| {
+                    let counters = self.counters(*kind);
+                    KindReport {
+                        kind: kind.name().to_owned(),
+                        open: counters.open.load(Relaxed),
+                        opened: counters.opened.load(Relaxed),
+                        bytes_sent: counters.sent.load(Relaxed),
+                        bytes_received: counters.received.load(Relaxed),
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
 /// A carrier's header.
 struct Header {
-    kind: u8,
+    op: u8,
     id: StreamId,
     received: u64,
+    /// The kind's code, for [`OP_NEW_KIND`] (zero otherwise).
+    kind: u8,
 }
 
 impl Header {
+    /// The header that opens a new stream of `kind`: the one openers sent
+    /// before kinds for a session stream, so any acceptor takes it.
+    const fn new_stream(kind: StreamKind, id: StreamId) -> Self {
+        Self {
+            op: if matches!(kind, StreamKind::Session) {
+                OP_NEW
+            } else {
+                OP_NEW_KIND
+            },
+            id,
+            received: 0,
+            kind: kind.code(),
+        }
+    }
+
     fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(29);
+        let mut bytes = Vec::with_capacity(30);
         bytes.extend_from_slice(MAGIC);
-        bytes.push(self.kind);
+        bytes.push(self.op);
         bytes.extend_from_slice(&self.id);
         bytes.extend_from_slice(&self.received.to_be_bytes());
+        if self.op == OP_NEW_KIND {
+            bytes.push(self.kind);
+        }
         bytes
     }
 
@@ -148,18 +411,24 @@ impl Header {
         if &bytes[..4] != MAGIC {
             return Err(protocol_error("not a resumable stream"));
         }
-        let kind = bytes[4];
-        if kind != KIND_NEW && kind != KIND_RESUME {
-            return Err(protocol_error("unknown resumable stream kind"));
+        let op = bytes[4];
+        if !matches!(op, OP_NEW | OP_RESUME | OP_NEW_KIND | OP_KINDS) {
+            return Err(protocol_error("unknown resumable stream operation"));
         }
         let mut id = [0; 16];
         id.copy_from_slice(&bytes[5..21]);
         let mut received = [0; 8];
         received.copy_from_slice(&bytes[21..]);
+        let kind = if op == OP_NEW_KIND {
+            recv.read_u8().await?
+        } else {
+            StreamKind::Session.code()
+        };
         Ok(Self {
-            kind,
+            op,
             id,
             received: u64::from_be_bytes(received),
+            kind,
         })
     }
 }
@@ -345,6 +614,11 @@ enum Side {
 /// One logical stream's state, apart from its IO.
 struct Stream {
     id: StreamId,
+    kind: StreamKind,
+    /// The most own bytes held unacknowledged ([`StreamKind::window`]).
+    window: usize,
+    /// What every stream of this link side shares.
+    ledger: Arc<Ledger>,
     /// Own bytes not yet acknowledged, from offset `acked`.
     unacked: VecDeque<u8>,
     acked: u64,
@@ -387,10 +661,27 @@ enum Ending {
     Failed(io::Error),
 }
 
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // What it still held is no longer held.
+        self.ledger.release(self.unacked.len());
+        self.ledger.closed(self.kind);
+    }
+}
+
 impl Stream {
-    const fn new(id: StreamId, events: mpsc::UnboundedSender<Event>) -> Self {
+    fn new(
+        id: StreamId,
+        kind: StreamKind,
+        ledger: Arc<Ledger>,
+        events: mpsc::UnboundedSender<Event>,
+    ) -> Self {
+        ledger.opened(kind);
         Self {
             id,
+            kind,
+            window: kind.window(),
+            ledger,
             unacked: VecDeque::new(),
             acked: 0,
             written: 0,
@@ -436,6 +727,7 @@ impl Stream {
             bytes: bytes.to_vec(),
         });
         self.unacked.extend(bytes);
+        self.ledger.hold(self.kind, bytes.len());
         self.written += len_u64(bytes.len());
     }
 
@@ -459,6 +751,7 @@ impl Stream {
     /// The application read `count` pending bytes.
     fn read_by_app(&mut self, count: usize) {
         self.pending.drain(..count);
+        self.ledger.delivered(self.kind, count);
         self.delivered += len_u64(count);
         if self.delivered - self.ack_sent >= ACK_EVERY || self.pending.is_empty() {
             self.ack();
@@ -473,7 +766,9 @@ impl Stream {
         if offset > self.acked {
             let count = usize::try_from(offset - self.acked)
                 .map_err(|_| protocol_error("acknowledgement out of range"))?;
-            self.unacked.drain(..count.min(self.unacked.len()));
+            let count = count.min(self.unacked.len());
+            self.unacked.drain(..count);
+            self.ledger.release(count);
             self.acked = offset;
         }
         Ok(())
@@ -497,7 +792,7 @@ impl Stream {
                 }
                 // The peer may hold at most a window unacknowledged, twice
                 // across a resume.
-                if self.pending.len() > 2 * WINDOW + MAX_FRAME {
+                if self.pending.len() > 2 * self.window + MAX_FRAME {
                     return Err(protocol_error("the peer overran the window"));
                 }
             }
@@ -573,11 +868,26 @@ impl Stream {
         self.lost_at.get_or_insert_with(rt::time::Instant::now);
     }
 
-    const fn header(&self, kind: u8) -> Header {
+    /// Whether the application may write more now: within the stream's
+    /// window, and within the link's budget (or holding less than a frame,
+    /// so every stream moves however full the budget is).
+    fn can_take(&self) -> bool {
+        !self.app_done()
+            && self.unacked.len() < self.window
+            && (self.unacked.len() < MAX_FRAME || self.ledger.has_room())
+    }
+
+    /// Whether only the link's budget keeps the application from writing.
+    fn waits_for_budget(&self) -> bool {
+        !self.app_done() && self.unacked.len() < self.window && !self.can_take()
+    }
+
+    const fn resume_header(&self) -> Header {
         Header {
-            kind,
+            op: OP_RESUME,
             id: self.id,
             received: self.received,
+            kind: 0,
         }
     }
 }
@@ -606,6 +916,10 @@ async fn handshake(carrier: &mut Carrier, header: &Header) -> io::Result<u64> {
             STATUS_BUSY => Err(io::Error::new(
                 io::ErrorKind::ConnectionRefused,
                 "the peer has too many streams",
+            )),
+            STATUS_UNSUPPORTED => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the peer does not take streams of this kind",
             )),
             _ => Err(protocol_error("unknown resumable stream status")),
         }
@@ -637,6 +951,7 @@ async fn drive(
     window: Duration,
 ) -> Ending {
     let mut buffer = vec![0; MAX_FRAME];
+    let mut freed = stream.ledger.freed.subscribe();
     let mut link_closed = false;
     let mut backoff = REOPEN_BACKOFF_MIN;
     loop {
@@ -663,7 +978,8 @@ async fn drive(
                 "the link closed",
             ));
         }
-        let can_read = !stream.app_done() && stream.unacked.len() < WINDOW;
+        let can_read = stream.can_take();
+        let budget_wait = stream.waits_for_budget();
         let writable = !stream.pending.is_empty();
         let opener = matches!(side, Side::Opener(_));
         switchy_async::select! {
@@ -752,6 +1068,9 @@ async fn drive(
                 }
                 None => link_closed = true,
             },
+            _ = freed.changed(), if budget_wait => {
+                // Acknowledgements freed some of the link's budget.
+            },
             routes = changes.changed(), if !link_closed => {
                 if routes.is_err() {
                     link_closed = true;
@@ -792,7 +1111,7 @@ async fn sleep_until(deadline: Option<rt::time::Instant>) {
 /// [`Event::Opened`].
 fn start_reopen(stream: &mut Stream, opener: &Arc<dyn Opener>, delay: Duration) {
     stream.reopening = true;
-    let header = stream.header(KIND_RESUME);
+    let header = stream.resume_header();
     let events = stream.events.clone();
     let opener = Arc::clone(opener);
     drop(rt::spawn_named("remote-resume-reopen", async move {
@@ -831,7 +1150,8 @@ fn spawn_stream(
     }));
 }
 
-/// Open a new resumable stream over `opener`'s link.
+/// Open a new resumable stream of `kind` over `opener`'s link, counted in
+/// `ledger` (the link side's, shared by all its streams).
 ///
 /// `changes` changes whenever the link's routes do (a switch, a route
 /// draining or closing), and closes when the link does; the stream then
@@ -839,17 +1159,21 @@ fn spawn_stream(
 /// carrier.
 ///
 /// # Errors
-/// Fails when no carrier can be opened, or the acceptor refuses the stream.
+/// Fails when no carrier can be opened, or the acceptor refuses the stream:
+/// [`io::ErrorKind::ConnectionRefused`] when it has as many streams of
+/// `kind` as it takes, [`io::ErrorKind::Unsupported`] when it takes none.
 pub async fn open(
     opener: Arc<dyn Opener>,
     changes: watch::Receiver<u64>,
     window: Duration,
+    kind: StreamKind,
+    ledger: Arc<Ledger>,
 ) -> io::Result<DuplexStream> {
     let id = stream_id()?;
-    let (events_tx, events) = mpsc::unbounded_channel();
-    let mut stream = Stream::new(id, events_tx);
     let mut carrier = opener.open().await?;
-    let received = handshake(&mut carrier, &stream.header(KIND_NEW)).await?;
+    let received = handshake(&mut carrier, &Header::new_stream(kind, id)).await?;
+    let (events_tx, events) = mpsc::unbounded_channel();
+    let mut stream = Stream::new(id, kind, ledger, events_tx);
     stream.attach(carrier, received, false)?;
     let (app, ours) = switchy_async::io::duplex(APP_BUFFER);
     spawn_stream(
@@ -864,6 +1188,87 @@ pub async fn open(
     Ok(app)
 }
 
+/// What an acceptor answered when asked which kinds it takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Accepts {
+    /// The kinds it takes (kinds this side does not know are left out).
+    Kinds(Vec<StreamKind>),
+    /// It closed the carrier, which went on route `route`, without an
+    /// answer: an acceptor from before kinds, which takes session streams
+    /// only. A carrier that failed with its route reads the same, so the
+    /// caller checks the route is still up before trusting it.
+    Unanswered { route: u32 },
+}
+
+/// Whether a carrier failure reads as the acceptor closing it on purpose
+/// (it finished or stopped the carrier) rather than a transport failure.
+fn closed_by_peer(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+    )
+}
+
+/// Ask the acceptor at the other end of `opener`'s link which kinds of
+/// stream it takes, on a carrier of its own.
+///
+/// # Errors
+/// Fails when no carrier can be opened, the acceptor answers something
+/// unreadable, or nothing comes back within the handshake timeout.
+pub async fn accepted_kinds(opener: &dyn Opener) -> io::Result<Accepts> {
+    let mut carrier = opener.open().await?;
+    let route = carrier.route;
+    let header = Header {
+        op: OP_KINDS,
+        id: [0; 16],
+        received: 0,
+        kind: 0,
+    };
+    let exchange = async {
+        let sent = async {
+            carrier.send.write_all(&header.encode()).await?;
+            carrier.send.flush().await
+        };
+        if let Err(error) = sent.await {
+            return if closed_by_peer(&error) {
+                Ok(Accepts::Unanswered { route })
+            } else {
+                Err(error)
+            };
+        }
+        let status = match carrier.recv.read_u8().await {
+            Ok(status) => status,
+            Err(error) if closed_by_peer(&error) => return Ok(Accepts::Unanswered { route }),
+            Err(error) => return Err(error),
+        };
+        if status != STATUS_OK {
+            return Err(protocol_error("unknown answer to which kinds are taken"));
+        }
+        let _received = carrier.recv.read_u64().await?;
+        let count = usize::from(carrier.recv.read_u8().await?);
+        let mut codes = vec![0; count];
+        carrier.recv.read_exact(&mut codes).await?;
+        let _ = carrier.send.shutdown().await;
+        Ok(Accepts::Kinds(
+            codes
+                .into_iter()
+                .filter_map(StreamKind::from_code)
+                .collect(),
+        ))
+    };
+    rt::time::timeout(HANDSHAKE_TIMEOUT, exchange)
+        .await
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "no answer to which kinds are taken",
+            )
+        })?
+}
+
+/// An accepted stream's carriers, by stream id, with its kind.
+type Registry = HashMap<StreamId, (StreamKind, mpsc::UnboundedSender<Attach>)>;
+
 /// The accepting side's streams of one link.
 #[derive(Clone)]
 pub struct Acceptor {
@@ -871,10 +1276,12 @@ pub struct Acceptor {
 }
 
 struct AcceptorInner {
-    streams: Mutex<HashMap<StreamId, mpsc::UnboundedSender<Attach>>>,
+    streams: Mutex<Registry>,
     changes: watch::Receiver<u64>,
     window: Duration,
-    max_streams: usize,
+    /// The kinds it takes, each with how many may be open at once.
+    limits: Vec<(StreamKind, usize)>,
+    ledger: Arc<Ledger>,
 }
 
 impl std::fmt::Debug for Acceptor {
@@ -882,27 +1289,37 @@ impl std::fmt::Debug for Acceptor {
         formatter
             .debug_struct("Acceptor")
             .field("streams", &self.len())
+            .field("limits", &self.inner.limits)
             .finish_non_exhaustive()
     }
 }
 
 impl Acceptor {
     /// Streams of a link whose routes change as `changes` does (closed when
-    /// the link closes), at most `max_streams` at once, each failing after
-    /// `window` without a carrier.
+    /// the link closes), of the kinds in `limits`, each at most its count
+    /// at once, each failing after `window` without a carrier, counted in
+    /// `ledger`. Session streams are always taken (an opener from before
+    /// kinds opens nothing else): without a limit for them in `limits`, at
+    /// most none at once.
     #[must_use]
-    pub fn new(changes: watch::Receiver<u64>, window: Duration, max_streams: usize) -> Self {
+    pub fn new(
+        changes: watch::Receiver<u64>,
+        window: Duration,
+        limits: &[(StreamKind, usize)],
+        ledger: Arc<Ledger>,
+    ) -> Self {
         Self {
             inner: Arc::new(AcceptorInner {
                 streams: Mutex::new(HashMap::new()),
                 changes,
                 window,
-                max_streams,
+                limits: limits.to_vec(),
+                ledger,
             }),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<StreamId, mpsc::UnboundedSender<Attach>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.inner
             .streams
             .lock()
@@ -921,59 +1338,109 @@ impl Acceptor {
         self.len() == 0
     }
 
-    /// A new stream `id`'s carriers, unless the acceptor is at its limit or
-    /// has a stream by that id.
-    fn register(&self, id: StreamId) -> Option<mpsc::UnboundedReceiver<Attach>> {
+    /// How many streams of `kind` may be open at once; `None` for a kind
+    /// it does not take.
+    fn limit(&self, kind: StreamKind) -> Option<usize> {
+        self.inner
+            .limits
+            .iter()
+            .find(|(known, _)| *known == kind)
+            .map(|(_, limit)| *limit)
+    }
+
+    /// A new stream `id`'s carriers, unless the acceptor has as many
+    /// streams of `kind` as it takes or has a stream by that id.
+    fn register(&self, id: StreamId, kind: StreamKind) -> Option<mpsc::UnboundedReceiver<Attach>> {
+        let limit = self.limit(kind).unwrap_or(0);
         let mut streams = self.lock();
-        if streams.len() >= self.inner.max_streams || streams.contains_key(&id) {
+        let open = streams.values().filter(|(known, _)| *known == kind).count();
+        if open >= limit || streams.contains_key(&id) {
             return None;
         }
         let (sender, receiver) = mpsc::unbounded_channel();
-        streams.insert(id, sender);
+        streams.insert(id, (kind, sender));
         drop(streams);
         Some(receiver)
     }
 
-    /// Take a carrier the opener opened: a new stream (returned, for the
-    /// application), or a new carrier for a stream already open (`None`).
+    /// Answer which kinds this acceptor takes, and finish the carrier.
+    async fn answer_kinds(&self, mut carrier: Carrier) -> io::Result<()> {
+        let mut answer = reply(STATUS_OK, 0);
+        let kinds: Vec<u8> = self
+            .inner
+            .limits
+            .iter()
+            .map(|(kind, _)| kind.code())
+            .collect();
+        answer.push(u8::try_from(kinds.len()).unwrap_or(u8::MAX));
+        answer.extend(kinds);
+        carrier.send.write_all(&answer).await?;
+        let _ = carrier.send.shutdown().await;
+        Ok(())
+    }
+
+    /// Take a carrier the opener opened: a new stream (returned with its
+    /// kind, for whoever serves that kind), or a new carrier for a stream
+    /// already open, or a question about which kinds it takes (`None`).
     ///
     /// # Errors
     /// Fails on a malformed or late header, or a carrier that fails before
     /// its stream is set up.
-    pub async fn accept(&self, mut carrier: Carrier) -> io::Result<Option<DuplexStream>> {
+    pub async fn accept(
+        &self,
+        mut carrier: Carrier,
+    ) -> io::Result<Option<(StreamKind, DuplexStream)>> {
         let header = rt::time::timeout(HANDSHAKE_TIMEOUT, Header::read(&mut carrier.recv))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "stream header timed out"))??;
-        if header.kind == KIND_RESUME {
-            let attaches = self.lock().get(&header.id).cloned();
-            let Some(attaches) = attaches else {
-                carrier.send.write_all(&reply(STATUS_UNKNOWN, 0)).await?;
-                let _ = carrier.send.shutdown().await;
+        match header.op {
+            OP_KINDS => {
+                self.answer_kinds(carrier).await?;
                 return Ok(None);
-            };
-            let attach = Attach {
-                carrier,
-                received: header.received,
-            };
-            if let Err(mpsc::error::SendError(mut attach)) = attaches.send(attach) {
-                // The stream ended in the meantime.
-                attach
-                    .carrier
-                    .send
-                    .write_all(&reply(STATUS_UNKNOWN, 0))
-                    .await?;
-                let _ = attach.carrier.send.shutdown().await;
             }
-            return Ok(None);
+            OP_RESUME => {
+                let attaches = self
+                    .lock()
+                    .get(&header.id)
+                    .map(|(_, sender)| sender.clone());
+                let Some(attaches) = attaches else {
+                    carrier.send.write_all(&reply(STATUS_UNKNOWN, 0)).await?;
+                    let _ = carrier.send.shutdown().await;
+                    return Ok(None);
+                };
+                let attach = Attach {
+                    carrier,
+                    received: header.received,
+                };
+                if let Err(mpsc::error::SendError(mut attach)) = attaches.send(attach) {
+                    // The stream ended in the meantime.
+                    attach
+                        .carrier
+                        .send
+                        .write_all(&reply(STATUS_UNKNOWN, 0))
+                        .await?;
+                    let _ = attach.carrier.send.shutdown().await;
+                }
+                return Ok(None);
+            }
+            _ => {}
         }
-        let attached = self.register(header.id);
-        let Some(attached) = attached else {
+        let kind = StreamKind::from_code(header.kind).filter(|kind| self.limit(*kind).is_some());
+        let Some(kind) = kind else {
+            carrier
+                .send
+                .write_all(&reply(STATUS_UNSUPPORTED, 0))
+                .await?;
+            let _ = carrier.send.shutdown().await;
+            return Ok(None);
+        };
+        let Some(attached) = self.register(header.id, kind) else {
             carrier.send.write_all(&reply(STATUS_BUSY, 0)).await?;
             let _ = carrier.send.shutdown().await;
             return Ok(None);
         };
         let (events_tx, events) = mpsc::unbounded_channel();
-        let mut stream = Stream::new(header.id, events_tx);
+        let mut stream = Stream::new(header.id, kind, Arc::clone(&self.inner.ledger), events_tx);
         if let Err(error) = stream.attach(carrier, header.received, true) {
             self.lock().remove(&header.id);
             return Err(error);
@@ -992,7 +1459,7 @@ impl Acceptor {
                 acceptor.lock().remove(&id);
             },
         );
-        Ok(Some(app))
+        Ok(Some((kind, app)))
     }
 }
 
