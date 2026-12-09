@@ -334,6 +334,21 @@ fn playbook_real_attach_pane_padding_configure_previews_cancels_and_commits() {
 
 #[test]
 #[serial]
+fn playbook_real_attach_cluster_launches_report_after_their_command() {
+    // The cluster commands run in the playbook's own process, which reads
+    // its own config for the cluster's settings.
+    let (json, pass) = run_playbook_fixture_with_client_config(
+        "cluster_up_real_attach.dsl",
+        "cluster_up_real_attach.toml",
+    );
+    assert!(
+        pass,
+        "cluster-up and cluster-pane-retry from keybindings should start on the kept instance and report after their command returns: {json:#}"
+    );
+}
+
+#[test]
+#[serial]
 fn playbook_real_attach_theme_picker_previews_restores_and_commits() {
     let (json, pass) = run_playbook_fixture("theme_picker_real_attach.dsl");
     assert!(

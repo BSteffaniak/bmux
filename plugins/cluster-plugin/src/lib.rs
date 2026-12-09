@@ -802,13 +802,22 @@ impl ClusterPlugin {
     /// the launch needs from the command's own route is gathered first; the
     /// launch then holds only the captured async route, which the attachment
     /// serves after the command returned.
+    ///
+    /// The host carries the command's async route into the command's
+    /// callback entry, not into this async body (a dynamic library reaches
+    /// it only from inside an entry), so it is captured inside one
+    /// (`blocking_entered`).
     async fn start_attached_launch(
         &self,
         cx: &Call,
         context: &NativeCommandContext,
         (prompts, actions): bmux_plugin::activation_ports::Ports,
     ) -> author::Result<i32> {
-        let route = bmux_plugin::capture_async_command_route(bmux_plugin::ASYNC_SERVICE_ROUTE_V1)
+        let route = cx
+            .blocking_entered("cluster-attached-launch-route", || {
+                bmux_plugin::capture_async_command_route(bmux_plugin::ASYNC_SERVICE_ROUTE_V1)
+            })
+            .await?
             .map_err(|error| {
                 PluginCommandError::unavailable(format!(
                     "cluster launch requires an attach service route: {error}"

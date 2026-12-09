@@ -1,0 +1,16 @@
+# `fleet`'s one member is not a saved host, so its health probe fails at once.
+# `direct`: this host launches the cluster's panes itself.
+[plugins.settings."bmux.cluster".clusters.fleet]
+gateway_mode = "direct"
+targets      = ["unreachable-member"]
+
+[keybindings]
+initial_mode = "normal"
+
+[keybindings.global]
+"alt+r" = "plugin:bmux.cluster:cluster-pane-retry --pane missing-pane"
+"alt+u" = "plugin:bmux.cluster:cluster-up fleet --on-failure continue"
+
+[keybindings.modes.normal]
+label       = "NORMAL"
+passthrough = true

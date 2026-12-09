@@ -201,3 +201,25 @@ fn dynamic_prompted_action_dispatches_its_form() {
         "the dynamic prompted action should dispatch: {json:#}"
     );
 }
+
+#[test]
+fn dynamic_cluster_launches_report_after_their_command() {
+    let (json, pass) = run_with_dylibs(
+        "cluster_up_real_attach.dsl",
+        &[Dylib {
+            plugin_id: "bmux.cluster",
+            crate_dir: "plugins/cluster-plugin",
+            // The attachment keeps this library as its instance for
+            // `cluster-up` and `cluster-pane-retry`, whose launches outlive
+            // their command: they reach the server through the command's
+            // captured async route, which the library captures inside the
+            // command's callback entry, and report through the attachment's
+            // action port.
+            component: "frontend",
+        }],
+    );
+    assert!(
+        pass,
+        "dynamic cluster launches should start on the kept instance and report after their command returns: {json:#}"
+    );
+}
