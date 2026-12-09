@@ -818,6 +818,221 @@ fn gate13_a_throttled_route_is_left_for_the_other_without_dropping_the_session()
     drop(relays);
 }
 
+/// A TCP echo service on loopback: every connection gets back what it sends.
+#[cfg(feature = "bundled-plugin-ports")]
+fn serve_tcp_echo() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind echo");
+    let port = listener.local_addr().expect("echo address").port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut reader = stream.try_clone().expect("clone echo stream");
+                let mut writer = stream;
+                let _ = std::io::copy(&mut reader, &mut writer);
+                let _ = writer.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    });
+    port
+}
+
+/// `bmux ports forward TARGET` on `host`, running; the local address it forwards from.
+#[cfg(feature = "bundled-plugin-ports")]
+fn ports_forward(host: &Host, target: &str) -> (std::process::Child, SocketAddr) {
+    let mut forward = host
+        .command(&["ports", "forward", target])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start bmux ports forward");
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(forward.stdout.take().expect("forward stdout")),
+        &mut line,
+    )
+    .expect("forward prints its port");
+    let address = line
+        .split_whitespace()
+        .find_map(|word| word.parse::<SocketAddr>().ok())
+        .unwrap_or_else(|| panic!("no address in {line:?}"));
+    (forward, address)
+}
+
+/// A kind's streams in a host's link report (`bmux_streams`).
+fn link_streams(link: &serde_json::Value, kind: &str) -> serde_json::Value {
+    link["bmux_streams"]["kinds"]
+        .as_array()
+        .and_then(|kinds| kinds.iter().find(|entry| entry["kind"] == kind))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Wait (at most [`STEP`]) for one of the host's live links to carry an open forward and
+/// satisfy `ready`; returns its report.
+fn wait_forwarding_link(
+    host: &Host,
+    what: &str,
+    ready: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let deadline = Instant::now() + STEP;
+    loop {
+        let links = live_links(host);
+        if let Some(found) = links.iter().map(|live| &live["link"]).find(|link| {
+            link_streams(link, "forward")["open"]
+                .as_u64()
+                .is_some_and(|open| open >= 1)
+                && ready(link)
+        }) {
+            return found.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hung waiting for {what}: {links:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Node B forwards a local port to a TCP echo service node A exposes; both are homed on two
+/// relays (custom relays with a standby) with no direct path, so the forward rides node B's
+/// link to node A as a stream of its own. The relay under the link's current route goes away
+/// while the forwarded connection carries data both ways: the link moves to the other route,
+/// the forwarded stream resumes on it, and every byte comes back intact and exactly once over
+/// the one TCP connection, which never drops.
+#[test]
+#[cfg(feature = "bundled-plugin-ports")]
+fn gate13_a_forwarded_connection_survives_the_route_under_its_link_failing() {
+    use std::io::{Read as _, Write as _};
+    const TOTAL: usize = 4 * 1024 * 1024;
+    const CHUNK: usize = 16 * 1024;
+
+    let mut relays = [Some(LocalRelay::start()), Some(LocalRelay::start())];
+    let urls: Vec<String> = relays
+        .iter()
+        .map(|relay| relay.as_ref().expect("relay").url().to_owned())
+        .collect();
+    let homed = |base: RemoteSettings| RemoteSettings {
+        relay_urls: Some(vec![urls[0].clone()]),
+        standby_relay_urls: vec![urls[1].clone()],
+        ..base
+    };
+    // IPv4-only node A and IPv6-only node B: only the relays join them.
+    let node_a = Host::start(
+        "fwdfail-a",
+        homed(RemoteSettings::loopback_host(reserve_udp_port())),
+    );
+    let node_b = Host::start(
+        "fwdfail-b",
+        homed(RemoteSettings {
+            bind_addr: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))),
+            ..RemoteSettings::default()
+        }),
+    );
+    pair_only(&node_a, &node_b, "node-a", "node-b", Role::Full);
+    let echo_port = serve_tcp_echo();
+    node_a.ok(
+        &["ports", "expose", &echo_port.to_string(), "--name", "echo"],
+        "expose the echo service on node a",
+    );
+    let (mut forward, address) = ports_forward(&node_b, "echo.node-a");
+
+    let mut stream = std::net::TcpStream::connect(address).expect("connect to the forward");
+    stream.set_read_timeout(Some(STEP)).expect("read timeout");
+    let sent: Vec<u8> = (0..TOTAL)
+        .map(|index| u8::try_from((index * 31 + index / 251) % 256).expect("a byte"))
+        .collect();
+    let writer = {
+        let mut stream = stream.try_clone().expect("clone the forwarded connection");
+        let sent = sent.clone();
+        std::thread::spawn(move || {
+            for chunk in sent.chunks(CHUNK) {
+                stream.write_all(chunk).expect("write to the forward");
+                // Spread the transfer out, so the route fails in the middle of it.
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    };
+
+    let mut received = Vec::with_capacity(TOTAL);
+    let mut buffer = vec![0; CHUNK];
+    let mut failed = None;
+    while received.len() < TOTAL {
+        let count = stream.read(&mut buffer).expect("read the echo");
+        assert!(
+            count > 0,
+            "the forwarded connection ended after {} bytes",
+            received.len()
+        );
+        received.extend_from_slice(&buffer[..count]);
+        if failed.is_none() && received.len() >= TOTAL / 8 {
+            // The link carrying the forward, and the relay under its current route.
+            let link = wait_forwarding_link(&node_a, "the forward on a link", |link| {
+                link["routes"]
+                    .as_array()
+                    .is_some_and(|routes| routes.len() == 2)
+                    && current_backend(link).is_some()
+            });
+            let failing = current_backend(&link).expect("a current route");
+            let (gone, kept) = if failing == "custom" {
+                (0, "standby")
+            } else {
+                (1, "custom")
+            };
+            drop(relays[gone].take());
+            failed = Some((kept, received.len()));
+        }
+    }
+    writer.join().expect("the writer finished");
+    let (kept, at) = failed.expect("the route failed mid-transfer");
+    assert!(at < TOTAL, "the route failed only after the transfer");
+    // Nothing more: a byte sent again would arrive past the end.
+    stream
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .expect("short read timeout");
+    let extra = stream.read(&mut buffer);
+    assert!(
+        matches!(&extra, Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
+        "bytes past the end, or the connection ended: {extra:?}"
+    );
+    assert_eq!(received.len(), TOTAL);
+    assert!(
+        received == sent,
+        "the echo differs from what was sent (first difference at byte {:?})",
+        received.iter().zip(&sent).position(|(a, b)| a != b)
+    );
+
+    // The link moved, and still carries the forward.
+    let moved = wait_forwarding_link(&node_a, "the link to move to the surviving route", |link| {
+        current_backend(link).as_deref() == Some(kept)
+    });
+    assert!(
+        moved["switches"]
+            .as_object()
+            .is_some_and(|switches| !switches.is_empty()),
+        "the host recorded no switch: {moved}"
+    );
+    let forwards = link_streams(&moved, "forward");
+    assert!(
+        forwards["bytes_received"]
+            .as_u64()
+            .is_some_and(|bytes| bytes >= u64::try_from(TOTAL).expect("a length")),
+        "the link counted fewer forwarded bytes than went through it: {moved}"
+    );
+    let text = node_a.ok(&["remote", "status"], "host status text");
+    assert!(
+        text.contains("Streams: ") && text.contains("forward 1 open"),
+        "{text}"
+    );
+    assert!(
+        forward.try_wait().expect("poll the forward").is_none(),
+        "`bmux ports forward` exited"
+    );
+    drop(stream);
+    let _ = forward.kill();
+    let _ = forward.wait();
+    drop(relays);
+}
+
 /// The pairing link names the host's primary relay, which the connecting device cannot reach
 /// (the proxy in front of it takes no new connections, while the host keeps its own): pairing
 /// fails over that route and is tried once more through the device's standby relay, where

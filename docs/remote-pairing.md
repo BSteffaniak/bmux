@@ -111,8 +111,14 @@ and is told that it was revoked.
 - each live link (a connection over every relay route at once) with its
   routes, this host's own route decisions and the client's (the client leads
   the link: which route it chose, every candidate's score by criterion, and
-  for a switch the route it left, the one it took and why), switches, and the
-  evidence for each throttled route (its rates, round trip, hold and strikes);
+  for a switch the route it left, the one it took and why), switches, the
+  evidence for each throttled route (its rates, round trip, hold and strikes),
+  and the streams it carries by kind: session streams and forwarded
+  connections (`bmux ports forward`, the gateway), each with how many are
+  open and the bytes each way. Forwarded connections ride the link when both
+  sides have it, so they survive the link changing routes; against a host
+  without links, or one that takes no forwards on them, they use their own
+  `bmux/forward/1` connection;
 - this device's key and the hosts it has saved.
 
 It also works without a running server: it then shows what this machine stored
