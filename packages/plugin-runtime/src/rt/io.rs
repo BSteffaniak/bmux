@@ -367,8 +367,12 @@ pub(crate) async fn hand_off_via(
     use super::quic_wire::QuicInfo;
     use super::remote_io::RemoteObject;
     let invalid = |error: serde_json::Error| io::Error::new(io::ErrorKind::InvalidData, error);
-    let super::net::Route::Remote { table, matched, .. } = route else {
-        return Ok(HandOff::Local(Box::new(stream)));
+    // A dynamic plugin's route is always the host's; only a bundled build
+    // has a local one, whose stream crosses as it is.
+    let (table, matched) = match route {
+        super::net::Route::Remote { table, matched, .. } => (table, matched),
+        #[cfg(not(bmux_plugin_dylib))]
+        super::net::Route::Local => return Ok(HandOff::Local(Box::new(stream))),
     };
     let opened = route.open(&OpenRequest::Pipe).await?;
     let QuicInfo::Settled { value } =
