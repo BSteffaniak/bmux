@@ -172,7 +172,7 @@ impl LinkedPane {
         match &result {
             Ok(()) => *launch = None,
             Err(error) => {
-                warn!(%error, pane_id = %self.pane_id, "resurrection durable close failed")
+                warn!(%error, pane_id = %self.pane_id, "resurrection durable close failed");
             }
         }
         result
