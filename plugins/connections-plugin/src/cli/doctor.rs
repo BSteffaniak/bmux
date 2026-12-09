@@ -27,6 +27,7 @@ use bmux_connections_plugin_api::hosting_state;
 use bmux_connections_plugin_api::hosting_types::Observation;
 use bmux_error::Result;
 use bmux_plugin_sdk::NativeCommandContext;
+use bmux_remote_transport::transport::resume::StreamKind;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -324,16 +325,25 @@ async fn link_step(resolved: &Resolved, timeout: Duration, report: &mut Report) 
             while link.report().routes.len() < homes && Instant::now() < deadline {
                 bmux_plugin_sdk::rt::time::sleep(PATH_POLL).await;
             }
-            let link_report = link.report();
-            let routes = crate::observe_links::route_lines(
-                &serde_json::to_value(&link_report).unwrap_or(Value::Null),
-            );
+            let link_report = link.report_json();
+            let routes = crate::observe_links::route_lines(&link_report);
+            // Whether forwarded streams ride the link too (and so survive
+            // its route changes), or a plain `bmux/forward/1` connection.
+            let forwards = match link.accepts(StreamKind::Forward).await {
+                Ok(true) => "forwards go over the link",
+                Ok(false) => "forwards use bmux/forward/1 (the host takes none on links)",
+                Err(_) => "the host did not say whether it takes forwards on links",
+            };
             report.pass(
                 "link",
                 started,
-                format!("{} of {homes} home(s): {}", routes.len(), routes.join("; ")),
+                format!(
+                    "{} of {homes} home(s): {}; {forwards}",
+                    routes.len(),
+                    routes.join("; ")
+                ),
             );
-            report.link = serde_json::to_value(&link_report).ok();
+            report.link = Some(link_report);
         }
         Ok(None) => report.pass(
             "link",

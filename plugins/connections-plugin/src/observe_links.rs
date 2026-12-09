@@ -244,6 +244,43 @@ fn throttle_lines(report: &Value) -> Vec<String> {
         .collect()
 }
 
+/// This side's streams on the link by kind (the report's
+/// `bmux_streams`, see `links::STREAMS_FIELD`): how many are open and were
+/// opened, and the bytes each kind's applications wrote and read; then the
+/// bytes they hold unacknowledged together, of the link's budget.
+fn stream_lines(report: &Value) -> Vec<String> {
+    let Some(streams) = report
+        .get(bmux_remote_transport::transport::links::STREAMS_FIELD)
+        .filter(|streams| !streams.is_null())
+    else {
+        return Vec::new();
+    };
+    let number =
+        |value: &Value, field: &str| value.get(field).and_then(Value::as_u64).unwrap_or_default();
+    let kinds: Vec<String> = streams
+        .get("kinds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|kind| {
+            format!(
+                "{} {} open ({} opened), {} B sent, {} B received",
+                kind.get("kind").and_then(Value::as_str).unwrap_or("?"),
+                number(kind, "open"),
+                number(kind, "opened"),
+                number(kind, "bytes_sent"),
+                number(kind, "bytes_received"),
+            )
+        })
+        .collect();
+    vec![format!(
+        "Streams: {}; {} B unacknowledged of {} B",
+        kinds.join("; "),
+        number(streams, "buffered"),
+        number(streams, "budget"),
+    )]
+}
+
 /// A link report's lines below its title: routes, this side's latest
 /// decision, the peer's (on the side that accepted the link, the
 /// dialer's, which leads it), switches, throttle evidence, traffic, and
@@ -288,6 +325,7 @@ pub fn link_lines(report: &Value) -> Vec<String> {
             count("bytes_received"),
         ));
     }
+    lines.extend(stream_lines(report));
     if let Some(closed) = report.get("closed").filter(|closed| !closed.is_null()) {
         lines.push(format!("Closed: {closed}"));
     }
@@ -390,6 +428,32 @@ pub fn print_connector(title: &str, report: &Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn link_lines_count_each_kinds_streams_and_bytes() {
+        let report = json!({
+            "routes": [],
+            "bmux_streams": {
+                "buffered": 4096,
+                "budget": 8_388_608,
+                "kinds": [
+                    {"kind": "session", "open": 3, "opened": 3, "bytes_sent": 120, "bytes_received": 4500},
+                    {"kind": "forward", "open": 1, "opened": 7, "bytes_sent": 900, "bytes_received": 31},
+                ],
+            },
+        });
+        let lines = link_lines(&report);
+        assert!(
+            lines.contains(&"Streams: session 3 open (3 opened), 120 B sent, 4500 B received; forward 1 open (7 opened), 900 B sent, 31 B received; 4096 B unacknowledged of 8388608 B".to_owned()),
+            "{lines:?}"
+        );
+        // A report without streams (a peer's, or an older one) shows none.
+        assert!(
+            !link_lines(&json!({"routes": []}))
+                .iter()
+                .any(|line| line.starts_with("Streams:"))
+        );
+    }
 
     #[test]
     fn route_lines_name_each_route_and_its_state() {
