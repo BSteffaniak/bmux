@@ -48,7 +48,7 @@ use std::time::Duration;
 use switchy_async::io::DuplexStream;
 use switchy_async::sync::{Semaphore, mpsc, watch};
 pub use switchy_connect::Link;
-use switchy_connect::observe::{BackendReport, ConnectorEvent};
+use switchy_connect::observe::{BackendReport, ConnectorEvent, DecisionOutcome, RouteDecision};
 pub use switchy_connect::observe::{ConnectorReport, LinkReport};
 use switchy_connect::p2p::P2pSession;
 use switchy_connect::policy::{Criterion, RoutePolicy};
@@ -116,9 +116,64 @@ fn same_relay(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
+/// How quickly links measure their routes and move off a throttled one.
+///
+/// Overrides of [`RoutePolicy`]'s timing and its throttle meter
+/// ([`switchy_connect::MeterSettings`]). Every field left `None` keeps the
+/// production default, which [`LinkTuning::default`] keeps entirely.
+///
+/// The defaults catch a relay's rate limit within seconds of load and
+/// hold a caught route for a minute. Tests that throttle a relay on
+/// purpose shorten them (`[remote.link_tuning]` in the connections
+/// plugin's settings), on both sides: the side sending most bytes (the
+/// host, for an attach) is the one that catches the throttle, and the
+/// dialer moves the link.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LinkTuning {
+    /// How often routes are measured and scored ([`RoutePolicy::interval`]).
+    pub interval: Option<Duration>,
+    /// How long a better route must keep winning ([`RoutePolicy::settle`]).
+    pub settle: Option<Duration>,
+    /// Demand intervals whose rates must plateau
+    /// ([`switchy_connect::MeterSettings::plateau_intervals`]).
+    pub plateau_intervals: Option<usize>,
+    /// How far the plateau's rates may stray, as a fraction of their mean
+    /// ([`switchy_connect::MeterSettings::plateau_band`]).
+    pub plateau_band: Option<f64>,
+    /// How long a caught route stays throttled
+    /// ([`switchy_connect::MeterSettings::throttle_hold`]).
+    pub throttle_hold: Option<Duration>,
+}
+
+impl LinkTuning {
+    /// `policy` with these overrides.
+    #[must_use]
+    pub fn apply(&self, mut policy: RoutePolicy) -> RoutePolicy {
+        if let Some(interval) = self.interval {
+            policy.interval = interval;
+        }
+        if let Some(settle) = self.settle {
+            policy.settle = settle;
+        }
+        let meter = &mut policy.meter;
+        if let Some(intervals) = self.plateau_intervals {
+            meter.plateau_intervals = intervals;
+            meter.plateau_span = meter.plateau_span.min(intervals);
+        }
+        if let Some(band) = self.plateau_band {
+            meter.plateau_band = band;
+        }
+        if let Some(hold) = self.throttle_hold {
+            meter.throttle_hold = hold;
+            meter.max_throttle_hold = meter.max_throttle_hold.max(hold);
+        }
+        policy
+    }
+}
+
 /// The routes a policy prefers, in order: its homes, the primary first.
-fn policy(homes: &[Home]) -> RoutePolicy {
-    let mut policy = RoutePolicy::default();
+fn policy(homes: &[Home], tuning: &LinkTuning) -> RoutePolicy {
+    let mut policy = tuning.apply(RoutePolicy::default());
     if homes.len() > 1 {
         policy.criteria.push(Criterion::Prefer {
             order: homes.iter().map(|home| home.name.to_owned()).collect(),
@@ -138,10 +193,28 @@ fn describe_route(route: &switchy_connect::link::LinkRoute) -> String {
     format!("{} {kind} {}", route.backend, route.route.remote)
 }
 
-/// Log what changes a dialed link's routes: switches with their reason
-/// (info), routes added, lost or refused, throttling, and each route
-/// decision with its scores (debug). Only the dialing side scores routes,
-/// so this is where a session link's choices are recorded.
+/// `backend#route=total` of each candidate of a decision, best first.
+fn decision_scores(decision: &RouteDecision) -> String {
+    decision
+        .candidates
+        .iter()
+        .map(|candidate| {
+            format!(
+                "{}#{}={:.3}",
+                candidate.backend, candidate.route, candidate.total
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Log what changes a link's routes: switches with their reason (info),
+/// routes added, lost or refused, throttling, and each route decision
+/// with its scores (debug). The dialing side leads the link; on the side
+/// that accepted it, the decisions the dialer sent are logged too
+/// (`connections.link.peer_decided`: info for a switch, with the routes it
+/// moved between and why, debug otherwise), so a host's log says why its
+/// clients' links moved.
 fn log_link_event(link: u64, event: &LinkEvent) {
     match event {
         LinkEvent::Switched { from, to, reason } => switchy_log::info!(
@@ -183,24 +256,32 @@ fn log_link_event(link: u64, event: &LinkEvent) {
             source = ?source,
             "connections.link.unthrottled"
         ),
-        LinkEvent::Decided { decision } => {
-            let scores: Vec<String> = decision
-                .candidates
-                .iter()
-                .map(|candidate| {
-                    format!(
-                        "{}#{}={:.3}",
-                        candidate.backend, candidate.route, candidate.total
-                    )
-                })
-                .collect();
-            switchy_log::debug!(
-                link,
-                outcome = ?decision.outcome,
-                chosen = ?decision.chosen,
-                scores = %scores.join(" "),
-                "connections.link.decided"
-            );
+        LinkEvent::Decided { decision } => switchy_log::debug!(
+            link,
+            outcome = ?decision.outcome,
+            chosen = ?decision.chosen,
+            scores = %decision_scores(decision),
+            "connections.link.decided"
+        ),
+        LinkEvent::PeerDecided { decision } => {
+            if matches!(decision.outcome, DecisionOutcome::Switch { .. }) {
+                switchy_log::info!(
+                    link,
+                    outcome = ?decision.outcome,
+                    from = ?decision.current,
+                    to = ?decision.chosen,
+                    scores = %decision_scores(decision),
+                    "connections.link.peer_decided"
+                );
+            } else {
+                switchy_log::debug!(
+                    link,
+                    outcome = ?decision.outcome,
+                    chosen = ?decision.chosen,
+                    scores = %decision_scores(decision),
+                    "connections.link.peer_decided"
+                );
+            }
         }
         LinkEvent::Closed { reason } => {
             switchy_log::info!(link, reason = %reason, "connections.link.closed");
@@ -492,13 +573,15 @@ impl std::fmt::Debug for Dialer {
 impl Dialer {
     /// Links from `endpoints` (one per home, bound with the process's own
     /// key `session`), each channel vouched for by `device`, dialed with
-    /// `limits`. Must be made on the host runtime.
+    /// `limits` and measured as `tuning` says. Must be made on the host
+    /// runtime.
     #[must_use]
     pub fn new(
         device: &quic::SecretKey,
         session: &quic::SecretKey,
         endpoints: Vec<(Home, quic::Endpoint)>,
         limits: TransportLimits,
+        tuning: &LinkTuning,
     ) -> Self {
         let homes: Vec<Home> = endpoints.iter().map(|(home, _)| home.clone()).collect();
         let backends: Vec<Arc<dyn Backend>> = endpoints
@@ -523,7 +606,7 @@ impl Dialer {
             ConnectorConfig {
                 secret: connector_secret(session),
                 protocols: Vec::new(),
-                policy: policy(&homes),
+                policy: policy(&homes, tuning),
             },
             backends,
         );
@@ -859,10 +942,16 @@ impl std::fmt::Debug for LinkHost {
 }
 
 impl LinkHost {
-    /// Links to `secret`'s host over `endpoints`, by home name. Must be made
-    /// on the host runtime.
+    /// Links to `secret`'s host over `endpoints`, by home name, measured as
+    /// `tuning` says (the dialer leads each link's choices; this side
+    /// measures what it sends and reports a throttle it catches). Must be
+    /// made on the host runtime.
     #[must_use]
-    pub fn new(secret: &quic::SecretKey, endpoints: &[(&str, quic::Endpoint)]) -> Self {
+    pub fn new(
+        secret: &quic::SecretKey,
+        endpoints: &[(&str, quic::Endpoint)],
+        tuning: &LinkTuning,
+    ) -> Self {
         let backends: Vec<Arc<HostBackend>> = endpoints
             .iter()
             .map(|(name, endpoint)| {
@@ -879,7 +968,7 @@ impl LinkHost {
             ConnectorConfig {
                 secret: connector_secret(secret),
                 protocols: vec![SESSION_V2_ALPN.to_vec()],
-                policy: RoutePolicy::default(),
+                policy: tuning.apply(RoutePolicy::default()),
             },
             backends
                 .iter()

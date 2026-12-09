@@ -24,6 +24,8 @@ mod mobile;
 mod probe;
 #[path = "remote_access/relay.rs"]
 mod relay;
+#[path = "remote_access/tcp_proxy.rs"]
+mod tcp_proxy;
 #[path = "remote_access/udp_proxy.rs"]
 mod udp_proxy;
 
@@ -37,6 +39,7 @@ use harness::{
 };
 use probe::{Dial, PAIR_ALPN, Peer, SESSION_ALPN, SESSION_V2_ALPN, assert_refused};
 use relay::LocalRelay;
+use tcp_proxy::TcpProxy;
 use udp_proxy::UdpProxy;
 
 /// The old paired-terminal lease. Idle survival must outlast it several times over.
@@ -607,7 +610,7 @@ fn gate13_a_session_survives_the_route_under_its_link_failing() {
     viewer.type_marker(&across);
     owner.wait_text(&across, STEP);
     let moved = wait_link(&host, "the link to move to the surviving route", |link| {
-        current_backend(link).as_deref() == Some(kept)
+        current_backend(link).as_deref() == Some(kept) && !peer_decisions(link).is_empty()
     });
     assert!(
         moved["switches"]
@@ -640,7 +643,199 @@ fn gate13_a_session_survives_the_route_under_its_link_failing() {
         text.contains(&format!("{kept}:")) && text.contains("[current]"),
         "{text}"
     );
+    // The client leads the link; the host shows the decision it sent.
+    assert!(text.contains("Peer's latest decision: "), "{text}");
     drop(relays);
+}
+
+/// Links that measure quickly, for both sides of a test that throttles a relay: readings a
+/// quarter second apart, a plateau of four of them within a third of their mean, a better
+/// route taken at once, and a caught route held long enough to stay throttled until the test
+/// has looked.
+const FAST_LINK_TUNING: &str = r#"
+[plugins.settings."bmux.connections".remote.link_tuning]
+interval_ms = 250
+settle_ms = 0
+plateau_intervals = 4
+plateau_band = 0.35
+throttle_hold_ms = 600000
+"#;
+
+/// A decision as `remote status --json` serializes it is a switch for `reason`.
+fn switched_for(decision: &serde_json::Value, reason: &str) -> bool {
+    decision["outcome"]["outcome"] == "switch" && decision["outcome"]["reason"] == reason
+}
+
+/// The dialer's decisions a host's link report holds: its latest, and each one it recorded.
+fn peer_decisions(link: &serde_json::Value) -> Vec<serde_json::Value> {
+    let mut decisions: Vec<serde_json::Value> = link["history"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|record| record["event"]["type"] == "peer_decided")
+        .map(|record| record["event"]["decision"].clone())
+        .collect();
+    if !link["peer_decision"].is_null() {
+        decisions.push(link["peer_decision"].clone());
+    }
+    decisions
+}
+
+/// Host and client homed on two relays (custom relays with a standby, each behind a TCP
+/// proxy), with no direct path. While the attach streams steady output, the proxy in front
+/// of the relay under the current route throttles: the host, which sends that output,
+/// catches the throttle, tells the client, and the client moves the link to the other route.
+/// The attach never drops its connection, input typed across the switch arrives exactly
+/// once, and the host's status shows the client's decision and the throttle's evidence.
+#[test]
+fn gate13_a_throttled_route_is_left_for_the_other_without_dropping_the_session() {
+    let relays = [LocalRelay::start(), LocalRelay::start()];
+    let proxies = [
+        TcpProxy::start(relays[0].url()),
+        TcpProxy::start(relays[1].url()),
+    ];
+    let homed = |base: RemoteSettings| RemoteSettings {
+        relay_urls: Some(vec![proxies[0].url()]),
+        standby_relay_urls: vec![proxies[1].url()],
+        ..base
+    };
+    // IPv4-only host and IPv6-only client: only the relays join them.
+    let host = Host::start_with(
+        "throttle-h",
+        homed(RemoteSettings::loopback_host(reserve_udp_port())),
+        FAST_LINK_TUNING,
+    );
+    host.new_session("work");
+    let mut owner = host.attach("work");
+    let client = Client::new(
+        "throttle-c",
+        &homed(RemoteSettings {
+            bind_addr: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))),
+            ..RemoteSettings::default()
+        }),
+    );
+    client.configure(FAST_LINK_TUNING);
+    client.configure(PREFIX_KEYMAP);
+    pair_only(&host, &client, ALIAS, DEVICE, Role::Full);
+    let mut viewer = client.connect(ALIAS, "work");
+
+    let link = wait_link(&host, "a route through each relay", |link| {
+        link["routes"]
+            .as_array()
+            .is_some_and(|routes| routes.len() == 2)
+            && current_backend(link).is_some()
+    });
+    let throttled = current_backend(&link).expect("a current route");
+    let (proxy, kept) = if throttled == "custom" {
+        (&proxies[0], "standby")
+    } else {
+        (&proxies[1], "custom")
+    };
+
+    // Steady output in one pane, typing in the other: the left pane prints lines as fast as
+    // the shell can, then a split gives the viewer a fresh shell on the right.
+    viewer.send(b"i=0; while :; do i=$((i+1)); echo \"flow $i abcdefghijklmnopqrstuvwxyz0123456789\"; done\r");
+    viewer.wait_text("flow ", STEP);
+    prefixed(&mut viewer, b"%");
+    viewer.wait_screen("a vertical split", STEP, two_pane_border);
+    owner.wait_screen("the viewer's split", STEP, two_pane_border);
+    let before = marker("before-throttle");
+    viewer.type_marker(&before);
+    owner.wait_text(&before, STEP);
+    viewer.wait_text(&before, STEP);
+
+    // The relay under the link throttles to far below what the output needs.
+    let forwarded = proxy.forwarded();
+    proxy.throttle(16_000);
+    // Typed on the throttled route: arrives however the link moves.
+    let across = marker("across-throttle");
+    viewer.type_marker(&across);
+    owner.wait_text(&across, STEP);
+
+    let moved = wait_link(&host, "the link to leave the throttled route", |link| {
+        current_backend(link).as_deref() == Some(kept)
+            && peer_decisions(link)
+                .iter()
+                .any(|decision| switched_for(decision, "throttled"))
+    });
+    assert!(
+        proxy.forwarded() > forwarded,
+        "nothing went through the throttled relay: {moved}"
+    );
+    let evidence = moved["routes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|route| route["route"]["backend"] == throttled.as_str())
+        .map(|route| route["throttle"].clone())
+        .unwrap_or_default();
+    assert!(
+        evidence["rates"]
+            .as_array()
+            .is_some_and(|rates| !rates.is_empty()),
+        "the host holds no throttle evidence for the {throttled} route: {moved}"
+    );
+    let decision = peer_decisions(&moved)
+        .into_iter()
+        .find(|decision| switched_for(decision, "throttled"))
+        .expect("the client's switch");
+    assert!(
+        decision["candidates"]
+            .as_array()
+            .is_some_and(|candidates| candidates.len() == 2
+                && candidates.iter().all(|candidate| candidate["breakdown"]
+                    .as_array()
+                    .is_some_and(|parts| !parts.is_empty()))),
+        "the client's decision carries no scores: {decision}"
+    );
+
+    let after = marker("after-throttle");
+    viewer.type_marker(&after);
+    owner.wait_text(&after, STEP);
+    viewer.wait_text(&after, STEP);
+    // Typed once (the shell echoes it in octal), so printed once: never replayed.
+    assert_eq!(
+        owner.text().matches(across.as_str()).count(),
+        1,
+        "input lost or repeated across the switch: {}",
+        owner.text()
+    );
+    assert!(
+        !viewer.raw_contains(b"connection lost"),
+        "the viewer dropped its connection instead of moving with the link"
+    );
+    assert!(!viewer.has_exited());
+
+    let text = host.ok(&["remote", "status"], "host status text");
+    assert!(
+        text.contains("Peer's latest decision:") || text.contains("peer_decided"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("{throttled}: ")) && text.contains("[throttled]"),
+        "{text}"
+    );
+    assert!(text.contains("(caught by "), "{text}");
+    drop(proxies);
+    drop(relays);
+}
+
+/// The host's status once it has exactly one live connection: the attach's. The pairing
+/// terminal's own attach, which [`pair_only`] closes, is gone only once the host sees its
+/// connection end, which may take until the connection's idle timeout.
+fn one_live_connection(host: &Host) -> serde_json::Value {
+    let deadline = Instant::now() + STEP;
+    loop {
+        let status = host_status(host);
+        if status["host"]["live_connections"].as_array().map(Vec::len) == Some(1) {
+            return status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "never exactly one live connection: {status}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// Peers without links: a client reaches a host that refuses links on the plain ALPN, and a
@@ -664,12 +859,7 @@ fn gate13_links_fall_back_for_peers_without_them() {
     let typed = marker("to-old-host");
     viewer.type_marker(&typed);
     old_owner.wait_text(&typed, STEP);
-    let status = host_status(&old_host);
-    assert_eq!(
-        status["host"]["live_connections"].as_array().map(Vec::len),
-        Some(1),
-        "{status}"
-    );
+    let status = one_live_connection(&old_host);
     assert_eq!(
         status["host"]["live_links"],
         serde_json::json!([]),
@@ -693,12 +883,7 @@ fn gate13_links_fall_back_for_peers_without_them() {
     let typed = marker("from-old-client");
     old_viewer.type_marker(&typed);
     owner.wait_text(&typed, STEP);
-    let status = host_status(&host);
-    assert_eq!(
-        status["host"]["live_connections"].as_array().map(Vec::len),
-        Some(1),
-        "{status}"
-    );
+    let status = one_live_connection(&host);
     assert_eq!(
         status["host"]["live_links"],
         serde_json::json!([]),

@@ -110,6 +110,9 @@ pub struct ClientTransport {
     /// Dial session streams over links ([`super::links`]) when the host
     /// has them.
     pub links: bool,
+    /// How quickly links measure and move routes (production defaults
+    /// unless set).
+    pub link_tuning: super::links::LinkTuning,
 }
 
 pub struct ConnectionManager {
@@ -543,6 +546,7 @@ impl ConnectionManager {
                         max_idle_timeout: Some(SESSION_IDLE_TIMEOUT),
                         ..switchy_p2p::TransportLimits::default()
                     },
+                    &self.transport.link_tuning,
                 ))
             })
             .await
@@ -796,6 +800,7 @@ mod tests {
             let transport = ClientTransport {
                 relay: RelayPolicy::Disabled,
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                link_tuning: crate::transport::links::LinkTuning::default(),
                 links: false,
             };
             let manager = ConnectionManager::shared(&secret, &transport);
@@ -814,6 +819,7 @@ mod tests {
             let transport = ClientTransport {
                 relay: RelayPolicy::Disabled,
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                link_tuning: crate::transport::links::LinkTuning::default(),
                 links: false,
             };
             let first = ConnectionManager::shared(&secret, &transport);

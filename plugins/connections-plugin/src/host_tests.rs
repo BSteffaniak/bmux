@@ -107,6 +107,7 @@ fn device() -> Arc<ConnectionManager> {
         &crate::transport::manager::ClientTransport {
             relay: RelayPolicy::Disabled,
             bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+            link_tuning: bmux_remote_transport::transport::links::LinkTuning::default(),
             links: false,
         },
     )
@@ -586,6 +587,7 @@ fn loopback_transport() -> crate::transport::manager::ClientTransport {
     crate::transport::manager::ClientTransport {
         relay: RelayPolicy::Disabled,
         bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+        link_tuning: bmux_remote_transport::transport::links::LinkTuning::default(),
         links: false,
     }
 }

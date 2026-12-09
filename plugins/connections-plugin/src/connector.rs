@@ -145,6 +145,7 @@ pub fn client_transport(paths: &bmux_config::ConfigPaths) -> Result<ClientTransp
         relay: settings.relay,
         bind_addr: settings.bind_addr,
         links: settings.links,
+        link_tuning: settings.link_tuning.tuning(),
     })
 }
 

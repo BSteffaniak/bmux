@@ -606,6 +606,7 @@ mod tests {
         let transport = ClientTransport {
             relay: RelayPolicy::Disabled,
             bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+            link_tuning: crate::transport::links::LinkTuning::default(),
             links: false,
         };
         let manager = ConnectionManager::separate_process(&secret, &transport);

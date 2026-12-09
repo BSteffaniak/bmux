@@ -193,6 +193,7 @@ async fn contract(mode: Mode) -> author::Result<()> {
             relay: RelayPolicy::Disabled,
             bind_addr: Some("127.0.0.1:0".parse().expect("address")),
             // Both packagings serve links: the stream must go over one.
+            link_tuning: bmux_remote_transport::transport::links::LinkTuning::default(),
             links: true,
         },
     );

@@ -102,6 +102,11 @@ and is told that it was revoked.
   while it has a live connection);
 - live remote connections with their path (`direct` or `relay`) and RTT, and,
   when a connection has more than one open path, each path with its own RTT;
+- each live link (a connection over every relay route at once) with its
+  routes, this host's own route decisions and the client's (the client leads
+  the link: which route it chose, every candidate's score by criterion, and
+  for a switch the route it left, the one it took and why), switches, and the
+  evidence for each throttled route (its rates, round trip, hold and strikes);
 - this device's key and the hosts it has saved.
 
 It also works without a running server: it then shows what this machine stored

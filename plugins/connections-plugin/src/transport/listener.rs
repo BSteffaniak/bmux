@@ -109,6 +109,8 @@ pub struct ListenerContext {
     /// What forward targets mean on this host; `bmux/forward/1` is offered
     /// only when set.
     pub forward: Option<Arc<dyn forward::Resolver>>,
+    /// How quickly the host's links measure their routes.
+    pub link_tuning: links::LinkTuning,
 }
 
 /// Append `event` to the audit log off the runtime workers (a redb commit).
@@ -352,7 +354,11 @@ impl Listener {
                 .iter()
                 .map(|(home, endpoint)| (*home, endpoint.clone()))
                 .collect();
-            Arc::new(links::LinkHost::new(&context.host_secret, &named))
+            Arc::new(links::LinkHost::new(
+                &context.host_secret,
+                &named,
+                &context.link_tuning,
+            ))
         });
         let live = Arc::new(LiveRegistry::default());
         let (stop, stopped) = watch::channel(false);
