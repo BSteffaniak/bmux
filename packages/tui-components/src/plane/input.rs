@@ -1,66 +1,4 @@
 //! Pointer and keyboard interaction for a plane: [`PlaneController`].
-//!
-//! The controller turns terminal mouse events into camera motion on a [`PlaneState`] and into
-//! [`PlaneOutcome`]s the application acts on (select, toggle, open, box-select, context menu).
-//! It never changes application state: selection, marks, details and menus stay with the
-//! caller, which reads the outcome and applies its own policy. Keys are not bound here either;
-//! the keyboard actions are methods ([`PlaneController::pan`], [`PlaneController::zoom_in`],
-//! [`PlaneController::fit`], [`PlaneController::focus`], [`PlaneController::frame_items`],
-//! [`PlaneController::move_selection`]) that an application calls from its own keymap.
-//!
-//! # Gestures
-//!
-//! The controller owns drag capture (the [`InteractionRouter`](bmux_tui::interaction) does
-//! not capture drags): once a press starts a gesture, drags and the release are handled even
-//! when the pointer leaves the viewport.
-//!
-//! | Event | Effect | Outcome |
-//! | --- | --- | --- |
-//! | Wheel up / down | zoom by [`PlaneInputConfig::wheel_zoom`] around the pointer cell's center | [`PlaneOutcome::CameraMoved`] |
-//! | Shift + wheel up / down | pan [`PlaneInputConfig::wheel_pan`] cells left / right | [`PlaneOutcome::CameraMoved`] |
-//! | Wheel left / right | pan [`PlaneInputConfig::horizontal_wheel_pan`] cells left / right | [`PlaneOutcome::CameraMoved`] |
-//! | Left or middle press | start a gesture, recording the item under it and ctrl / alt | [`PlaneOutcome::Pressed`] |
-//! | Press on the overview | center the camera on the point under it | [`PlaneOutcome::OverviewJump`] |
-//! | Drag | once the pointer is [`PlaneInputConfig::drag_threshold`] cells from the press, pan with it ([`PlaneState::drag_to`]) | [`PlaneOutcome::CameraMoved`] (before: [`PlaneOutcome::Redraw`]) |
-//! | Ctrl + drag | draw a box-select rectangle instead of panning | [`PlaneOutcome::BoxSelecting`] |
-//! | Drag of an overview press | keep jumping (clamped to the plane) | [`PlaneOutcome::OverviewJump`] |
-//! | Release of a press that did not move, on an item | ctrl: toggle, alt: range, the selected item: open, else select | [`PlaneOutcome::Click`] / [`PlaneOutcome::Activate`] |
-//! | Release of a press on empty plane | clear the selection | [`PlaneOutcome::EmptyClick`] |
-//! | Release of a ctrl + drag | the items the rectangle touches | [`PlaneOutcome::BoxSelect`] |
-//! | Release of a pan or an overview gesture | | [`PlaneOutcome::DragEnded`] |
-//! | Pointer move | track the item under the pointer, reporting only changes | [`PlaneOutcome::Hover`] (unchanged: [`PlaneOutcome::Handled`]) |
-//! | Right press | the item (if any) under it, for a context menu | [`PlaneOutcome::ContextAt`] |
-//!
-//! Events outside the viewport, with no gesture in progress, are [`PlaneOutcome::Ignored`] so
-//! the application can route them elsewhere; so is a right press outside it or on the overview.
-//!
-//! # Frames
-//!
-//! Camera changes that animate (wheel zooms and pans, the keyboard actions) report when the
-//! next frame is due in [`PlaneResponse::next_frame`], once per motion: while a frame is
-//! scheduled no new one is reported. Schedule a keyed runtime timer for it and call
-//! [`PlaneController::frame`] when it fires; it steps the camera and reports the next deadline,
-//! or `None` once the camera has arrived. After moving the camera yourself (revealing a newly
-//! selected item), call [`PlaneController::kick`].
-//!
-//! # Hit testing
-//!
-//! The item under a cell is [`PlaneState::item_at`] (at least a one-cell target), except that
-//! [`PlaneInputContext::expanded`] items are tested first: an item drawn larger than its world
-//! rectangle (bdag widens the hovered item to show its whole name) is hit wherever it is drawn.
-//! The drawing code records those rectangles while painting (layout write-back), and the
-//! application passes them back with the next event, so painting and input use one layout.
-//! Cells outside the viewport, and cells on the overview, hit no item.
-//!
-//! # Parity
-//!
-//! With the default [`PlaneInputConfig`] and no expanded items, the controller reproduces bdag's
-//! asset graph canvas (`graph_input.rs`) event for event: the `plane_interaction_parity`
-//! integration test replays sessions recorded from bdag's own code and compares every camera
-//! value bit for bit, every outcome, box-select set, hover change and frame request. Two
-//! deliberate differences, both improvements: expanded items are hit where they are drawn
-//! (bdag tests only the item's box), and a pointer outside the viewport (possible while a drag is
-//! captured) hovers nothing (bdag could hover an item drawn off screen).
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -197,7 +135,7 @@ impl<'a> PlaneInputContext<'a> {
     }
 }
 
-/// What an event meant. See the [module docs](self) for which event produces which.
+/// What an event meant. See [`PlaneController`] for which event produces which.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaneOutcome {
     /// Not for the plane: route the event elsewhere.
@@ -327,9 +265,70 @@ fn corners_rect(a: Point, b: Point) -> Rect {
 }
 
 /// Caller-owned interaction state of a plane: the gesture in progress, the hovered item and
-/// whether an animation frame is scheduled. See the [module docs](self).
+/// whether an animation frame is scheduled. Only the configuration is serialized; the rest is
+/// transient.
 ///
-/// Only the configuration is serialized; the rest is transient.
+/// The controller turns terminal mouse events into camera motion on a [`PlaneState`] and into
+/// [`PlaneOutcome`]s the application acts on (select, toggle, open, box-select, context menu).
+/// It never changes application state: selection, marks, details and menus stay with the
+/// caller, which reads the outcome and applies its own policy. Keys are not bound here either;
+/// the keyboard actions are methods ([`PlaneController::pan`], [`PlaneController::zoom_in`],
+/// [`PlaneController::fit`], [`PlaneController::focus`], [`PlaneController::frame_items`],
+/// [`PlaneController::move_selection`]) that an application calls from its own keymap.
+///
+/// # Gestures
+///
+/// The controller owns drag capture (the [`InteractionRouter`](bmux_tui::interaction) does
+/// not capture drags): once a press starts a gesture, drags and the release are handled even
+/// when the pointer leaves the viewport.
+///
+/// | Event | Effect | Outcome |
+/// | --- | --- | --- |
+/// | Wheel up / down | zoom by [`PlaneInputConfig::wheel_zoom`] around the pointer cell's center | [`PlaneOutcome::CameraMoved`] |
+/// | Shift + wheel up / down | pan [`PlaneInputConfig::wheel_pan`] cells left / right | [`PlaneOutcome::CameraMoved`] |
+/// | Wheel left / right | pan [`PlaneInputConfig::horizontal_wheel_pan`] cells left / right | [`PlaneOutcome::CameraMoved`] |
+/// | Left or middle press | start a gesture, recording the item under it and ctrl / alt | [`PlaneOutcome::Pressed`] |
+/// | Press on the overview | center the camera on the point under it | [`PlaneOutcome::OverviewJump`] |
+/// | Drag | once the pointer is [`PlaneInputConfig::drag_threshold`] cells from the press, pan with it ([`PlaneState::drag_to`]) | [`PlaneOutcome::CameraMoved`] (before: [`PlaneOutcome::Redraw`]) |
+/// | Ctrl + drag | draw a box-select rectangle instead of panning | [`PlaneOutcome::BoxSelecting`] |
+/// | Drag of an overview press | keep jumping (clamped to the plane) | [`PlaneOutcome::OverviewJump`] |
+/// | Release of a press that did not move, on an item | ctrl: toggle, alt: range, the selected item: open, else select | [`PlaneOutcome::Click`] / [`PlaneOutcome::Activate`] |
+/// | Release of a press on empty plane | clear the selection | [`PlaneOutcome::EmptyClick`] |
+/// | Release of a ctrl + drag | the items the rectangle touches | [`PlaneOutcome::BoxSelect`] |
+/// | Release of a pan or an overview gesture | | [`PlaneOutcome::DragEnded`] |
+/// | Pointer move | track the item under the pointer, reporting only changes | [`PlaneOutcome::Hover`] (unchanged: [`PlaneOutcome::Handled`]) |
+/// | Right press | the item (if any) under it, for a context menu | [`PlaneOutcome::ContextAt`] |
+///
+/// Events outside the viewport, with no gesture in progress, are [`PlaneOutcome::Ignored`] so
+/// the application can route them elsewhere; so is a right press outside it or on the overview.
+///
+/// # Frames
+///
+/// Camera changes that animate (wheel zooms and pans, the keyboard actions) report when the
+/// next frame is due in [`PlaneResponse::next_frame`], once per motion: while a frame is
+/// scheduled no new one is reported. Schedule a keyed runtime timer for it and call
+/// [`PlaneController::frame`] when it fires; it steps the camera and reports the next deadline,
+/// or `None` once the camera has arrived. After moving the camera yourself (revealing a newly
+/// selected item), call [`PlaneController::kick`].
+///
+/// # Hit testing
+///
+/// The item under a cell is [`PlaneState::item_at`] (at least a one-cell target), except that
+/// [`PlaneInputContext::expanded`] items are tested first: an item drawn larger than its world
+/// rectangle (bdag widens the hovered item to show its whole name) is hit wherever it is drawn.
+/// The drawing code records those rectangles while painting (layout write-back), and the
+/// application passes them back with the next event, so painting and input use one layout.
+/// Cells outside the viewport, and cells on the overview, hit no item.
+///
+/// # Parity
+///
+/// With the default [`PlaneInputConfig`] and no expanded items, the controller reproduces bdag's
+/// asset graph canvas (`graph_input.rs`) event for event: the `plane_interaction_parity`
+/// integration test replays sessions recorded from bdag's own code and compares every camera
+/// value bit for bit, every outcome, box-select set, hover change and frame request. Two
+/// deliberate differences, both improvements: expanded items are hit where they are drawn
+/// (bdag tests only the item's box), and a pointer outside the viewport (possible while a drag is
+/// captured) hovers nothing (bdag could hover an item drawn off screen).
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlaneController {
