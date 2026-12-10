@@ -431,6 +431,9 @@ impl<'buffer> Frame<'buffer> {
 
     /// Record everything painting this frame produces into a picture.
     pub(crate) fn start_recording(&mut self, recorder: crate::picture::Recorder) {
+        // Writes are noted to the recorder only when the frame does not paint over committed
+        // cells (see `note_written`); a picture's scratch frame never does.
+        debug_assert!(self.over.is_none(), "a recording frame paints over nothing");
         self.recorder = Some(Box::new(recorder));
     }
 
@@ -526,11 +529,12 @@ impl<'buffer> Frame<'buffer> {
     }
 
     fn note_written(&mut self, area: Rect) {
-        if let Some(recorder) = self.recorder.as_deref_mut() {
-            recorder.noted(area);
-        }
         if let Some(over) = self.over.as_mut() {
             over.mark(area);
+        } else if let Some(recorder) = self.recorder.as_deref_mut() {
+            // A picture's scratch frame never paints over committed cells. Checked only when
+            // nothing is, so a frame painted over the last one pays nothing for recording.
+            recorder.noted(area);
         }
         self.note_moved(area);
         if let Some(painted) = self.painted.as_mut() {
