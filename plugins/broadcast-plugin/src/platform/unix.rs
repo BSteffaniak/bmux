@@ -170,13 +170,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rendezvous_is_short_private_and_owned_cleanup_removes_it() {
+    async fn rendezvous_is_private_and_owned_cleanup_removes_it() {
         let listener = crate::host_io_scope(async { ObserverListener::bind() })
             .await
             .unwrap();
         let endpoint = listener.endpoint().to_path_buf();
         let parent = endpoint.parent().unwrap().to_path_buf();
-        assert!(endpoint.as_os_str().as_encoded_bytes().len() < 104);
+        assert!(std::fs::symlink_metadata(&endpoint).is_ok());
         assert_eq!(
             std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
             0o700

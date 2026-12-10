@@ -376,9 +376,24 @@ mod tests {
     struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new() -> Self {
+        /// The longest test root these tests can work under: they build paths on both
+        /// sides of the address limit, and alias roots inside the scratch directory.
+        const MAX_ROOT: usize = 48;
+
+        /// A scratch directory, or `None` (the test is skipped) when the test root is
+        /// too long for these tests. Long roots are covered by the transport's tests.
+        fn new() -> Option<Self> {
             static NEXT: AtomicU64 = AtomicU64::new(0);
-            let path = bmux_test_tmp::root().join(format!(
+            let root = bmux_test_tmp::root();
+            if root.as_os_str().len() > Self::MAX_ROOT {
+                eprintln!(
+                    "skipped: test root {} is longer than {} bytes",
+                    root.display(),
+                    Self::MAX_ROOT
+                );
+                return None;
+            }
+            let path = root.join(format!(
                 "bsp-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
@@ -386,7 +401,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir(&path).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-            Self(path)
+            Some(Self(path))
         }
 
         /// A directory below this one whose path is exactly `length` bytes.
@@ -432,7 +447,9 @@ mod tests {
 
     #[test]
     fn fitting_paths_are_returned_unchanged_up_to_the_boundary() {
-        let scratch = Scratch::new();
+        let Some(scratch) = Scratch::new() else {
+            return;
+        };
         for length in [SUN_PATH_CAPACITY - 2, SUN_PATH_CAPACITY - 1] {
             let path = socket_of_length(&scratch, length);
             assert!(fits(&path));
@@ -446,7 +463,9 @@ mod tests {
 
     #[test]
     fn paths_at_and_over_the_boundary_are_aliased_and_work() {
-        let scratch = Scratch::new();
+        let Some(scratch) = Scratch::new() else {
+            return;
+        };
         for length in [SUN_PATH_CAPACITY, SUN_PATH_CAPACITY + 1, 400] {
             let path = socket_of_length(&scratch, length);
             assert!(!fits(&path));
@@ -469,7 +488,9 @@ mod tests {
 
     #[test]
     fn aliases_are_deterministic_and_shared_per_directory() {
-        let scratch = Scratch::new();
+        let Some(scratch) = Scratch::new() else {
+            return;
+        };
         let directory = scratch.directory_of_length(SUN_PATH_CAPACITY + 20);
         let first = address(&directory.join("a.sock")).unwrap();
         assert_eq!(first, address(&directory.join("a.sock")).unwrap());
@@ -489,7 +510,9 @@ mod tests {
 
     #[test]
     fn alias_root_is_private_and_links_are_repaired() {
-        let scratch = Scratch::new();
+        let Some(scratch) = Scratch::new() else {
+            return;
+        };
         let roots = [scratch.0.join("root")];
         let directory = scratch.directory_of_length(SUN_PATH_CAPACITY + 10);
         let path = directory.join("s.sock");
@@ -508,7 +531,9 @@ mod tests {
 
     #[test]
     fn unsafe_roots_are_refused_and_the_next_root_is_used() {
-        let scratch = Scratch::new();
+        let Some(scratch) = Scratch::new() else {
+            return;
+        };
         let directory = scratch.directory_of_length(SUN_PATH_CAPACITY + 10);
         let path = directory.join("s.sock");
         let good = scratch.0.join("good");
@@ -558,7 +583,9 @@ mod tests {
 
     #[test]
     fn roots_too_long_for_an_alias_are_skipped() {
-        let scratch = Scratch::new();
+        let Some(scratch) = Scratch::new() else {
+            return;
+        };
         let path = scratch
             .directory_of_length(SUN_PATH_CAPACITY + 10)
             .join("s.sock");
@@ -573,7 +600,9 @@ mod tests {
 
     #[test]
     fn dangling_links_are_swept_when_a_link_is_created() {
-        let scratch = Scratch::new();
+        let Some(scratch) = Scratch::new() else {
+            return;
+        };
         let roots = [scratch.0.join("root")];
         let gone = scratch.directory_of_length(SUN_PATH_CAPACITY + 10);
         let stale = unix::alias(&gone.join("s.sock"), &roots).unwrap();
@@ -595,7 +624,9 @@ mod tests {
 
     #[test]
     fn relative_paths_are_aliased_by_their_absolute_directory() {
-        let scratch = Scratch::new();
+        let Some(scratch) = Scratch::new() else {
+            return;
+        };
         let directory = scratch.directory_of_length(SUN_PATH_CAPACITY + 10);
         let absolute = directory.join("s.sock");
         let cwd = std::env::current_dir().unwrap();
