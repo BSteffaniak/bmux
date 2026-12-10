@@ -434,6 +434,7 @@ pub fn attach_pane_output_batch(
         caller_client_id(ctx),
         &req.pane_ids,
         req.max_bytes as usize,
+        bmux_pane_runtime_state::OutputReader::Request,
     );
     let chunks = chunks.map_err(|_| AttachStateError::NotAttached)?;
     Ok(AttachPaneOutputBatch {
@@ -697,6 +698,7 @@ pub fn attach_pane_frames(
             caller_client_id(ctx),
             &req.pane_ids,
             req.max_history_lines as usize,
+            bmux_pane_runtime_state::OutputReader::Request,
         )
         .map_err(attach_runtime_error)?;
     Ok(frames_record(frames, frames_still_pending))

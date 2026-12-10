@@ -174,6 +174,18 @@ pub struct AttachGridWindowState {
     pub windows: Vec<AttachPaneGridWindow>,
 }
 
+/// How a client takes a pane's output. Each way is told of new output once until it takes it:
+/// clients reading on request by an `OutputAvailable` event, clients it is pushed to by a wake.
+/// A push taking output does not re-arm the event, so a pane flooding output to pushed clients
+/// does not also flood every client with events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputReader {
+    /// A client's own request (a read, a snapshot).
+    Request,
+    /// A push to a subscribed client.
+    Push,
+}
+
 /// A frame bringing a client's replica of one pane's grid level with it.
 #[derive(Debug, Clone)]
 pub struct AttachPaneFrame {
@@ -656,13 +668,15 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
     /// the `AttachPaneOutputBatch` IPC path so the client can know
     /// whether to keep draining before rendering.
     ///
-    /// Returns `(chunks, output_still_pending)`.
+    /// Returns `(chunks, output_still_pending)`. `reader` is how the output is taken (see
+    /// [`OutputReader`]).
     fn attach_pane_output_batch_with_dirty_check(
         &self,
         session_id: SessionId,
         client_id: ClientId,
         pane_ids: &[Uuid],
         max_bytes: usize,
+        reader: OutputReader,
     ) -> (Result<Vec<AttachPaneChunk>, SessionRuntimeError>, bool);
 
     fn attach_grid_snapshot_state(
@@ -725,12 +739,14 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
     /// pane whose grid changed since that client's last frame of it (a reset frame for a pane it
     /// has none of yet), at most `max_history_lines` history lines in a reset frame. Returns the
     /// frames and whether more remain for the next call (a response budget was reached).
+    /// `reader` is how the frames are taken (see [`OutputReader`]).
     fn attach_pane_frames(
         &self,
         session_id: SessionId,
         client_id: ClientId,
         pane_ids: &[Uuid],
         max_history_lines: usize,
+        reader: OutputReader,
     ) -> Result<(Vec<AttachPaneFrame>, bool), SessionRuntimeError>;
 
     /// Start `client_id`'s replicas of `pane_ids` over: each next frame is a reset frame.
@@ -1238,6 +1254,7 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
         _client_id: ClientId,
         _pane_ids: &[Uuid],
         _max_bytes: usize,
+        _reader: OutputReader,
     ) -> (Result<Vec<AttachPaneChunk>, SessionRuntimeError>, bool) {
         (Ok(Vec::new()), false)
     }
@@ -1282,6 +1299,7 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
         _client_id: ClientId,
         _pane_ids: &[Uuid],
         _max_history_lines: usize,
+        _reader: OutputReader,
     ) -> Result<(Vec<AttachPaneFrame>, bool), SessionRuntimeError> {
         Err(SessionRuntimeError::NotFound)
     }

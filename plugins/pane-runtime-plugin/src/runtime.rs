@@ -46,8 +46,8 @@ use bmux_pane_runtime_plugin_api::{
 use bmux_pane_runtime_state::{
     AttachViewport, FloatingPaneLayer, FloatingPaneRuntimeSummary, FloatingPaneScope,
     FloatingSurfaceRuntime, LayoutRect, PaneCommandSource, PaneLaunchSpec, PaneLayoutNode,
-    PaneResizeDirection, PaneResurrectionSnapshot, PaneRuntimeMeta, RestoreRuntimeRequest,
-    SessionRuntimeError,
+    OutputReader, PaneResizeDirection, PaneResurrectionSnapshot, PaneRuntimeMeta,
+    RestoreRuntimeRequest, SessionRuntimeError,
 };
 use bmux_plugin_sdk::rt::JoinHandle;
 use bmux_pty::{PtySize, SpawnCommand};
@@ -1431,25 +1431,84 @@ fn note_replay_markers_read(bytes: &[u8]) -> Vec<(u64, u128)> {
     markers
 }
 
+/// Output of a pane its clients have not taken, kept apart for the two ways they take it
+/// ([`OutputReader`]): clients reading on request are told by a broadcast `OutputAvailable`
+/// event, clients it is pushed to by a wake of their subscription. Each is told once, on the first
+/// output since that way last took it, which coalesces thousands of per-chunk writes into one
+/// notice per read. A push does not re-arm the broadcast event, so a pane flooding output to
+/// pushed clients (which ignore the event) does not also send every client an event per push.
+#[derive(Debug, Default)]
+pub(crate) struct OutputPending {
+    request: AtomicBool,
+    push: AtomicBool,
+}
+
+impl OutputPending {
+    const fn flag(&self, reader: OutputReader) -> &AtomicBool {
+        match reader {
+            OutputReader::Request => &self.request,
+            OutputReader::Push => &self.push,
+        }
+    }
+
+    /// New output: tell each way that has not been told since it last took output.
+    fn arrived(&self, host: &PaneRuntimeHost, session_id: Uuid, pane_id: Uuid) {
+        if self
+            .request
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            host.publish_pane_event(PaneEvent::OutputAvailable {
+                session_id,
+                pane_id,
+            });
+        }
+        if self
+            .push
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            crate::handlers::output_push::pane_output_available(host, session_id, pane_id);
+        }
+    }
+
+    /// Output every client must be told of even if some was already pending (a notice, a final
+    /// frame flushed).
+    fn announce(&self, host: &PaneRuntimeHost, session_id: Uuid, pane_id: Uuid) {
+        self.request.store(true, Ordering::SeqCst);
+        self.push.store(true, Ordering::SeqCst);
+        host.publish_pane_event(PaneEvent::OutputAvailable {
+            session_id,
+            pane_id,
+        });
+        crate::handlers::output_push::pane_output_available(host, session_id, pane_id);
+    }
+
+    /// `reader` takes the output: output after this tells it again.
+    fn taken(&self, reader: OutputReader) {
+        self.flag(reader).store(false, Ordering::SeqCst);
+    }
+
+    /// Whether output arrived that `reader` has not taken.
+    fn pending(&self, reader: OutputReader) -> bool {
+        self.flag(reader).load(Ordering::SeqCst)
+    }
+}
+
 fn push_pane_runtime_notice(
     host: &PaneRuntimeHost,
     session_id: SessionId,
     pane_id: Uuid,
     output_buffer: &Arc<switchy_thread::sync::Mutex<OutputFanoutBuffer>>,
     terminal_grid: &Arc<switchy_thread::sync::Mutex<TerminalGridStream>>,
-    output_dirty: &Arc<AtomicBool>,
+    output_dirty: &Arc<OutputPending>,
     message: impl AsRef<str>,
 ) {
     let bytes = message.as_ref().as_bytes();
     if process_pane_output(terminal_grid, output_buffer, bytes).is_err() {
         return;
     }
-    output_dirty.store(true, Ordering::SeqCst);
-    host.publish_pane_event(PaneEvent::OutputAvailable {
-        session_id: session_id.0,
-        pane_id,
-    });
-    crate::handlers::output_push::pane_output_available(host, session_id.0, pane_id);
+    output_dirty.announce(host, session_id.0, pane_id);
 }
 
 struct PaneFailureTargets<'a> {
@@ -1459,7 +1518,7 @@ struct PaneFailureTargets<'a> {
     exited: &'a Arc<AtomicBool>,
     output_buffer: &'a Arc<switchy_thread::sync::Mutex<OutputFanoutBuffer>>,
     terminal_grid: &'a Arc<switchy_thread::sync::Mutex<TerminalGridStream>>,
-    output_dirty: &'a Arc<AtomicBool>,
+    output_dirty: &'a Arc<OutputPending>,
     pane_exit_tx: &'a mpsc::UnboundedSender<PaneExitEvent>,
 }
 
@@ -2475,10 +2534,8 @@ struct PaneRuntimeHandle {
     frame_replicas: Arc<switchy_thread::sync::Mutex<BTreeMap<ClientId, PaneFrameReplica>>>,
     exited: Arc<AtomicBool>,
     last_requested_size: Arc<switchy_thread::sync::Mutex<(u16, u16)>>,
-    /// Set to `true` by the PTY reader when new output arrives. The broadcast
-    /// event is only emitted on the `false→true` transition, coalescing
-    /// thousands of per-chunk writes into ~1 event per fetch cycle.
-    output_dirty: Arc<AtomicBool>,
+    /// Output its clients have not taken, marked by the PTY reader (see [`OutputPending`]).
+    output_dirty: Arc<OutputPending>,
     mouse_protocol_state: Arc<switchy_thread::sync::Mutex<AttachMouseProtocolState>>,
     input_mode_state: Arc<switchy_thread::sync::Mutex<AttachInputModeState>>,
     padding_override: Option<PanePaddingSpec>,
@@ -4941,21 +4998,8 @@ impl PaneRuntimeHandle {
 
     /// Tell clients the pane's grid changed, as new output does: once until they read it.
     fn notify_grid_changed(&self) {
-        if self
-            .output_dirty
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-        {
-            self.host.publish_pane_event(PaneEvent::OutputAvailable {
-                session_id: self.session_id.0,
-                pane_id: self.meta.id,
-            });
-            crate::handlers::output_push::pane_output_available(
-                &self.host,
-                self.session_id.0,
-                self.meta.id,
-            );
-        }
+        self.output_dirty
+            .arrived(&self.host, self.session_id.0, self.meta.id);
     }
 
     #[cfg(feature = "image-registry")]
@@ -5249,7 +5293,7 @@ struct PaneAttachDataRef {
     terminal_grid: Arc<switchy_thread::sync::Mutex<TerminalGridStream>>,
     /// Each attached client's replica of the grid: what it was last sent frames from.
     frame_replicas: Arc<switchy_thread::sync::Mutex<BTreeMap<ClientId, PaneFrameReplica>>>,
-    output_dirty: Arc<AtomicBool>,
+    output_dirty: Arc<OutputPending>,
     mouse_protocol_state: Arc<switchy_thread::sync::Mutex<AttachMouseProtocolState>>,
     input_mode_state: Arc<switchy_thread::sync::Mutex<AttachInputModeState>>,
     #[cfg(feature = "image-registry")]
@@ -5398,7 +5442,7 @@ fn attach_pane_recent_chunk(
         let sync_update_active = output.sync_update_open_at(read.stream_end);
         (read, sync_update_active)
     };
-    pane.output_dirty.store(false, Ordering::SeqCst);
+    pane.output_dirty.taken(OutputReader::Request);
     Ok(AttachPaneChunk {
         pane_id: pane.pane_id,
         data: read.bytes,
@@ -8150,7 +8194,7 @@ impl SessionRuntimeManager {
         let exited = Arc::new(AtomicBool::new(false));
         let exited_for_task = Arc::clone(&exited);
 
-        let output_dirty = Arc::new(AtomicBool::new(false));
+        let output_dirty = Arc::new(OutputPending::default());
         let output_dirty_for_reader = Arc::clone(&output_dirty);
         let last_requested_size_for_reader = Arc::clone(&last_requested_size);
         let last_requested_size_for_input = Arc::clone(&last_requested_size);
@@ -9232,27 +9276,9 @@ impl SessionRuntimeManager {
                                 // Output (a program drawing, a prompt) is when a
                                 // foreground job starts or ends: look again.
                                 foreground_for_reader.request();
-                                // Notify streaming clients that new output is available.
-                                // Only emit when transitioning false→true to coalesce
-                                // thousands of per-chunk writes into ~1 event per fetch cycle.
-                                if output_dirty_for_reader
-                                    .compare_exchange(
-                                        false,
-                                        true,
-                                        Ordering::SeqCst,
-                                        Ordering::SeqCst,
-                                    )
-                                    .is_ok()
-                                {
-                                    host.publish_pane_event(PaneEvent::OutputAvailable {
-                                        session_id: session_id.0,
-                                        pane_id,
-                                    });
-                                    crate::handlers::output_push::pane_output_available(&host,
-                                        session_id.0,
-                                        pane_id,
-                                    );
-                                }
+                                // Tell clients new output is available, once until they
+                                // take it, coalescing thousands of per-chunk writes.
+                                output_dirty_for_reader.arrived(&host, session_id.0, pane_id);
                                 for signal in reader_state.signals.drain(..) {
                                     if let PaneSignal::ClipboardWrite { selection, text } = signal {
                                         // Only for the clients viewing the pane, in their frames.
@@ -9305,16 +9331,7 @@ impl SessionRuntimeManager {
                         .is_ok_and(|mut grid| grid.grid_mut().reset_synchronized_update());
                     sync_open_tx_for_reader.send_replace(None);
                     if flushed_on_exit {
-                        output_dirty_for_reader.store(true, Ordering::SeqCst);
-                        host.publish_pane_event(PaneEvent::OutputAvailable {
-                            session_id: session_id.0,
-                            pane_id,
-                        });
-                        crate::handlers::output_push::pane_output_available(
-                            &host,
-                            session_id.0,
-                            pane_id,
-                        );
+                        output_dirty_for_reader.announce(&host, session_id.0, pane_id);
                     }
                     if !execution_for_reader.output_drained.load(Ordering::SeqCst) {
                         execution_for_reader.fail_capture("PTY reader stopped before EOF");
@@ -9433,16 +9450,7 @@ impl SessionRuntimeManager {
                                 });
                             sync_open_tx.send_replace(None);
                             if flushed {
-                                output_dirty_for_sync_timeout.store(true, Ordering::SeqCst);
-                                host.publish_pane_event(PaneEvent::OutputAvailable {
-                                    session_id: session_id.0,
-                                    pane_id,
-                                });
-                                crate::handlers::output_push::pane_output_available(
-                                    &host,
-                                    session_id.0,
-                                    pane_id,
-                                );
+                                output_dirty_for_sync_timeout.announce(&host, session_id.0, pane_id);
                             }
                         }
                     }
@@ -10943,7 +10951,7 @@ impl SessionRuntimeManager {
             drop(output);
 
             budget_remaining = budget_remaining.saturating_sub(read.bytes.len());
-            pane.output_dirty.store(false, Ordering::SeqCst);
+            pane.output_dirty.taken(OutputReader::Request);
             let sync_update_active = sync_at_read_end;
             chunks.push(AttachPaneChunk {
                 pane_id,
@@ -11103,7 +11111,7 @@ impl SessionRuntimeManager {
             drop(output);
 
             budget_remaining = budget_remaining.saturating_sub(read.bytes.len());
-            pane.output_dirty.store(false, Ordering::SeqCst);
+            pane.output_dirty.taken(OutputReader::Request);
             let sync_update_active = sync_at_read_end;
             chunks.push(AttachPaneChunk {
                 pane_id: *pane_id,
@@ -12011,10 +12019,11 @@ fn frames_for_panes(
     panes: &[PaneAttachDataRef],
     client_id: ClientId,
     max_history_lines: usize,
+    reader: OutputReader,
 ) -> Result<(Vec<bmux_pane_runtime_state::AttachPaneFrame>, bool), SessionRuntimeError> {
-    // As an output read does: output after this wakes the client again.
+    // As an output read does: output after this tells (or wakes) the client again.
     for pane in panes {
-        pane.output_dirty.store(false, Ordering::SeqCst);
+        pane.output_dirty.taken(reader);
     }
     let mut frames = Vec::new();
     let mut remaining = RESPONSE_OUTPUT_BUDGET;
@@ -12081,10 +12090,7 @@ fn frames_for_panes(
         });
     }
     // Output that arrived while these frames were built is sent next.
-    let still_pending = still_pending
-        || panes
-            .iter()
-            .any(|pane| pane.output_dirty.load(Ordering::SeqCst));
+    let still_pending = still_pending || panes.iter().any(|pane| pane.output_dirty.pending(reader));
     Ok((frames, still_pending))
 }
 
@@ -12794,6 +12800,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         client_id: ClientId,
         pane_ids: &[Uuid],
         max_bytes: usize,
+        reader: OutputReader,
     ) -> (Result<Vec<AttachPaneChunk>, SessionRuntimeError>, bool) {
         let panes = match self
             .with_lock_read_named("attach_pane_output_batch.resolve", |m| {
@@ -12805,7 +12812,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             Err(err) => return (Err(err), false),
         };
         for pane in &panes {
-            pane.output_dirty.store(false, Ordering::SeqCst);
+            pane.output_dirty.taken(reader);
         }
         let num_panes = pane_ids.len().max(1);
         let per_pane_budget = (RESPONSE_OUTPUT_BUDGET / num_panes).min(max_bytes);
@@ -12825,10 +12832,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 Err(err) => return (Err(err), false),
             }
         }
-        let still_pending = remainder
-            || panes
-                .iter()
-                .any(|pane| pane.output_dirty.load(Ordering::SeqCst));
+        let still_pending = remainder || panes.iter().any(|pane| pane.output_dirty.pending(reader));
         (Ok(chunks), still_pending)
     }
 
@@ -13604,13 +13608,14 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         client_id: ClientId,
         pane_ids: &[Uuid],
         max_history_lines: usize,
+        reader: OutputReader,
     ) -> Result<(Vec<bmux_pane_runtime_state::AttachPaneFrame>, bool), SessionRuntimeError> {
         let panes = self
             .with_lock_read_named("attach_pane_frames.resolve", |m| {
                 m.attach_pane_data_refs_for_scene_panes(session_id, client_id, pane_ids)
             })
             .unwrap_or(Err(SessionRuntimeError::Closed))?;
-        frames_for_panes(&panes, client_id, max_history_lines)
+        frames_for_panes(&panes, client_id, max_history_lines, reader)
     }
 
     fn observe_pane_frames(
@@ -13624,7 +13629,8 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 m.pane_data_refs_for_targets(targets)
             })
             .ok_or(SessionRuntimeError::Closed)?;
-        frames_for_panes(&panes, client_id, max_history_lines)
+        // An observer's frames are only ever pushed.
+        frames_for_panes(&panes, client_id, max_history_lines, OutputReader::Push)
     }
 
     fn reset_observed_pane_frames(
@@ -13696,7 +13702,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             })
             .flatten()
         {
-            pane.output_dirty.store(false, Ordering::SeqCst);
+            pane.output_dirty.taken(OutputReader::Request);
         }
     }
 
@@ -13741,7 +13747,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 .map(|pane| Arc::clone(&pane.output_dirty))
         })
         .flatten()
-        .is_some_and(|dirty| dirty.load(Ordering::SeqCst))
+        .is_some_and(|dirty| dirty.pending(OutputReader::Request))
     }
 
     fn session_has_stored_viewport(&self, session_id: SessionId) -> bool {
@@ -13910,7 +13916,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 m.attach_pane_data_ref_for_push(session_id, pane_id, client_id)
             })
             .flatten()?;
-        pane.output_dirty.store(false, Ordering::SeqCst);
+        pane.output_dirty.taken(OutputReader::Push);
         let mut output = pane.output_buffer.lock().ok()?;
         let retained_start = output.start_offset;
         let source_end = output.end_offset();
@@ -19008,7 +19014,7 @@ exit 7"#
             frame_replicas: Arc::new(switchy_thread::sync::Mutex::new(BTreeMap::new())),
             exited: Arc::new(AtomicBool::new(false)),
             last_requested_size: Arc::new(switchy_thread::sync::Mutex::new((1, 1))),
-            output_dirty: Arc::new(AtomicBool::new(false)),
+            output_dirty: Arc::new(OutputPending::default()),
             mouse_protocol_state: Arc::new(switchy_thread::sync::Mutex::new(
                 AttachMouseProtocolState::default(),
             )),
@@ -20462,7 +20468,7 @@ exit 7"#
         let replicas = Arc::clone(&pane.frame_replicas);
         let adapter = adapter_for_manager(manager_with_runtime(session_id, runtime));
         let frames = || {
-            Api::attach_pane_frames(&adapter, session_id, client_id, &[pane_id], 0)
+            Api::attach_pane_frames(&adapter, session_id, client_id, &[pane_id], 0, OutputReader::Request)
                 .expect("attached client gets frames")
                 .0
         };
@@ -20663,7 +20669,7 @@ exit 7"#
         };
         let frames = |adapter: &ServerSessionRuntimeAdapter| {
             let (frames, pending) =
-                Api::attach_pane_frames(adapter, session_id, client_id, &[pane_id], usize::MAX)
+                Api::attach_pane_frames(adapter, session_id, client_id, &[pane_id], usize::MAX, OutputReader::Request)
                     .expect("attached client gets frames");
             assert!(!pending);
             frames
@@ -20694,7 +20700,7 @@ exit 7"#
 
         let other = ClientId(crate::ids::new_uuid());
         assert_eq!(
-            Api::attach_pane_frames(&adapter, session_id, other, &[pane_id], usize::MAX).err(),
+            Api::attach_pane_frames(&adapter, session_id, other, &[pane_id], usize::MAX, OutputReader::Request).err(),
             Some(SessionRuntimeError::NotAttached)
         );
     }
@@ -20720,7 +20726,7 @@ exit 7"#
         let mut cursor = bmux_terminal_grid::ReplicaCursor::default();
         let pull = |adapter: &ServerSessionRuntimeAdapter| {
             let (frames, pending) =
-                Api::attach_pane_frames(adapter, session_id, client_id, &[pane_id], 0)
+                Api::attach_pane_frames(adapter, session_id, client_id, &[pane_id], 0, OutputReader::Request)
                     .expect("attached client gets frames");
             assert!(!pending);
             frames
@@ -23867,6 +23873,27 @@ exit 7"#
     }
 
     #[test]
+    fn pushes_taking_output_do_not_rearm_the_output_event() {
+        let host = PaneRuntimeHost::detached();
+        let (session_id, pane_id) = (crate::ids::new_uuid(), crate::ids::new_uuid());
+        let pending = OutputPending::default();
+        pending.arrived(&host, session_id, pane_id);
+        assert!(pending.pending(OutputReader::Request));
+        assert!(pending.pending(OutputReader::Push));
+        // A push takes it: pushed clients are woken by the next output, but readers were told
+        // already and stay told until they read.
+        pending.taken(OutputReader::Push);
+        assert!(pending.pending(OutputReader::Request));
+        assert!(!pending.pending(OutputReader::Push));
+        pending.arrived(&host, session_id, pane_id);
+        assert!(pending.pending(OutputReader::Push));
+        // A read takes it for readers only.
+        pending.taken(OutputReader::Request);
+        assert!(!pending.pending(OutputReader::Request));
+        assert!(pending.pending(OutputReader::Push));
+    }
+
+    #[test]
     fn runtime_notice_updates_grid_and_fanout() {
         let pane_id = crate::ids::new_uuid();
         let session_id = SessionId(crate::ids::new_uuid());
@@ -23876,7 +23903,7 @@ exit 7"#
         let grid = Arc::new(switchy_thread::sync::Mutex::new(
             TerminalGridStream::new(80, 24, GridLimits::default()).unwrap(),
         ));
-        let dirty = Arc::new(AtomicBool::new(false));
+        let dirty = Arc::new(OutputPending::default());
 
         push_pane_runtime_notice(
             &PaneRuntimeHost::detached(),
@@ -23888,7 +23915,8 @@ exit 7"#
             "pane failed visibly",
         );
 
-        assert!(dirty.load(Ordering::SeqCst));
+        assert!(dirty.pending(OutputReader::Request));
+        assert!(dirty.pending(OutputReader::Push));
         assert!(
             output
                 .lock()

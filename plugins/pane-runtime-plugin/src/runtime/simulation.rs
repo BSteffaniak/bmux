@@ -12,6 +12,7 @@
 //! or crashed while it starts.
 
 use bmux_attach_layout_protocol::{PaneSelector, PaneSplitDirection};
+use bmux_pane_runtime_state::OutputReader;
 use bmux_session_models::{ClientId, SessionId};
 use switchy_async::sync::mpsc;
 use switchy_thread::sync::{
@@ -579,7 +580,8 @@ impl Panes {
             cursor: bmux_terminal_grid::ReplicaCursor::default(),
         });
         loop {
-            let (frames, pending) = super::frames_for_panes(&refs, client_id, usize::MAX)
+            let (frames, pending) =
+                super::frames_for_panes(&refs, client_id, usize::MAX, OutputReader::Push)
                 .map_err(|error| format!("taking frames failed: {error:?}"))?;
             for frame in frames {
                 replica

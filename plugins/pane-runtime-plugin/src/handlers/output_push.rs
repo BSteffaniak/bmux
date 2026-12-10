@@ -283,6 +283,7 @@ fn pull(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> Option<Vec<u8>>
         ClientId(client),
         &pane_ids,
         max_bytes,
+        bmux_pane_runtime_state::OutputReader::Push,
     );
     let Ok(chunks) = chunks else {
         // Detached from the session: stop pushing.
@@ -338,6 +339,7 @@ fn pull_frames(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> Option<V
             ClientId(client),
             &pane_ids,
             max_history_lines,
+            bmux_pane_runtime_state::OutputReader::Push,
         )
     };
     let Ok((frames, still_pending)) = built else {
