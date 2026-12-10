@@ -103,6 +103,7 @@ members = [
     "packages/snapshot-protocol",
     "packages/snapshot-runtime",
     "packages/sandbox-harness",
+    "packages/socket-path",
     "packages/scene-protocol",
     "packages/scene-protocol-render",
     "packages/simvar-tui",
@@ -383,6 +384,7 @@ bmux_simvar_tui = { version = "0.0.1-alpha.4", default-features = false, path = 
 bmux_slots = { version = "0.0.1-alpha.4", default-features = false, path = "packages/slots" }
 bmux_snapshot_protocol = { version = "0.0.1-alpha.4", default-features = false, path = "packages/snapshot-protocol" }
 bmux_snapshot_runtime = { version = "0.0.1-alpha.4", default-features = false, path = "packages/snapshot-runtime" }
+bmux_socket_path = { version = "0.0.1-alpha.4", default-features = false, path = "packages/socket-path" }
 bmux_syntax_render = { version = "0.0.1-alpha.4", default-features = false, path = "packages/syntax-render" }
 bmux_terminal = { version = "0.0.1-alpha.4", default-features = false, path = "packages/terminal" }
 bmux_terminal_grid = { version = "0.0.1-alpha.4", default-features = false, path = "packages/terminal-grid" }

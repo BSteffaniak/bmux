@@ -6937,6 +6937,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_socket_path"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_test_tmp",
+ "libc",
+ "switchy_digest",
+]
+
+[[package]]
 name = "bmux_syntax_render"
 version = "0.0.1-alpha.4"
 dependencies = [
