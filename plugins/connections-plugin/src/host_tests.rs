@@ -623,11 +623,30 @@ async fn two_processes_of_one_device_connect_at_once_as_that_device() {
             live.iter()
                 .all(|summary| summary.device_key == device_key.public().to_string())
         );
+        // The connections each process holds (cached, so these are the ones above).
+        let connections = [
+            first
+                .connection(&route(&fixture), HANG_GUARD)
+                .await
+                .unwrap(),
+            second
+                .connection(&route(&fixture), HANG_GUARD)
+                .await
+                .unwrap(),
+        ];
         // Revoking the device ends both.
         fixture.host.revoke("laptop", &fixture.grants).unwrap();
         tokio::time::timeout(HANG_GUARD, second_binding.revoked())
             .await
             .unwrap();
+        // Ended on the host is not yet ended here: until the host's close arrives, a
+        // process still holds its connection and opens a stream on it locally.
+        for connection in &connections {
+            tokio::time::timeout(HANG_GUARD, connection.closed())
+                .await
+                .expect("the host's close reaches the device");
+            assert!(refusal(connection).unwrap().contains("revoked"));
+        }
         for manager in [&first, &second] {
             let error = crate::transport::open_stream(manager, &route(&fixture), HANG_GUARD)
                 .await
