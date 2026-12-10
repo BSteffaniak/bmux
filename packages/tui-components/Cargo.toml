@@ -26,6 +26,10 @@ required-features = ["virtual-list"]
 name              = "plane_parity"
 required-features = ["plane"]
 
+[[test]]
+name              = "plane_drawing_parity"
+required-features = ["plane"]
+
 [dependencies]
 bmux_cell_geometry = { workspace = true, optional = true }
 bmux_color = { workspace = true }
@@ -44,7 +48,7 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 # Realistic connector routes for the plane connector tests.
-bmux_arrange = { workspace = true }
+bmux_arrange  = { workspace = true }
 bmux_keyboard = { workspace = true }
 # Frame snapshots of component scenes (`tests/frame_snapshots/`).
 bmux_tui = { workspace = true, features = ["testing"] }
