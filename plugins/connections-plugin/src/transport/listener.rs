@@ -917,8 +917,14 @@ async fn serve_link_streams(
                         continue;
                     }
                 };
+                // While the server holds data back for the client (it paces
+                // itself by what the client applied), the link measures its
+                // route as under demand, so a throttled route is still caught.
+                let hold_back = accepted.link.link().hold_back();
+                let reporter: bmux_ipc::transport::HoldBackReporter =
+                    Arc::new(move |held| hold_back.set(held));
                 // The permit is held until the server releases the stream.
-                match binding.admit(stream, permit).await {
+                match binding.admit_reporting(stream, permit, Some(reporter)).await {
                     // A full server refuses this stream (it is dropped); others go on.
                     Ok(()) | Err(StreamIngressError::AtCapacity) => {}
                     Err(StreamIngressError::Revoked | StreamIngressError::Unavailable) => break,
