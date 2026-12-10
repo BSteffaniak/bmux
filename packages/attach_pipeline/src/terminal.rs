@@ -62,51 +62,360 @@ pub trait FencedTerminalInput: Send {
     fn resume(&mut self) -> io::Result<()>;
 }
 
+/// Maximum decoded events queued between the dedicated TTY reader thread and
+/// the async consumer before backpressure pauses further reads.
 #[cfg(target_os = "linux")]
-struct RawFencedInput {
-    reader: bmux_tui::terminal_io::input::RawInput,
-    paused: bool,
-    wake: std::pin::Pin<Box<switchy_async::time::Sleep>>,
+const RAW_INPUT_QUEUE_CAPACITY: usize = 256;
+
+#[cfg(target_os = "linux")]
+enum ReaderCommand {
+    DrainAndReset,
+    Resume,
 }
+
+#[cfg(target_os = "linux")]
+struct RawInputState {
+    queue: std::collections::VecDeque<io::Result<Event>>,
+    task_waker: Option<std::task::Waker>,
+    reader_paused: bool,
+    command: Option<ReaderCommand>,
+    command_result: Option<io::Result<()>>,
+    stop: bool,
+    closed: bool,
+}
+
+#[cfg(target_os = "linux")]
+struct RawInputShared {
+    state: std::sync::Mutex<RawInputState>,
+    reader_cv: std::sync::Condvar,
+    caller_cv: std::sync::Condvar,
+}
+
+#[cfg(target_os = "linux")]
+impl RawInputShared {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(RawInputState {
+                queue: std::collections::VecDeque::with_capacity(32),
+                task_waker: None,
+                reader_paused: false,
+                command: None,
+                command_result: None,
+                stop: false,
+                closed: false,
+            }),
+            reader_cv: std::sync::Condvar::new(),
+            caller_cv: std::sync::Condvar::new(),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, RawInputState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn wait_reader<'a>(
+        &self,
+        guard: std::sync::MutexGuard<'a, RawInputState>,
+    ) -> std::sync::MutexGuard<'a, RawInputState> {
+        self.reader_cv
+            .wait(guard)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn wait_caller<'a>(
+        &self,
+        guard: std::sync::MutexGuard<'a, RawInputState>,
+    ) -> std::sync::MutexGuard<'a, RawInputState> {
+        self.caller_cv
+            .wait(guard)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct ReaderExitGuard<'a>(&'a RawInputShared);
+
+#[cfg(target_os = "linux")]
+impl Drop for ReaderExitGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state();
+        state.closed = true;
+        self.0.caller_cv.notify_all();
+        let waker = state.task_waker.take();
+        drop(state);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_until_active(
+    reader: &mut bmux_tui::terminal_io::input::RawInput,
+    shared: &RawInputShared,
+) -> bool {
+    let mut state = shared.state();
+    loop {
+        if state.stop {
+            drop(state);
+            return false;
+        }
+        if let Some(command) = state.command.take() {
+            match command {
+                ReaderCommand::DrainAndReset => {
+                    state.reader_paused = true;
+                    state.queue.clear();
+                    drop(state);
+                    let result = reader.drain_and_reset();
+                    state = shared.state();
+                    state.queue.clear();
+                    state.reader_paused = true;
+                    state.command_result = Some(result);
+                    shared.caller_cv.notify_all();
+                    continue;
+                }
+                ReaderCommand::Resume => {
+                    state.reader_paused = false;
+                    state.command_result = Some(Ok(()));
+                    drop(state);
+                    shared.caller_cv.notify_all();
+                    return true;
+                }
+            }
+        }
+        if state.reader_paused {
+            state = shared.wait_reader(state);
+            continue;
+        }
+        drop(state);
+        return true;
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_raw_input_reader(
+    mut reader: bmux_tui::terminal_io::input::RawInput,
+    shared: &RawInputShared,
+) {
+    loop {
+        // Handle stop, synchronous fence/resume commands, or paused state
+        // before entering a blocking kernel poll on the TTY descriptor.
+        if !wait_until_active(&mut reader, shared) {
+            return;
+        }
+
+        // Kernel-driven poll(2) on (tty_fd, wake_fd): infinite timeout when
+        // idle, exact remaining ESC disambiguation deadline when a partial
+        // escape sequence is buffered, plus SIGWINCH resize notifications.
+        let item = match reader.wait() {
+            Ok(Some(packet)) => {
+                let Some(event) = packet.into_terminal_event() else {
+                    continue;
+                };
+                Ok(event)
+            }
+            Ok(None) => continue,
+            Err(error) => Err(error),
+        };
+
+        let mut state = shared.state();
+        while state.queue.len() >= RAW_INPUT_QUEUE_CAPACITY
+            && !state.stop
+            && !state.reader_paused
+            && state.command.is_none()
+        {
+            state = shared.wait_reader(state);
+        }
+        // Discard any in-flight event if a stop or fence arrived while reading
+        // or waiting for queue space so nothing can leak across a barrier.
+        if state.stop || state.reader_paused || state.command.is_some() {
+            continue;
+        }
+        let is_error = item.is_err();
+        state.queue.push_back(item);
+        if is_error {
+            state.reader_paused = true;
+        }
+        let waker = state.task_waker.take();
+        drop(state);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+/// Event-driven Linux [`FencedTerminalInput`] backed by a dedicated
+/// `bmux-tty-input` OS thread blocked in `poll(2)` on the TTY and wake pipe.
+#[cfg(target_os = "linux")]
+pub struct RawFencedInput {
+    paused: bool,
+    waker: bmux_tui::terminal_io::input::InputWaker,
+    shared: std::sync::Arc<RawInputShared>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(target_os = "linux")]
+impl RawFencedInput {
+    /// Open the stdout TTY and start the dedicated `bmux-tty-input` reader thread.
+    ///
+    /// # Errors
+    /// Returns TTY open errors or thread-spawn failures.
+    pub fn open_stdout_tty() -> io::Result<Self> {
+        Self::open_stdout_tty_with_thread_init(|| {})
+    }
+
+    /// Open the stdout TTY and start `bmux-tty-input`, invoking `on_thread_start`
+    /// once on the reader thread before it begins polling.
+    ///
+    /// # Errors
+    /// Returns TTY open errors or thread-spawn failures.
+    pub fn open_stdout_tty_with_thread_init<F>(on_thread_start: F) -> io::Result<Self>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let reader = bmux_tui::terminal_io::input::RawInput::open_stdout_tty()?;
+        Self::from_raw_input_with_thread_init(reader, on_thread_start)
+    }
+
+    /// Adopt an owned [`bmux_tui::terminal_io::input::RawInput`] on a dedicated
+    /// `bmux-tty-input` reader thread.
+    ///
+    /// # Errors
+    /// Returns thread-spawn failures.
+    pub fn from_raw_input(reader: bmux_tui::terminal_io::input::RawInput) -> io::Result<Self> {
+        Self::from_raw_input_with_thread_init(reader, || {})
+    }
+
+    /// Adopt an owned [`bmux_tui::terminal_io::input::RawInput`] on `bmux-tty-input`,
+    /// invoking `on_thread_start` once on the reader thread before polling.
+    ///
+    /// # Errors
+    /// Returns thread-spawn failures.
+    pub fn from_raw_input_with_thread_init<F>(
+        reader: bmux_tui::terminal_io::input::RawInput,
+        on_thread_start: F,
+    ) -> io::Result<Self>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let waker = reader.waker();
+        let shared = std::sync::Arc::new(RawInputShared::new());
+        let thread_shared = std::sync::Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("bmux-tty-input".to_owned())
+            .spawn(move || {
+                let _exit_guard = ReaderExitGuard(&thread_shared);
+                on_thread_start();
+                run_raw_input_reader(reader, &thread_shared);
+            })?;
+        Ok(Self {
+            paused: false,
+            waker,
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    fn send_command(&self, command: ReaderCommand) -> io::Result<()> {
+        {
+            let mut state = self.shared.state();
+            if state.closed {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "terminal input reader stopped",
+                ));
+            }
+            if matches!(command, ReaderCommand::DrainAndReset) {
+                state.reader_paused = true;
+                state.queue.clear();
+            }
+            state.command = Some(command);
+            state.command_result = None;
+            drop(state);
+            self.shared.reader_cv.notify_one();
+        }
+        self.waker.wake();
+
+        let mut state = self.shared.state();
+        loop {
+            if let Some(result) = state.command_result.take() {
+                return result;
+            }
+            if state.closed {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "terminal input reader stopped",
+                ));
+            }
+            state = self.shared.wait_caller(state);
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 impl FencedTerminalInput for RawFencedInput {
     fn poll_event(
         &mut self,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<io::Result<Option<Event>>> {
-        use std::future::Future;
         if self.paused {
             return std::task::Poll::Pending;
         }
-        loop {
-            match self.reader.read_ready(std::time::Instant::now()) {
-                Ok(Some(packet)) => {
-                    if let Some(event) = packet.into_terminal_event() {
-                        return std::task::Poll::Ready(Ok(Some(event)));
-                    }
-                }
+        let mut state = self.shared.state();
+        if let Some(item) = state.queue.pop_front() {
+            if state.queue.len() == RAW_INPUT_QUEUE_CAPACITY - 1 {
+                self.shared.reader_cv.notify_one();
+            }
+            drop(state);
+            return match item {
+                Ok(event) => std::task::Poll::Ready(Ok(Some(event))),
                 Err(error) => {
                     self.paused = true;
-                    return std::task::Poll::Ready(Err(error));
+                    std::task::Poll::Ready(Err(error))
                 }
-                Ok(None) => {
-                    if self.wake.as_mut().poll(cx).is_pending() {
-                        return std::task::Poll::Pending;
-                    }
-                    self.wake.as_mut().reset(
-                        switchy_async::time::Instant::now() + std::time::Duration::from_millis(2),
-                    );
-                }
-            }
+            };
         }
+        if state.closed {
+            return std::task::Poll::Ready(Ok(None));
+        }
+        if !state
+            .task_waker
+            .as_ref()
+            .is_some_and(|existing| existing.will_wake(cx.waker()))
+        {
+            state.task_waker = Some(cx.waker().clone());
+        }
+        std::task::Poll::Pending
     }
+
     fn drain_and_reset(&mut self) -> io::Result<()> {
         self.paused = true;
-        self.reader.drain_and_reset()
+        self.send_command(ReaderCommand::DrainAndReset)
     }
+
     fn resume(&mut self) -> io::Result<()> {
+        self.send_command(ReaderCommand::Resume)?;
         self.paused = false;
         Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for RawFencedInput {
+    fn drop(&mut self) {
+        {
+            let mut state = self.shared.state();
+            state.stop = true;
+            state.queue.clear();
+            drop(state);
+            self.shared.reader_cv.notify_one();
+        }
+        self.waker.wake();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -115,6 +424,8 @@ pub struct TerminalIo<W: Write> {
     writer: W,
     events: Option<EventStream>,
     fenced_input: Option<Box<dyn FencedTerminalInput>>,
+    #[cfg(target_os = "linux")]
+    input_thread_init: Option<Box<dyn FnOnce() + Send>>,
     input_generation: u64,
     input_paused: bool,
     owned: Option<TerminalOptions>,
@@ -139,6 +450,8 @@ impl<W: Write> TerminalIo<W> {
             writer,
             events: None,
             fenced_input: None,
+            #[cfg(target_os = "linux")]
+            input_thread_init: None,
             input_generation: 0,
             input_paused: false,
             owned: None,
@@ -157,6 +470,27 @@ impl<W: Write> TerminalIo<W> {
         let mut terminal = Self::new(writer);
         terminal.pointer_output = PointerOutput::new(enabled);
         terminal
+    }
+
+    /// Register a callback invoked once on the dedicated terminal input reader
+    /// thread (`bmux-tty-input`) before it begins polling (for example, to
+    /// elevate OS scheduling priority).
+    ///
+    /// Ignored on platforms without a dedicated raw input thread, or when a
+    /// custom [`FencedTerminalInput`] is installed via
+    /// [`Self::install_fenced_input`].
+    #[must_use]
+    pub fn with_input_thread_init<F>(mut self, on_thread_start: F) -> Self
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        #[cfg(target_os = "linux")]
+        {
+            self.input_thread_init = Some(Box::new(on_thread_start));
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = on_thread_start;
+        self
     }
 
     /// Install the sole fence-capable reader before entering terminal modes.
@@ -253,11 +587,13 @@ impl<W: Write> TerminalIo<W> {
         }
         #[cfg(target_os = "linux")]
         if self.fenced_input.is_none() {
-            self.fenced_input = Some(Box::new(RawFencedInput {
-                reader: bmux_tui::terminal_io::input::RawInput::open_stdout_tty()?,
-                paused: false,
-                wake: Box::pin(switchy_async::time::sleep(std::time::Duration::ZERO)),
-            }));
+            let input = match self.input_thread_init.take() {
+                Some(on_thread_start) => {
+                    RawFencedInput::open_stdout_tty_with_thread_init(on_thread_start)?
+                }
+                None => RawFencedInput::open_stdout_tty()?,
+            };
+            self.fenced_input = Some(Box::new(input));
         }
         #[cfg(not(target_os = "linux"))]
         if self.fenced_input.is_none() {
@@ -841,5 +1177,351 @@ mod tests {
         let mut writer = FailFlush(Vec::new());
         assert!(write_frame(&mut writer, b"frame").is_err());
         assert_eq!(writer.0, b"frame");
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux_raw_fenced_input_tests {
+        use super::*;
+        use bmux_terminal::event::KeyCode;
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::time::{Duration, Instant};
+
+        /// `RawInput` holds process-wide exclusive TTY ownership: serialize PTY tests
+        /// when run in a single test binary (e.g. `cargo test`).
+        static PTY_OWNER: std::sync::LazyLock<switchy_async::sync::Mutex<()>> =
+            std::sync::LazyLock::new(|| switchy_async::sync::Mutex::new(()));
+
+        fn raw_pty(
+            cols: u16,
+            rows: u16,
+        ) -> (std::fs::File, bmux_tui::terminal_io::input::RawInput) {
+            let mut master = -1;
+            let mut slave = -1;
+            // SAFETY: valid output pointers; optional termios/winsize omitted.
+            assert_eq!(
+                unsafe {
+                    libc::openpty(
+                        &raw mut master,
+                        &raw mut slave,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    )
+                },
+                0
+            );
+            // SAFETY: `openpty` succeeded and returned owned descriptors.
+            let master = unsafe { std::fs::File::from_raw_fd(master) };
+            // SAFETY: `openpty` succeeded and returned owned descriptors.
+            let slave = unsafe { std::fs::File::from_raw_fd(slave) };
+
+            let mut attrs = std::mem::MaybeUninit::<libc::termios>::uninit();
+            // SAFETY: live exclusive PTY slave descriptor and valid termios output.
+            assert_eq!(
+                unsafe { libc::tcgetattr(slave.as_raw_fd(), attrs.as_mut_ptr()) },
+                0
+            );
+            // SAFETY: `tcgetattr` initialized `attrs`.
+            let mut attrs = unsafe { attrs.assume_init() };
+            // SAFETY: initialized termios and live exclusive PTY slave descriptor.
+            unsafe {
+                libc::cfmakeraw(&raw mut attrs);
+                assert_eq!(
+                    libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &raw const attrs),
+                    0
+                );
+            }
+            // SAFETY: live exclusive PTY slave descriptor.
+            assert_eq!(
+                unsafe { libc::fcntl(slave.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
+                0
+            );
+
+            let size = libc::winsize {
+                ws_row: rows,
+                ws_col: cols,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            // SAFETY: initialized winsize and live PTY master descriptor.
+            assert_eq!(
+                unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &raw const size) },
+                0
+            );
+
+            (
+                master,
+                bmux_tui::terminal_io::input::RawInput::from_owned_tty(slave).unwrap(),
+            )
+        }
+
+        fn read_voluntary_ctxt_switches(tid: libc::c_long) -> u64 {
+            let status = std::fs::read_to_string(format!("/proc/self/task/{tid}/status"))
+                .expect("read reader thread proc status");
+            status
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("voluntary_ctxt_switches:")
+                        .map(|value| value.trim().parse::<u64>().expect("parse ctxt switches"))
+                })
+                .expect("voluntary_ctxt_switches line present")
+        }
+
+        async fn next_fenced_event(input: &mut RawFencedInput) -> io::Result<Option<Event>> {
+            std::future::poll_fn(|cx| input.poll_event(cx)).await
+        }
+
+        #[switchy_async::test]
+        async fn zero_idle_wakeups_and_immediate_wakeup_on_keypress() {
+            let _owner = PTY_OWNER.lock().await;
+            let (mut master, reader) = raw_pty(80, 24);
+            let (init_tx, init_rx) = std::sync::mpsc::channel();
+
+            let mut input = RawFencedInput::from_raw_input_with_thread_init(reader, move || {
+                // SAFETY: `SYS_gettid` is a side-effect-free Linux syscall.
+                let tid = unsafe { libc::syscall(libc::SYS_gettid) };
+                let name = std::thread::current().name().map(str::to_owned);
+                let _ = init_tx.send((tid, name));
+            })
+            .unwrap();
+
+            let (tid, thread_name) = init_rx
+                .recv_timeout(Duration::from_secs(1))
+                .expect("thread init hook should run");
+            assert_eq!(thread_name.as_deref(), Some("bmux-tty-input"));
+
+            // Consume the initial geometry resize event.
+            let initial =
+                switchy_async::time::timeout(Duration::from_secs(1), next_fenced_event(&mut input))
+                    .await
+                    .expect("initial resize should arrive")
+                    .unwrap();
+            assert_eq!(initial, Some(Event::Resize(80, 24)));
+
+            // Let the reader thread settle into blocking `poll(2)` with timeout -1.
+            std::thread::sleep(Duration::from_millis(25));
+            let before = read_voluntary_ctxt_switches(tid);
+            std::thread::sleep(Duration::from_millis(120));
+            let after = read_voluntary_ctxt_switches(tid);
+            assert_eq!(
+                after - before,
+                0,
+                "idle reader thread must perform zero wakeups (before={before}, after={after})"
+            );
+
+            // Writing one byte wakes the async task directly via kernel readiness.
+            let started = Instant::now();
+            master.write_all(b"x").unwrap();
+            let event =
+                switchy_async::time::timeout(Duration::from_secs(1), next_fenced_event(&mut input))
+                    .await
+                    .expect("keypress should wake reader immediately")
+                    .unwrap();
+            let elapsed = started.elapsed();
+            assert!(
+                matches!(event, Some(Event::Key(key)) if key.code == KeyCode::Char('x')),
+                "unexpected event: {event:?}"
+            );
+            assert!(
+                elapsed < Duration::from_millis(50),
+                "keypress wakeup took too long: {elapsed:?}"
+            );
+        }
+
+        #[switchy_async::test]
+        async fn fence_drain_and_resume_barrier_wipes_queued_decoded_and_kernel_input() {
+            let _owner = PTY_OWNER.lock().await;
+            let (mut master, reader) = raw_pty(90, 30);
+            let mut terminal = TerminalIo::new(Vec::new());
+            terminal
+                .install_fenced_input(RawFencedInput::from_raw_input(reader).unwrap())
+                .unwrap();
+
+            assert_eq!(
+                switchy_async::time::timeout(Duration::from_secs(1), terminal.next_event())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                Some(Event::Resize(90, 30))
+            );
+
+            master.write_all(b"a").unwrap();
+            assert!(matches!(
+                switchy_async::time::timeout(Duration::from_secs(1), terminal.next_event())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                Some(Event::Key(key)) if key.code == KeyCode::Char('a')
+            ));
+
+            // Feed both a complete key (queued in channel) and an incomplete paste
+            // (held in decoder), then fence.
+            master.write_all(b"b\x1b[200~secret-before-fence").unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+            let generation = terminal.fence_input().unwrap();
+
+            // Polling while fenced fails closed.
+            assert!(terminal.next_event().await.is_err());
+
+            // Bytes arriving while fenced must not be read before resume's drain.
+            master.write_all(b"during-fence-canary").unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+
+            // Stale generation is rejected.
+            assert!(terminal.resume_input(generation + 1).is_err());
+
+            terminal.resume_input(generation).unwrap();
+
+            // Fresh key arrives cleanly with zero pre-fence or during-fence leakage.
+            master.write_all(b"z").unwrap();
+            let event = switchy_async::time::timeout(Duration::from_secs(1), terminal.next_event())
+                .await
+                .expect("fresh key after resume")
+                .unwrap();
+            assert!(
+                matches!(event, Some(Event::Key(key)) if key.code == KeyCode::Char('z')),
+                "expected fresh 'z', got {event:?}"
+            );
+        }
+
+        #[switchy_async::test]
+        async fn lone_escape_disambiguation_split_csi_and_immediate_fence_interrupt() {
+            let _owner = PTY_OWNER.lock().await;
+            let (mut master, reader) = raw_pty(80, 24);
+            let mut input = RawFencedInput::from_raw_input(reader).unwrap();
+
+            // Consume initial resize.
+            assert_eq!(
+                switchy_async::time::timeout(Duration::from_secs(1), next_fenced_event(&mut input))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                Some(Event::Resize(80, 24))
+            );
+
+            // Lone ESC resolves to KeyCode::Esc once the 30ms disambiguation window elapses.
+            let esc_started = Instant::now();
+            master.write_all(b"\x1b").unwrap();
+            let esc =
+                switchy_async::time::timeout(Duration::from_secs(1), next_fenced_event(&mut input))
+                    .await
+                    .expect("lone ESC should resolve")
+                    .unwrap();
+            assert!(
+                matches!(esc, Some(Event::Key(key)) if key.code == KeyCode::Esc),
+                "expected Esc, got {esc:?}"
+            );
+            assert!(
+                esc_started.elapsed() >= Duration::from_millis(25),
+                "lone ESC resolved too early: {:?}",
+                esc_started.elapsed()
+            );
+
+            // Split CSI sequence arrives within the window as one Up arrow key.
+            master.write_all(b"\x1b").unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            master.write_all(b"[A").unwrap();
+            let arrow =
+                switchy_async::time::timeout(Duration::from_secs(1), next_fenced_event(&mut input))
+                    .await
+                    .expect("split CSI should resolve to Up")
+                    .unwrap();
+            assert!(
+                matches!(arrow, Some(Event::Key(key)) if key.code == KeyCode::Up),
+                "expected Up, got {arrow:?}"
+            );
+
+            // Fencing while a lone ESC timer is armed wakes poll(2) immediately
+            // and discards the pending ESC byte.
+            master.write_all(b"\x1b").unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            let fence_started = Instant::now();
+            input.drain_and_reset().unwrap();
+            assert!(
+                fence_started.elapsed() < Duration::from_millis(20),
+                "fence should interrupt pending ESC wait immediately, took {:?}",
+                fence_started.elapsed()
+            );
+            input.resume().unwrap();
+
+            master.write_all(b"k").unwrap();
+            let key =
+                switchy_async::time::timeout(Duration::from_secs(1), next_fenced_event(&mut input))
+                    .await
+                    .expect("fresh key after ESC fence")
+                    .unwrap();
+            assert!(
+                matches!(key, Some(Event::Key(key)) if key.code == KeyCode::Char('k')),
+                "expected 'k', got {key:?}"
+            );
+        }
+
+        #[switchy_async::test]
+        async fn drop_joins_idle_reader_thread_and_releases_tty_ownership() {
+            let _owner = PTY_OWNER.lock().await;
+            let (_master1, reader1) = raw_pty(80, 24);
+            let mut input1 = RawFencedInput::from_raw_input(reader1).unwrap();
+            assert_eq!(
+                switchy_async::time::timeout(
+                    Duration::from_secs(1),
+                    next_fenced_event(&mut input1),
+                )
+                .await
+                .unwrap()
+                .unwrap(),
+                Some(Event::Resize(80, 24))
+            );
+            std::thread::sleep(Duration::from_millis(15));
+
+            let drop_started = Instant::now();
+            drop(input1);
+            assert!(
+                drop_started.elapsed() < Duration::from_millis(200),
+                "dropping idle RawFencedInput should join promptly, took {:?}",
+                drop_started.elapsed()
+            );
+
+            // Exclusive RawInput ownership must already be released on drop return.
+            let (_master2, reader2) = raw_pty(80, 24);
+            let input2 = RawFencedInput::from_raw_input(reader2).unwrap();
+            drop(input2);
+        }
+
+        #[switchy_async::test]
+        async fn backpressure_does_not_deadlock_fence_or_drop() {
+            let _owner = PTY_OWNER.lock().await;
+            let (mut master, reader) = raw_pty(80, 24);
+            let mut input = RawFencedInput::from_raw_input(reader).unwrap();
+
+            // Fill past queue capacity so the reader thread blocks on `reader_cv`.
+            let flood = vec![b'a'; RAW_INPUT_QUEUE_CAPACITY + 64];
+            master.write_all(&flood).unwrap();
+            bmux_test_support::wait::until("reader queue reaches backpressure cap", || {
+                input.shared.state().queue.len() >= RAW_INPUT_QUEUE_CAPACITY
+            });
+
+            // Fence must wake the backpressured reader, drain everything, and never deadlock.
+            input.drain_and_reset().unwrap();
+            assert!(input.shared.state().queue.is_empty());
+            input.resume().unwrap();
+
+            master.write_all(b"q").unwrap();
+            let event =
+                switchy_async::time::timeout(Duration::from_secs(1), next_fenced_event(&mut input))
+                    .await
+                    .expect("key after backpressure fence")
+                    .unwrap();
+            assert!(
+                matches!(event, Some(Event::Key(key)) if key.code == KeyCode::Char('q')),
+                "expected 'q', got {event:?}"
+            );
+
+            // Refill to backpressure and verify Drop also unwinds without deadlock.
+            master.write_all(&flood).unwrap();
+            bmux_test_support::wait::until("reader queue refills to backpressure cap", || {
+                input.shared.state().queue.len() >= RAW_INPUT_QUEUE_CAPACITY
+            });
+            drop(input);
+        }
     }
 }
