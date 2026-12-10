@@ -450,7 +450,12 @@ fn gated(gate: &str) -> String {
     format!("while [ ! -f {gate} ]; do sleep 0.01; done\n")
 }
 
+/// Serial with the tests that start processes: a child forked while this test holds
+/// a lifetime lock (its `claim`, or the fence each cleanup attempt takes) inherits
+/// the descriptor, and with it the `flock`, until it execs, so the next attempt here,
+/// expecting the lock free, finds it held (`WouldBlock`).
 #[test]
+#[serial]
 fn fixture_tmp_cleanup_preserves_uncertain_and_live_runtimes() {
     let parent = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let root = parent.path().join("short");
