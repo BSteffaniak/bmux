@@ -43,6 +43,24 @@ impl<'a, C: ServiceCaller + ?Sized> EndpointDispatchClient<'a, C> {
         })
     }
 
+    /// One consensus RPC hop, bounded by the caller's own `timeout` and never
+    /// retried, so the host gives up on the call when its caller does. Without
+    /// it a call the caller abandoned (a peer that is down) keeps running in the
+    /// host for the transport's default budget, holding host callback capacity
+    /// the calls to the live peers need: a down voter then starves the
+    /// elections and replication of the rest.
+    pub fn for_consensus_rpc(
+        caller: &'a C,
+        endpoint: impl Into<String>,
+        timeout: std::time::Duration,
+    ) -> Self {
+        Self::new(caller, endpoint).with_options(InvocationOptions {
+            timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            max_attempts: 1,
+            retry_backoff_ms: 0,
+        })
+    }
+
     pub const fn with_options(mut self, options: InvocationOptions) -> Self {
         self.options = Some(options);
         self
@@ -277,7 +295,26 @@ pub async fn peer_authentication_proof<C>(
 where
     C: ServiceCaller + Sync,
 {
-    let mut remote = EndpointDispatchClient::new(caller, endpoint);
+    peer_authentication_proof_via(
+        caller,
+        EndpointDispatchClient::new(caller, endpoint),
+        local_node_id,
+        expected_remote_node_id,
+    )
+    .await
+}
+
+/// [`peer_authentication_proof`], asking for the challenge through `remote`.
+pub async fn peer_authentication_proof_via<C>(
+    caller: &C,
+    mut remote: EndpointDispatchClient<'_, C>,
+    local_node_id: &str,
+    expected_remote_node_id: &str,
+) -> Result<bmux_cluster_plugin_api::cluster_types::PeerAuthProof, PeerAuthenticationFailure>
+where
+    C: ServiceCaller + Sync,
+{
+    let endpoint = remote.endpoint.clone();
     let challenge = bmux_cluster_plugin_api::cluster_peer_auth::client::challenge(
         &mut remote,
         local_node_id.to_string(),

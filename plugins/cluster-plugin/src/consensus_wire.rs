@@ -226,9 +226,13 @@ where
     let identity = crate::load_or_create_node_identity(caller).ok()?;
     let peer = bmux_plugin_sdk::rt::time::timeout(
         RPC_TIMEOUT,
-        crate::endpoint::peer_authentication_proof(
+        crate::endpoint::peer_authentication_proof_via(
             caller,
-            &route.endpoint,
+            crate::endpoint::EndpointDispatchClient::for_consensus_rpc(
+                caller,
+                &route.endpoint,
+                RPC_TIMEOUT,
+            ),
             &local.to_string(),
             &to.to_string(),
         ),
@@ -273,7 +277,11 @@ where
     request.proof.signature = prepared
         .identity
         .sign(&crate::consensus_network::owned_vote_signing_payload(&request).ok()?);
-    let mut remote = crate::endpoint::EndpointDispatchClient::new(caller, prepared.endpoint);
+    let mut remote = crate::endpoint::EndpointDispatchClient::for_consensus_rpc(
+        caller,
+        prepared.endpoint,
+        RPC_TIMEOUT,
+    );
     let response = bmux_plugin_sdk::rt::time::timeout(
         RPC_TIMEOUT,
         bmux_cluster_plugin_api::cluster_consensus_rpc::client::vote(&mut remote, request.clone()),
@@ -302,7 +310,11 @@ where
     request.proof.signature = prepared
         .identity
         .sign(&crate::consensus_network::owned_append_v2_signing_payload(&request).ok()?);
-    let mut remote = crate::endpoint::EndpointDispatchClient::new(caller, prepared.endpoint);
+    let mut remote = crate::endpoint::EndpointDispatchClient::for_consensus_rpc(
+        caller,
+        prepared.endpoint,
+        RPC_TIMEOUT,
+    );
     let response = bmux_plugin_sdk::rt::time::timeout(
         RPC_TIMEOUT,
         bmux_cluster_plugin_api::cluster_consensus_rpc_v2::client::append(
