@@ -22,6 +22,10 @@ required-features = ["virtual-list"]
 name              = "virtual_list_motion"
 required-features = ["virtual-list"]
 
+[[test]]
+name              = "plane_parity"
+required-features = ["plane"]
+
 [dependencies]
 bmux_cell_geometry = { workspace = true, optional = true }
 bmux_color = { workspace = true }
