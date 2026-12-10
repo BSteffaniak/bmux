@@ -8,19 +8,19 @@
           "allocations_per_frame": 0.01,
           "max_allocations": 2,
           "allocated_bytes_per_frame": 46,
-          "instructions_per_frame": 219843
+          "instructions_per_frame": 219435
         },
         "frame": {
           "allocations_per_frame": 4.0,
           "max_allocations": 4,
           "allocated_bytes_per_frame": 5538,
-          "instructions_per_frame": 167062
+          "instructions_per_frame": 167074
         },
         "render": {
           "allocations_per_frame": 26.0,
           "max_allocations": 26,
           "allocated_bytes_per_frame": 7882,
-          "instructions_per_frame": 731138
+          "instructions_per_frame": 721683
         }
       },
       "output_bytes_per_frame": 4348,
@@ -34,19 +34,19 @@
           "allocations_per_frame": 0.01,
           "max_allocations": 2,
           "allocated_bytes_per_frame": 46,
-          "instructions_per_frame": 219693
+          "instructions_per_frame": 219695
         },
         "frame": {
           "allocations_per_frame": 4.0,
           "max_allocations": 4,
           "allocated_bytes_per_frame": 5538,
-          "instructions_per_frame": 166972
+          "instructions_per_frame": 167109
         },
         "render": {
           "allocations_per_frame": 26.0,
           "max_allocations": 26,
           "allocated_bytes_per_frame": 7882,
-          "instructions_per_frame": 727584
+          "instructions_per_frame": 718409
         }
       },
       "output_bytes_per_frame": 4348,
@@ -60,19 +60,19 @@
           "allocations_per_frame": 0.0,
           "max_allocations": 0,
           "allocated_bytes_per_frame": 0,
-          "instructions_per_frame": 4911253
+          "instructions_per_frame": 4911219
         },
         "frame": {
           "allocations_per_frame": 4.0,
           "max_allocations": 4,
           "allocated_bytes_per_frame": 119334,
-          "instructions_per_frame": 3127168
+          "instructions_per_frame": 3127374
         },
         "render": {
           "allocations_per_frame": 23.0,
           "max_allocations": 23,
           "allocated_bytes_per_frame": 7738,
-          "instructions_per_frame": 14818465
+          "instructions_per_frame": 14511622
         }
       },
       "output_bytes_per_frame": 128475,
@@ -86,19 +86,19 @@
           "allocations_per_frame": 0.0,
           "max_allocations": 0,
           "allocated_bytes_per_frame": 0,
-          "instructions_per_frame": 4911313
+          "instructions_per_frame": 4911420
         },
         "frame": {
           "allocations_per_frame": 4.0,
           "max_allocations": 4,
           "allocated_bytes_per_frame": 119334,
-          "instructions_per_frame": 3127440
+          "instructions_per_frame": 3127448
         },
         "render": {
           "allocations_per_frame": 23.0,
           "max_allocations": 23,
           "allocated_bytes_per_frame": 7738,
-          "instructions_per_frame": 14818335
+          "instructions_per_frame": 14511620
         }
       },
       "output_bytes_per_frame": 128475,
@@ -112,19 +112,19 @@
           "allocations_per_frame": 0.0,
           "max_allocations": 0,
           "allocated_bytes_per_frame": 0,
-          "instructions_per_frame": 4911260
+          "instructions_per_frame": 4911512
         },
         "frame": {
           "allocations_per_frame": 4.0,
           "max_allocations": 4,
           "allocated_bytes_per_frame": 119334,
-          "instructions_per_frame": 3127670
+          "instructions_per_frame": 3127248
         },
         "render": {
           "allocations_per_frame": 34.0,
           "max_allocations": 34,
           "allocated_bytes_per_frame": 8568,
-          "instructions_per_frame": 17749531
+          "instructions_per_frame": 17443685
         }
       },
       "output_bytes_per_frame": 128475,
@@ -138,25 +138,25 @@
           "allocations_per_frame": 0.0,
           "max_allocations": 0,
           "allocated_bytes_per_frame": 0,
-          "instructions_per_frame": 4911266
+          "instructions_per_frame": 4911296
         },
         "frame": {
           "allocations_per_frame": 4.0,
           "max_allocations": 4,
           "allocated_bytes_per_frame": 119334,
-          "instructions_per_frame": 3128192
+          "instructions_per_frame": 3128226
         },
         "observe": {
           "allocations_per_frame": 12.0,
           "max_allocations": 12,
           "allocated_bytes_per_frame": 5048,
-          "instructions_per_frame": 876183
+          "instructions_per_frame": 876107
         },
         "render": {
           "allocations_per_frame": 23.0,
           "max_allocations": 23,
           "allocated_bytes_per_frame": 7738,
-          "instructions_per_frame": 14817556
+          "instructions_per_frame": 14510017
         }
       },
       "output_bytes_per_frame": 128475,
@@ -170,19 +170,19 @@
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 112,
-          "instructions_per_frame": 220064
+          "instructions_per_frame": 220204
         },
         "frame": {
           "allocations_per_frame": 3.0,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 2770,
-          "instructions_per_frame": 165931
+          "instructions_per_frame": 166004
         },
         "render": {
           "allocations_per_frame": 26.0,
           "max_allocations": 27,
           "allocated_bytes_per_frame": 7882,
-          "instructions_per_frame": 771277
+          "instructions_per_frame": 758269
         }
       },
       "output_bytes_per_frame": 4769,
@@ -196,19 +196,19 @@
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 112,
-          "instructions_per_frame": 220159
+          "instructions_per_frame": 219848
         },
         "frame": {
           "allocations_per_frame": 3.0,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 2770,
-          "instructions_per_frame": 165776
+          "instructions_per_frame": 165790
         },
         "render": {
           "allocations_per_frame": 23.02,
           "max_allocations": 26,
           "allocated_bytes_per_frame": 11651,
-          "instructions_per_frame": 14663596
+          "instructions_per_frame": 14359873
         }
       },
       "output_bytes_per_frame": 126992,
@@ -222,19 +222,19 @@
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 112,
-          "instructions_per_frame": 220165
+          "instructions_per_frame": 220159
         },
         "frame": {
           "allocations_per_frame": 3.0,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 2770,
-          "instructions_per_frame": 165802
+          "instructions_per_frame": 165958
         },
         "render": {
           "allocations_per_frame": 37.0,
           "max_allocations": 38,
           "allocated_bytes_per_frame": 8712,
-          "instructions_per_frame": 898803
+          "instructions_per_frame": 886401
         }
       },
       "output_bytes_per_frame": 4769,
@@ -248,25 +248,25 @@
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 112,
-          "instructions_per_frame": 219984
+          "instructions_per_frame": 219986
         },
         "frame": {
           "allocations_per_frame": 3.0,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 2770,
-          "instructions_per_frame": 165877
+          "instructions_per_frame": 165867
         },
         "observe": {
           "allocations_per_frame": 14.0,
           "max_allocations": 14,
           "allocated_bytes_per_frame": 1896,
-          "instructions_per_frame": 661884
+          "instructions_per_frame": 662686
         },
         "render": {
           "allocations_per_frame": 26.0,
           "max_allocations": 27,
           "allocated_bytes_per_frame": 7882,
-          "instructions_per_frame": 771570
+          "instructions_per_frame": 758273
         }
       },
       "output_bytes_per_frame": 4769,
@@ -280,19 +280,19 @@
           "allocations_per_frame": 0.01,
           "max_allocations": 2,
           "allocated_bytes_per_frame": 46,
-          "instructions_per_frame": 219924
+          "instructions_per_frame": 220118
         },
         "frame": {
           "allocations_per_frame": 3.0,
           "max_allocations": 4,
           "allocated_bytes_per_frame": 2780,
-          "instructions_per_frame": 165780
+          "instructions_per_frame": 165923
         },
         "render": {
           "allocations_per_frame": 21.0,
           "max_allocations": 21,
           "allocated_bytes_per_frame": 7632,
-          "instructions_per_frame": 64063
+          "instructions_per_frame": 64794
         }
       },
       "output_bytes_per_frame": 0,
@@ -306,19 +306,19 @@
           "allocations_per_frame": 0.0,
           "max_allocations": 0,
           "allocated_bytes_per_frame": 0,
-          "instructions_per_frame": 4880095
+          "instructions_per_frame": 4880220
         },
         "frame": {
           "allocations_per_frame": 7.0,
           "max_allocations": 7,
           "allocated_bytes_per_frame": 124728,
-          "instructions_per_frame": 3106218
+          "instructions_per_frame": 3106271
         },
         "render": {
           "allocations_per_frame": 27.0,
           "max_allocations": 27,
           "allocated_bytes_per_frame": 8364,
-          "instructions_per_frame": 14906348
+          "instructions_per_frame": 14604526
         }
       },
       "output_bytes_per_frame": 128226,
@@ -332,19 +332,19 @@
           "allocations_per_frame": 0.05,
           "max_allocations": 6,
           "allocated_bytes_per_frame": 112,
-          "instructions_per_frame": 229022
+          "instructions_per_frame": 228915
         },
         "frame": {
           "allocations_per_frame": 5.0,
           "max_allocations": 5,
           "allocated_bytes_per_frame": 3430,
-          "instructions_per_frame": 180460
+          "instructions_per_frame": 180459
         },
         "render": {
           "allocations_per_frame": 30.02,
           "max_allocations": 34,
           "allocated_bytes_per_frame": 12442,
-          "instructions_per_frame": 6869337
+          "instructions_per_frame": 6565866
         }
       },
       "output_bytes_per_frame": 127644,
@@ -358,19 +358,19 @@
           "allocations_per_frame": 0.01,
           "max_allocations": 1,
           "allocated_bytes_per_frame": 10,
-          "instructions_per_frame": 97395
+          "instructions_per_frame": 97437
         },
         "frame": {
           "allocations_per_frame": 3.0,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 1180,
-          "instructions_per_frame": 88196
+          "instructions_per_frame": 88290
         },
         "render": {
           "allocations_per_frame": 60.01,
           "max_allocations": 62,
           "allocated_bytes_per_frame": 21492,
-          "instructions_per_frame": 1897212
+          "instructions_per_frame": 1827950
         }
       },
       "output_bytes_per_frame": 30929,
@@ -384,19 +384,19 @@
           "allocations_per_frame": 0.0,
           "max_allocations": 0,
           "allocated_bytes_per_frame": 0,
-          "instructions_per_frame": 48186
+          "instructions_per_frame": 48156
         },
         "frame": {
           "allocations_per_frame": 0.0,
           "max_allocations": 0,
           "allocated_bytes_per_frame": 0,
-          "instructions_per_frame": 48105
+          "instructions_per_frame": 48208
         },
         "render": {
           "allocations_per_frame": 30.0,
           "max_allocations": 30,
           "allocated_bytes_per_frame": 14248,
-          "instructions_per_frame": 92505
+          "instructions_per_frame": 92695
         }
       },
       "output_bytes_per_frame": 0,
@@ -410,25 +410,25 @@
           "allocations_per_frame": 0.0,
           "max_allocations": 0,
           "allocated_bytes_per_frame": 0,
-          "instructions_per_frame": 48195
+          "instructions_per_frame": 48054
         },
         "frame": {
           "allocations_per_frame": 0.0,
           "max_allocations": 0,
           "allocated_bytes_per_frame": 0,
-          "instructions_per_frame": 48072
+          "instructions_per_frame": 48206
         },
         "relay": {
           "allocations_per_frame": 14.0,
           "max_allocations": 14,
           "allocated_bytes_per_frame": 7068,
-          "instructions_per_frame": 109808
+          "instructions_per_frame": 110120
         },
         "render": {
           "allocations_per_frame": 173.0,
           "max_allocations": 173,
           "allocated_bytes_per_frame": 54906,
-          "instructions_per_frame": 579072
+          "instructions_per_frame": 582199
         }
       },
       "output_bytes_per_frame": 43,
@@ -442,25 +442,25 @@
           "allocations_per_frame": 0.0,
           "max_allocations": 0,
           "allocated_bytes_per_frame": 0,
-          "instructions_per_frame": 48208
+          "instructions_per_frame": 47932
         },
         "frame": {
           "allocations_per_frame": 0.0,
           "max_allocations": 0,
           "allocated_bytes_per_frame": 0,
-          "instructions_per_frame": 48114
+          "instructions_per_frame": 48100
         },
         "relay": {
           "allocations_per_frame": 24.0,
           "max_allocations": 24,
           "allocated_bytes_per_frame": 14384,
-          "instructions_per_frame": 237725
+          "instructions_per_frame": 237879
         },
         "render": {
           "allocations_per_frame": 197.0,
           "max_allocations": 197,
           "allocated_bytes_per_frame": 59514,
-          "instructions_per_frame": 629928
+          "instructions_per_frame": 631500
         }
       },
       "output_bytes_per_frame": 43,
@@ -474,25 +474,25 @@
           "allocations_per_frame": 0.0,
           "max_allocations": 0,
           "allocated_bytes_per_frame": 0,
-          "instructions_per_frame": 48097
+          "instructions_per_frame": 48042
         },
         "frame": {
           "allocations_per_frame": 0.0,
           "max_allocations": 0,
           "allocated_bytes_per_frame": 0,
-          "instructions_per_frame": 48216
+          "instructions_per_frame": 48254
         },
         "relay": {
           "allocations_per_frame": 87.0,
           "max_allocations": 87,
           "allocated_bytes_per_frame": 17062,
-          "instructions_per_frame": 198557
+          "instructions_per_frame": 199145
         },
         "render": {
           "allocations_per_frame": 152.0,
           "max_allocations": 152,
           "allocated_bytes_per_frame": 47520,
-          "instructions_per_frame": 534480
+          "instructions_per_frame": 535235
         }
       },
       "output_bytes_per_frame": 43,
@@ -506,19 +506,19 @@
           "allocations_per_frame": 1.12,
           "max_allocations": 5,
           "allocated_bytes_per_frame": 4977,
-          "instructions_per_frame": 286274
+          "instructions_per_frame": 286255
         },
         "frame": {
           "allocations_per_frame": 3.0,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 3149,
-          "instructions_per_frame": 194530
+          "instructions_per_frame": 194386
         },
         "render": {
           "allocations_per_frame": 28.07,
           "max_allocations": 31,
           "allocated_bytes_per_frame": 8289,
-          "instructions_per_frame": 319887
+          "instructions_per_frame": 321265
         }
       },
       "output_bytes_per_frame": 256,
@@ -532,19 +532,19 @@
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 56,
-          "instructions_per_frame": 138623
+          "instructions_per_frame": 138545
         },
         "frame": {
           "allocations_per_frame": 3.0,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 1715,
-          "instructions_per_frame": 114471
+          "instructions_per_frame": 114463
         },
         "render": {
           "allocations_per_frame": 37.01,
           "max_allocations": 39,
           "allocated_bytes_per_frame": 14555,
-          "instructions_per_frame": 3524713
+          "instructions_per_frame": 3373860
         }
       },
       "output_bytes_per_frame": 64010,
@@ -558,19 +558,19 @@
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 56,
-          "instructions_per_frame": 138563
+          "instructions_per_frame": 138595
         },
         "frame": {
           "allocations_per_frame": 3.0,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 1715,
-          "instructions_per_frame": 114509
+          "instructions_per_frame": 114447
         },
         "render": {
           "allocations_per_frame": 85.01,
           "max_allocations": 87,
           "allocated_bytes_per_frame": 21809,
-          "instructions_per_frame": 4585257
+          "instructions_per_frame": 4434601
         }
       },
       "output_bytes_per_frame": 64092,
@@ -584,19 +584,19 @@
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 56,
-          "instructions_per_frame": 138638
+          "instructions_per_frame": 138554
         },
         "frame": {
           "allocations_per_frame": 3.0,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 1715,
-          "instructions_per_frame": 114493
+          "instructions_per_frame": 114343
         },
         "render": {
           "allocations_per_frame": 37.01,
           "max_allocations": 39,
           "allocated_bytes_per_frame": 14996,
-          "instructions_per_frame": 3551631
+          "instructions_per_frame": 3400589
         }
       },
       "output_bytes_per_frame": 64010,
@@ -610,19 +610,19 @@
           "allocations_per_frame": 0.02,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 56,
-          "instructions_per_frame": 138594
+          "instructions_per_frame": 138595
         },
         "frame": {
           "allocations_per_frame": 3.0,
           "max_allocations": 3,
           "allocated_bytes_per_frame": 1715,
-          "instructions_per_frame": 114098
+          "instructions_per_frame": 114198
         },
         "render": {
           "allocations_per_frame": 57.01,
           "max_allocations": 60,
           "allocated_bytes_per_frame": 19844,
-          "instructions_per_frame": 3589423
+          "instructions_per_frame": 3430626
         }
       },
       "output_bytes_per_frame": 85639,

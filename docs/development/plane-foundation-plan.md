@@ -258,9 +258,18 @@ interner.
   for ever compacts its tables at the start of a write once they hold more than 256 entries and
   twice what was live at the last compaction, so they stay within about twice the entries its
   cells name (at most two per cell).
+- **Lookups.** Each table is indexed by an open-addressed slot array (Fibonacci hashing,
+  linear probing, kept at most half full; entries are only appended or all cleared), not a
+  map, and the tables keep the style word last looked up as a hint checked against the entry
+  it names. A run of cells in one rich style (an underline colour, a link) costs one
+  comparison per cell after the first; a change of rich style costs one probe. Copies between
+  buffers with tables of their own remember the last style imported, and comparisons across
+  tables the last style pair found equal. The index only says where a value is, so no output
+  depends on the hash.
 - **Thread safety.** A buffer's tables are immutable while shared: one shared with an observer
   through `Arc<Buffer>` is never written, and a write to a clone copies the tables first. No
-  locks, no global state.
+  locks, no global state. The one exception is the lookup hint, an atomic word that readers
+  of shared tables may overwrite and that every reader checks before trusting.
 
 ### Public API changes
 
@@ -288,48 +297,82 @@ them, keeping the old field syntax:
 
 ### Measurements
 
-Render path (`scripts/perf-render.py`, instructions per frame at 420×90, against the macOS
-baselines re-recorded on master just before F1; allocation counts and bytes written to the
-terminal are unchanged everywhere, and allocated bytes grow by 8 a frame where a frame's buffer
-is shared through an `Arc`, the buffer's tables handle):
+Render path (`scripts/perf-render.py` at 420×90, against the macOS baselines re-recorded on
+master just before F1, commit `72c18d633`). Instructions per frame:
 
 | Scenario | Phase | Before | After | Change |
 | --- | --- | ---: | ---: | ---: |
-| Full repaint | client render | 17,456,653 | 14,821,053 | −15.1% |
-| Full repaint, observed | observe | 3,581,704 | 876,761 | −75.5% |
-| Streaming text | client render | 1,158,883 | 772,695 | −33.3% |
-| Streaming text, observed | observe | 1,340,967 | 662,806 | −50.6% |
-| Scrolling (SU) | client render | 1,078,556 | 732,394 | −32.1% |
-| Scattered edits | client render | 464,763 | 320,248 | −31.1% |
-| Four decorated panes, one streaming | client render | 2,313,304 | 1,898,872 | −17.9% |
-| Kitty image beside streaming text | client render | 4,427,184 | 3,525,102 | −20.4% |
-| Root plugin surfaces, idle | render | 765,876 | 419,636 | −45.2% |
-| Root plugin surfaces, menu | render | 1,193,567 | 800,608 | −32.9% |
+| Full repaint | client render | 17,456,653 | 14,511,622 | −16.9% |
+| Full repaint, observed | observe | 3,581,704 | 876,107 | −75.5% |
+| Streaming text | client render | 1,158,883 | 758,269 | −34.6% |
+| Streaming text, observed | observe | 1,340,967 | 662,686 | −50.6% |
+| Streaming text, two panes | client render | 8,677,480 | 6,565,866 | −24.3% |
+| Scrolling (SU) | client render | 1,078,556 | 721,683 | −33.1% |
+| Scattered edits | client render | 464,763 | 321,265 | −30.9% |
+| Four decorated panes, one streaming | client render | 2,313,304 | 1,827,950 | −21.0% |
+| Kitty image beside streaming text | client render | 4,427,184 | 3,373,860 | −23.8% |
+| Root plugin surfaces, idle | render | 765,876 | 365,766 | −52.2% |
+| Root plugin surfaces, menu | render | 1,193,567 | 744,170 | −37.7% |
 
-The pane reader and the server's frame building do not use these cells and are unchanged.
-The smallest client renders (an idle or animated decoration, an unclosed synchronized update,
-under 100,000 instructions a frame, or 600,000 for an animated title) move by −0.7% to
-+1.7%, within run-to-run variation on this machine (−0.6% to +1.4%). Units of work, which count
-function entries and not their cost, rise by up to 7% in some scenarios (packing a style and
-building an inline cell are calls of their own before optimization) while instructions fall;
-the work baselines are re-recorded with the instruction baselines.
+Units of work (the coverage count of function entries and branches taken, gated in CI), per
+frame:
+
+| Scenario | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Full repaint | 5,842,462 | 5,800,752 | −0.7% |
+| Streaming text | 274,503 | 257,634 | −6.1% |
+| Streaming text, two panes | 1,057,763 | 915,053 | −13.5% |
+| Four decorated panes, one streaming | 283,877 | 250,637 | −11.7% |
+| Scattered edits | 137,806 | 125,876 | −8.7% |
+| Kitty image moving | 540,731 | 468,889 | −13.3% |
+| Root plugin surfaces, idle | 63,807 | 32,378 | −49.3% |
+
+Every pipeline and surface scenario's units of work are at or below the pre-F1 baseline; the
+pane reader does not use these cells and is unchanged. The encoder writes a run of one-byte
+cells sharing a style with one call (`ascii_run`) and decodes palette colours by index, so it
+runs fewer counted branches than the old cells did. Allocation counts and bytes written to the
+terminal are unchanged everywhere; allocated bytes grow by 8 a frame where a frame's buffer is
+shared through an `Arc` (the tables handle). The smallest client renders (an idle or animated
+decoration, an unclosed synchronized update, under 100,000 instructions a frame, or 600,000 for
+an animated title) move by −0.7% to +0.8%, within run-to-run variation on this machine. The
+Linux baselines (`*-linux.json`) cannot be recorded on macOS (allocation counts differ between
+the two, and they were already stale on master: the pane reader, which F1 does not touch, is
+about 2% over them); they must be re-recorded from the CI `render-metrics` artifact.
 
 Cell primitives (`cell_bench`, Apple M5 Pro shared with other builds, master and F1 run
-alternately seven times each; best and median of the runs):
+alternately three times each; best and median of the runs). The rich rows paint the same
+content with styles that cannot be packed (an underline colour on every word, a link on every
+third: about 2,800 distinct styles, a new one every six cells) and a grapheme too long to
+store inline every 16th cell, which is the worst case for the tables:
 
 | Operation | Cells | Master best (median) | F1 best (median) | Change (best) |
 | --- | ---: | ---: | ---: | ---: |
-| Cell write: `Buffer::set_cell`, every cell | 37,800 | 143 µs (145) | 151 µs (153) | +5% |
-| Cell write: `PaintCx::replace_cells`, every row | 37,800 | 209 µs (213) | 192 µs (198) | −8% |
-| Cell clone: `Buffer::clone` | 37,800 | 88 µs (90) | 6.8 µs (7.0) | −92% |
-| Cell copy: `Buffer::clone_from` | 37,800 | 65 µs (66) | 6.6 µs (6.7) | −90% |
-| Cell copy: `copy_regions_from`, three regions | 29,400 | 50 µs (51) | 9.8 µs (10.0) | −81% |
-| Buffer diff: `Buffer == Buffer`, equal | 37,800 | 87 µs (89) | 16 µs (17) | −81% |
-| Buffer diff: `write_ansi_frame_diff`, 10% of rows changed | 37,800 | 128 µs (134) | 67 µs (75) | −47% |
-| Buffer diff: `write_ansi_frame_diff`, equal | 37,800 | 94 µs (106) | 37 µs (44) | −60% |
-| ANSI encode: `write_ansi_frame`, full frame | 37,800 | 261 µs (274) | 215 µs (218) | −18% |
-| Region blit: `PaintCx::copy_cells`, 140x90 | 12,600 | 27 µs (28) | 4.4 µs (4.4) | −84% |
+| Cell write: `Buffer::set_cell`, every cell | 37,800 | 195 µs (203) | 174 µs (179) | −11% |
+| Cell write: `PaintCx::replace_cells`, every row | 37,800 | 262 µs (280) | 251 µs (254) | −4% |
+| Cell clone: `Buffer::clone` | 37,800 | 108 µs (122) | 7.7 µs (8.1) | −93% |
+| Cell copy: `Buffer::clone_from` | 37,800 | 83 µs (91) | 7.5 µs (8.0) | −91% |
+| Cell copy: `copy_regions_from`, three regions | 29,400 | 68 µs (70) | 11 µs (12) | −84% |
+| Buffer diff: `Buffer == Buffer`, equal | 37,800 | 108 µs (112) | 19 µs (20) | −82% |
+| Buffer diff: `Buffer == Buffer`, equal, painted separately | 37,800 | 119 µs (119) | 19 µs (20) | −84% |
+| Buffer diff: `write_ansi_frame_diff`, 10% of rows changed | 37,800 | 156 µs (166) | 58 µs (59) | −63% |
+| Buffer diff: `write_ansi_frame_diff`, equal | 37,800 | 120 µs (123) | 22 µs (22) | −82% |
+| ANSI encode: `write_ansi_frame`, full frame | 37,800 | 307 µs (327) | 252 µs (253) | −18% |
+| Region blit: `PaintCx::copy_cells`, 140x90 | 12,600 | 32 µs (33) | 5.0 µs (5.2) | −84% |
+| Rich: `Buffer::set_cell`, every cell | 37,800 | 226 µs (230) | 369 µs (373) | +63% |
+| Rich: `PaintCx::replace_cells`, every row | 37,800 | 262 µs (274) | 420 µs (420) | +61% |
+| Rich: `Buffer::clone` | 37,800 | 105 µs (108) | 8.2 µs (8.8) | −92% |
+| Rich: `copy_regions_from` into a buffer with its own tables | 29,400 | 61 µs (64) | 130 µs (131) | +115% |
+| Rich: `Buffer == Buffer`, equal, painted separately | 37,800 | 131 µs (142) | 104 µs (107) | −21% |
+| Rich: `write_ansi_frame_diff`, 10% of rows changed | 37,800 | 209 µs (218) | 78 µs (81) | −63% |
+| Rich: `write_ansi_frame`, full frame | 37,800 | 534 µs (566) | 433 µs (437) | −19% |
+| Rich: `PaintCx::copy_cells` into a buffer with its own tables | 12,600 | 32 µs (35) | 56 µs (57) | +75% |
 
-Every figure is below the F0 baselines above. `Buffer::set_cell` writes one cell at a time
-and now packs its style on every call (the old cell copied a 20-byte style); the row writers
-the painting paths use (`replace_cells`, ASCII and blank runs, fills) pack once per run.
+Writing a cell in a style that cannot be packed costs one comparison with the tables' hint
+while the style repeats and one probe of the style index when it changes; the old cell copied
+a 20-byte style either way. Copying such cells into a buffer that has tables of its own
+re-interns each style change in the target. Both cost most in this content, where the style
+changes every six cells and is new each time; before the slot index and the hint, the rich
+writes took about 2.7 times master's time. Copies into a buffer without tables of its own
+(F3's pictures into a frame cleared for them), clones, comparisons and the encoder are faster
+for rich content as for plain. The row writers pack a packable style per cell (a few shifts),
+`put_ascii_run`, `put_blank_run` and fills once per run.
