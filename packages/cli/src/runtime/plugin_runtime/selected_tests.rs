@@ -135,10 +135,10 @@ mod tests {
         let invocation = activation.begin_invocation().unwrap();
         let error = {
             let port = KernelServices {
-                declaration: declaration(),
+                declaration: Arc::new(declaration()),
                 instance: owner.id(),
                 authority: None,
-                services: Vec::new(),
+                services: Arc::from(Vec::new()),
                 builtins: Arc::new(std::sync::OnceLock::new()),
                 command_route: None,
                 runtime: test_runtime(),
@@ -184,10 +184,10 @@ mod tests {
         activation.mark_active().unwrap();
         let invocation = activation.begin_invocation().unwrap();
         let port = KernelServices {
-            declaration: declaration(),
+            declaration: Arc::new(declaration()),
             instance: owner.id(),
             authority: None,
-            services: Vec::new(),
+            services: Arc::from(Vec::new()),
             builtins: Arc::new(std::sync::OnceLock::new()),
             command_route: None,
             runtime: test_runtime(),
@@ -323,10 +323,10 @@ mod tests {
         activation.mark_active().unwrap();
         let invocation = activation.begin_invocation().unwrap();
         let port = KernelServices {
-            declaration,
+            declaration: Arc::new(declaration),
             instance: instance.id(),
             authority: None,
-            services,
+            services: Arc::from(services),
             builtins,
             command_route: None,
             runtime: test_runtime(),
@@ -386,10 +386,10 @@ mod tests {
         let (route, _lifetime, mut requests) =
             crate::runtime::plugin_kernel::CommandDispatch::channel();
         let port = KernelServices {
-            declaration,
+            declaration: Arc::new(declaration),
             instance: owner.id(),
             authority: None,
-            services: Vec::new(),
+            services: Arc::from(Vec::new()),
             builtins: Arc::new(std::sync::OnceLock::new()),
             command_route: Some(route),
             runtime: test_runtime(),
@@ -438,10 +438,10 @@ mod tests {
         let (route, _lifetime, mut requests) =
             crate::runtime::plugin_kernel::CommandDispatch::channel();
         let port = KernelServices {
-            declaration,
+            declaration: Arc::new(declaration),
             instance: owner.id(),
             authority: None,
-            services: Vec::new(),
+            services: Arc::from(Vec::new()),
             builtins: Arc::new(std::sync::OnceLock::new()),
             command_route: Some(route),
             runtime: test_runtime(),
@@ -501,10 +501,10 @@ mod tests {
         activation.mark_active().unwrap();
         let invocation = activation.begin_invocation().unwrap();
         let port = KernelServices {
-            declaration: declaration(),
+            declaration: Arc::new(declaration()),
             instance: owner.id(),
             authority: None,
-            services: Vec::new(),
+            services: Arc::from(Vec::new()),
             builtins: Arc::new(std::sync::OnceLock::new()),
             command_route: None,
             runtime: test_runtime(),
@@ -545,10 +545,10 @@ mod tests {
         let invocation = activation.begin_invocation().unwrap();
         invocation.close().unwrap();
         let port = KernelServices {
-            declaration: declaration(),
+            declaration: Arc::new(declaration()),
             instance: owner.id(),
             authority: None,
-            services: Vec::new(),
+            services: Arc::from(Vec::new()),
             builtins: Arc::new(std::sync::OnceLock::new()),
             command_route: None,
             runtime: test_runtime(),
@@ -636,5 +636,214 @@ mod tests {
             ),
             bmux_plugin::CallbackReentry::Reject
         );
+    }
+
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bundled_static_direct_async_invoke_avoids_callback_pool_and_nested_threads() {
+        use bmux_plugin_sdk::definition::{
+            ComponentRole, PluginDefinition, PluginInstance, PluginMetadata,
+        };
+        use bmux_plugin_sdk::{
+            HostConnectionInfo, NativeServiceContext, ProviderId, RegisteredService, ServiceKind,
+            ServiceRequest, ServiceResponse,
+        };
+
+        struct StaticAsyncAuthor {
+            instance: bmux_plugin_sdk::definition::LoadedInstanceId,
+        }
+        impl PluginInstance for StaticAsyncAuthor {
+            fn invoke(
+                &self,
+                call: bmux_plugin_sdk::definition::PluginCallContext,
+                context: NativeServiceContext,
+            ) -> bmux_plugin_sdk::PluginFuture<'_, bmux_plugin_sdk::PluginResult<ServiceResponse>>
+            {
+                Box::pin(async move {
+                    let _entry = call
+                        .callback_execution
+                        .as_ref()
+                        .expect("callback execution bound")
+                        .enter_adapter_entry(self.instance)?;
+                    let thread_name = std::thread::current().name().unwrap_or("").to_string();
+                    assert!(
+                        !thread_name.starts_with("bmux-host-callback"),
+                        "static bundled service should run directly on Tokio runtime, not {thread_name}"
+                    );
+                    let reply = call
+                        .host_services
+                        .as_ref()
+                        .expect("host services bound")
+                        .call_service_async(bmux_plugin_sdk::HostServiceOwnedRequest {
+                            capability: "example.downstream".into(),
+                            kind: ServiceKind::Query,
+                            interface: "downstream/v1".into(),
+                            operation: "read".into(),
+                            payload: context.request.payload,
+                        })
+                        .await
+                        .map_err(|err| {
+                            bmux_plugin_sdk::PluginCommandError::new(1, err.to_string())
+                        })?;
+                    Ok(ServiceResponse::ok(reply))
+                })
+            }
+        }
+
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let server = bmux_server::BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
+            directory.path().join("s"),
+        ));
+        server
+            .register_service_handler(
+                "example.downstream",
+                bmux_ipc::InvokeServiceKind::Query,
+                "downstream/v1",
+                "read",
+                |_, _, payload| async move {
+                    let thread_name = std::thread::current().name().unwrap_or("").to_string();
+                    assert!(
+                        !thread_name.starts_with("bmux-host-callback"),
+                        "nested async service call should not run on callback pool thread: {thread_name}"
+                    );
+                    let mut out = b"ok:".to_vec();
+                    out.extend_from_slice(&payload);
+                    Ok(out)
+                },
+            )
+            .unwrap();
+
+        let manifest = bmux_plugin::PluginManifest::from_toml_str(
+            "id='example.static-async'\nname='StaticAsync'\nversion='1.0.0'\n\
+            required_capabilities=['example.downstream']\n\
+            provided_capabilities=['example.upstream']\n",
+        )
+        .unwrap();
+        let decl = manifest.to_declaration().unwrap();
+        let artifact = bmux_plugin::DefinitionArtifact::from_definition(PluginDefinition::new(
+            PluginMetadata {
+                plugin_id: "example.static-async".into(),
+                version: "1.0.0".into(),
+                roles: vec![ComponentRole::Backend],
+                required_capabilities: vec!["example.downstream".into()],
+                contracts: vec![],
+                manifest_toml: None,
+            },
+            |ctx: bmux_plugin_sdk::definition::PluginCreateContext| {
+                Ok(Arc::new(StaticAsyncAuthor {
+                    instance: ctx.instance,
+                }) as Arc<dyn PluginInstance>)
+            },
+        ));
+        let execution = artifact
+            .create(
+                PluginRuntimeScopeId::new(),
+                ComponentRole::Backend,
+                &["example.downstream".to_string()],
+            )
+            .unwrap();
+        execution
+            .bind_callback_runtime(switchy_async::runtime::Handle::current())
+            .unwrap();
+        let native_lifecycle: NativeLifecycleContext = serde_json::from_value(serde_json::json!({
+            "plugin_id": "example.static-async",
+            "host": crate::runtime::plugin_runtime::plugin_host_metadata(),
+            "connection": {
+                "config_dir": "/selected/config",
+                "runtime_dir": "/selected/runtime",
+                "data_dir": "/selected/data",
+                "state_dir": "/selected/state"
+            }
+        }))
+        .unwrap();
+        let act_id = execution
+            .begin_activation(
+                native_lifecycle.clone(),
+                bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent,
+            )
+            .unwrap();
+        assert!(matches!(
+            ProductionPlugin::observe(&execution, act_id).await.unwrap(),
+            NativeOutcome::Unit
+        ));
+
+        let registered = bmux_plugin::RegisteredPlugin {
+            manifest,
+            declaration: decl.clone(),
+            manifest_path: directory.path().join("plugin.toml"),
+            search_root: directory.path().to_path_buf(),
+            bundled_static: true,
+        };
+        let plugin = ProductionPlugin {
+            registered,
+            declaration: decl.clone(),
+            declaration_arc: Arc::new(decl),
+            backend: Backend::Scoped(Arc::clone(&execution)),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            kernel_grant: None,
+            lifecycle_authority: Arc::new(std::sync::OnceLock::new()),
+            builtins: Arc::new(std::sync::OnceLock::new()),
+            cached_services: Arc::new(std::sync::OnceLock::new()),
+        };
+
+        let authority = crate::runtime::plugin_kernel::AuthenticatedServiceInvocation::new(
+            server.host_service_context(),
+        );
+        assert!(plugin.can_dispatch_direct_async(&authority));
+
+        let service_ctx = NativeServiceContext {
+            plugin_id: "example.static-async".into(),
+            request: ServiceRequest {
+                caller_plugin_id: "bmux.core".into(),
+                service: RegisteredService {
+                    capability: HostScope::new("example.upstream").unwrap(),
+                    kind: ServiceKind::Query,
+                    interface_id: "upstream/v1".into(),
+                    provider: ProviderId::Plugin("example.static-async".into()),
+                },
+                operation: "run".into(),
+                payload: b"hello".to_vec(),
+            },
+            required_capabilities: vec!["example.downstream".into()],
+            provided_capabilities: vec!["example.upstream".into()],
+            services: vec![RegisteredService {
+                capability: HostScope::new("example.downstream").unwrap(),
+                kind: ServiceKind::Query,
+                interface_id: "downstream/v1".into(),
+                provider: ProviderId::Plugin("example.downstream".into()),
+            }],
+            available_capabilities: vec!["example.downstream".into()],
+            enabled_plugins: vec!["example.static-async".into()],
+            plugin_search_roots: Vec::new(),
+            host: crate::runtime::plugin_runtime::plugin_host_metadata(),
+            connection: HostConnectionInfo {
+                config_dir: "/selected/config".into(),
+                config_dir_candidates: Vec::new(),
+                runtime_dir: "/selected/runtime".into(),
+                data_dir: "/selected/data".into(),
+                state_dir: "/selected/state".into(),
+            },
+            settings: None,
+            plugin_settings_map: BTreeMap::new(),
+            caller_client_id: None,
+            cancellation: bmux_plugin_sdk::CancellationToken::none(),
+            host_kernel_bridge: None,
+            host_service_port: None,
+        };
+
+        let response = plugin.invoke_service(service_ctx, authority).await.unwrap();
+        assert_eq!(response.error, None);
+        assert_eq!(response.payload, b"ok:hello");
+
+        let deact_id = execution
+            .begin_deactivation(native_lifecycle)
+            .await
+            .unwrap();
+        assert!(matches!(
+            ProductionPlugin::observe_with_cleanup(&execution, deact_id, true)
+                .await
+                .unwrap(),
+            NativeOutcome::Unit
+        ));
+        execution.destroy().await.unwrap();
     }
 }

@@ -750,7 +750,7 @@ pub(in crate::runtime) struct AuthenticatedServiceInvocation {
     cancellation: bmux_plugin_sdk::ServiceCancellation,
 }
 
-struct CancelProviderOnDrop(bmux_plugin_sdk::ServiceCancellation);
+pub(in crate::runtime) struct CancelProviderOnDrop(bmux_plugin_sdk::ServiceCancellation);
 impl Drop for CancelProviderOnDrop {
     fn drop(&mut self) {
         self.0.cancel();
@@ -845,22 +845,19 @@ const NESTED_REPLY_GRACE: std::time::Duration = std::time::Duration::from_millis
 
 /// How a nested kernel request is named in diagnostics: a service call by interface and
 /// operation. Never its payload.
-fn kernel_request_label(request: &[u8]) -> String {
-    match bmux_ipc::decode::<bmux_ipc::Request>(request) {
-        Ok(
-            bmux_ipc::Request::InvokeService {
-                interface_id,
-                operation,
-                ..
-            }
-            | bmux_ipc::Request::InvokeServiceAsPlugin {
-                interface_id,
-                operation,
-                ..
-            },
-        ) => format!("{interface_id}.{operation}"),
-        Ok(_) => "kernel request".to_string(),
-        Err(_) => "undecodable kernel request".to_string(),
+fn kernel_request_label_from_request(request: &bmux_ipc::Request) -> String {
+    match request {
+        bmux_ipc::Request::InvokeService {
+            interface_id,
+            operation,
+            ..
+        }
+        | bmux_ipc::Request::InvokeServiceAsPlugin {
+            interface_id,
+            operation,
+            ..
+        } => format!("{interface_id}.{operation}"),
+        _ => "kernel request".to_string(),
     }
 }
 
@@ -969,6 +966,7 @@ impl HostCallbackExecutor {
 /// Once accepted, the admission moves with the effect future, never with the
 /// response receiver. Dropping/timing out that receiver cannot cancel the job.
 /// The selected runtime must remain alive until its admitted jobs have drained.
+#[cfg(test)]
 fn selected_effect_job(
     runtime: switchy_async::runtime::Handle,
     admission: Option<bmux_plugin_runtime::AdmissionGuard>,
@@ -985,6 +983,7 @@ fn selected_effect_job(
 }
 
 struct SelectedRequestExecutor {
+    #[cfg(test)]
     sender: std::sync::mpsc::SyncSender<SelectedRequestJob>,
     slots: Arc<switchy_async::sync::Semaphore>,
 }
@@ -996,20 +995,25 @@ impl SelectedRequestExecutor {
         EXECUTOR
             .get_or_init(|| {
                 const CAPACITY: usize = 64;
-                let (sender, receiver) =
-                    std::sync::mpsc::sync_channel::<SelectedRequestJob>(CAPACITY);
-                std::thread::Builder::new()
-                    .name("bmux-host-dispatch".into())
-                    .spawn(move || {
-                        while let Ok(job) = receiver.recv() {
-                            debug_assert!(switchy_async::runtime::Handle::try_current().is_err());
-                            // Losing a job response is explicitly uncertain, never a
-                            // reason to kill the dispatcher or replay another effect.
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-                        }
-                    })
-                    .map_err(|error| format!("selected host executor startup failed: {error}"))?;
+                #[cfg(test)]
+                let sender = {
+                    let (sender, receiver) =
+                        std::sync::mpsc::sync_channel::<SelectedRequestJob>(CAPACITY);
+                    std::thread::Builder::new()
+                        .name("bmux-host-dispatch".into())
+                        .spawn(move || {
+                            while let Ok(job) = receiver.recv() {
+                                debug_assert!(switchy_async::runtime::Handle::try_current().is_err());
+                                // Losing a job response is explicitly uncertain, never a
+                                // reason to kill the dispatcher or replay another effect.
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                            }
+                        })
+                        .map_err(|error| format!("selected host executor startup failed: {error}"))?;
+                    sender
+                };
                 Ok(Self {
+                    #[cfg(test)]
                     sender,
                     slots: Arc::new(switchy_async::sync::Semaphore::new(CAPACITY)),
                 })
@@ -1031,8 +1035,8 @@ impl bmux_plugin::InvocationKernelDispatch for AuthenticatedServiceInvocation {
         if self.cancellation.is_cancelled() {
             return Err(protocol("authenticated kernel invocation cancelled".into()));
         }
-        // Execution is handed to dispatch_selected_request's bounded selected
-        // executor below. Do not require a CLI thread-local worker marker here:
+        // Execution is handed to dispatch_selected_request_typed's bounded slot
+        // admission below. Do not require a CLI thread-local worker marker here:
         // the shared callback executor owns a different blocking thread and
         // already carries explicit scope admission. Placement is validated at
         // the executor seam; caller authority remains the retained server context.
@@ -1041,12 +1045,11 @@ impl bmux_plugin::InvocationKernelDispatch for AuthenticatedServiceInvocation {
                 "kernel request exceeds negotiated buffer bound".into(),
             ));
         }
+        let decoded: bmux_ipc::Request = bmux_ipc::decode(request)
+            .map_err(|error| protocol(format!("authenticated dispatch failed: {error:#}")))?;
         // Caller identity is host-derived from the admitted scope; a plugin
         // kernel request may never assert one.
-        if bmux_ipc::decode::<bmux_ipc::Request>(request)
-            .as_ref()
-            .is_ok_and(plugin_forbidden_kernel_request)
-        {
+        if plugin_forbidden_kernel_request(&decoded) {
             return Err(protocol(
                 "plugins may not assert caller identity in kernel requests".into(),
             ));
@@ -1054,13 +1057,21 @@ impl bmux_plugin::InvocationKernelDispatch for AuthenticatedServiceInvocation {
         let _admission = invocation
             .try_admit()
             .map_err(|error| protocol(error.to_string()))?;
-        // execute_raw uses this exact authenticated server context. It preserves
+        // O(1) zero-round-trip fast path: stream provenance is read directly
+        // from the authenticated server context with zero thread hops, zero
+        // Tokio spawns, and zero outer Request/Response serialization.
+        if matches!(decoded, bmux_ipc::Request::CurrentStreamProvenance) {
+            let provenance = self.context.current_stream_provenance();
+            return bmux_ipc::encode(&bmux_ipc::ResponsePayload::CurrentStreamProvenance {
+                provenance,
+            })
+            .map_err(|error| protocol(error.to_string()));
+        }
+        // execute_request uses this exact authenticated server context. It preserves
         // HostInternal only when the server originally issued it, and performs
         // the same authoritative client/stream checks for external requests.
         // No bridge pointer, caller metadata or ambient connection is consulted.
-        let encoded = self.dispatch_selected_request(request, Some(invocation))?;
-        let response: bmux_ipc::Response =
-            bmux_ipc::decode(&encoded).map_err(|error| protocol(error.to_string()))?;
+        let response = self.dispatch_selected_request_typed(decoded, Some(invocation))?;
         match response {
             bmux_ipc::Response::Ok(payload) => {
                 let bytes =
@@ -1146,21 +1157,22 @@ impl AuthenticatedServiceInvocation {
         self.execute_response_with_scope(request, Some(invocation))
     }
 
-    /// Host-authenticated origin of this invocation's stream. The host builds
-    /// the fixed request itself, so this is an invocation fact, never a kernel
-    /// grant to the plugin asking.
+    /// Host-authenticated origin of this invocation's stream. Read directly
+    /// from the authenticated server context in O(1) without IPC encoding,
+    /// thread hops, or Tokio task spawns.
     pub(in crate::runtime) fn stream_origin(
         &self,
         invocation: &bmux_plugin_runtime::InvocationScope,
     ) -> bmux_plugin_sdk::Result<bmux_ipc::StreamProvenance> {
-        let request = bmux_ipc::encode(&bmux_ipc::Request::CurrentStreamProvenance)
-            .map_err(|error| command_dispatch_error(error.to_string()))?;
-        match self.execute_response_scoped(invocation, &request)? {
-            bmux_ipc::ResponsePayload::CurrentStreamProvenance { provenance } => Ok(provenance),
-            _ => Err(command_dispatch_error(
-                "unexpected stream origin response".into(),
-            )),
+        if self.cancellation.is_cancelled() {
+            return Err(command_dispatch_error(
+                "authenticated invocation cancelled".into(),
+            ));
         }
+        let _admission = invocation
+            .try_admit()
+            .map_err(|error| command_dispatch_error(error.to_string()))?;
+        Ok(self.context.current_stream_provenance())
     }
 
     fn execute_response_with_scope(
@@ -1172,11 +1184,125 @@ impl AuthenticatedServiceInvocation {
         if self.cancellation.is_cancelled() {
             return Err(protocol("authenticated invocation cancelled".into()));
         }
-        let bytes = self.dispatch_selected_request(request, invocation)?;
-        match bmux_ipc::decode(&bytes).map_err(|error| protocol(error.to_string()))? {
+        if request.len() > bmux_plugin_sdk::abi::MAX_BUFFER_BYTES {
+            return Err(protocol("authenticated request exceeds bound".into()));
+        }
+        let decoded: bmux_ipc::Request = bmux_ipc::decode(request)
+            .map_err(|error| protocol(format!("authenticated dispatch failed: {error:#}")))?;
+        if matches!(decoded, bmux_ipc::Request::CurrentStreamProvenance) {
+            let _admission = invocation
+                .map(bmux_plugin_runtime::InvocationScope::try_admit)
+                .transpose()
+                .map_err(|error| protocol(error.to_string()))?;
+            return Ok(bmux_ipc::ResponsePayload::CurrentStreamProvenance {
+                provenance: self.context.current_stream_provenance(),
+            });
+        }
+        match self.dispatch_selected_request_typed(decoded, invocation)? {
             bmux_ipc::Response::Ok(payload) => Ok(payload),
             bmux_ipc::Response::Err(error) => {
                 Err(protocol(format!("authenticated request denied: {error:?}")))
+            }
+        }
+    }
+
+    /// Execute a nested typed service invocation directly on the selected
+    /// Tokio runtime without blocking an OS thread, funneling through a
+    /// single dispatcher thread, or encoding/decoding outer IPC envelopes.
+    ///
+    /// Ownership of `admission` moves into the spawned effect future so
+    /// dropping or timing out the awaiting future never releases admission
+    /// before the effect settles.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::runtime) async fn invoke_service_async(
+        &self,
+        admission: bmux_plugin_runtime::AdmissionGuard,
+        caller: &bmux_plugin::PluginId,
+        capability: String,
+        kind: bmux_ipc::InvokeServiceKind,
+        interface_id: String,
+        operation: String,
+        payload: Vec<u8>,
+    ) -> bmux_plugin_sdk::Result<Vec<u8>> {
+        let protocol = |details| bmux_plugin_sdk::PluginError::ServiceProtocol { details };
+        let timed_out = |details| bmux_plugin_sdk::PluginError::HostTimeout { details };
+        let unavailable = |details| bmux_plugin_sdk::PluginError::HostUnavailable { details };
+        if payload.len() > bmux_plugin_sdk::abi::MAX_BUFFER_BYTES {
+            return Err(protocol("authenticated request exceeds bound".into()));
+        }
+        if self.cancellation.is_cancelled() {
+            return Err(protocol("authenticated invocation cancelled".into()));
+        }
+        let call_interface = interface_id.clone();
+        let call_operation = operation.clone();
+        let request = bmux_ipc::Request::InvokeService {
+            capability,
+            kind,
+            interface_id,
+            operation,
+            payload,
+        };
+        let authority = self.clone().with_plugin_caller(caller);
+        let (sender, receiver) = switchy_async::sync::oneshot::channel();
+        let work = async move {
+            let _admission = admission;
+            let result = if authority.cancellation.is_cancelled() {
+                Err(protocol("authenticated invocation cancelled".into()))
+            } else {
+                let execution = authority.context.execute_request(request);
+                let response = if let Some(caller_id) = authority.caller_plugin {
+                    SELECTED_PLUGIN_CALLER.scope(caller_id, execution).await
+                } else {
+                    execution.await
+                };
+                match response {
+                    Ok(bmux_ipc::Response::Ok(bmux_ipc::ResponsePayload::ServiceInvoked {
+                        payload,
+                    })) => {
+                        if payload.len() > bmux_plugin_sdk::abi::MAX_BUFFER_BYTES {
+                            Err(protocol(
+                                "host response exceeds bound; outcome unknown, do not replay"
+                                    .into(),
+                            ))
+                        } else {
+                            Ok(payload)
+                        }
+                    }
+                    Ok(bmux_ipc::Response::Err(error)) => {
+                        Err(protocol(format!("authenticated request denied: {error:?}")))
+                    }
+                    Ok(bmux_ipc::Response::Ok(_)) => Err(protocol(
+                        "unexpected authenticated service response".into(),
+                    )),
+                    Err(error) => Err(protocol(format!("authenticated dispatch failed: {error:#}"))),
+                }
+            };
+            let _ = sender.send(result);
+        };
+        self.runtime.spawn(HOLDING_HOST_SLOT.scope((), work));
+        let reply_limit = std::time::Duration::from_secs(30);
+        let reply_wait = self
+            .bounded_wait(reply_limit)
+            .max(NESTED_REPLY_GRACE.min(reply_limit));
+        let sleep = {
+            let _entered = self.runtime.enter();
+            switchy_async::time::sleep(reply_wait)
+        };
+        switchy_async::select! {
+            reply = receiver => reply.map_err(|_| {
+                unavailable("selected host response lost; outcome unknown, do not replay".into())
+            })?,
+            () = sleep => {
+                let call = format!("{call_interface}.{call_operation}");
+                switchy_log::warn!(
+                    call = %call,
+                    waited_ms = reply_wait.as_millis(),
+                    deadline_bound = reply_wait < reply_limit,
+                    "nested host call gave up waiting for its reply; outcome unknown"
+                );
+                Err(timed_out(format!(
+                    "selected host response to {call} unconfirmed; outcome unknown, do not replay"
+                )))
             }
         }
     }
@@ -1195,7 +1321,7 @@ impl AuthenticatedServiceInvocation {
     fn selected_slot(
         &self,
         executor: &SelectedRequestExecutor,
-        request: &[u8],
+        request: &bmux_ipc::Request,
         in_runtime: bool,
     ) -> bmux_plugin_sdk::Result<Option<switchy_async::sync::OwnedSemaphorePermit>> {
         let timed_out = |details| bmux_plugin_sdk::PluginError::HostTimeout { details };
@@ -1213,7 +1339,7 @@ impl AuthenticatedServiceInvocation {
                     take()
                 };
                 Some(permit.ok_or_else(|| {
-                    let call = kernel_request_label(request);
+                    let call = kernel_request_label_from_request(request);
                     switchy_log::warn!(
                         call = %call,
                         waited_ms = wait.as_millis(),
@@ -1228,19 +1354,15 @@ impl AuthenticatedServiceInvocation {
         })
     }
 
-    fn dispatch_selected_request(
+    fn dispatch_selected_request_typed(
         &self,
-        request: &[u8],
+        request: bmux_ipc::Request,
         invocation: Option<&bmux_plugin_runtime::InvocationScope>,
-    ) -> bmux_plugin_sdk::Result<Vec<u8>> {
+    ) -> bmux_plugin_sdk::Result<bmux_ipc::Response> {
         let protocol = |details| bmux_plugin_sdk::PluginError::ServiceProtocol { details };
         // The host giving up (no slot, no worker, no reply in time) is not a
         // fault in the request; type it so callers can classify it.
         let timed_out = |details| bmux_plugin_sdk::PluginError::HostTimeout { details };
-        let unavailable = |details| bmux_plugin_sdk::PluginError::HostUnavailable { details };
-        if request.len() > bmux_plugin_sdk::abi::MAX_BUFFER_BYTES {
-            return Err(protocol("authenticated request exceeds bound".into()));
-        }
         // Validate placement before admission or dispatch. No worker marker can
         // prove that a thread is outside an active Tokio future poll.
         let current = switchy_async::runtime::Handle::try_current().ok();
@@ -1255,25 +1377,24 @@ impl AuthenticatedServiceInvocation {
             ));
         }
         let executor = SelectedRequestExecutor::get()?;
-        let permit = self.selected_slot(executor, request, current.is_some())?;
-        // Admission belongs to the accepted job, not to recv_timeout below.
-        // Closure racing this acquisition either rejects before enqueue or must
-        // wait for the owned effect to settle. Queue rejection drops the unused
-        // job and its admission without executing or replaying the request.
+        let permit = self.selected_slot(executor, &request, current.is_some())?;
+        // Admission belongs to the spawned effect, not to recv_timeout below.
+        // Closure racing this acquisition either rejects before spawn or must
+        // wait for the owned effect to settle.
         let admission = invocation
             .map(bmux_plugin_runtime::InvocationScope::try_admit)
             .transpose()
             .map_err(|error| protocol(error.to_string()))?;
+        let call_label = kernel_request_label_from_request(&request);
         let authority = self.clone();
-        let request: Arc<[u8]> = Arc::from(request);
-        let request_label_source = Arc::clone(&request);
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let work = async move {
             let _permit = permit;
+            let _admission = admission;
             let result = if authority.cancellation.is_cancelled() {
                 Err(protocol("authenticated invocation cancelled".into()))
             } else {
-                let execution = authority.context.execute_raw(request.to_vec());
+                let execution = authority.context.execute_request(request);
                 let result = if let Some(caller) = authority.caller_plugin {
                     SELECTED_PLUGIN_CALLER.scope(caller, execution).await
                 } else {
@@ -1282,51 +1403,39 @@ impl AuthenticatedServiceInvocation {
                 result
                     .map_err(|error| protocol(format!("authenticated dispatch failed: {error:#}")))
             };
-            let result = result.and_then(|bytes| {
-                if bytes.len() > bmux_plugin_sdk::abi::MAX_BUFFER_BYTES {
-                    Err(protocol(
+            let result = result.and_then(|response| {
+                if let bmux_ipc::Response::Ok(bmux_ipc::ResponsePayload::ServiceInvoked {
+                    ref payload,
+                }) = response
+                    && payload.len() > bmux_plugin_sdk::abi::MAX_BUFFER_BYTES
+                {
+                    return Err(protocol(
                         "host response exceeds bound; outcome unknown, do not replay".into(),
-                    ))
-                } else {
-                    Ok(bytes)
+                    ));
                 }
+                Ok(response)
             });
             let _ = sender.send(result);
         };
         // The work holds a selected slot (or was admitted over the bound for a holder), so
         // nothing it does may wait for a slot (see `HostCallbackExecutor`).
-        let work = HOLDING_HOST_SLOT.scope((), work);
-        let job = selected_effect_job(self.runtime.clone(), admission, work);
-        // The queue only fills past the slots with work admitted over the bound; its
-        // dispatcher only spawns, so waiting for room is brief.
-        match executor.sender.try_send(job) {
-            Ok(()) => {}
-            Err(std::sync::mpsc::TrySendError::Full(job)) => {
-                executor.sender.send(job).map_err(|_| {
-                    unavailable("selected host executor unavailable; request not dispatched".into())
-                })?;
-            }
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-                return Err(unavailable(
-                    "selected host executor unavailable; request not dispatched".into(),
-                ));
-            }
-        }
+        // Spawn directly onto the selected runtime: `Handle::spawn` is thread-safe and
+        // non-blocking, avoiding single-thread serialization on a dedicated dispatcher thread.
+        self.runtime.spawn(HOLDING_HOST_SLOT.scope((), work));
         let reply_limit = std::time::Duration::from_secs(30);
         let reply_wait = self
             .bounded_wait(reply_limit)
             .max(NESTED_REPLY_GRACE.min(reply_limit));
         let wait = move || {
             receiver.recv_timeout(reply_wait).map_err(|_| {
-                let call = kernel_request_label(&request_label_source);
                 switchy_log::warn!(
-                    call = %call,
+                    call = %call_label,
                     waited_ms = reply_wait.as_millis(),
                     deadline_bound = reply_wait < reply_limit,
                     "nested host call gave up waiting for its reply; outcome unknown"
                 );
                 timed_out(format!(
-                    "selected host response to {call} unconfirmed; outcome unknown, do not replay"
+                    "selected host response to {call_label} unconfirmed; outcome unknown, do not replay"
                 ))
             })?
         };
@@ -1335,6 +1444,21 @@ impl AuthenticatedServiceInvocation {
         } else {
             wait()
         }
+    }
+
+    pub(in crate::runtime) const fn runtime_handle(&self) -> &switchy_async::runtime::Handle {
+        &self.runtime
+    }
+
+    pub(in crate::runtime) fn runtime_is_multi_thread(&self) -> bool {
+        self.runtime.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread
+            && switchy_async::runtime::Handle::try_current().is_ok_and(|handle| {
+                handle.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread
+            })
+    }
+
+    pub(in crate::runtime) fn cancel_on_drop(&self) -> CancelProviderOnDrop {
+        CancelProviderOnDrop(self.cancellation.clone())
     }
 
     pub(in crate::runtime) fn with_legacy_process_context<T>(&self, run: impl FnOnce() -> T) -> T {
@@ -1423,7 +1547,7 @@ impl AuthenticatedServiceInvocation {
         // A handler that has not started by the client's deadline has no effect yet: give up.
         let wait = self.bounded_wait(HOST_SLOT_WAIT);
         Self::dispatch_host_callback_within(runtime, wait, move || {
-            provider.invoke_service_authenticated_sync(&context, self.clone())
+            provider.invoke_service_authenticated_sync(context, self.clone())
         })
         .await
         .map_err(bmux_error::Error::from)
@@ -1441,7 +1565,7 @@ impl AuthenticatedServiceInvocation {
         let runtime = self.runtime.clone();
         let wait = self.bounded_wait(HOST_SLOT_WAIT);
         Self::dispatch_host_callback_within(runtime, wait, move || {
-            provider.invoke_service_streaming_authenticated_sync(&context, self.clone(), events)
+            provider.invoke_service_streaming_authenticated_sync(context, self.clone(), events)
         })
         .await
         .map_err(bmux_error::Error::from)
@@ -1501,6 +1625,18 @@ pub(super) fn call_host_kernel_bridge_payload(payload: &[u8]) -> Result<Vec<u8>>
         return bmux_ipc::encode(&response).context("invalid invoking transport response");
     }
     if let Some(context) = SERVICE_KERNEL_CONTEXT.with(|slot| slot.borrow().clone()) {
+        if matches!(
+            bmux_ipc::decode(payload),
+            Ok(bmux_ipc::Request::CurrentStreamProvenance)
+        ) {
+            let response = bmux_ipc::Response::Ok(
+                bmux_ipc::ResponsePayload::CurrentStreamProvenance {
+                    provenance: context.current_stream_provenance(),
+                },
+            );
+            return bmux_ipc::encode(&response)
+                .context("failed encoding kernel bridge response payload");
+        }
         if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
             if handle.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread {
                 return switchy_async::task::block_in_place(|| {
@@ -1586,25 +1722,17 @@ fn enter_retained_kernel_context(
     } else {
         None
     };
-    let scope = retained.map(enter_service_kernel_context);
-    if token.is_some() {
-        let valid = bmux_ipc::encode(&bmux_ipc::Request::CurrentStreamProvenance)
-            .ok()
-            .and_then(|payload| call_host_kernel_bridge_payload(&payload).ok())
-            .and_then(|bytes| bmux_ipc::decode::<bmux_ipc::Response>(&bytes).ok());
-        if !matches!(
-            valid,
-            Some(bmux_ipc::Response::Ok(
-                bmux_ipc::ResponsePayload::CurrentStreamProvenance {
-                    provenance: bmux_ipc::StreamProvenance::Local
-                        | bmux_ipc::StreamProvenance::Admitted { .. }
-                        | bmux_ipc::StreamProvenance::HostInternal
-                }
-            ))
-        ) {
-            return Err(());
-        }
+    if let Some(context) = &retained
+        && !matches!(
+            context.current_stream_provenance(),
+            bmux_ipc::StreamProvenance::Local
+                | bmux_ipc::StreamProvenance::Admitted { .. }
+                | bmux_ipc::StreamProvenance::HostInternal
+        )
+    {
+        return Err(());
     }
+    let scope = retained.map(enter_service_kernel_context);
 
     Ok(scope)
 }
@@ -2237,6 +2365,10 @@ pub(super) fn register_plugin_service_handlers(
         },
     )?;
 
+    let all_services: Vec<RegisteredService> = available_service_descriptors(config, registry)?;
+    let host_metadata = plugin_host_metadata();
+    let plugin_settings_map = config.plugin_settings_map();
+
     for service in services {
         let Some(invoke_kind) = invoke_kind_from_service_kind(service.kind) else {
             continue;
@@ -2266,18 +2398,34 @@ pub(super) fn register_plugin_service_handlers(
             })?;
         // Services retain the same startup instance, never a second factory
         // invocation whose state differs from activation and registrations.
-        let provider = ProviderRoute {
+        let required_capabilities = provider
+            .declaration
+            .required_capabilities
+            .iter()
+            .chain(provider.declaration.optional_capabilities.iter())
+            .map(ToString::to_string)
+            .collect();
+        let provided_capabilities = provider
+            .declaration
+            .provided_capabilities
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let provider = ProviderRoute(Arc::new(ProviderRouteData {
             loaded: Arc::clone(loaded_plugins),
             index,
-            declaration: provider.declaration.clone(),
-            host: plugin_host_metadata(),
-            services: available_service_descriptors(config, registry)?,
+            plugin_id: provider.declaration.id.as_str().to_string(),
+            required_capabilities,
+            provided_capabilities,
+            host: host_metadata.clone(),
+            services: all_services.clone(),
             capability_names: available_capability_names.clone(),
             plugin_search_roots: plugin_search_roots.clone(),
-            config: config.clone(),
             connection: connection_info.clone(),
             enabled_plugins: enabled_plugins.clone(),
-        };
+            settings: config.plugin_settings(provider.declaration.id.as_str()),
+            plugin_settings_map: plugin_settings_map.clone(),
+        }));
         let streaming = provider.clone();
 
         server.register_checked_service_handler_with_metadata(
@@ -2294,12 +2442,12 @@ pub(super) fn register_plugin_service_handlers(
                         provider.context(route, &invoke_context, payload)?;
                     let response = provider
                         .instance()
-                        .invoke_service(&service_context, authority)
+                        .invoke_service(service_context, authority)
                         .await?;
                     let elapsed_us = started_at.elapsed().as_micros();
                     switchy_log::trace!(
                         target: "bmux_cli::plugin_service",
-                        plugin_id = provider.declaration.id.as_str(),
+                        plugin_id = provider.0.plugin_id.as_str(),
                         elapsed_us,
                         "plugin service handler dispatched"
                     );
@@ -2322,7 +2470,7 @@ pub(super) fn register_plugin_service_handlers(
                         provider.context(route, &invoke_context, payload)?;
                     let response = provider
                         .instance()
-                        .invoke_service_streaming(&service_context, authority, events)
+                        .invoke_service_streaming(service_context, authority, events)
                         .await?;
                     provider_output(response)
                 }
@@ -2333,35 +2481,64 @@ pub(super) fn register_plugin_service_handlers(
     Ok(())
 }
 
-/// One provider plugin's server routes: the startup instance and what its
-/// service contexts are built from.
-#[derive(Clone)]
-struct ProviderRoute {
+/// Immutable per-provider route metadata shared behind an [`Arc`] so each
+/// incoming service dispatch clones a pointer instead of the entire config,
+/// declaration, and service table.
+struct ProviderRouteData {
     loaded: Arc<Vec<super::plugin_runtime::ProductionPlugin>>,
     index: usize,
-    declaration: bmux_plugin::PluginDeclaration,
+    plugin_id: String,
+    required_capabilities: Vec<String>,
+    provided_capabilities: Vec<String>,
     host: bmux_plugin_sdk::HostMetadata,
     services: Vec<RegisteredService>,
     capability_names: Vec<String>,
     plugin_search_roots: Vec<String>,
-    config: BmuxConfig,
     connection: bmux_plugin_sdk::HostConnectionInfo,
     enabled_plugins: Vec<String>,
+    settings: Option<bmux_toml::Value>,
+    plugin_settings_map: BTreeMap<String, bmux_toml::Value>,
 }
+
+/// One provider plugin's server routes: the startup instance and what its
+/// service contexts are built from.
+#[derive(Clone)]
+struct ProviderRoute(Arc<ProviderRouteData>);
 
 impl ProviderRoute {
     fn instance(&self) -> &super::plugin_runtime::ProductionPlugin {
-        &self.loaded[self.index]
+        &self.0.loaded[self.0.index]
     }
 
-    /// The provider's context for one invocation, with the kernel context it
-    /// retains for the call's duration.
+    /// The provider's context for one invocation, with the optional kernel
+    /// context it retains for the call's duration (only process-packaged
+    /// plugins use the serialized `HostKernelBridge`; scoped plugins clear it
+    /// immediately and use direct `AuthenticatedServiceInvocation` authority).
     fn context(
         &self,
         route: bmux_server::ServiceRoute,
         invoke_context: &ServiceInvokeContext,
         payload: Vec<u8>,
-    ) -> Result<(bmux_plugin_sdk::NativeServiceContext, RetainedKernelContext)> {
+    ) -> Result<(
+        bmux_plugin_sdk::NativeServiceContext,
+        Option<RetainedKernelContext>,
+    )> {
+        let data = &self.0;
+        // The provider sees how long its caller still waits, so its own waits
+        // can end then instead of outlasting the reply nobody reads.
+        // Check deadline before constructing context allocations.
+        let remaining = invoke_context
+            .request_deadline()
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        if remaining.is_some_and(|remaining| remaining.is_zero()) {
+            return Err(bmux_plugin_sdk::PluginError::HostTimeout {
+                details: format!(
+                    "client deadline passed before {} could start",
+                    data.plugin_id.as_str()
+                ),
+            }
+            .into());
+        }
         // The caller is the plugin the server authenticated for this
         // invocation, the plugin a selected host dispatch is acting for, or
         // the host itself. Never decoded from the payload.
@@ -2373,10 +2550,9 @@ impl ProviderRoute {
             },
             ToString::to_string,
         );
-        let declaration = &self.declaration;
         let mut service_context = bmux_plugin_sdk::NativeServiceContext {
             host_service_port: None,
-            plugin_id: declaration.id.as_str().to_string(),
+            plugin_id: data.plugin_id.clone(),
             request: ServiceRequest {
                 caller_plugin_id,
                 service: RegisteredService {
@@ -2386,56 +2562,34 @@ impl ProviderRoute {
                         InvokeServiceKind::Command => ServiceKind::Command,
                     },
                     interface_id: route.interface_id,
-                    provider: bmux_plugin_sdk::ProviderId::Plugin(
-                        declaration.id.as_str().to_string(),
-                    ),
+                    provider: bmux_plugin_sdk::ProviderId::Plugin(data.plugin_id.clone()),
                 },
                 operation: route.operation,
                 payload,
             },
-            required_capabilities: declaration
-                .required_capabilities
-                .iter()
-                .chain(declaration.optional_capabilities.iter())
-                .map(ToString::to_string)
-                .collect(),
-            provided_capabilities: declaration
-                .provided_capabilities
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            services: self.services.clone(),
-            available_capabilities: self.capability_names.clone(),
-            enabled_plugins: self.enabled_plugins.clone(),
-            plugin_search_roots: self.plugin_search_roots.clone(),
-            host: self.host.clone(),
-            connection: self.connection.clone(),
-            settings: self.config.plugin_settings(declaration.id.as_str()),
-            plugin_settings_map: self.config.plugin_settings_map(),
+            required_capabilities: data.required_capabilities.clone(),
+            provided_capabilities: data.provided_capabilities.clone(),
+            services: data.services.clone(),
+            available_capabilities: data.capability_names.clone(),
+            enabled_plugins: data.enabled_plugins.clone(),
+            plugin_search_roots: data.plugin_search_roots.clone(),
+            host: data.host.clone(),
+            connection: data.connection.clone(),
+            settings: data.settings.clone(),
+            plugin_settings_map: data.plugin_settings_map.clone(),
             // A host-issued context acts for no connected client; providers
             // must not mistake its synthetic id for one.
             caller_client_id: invoke_context.connected_client_id().map(|client| client.0),
-            cancellation: bmux_plugin_sdk::CancellationToken::default(),
+            cancellation: bmux_plugin_sdk::CancellationToken::default().with_remaining(remaining),
             host_kernel_bridge: None,
         };
-        // The provider sees how long its caller still waits, so its own waits
-        // can end then instead of outlasting the reply nobody reads.
-        let remaining = invoke_context
-            .request_deadline()
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        if remaining.is_some_and(|remaining| remaining.is_zero()) {
-            return Err(bmux_plugin_sdk::PluginError::HostTimeout {
-                details: format!(
-                    "client deadline passed before {} could start",
-                    declaration.id.as_str()
-                ),
-            }
-            .into());
+        if self.instance().is_scoped() {
+            return Ok((service_context, None));
         }
         let retained = RetainedKernelContext::register(invoke_context.clone())?;
         service_context.cancellation = retained.cancellation().with_remaining(remaining);
         service_context.host_kernel_bridge = Some(retained.bridge());
-        Ok((service_context, retained))
+        Ok((service_context, Some(retained)))
     }
 }
 
@@ -4215,6 +4369,199 @@ mod tests {
         .unwrap()
         .expect_err("identity assertion must be refused");
         assert!(error.to_string().contains("caller identity"), "{error}");
+        retire_selected_effect_scope(instance, activation, invocation).await;
+    }
+
+    #[switchy_async::test]
+    async fn current_stream_provenance_fast_path_bypasses_selected_executor_slots() {
+        use bmux_plugin::InvocationKernelDispatch;
+
+        let directory = private_scope_directory();
+        let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
+            directory.path().join("s"),
+        ));
+        let authority = AuthenticatedServiceInvocation::new(server.host_service_context());
+        let (instance, activation, invocation) = selected_effect_scope();
+        // Saturate every selected executor slot AND execute on a current-thread
+        // runtime where synchronous dispatch_selected_request_typed would reject.
+        let held = hold_selected_slots(0);
+        assert_eq!(
+            switchy_async::runtime::Handle::current().runtime_flavor(),
+            switchy_async::RuntimeFlavor::CurrentThread
+        );
+
+        assert_eq!(
+            authority.stream_origin(&invocation).unwrap(),
+            bmux_ipc::StreamProvenance::HostInternal
+        );
+
+        let encoded = bmux_ipc::encode(&bmux_ipc::Request::CurrentStreamProvenance).unwrap();
+        let direct_response = authority
+            .execute_response_scoped(&invocation, &encoded)
+            .unwrap();
+        assert_eq!(
+            direct_response,
+            bmux_ipc::ResponsePayload::CurrentStreamProvenance {
+                provenance: bmux_ipc::StreamProvenance::HostInternal,
+            }
+        );
+
+        let kernel_bytes = authority.execute(&invocation, &encoded).unwrap();
+        let kernel_payload: bmux_ipc::ResponsePayload = bmux_ipc::decode(&kernel_bytes).unwrap();
+        assert_eq!(
+            kernel_payload,
+            bmux_ipc::ResponsePayload::CurrentStreamProvenance {
+                provenance: bmux_ipc::StreamProvenance::HostInternal,
+            }
+        );
+
+        // Cancellation and closed scopes must still fail closed.
+        let cancelled = authority.clone();
+        cancelled.cancellation.cancel();
+        assert!(cancelled.stream_origin(&invocation).is_err());
+        assert!(cancelled.execute(&invocation, &encoded).is_err());
+
+        drop(held);
+        invocation.close().unwrap();
+        assert!(authority.stream_origin(&invocation).is_err());
+        assert!(authority.execute(&invocation, &encoded).is_err());
+        retire_selected_effect_scope(instance, activation, invocation).await;
+    }
+
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn invoke_service_async_bypasses_selected_slots_and_preserves_deadlines_and_errors() {
+        let directory = private_scope_directory();
+        let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
+            directory.path().join("s"),
+        ));
+        server
+            .register_service_handler(
+                "test.fast",
+                InvokeServiceKind::Query,
+                "fast/v1",
+                "echo",
+                |_, _, payload| async move {
+                    let caller = SELECTED_PLUGIN_CALLER
+                        .try_with(Clone::clone)
+                        .unwrap_or_else(|_| "none".into());
+                    let mut out = caller.into_bytes();
+                    out.push(b':');
+                    out.extend_from_slice(&payload);
+                    Ok(out)
+                },
+            )
+            .unwrap();
+        server
+            .register_service_handler(
+                "test.fail",
+                InvokeServiceKind::Query,
+                "fail/v1",
+                "boom",
+                |_, _, _| async { Err(bmux_error::err!("intentional failure")) },
+            )
+            .unwrap();
+        let (release, held_rx) = switchy_async::sync::oneshot::channel::<()>();
+        let held_rx = Arc::new(Mutex::new(Some(held_rx)));
+        server
+            .register_service_handler(
+                "test.hang",
+                InvokeServiceKind::Query,
+                "hang/v1",
+                "wait",
+                move |_, _, _| {
+                    let rx = held_rx.lock().unwrap().take();
+                    async move {
+                        if let Some(rx) = rx {
+                            let _ = rx.await;
+                        }
+                        Ok(vec![1])
+                    }
+                },
+            )
+            .unwrap();
+
+        let caller = bmux_plugin::PluginId::new("test.caller").unwrap();
+        let (instance, activation, invocation) = selected_effect_scope();
+        let authority = AuthenticatedServiceInvocation::new(server.host_service_context());
+
+        // Hold all SelectedRequestExecutor slots: direct async dispatch must not touch them.
+        let held_slots = hold_selected_slots(0);
+        let reply = authority
+            .invoke_service_async(
+                invocation.try_admit().unwrap(),
+                &caller,
+                "test.fast".into(),
+                InvokeServiceKind::Query,
+                "fast/v1".into(),
+                "echo".into(),
+                b"ping".to_vec(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply, b"test.caller:ping");
+
+        // Error propagation.
+        let err = authority
+            .invoke_service_async(
+                invocation.try_admit().unwrap(),
+                &caller,
+                "test.fail".into(),
+                InvokeServiceKind::Query,
+                "fail/v1".into(),
+                "boom".into(),
+                Vec::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("intentional failure"), "{err}");
+
+        // Cancellation rejects before dispatch.
+        let cancelled = authority.clone();
+        cancelled.cancellation.cancel();
+        assert!(
+            cancelled
+                .invoke_service_async(
+                    invocation.try_admit().unwrap(),
+                    &caller,
+                    "test.fast".into(),
+                    InvokeServiceKind::Query,
+                    "fast/v1".into(),
+                    "echo".into(),
+                    Vec::new(),
+                )
+                .await
+                .is_err()
+        );
+
+        // Deadline + grace timeout on hung call, with admission retained until settlement.
+        let deadline = Instant::now() + std::time::Duration::from_millis(50);
+        let timed_authority = AuthenticatedServiceInvocation::new(
+            server
+                .host_service_context()
+                .with_request_deadline(Some(deadline)),
+        );
+        let started = Instant::now();
+        let timeout_err = timed_authority
+            .invoke_service_async(
+                invocation.try_admit().unwrap(),
+                &caller,
+                "test.hang".into(),
+                InvokeServiceKind::Query,
+                "hang/v1".into(),
+                "wait".into(),
+                Vec::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(started.elapsed() < HOST_SLOT_WAIT);
+        assert!(
+            matches!(timeout_err, bmux_plugin_sdk::PluginError::HostTimeout { ref details } if details.contains("hang/v1.wait unconfirmed")),
+            "{timeout_err:?}"
+        );
+        // Admission stays alive while the hung effect is still running.
+        assert_effect_drain_pending(&invocation);
+        drop(release);
+        drop(held_slots);
         retire_selected_effect_scope(instance, activation, invocation).await;
     }
 }

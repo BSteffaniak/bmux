@@ -40,12 +40,14 @@ pub(in crate::runtime) struct ExecutionOwner<'a> {
 pub(in crate::runtime) struct ProductionPlugin {
     pub registered: bmux_plugin::RegisteredPlugin,
     pub declaration: bmux_plugin::PluginDeclaration,
+    declaration_arc: Arc<bmux_plugin::PluginDeclaration>,
     backend: Backend,
     active: Arc<std::sync::atomic::AtomicBool>,
     kernel_grant: Option<super::kernel_policy::InstanceKernelGrant>,
     lifecycle_authority:
         Arc<std::sync::OnceLock<crate::runtime::plugin_kernel::AuthenticatedServiceInvocation>>,
     builtins: Arc<std::sync::OnceLock<Arc<bmux_plugin::InvocationHostBuiltins>>>,
+    cached_services: Arc<std::sync::OnceLock<Arc<[bmux_plugin_sdk::RegisteredService]>>>,
 }
 #[derive(Clone)]
 enum Backend {
@@ -130,10 +132,10 @@ fn provider_reentry(
 
 #[derive(Clone)]
 struct KernelServices {
-    declaration: bmux_plugin::PluginDeclaration,
+    declaration: Arc<bmux_plugin::PluginDeclaration>,
     instance: bmux_plugin_runtime::PluginInstanceId,
     authority: Option<crate::runtime::plugin_kernel::AuthenticatedServiceInvocation>,
-    services: Vec<bmux_plugin_sdk::RegisteredService>,
+    services: Arc<[bmux_plugin_sdk::RegisteredService]>,
     builtins: Arc<std::sync::OnceLock<Arc<bmux_plugin::InvocationHostBuiltins>>>,
     command_route: Option<crate::runtime::plugin_kernel::CommandDispatch>,
     /// The instance's selected host reactor, never the polling thread's.
@@ -147,6 +149,19 @@ fn host_runtime(
     execution
         .callback_runtime()
         .ok_or_else(|| failure("selected callback runtime is not bound"))
+}
+
+/// Pure in-memory host builtin interfaces that never perform blocking disk or
+/// subprocess I/O and can execute directly without bouncing to a blocking
+/// callback thread.
+fn is_in_memory_host_builtin(interface: &str) -> bool {
+    matches!(
+        interface,
+        "config-query/v1"
+            | "volatile-state-query/v1"
+            | "volatile-state-command/v1"
+            | "logging-command/v1"
+    )
 }
 
 impl KernelServices {
@@ -179,14 +194,14 @@ impl KernelServices {
     }
     fn with_callback_parent(&self, entry: &bmux_plugin::CallbackEntryLease) -> Self {
         Self {
-            declaration: self.declaration.clone(),
+            declaration: Arc::clone(&self.declaration),
             instance: self.instance,
             authority: self
                 .authority
                 .clone()
                 .map(|authority| authority.with_callback_parent(entry)),
-            services: self.services.clone(),
-            builtins: self.builtins.clone(),
+            services: Arc::clone(&self.services),
+            builtins: Arc::clone(&self.builtins),
             command_route: self
                 .command_route
                 .clone()
@@ -221,18 +236,12 @@ impl KernelServices {
         bmux_plugin_sdk::encode_service_message(&origin)
     }
 
-    async fn invoke_owned(
+    async fn invoke_owned_blocking(
         self,
         invocation: bmux_plugin_runtime::InvocationScope,
+        admission: bmux_plugin_runtime::AdmissionGuard,
         request: bmux_plugin_sdk::HostServiceOwnedRequest,
     ) -> bmux_plugin_sdk::Result<Vec<u8>> {
-        request.validate()?;
-        if invocation.instance_id() != self.instance {
-            return Err(failure("host service caller instance mismatch"));
-        }
-        let admission = invocation
-            .try_admit()
-            .map_err(|error| not_dispatched(error.to_string()))?;
         // Keep scope ownership and authoritative server context through the
         // blocking callback. No request metadata creates authority, no result
         // failure triggers replay, and drop never claims to undo an effect.
@@ -249,6 +258,124 @@ impl KernelServices {
             },
         )
         .await
+    }
+
+    async fn invoke_owned(
+        self,
+        invocation: bmux_plugin_runtime::InvocationScope,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+    ) -> bmux_plugin_sdk::Result<Vec<u8>> {
+        request.validate()?;
+        if invocation.instance_id() != self.instance {
+            return Err(failure("host service caller instance mismatch"));
+        }
+        let admission = invocation
+            .try_admit()
+            .map_err(|error| not_dispatched(error.to_string()))?;
+
+        // Host-intrinsic stream provenance: O(1) direct read when backed by
+        // an authenticated server context, zero thread hops.
+        if request.capability == bmux_plugin_sdk::CORE_INVOCATION_CAPABILITY {
+            if self.authority.is_some() {
+                let _admission = admission;
+                return self.invocation_intrinsic(&invocation, &request.as_request());
+            }
+            return self
+                .invoke_owned_blocking(invocation, admission, request)
+                .await;
+        }
+
+        if !self.declares_capability(&request.capability) {
+            return Err(not_dispatched(
+                "host service capability not declared by caller",
+            ));
+        }
+
+        // Nested plugin CLI command on an authenticated server authority:
+        // dispatch directly on the Tokio runtime without blocking a callback thread.
+        if request.capability == bmux_plugin_sdk::CORE_CLI_COMMAND_CAPABILITY
+            && request.kind == bmux_plugin_sdk::ServiceKind::Command
+            && request.interface == bmux_plugin_sdk::CORE_CLI_COMMAND_INTERFACE_V1
+            && request.operation == bmux_plugin_sdk::CORE_CLI_COMMAND_RUN_PLUGIN_OPERATION_V1
+        {
+            if self.command_route.is_none()
+                && let Some(authority) = &self.authority
+            {
+                let _parent = authority.callback_parent()?.ok_or_else(|| {
+                    failure("nested plugin command requires live callback dependency")
+                })?;
+                return authority
+                    .invoke_service_async(
+                        admission,
+                        &self.declaration.id,
+                        request.capability,
+                        bmux_ipc::InvokeServiceKind::Command,
+                        request.interface,
+                        request.operation,
+                        request.payload,
+                    )
+                    .await;
+            }
+            return self
+                .invoke_owned_blocking(invocation, admission, request)
+                .await;
+        }
+
+        let selected_service = self.services.iter().find(|service| {
+            service.capability.as_str() == request.capability
+                && service.kind == request.kind
+                && service.interface_id == request.interface
+        });
+        let can_check_builtins_inline = selected_service.is_some_and(|service| {
+            matches!(service.provider, bmux_plugin_sdk::ProviderId::Plugin(_))
+                || is_in_memory_host_builtin(service.interface_id.as_str())
+        });
+        if let Some(builtins) = self.builtins.get() {
+            if can_check_builtins_inline {
+                if let Some(response) = builtins.try_invoke(&invocation, &request.as_request())? {
+                    return Ok(response);
+                }
+            } else {
+                // Storage I/O, CLI builtins, or unadvertised-service diagnostics
+                // stay on the blocking callback executor.
+                return self
+                    .invoke_owned_blocking(invocation, admission, request)
+                    .await;
+            }
+        } else if let Some(service) = selected_service
+            && matches!(service.provider, bmux_plugin_sdk::ProviderId::Host)
+        {
+            return Err(failure(
+                "selected host primitives have not been bound to runtime roots",
+            ));
+        }
+
+        // Direct async dispatch onto the Tokio runtime for in-process server
+        // invocations: zero HostCallbackExecutor slots, zero OS thread hops,
+        // zero bmux-host-dispatch serialization, zero outer IPC encode/decode.
+        if let Some(authority) = &self.authority {
+            let kind = match request.kind {
+                bmux_plugin_sdk::ServiceKind::Query => bmux_ipc::InvokeServiceKind::Query,
+                bmux_plugin_sdk::ServiceKind::Command => bmux_ipc::InvokeServiceKind::Command,
+                bmux_plugin_sdk::ServiceKind::Event => {
+                    return Err(failure("unsupported host service kind"));
+                }
+            };
+            return authority
+                .invoke_service_async(
+                    admission,
+                    &self.declaration.id,
+                    request.capability,
+                    kind,
+                    request.interface,
+                    request.operation,
+                    request.payload,
+                )
+                .await;
+        }
+
+        self.invoke_owned_blocking(invocation, admission, request)
+            .await
     }
 
     /// Run a plugin command requested from inside another plugin's callback.
@@ -586,15 +713,63 @@ impl ProductionPlugin {
             }
             Backend::Scoped(execution)
         };
+        let declaration_arc = Arc::new(plugin.declaration.clone());
         Ok(Self {
             registered: plugin.clone(),
             declaration: plugin.declaration.clone(),
+            declaration_arc,
             backend,
             active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             kernel_grant,
             lifecycle_authority: Arc::new(std::sync::OnceLock::new()),
             builtins,
+            cached_services: Arc::new(std::sync::OnceLock::new()),
         })
+    }
+
+    pub(in crate::runtime) const fn is_scoped(&self) -> bool {
+        matches!(self.backend, Backend::Scoped(_))
+    }
+
+    fn can_dispatch_direct_async(
+        &self,
+        authority: &crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
+    ) -> bool {
+        self.registered.bundled_static
+            && matches!(self.backend, Backend::Scoped(_))
+            && authority.runtime_is_multi_thread()
+    }
+
+    fn services_arc(
+        &self,
+        services: &[bmux_plugin_sdk::RegisteredService],
+    ) -> Arc<[bmux_plugin_sdk::RegisteredService]> {
+        Arc::clone(
+            self.cached_services
+                .get_or_init(|| Arc::from(services.to_vec())),
+        )
+    }
+
+    async fn observe_direct(
+        execution: &bmux_plugin::LoadedExecution,
+        id: u64,
+    ) -> bmux_plugin_sdk::Result<NativeOutcome> {
+        let outcome = std::future::poll_fn(|cx| match execution.poll(id, cx) {
+            Ok(std::task::Poll::Ready(outcome)) => std::task::Poll::Ready(Ok(outcome)),
+            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+            Err(error) => std::task::Poll::Ready(Err(error)),
+        })
+        .await?;
+        execution
+            .acknowledge(id)
+            .await
+            .map_err(|error| observation_ack_error(id, &outcome, &error))?;
+        match outcome {
+            NativeOutcome::Error { code, message } => {
+                Err(failure(format!("plugin outcome {code}: {message}")))
+            }
+            outcome => Ok(outcome),
+        }
     }
 
     async fn observe(
@@ -808,10 +983,10 @@ impl ProductionPlugin {
             Backend::Process(plugin) => plugin.activate(context),
             Backend::Scoped(execution) => {
                 let lifecycle_host = Arc::new(KernelServices {
-                    declaration: self.declaration.clone(),
+                    declaration: Arc::clone(&self.declaration_arc),
                     instance: execution.scope().id(),
                     authority: self.lifecycle_authority.get().cloned(),
-                    services: context.services.clone(),
+                    services: self.services_arc(&context.services),
                     builtins: Arc::clone(&self.builtins),
                     command_route: None,
                     runtime: host_runtime(execution)?,
@@ -1014,10 +1189,10 @@ impl ProductionPlugin {
         command_route: Option<&crate::runtime::plugin_kernel::CommandDispatch>,
     ) -> bmux_plugin_sdk::Result<()> {
         let lifecycle_host = Arc::new(KernelServices {
-            declaration: self.declaration.clone(),
+            declaration: Arc::clone(&self.declaration_arc),
             instance: execution.scope().id(),
             authority: self.lifecycle_authority.get().cloned(),
-            services: context.services.clone(),
+            services: self.services_arc(&context.services),
             builtins: Arc::clone(&self.builtins),
             command_route: command_route.cloned(),
             runtime: host_runtime(execution)?,
@@ -1155,10 +1330,10 @@ impl ProductionPlugin {
                     .zip(authority.clone())
                     .map(|(grant, authority)| grant.bind_context(authority, binding.clone()));
                 let dispatch = KernelServices {
-                    declaration: self.declaration.clone(),
+                    declaration: Arc::clone(&self.declaration_arc),
                     instance: execution.scope().id(),
                     authority: authority.or_else(|| self.lifecycle_authority.get().cloned()),
-                    services: context.services.clone(),
+                    services: self.services_arc(&context.services),
                     builtins: Arc::clone(&self.builtins),
                     command_route: command_route.cloned(),
                     runtime,
@@ -1208,14 +1383,12 @@ impl ProductionPlugin {
         }
     }
 
-    pub(in crate::runtime) fn invoke_service_authenticated_sync(
+    fn start_scoped_service(
         &self,
-        context: &bmux_plugin_sdk::NativeServiceContext,
+        execution: &Arc<bmux_plugin::LoadedExecution>,
+        mut context: bmux_plugin_sdk::NativeServiceContext,
         authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
-    ) -> bmux_plugin_sdk::Result<bmux_plugin_sdk::ServiceResponse> {
-        let Backend::Scoped(execution) = &self.backend else {
-            return authority.with_legacy_process_context(|| self.invoke_service_sync(context));
-        };
+    ) -> bmux_plugin_sdk::Result<u64> {
         switchy_log::debug!(
             provider = self.declaration.id.as_str(),
             interface = context.request.service.interface_id.as_str(),
@@ -1227,16 +1400,15 @@ impl ProductionPlugin {
         let callback_parent = authority.callback_parent()?;
         let kernel_authority = self.kernel_grant.as_ref().map(|_| authority.clone());
         let host = Arc::new(KernelServices {
-            declaration: self.declaration.clone(),
+            declaration: Arc::clone(&self.declaration_arc),
             instance: execution.scope().id(),
             authority: Some(authority),
-            services: context.services.clone(),
+            services: self.services_arc(&context.services),
             builtins: Arc::clone(&self.builtins),
             command_route: None,
             runtime: host_runtime(execution)?,
         });
         let reentry = provider_reentry(&self.declaration, &context.request);
-        let mut context = context.clone();
         context.host_kernel_bridge = None;
         context.host_service_port = None;
         let invocation = execution.begin_invocation_scope().map_err(|error| failure(format!(
@@ -1268,8 +1440,45 @@ impl ProductionPlugin {
             Some(host),
             kernel,
         );
-        let id = started.map_err(|error| abandon_unstarted(&invocation, error))?;
+        started.map_err(|error| abandon_unstarted(&invocation, error))
+    }
+
+    pub(in crate::runtime) fn invoke_service_authenticated_sync(
+        &self,
+        context: bmux_plugin_sdk::NativeServiceContext,
+        authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
+    ) -> bmux_plugin_sdk::Result<bmux_plugin_sdk::ServiceResponse> {
+        let Backend::Scoped(execution) = &self.backend else {
+            return authority.with_legacy_process_context(|| self.invoke_service_sync(&context));
+        };
+        let id = self.start_scoped_service(execution, context, authority)?;
         match Self::observe_sync(execution, id)? {
+            NativeOutcome::Service(response) => Ok(response),
+            _ => Err(failure("unexpected authenticated service outcome")),
+        }
+    }
+
+    async fn invoke_service_authenticated_async(
+        &self,
+        context: bmux_plugin_sdk::NativeServiceContext,
+        authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
+    ) -> bmux_plugin_sdk::Result<bmux_plugin_sdk::ServiceResponse> {
+        let Backend::Scoped(execution) = &self.backend else {
+            return Err(failure("direct async dispatch requires a scoped plugin"));
+        };
+        let _cancel_on_observer_drop = authority.cancel_on_drop();
+        let runtime = authority.runtime_handle().clone();
+        let cancellation = authority.cancellation();
+        let id = self.start_scoped_service(execution, context, authority)?;
+        let mut guard = DriveDirectOperationOnDrop {
+            runtime,
+            execution: Some(Arc::clone(execution)),
+            id,
+            cancellation,
+        };
+        let outcome = Self::observe_direct(execution, id).await;
+        guard.disarm();
+        match outcome? {
             NativeOutcome::Service(response) => Ok(response),
             _ => Err(failure("unexpected authenticated service outcome")),
         }
@@ -1277,50 +1486,57 @@ impl ProductionPlugin {
 
     pub(in crate::runtime) async fn invoke_service(
         &self,
-        context: &bmux_plugin_sdk::NativeServiceContext,
+        context: bmux_plugin_sdk::NativeServiceContext,
         authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
     ) -> bmux_error::Result<bmux_plugin_sdk::ServiceResponse> {
-        authority.dispatch(self.clone(), context.clone()).await
+        if self.can_dispatch_direct_async(&authority) {
+            return self
+                .invoke_service_authenticated_async(context, authority)
+                .await
+                .map_err(bmux_error::Error::from);
+        }
+        authority.dispatch(self.clone(), context).await
     }
 
     /// Serve one streaming operation on this provider: its event frames go
     /// to `events` in order before the terminal response.
     pub(in crate::runtime) async fn invoke_service_streaming(
         &self,
-        context: &bmux_plugin_sdk::NativeServiceContext,
+        context: bmux_plugin_sdk::NativeServiceContext,
         authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
         events: bmux_plugin_sdk::ServiceEventSinkHandle,
     ) -> bmux_error::Result<bmux_plugin_sdk::ServiceResponse> {
+        if self.can_dispatch_direct_async(&authority) {
+            return self
+                .invoke_service_streaming_authenticated_async(context, authority, events)
+                .await
+                .map_err(bmux_error::Error::from);
+        }
         authority
-            .dispatch_streaming(self.clone(), context.clone(), events)
+            .dispatch_streaming(self.clone(), context, events)
             .await
     }
 
-    /// The streaming counterpart of `invoke_service_authenticated_sync`: the
-    /// same authority, callback ancestry and host dispatch, with an event sink.
-    pub(in crate::runtime) fn invoke_service_streaming_authenticated_sync(
+    fn start_scoped_streaming_service(
         &self,
-        context: &bmux_plugin_sdk::NativeServiceContext,
+        execution: &Arc<bmux_plugin::LoadedExecution>,
+        mut service: bmux_plugin_sdk::NativeServiceContext,
         authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
         events: bmux_plugin_sdk::ServiceEventSinkHandle,
-    ) -> bmux_plugin_sdk::Result<bmux_plugin_sdk::ServiceResponse> {
-        let Backend::Scoped(execution) = &self.backend else {
-            return Err(failure("process plugins do not serve streaming operations"));
-        };
+    ) -> bmux_plugin_sdk::Result<u64> {
         let cancellation = authority.cancellation();
         let callback_parent = authority.callback_parent()?;
         let kernel_authority = self.kernel_grant.as_ref().map(|_| authority.clone());
         let host = Arc::new(KernelServices {
-            declaration: self.declaration.clone(),
+            declaration: Arc::clone(&self.declaration_arc),
             instance: execution.scope().id(),
             authority: Some(authority),
-            services: context.services.clone(),
+            services: self.services_arc(&service.services),
             builtins: Arc::clone(&self.builtins),
             command_route: None,
             runtime: host_runtime(execution)?,
         });
-        let reentry = provider_reentry(&self.declaration, &context.request);
-        let mut service = context.clone();
+        let reentry = provider_reentry(&self.declaration, &service.request);
         service.host_kernel_bridge = None;
         service.host_service_port = None;
         let invocation = execution.begin_invocation_scope()?;
@@ -1344,10 +1560,79 @@ impl ProductionPlugin {
             Some(host),
             kernel,
         );
-        let id = started.map_err(|error| abandon_unstarted(&invocation, error))?;
+        started.map_err(|error| abandon_unstarted(&invocation, error))
+    }
+
+    /// The streaming counterpart of `invoke_service_authenticated_sync`: the
+    /// same authority, callback ancestry and host dispatch, with an event sink.
+    pub(in crate::runtime) fn invoke_service_streaming_authenticated_sync(
+        &self,
+        context: bmux_plugin_sdk::NativeServiceContext,
+        authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
+        events: bmux_plugin_sdk::ServiceEventSinkHandle,
+    ) -> bmux_plugin_sdk::Result<bmux_plugin_sdk::ServiceResponse> {
+        let Backend::Scoped(execution) = &self.backend else {
+            return Err(failure("process plugins do not serve streaming operations"));
+        };
+        let id = self.start_scoped_streaming_service(execution, context, authority, events)?;
         match Self::observe_sync(execution, id)? {
             NativeOutcome::Service(response) => Ok(response),
             _ => Err(failure("unexpected streaming service outcome")),
+        }
+    }
+
+    async fn invoke_service_streaming_authenticated_async(
+        &self,
+        context: bmux_plugin_sdk::NativeServiceContext,
+        authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
+        events: bmux_plugin_sdk::ServiceEventSinkHandle,
+    ) -> bmux_plugin_sdk::Result<bmux_plugin_sdk::ServiceResponse> {
+        let Backend::Scoped(execution) = &self.backend else {
+            return Err(failure("process plugins do not serve streaming operations"));
+        };
+        let _cancel_on_observer_drop = authority.cancel_on_drop();
+        let runtime = authority.runtime_handle().clone();
+        let cancellation = authority.cancellation();
+        let id = self.start_scoped_streaming_service(execution, context, authority, events)?;
+        let mut guard = DriveDirectOperationOnDrop {
+            runtime,
+            execution: Some(Arc::clone(execution)),
+            id,
+            cancellation,
+        };
+        let outcome = Self::observe_direct(execution, id).await;
+        guard.disarm();
+        match outcome? {
+            NativeOutcome::Service(response) => Ok(response),
+            _ => Err(failure("unexpected streaming service outcome")),
+        }
+    }
+}
+
+/// Ensures a directly-observed static plugin operation is always cancelled,
+/// driven to settlement, and acknowledged if the observer future is dropped
+/// mid-flight so its `InvocationScope` never leaks unretired.
+struct DriveDirectOperationOnDrop {
+    runtime: switchy_async::runtime::Handle,
+    execution: Option<Arc<bmux_plugin::LoadedExecution>>,
+    id: u64,
+    cancellation: bmux_plugin_sdk::ServiceCancellation,
+}
+
+impl DriveDirectOperationOnDrop {
+    fn disarm(&mut self) {
+        self.execution = None;
+    }
+}
+
+impl Drop for DriveDirectOperationOnDrop {
+    fn drop(&mut self) {
+        if let Some(execution) = self.execution.take() {
+            self.cancellation.cancel();
+            let id = self.id;
+            self.runtime.spawn(async move {
+                let _ = ProductionPlugin::observe_direct(&execution, id).await;
+            });
         }
     }
 }
