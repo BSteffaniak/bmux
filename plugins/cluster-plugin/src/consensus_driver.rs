@@ -729,7 +729,17 @@ fn apply_effects<V: Send + 'static, T: Transport>(
                     }
                 }
                 Effect::Stopped { .. } => stopped = true,
-                Effect::Leadership { .. } | Effect::ProtocolViolation { .. } => {}
+                // Elections are rare and explain every leadership-change
+                // failure a client sees, so each one is recorded.
+                Effect::Leadership { term, leader } => {
+                    switchy_log::info!(
+                        node_id = %engine.id(),
+                        term = term.0,
+                        leader = ?leader,
+                        "consensus leadership changed"
+                    );
+                }
+                Effect::ProtocolViolation { .. } => {}
             }
         }
     }

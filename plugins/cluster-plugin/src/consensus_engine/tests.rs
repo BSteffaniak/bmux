@@ -830,3 +830,56 @@ fn a_conflict_reply_that_arrives_after_its_probe_was_replaced_still_moves_the_pr
     cluster.settle();
     assert_eq!(cluster.engine(2).last_log(), cluster.engine(1).last_log());
 }
+
+/// The election range a node's latest election deadline was drawn from.
+fn election_range(cluster: &Cluster, id: u64) -> (Duration, Duration) {
+    cluster
+        .effects_of(id)
+        .filter_map(|effect| match effect {
+            Effect::SetTimer {
+                kind: TimerKind::Election,
+                min,
+                max,
+                ..
+            } => Some((*min, *max)),
+            _ => None,
+        })
+        .last()
+        .expect("an election deadline was armed")
+}
+
+#[test]
+fn campaigns_widen_the_election_range_until_leadership_is_steady() {
+    let configured = Config::default().election_timeout;
+    let scaled = |factor: u32| (configured.0 * factor, configured.1 * factor);
+    let mut cluster = Cluster::new(&[1, 2, 3], &[]);
+    // Node 1's vote requests are never answered.
+    cluster.down.insert(node(2));
+    cluster.down.insert(node(3));
+    // The first campaign keeps the configured range; each one after it
+    // doubles it, up to eight times.
+    for factor in [1, 2, 4, 8, 8] {
+        cluster.fire(1, TimerKind::Election);
+        cluster.settle();
+        assert!(!cluster.engine(1).is_leader());
+        assert_eq!(election_range(&cluster, 1), scaled(factor));
+    }
+    // Node 2 leads: hearing from a leader does not narrow node 1's range at
+    // once, or one quiet moment would restart the churn.
+    cluster.down.clear();
+    cluster.fire(2, TimerKind::Election);
+    cluster.settle();
+    if !cluster.engine(2).is_leader() {
+        // Node 1's higher term refused it; node 2 campaigns again above it.
+        cluster.elect(2);
+    }
+    assert_eq!(election_range(&cluster, 1), scaled(8));
+    // Each run of steady rounds narrows it by one doubling.
+    for factor in [4, 2, 1] {
+        for _ in 0..ELECTION_BACKOFF_DECAY {
+            cluster.fire(2, TimerKind::Heartbeat);
+            cluster.settle();
+        }
+        assert_eq!(election_range(&cluster, 1), scaled(factor));
+    }
+}

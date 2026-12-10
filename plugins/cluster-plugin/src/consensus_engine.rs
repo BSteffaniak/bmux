@@ -473,10 +473,24 @@ pub struct Engine {
     next_durable: u64,
     pending: BTreeMap<u64, (Durable, Vec<Deferred>)>,
     timers: (u64, u64),
+    /// Recent campaigns, saturating one past [`MAX_ELECTION_BACKOFF`]: each
+    /// campaign adds one, and [`ELECTION_BACKOFF_DECAY`] rounds of steady
+    /// leadership take one away. See [`Engine::election_backoff`].
+    campaigns: u32,
+    /// Rounds of steady leadership (a leader's appends received, or heartbeat
+    /// rounds led) since `campaigns` last changed.
+    steady: u32,
     seq: u64,
     /// Accumulated write for the input being handled.
     write: Write,
 }
+
+/// Each recent campaign after the first doubles the election deadline's range,
+/// up to `2^MAX_ELECTION_BACKOFF` times the configured one.
+const MAX_ELECTION_BACKOFF: u32 = 3;
+
+/// Rounds of steady leadership that undo one doubling of the election range.
+const ELECTION_BACKOFF_DECAY: u32 = 32;
 
 impl Engine {
     /// Start from recovered durable authority as a follower.
@@ -529,6 +543,8 @@ impl Engine {
             next_durable: 1,
             pending: BTreeMap::new(),
             timers: (0, 0),
+            campaigns: 0,
+            steady: 0,
             seq: 0,
             write: Write::default(),
         };
@@ -859,13 +875,37 @@ impl Engine {
 
     // ----- timers -------------------------------------------------------------
 
+    /// How many times the configured election range the next deadline is
+    /// drawn from: doubled for every recent campaign after the first.
+    ///
+    /// The configured range assumes a leader's appends and a candidate's vote
+    /// requests are answered well within it. When they are not (a loaded
+    /// host, a slow link, slow durable writes), a follower that heard from a
+    /// working leader too late deposes it, and a candidate's election restarts
+    /// before its votes return, or candidates keep splitting the vote because
+    /// their deadlines fall closer together than a round trip: leadership
+    /// churns every few seconds, or no leader is elected at all. Every
+    /// campaign is evidence the range is too tight for the round trips this
+    /// node sees, so each widens it, restoring the margin; it narrows again,
+    /// one doubling at a time, only after [`ELECTION_BACKOFF_DECAY`] rounds of
+    /// steady leadership, so one quiet moment does not restart the churn.
+    const fn election_backoff(&self) -> u32 {
+        let doublings = if self.campaigns > MAX_ELECTION_BACKOFF {
+            MAX_ELECTION_BACKOFF
+        } else {
+            self.campaigns.saturating_sub(1)
+        };
+        1 << doublings
+    }
+
     fn reset_election_timer(&mut self, effects: &mut Vec<Effect>) {
         self.timers.0 += 1;
+        let backoff = self.election_backoff();
         effects.push(Effect::SetTimer {
             kind: TimerKind::Election,
             generation: self.timers.0,
-            min: self.config.election_timeout.0,
-            max: self.config.election_timeout.1,
+            min: self.config.election_timeout.0 * backoff,
+            max: self.config.election_timeout.1 * backoff,
         });
     }
 
@@ -890,6 +930,7 @@ impl Engine {
                 self.campaign(effects)
             }
             TimerKind::Heartbeat if generation == self.timers.1 && self.is_leader() => {
+                self.steady_round();
                 self.broadcast(true, effects);
                 self.reset_heartbeat_timer(effects);
                 Ok(())
@@ -926,6 +967,8 @@ impl Engine {
             term,
             voted_for: Some(self.id),
         });
+        self.campaigns = (self.campaigns + 1).min(MAX_ELECTION_BACKOFF + 1);
+        self.steady = 0;
         self.role = Role::Candidate {
             granted: BTreeSet::new(),
         };
@@ -1230,7 +1273,21 @@ impl Engine {
         {
             self.step_down(term, Some(from), effects);
         }
+        self.steady_round();
         self.reset_election_timer(effects);
+    }
+
+    /// One round of steady leadership: after [`ELECTION_BACKOFF_DECAY`] of
+    /// them the election range narrows by one doubling.
+    const fn steady_round(&mut self) {
+        if self.campaigns == 0 {
+            return;
+        }
+        self.steady += 1;
+        if self.steady >= ELECTION_BACKOFF_DECAY {
+            self.campaigns -= 1;
+            self.steady = 0;
+        }
     }
 
     /// First index of the conflicting term, never below the committed prefix.
