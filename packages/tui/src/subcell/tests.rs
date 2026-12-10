@@ -564,6 +564,12 @@ fn fills_clip_to_the_raster() {
     let mut raster = SubcellRaster::new(2, 1, SubcellMode::Braille);
     raster.fill_rect(i64::MIN, i64::MIN, i64::MAX, i64::MAX, ink());
     assert_eq!(rows(&raster), ["⣿⣿"]);
+    raster.clear_cell(0, 0);
+    raster.clear_cell(5, 0);
+    raster.clear_cell(0, 5);
+    assert_eq!(rows(&raster), [" ⣿"]);
+    assert_eq!(raster.ink(0, 0), None);
+    assert_eq!(raster.ink(1, 0), Some(ink()));
     raster.clear();
     assert_eq!(dots(&raster), NONE);
     raster.fill_where(ink(), |px, py| px == py);

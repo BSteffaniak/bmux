@@ -30,6 +30,8 @@
 //!   pieces whose control hull lies off the raster.
 //! - [`SubcellRaster::fill_rect`], [`SubcellRaster::circle`] and [`SubcellRaster::fill_where`]
 //!   fill areas.
+//! - [`SubcellRaster::clear_cell`] empties one cell, so a mark drawn next reads cleanly over
+//!   whatever strokes crossed it.
 //! - [`SubcellRaster::arrowhead`] draws an arrowhead into the dot grid, pointing in any of four
 //!   [`SubcellDirection`]s. Its tip is the dot a stroke ending at the same point ends on, and its
 //!   axis is that stroke's dot row (or column), so stroke and arrowhead line up at any sub-cell
@@ -253,6 +255,17 @@ impl SubcellRaster {
     /// Remove every dot and ink.
     pub fn clear(&mut self) {
         self.cells.fill(SubcellCell::default());
+    }
+
+    /// Remove every dot and the ink of cell `(x, y)`; cells off the raster are ignored.
+    ///
+    /// A mark that must read cleanly whatever strokes already cross its cell (an arrowhead
+    /// where several strokes converge on one port) clears the cell before it is drawn.
+    pub fn clear_cell(&mut self, x: u16, y: u16) {
+        if x < self.width && y < self.height {
+            let index = usize::from(y) * usize::from(self.width) + usize::from(x);
+            self.cells[index] = SubcellCell::default();
+        }
     }
 
     /// The coverage mask of cell `(x, y)`, in this mode's bit layout ([`SubcellMode::dot_bit`]).
