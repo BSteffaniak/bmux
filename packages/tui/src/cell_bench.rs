@@ -131,6 +131,7 @@ fn cell_bench() {
     copies("", &base, &second);
     diffs_and_encoding("", &first, &base, &second);
     blit("", &second, &mut target);
+    pictures("", &first, &mut target);
 
     let first = rich_content(1);
     let second = rich_content(2);
@@ -140,6 +141,7 @@ fn cell_bench() {
     copies("rich ", &base, &second);
     diffs_and_encoding("rich ", &first, &base, &second);
     blit("rich ", &second, &mut target);
+    pictures("rich ", &first, &mut target);
 }
 
 /// Cell write: every cell through the buffer's checked write, then through a paint context.
@@ -306,4 +308,161 @@ fn blit(kind: &str, second: &[Vec<(String, Style)>], target: &mut Buffer) {
             black_box(&frame);
         },
     );
+}
+
+/// Paint `content` one row at a time, each cell's whole style replaced.
+fn paint_rows(cx: &mut PaintCx<'_, '_>, content: &[Vec<(String, Style)>]) {
+    for (y, cells) in (0_i64..).zip(content) {
+        cx.replace_cells(
+            0,
+            y,
+            cells.iter().map(|(symbol, style)| SizedCell {
+                symbol,
+                width: 1,
+                style: *style,
+            }),
+        );
+    }
+}
+
+/// A small item: a filled box with a border and a title drawn over it.
+fn paint_card(cx: &mut PaintCx<'_, '_>, title: &str) {
+    let border = Style::new().fg(Color::Indexed(75));
+    cx.fill(
+        crate::paint::LocalRect::new(0, 0, 20, 6),
+        " ",
+        Style::new().bg(Color::Rgb(20, 24, 36)),
+    );
+    for x in 0..20 {
+        cx.set_cell(x, 0, "─", border);
+        cx.set_cell(x, 5, "─", border);
+    }
+    for y in 1..5 {
+        cx.set_cell(0, y, "│", border);
+        cx.set_cell(19, y, "│", border);
+    }
+    cx.write_line(
+        crate::paint::LocalRect::new(2, 1, 16, 1),
+        &crate::text::Line::raw(title),
+    );
+    cx.replace_ascii_run(2, 3, b"materialized", Style::new().fg(Color::Green));
+    cx.push_hit(crate::hit::HitRegion::new(
+        title.to_owned(),
+        Rect::new(0, 0, 20, 6),
+    ));
+}
+
+/// Pictures: recording a full frame, and replaying it (through its cells, then through its
+/// operations) against painting it directly; then a plane's worth of small items.
+fn pictures(kind: &str, content: &[Vec<(String, Style)>], target: &mut Buffer) {
+    use crate::picture::{PictureRecording, PictureReplay};
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    measure(
+        &format!("{kind}picture: direct paint (replace_cells rows into a reset frame), 420x90"),
+        20,
+        CELLS,
+        || {
+            target.reset(area);
+            let mut frame = Frame::new(target);
+            frame.track_writes();
+            paint_rows(&mut PaintCx::new(&mut frame), content);
+            black_box(&frame);
+        },
+    );
+    measure(&format!("{kind}picture: record, 420x90"), 10, CELLS, || {
+        black_box(
+            PictureRecording::new(area)
+                .record(|cx| paint_rows(cx, content))
+                .ok(),
+        );
+    });
+    let Ok(picture) = PictureRecording::new(area).record(|cx| paint_rows(cx, content)) else {
+        return;
+    };
+    measure(
+        &format!("{kind}picture: replay through cells into a reset frame, 420x90"),
+        50,
+        CELLS,
+        || {
+            target.reset(area);
+            let mut frame = Frame::new(target);
+            frame.track_writes();
+            black_box(PaintCx::new(&mut frame).draw_picture(&picture, 0, 0));
+        },
+    );
+    // A frame with tables of its own: rich cells are re-interned as they are copied.
+    let mut owned = painted(content);
+    measure(
+        &format!("{kind}picture: replay through cells over a painted frame, 420x90"),
+        50,
+        CELLS,
+        || {
+            let mut frame = Frame::new(&mut owned);
+            frame.track_writes();
+            black_box(PaintCx::new(&mut frame).draw_picture(&picture, 0, 0));
+        },
+    );
+    measure(
+        &format!("{kind}picture: replay through operations into a reset frame, 420x90"),
+        20,
+        CELLS,
+        || {
+            target.reset(area);
+            let mut frame = Frame::new(target);
+            frame.track_writes();
+            black_box(PaintCx::new(&mut frame).draw_picture_with(
+                &picture,
+                0,
+                0,
+                PictureReplay::Operations,
+            ));
+        },
+    );
+    if kind.is_empty() {
+        picture_cards(target);
+    }
+}
+
+/// A plane's worth of small items drawn from their pictures, against painting each.
+fn picture_cards(target: &mut Buffer) {
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    // A plane's worth of items: 20 columns x 15 rows of 20x6 cards (36,000 cells), each its own
+    // picture, against painting each card.
+    let titles: Vec<String> = (0..300).map(|n| format!("silver/sales/{n}")).collect();
+    let cards: Vec<_> = titles
+        .iter()
+        .filter_map(|title| {
+            crate::picture::PictureRecording::new(Rect::new(0, 0, 20, 6))
+                .record(|cx| paint_card(cx, title))
+                .ok()
+        })
+        .collect();
+    measure(
+        "picture: 300 cards 20x6, direct paint",
+        20,
+        300 * 120,
+        || {
+            target.reset(area);
+            let mut frame = Frame::new(target);
+            frame.track_writes();
+            let mut cx = PaintCx::new(&mut frame);
+            for (index, title) in (0_i32..).zip(&titles) {
+                let (x, y) = (index % 20 * 21, i64::from(index / 20) * 6);
+                cx.with_child(x, y, crate::paint::LocalRect::new(0, 0, 20, 6), |cx| {
+                    paint_card(cx, title);
+                });
+            }
+            black_box(&frame);
+        },
+    );
+    measure("picture: 300 cards 20x6, replay", 20, 300 * 120, || {
+        target.reset(area);
+        let mut frame = Frame::new(target);
+        frame.track_writes();
+        let mut cx = PaintCx::new(&mut frame);
+        for (index, card) in (0_i32..).zip(&cards) {
+            black_box(cx.draw_picture(card, index % 20 * 21, i64::from(index / 20) * 6));
+        }
+        black_box(&frame);
+    });
 }
