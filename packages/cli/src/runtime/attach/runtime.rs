@@ -35,9 +35,7 @@ use bmux_client::{
     AttachProviderViewport, AttachSession, AttachSnapshotState, AttachStreamCursor, ClientError,
     StreamingBmuxClient,
 };
-use bmux_config::{
-    BmuxConfig, ClipboardRemoteSyncMode, ConfigPaths, PaneRestoreMethod, ResolvedTimeout,
-};
+use bmux_config::{BmuxConfig, ConfigPaths, PaneRestoreMethod, ResolvedTimeout};
 use bmux_context_state::ContextSelector;
 #[cfg(test)]
 use bmux_decoration_plugin_api::decoration_view_v1 as attach_decoration_view_api;
@@ -2373,7 +2371,9 @@ use super::state::{
     AttachExitReason, AttachInputHookCapture, AttachMouseFloatingDrag, AttachMouseResizeAxisDrag,
     AttachMouseResizeDrag, AttachMouseSelectionDrag, AttachPointerOwner, AttachResizePacer,
     AttachScrollbackCursor, AttachScrollbackPosition, AttachUiEffect, AttachUiMode,
-    AttachUiReduction, AttachViewState, PaneRenderBuffer, PaneScrollbackView, ScrollbackPin,
+    AttachUiReduction, AttachViewState, ClipboardReadPayload, LocalPresentationFingerprint,
+    LocalRowsFingerprint, PaneRenderBuffer, PaneScrollbackView, PendingClipboardRead,
+    PreRenderInputPreemptor, PresentedFastPathMeta, ScrollbackPin,
 };
 use super::tui_surface::component_theme;
 use crate::connection::CliAttachEndpointConnector;
@@ -6931,6 +6931,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     view_state.command_state =
         command_state.or_else(|| super::super::plugin_runtime::selected_command_state().ok());
     view_state.mouse.config = attach_config.attach_mouse_config();
+    view_state.clipboard_remote_sync = attach_config.clipboard.remote_sync.clone();
     view_state
         .prompt
         .set_form_layout(attach_config.appearance.prompt_form_layout);
@@ -7099,13 +7100,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     hydrate_attach_state_from_snapshot(&mut client, &mut view_state)
         .await
         .map_err(map_attach_client_error)?;
-    maybe_sync_remote_clipboard(
-        &mut client,
+    schedule_remote_clipboard_sync(
         &mut view_state,
         ClipboardSyncTrigger::Connect,
         Instant::now(),
-    )
-    .await;
+    );
     // `hydrate_attach_state_from_snapshot` populated
     // `cached_layout_state`; emit the first attach-layout snapshot so
     // plugins subscribing to the state channel observe initial
@@ -7262,6 +7261,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     'connection: loop {
     let mut resize_pacer = AttachResizePacer::new(ATTACH_RESIZE_BURST_CADENCE);
     let mut deferred_host_event: Option<AttachHostEvent> = None;
+    let mut pre_render_preemptor = PreRenderInputPreemptor::default();
+    let mut last_tab_selection_published: Option<(usize, Option<Uuid>)> = None;
     'attach_loop: loop {
         if view_state.prompt.discard_cancelled_scoped() {
             view_state.dirty.mark_overlay_dirty(AttachDirtySource::PromptOverlay);
@@ -7398,6 +7399,42 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         }
                         Event::Resize(cols, rows)
                     }
+                    AttachHostEvent::Terminal(Event::Mouse(mut mouse))
+                        if matches!(mouse.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) =>
+                    {
+                        // Coalesce consecutive immediately-ready pointer move/drag events with
+                        // identical button/modifiers to the latest coordinates, preserving any
+                        // non-matching event for the next iteration.
+                        for _ in 0..256 {
+                            match switchy_async::future::FutureExt::now_or_never(
+                                terminal.next_event(),
+                            ) {
+                                Some(Ok(Some(AttachHostEvent::Terminal(Event::Mouse(
+                                    next_mouse,
+                                )))))
+                                    if next_mouse.kind == mouse.kind
+                                        && next_mouse.modifiers == mouse.modifiers =>
+                                {
+                                    mouse = next_mouse;
+                                }
+                                Some(Ok(Some(other))) => {
+                                    deferred_host_event = Some(other);
+                                    break;
+                                }
+                                Some(Ok(None)) => {
+                                    exit_reason = if terminal.presentation_only() {
+                                        AttachExitReason::Detached
+                                    } else {
+                                        AttachExitReason::StreamClosed
+                                    };
+                                    break 'attach_loop;
+                                }
+                                Some(Err(error)) => return Err(error),
+                                None => break,
+                            }
+                        }
+                        Event::Mouse(mouse)
+                    }
                     AttachHostEvent::Terminal(event) => event,
                     AttachHostEvent::Native(NativeAttachEvent::PasteFromClipboard) => {
                         let Some(event) = native_clipboard_paste(&mut view_state) else {
@@ -7520,6 +7557,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     }
                     (result, now, geometry)
                 };
+                let is_terminal_key = matches!(&result, Event::Key(_));
                 let terminal_event = AttachTerminalEvent::from_terminal(result,
                     received_at, event_geometry);
                 perf_window.record_wake(AttachWakeSource::Terminal);
@@ -7528,7 +7566,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     display_capture.record_resize(*cols, *rows);
                 }
 
-                let handled = if let Some(action) = terminal.take_owned_action() {
+                let owned_action = terminal.take_owned_action();
+                let had_owned_action = owned_action.is_some();
+                let handled = if let Some(action) = owned_action {
                     attach_try!('attach_loop, view_state, exit_reason, AttachOp::Action,
                         handle_attach_action_dispatch(
                             &mut client,
@@ -7562,6 +7602,139 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         break 'attach_loop;
                     }
                 }
+                // Coalesce immediately-ready plain focused-pane keystrokes into one
+                // direct input write when no overlay, prompt, scrollback, modal scope,
+                // plugin focus, or input hook can intercept them. Any non-plain key or
+                // non-Send action preserves exact ordering and state transitions.
+                if is_terminal_key
+                    && !had_owned_action
+                    && deferred_host_event.is_none()
+                    && can_coalesce_plain_focused_keystrokes(&view_state)
+                {
+                    let mut coalesced_bytes = Vec::new();
+                    let mut trailing_actions: Option<Vec<AttachEventAction>> = None;
+                    let mut trailing_owned_action: Option<String> = None;
+                    let start_mode_id = attach_input_processor.active_mode_id().map(str::to_owned);
+                    let focused_input_mode = focused_attach_pane_input_mode(&view_state);
+                    attach_input_processor.set_pane_input_mode(
+                        focused_input_mode.application_cursor,
+                        focused_input_mode.application_keypad,
+                    );
+                    for _ in 0..64 {
+                        if coalesced_bytes.len() >= 4096 {
+                            break;
+                        }
+                        match switchy_async::future::FutureExt::now_or_never(
+                            terminal.next_event(),
+                        ) {
+                            Some(Ok(Some(AttachHostEvent::Terminal(Event::Key(next_key)))))
+                                if is_coalesceable_plain_key(&next_key) =>
+                            {
+                                if let Some(action) = terminal.take_owned_action() {
+                                    trailing_owned_action = Some(action);
+                                    break;
+                                }
+                                let normalized = TerminalInputEvent::Key(
+                                    TerminalKeyEvent::from(next_key),
+                                );
+                                let actions = attach_terminal_input_event_actions(
+                                    &normalized,
+                                    &mut attach_input_processor,
+                                    view_state.ui_mode,
+                                )?;
+                                let mode_unchanged =
+                                    attach_input_processor.active_mode_id() == start_mode_id.as_deref();
+                                if mode_unchanged
+                                    && actions.len() == 1
+                                    && let Some(AttachEventAction::Send(bytes)) = actions.first()
+                                {
+                                    coalesced_bytes.extend_from_slice(bytes);
+                                    perf_window.record_wake(AttachWakeSource::Terminal);
+                                } else {
+                                    trailing_actions = Some(actions);
+                                    break;
+                                }
+                            }
+                            Some(Ok(Some(other))) => {
+                                deferred_host_event = Some(other);
+                                break;
+                            }
+                            Some(Ok(None)) => {
+                                if !coalesced_bytes.is_empty() {
+                                    let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Input,
+                                        send_attach_bytes_to_focused(&mut client, &view_state, std::mem::take(&mut coalesced_bytes))
+                                            .await
+                                            .map_err(map_attach_client_error)
+                                    );
+                                    display_capture.record_activity(DisplayActivityKind::Input);
+                                }
+                                exit_reason = if terminal.presentation_only() {
+                                    AttachExitReason::Detached
+                                } else {
+                                    AttachExitReason::StreamClosed
+                                };
+                                break 'attach_loop;
+                            }
+                            Some(Err(error)) => return Err(error),
+                            None => break,
+                        }
+                    }
+                    if !coalesced_bytes.is_empty() {
+                        let batch_now = SystemAttachClock.now();
+                        view_state.background_repaint_pacer.note_local_input(batch_now);
+                        if view_state.clipboard_remote_sync_focus_lazy_enabled() {
+                            view_state.clipboard_sync_state.activity_at = Some(batch_now);
+                        }
+                        if attach_try!('attach_loop, view_state, exit_reason, AttachOp::Input,
+                            send_attach_bytes_to_focused(&mut client, &view_state, coalesced_bytes)
+                                .await
+                                .map_err(map_attach_client_error)
+                        )
+                        .is_none()
+                        {
+                            break 'host_input;
+                        }
+                        display_capture.record_activity(DisplayActivityKind::Input);
+                    }
+                    if let Some(action) = trailing_owned_action {
+                        let Some(control) = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Action,
+                            handle_attach_action_dispatch(
+                                &mut client,
+                                bmux_plugin_sdk::ActionDispatchRequest::new(action),
+                                &mut view_state,
+                                kernel_client_factory.as_ref(),
+                                true,
+                            ).await
+                        ) else {
+                            break 'host_input;
+                        };
+                        if let AttachLoopControl::Break(reason) = control {
+                            exit_reason = reason;
+                            break 'attach_loop;
+                        }
+                    } else if let Some(actions) = trailing_actions {
+                        let trailing_now = SystemAttachClock.now();
+                        let trailing_geometry = terminal.geometry();
+                        let Some(control) = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Action,
+                            execute_attach_event_actions(
+                                actions,
+                                &mut client,
+                                &mut attach_input_processor,
+                                &mut view_state,
+                                &mut display_capture,
+                                kernel_client_factory.as_ref(),
+                                trailing_now,
+                                trailing_geometry,
+                            ).await
+                        ) else {
+                            break 'host_input;
+                        };
+                        if let AttachLoopControl::Break(reason) = control {
+                            exit_reason = reason;
+                            break 'attach_loop;
+                        }
+                    }
+                }
             }
             }
             // Armed only while a throttled window resize burst has an unapplied trailing size.
@@ -7571,7 +7744,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     None => std::future::pending().await,
                 }
             } => {
-                if let Some(pending) = resize_pacer.flush_if_due(SystemAttachClock.now()) {
+                let wake_now = SystemAttachClock.now();
+                if let Some(deadline) = resize_flush_deadline {
+                    view_state
+                        .background_repaint_pacer
+                        .observe_scheduling_lag(wake_now.saturating_duration_since(deadline), wake_now);
+                }
+                if let Some(pending) = resize_pacer.flush_if_due(wake_now) {
                     let terminal_event = AttachTerminalEvent::from_terminal(
                         Event::Resize(pending.cols, pending.rows),
                         pending.received_at,
@@ -7634,6 +7813,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     None => std::future::pending().await,
                 }
             } => {
+                let wake_now = Instant::now();
+                if let Some(deadline) = background_repaint_deadline {
+                    view_state
+                        .background_repaint_pacer
+                        .observe_scheduling_lag(wake_now.saturating_duration_since(deadline), wake_now);
+                }
                 view_state.background_repaint_pacer.clear_deferred_deadline();
             }
             _ = producer_barrier_tick.tick() => {
@@ -7801,6 +7986,23 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 if !valid || succeeded {
                     let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Scrollback,
                         ensure_pane_scrollback_windows(&mut client, &mut view_state, false));
+                }
+            }
+
+            clipboard_read = async {
+                match view_state.pending_clipboard_read.as_mut() {
+                    Some(pending) => (&mut pending.task).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(pending) = view_state.pending_clipboard_read.take() {
+                    complete_remote_clipboard_sync(
+                        &mut client,
+                        &mut view_state,
+                        pending,
+                        clipboard_read,
+                    )
+                    .await;
                 }
             }
 
@@ -8076,20 +8278,24 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
         let geometry = terminal.geometry();
         view_state.driver_geometry = Some(geometry);
-        let selection = bmux_tabs_plugin_api::tabs_local_view::TabSelection {
-            context_id: view_state.attached_context_id,
-        };
         let bus = &view_state.presentation_events;
-        if bus
-            .subscribe_state::<bmux_tabs_plugin_api::tabs_local_view::TabSelection>(
-                &bmux_tabs_plugin_api::tabs_local_view::STATE_KIND,
-            )
-            .is_ok_and(|(current, _)| *current != selection)
-        {
-            let _ = bus.publish_state(
-                &bmux_tabs_plugin_api::tabs_local_view::STATE_KIND,
-                selection,
-            );
+        let tab_selection_key = (Arc::as_ptr(bus) as usize, view_state.attached_context_id);
+        if last_tab_selection_published != Some(tab_selection_key) {
+            let selection = bmux_tabs_plugin_api::tabs_local_view::TabSelection {
+                context_id: view_state.attached_context_id,
+            };
+            if bus
+                .subscribe_state::<bmux_tabs_plugin_api::tabs_local_view::TabSelection>(
+                    &bmux_tabs_plugin_api::tabs_local_view::STATE_KIND,
+                )
+                .is_ok_and(|(current, _)| *current != selection)
+            {
+                let _ = bus.publish_state(
+                    &bmux_tabs_plugin_api::tabs_local_view::STATE_KIND,
+                    selection,
+                );
+            }
+            last_tab_selection_published = Some(tab_selection_key);
         }
         publish_attach_local_presentation(
             &mut view_state,
@@ -8099,7 +8305,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             geometry,
             &runtime_appearance,
         );
-        let claim_key = claim_viewport_key(&attach_keymap, &view_state.active_mode_id);
+        let claim_key = view_state
+            .viewport_ownership
+            .as_ref()
+            .filter(|ownership| !ownership.caller_is_owner)
+            .and_then(|_| claim_viewport_key(&attach_keymap, &view_state.active_mode_id));
         publish_attach_local_rows(
             &mut view_state,
             geometry,
@@ -8353,6 +8563,29 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         };
 
         if scene_hydrated {
+            if producer_fences.is_empty() && pre_render_preemptor.can_preempt() {
+                if deferred_host_event.is_some() {
+                    pre_render_preemptor.record_preemption();
+                    continue 'attach_loop;
+                }
+                match switchy_async::future::FutureExt::now_or_never(terminal.next_event()) {
+                    Some(Ok(Some(event))) => {
+                        deferred_host_event = Some(event);
+                        pre_render_preemptor.record_preemption();
+                        continue 'attach_loop;
+                    }
+                    Some(Ok(None)) => {
+                        exit_reason = if terminal.presentation_only() {
+                            AttachExitReason::Detached
+                        } else {
+                            AttachExitReason::StreamClosed
+                        };
+                        break 'attach_loop;
+                    }
+                    Some(Err(error)) => return Err(error),
+                    None => {}
+                }
+            }
             let dirty_reasons =
                 AttachDirtyReasons::from_view_state(&view_state, dirty_layout_frame, true);
             perf_window.record_dirty_reasons(dirty_reasons);
@@ -8374,15 +8607,21 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 render_geometry,
                 None,
             )?;
-            view_state.transient_status_presented(Instant::now());
+            pre_render_preemptor.reset();
+            let presented_at = Instant::now();
+            let render_elapsed = render_started_at.elapsed();
+            view_state.transient_status_presented(presented_at);
             view_state
                 .background_repaint_pacer
-                .record_render(Instant::now(), false);
+                .observe_render_duration(render_elapsed, presented_at);
+            view_state
+                .background_repaint_pacer
+                .record_render(presented_at, false);
             unrendered_paint = None;
             terminal.present_pointer_shape(view_state.pointer_shape)?;
             flush_visual_projection_updates(&mut client, &mut view_state).await;
 
-            let render_ms = duration_millis_u64(render_started_at.elapsed());
+            let render_ms = duration_millis_u64(render_elapsed);
             if render_ms >= attach_config.logs.client.slow_frame_ms {
                 switchy_log::warn!(
                     frame_index = rendered_frame_count.saturating_add(1),
@@ -8630,6 +8869,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                                     images.retain(|img| !delta.removed.contains(&img.id));
                                 }
                                 images.extend(delta.added);
+                                view_state.last_fast_path_meta = None;
                                 frame_needs_render = true;
                                 updated = true;
                             }
@@ -8677,6 +8917,30 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             continue;
         }
 
+        if producer_fences.is_empty() && pre_render_preemptor.can_preempt() {
+            if deferred_host_event.is_some() {
+                pre_render_preemptor.record_preemption();
+                continue 'attach_loop;
+            }
+            match switchy_async::future::FutureExt::now_or_never(terminal.next_event()) {
+                Some(Ok(Some(event))) => {
+                    deferred_host_event = Some(event);
+                    pre_render_preemptor.record_preemption();
+                    continue 'attach_loop;
+                }
+                Some(Ok(None)) => {
+                    exit_reason = if terminal.presentation_only() {
+                        AttachExitReason::Detached
+                    } else {
+                        AttachExitReason::StreamClosed
+                    };
+                    break 'attach_loop;
+                }
+                Some(Err(error)) => return Err(error),
+                None => {}
+            }
+        }
+
         let rendered_background_output = view_state
             .dirty
             .has_background_pane_output(Some(layout_state.focused_pane_id));
@@ -8701,8 +8965,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             render_geometry,
             None,
         )?;
+        pre_render_preemptor.reset();
         let presented_at = Instant::now();
+        let render_elapsed = render_started_at.elapsed();
         view_state.transient_status_presented(presented_at);
+        view_state
+            .background_repaint_pacer
+            .observe_render_duration(render_elapsed, presented_at);
         view_state
             .background_repaint_pacer
             .record_render(presented_at, rendered_background_output);
@@ -8710,7 +8979,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         terminal.present_pointer_shape(view_state.pointer_shape)?;
         flush_visual_projection_updates(&mut client, &mut view_state).await;
 
-        let render_ms = duration_millis_u64(render_started_at.elapsed());
+        let render_ms = duration_millis_u64(render_elapsed);
         if render_ms >= attach_config.logs.client.slow_frame_ms {
             switchy_log::warn!(
                 frame_index = rendered_frame_count.saturating_add(1),
@@ -9903,6 +10172,51 @@ fn discard_attach_view(view_state: &mut AttachViewState) {
         .mark_full_frame(AttachDirtySource::SnapshotHydration);
 }
 
+fn hash_viewport_ownership(
+    hasher: &mut std::collections::hash_map::DefaultHasher,
+    ownership: Option<&crate::pane_runtime_client::ViewportOwnership>,
+) {
+    match ownership {
+        None => 0_u8.hash(hasher),
+        Some(ownership) => {
+            1_u8.hash(hasher);
+            ownership.session_id.hash(hasher);
+            std::mem::discriminant(&ownership.policy).hash(hasher);
+            ownership.cols.hash(hasher);
+            ownership.rows.hash(hasher);
+            ownership.top_inset.hash(hasher);
+            ownership.right_inset.hash(hasher);
+            ownership.bottom_inset.hash(hasher);
+            ownership.left_inset.hash(hasher);
+            ownership.owner_client_id.hash(hasher);
+            ownership.owner_label.as_deref().hash(hasher);
+            ownership.caller_is_owner.hash(hasher);
+        }
+    }
+}
+
+fn local_rows_fingerprint(
+    view_state: &AttachViewState,
+    geometry: TerminalGeometry,
+    claim_key: Option<&str>,
+) -> LocalRowsFingerprint {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    view_state.transient_status.as_deref().hash(&mut hasher);
+    view_state.link.stalled.as_deref().hash(&mut hasher);
+    hash_viewport_ownership(&mut hasher, view_state.viewport_ownership.as_ref());
+    claim_key.hash(&mut hasher);
+    LocalRowsFingerprint {
+        viewport_cols: geometry.cols,
+        viewport_rows: geometry.rows,
+        surfaces_ptr: Arc::as_ptr(&view_state.presentation_surfaces) as usize,
+        surfaces_revision: *view_state.presentation_surfaces.subscribe().borrow(),
+        layouts_ptr: Arc::as_ptr(&view_state.presentation_layouts) as usize,
+        layouts_revision: *view_state.presentation_layouts.subscribe().borrow(),
+        unresponsive: view_state.link.unresponsive(),
+        dynamic_hash: hasher.finish(),
+    }
+}
+
 /// Publish the attach-local rows (status message, connection banner) as they
 /// stand at `now`, taking down an expired status message. A row that changed
 /// is reconciled into the frame rendered next, so the content under a row
@@ -9914,6 +10228,14 @@ fn publish_attach_local_rows(
     now: Instant,
 ) {
     let _ = view_state.clear_expired_transient_status(now);
+    let mut fingerprint = local_rows_fingerprint(view_state, geometry, claim_key);
+    if view_state.last_local_rows_fingerprint == Some(fingerprint) {
+        return;
+    }
+    #[cfg(test)]
+    {
+        view_state.local_rows_rebuilds = view_state.local_rows_rebuilds.saturating_add(1);
+    }
     let surfaces = &view_state.presentation_surfaces;
     let before = super::local_presentation::rows_revision(surfaces);
     super::local_presentation::publish_notification(
@@ -9940,6 +10262,8 @@ fn publish_attach_local_rows(
             .dirty
             .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
     }
+    fingerprint.surfaces_revision = *view_state.presentation_surfaces.subscribe().borrow();
+    view_state.last_local_rows_fingerprint = Some(fingerprint);
 }
 
 /// What was painted straight over the screen while no frame could be rendered.
@@ -10015,6 +10339,10 @@ fn resume_view_after_reconnect(
     // Registered again (or found unsupported) on the new connection.
     view_state.output_push = super::state::OutputPush::default();
     view_state.background_repaint_pacer.reset();
+    view_state.pending_clipboard_read = None;
+    view_state.last_fast_path_meta = None;
+    view_state.last_local_presentation_fingerprint = None;
+    view_state.last_local_rows_fingerprint = None;
     // Reconnected the same way: the same liveness policy.
     view_state.link = super::state::AttachLinkHealth::new(view_state.link.liveness);
     view_state.link.request_resync();
@@ -12151,6 +12479,140 @@ fn build_attach_local_presentation_snapshot(
     }
 }
 
+fn hash_appearance_for_mode(
+    hasher: &mut std::collections::hash_map::DefaultHasher,
+    appearance: &RuntimeAppearance,
+    mode_id: &str,
+) {
+    let patch = appearance.modes.get(mode_id);
+    patch
+        .and_then(|p| p.foreground.as_deref())
+        .unwrap_or(appearance.foreground.as_str())
+        .hash(hasher);
+    patch
+        .and_then(|p| p.background.as_deref())
+        .unwrap_or(appearance.background.as_str())
+        .hash(hasher);
+    patch
+        .and_then(|p| p.status.background.as_deref())
+        .unwrap_or(appearance.status.background.as_str())
+        .hash(hasher);
+    patch
+        .and_then(|p| p.status.foreground.as_deref())
+        .unwrap_or(appearance.status.foreground.as_str())
+        .hash(hasher);
+    patch
+        .and_then(|p| p.status.active_window.as_deref())
+        .unwrap_or(appearance.status.active_window.as_str())
+        .hash(hasher);
+    patch
+        .and_then(|p| p.status.mode_indicator.as_deref())
+        .unwrap_or(appearance.status.mode_indicator.as_str())
+        .hash(hasher);
+}
+
+fn local_presentation_fingerprint(
+    view_state: &AttachViewState,
+    keymap: &Keymap,
+    follow_target_id: Option<Uuid>,
+    follow_global: bool,
+    geometry: TerminalGeometry,
+    runtime_appearance: &RuntimeAppearance,
+) -> LocalPresentationFingerprint {
+    let zoomed = view_state
+        .cached_layout_state
+        .as_ref()
+        .is_some_and(|state| state.zoomed);
+    let help_open = view_state.help_open();
+    let prompt_active = view_state.prompt.is_active();
+    let scrollback_active = view_state.scrollback_active();
+    let scrollback_frozen = scrollback_active
+        && view_state
+            .focused_scrollback()
+            .is_some_and(|view| view.pin.is_some());
+    let mode_id_str = if help_open {
+        "help"
+    } else if prompt_active {
+        "prompt"
+    } else if scrollback_active {
+        "scroll"
+    } else if zoomed {
+        "zoom"
+    } else {
+        view_state.active_mode_id.as_str()
+    };
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    view_state.active_mode_id.as_str().hash(&mut hasher);
+    view_state.transient_status.as_deref().hash(&mut hasher);
+    view_state.cached_sessions.len().hash(&mut hasher);
+    if let Some(session) = view_state
+        .cached_sessions
+        .iter()
+        .find(|session| session.id == view_state.attached_id)
+    {
+        1_u8.hash(&mut hasher);
+        session.name.as_deref().hash(&mut hasher);
+    } else {
+        0_u8.hash(&mut hasher);
+    }
+    view_state.cached_contexts.len().hash(&mut hasher);
+    view_state
+        .cached_context_session_bindings
+        .len()
+        .hash(&mut hasher);
+    if let Some(context_id) = view_state.attached_context_id
+        && let Some((index, context)) = view_state
+            .cached_contexts
+            .iter()
+            .enumerate()
+            .find(|(_, context)| context.id == context_id)
+    {
+        1_u8.hash(&mut hasher);
+        index.hash(&mut hasher);
+        context.name.as_deref().hash(&mut hasher);
+    } else if let Some((index, context)) = view_state
+        .cached_contexts
+        .iter()
+        .enumerate()
+        .find(|(_, context)| {
+            context_session_id(&view_state.cached_context_session_bindings, context.id)
+                == Some(view_state.attached_id)
+        })
+    {
+        2_u8.hash(&mut hasher);
+        index.hash(&mut hasher);
+        context.name.as_deref().hash(&mut hasher);
+    } else {
+        0_u8.hash(&mut hasher);
+    }
+    hash_viewport_ownership(&mut hasher, view_state.viewport_ownership.as_ref());
+    hash_appearance_for_mode(&mut hasher, runtime_appearance, mode_id_str);
+
+    LocalPresentationFingerprint {
+        attached_id: view_state.attached_id,
+        attached_context_id: view_state.attached_context_id,
+        can_write: view_state.can_write,
+        zoomed,
+        help_open,
+        prompt_active,
+        scrollback_active,
+        scrollback_frozen,
+        follow_target_id,
+        follow_global,
+        double_click_ms: view_state.mouse.config.double_click_ms,
+        viewport_cols: geometry.cols,
+        viewport_rows: geometry.rows,
+        control_catalog_revision: view_state.control_catalog_revision,
+        profile_revision: view_state.profile_revision,
+        layouts_ptr: Arc::as_ptr(&view_state.presentation_layouts) as usize,
+        layouts_revision: *view_state.presentation_layouts.subscribe().borrow(),
+        events_ptr: Arc::as_ptr(&view_state.presentation_events) as usize,
+        keymap_ptr: std::ptr::from_ref(keymap) as usize,
+        dynamic_hash: hasher.finish(),
+    }
+}
+
 fn publish_attach_local_presentation(
     view_state: &mut AttachViewState,
     keymap: &Keymap,
@@ -12159,6 +12621,25 @@ fn publish_attach_local_presentation(
     geometry: TerminalGeometry,
     runtime_appearance: &RuntimeAppearance,
 ) {
+    let fingerprint = local_presentation_fingerprint(
+        view_state,
+        keymap,
+        follow_target_id,
+        follow_global,
+        geometry,
+        runtime_appearance,
+    );
+    if view_state.local_presentation.is_some()
+        && view_state.last_local_presentation_fingerprint == Some(fingerprint)
+    {
+        return;
+    }
+    #[cfg(test)]
+    {
+        view_state.local_presentation_rebuilds =
+            view_state.local_presentation_rebuilds.saturating_add(1);
+    }
+    view_state.last_local_presentation_fingerprint = Some(fingerprint);
     let semantic_snapshot = build_attach_local_presentation_snapshot(
         view_state,
         keymap,
@@ -12287,6 +12768,7 @@ fn apply_attach_profile_switch_with_path(
 
     let previous_keymap = attach_input_processor.keymap().clone();
     let previous_mouse_config = view_state.mouse.config.clone();
+    let previous_clipboard_remote_sync = view_state.clipboard_remote_sync.clone();
 
     if let Err(error) =
         super::super::run_config_profiles_set_active_at_path(profile_id, config_path)
@@ -12310,6 +12792,8 @@ fn apply_attach_profile_switch_with_path(
         attach_input_processor.replace_keymap(keymap);
         attach_input_processor.set_scroll_mode(view_state.scrollback_active());
         view_state.mouse.config = resolved_config.attach_mouse_config();
+        view_state.clipboard_remote_sync = resolved_config.clipboard.remote_sync;
+        view_state.profile_revision = view_state.profile_revision.saturating_add(1);
         view_state.mouse.clear_pointer_gestures();
         sync_attach_active_mode_from_processor(
             view_state,
@@ -12339,6 +12823,7 @@ fn apply_attach_profile_switch_with_path(
         attach_input_processor.replace_keymap(previous_keymap);
         attach_input_processor.set_scroll_mode(view_state.scrollback_active());
         view_state.mouse.config = previous_mouse_config;
+        view_state.clipboard_remote_sync = previous_clipboard_remote_sync;
         sync_attach_active_mode_from_processor(
             view_state,
             attach_input_processor.keymap(),
@@ -13666,6 +14151,138 @@ pub fn render_attach_frame_to_writer<W: Write + ?Sized>(
     )
 }
 
+fn current_fast_path_meta(view_state: &AttachViewState) -> PresentedFastPathMeta {
+    PresentedFastPathMeta {
+        surface_registry_ptr: Arc::as_ptr(&view_state.presentation_surfaces) as usize,
+        surface_registry_revision: *view_state.presentation_surfaces.subscribe().borrow(),
+        extension_registry_ptr: Arc::as_ptr(&view_state.presentation_extensions) as usize,
+        extension_registry_len: view_state.presentation_extensions.len(),
+        layout_registry_ptr: Arc::as_ptr(&view_state.presentation_layouts) as usize,
+        layout_registry_revision: *view_state.presentation_layouts.subscribe().borrow(),
+        render_capabilities: terminal_render_capabilities(view_state),
+        embeds_len: view_state.embeds.len(),
+        plugin_focus: view_state.plugin_focus.clone(),
+    }
+}
+
+fn fast_path_meta_matches(view_state: &AttachViewState, previous: &PresentedFastPathMeta) -> bool {
+    previous.surface_registry_ptr == Arc::as_ptr(&view_state.presentation_surfaces) as usize
+        && previous.surface_registry_revision
+            == *view_state.presentation_surfaces.subscribe().borrow()
+        && previous.extension_registry_ptr
+            == Arc::as_ptr(&view_state.presentation_extensions) as usize
+        && previous.extension_registry_len == view_state.presentation_extensions.len()
+        && previous.layout_registry_ptr == Arc::as_ptr(&view_state.presentation_layouts) as usize
+        && previous.layout_registry_revision
+            == *view_state.presentation_layouts.subscribe().borrow()
+        && previous.render_capabilities == terminal_render_capabilities(view_state)
+        && previous.embeds_len == view_state.embeds.len()
+        && previous.plugin_focus == view_state.plugin_focus
+}
+
+/// Whether this frame is strictly pane-content-only and can skip extension
+/// producer refresh, retained surface graph reconciliation, and compositor
+/// snapshot cloning while producing identical terminal output.
+fn can_use_content_only_render_fast_path(
+    view_state: &AttachViewState,
+    layout_state: &AttachLayoutState,
+    damage_config: &bmux_config::DamageBehaviorConfig,
+    geometry: TerminalGeometry,
+) -> bool {
+    let dirty = &view_state.dirty;
+    if dirty.full_pane_redraw
+        || dirty.layout_needs_refresh
+        || dirty.retained_surfaces_need_reconcile
+        || dirty.extension_needs_redraw
+        || dirty.overlay_needs_redraw
+        || !dirty.precise_frame_damage.is_empty()
+        || dirty.pane_dirty_ids.is_empty()
+    {
+        return false;
+    }
+    if view_state.help_open()
+        || view_state.last_help_overlay_surface.is_some()
+        || view_state.prompt.is_active()
+        || view_state.last_prompt_overlay_surface.is_some()
+        || view_state.host_views.pending_help_focus().is_some()
+        || view_state.has_active_pane_zoom()
+        || damage_config.visualize
+    {
+        return false;
+    }
+    if view_state.prepared_extensions.is_none() || !view_state.terminal_presenter.shown() {
+        return false;
+    }
+    if !view_state
+        .last_presented_geometry
+        .as_ref()
+        .is_some_and(|prev| prev.matches_no_overlays((geometry.cols, geometry.rows), &layout_state.scene))
+    {
+        return false;
+    }
+    if view_state.pointer_layout.as_ref() != Some(layout_state) {
+        return false;
+    }
+    view_state
+        .last_fast_path_meta
+        .as_ref()
+        .is_some_and(|prev| fast_path_meta_matches(view_state, prev))
+}
+
+/// Retained frame plan for strictly pane-content-only frames where the
+/// retained surface graph and occluders are guaranteed unchanged.
+fn build_content_only_retained_frame_plan(
+    view_state: &AttachViewState,
+    layout_state: &AttachLayoutState,
+    frame_damage: &mut bmux_attach_pipeline::FrameDamage,
+    viewport: DamageRect,
+    damage_policy: DamageCoalescingPolicy,
+) -> RetainedFramePlan {
+    let frame_retained_damage = retained_frame_damage_from_frame_damage(
+        &layout_state.scene,
+        frame_damage,
+        viewport,
+        damage_policy,
+    );
+    let explicit_ui_damage = RetainedDamage::None;
+    let graph_damage = RetainedDamage::None;
+    let merged_damage = frame_retained_damage.clone();
+    let repaint_plan = view_state.retained_compositor.repaint_plan(&merged_damage);
+    let scene_repaint = repaint_plan.iter().any(|repaint| {
+        layout_state
+            .scene
+            .surfaces
+            .iter()
+            .any(|surface| surface.id == repaint.surface_id)
+    });
+    // Because `frame_damage` has only content-surface changes and both
+    // `explicit_ui_damage` and `graph_damage` are empty, foreign damage is
+    // empty: repair rects cover only non-dirty surfaces (e.g. overlapping
+    // floating panes) without triggering a full-surface rewrite on the dirty
+    // pane itself.
+    let mut repair =
+        frame_damage_from_retained_repaint_plan(&layout_state.scene, &repaint_plan, damage_policy);
+    if !frame_damage.content_surfaces().is_empty() {
+        repair.take_content_rects_from(
+            frame_damage.content_surfaces(),
+            &bmux_attach_pipeline::FrameDamage::default(),
+        );
+    }
+    frame_damage.merge_from(&repair);
+    RetainedFramePlan {
+        prompt_overlay_render: None,
+        scene_repaint,
+        damage: RetainedDamagePlan {
+            frame: frame_retained_damage,
+            explicit_ui: explicit_ui_damage,
+            graph: graph_damage,
+            merged: merged_damage,
+        },
+        repaint_plan,
+        rejection: None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // Common retained composition with explicit optional terminal output.
 fn render_attach_frame_to_output(
     terminal_writer: Option<&mut dyn Write>,
@@ -13694,6 +14311,47 @@ fn render_attach_frame_to_output(
     if retained_frame_sync_pending(view_state, layout_state) {
         return Ok(AttachFrameRenderStats::default());
     }
+    let content_only_fast_path =
+        can_use_content_only_render_fast_path(view_state, layout_state, damage_config, geometry);
+    if content_only_fast_path {
+        view_state.pointer_shape = super::pointer_shape::resolve(view_state);
+        super::presenter::begin_frame(view_state);
+        let result = render_attach_frame_inner(
+            terminal_writer,
+            view_state,
+            layout_state,
+            runtime_appearance,
+            help_lines,
+            damage_config,
+            slow_terminal_write_ms,
+            display_capture,
+            geometry,
+            render_trace,
+            true,
+        );
+        if let Err(error) = &result {
+            view_state.last_fast_path_meta = None;
+            view_state
+                .dirty
+                .mark_full_frame(AttachDirtySource::PluginCommand);
+            if recover_browser_rejection(view_state, error)
+                || recover_presenter_rejection(view_state, error)
+            {
+                return Ok(AttachFrameRenderStats::default());
+            }
+            return result;
+        }
+        #[cfg(test)]
+        {
+            view_state.content_only_fast_path_renders =
+                view_state.content_only_fast_path_renders.saturating_add(1);
+        }
+        finish_presented_scroll_tracking(view_state);
+        super::pane_zoom_native::commit(view_state, layout_state);
+        present_committed_pointer_shape(view_state)?;
+        return result;
+    }
+
     // Explicit producer phase: current reduced UI geometry, before capture or
     // composition. All native/headless/test callers use this preparation entry.
     refresh_retained_extensions(view_state, layout_state, geometry, help_lines)?;
@@ -13712,8 +14370,10 @@ fn render_attach_frame_to_output(
         display_capture,
         geometry,
         render_trace,
+        false,
     );
     if let Err(error) = &result {
+        view_state.last_fast_path_meta = None;
         restore_unpresented_frame(view_state, &previous, &previous_focus);
         view_state
             .dirty
@@ -13729,6 +14389,7 @@ fn render_attach_frame_to_output(
     view_state.pointer_layout = Some(layout_state.clone());
     super::pane_zoom_native::commit(view_state, layout_state);
     present_committed_pointer_shape(view_state)?;
+    view_state.last_fast_path_meta = Some(current_fast_path_meta(view_state));
     result
 }
 
@@ -13841,6 +14502,7 @@ fn render_attach_frame_inner(
     display_capture: &mut DisplayCaptureFanout,
     geometry: TerminalGeometry,
     mut render_trace: Option<&mut AttachRenderTrace>,
+    content_only: bool,
 ) -> Result<AttachFrameRenderStats> {
     view_state.replay_log.rendering();
     let frame_started_at = PhaseChannel::Attach.enabled().then(Instant::now);
@@ -13864,107 +14526,134 @@ fn render_attach_frame_inner(
         .iter()
         .find_map(|surface| surface.pane_id.as_ref())
         .map(|pane_id| appearance_resolver.for_pane(pane_id));
-    let current_help_overlay_surface = if view_state.help_open() {
-        help_overlay_surface(help_lines, geometry)
-    } else {
-        None
-    };
-    let current_prompt_overlay_surface = view_state.prompt.overlay_surface(geometry);
-    let mut frame_damage = view_state.dirty.frame_damage(&layout_state.scene);
-
     let (top_inset, bottom_inset) = (0, 0);
     let terminal_size = (geometry.cols, geometry.rows);
     let viewport = DamageRect::new(0, 0, terminal_size.0, terminal_size.1);
-    // Help is a view of its own: it is told what it shows, and where.
-    view_state
-        .host_views
-        .sync_help(help_lines, geometry, &component_theme(runtime_appearance));
-    let prompt_overlay_render = if view_state.prompt.is_active() {
-        let extensions = view_state
-            .prepared_extensions
-            .as_ref()
-            .expect("entry prepares retained extension intent");
-        let prompt_surface = view_state.prompt.overlay_surface(geometry);
-        let extension_chrome = prompt_surface.as_ref().is_some_and(|surface| {
-            retained_surface_extension_chrome_owned(
-                super::host_views::surface_id(super::host_views::PROMPT),
-                attach_surface_damage_rect(surface),
-                extensions,
-                terminal_render_capabilities(view_state),
+    let mut frame_damage = view_state.dirty.frame_damage(&layout_state.scene);
+
+    let (current_help_overlay_surface, current_prompt_overlay_surface, retained_plan) =
+        if content_only {
+            let retained_plan = build_content_only_retained_frame_plan(
+                view_state,
+                layout_state,
+                &mut frame_damage,
+                viewport,
+                damage_policy,
+            );
+            (None, None, retained_plan)
+        } else {
+            let current_help_overlay_surface = if view_state.help_open() {
+                help_overlay_surface(help_lines, geometry)
+            } else {
+                None
+            };
+            let current_prompt_overlay_surface = view_state.prompt.overlay_surface(geometry);
+            // Help is a view of its own: it is told what it shows, and where.
+            view_state
+                .host_views
+                .sync_help(help_lines, geometry, &component_theme(runtime_appearance));
+            let prompt_overlay_render = if view_state.prompt.is_active() {
+                let extensions = view_state
+                    .prepared_extensions
+                    .as_ref()
+                    .expect("entry prepares retained extension intent");
+                let prompt_surface = view_state.prompt.overlay_surface(geometry);
+                let extension_chrome = prompt_surface.as_ref().is_some_and(|surface| {
+                    retained_surface_extension_chrome_owned(
+                        super::host_views::surface_id(super::host_views::PROMPT),
+                        attach_surface_damage_rect(surface),
+                        extensions,
+                        terminal_render_capabilities(view_state),
+                    )
+                });
+                view_state.prompt.attach_prompt_overlay_render(
+                    geometry,
+                    runtime_appearance,
+                    extension_chrome,
+                )
+            } else {
+                None
+            };
+            let prompt_overlay =
+                prompt_overlay_render
+                    .as_ref()
+                    .map(|render| super::host_views::Overlay {
+                        rect: attach_surface_extension_rect(&render.surface),
+                        ops: render.ops.clone(),
+                    });
+            let overlay_rects = current_help_overlay_surface
+                .iter()
+                .map(attach_surface_damage_rect)
+                .chain(prompt_overlay.iter().map(|overlay| {
+                    DamageRect::new(
+                        overlay.rect.x,
+                        overlay.rect.y,
+                        overlay.rect.w,
+                        overlay.rect.h,
+                    )
+                }))
+                .collect::<Vec<_>>();
+            match view_state.host_views.show(
+                super::host_views::PROMPT,
+                prompt_overlay,
+                &view_state.presentation_surfaces,
+            ) {
+                Ok(true) => view_state
+                    .dirty
+                    .mark_retained_surfaces_dirty(AttachDirtySource::HelpOverlay),
+                Ok(false) => {}
+                Err(error) => switchy_log::warn!(%error, "host overlays not shown"),
+            }
+            let retained_plan = build_retained_frame_plan(
+                view_state,
+                layout_state,
+                &mut frame_damage,
+                &overlay_rects,
+                prompt_overlay_render,
+                viewport,
+                damage_policy,
+            );
+            // Help, once shown, holds the keyboard as a focused plugin region does.
+            if let Some(region) = view_state.host_views.pending_help_focus()
+                && view_state.retained_compositor.focus_allowed(&region)
+            {
+                view_state.plugin_focus.focus(region);
+                view_state.host_views.help_focused();
+            }
+            scroll_exclusions.extend(view_state.retained_compositor.content_covering_rects());
+            (
+                current_help_overlay_surface,
+                current_prompt_overlay_surface,
+                retained_plan,
             )
-        });
-        view_state.prompt.attach_prompt_overlay_render(
-            geometry,
-            runtime_appearance,
-            extension_chrome,
-        )
-    } else {
-        None
-    };
-    let prompt_overlay = prompt_overlay_render
-        .as_ref()
-        .map(|render| super::host_views::Overlay {
-            rect: attach_surface_extension_rect(&render.surface),
-            ops: render.ops.clone(),
-        });
-    let overlay_rects = current_help_overlay_surface
-        .iter()
-        .map(attach_surface_damage_rect)
-        .chain(prompt_overlay.iter().map(|overlay| {
-            DamageRect::new(
-                overlay.rect.x,
-                overlay.rect.y,
-                overlay.rect.w,
-                overlay.rect.h,
-            )
-        }))
-        .collect::<Vec<_>>();
-    match view_state.host_views.show(
-        super::host_views::PROMPT,
-        prompt_overlay,
-        &view_state.presentation_surfaces,
-    ) {
-        Ok(true) => view_state
-            .dirty
-            .mark_retained_surfaces_dirty(AttachDirtySource::HelpOverlay),
-        Ok(false) => {}
-        Err(error) => switchy_log::warn!(%error, "host overlays not shown"),
-    }
-    let retained_plan = build_retained_frame_plan(
-        view_state,
-        layout_state,
-        &mut frame_damage,
-        &overlay_rects,
-        prompt_overlay_render,
-        viewport,
-        damage_policy,
-    );
-    // Help, once shown, holds the keyboard as a focused plugin region does.
-    if let Some(region) = view_state.host_views.pending_help_focus()
-        && view_state.retained_compositor.focus_allowed(&region)
-    {
-        view_state.plugin_focus.focus(region);
-        view_state.host_views.help_focused();
-    }
+        };
     let frame_plan =
         RenderFramePlan::from_damage(retained_plan, &frame_damage, damage_config.visualize);
-    scroll_exclusions.extend(view_state.retained_compositor.content_covering_rects());
     damage_policy.scroll_passthrough = true;
 
     // Reconciliation describes encoded output, not yet-presented resources.
     // Keep the committed cache intact until the terminal accepts the frame.
-    let mut pending_graphics_cache = view_state.terminal_graphics_cache.clone();
+    let mut pending_graphics_cache = if view_state.terminal_graphics_cache.is_empty() {
+        TerminalGraphicsCache::new()
+    } else {
+        view_state.terminal_graphics_cache.clone()
+    };
     // The cursor the host shows now, kept while nothing moves it.
     let previous_cursor_state = view_state.last_cursor_state;
-    let frame_geometry = super::state::PresentedGeometry::of(
-        terminal_size,
-        &layout_state.scene,
-        current_help_overlay_surface.as_ref(),
-        current_prompt_overlay_surface.as_ref(),
-    );
+    let frame_geometry = (!content_only).then(|| {
+        super::state::PresentedGeometry::of(
+            terminal_size,
+            &layout_state.scene,
+            current_help_overlay_surface.as_ref(),
+            current_prompt_overlay_surface.as_ref(),
+        )
+    });
     let frame_spec = bmux_attach_pipeline::frame_presenter::FrameSpec {
-        full: frame_damage.is_full_frame()
-            && !preserve_sync_deferred_rows(view_state, layout_state, &frame_geometry),
+        full: !content_only
+            && frame_damage.is_full_frame()
+            && !frame_geometry.as_ref().is_some_and(|geometry| {
+                preserve_sync_deferred_rows(view_state, layout_state, geometry)
+            }),
         size: terminal_size,
         margins: terminal_render_capabilities(view_state).left_right_margins,
         host: view_state.presenting,
@@ -14291,7 +14980,9 @@ fn render_attach_frame_inner(
     let output_acceptance_ns = u64::try_from(output_elapsed.as_nanos()).unwrap_or(u64::MAX);
     view_state.last_cursor_state = pending_cursor_state;
     view_state.last_pointer_shape = view_state.pointer_shape;
-    view_state.terminal_graphics_cache = pending_graphics_cache;
+    if !pending_graphics_cache.is_empty() || !view_state.terminal_graphics_cache.is_empty() {
+        view_state.terminal_graphics_cache = pending_graphics_cache;
+    }
 
     // Capture only frames that were successfully written and flushed.
     display_capture.record_frame(
@@ -14362,9 +15053,11 @@ fn render_attach_frame_inner(
         synchronized_update: frame_plan.use_synchronized_update,
         dirty_event_count: view_state.dirty.dirty_events().len(),
     };
-    view_state.last_help_overlay_surface = current_help_overlay_surface;
-    view_state.last_prompt_overlay_surface = current_prompt_overlay_surface;
-    view_state.last_presented_geometry = Some(frame_geometry);
+    if let Some(frame_geometry) = frame_geometry {
+        view_state.last_help_overlay_surface = current_help_overlay_surface;
+        view_state.last_prompt_overlay_surface = current_prompt_overlay_surface;
+        view_state.last_presented_geometry = Some(frame_geometry);
+    }
     view_state.dirty.clear_frame_damage();
     view_state.terminal_presenter.recycle(frame_bytes);
     Ok(stats)
@@ -16631,6 +17324,16 @@ enum ClipboardSyncTrigger {
     ActivityAfterIdle,
 }
 
+impl ClipboardSyncTrigger {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Connect => "connect",
+            Self::FocusGained => "focus_gained",
+            Self::ActivityAfterIdle => "activity_after_idle",
+        }
+    }
+}
+
 /// Tell the server whether this client's terminal has focus, so what it shows
 /// counts as looked at only while a person can see it. Best effort: a server
 /// without the clients plugin's presence interface keeps counting it focused.
@@ -16654,12 +17357,22 @@ async fn report_terminal_focus(client: &mut StreamingBmuxClient, focused: bool) 
     }
 }
 
-async fn maybe_sync_remote_clipboard(
-    client: &mut StreamingBmuxClient,
+/// Schedule a non-blocking local clipboard read using the cached attach config.
+///
+/// Never reads config from disk and never blocks the hot input path on local
+/// clipboard subprocesses (`xclip`, `wl-paste`, `pbpaste`, etc.). The spawned
+/// blocking read completes asynchronously in the attach `select!` loop.
+fn schedule_remote_clipboard_sync(
     view_state: &mut AttachViewState,
     trigger: ClipboardSyncTrigger,
     now: Instant,
 ) {
+    if !view_state.clipboard_remote_sync_focus_lazy_enabled() {
+        return;
+    }
+    if view_state.pending_clipboard_read.is_some() {
+        return;
+    }
     if view_state
         .clipboard_sync_state
         .retry_after
@@ -16667,23 +17380,97 @@ async fn maybe_sync_remote_clipboard(
     {
         return;
     }
-    let previous_attempt = view_state.clipboard_sync_state.attempt_at;
-    match sync_remote_clipboard(client, view_state, trigger, now).await {
+    let sync = &view_state.clipboard_remote_sync;
+    if let Some(last_attempt) = view_state.clipboard_sync_state.attempt_at {
+        let min_interval = Duration::from_millis(sync.min_interval_ms);
+        let debounce = Duration::from_millis(sync.debounce_ms);
+        let required = match trigger {
+            ClipboardSyncTrigger::FocusGained => min_interval.max(debounce),
+            ClipboardSyncTrigger::Connect | ClipboardSyncTrigger::ActivityAfterIdle => min_interval,
+        };
+        if now.saturating_duration_since(last_attempt) < required {
+            switchy_log::debug!("remote clipboard sync rate limited");
+            return;
+        }
+    }
+    view_state.clipboard_sync_state.attempt_at = Some(now);
+    let sync_config = sync.clone();
+    let prefer_image = sync_config.images;
+    switchy_log::debug!(
+        prefer_image,
+        text_enabled = sync_config.text,
+        images_enabled = sync_config.images,
+        trigger = trigger.label(),
+        "remote clipboard local payload read scheduled off hot path"
+    );
+    let task = switchy_async::task::spawn_blocking(move || {
+        let read_result =
+            bmux_clipboard::read_payload_detailed(prefer_image).map_err(|error| error.to_string())?;
+        let source = read_result.source.as_str().to_string();
+        let attempts = read_result.report.attempts_summary();
+        let payload = read_result.payload;
+        let mime = payload.mime().to_string();
+        let (bytes, text) = match payload {
+            bmux_clipboard::ClipboardPayload::Text(text) => (text.as_bytes().to_vec(), Some(text)),
+            bmux_clipboard::ClipboardPayload::ImagePng(bytes) => (bytes, None),
+        };
+        Ok(ClipboardReadPayload {
+            mime,
+            bytes,
+            text,
+            source,
+            attempts,
+        })
+    });
+    view_state.pending_clipboard_read = Some(PendingClipboardRead {
+        trigger_label: trigger.label(),
+        started_at: now,
+        sync_config,
+        task,
+    });
+}
+
+async fn complete_remote_clipboard_sync(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    pending: PendingClipboardRead,
+    task_result: std::result::Result<
+        std::result::Result<ClipboardReadPayload, String>,
+        switchy_async::task::JoinError,
+    >,
+) {
+    let completed_at = Instant::now();
+    let read_result = match task_result {
+        Ok(Ok(read)) => Ok(read),
+        Ok(Err(error)) => Err(bmux_error::err!("{error}")),
+        Err(error) => Err(bmux_error::Error::new(error)),
+    };
+    let span = switchy_log::span!(
+        switchy_log::Level::INFO,
+        "sync_remote_clipboard",
+        started_at = ?pending.started_at,
+        bmux.component = "clipboard.remote_sync",
+        bmux.operation = "sync",
+        trigger = pending.trigger_label,
+    );
+    let outcome = switchy_log::Instrument::instrument(
+        complete_remote_clipboard_sync_in_span(client, view_state, &pending.sync_config, read_result),
+        span,
+    )
+    .await;
+    match outcome {
         Ok(()) => {
-            // Disabled, unchanged and rate-limited checks must not reset a failure streak.
-            if view_state.clipboard_sync_state.attempt_at != previous_attempt {
-                if view_state.clipboard_sync_state.consecutive_failures > 0 {
-                    switchy_log::info!("remote clipboard sync recovered");
-                }
-                view_state.clipboard_sync_state.consecutive_failures = 0;
-                view_state.clipboard_sync_state.retry_after = None;
+            if view_state.clipboard_sync_state.consecutive_failures > 0 {
+                switchy_log::info!("remote clipboard sync recovered");
             }
+            view_state.clipboard_sync_state.consecutive_failures = 0;
+            view_state.clipboard_sync_state.retry_after = None;
         }
         Err(error) => {
             let state = &mut view_state.clipboard_sync_state;
             state.consecutive_failures = state.consecutive_failures.saturating_add(1);
             let retry_delay = clipboard_failure_retry_delay(state.consecutive_failures);
-            state.retry_after = now.checked_add(retry_delay);
+            state.retry_after = completed_at.checked_add(retry_delay);
             if state.consecutive_failures == 1 {
                 switchy_log::warn!(
                     error = %error,
@@ -16705,78 +17492,21 @@ fn clipboard_failure_retry_delay(consecutive_failures: u32) -> Duration {
     Duration::from_secs((5_u64 << consecutive_failures.saturating_sub(1).min(6)).min(300))
 }
 
-async fn sync_remote_clipboard(
-    client: &mut StreamingBmuxClient,
-    view_state: &mut AttachViewState,
-    trigger: ClipboardSyncTrigger,
-    now: Instant,
-) -> Result<()> {
-    let span = switchy_log::span!(
-        switchy_log::Level::INFO,
-        "sync_remote_clipboard",
-        now = ?now,
-        bmux.component = "clipboard.remote_sync",
-        bmux.operation = "sync",
-        trigger = ?trigger,
-    );
-    switchy_log::Instrument::instrument(
-        sync_remote_clipboard_in_span(client, view_state, trigger, now),
-        span,
-    )
-    .await
-}
-
 #[allow(clippy::too_many_lines)]
-async fn sync_remote_clipboard_in_span(
+async fn complete_remote_clipboard_sync_in_span(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
-    trigger: ClipboardSyncTrigger,
-    now: Instant,
+    sync: &bmux_config::ClipboardRemoteSyncConfig,
+    read_result: Result<ClipboardReadPayload>,
 ) -> Result<()> {
-    let config = load_attach_config().unwrap_or_default();
-    let sync = &config.clipboard.remote_sync;
-    if !sync.enabled
-        || sync.mode == ClipboardRemoteSyncMode::Off
-        || sync.mode == ClipboardRemoteSyncMode::Manual
-    {
-        switchy_log::debug!(
-            enabled = sync.enabled,
-            mode = ?sync.mode,
-            "remote clipboard sync disabled by config"
-        );
-        return Ok(());
-    }
-    if sync.mode != ClipboardRemoteSyncMode::FocusLazy {
-        switchy_log::debug!(mode = ?sync.mode, "remote clipboard sync mode not active for focus-lazy runtime");
-        return Ok(());
-    }
-    if let Some(last_attempt) = view_state.clipboard_sync_state.attempt_at {
-        let min_interval = Duration::from_millis(sync.min_interval_ms);
-        let debounce = Duration::from_millis(sync.debounce_ms);
-        let required = match trigger {
-            ClipboardSyncTrigger::FocusGained => min_interval.max(debounce),
-            ClipboardSyncTrigger::Connect | ClipboardSyncTrigger::ActivityAfterIdle => min_interval,
-        };
-        if now.duration_since(last_attempt) < required {
-            switchy_log::debug!("remote clipboard sync rate limited");
-            return Ok(());
-        }
-    }
-    view_state.clipboard_sync_state.attempt_at = Some(now);
-
-    switchy_log::debug!(
-        prefer_image = sync.images,
-        text_enabled = sync.text,
-        images_enabled = sync.images,
-        "remote clipboard local payload read starting"
-    );
-    let read_result =
-        bmux_clipboard::read_payload_detailed(sync.images).map_err(bmux_error::Error::new)?;
-    let source = read_result.source.as_str();
-    let attempts = read_result.report.attempts_summary();
-    let payload = read_result.payload;
-    let mime = payload.mime().to_string();
-    let bytes_len = payload.bytes_len();
+    let ClipboardReadPayload {
+        mime,
+        bytes,
+        text,
+        source,
+        attempts,
+    } = read_result?;
+    let bytes_len = bytes.len();
     switchy_log::debug!(
         mime,
         bytes_len,
@@ -16807,10 +17537,6 @@ async fn sync_remote_clipboard_in_span(
         return Ok(());
     }
 
-    let (bytes, text) = match payload {
-        bmux_clipboard::ClipboardPayload::Text(text) => (text.as_bytes().to_vec(), Some(text)),
-        bmux_clipboard::ClipboardPayload::ImagePng(bytes) => (bytes, None),
-    };
     let payload_hash = clipboard_payload_hash(&mime, &bytes);
     if view_state.clipboard_sync_state.payload_hash.as_deref() == Some(payload_hash.as_str()) {
         switchy_log::debug!(
@@ -16827,7 +17553,7 @@ async fn sync_remote_clipboard_in_span(
         mime: mime.clone(),
         bytes: bytes.clone(),
         text: text.clone(),
-        source: source.to_string(),
+        source: source.clone(),
         attempts: attempts.clone(),
     };
     switchy_log::debug!(
@@ -16976,8 +17702,7 @@ pub async fn handle_attach_terminal_event(
     }
     match &normalized_event {
         Some(TerminalInputEvent::FocusGained) => {
-            maybe_sync_remote_clipboard(client, view_state, ClipboardSyncTrigger::FocusGained, now)
-                .await;
+            schedule_remote_clipboard_sync(view_state, ClipboardSyncTrigger::FocusGained, now);
         }
         Some(TerminalInputEvent::FocusLost | TerminalInputEvent::Resize { .. }) => {
             view_state.mouse.clear_pointer_gestures();
@@ -16987,28 +17712,13 @@ pub async fn handle_attach_terminal_event(
             TerminalInputEvent::Key(_)
             | TerminalInputEvent::Mouse(_)
             | TerminalInputEvent::Paste(_),
-        ) => {
-            if view_state
-                .clipboard_sync_state
-                .activity_at
-                .is_some_and(|last| {
-                    now.duration_since(last)
-                        >= Duration::from_millis(
-                            load_attach_config()
-                                .unwrap_or_default()
-                                .clipboard
-                                .remote_sync
-                                .idle_after_ms,
-                        )
-                })
-            {
-                maybe_sync_remote_clipboard(
-                    client,
+        ) if view_state.clipboard_remote_sync_focus_lazy_enabled() => {
+            if view_state.should_trigger_activity_clipboard_sync(now) {
+                schedule_remote_clipboard_sync(
                     view_state,
                     ClipboardSyncTrigger::ActivityAfterIdle,
                     now,
-                )
-                .await;
+                );
             }
             view_state.clipboard_sync_state.activity_at = Some(now);
         }
@@ -17147,6 +17857,48 @@ pub async fn handle_attach_terminal_event(
         attach_event_actions(&raw_event, attach_input_processor, view_state.ui_mode)?
     };
 
+    execute_attach_event_actions(
+        attach_actions,
+        client,
+        attach_input_processor,
+        view_state,
+        display_capture,
+        kernel_client_factory,
+        now,
+        geometry,
+    )
+    .await
+}
+
+fn can_coalesce_plain_focused_keystrokes(view_state: &AttachViewState) -> bool {
+    view_state.can_write
+        && !view_state.input_suspended
+        && !view_state.help_open()
+        && !view_state.prompt.is_active()
+        && !view_state.scrollback_active()
+        && !view_state.retained_compositor.has_modal_scope()
+        && view_state.plugin_focus.focused().is_none()
+        && view_state.mouse.input_capture.is_none()
+        && attach_input_hooks(view_state).is_empty()
+}
+
+fn is_coalesceable_plain_key(key: &KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(_))
+        && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+        && matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
+}
+
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+async fn execute_attach_event_actions(
+    attach_actions: Vec<AttachEventAction>,
+    client: &mut StreamingBmuxClient,
+    attach_input_processor: &mut InputProcessor,
+    view_state: &mut AttachViewState,
+    display_capture: &mut DisplayCaptureFanout,
+    kernel_client_factory: Option<&KernelClientFactory>,
+    now: Instant,
+    geometry: TerminalGeometry,
+) -> Result<AttachLoopControl> {
     for attach_action in attach_actions {
         match attach_action {
             AttachEventAction::Detach => {
@@ -32174,6 +32926,339 @@ server_timeout = 2345
                 .background_repaint_pacer
                 .should_defer_background_only(flush_at)
         );
+    }
+
+    #[test]
+    fn publish_attach_local_presentation_skips_steady_state_rebuilds() {
+        let mut view_state = AttachViewState::with_private_presentation(AttachOpenInfo {
+            session_id: Uuid::from_u128(101),
+            context_id: Some(Uuid::from_u128(102)),
+            can_write: true,
+        });
+        let keymap = attach_keymap_from_config(&BmuxConfig::default());
+        let appearance = RuntimeAppearance::default();
+        let geometry = TerminalGeometry { cols: 80, rows: 24 };
+
+        // First call builds and publishes.
+        publish_attach_local_presentation(
+            &mut view_state,
+            &keymap,
+            None,
+            false,
+            geometry,
+            &appearance,
+        );
+        assert_eq!(view_state.local_presentation_rebuilds, 1);
+
+        // Repeated steady-state calls skip snapshot construction completely.
+        for _ in 0..10 {
+            publish_attach_local_presentation(
+                &mut view_state,
+                &keymap,
+                None,
+                false,
+                geometry,
+                &appearance,
+            );
+        }
+        assert_eq!(view_state.local_presentation_rebuilds, 1);
+
+        // Changing mode, transient status, geometry, or appearance triggers a rebuild.
+        view_state.active_mode_id = "insert".to_string();
+        publish_attach_local_presentation(
+            &mut view_state,
+            &keymap,
+            None,
+            false,
+            geometry,
+            &appearance,
+        );
+        assert_eq!(view_state.local_presentation_rebuilds, 2);
+
+        view_state.set_transient_status("saved", Instant::now(), Duration::from_secs(2));
+        publish_attach_local_presentation(
+            &mut view_state,
+            &keymap,
+            None,
+            false,
+            geometry,
+            &appearance,
+        );
+        assert_eq!(view_state.local_presentation_rebuilds, 3);
+
+        publish_attach_local_presentation(
+            &mut view_state,
+            &keymap,
+            None,
+            false,
+            TerminalGeometry { cols: 100, rows: 30 },
+            &appearance,
+        );
+        assert_eq!(view_state.local_presentation_rebuilds, 4);
+
+        let mut new_appearance = appearance.clone();
+        new_appearance.foreground = "#112233".to_string();
+        publish_attach_local_presentation(
+            &mut view_state,
+            &keymap,
+            None,
+            false,
+            TerminalGeometry { cols: 100, rows: 30 },
+            &new_appearance,
+        );
+        assert_eq!(view_state.local_presentation_rebuilds, 5);
+    }
+
+    #[test]
+    fn publish_attach_local_rows_skips_steady_state_rebuilds() {
+        let mut view_state = AttachViewState::with_private_presentation(AttachOpenInfo {
+            session_id: Uuid::from_u128(201),
+            context_id: None,
+            can_write: true,
+        });
+        let geometry = TerminalGeometry { cols: 80, rows: 24 };
+        let t0 = Instant::now();
+
+        publish_attach_local_rows(&mut view_state, geometry, None, t0);
+        assert_eq!(view_state.local_rows_rebuilds, 1);
+
+        // Steady-state iterations return in O(1) without touching surface locks.
+        for step in 1..=10 {
+            publish_attach_local_rows(
+                &mut view_state,
+                geometry,
+                None,
+                t0 + Duration::from_millis(step * 10),
+            );
+        }
+        assert_eq!(view_state.local_rows_rebuilds, 1);
+
+        // Setting a transient status and later letting it expire both rebuild.
+        view_state.set_transient_status("hello", t0, Duration::from_millis(100));
+        view_state.transient_status_presented(t0);
+        publish_attach_local_rows(&mut view_state, geometry, None, t0 + Duration::from_millis(20));
+        assert_eq!(view_state.local_rows_rebuilds, 2);
+
+        // Still active -> skipped.
+        publish_attach_local_rows(&mut view_state, geometry, None, t0 + Duration::from_millis(50));
+        assert_eq!(view_state.local_rows_rebuilds, 2);
+
+        // Expired -> cleared and rebuilt.
+        publish_attach_local_rows(
+            &mut view_state,
+            geometry,
+            None,
+            t0 + Duration::from_millis(150),
+        );
+        assert_eq!(view_state.local_rows_rebuilds, 3);
+        assert!(view_state.transient_status.is_none());
+    }
+
+    fn render_content_only_test_state(
+        state: &mut AttachViewState,
+        layout: &AttachLayoutState,
+        geometry: TerminalGeometry,
+    ) -> Vec<u8> {
+        let mut output = Vec::new();
+        render_attach_frame_to_writer(
+            &mut output,
+            state,
+            layout,
+            &RuntimeAppearance::default(),
+            &[],
+            &bmux_config::DamageBehaviorConfig::default(),
+            u64::MAX,
+            &mut DisplayCaptureFanout::default(),
+            geometry,
+            None,
+        )
+        .unwrap();
+        output
+    }
+
+    #[test]
+    fn content_only_render_fast_path_output_matches_full_render() {
+        let session_id = Uuid::from_u128(301);
+        let pane_id = Uuid::from_u128(302);
+        let geometry = TerminalGeometry { cols: 80, rows: 24 };
+        let damage_config = bmux_config::DamageBehaviorConfig::default();
+
+        let make_state = || {
+            let mut state = AttachViewState::with_private_presentation(AttachOpenInfo {
+                context_id: None,
+                session_id,
+                can_write: true,
+            });
+            let layout = retry_test_layout(&mut state, pane_id, session_id);
+            state.presentation_extensions = Arc::new(bmux_plugin::RenderExtensionRegistry::new());
+            state
+                .pane_buffers
+                .get_mut(&pane_id)
+                .unwrap()
+                .terminal_grid
+                .process(b"hello ");
+            state.dirty.layout_needs_refresh = false;
+            (state, layout)
+        };
+
+        let (mut fast_state, layout) = make_state();
+        let (mut full_state, _) = make_state();
+
+        // First frame must take the full path (presenter not shown yet).
+        assert!(!can_use_content_only_render_fast_path(
+            &fast_state,
+            &layout,
+            &damage_config,
+            geometry,
+        ));
+        let init_fast = render_content_only_test_state(&mut fast_state, &layout, geometry);
+        let init_full = render_content_only_test_state(&mut full_state, &layout, geometry);
+        assert_eq!(init_fast, init_full);
+        assert_eq!(fast_state.content_only_fast_path_renders, 0);
+
+        // Apply a 1-character pane content update to both states.
+        fast_state
+            .pane_buffers
+            .get_mut(&pane_id)
+            .unwrap()
+            .terminal_grid
+            .process(b"X");
+        fast_state
+            .dirty
+            .mark_pane_dirty(pane_id, AttachDirtySource::PaneOutput);
+
+        full_state
+            .pane_buffers
+            .get_mut(&pane_id)
+            .unwrap()
+            .terminal_grid
+            .process(b"X");
+        full_state
+            .dirty
+            .mark_pane_dirty(pane_id, AttachDirtySource::PaneOutput);
+        // Force the comparison state onto the full path.
+        full_state.last_fast_path_meta = None;
+
+        assert!(can_use_content_only_render_fast_path(
+            &fast_state,
+            &layout,
+            &damage_config,
+            geometry,
+        ));
+        assert!(!can_use_content_only_render_fast_path(
+            &full_state,
+            &layout,
+            &damage_config,
+            geometry,
+        ));
+
+        let fast_output = render_content_only_test_state(&mut fast_state, &layout, geometry);
+        let full_output = render_content_only_test_state(&mut full_state, &layout, geometry);
+        assert_eq!(fast_state.content_only_fast_path_renders, 1);
+        assert_eq!(full_state.content_only_fast_path_renders, 0);
+        assert_eq!(
+            fast_output, full_output,
+            "content-only fast path must emit byte-for-byte identical terminal output"
+        );
+        assert_eq!(fast_state.last_cursor_state, full_state.last_cursor_state);
+    }
+
+    #[test]
+    fn content_only_render_fast_path_disqualifiers_force_full_render() {
+        let session_id = Uuid::from_u128(311);
+        let pane_id = Uuid::from_u128(312);
+        let geometry = TerminalGeometry { cols: 80, rows: 24 };
+        let damage_config = bmux_config::DamageBehaviorConfig::default();
+
+        let mut state = AttachViewState::with_private_presentation(AttachOpenInfo {
+            context_id: None,
+            session_id,
+            can_write: true,
+        });
+        let layout = retry_test_layout(&mut state, pane_id, session_id);
+        state.presentation_extensions = Arc::new(bmux_plugin::RenderExtensionRegistry::new());
+        state.dirty.layout_needs_refresh = false;
+        let _ = render_content_only_test_state(&mut state, &layout, geometry);
+
+        state
+            .dirty
+            .mark_pane_dirty(pane_id, AttachDirtySource::PaneOutput);
+        assert!(can_use_content_only_render_fast_path(
+            &state,
+            &layout,
+            &damage_config,
+            geometry,
+        ));
+
+        let mut vis_damage = damage_config.clone();
+        vis_damage.visualize = true;
+        assert!(!can_use_content_only_render_fast_path(
+            &state,
+            &layout,
+            &vis_damage,
+            geometry,
+        ));
+
+        assert!(!can_use_content_only_render_fast_path(
+            &state,
+            &layout,
+            &damage_config,
+            TerminalGeometry { cols: 100, rows: 24 },
+        ));
+
+        for mutate in [
+            |s: &mut AttachViewState| s.dirty.full_pane_redraw = true,
+            |s: &mut AttachViewState| s.dirty.layout_needs_refresh = true,
+            |s: &mut AttachViewState| s.dirty.retained_surfaces_need_reconcile = true,
+            |s: &mut AttachViewState| s.dirty.overlay_needs_redraw = true,
+            |s: &mut AttachViewState| s.dirty.extension_needs_redraw = true,
+        ] {
+            let mut copy_dirty = state.dirty.clone();
+            mutate(&mut state);
+            assert!(!can_use_content_only_render_fast_path(
+                &state,
+                &layout,
+                &damage_config,
+                geometry,
+            ));
+            std::mem::swap(&mut state.dirty, &mut copy_dirty);
+        }
+
+        state.set_help_open(true);
+        state.dirty.retained_surfaces_need_reconcile = false;
+        state.dirty.overlay_needs_redraw = false;
+        assert!(!can_use_content_only_render_fast_path(
+            &state,
+            &layout,
+            &damage_config,
+            geometry,
+        ));
+    }
+
+    #[test]
+    fn schedule_remote_clipboard_sync_is_noop_when_disabled_in_cached_config() {
+        let mut state = AttachViewState::new(AttachOpenInfo {
+            session_id: Uuid::from_u128(401),
+            context_id: None,
+            can_write: true,
+        });
+        let now = Instant::now();
+
+        state.clipboard_remote_sync.enabled = false;
+        schedule_remote_clipboard_sync(&mut state, ClipboardSyncTrigger::ActivityAfterIdle, now);
+        assert!(state.pending_clipboard_read.is_none());
+        assert!(state.clipboard_sync_state.attempt_at.is_none());
+
+        state.clipboard_remote_sync.enabled = true;
+        state.clipboard_remote_sync.mode = bmux_config::ClipboardRemoteSyncMode::Off;
+        schedule_remote_clipboard_sync(&mut state, ClipboardSyncTrigger::FocusGained, now);
+        assert!(state.pending_clipboard_read.is_none());
+        assert!(state.clipboard_sync_state.attempt_at.is_none());
+
+        state.clipboard_remote_sync.mode = bmux_config::ClipboardRemoteSyncMode::Manual;
+        schedule_remote_clipboard_sync(&mut state, ClipboardSyncTrigger::Connect, now);
+        assert!(state.pending_clipboard_read.is_none());
+        assert!(state.clipboard_sync_state.attempt_at.is_none());
     }
 }
 

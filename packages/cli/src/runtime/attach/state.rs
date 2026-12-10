@@ -25,7 +25,7 @@ use bmux_attach_pipeline::{
 };
 use bmux_attach_view_protocol::AttachLocalPresentationSnapshot;
 use bmux_client::AttachLayoutState;
-use bmux_config::MouseBehaviorConfig;
+use bmux_config::{ClipboardRemoteSyncConfig, ClipboardRemoteSyncMode, MouseBehaviorConfig};
 use bmux_control_catalog_plugin_api::control_catalog_state::{
     ContextRow, ContextSessionBinding, SessionRow,
 };
@@ -640,6 +640,86 @@ impl PresentedGeometry {
             ],
         }
     }
+
+    /// Allocation-free check whether this geometry matches `(size, scene)` with
+    /// no active host overlays.
+    #[must_use]
+    pub fn matches_no_overlays(&self, size: (u16, u16), scene: &AttachScene) -> bool {
+        self.size == size
+            && self.overlays == [None, None]
+            && self.surfaces.len() == scene.surfaces.len()
+            && self
+                .surfaces
+                .iter()
+                .zip(&scene.surfaces)
+                .all(|(prev, curr)| {
+                    prev.id == curr.id
+                        && prev.z == curr.z
+                        && prev.rect == curr.rect
+                        && prev.content_rect == curr.content_rect
+                        && prev.visible == curr.visible
+                        && prev.opaque == curr.opaque
+                })
+    }
+}
+
+/// Scalar fingerprint of inputs to `publish_attach_local_presentation`,
+/// allowing steady-state iterations to skip snapshot construction with zero
+/// heap allocations.
+#[allow(clippy::struct_excessive_bools)] // Independent scalar presentation flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LocalPresentationFingerprint {
+    pub(super) attached_id: Uuid,
+    pub(super) attached_context_id: Option<Uuid>,
+    pub(super) can_write: bool,
+    pub(super) zoomed: bool,
+    pub(super) help_open: bool,
+    pub(super) prompt_active: bool,
+    pub(super) scrollback_active: bool,
+    pub(super) scrollback_frozen: bool,
+    pub(super) follow_target_id: Option<Uuid>,
+    pub(super) follow_global: bool,
+    pub(super) double_click_ms: u64,
+    pub(super) viewport_cols: u16,
+    pub(super) viewport_rows: u16,
+    pub(super) control_catalog_revision: u64,
+    pub(super) profile_revision: u64,
+    pub(super) layouts_ptr: usize,
+    pub(super) layouts_revision: u64,
+    pub(super) events_ptr: usize,
+    pub(super) keymap_ptr: usize,
+    pub(super) dynamic_hash: u64,
+}
+
+/// Scalar fingerprint of inputs to `publish_attach_local_rows`, allowing
+/// steady-state iterations to return in O(1) without locking surface
+/// registries or resolving layout splits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LocalRowsFingerprint {
+    pub(super) viewport_cols: u16,
+    pub(super) viewport_rows: u16,
+    pub(super) surfaces_ptr: usize,
+    pub(super) surfaces_revision: u64,
+    pub(super) layouts_ptr: usize,
+    pub(super) layouts_revision: u64,
+    pub(super) unresponsive: bool,
+    pub(super) dynamic_hash: u64,
+}
+
+/// Snapshot of non-pane presentation state at the last committed frame, used
+/// to validate whether the next frame is eligible for the content-only render
+/// fast path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PresentedFastPathMeta {
+    pub(super) surface_registry_ptr: usize,
+    pub(super) surface_registry_revision: u64,
+    pub(super) extension_registry_ptr: usize,
+    pub(super) extension_registry_len: usize,
+    pub(super) layout_registry_ptr: usize,
+    pub(super) layout_registry_revision: u64,
+    pub(super) render_capabilities: bmux_plugin::TerminalRenderCapabilities,
+    pub(super) embeds_len: usize,
+    pub(super) plugin_focus: RetainedFocusState,
 }
 
 /// Minimum interval between consecutive background-only pane repaints when no
@@ -651,17 +731,81 @@ pub const BACKGROUND_REPAINT_IDLE_INTERVAL: Duration = Duration::from_millis(33)
 /// pane navigation responsive during background pane output floods.
 pub const BACKGROUND_REPAINT_ACTIVE_INPUT_INTERVAL: Duration = Duration::from_millis(50);
 
+/// Minimum interval between consecutive background-only pane repaints under
+/// heavy system/render load when no recent local input is active (~10 fps).
+pub const BACKGROUND_REPAINT_HEAVY_LOAD_IDLE_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Minimum interval between consecutive background-only pane repaints under
+/// heavy system/render load while local user input is active (~5 fps).
+pub const BACKGROUND_REPAINT_HEAVY_LOAD_ACTIVE_INPUT_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Render duration above which the attach loop treats the host as under heavy
+/// load and stretches background-only repaint intervals.
+pub const BACKGROUND_REPAINT_SLOW_RENDER_THRESHOLD: Duration = Duration::from_millis(16);
+
+/// Timer/loop scheduling lag above which the attach loop treats the host as
+/// under heavy load and stretches background-only repaint intervals.
+pub const BACKGROUND_REPAINT_SCHEDULING_LAG_THRESHOLD: Duration = Duration::from_millis(10);
+
+/// Duration after a slow render or scheduling lag spike during which heavy-load
+/// shedding remains active before decaying back to baseline intervals.
+pub const BACKGROUND_REPAINT_HEAVY_LOAD_WINDOW: Duration = Duration::from_millis(500);
+
 /// Duration after a local terminal input event during which local input is
 /// treated as active for background-pane repaint pacing.
 pub const BACKGROUND_REPAINT_ACTIVE_INPUT_WINDOW: Duration = Duration::from_millis(150);
 
-/// Lightweight pacing for unfocused-pane output floods.
+/// Maximum number of consecutive times waiting host input may preempt a pending
+/// render before a frame must be drawn (prevents render starvation under
+/// continuous mouse motion or key repeat floods).
+pub const MAX_PRE_RENDER_INPUT_PREEMPTIONS: u8 = 8;
+
+/// Bounded pre-render input preemption tracker.
+///
+/// Right before painting a frame, if host input is already queued, the attach
+/// loop yields to process that input first up to
+/// [`MAX_PRE_RENDER_INPUT_PREEMPTIONS`] times in a row, after which a frame is
+/// guaranteed to render and reset the streak.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PreRenderInputPreemptor {
+    streak: u8,
+}
+
+impl PreRenderInputPreemptor {
+    /// Whether a pending render may yield to an already-queued host input event.
+    #[must_use]
+    pub const fn can_preempt(self) -> bool {
+        self.streak < MAX_PRE_RENDER_INPUT_PREEMPTIONS
+    }
+
+    /// Record that a pending render yielded to host input.
+    pub const fn record_preemption(&mut self) {
+        self.streak = self.streak.saturating_add(1);
+    }
+
+    /// Reset the consecutive preemption streak after a frame renders.
+    pub const fn reset(&mut self) {
+        self.streak = 0;
+    }
+
+    /// Number of consecutive preemptions since the last rendered frame.
+    #[cfg(test)]
+    #[must_use]
+    pub const fn streak(self) -> u8 {
+        self.streak
+    }
+}
+
+/// Lightweight pacing for unfocused-pane output floods with adaptive load
+/// shedding.
 ///
 /// Focused-pane updates, layout/focus changes, overlays, and user-driven
 /// actions always bypass this pacer and render immediately. Only consecutive
 /// background-only `PaneOutput` repaints are coalesced, with a bounded flush
 /// deadline so deferred background output always paints promptly once a burst
-/// subsides.
+/// subsides. When frame render times or scheduling lag indicate heavy load,
+/// background-only repaint intervals automatically stretch so foreground
+/// interactivity stays crisp.
 #[derive(Debug, Clone, Default)]
 pub struct BackgroundRepaintPacer {
     /// Last time local user input was received by the attach loop.
@@ -672,12 +816,60 @@ pub struct BackgroundRepaintPacer {
     last_background_render_at: Option<Instant>,
     /// Bounded deadline at which a deferred background-only repaint must flush.
     deferred_deadline: Option<Instant>,
+    /// Exponentially weighted moving average of recent frame render times in
+    /// microseconds (alpha = 1/4).
+    ewma_render_us: u64,
+    /// Last time a slow render (> 16 ms) or scheduling lag spike (> 10 ms)
+    /// triggered heavy-load shedding.
+    last_heavy_load_at: Option<Instant>,
 }
 
 impl BackgroundRepaintPacer {
     /// Record that local terminal/native user input was received at `now`.
     pub const fn note_local_input(&mut self, now: Instant) {
         self.last_local_input_at = Some(now);
+    }
+
+    /// Record the duration of a completed frame render at `now` to update
+    /// adaptive load-shedding state.
+    pub fn observe_render_duration(&mut self, duration: Duration, now: Instant) {
+        let sample_us = u64::try_from(duration.as_micros()).unwrap_or(u64::MAX);
+        self.ewma_render_us = if self.ewma_render_us == 0 {
+            sample_us
+        } else {
+            self.ewma_render_us
+                .saturating_mul(3)
+                .saturating_add(sample_us)
+                / 4
+        };
+        let threshold_us =
+            u64::try_from(BACKGROUND_REPAINT_SLOW_RENDER_THRESHOLD.as_micros()).unwrap_or(u64::MAX);
+        if duration > BACKGROUND_REPAINT_SLOW_RENDER_THRESHOLD
+            || self.ewma_render_us > threshold_us
+        {
+            self.last_heavy_load_at = Some(now);
+        }
+    }
+
+    /// Record observed timer/loop scheduling lag at `now` to trigger adaptive
+    /// load shedding when the event loop falls behind.
+    pub fn observe_scheduling_lag(&mut self, lag: Duration, now: Instant) {
+        if lag > BACKGROUND_REPAINT_SCHEDULING_LAG_THRESHOLD {
+            self.last_heavy_load_at = Some(now);
+        }
+    }
+
+    /// Whether adaptive load shedding is currently active at `now`.
+    #[must_use]
+    pub fn is_under_heavy_load(&self, now: Instant) -> bool {
+        let threshold_us =
+            u64::try_from(BACKGROUND_REPAINT_SLOW_RENDER_THRESHOLD.as_micros()).unwrap_or(u64::MAX);
+        if self.ewma_render_us > threshold_us {
+            return true;
+        }
+        self.last_heavy_load_at.is_some_and(|at| {
+            now.saturating_duration_since(at) < BACKGROUND_REPAINT_HEAVY_LOAD_WINDOW
+        })
     }
 
     /// The deadline at which a deferred background-only repaint should flush,
@@ -699,10 +891,12 @@ impl BackgroundRepaintPacer {
         let active_input = self.last_local_input_at.is_some_and(|at| {
             now.saturating_duration_since(at) < BACKGROUND_REPAINT_ACTIVE_INPUT_WINDOW
         });
-        if active_input {
-            BACKGROUND_REPAINT_ACTIVE_INPUT_INTERVAL
-        } else {
-            BACKGROUND_REPAINT_IDLE_INTERVAL
+        let heavy_load = self.is_under_heavy_load(now);
+        match (heavy_load, active_input) {
+            (true, true) => BACKGROUND_REPAINT_HEAVY_LOAD_ACTIVE_INPUT_INTERVAL,
+            (true, false) => BACKGROUND_REPAINT_HEAVY_LOAD_IDLE_INTERVAL,
+            (false, true) => BACKGROUND_REPAINT_ACTIVE_INPUT_INTERVAL,
+            (false, false) => BACKGROUND_REPAINT_IDLE_INTERVAL,
         }
     }
 
@@ -743,6 +937,8 @@ impl BackgroundRepaintPacer {
         self.last_local_input_at = None;
         self.last_background_render_at = None;
         self.deferred_deadline = None;
+        self.ewma_render_us = 0;
+        self.last_heavy_load_at = None;
     }
 }
 
@@ -956,6 +1152,18 @@ pub struct AttachViewState {
     /// Last client-local presentation snapshot published by this attach. The
     /// revision advances only when semantic presentation state changes.
     pub local_presentation: Option<AttachLocalPresentationSnapshot>,
+    /// Allocation-free fingerprint of the last published local presentation.
+    pub(super) last_local_presentation_fingerprint: Option<LocalPresentationFingerprint>,
+    /// Allocation-free fingerprint of the last published attach-local rows.
+    pub(super) last_local_rows_fingerprint: Option<LocalRowsFingerprint>,
+    /// Incremented on profile switch so keymap-derived presentation hints refresh.
+    pub(super) profile_revision: u64,
+    #[cfg(test)]
+    pub(super) local_presentation_rebuilds: u64,
+    #[cfg(test)]
+    pub(super) local_rows_rebuilds: u64,
+    #[cfg(test)]
+    pub(super) content_only_fast_path_renders: u64,
     pub active_mode_id: String,
     /// Per-pane scrollback view positions. A pane is in scrollback if and only
     /// if it has an entry here, so the state cannot follow focus between panes.
@@ -1008,7 +1216,12 @@ pub struct AttachViewState {
     pub pane_buffers: BTreeMap<Uuid, PaneRenderBuffer>,
     pub scoped_pane_appearances: BTreeMap<Uuid, RuntimeAppearance>,
     pub terminal_graphics_cache: TerminalGraphicsCache,
+    /// Cached remote clipboard sync settings (initialized from attach config and
+    /// refreshed on profile switch) so hot input handling never reads disk.
+    pub clipboard_remote_sync: ClipboardRemoteSyncConfig,
     pub clipboard_sync_state: ClipboardSyncState,
+    /// In-flight background local clipboard read spawned off the hot input path.
+    pub(super) pending_clipboard_read: Option<PendingClipboardRead>,
     pub pane_mouse_protocol_hints: BTreeMap<Uuid, AttachMouseProtocolState>,
     pub pane_input_mode_hints: BTreeMap<Uuid, AttachInputModeState>,
     pub cached_layout_state: Option<AttachLayoutState>,
@@ -1051,6 +1264,8 @@ pub struct AttachViewState {
     /// Where the last presented frame placed its surfaces; a frame with other geometry repaints
     /// cells no surface of the previous frame owned.
     pub(super) last_presented_geometry: Option<PresentedGeometry>,
+    /// Non-pane metadata at the last committed frame, validating content-only fast-path reuse.
+    pub(super) last_fast_path_meta: Option<PresentedFastPathMeta>,
     /// Pointer intent resolved from committed interaction metadata.
     pub(super) pointer_shape: Option<bmux_attach_pipeline::pointer_shape::ResolvedPointerShape>,
     pub(super) last_pointer_shape:
@@ -1112,6 +1327,25 @@ pub struct ClipboardSyncState {
     pub payload_hash: Option<String>,
     pub retry_after: Option<Instant>,
     pub consecutive_failures: u32,
+}
+
+/// Decoded local clipboard payload produced by the off-thread reader.
+pub(super) struct ClipboardReadPayload {
+    pub(super) mime: String,
+    pub(super) bytes: Vec<u8>,
+    pub(super) text: Option<String>,
+    pub(super) source: String,
+    pub(super) attempts: String,
+}
+
+/// An in-flight local clipboard read running on a blocking worker thread so
+/// keystrokes and pointer events are never stalled by external clipboard tools.
+pub(super) struct PendingClipboardRead {
+    pub(super) trigger_label: &'static str,
+    pub(super) started_at: Instant,
+    pub(super) sync_config: ClipboardRemoteSyncConfig,
+    pub(super) task:
+        switchy_async::task::JoinHandle<std::result::Result<ClipboardReadPayload, String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1566,6 +1800,15 @@ impl AttachViewState {
             outer_paste_capture_enabled: false,
             ui_mode: AttachUiMode::Normal,
             local_presentation: None,
+            last_local_presentation_fingerprint: None,
+            last_local_rows_fingerprint: None,
+            profile_revision: 0,
+            #[cfg(test)]
+            local_presentation_rebuilds: 0,
+            #[cfg(test)]
+            local_rows_rebuilds: 0,
+            #[cfg(test)]
+            content_only_fast_path_renders: 0,
             active_mode_id: "normal".to_string(),
             captured_alternate: BTreeSet::new(),
             pane_scrollback: PaneScrollbackViews::new(),
@@ -1593,7 +1836,9 @@ impl AttachViewState {
             pane_buffers: BTreeMap::new(),
             scoped_pane_appearances: BTreeMap::new(),
             terminal_graphics_cache: TerminalGraphicsCache::new(),
+            clipboard_remote_sync: ClipboardRemoteSyncConfig::default(),
             clipboard_sync_state: ClipboardSyncState::default(),
+            pending_clipboard_read: None,
             pane_mouse_protocol_hints: BTreeMap::new(),
             pane_input_mode_hints: BTreeMap::new(),
             cached_layout_state: None,
@@ -1615,6 +1860,7 @@ impl AttachViewState {
             last_prompt_overlay_surface: None,
             last_cursor_state: None,
             last_presented_geometry: None,
+            last_fast_path_meta: None,
             pointer_shape: None,
             last_pointer_shape: None,
             mouse: AttachMouseState {
@@ -2040,6 +2286,42 @@ impl AttachViewState {
             .is_some_and(|view| view.selection_anchor.is_some())
     }
 
+    /// Whether focus-lazy remote clipboard synchronization is enabled according
+    /// to the cached attach configuration (zero disk I/O).
+    #[must_use]
+    pub const fn clipboard_remote_sync_focus_lazy_enabled(&self) -> bool {
+        self.clipboard_remote_sync.enabled
+            && matches!(
+                self.clipboard_remote_sync.mode,
+                ClipboardRemoteSyncMode::FocusLazy
+            )
+    }
+
+    /// Whether local input activity at `now` crossed the cached idle threshold
+    /// and should trigger an asynchronous remote clipboard sync check.
+    #[must_use]
+    pub fn should_trigger_activity_clipboard_sync(&self, now: Instant) -> bool {
+        if !self.clipboard_remote_sync_focus_lazy_enabled() {
+            return false;
+        }
+        self.clipboard_sync_state.activity_at.is_some_and(|last| {
+            now.saturating_duration_since(last)
+                >= Duration::from_millis(self.clipboard_remote_sync.idle_after_ms)
+        })
+    }
+
+    /// Whether any local pane zoom projection, request, or zoom selection is active.
+    #[must_use]
+    pub(super) fn has_active_pane_zoom(&self) -> bool {
+        !self.pane_zoom.requested.is_empty()
+            || !self.pane_zoom.prepared.is_empty()
+            || !self.pane_zoom.committed.is_empty()
+            || !self.pane_zoom.prepared_history.is_empty()
+            || !self.pane_zoom.committed_history.is_empty()
+            || self.pane_zoom.selection.is_some()
+            || self.pane_zoom.history_selection.is_some()
+    }
+
     /// Whether the focused pane has an active selection.
     #[must_use]
     pub fn selection_active(&self) -> bool {
@@ -2423,6 +2705,124 @@ mod tests {
         pacer.reset();
         assert_eq!(pacer.deferred_deadline(), None);
         assert!(!pacer.should_defer_background_only(t2 + Duration::from_millis(11)));
+    }
+
+    #[test]
+    fn background_repaint_pacer_adapts_intervals_under_heavy_load() {
+        let mut pacer = BackgroundRepaintPacer::default();
+        let t0 = Instant::now();
+
+        assert!(!pacer.is_under_heavy_load(t0));
+        assert_eq!(pacer.interval_at(t0), BACKGROUND_REPAINT_IDLE_INTERVAL);
+
+        // Normal fast renders do not trigger load shedding.
+        pacer.observe_render_duration(Duration::from_millis(4), t0);
+        assert!(!pacer.is_under_heavy_load(t0));
+        assert_eq!(pacer.interval_at(t0), BACKGROUND_REPAINT_IDLE_INTERVAL);
+
+        // A slow render (> 16ms) engages heavy-load shedding: idle widens to
+        // 100ms and active input widens to 200ms.
+        let t1 = t0 + Duration::from_millis(20);
+        pacer.observe_render_duration(Duration::from_millis(25), t1);
+        assert!(pacer.is_under_heavy_load(t1));
+        assert_eq!(
+            pacer.interval_at(t1),
+            BACKGROUND_REPAINT_HEAVY_LOAD_IDLE_INTERVAL
+        );
+
+        pacer.note_local_input(t1);
+        assert_eq!(
+            pacer.interval_at(t1 + Duration::from_millis(10)),
+            BACKGROUND_REPAINT_HEAVY_LOAD_ACTIVE_INPUT_INTERVAL
+        );
+
+        // Deferral respects the stretched 200ms deadline under active input + load.
+        pacer.record_render(t1, true);
+        assert!(pacer.should_defer_background_only(t1 + Duration::from_millis(60)));
+        assert_eq!(
+            pacer.deferred_deadline(),
+            Some(t1 + BACKGROUND_REPAINT_HEAVY_LOAD_ACTIVE_INPUT_INTERVAL)
+        );
+
+        // Fast renders decay EWMA, and once the heavy-load window expires
+        // pacing returns to baseline intervals.
+        for step in 1..=6 {
+            pacer.observe_render_duration(
+                Duration::from_millis(2),
+                t1 + Duration::from_millis(step * 10),
+            );
+        }
+        let t_recovered = t1 + BACKGROUND_REPAINT_HEAVY_LOAD_WINDOW;
+        assert!(!pacer.is_under_heavy_load(t_recovered));
+        assert_eq!(
+            pacer.interval_at(t_recovered),
+            BACKGROUND_REPAINT_IDLE_INTERVAL
+        );
+
+        // Scheduling lag spikes (> 10ms) also trigger heavy-load shedding.
+        let t_lag = t_recovered + Duration::from_millis(50);
+        pacer.observe_scheduling_lag(Duration::from_millis(15), t_lag);
+        assert!(pacer.is_under_heavy_load(t_lag));
+        assert_eq!(
+            pacer.interval_at(t_lag),
+            BACKGROUND_REPAINT_HEAVY_LOAD_IDLE_INTERVAL
+        );
+
+        // Reset clears heavy-load state immediately.
+        pacer.reset();
+        assert!(!pacer.is_under_heavy_load(t_lag));
+        assert_eq!(pacer.interval_at(t_lag), BACKGROUND_REPAINT_IDLE_INTERVAL);
+    }
+
+    #[test]
+    fn pre_render_input_preemptor_bounds_streak_and_resets_on_render() {
+        let mut preemptor = PreRenderInputPreemptor::default();
+        for expected in 0..MAX_PRE_RENDER_INPUT_PREEMPTIONS {
+            assert_eq!(preemptor.streak(), expected);
+            assert!(preemptor.can_preempt());
+            preemptor.record_preemption();
+        }
+        assert_eq!(preemptor.streak(), MAX_PRE_RENDER_INPUT_PREEMPTIONS);
+        assert!(
+            !preemptor.can_preempt(),
+            "must force a render once the consecutive preemption bound is reached"
+        );
+        preemptor.reset();
+        assert_eq!(preemptor.streak(), 0);
+        assert!(preemptor.can_preempt());
+    }
+
+    #[test]
+    fn cached_remote_clipboard_config_gates_activity_sync_without_disk_reads() {
+        let mut state = AttachViewState::new(bmux_client::AttachOpenInfo {
+            session_id: Uuid::from_u128(1),
+            context_id: None,
+            can_write: true,
+        });
+        let t0 = Instant::now();
+        state.clipboard_sync_state.activity_at = Some(t0);
+
+        // Disabled -> never triggers regardless of elapsed idle time.
+        state.clipboard_remote_sync.enabled = false;
+        assert!(!state.clipboard_remote_sync_focus_lazy_enabled());
+        assert!(!state.should_trigger_activity_clipboard_sync(t0 + Duration::from_secs(3600)));
+
+        // Off or Manual -> never triggers on hot input.
+        state.clipboard_remote_sync.enabled = true;
+        state.clipboard_remote_sync.mode = ClipboardRemoteSyncMode::Off;
+        assert!(!state.clipboard_remote_sync_focus_lazy_enabled());
+        assert!(!state.should_trigger_activity_clipboard_sync(t0 + Duration::from_secs(3600)));
+
+        state.clipboard_remote_sync.mode = ClipboardRemoteSyncMode::Manual;
+        assert!(!state.clipboard_remote_sync_focus_lazy_enabled());
+        assert!(!state.should_trigger_activity_clipboard_sync(t0 + Duration::from_secs(3600)));
+
+        // FocusLazy -> triggers strictly once the cached idle_after_ms threshold elapses.
+        state.clipboard_remote_sync.mode = ClipboardRemoteSyncMode::FocusLazy;
+        state.clipboard_remote_sync.idle_after_ms = 5_000;
+        assert!(state.clipboard_remote_sync_focus_lazy_enabled());
+        assert!(!state.should_trigger_activity_clipboard_sync(t0 + Duration::from_millis(4_999)));
+        assert!(state.should_trigger_activity_clipboard_sync(t0 + Duration::from_millis(5_000)));
     }
 }
 
