@@ -1,0 +1,539 @@
+use super::*;
+use crate::buffer::Buffer;
+use crate::frame::Frame;
+use crate::geometry::{Point, Rect};
+use crate::style::Color;
+
+/// The dot containing coordinate `v`.
+fn floor(v: f64) -> i64 {
+    // Test coordinates are small.
+    #[allow(clippy::cast_possible_truncation)]
+    let dot = v.floor() as i64;
+    dot
+}
+
+/// The center coordinate of dot `p`.
+fn center(p: i64) -> f64 {
+    // Test dots are small.
+    #[allow(clippy::cast_precision_loss)]
+    let center = p as f64 + 0.5;
+    center
+}
+
+/// No dots.
+const NONE: [(i64, i64); 0] = [];
+
+fn ink() -> SubcellInk {
+    SubcellInk::new(Style::new())
+}
+
+/// Every set dot, row by row.
+fn dots(raster: &SubcellRaster) -> Vec<(i64, i64)> {
+    let mut out = Vec::new();
+    for py in 0..raster.dot_height() {
+        for px in 0..raster.dot_width() {
+            if raster.dot_at(px, py) {
+                out.push((px, py));
+            }
+        }
+    }
+    out
+}
+
+fn rows(raster: &SubcellRaster) -> Vec<String> {
+    (0..raster.height())
+        .map(|y| {
+            (0..raster.width())
+                .map(|x| raster.glyph(x, y).map_or(' ', |(glyph, _)| glyph))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn allocation_follows_the_viewport_not_the_drawing() {
+    let mut raster = SubcellRaster::new(40, 12, SubcellMode::Braille);
+    assert_eq!(raster.cell_count(), 40 * 12);
+    assert_eq!((raster.dot_width(), raster.dot_height()), (80, 48));
+    raster.line((-1e12, -3e11), (1e12, 4e11), ink());
+    raster.cubic([(-1e9, 5.0), (-5e8, 1e9), (5e8, -1e9), (1e9, 20.0)], ink());
+    raster.circle((1e9, 1e9), 1e9 - 10.0, false, ink());
+    raster.dot_line((i64::MIN / 4, 3), (i64::MAX / 4, 3), ink());
+    assert_eq!(raster.cell_count(), 40 * 12);
+
+    assert_eq!(
+        SubcellRaster::new(3, 2, SubcellMode::Quadrant).dot_width(),
+        6
+    );
+    assert_eq!(
+        SubcellRaster::new(3, 2, SubcellMode::Quadrant).dot_height(),
+        4
+    );
+    assert_eq!(
+        SubcellRaster::new(3, 2, SubcellMode::HalfBlock).dot_width(),
+        3
+    );
+    assert_eq!(
+        SubcellRaster::new(3, 2, SubcellMode::HalfBlock).dot_height(),
+        4
+    );
+    assert_eq!(
+        SubcellRaster::new(0, 0, SubcellMode::Braille).cell_count(),
+        0
+    );
+}
+
+#[test]
+fn far_off_endpoints_clip_to_the_same_visible_stroke() {
+    // A horizontal line through the raster: its visible dots are the whole dot row, however far
+    // away its endpoints are.
+    for far in [20.0, 1e3, 1e9, 1e15] {
+        let mut raster = SubcellRaster::new(10, 3, SubcellMode::Braille);
+        raster.line((-far, 5.5), (far, 5.5), ink());
+        let expected: Vec<_> = (0..20).map(|px| (px, 5)).collect();
+        assert_eq!(dots(&raster), expected, "endpoints at ±{far}");
+    }
+    // A diagonal clipped on both ends keeps the exact slope of the unclipped one.
+    let mut near = SubcellRaster::new(10, 3, SubcellMode::Braille);
+    near.line((-4.0, -2.0), (24.0, 12.0), ink());
+    let mut far = SubcellRaster::new(10, 3, SubcellMode::Braille);
+    far.line((-4.0e6, -2.0e6), (4.0e6, 2.0e6), ink());
+    let on_line = |raster: &SubcellRaster| {
+        dots(raster)
+            .into_iter()
+            .all(|(px, py)| (py - px / 2).abs() <= 1)
+    };
+    assert!(on_line(&near) && on_line(&far));
+    assert!(dots(&far).len() >= 18, "{:?}", dots(&far));
+    // Entirely off the raster: nothing, and cheaply.
+    let mut raster = SubcellRaster::new(10, 3, SubcellMode::Braille);
+    raster.line((-1e15, -50.0), (1e15, -50.0), ink());
+    raster.line((30.0, -1e15), (30.0, 1e15), ink());
+    raster.line((f64::NAN, 1.0), (3.0, 1.0), ink());
+    raster.line((f64::INFINITY, 1.0), (3.0, 1.0), ink());
+    assert_eq!(dots(&raster), NONE);
+}
+
+#[test]
+fn dot_lines_clip_far_off_endpoints() {
+    let mut raster = SubcellRaster::new(10, 3, SubcellMode::Braille);
+    raster.dot_line((-1_000_000_000_000, 4), (1_000_000_000_000, 4), ink());
+    let expected: Vec<_> = (0..20).map(|px| (px, 4)).collect();
+    assert_eq!(dots(&raster), expected);
+
+    let mut raster = SubcellRaster::new(10, 3, SubcellMode::Braille);
+    raster.dot_line((i64::MIN, i64::MIN), (i64::MAX, i64::MIN), ink());
+    assert_eq!(dots(&raster), NONE);
+
+    // Endpoints on the raster: exact Bresenham, both ends set.
+    let mut raster = SubcellRaster::new(2, 1, SubcellMode::Braille);
+    raster.dot_line((0, 3), (3, 0), ink());
+    assert_eq!(dots(&raster), [(3, 0), (2, 1), (1, 2), (0, 3)]);
+}
+
+#[test]
+fn line_ends_in_its_endpoints_dots() {
+    for (a, b) in [
+        ((0.2, 0.7), (7.9, 3.1)),
+        ((7.5, 0.1), (0.5, 15.9)),
+        ((3.3, 3.3), (3.6, 3.9)),
+    ] {
+        let mut raster = SubcellRaster::new(4, 4, SubcellMode::Braille);
+        raster.line(a, b, ink());
+        assert!(raster.dot_at(floor(a.0), floor(a.1)));
+        assert!(raster.dot_at(floor(b.0), floor(b.1)));
+    }
+}
+
+#[test]
+fn polyline_joins_its_points() {
+    let mut joined = SubcellRaster::new(6, 3, SubcellMode::Braille);
+    joined.polyline(&[(0.5, 0.5), (10.5, 0.5), (10.5, 10.5)], ink());
+    let mut separate = SubcellRaster::new(6, 3, SubcellMode::Braille);
+    separate.line((0.5, 0.5), (10.5, 0.5), ink());
+    separate.line((10.5, 0.5), (10.5, 10.5), ink());
+    assert_eq!(joined, separate);
+    let mut single = SubcellRaster::new(6, 3, SubcellMode::Braille);
+    single.polyline(&[(1.0, 1.0)], ink());
+    assert_eq!(dots(&single), NONE);
+}
+
+#[test]
+fn bezier_follows_its_curve_within_the_flatness_tolerance() {
+    let p = [(1.0, 1.0), (30.0, 1.0), (1.0, 30.0), (30.0, 30.0)];
+    let mut raster = SubcellRaster::new(16, 8, SubcellMode::Braille);
+    raster.cubic(p, ink());
+    let point_at = |t: f64| {
+        let lerp =
+            |a: (f64, f64), b: (f64, f64)| (t.mul_add(b.0 - a.0, a.0), t.mul_add(b.1 - a.1, a.1));
+        let (ab, bc, cd) = (lerp(p[0], p[1]), lerp(p[1], p[2]), lerp(p[2], p[3]));
+        lerp(lerp(ab, bc), lerp(bc, cd))
+    };
+    let samples: Vec<_> = (0..=2000)
+        .map(|i| point_at(f64::from(i) / 2000.0))
+        .collect();
+    // Every dot set lies near the true curve (flatness plus the dot's own extent)...
+    for (px, py) in dots(&raster) {
+        let (cx, cy) = (center(px), center(py));
+        let nearest = samples
+            .iter()
+            .map(|(x, y)| (x - cx).hypot(y - cy))
+            .fold(f64::MAX, f64::min);
+        assert!(
+            nearest < 1.2,
+            "dot ({px}, {py}) is {nearest} from the curve"
+        );
+    }
+    // ...and every point of the curve has a dot within reach.
+    for (x, y) in &samples {
+        let near =
+            (-1..=1).any(|dx| (-1..=1).any(|dy| raster.dot_at(floor(*x) + dx, floor(*y) + dy)));
+        assert!(near, "curve point ({x}, {y}) has no dot near it");
+    }
+    // A coarser tolerance draws fewer pieces, never more dots of curve detail.
+    let mut coarse = SubcellRaster::new(16, 8, SubcellMode::Braille);
+    coarse.cubic_with(
+        p,
+        SubcellCurve {
+            flatness: 50.0,
+            max_depth: 14,
+        },
+        ink(),
+    );
+    let mut chord = SubcellRaster::new(16, 8, SubcellMode::Braille);
+    chord.line(p[0], p[3], ink());
+    assert_eq!(coarse, chord, "a lenient tolerance draws the chord");
+    // Depth zero is the chord too.
+    let mut shallow = SubcellRaster::new(16, 8, SubcellMode::Braille);
+    shallow.cubic_with(
+        p,
+        SubcellCurve {
+            flatness: 0.0,
+            max_depth: 0,
+        },
+        ink(),
+    );
+    assert_eq!(shallow, chord);
+}
+
+#[test]
+fn bezier_drops_pieces_whose_hull_is_off_the_raster() {
+    // Wholly off the raster: nothing.
+    let mut raster = SubcellRaster::new(10, 4, SubcellMode::Braille);
+    raster.cubic(
+        [(-50.0, -50.0), (-10.0, -90.0), (90.0, -10.0), (60.0, -40.0)],
+        ink(),
+    );
+    assert_eq!(dots(&raster), NONE);
+    // A curve that is never flat enough (zero tolerance) and may halve 60 times: without culling
+    // this would be 2^60 pieces; its hull lies off the raster, so it costs one check.
+    raster.cubic_with(
+        [(-50.0, -50.0), (-10.0, -90.0), (90.0, -10.0), (60.0, -40.0)],
+        SubcellCurve {
+            flatness: 0.0,
+            max_depth: 60,
+        },
+        ink(),
+    );
+    assert_eq!(dots(&raster), NONE);
+    // A huge S-curve that crosses the raster only along a short stretch draws that stretch:
+    // its off-raster pieces are culled while the visible ones are refined.
+    let mut raster = SubcellRaster::new(10, 4, SubcellMode::Braille);
+    let p = [(-1e7, 8.5), (-1e5, 8.5), (1e5, 8.5), (1e7, 8.5)];
+    raster.cubic_with(
+        p,
+        SubcellCurve {
+            flatness: 0.35,
+            max_depth: 60,
+        },
+        ink(),
+    );
+    let expected: Vec<_> = (0..20).map(|px| (px, 8)).collect();
+    assert_eq!(dots(&raster), expected);
+    let mut raster = SubcellRaster::new(10, 4, SubcellMode::Braille);
+    raster.cubic_with(
+        [(-1e7, -1e7), (3e7, 1e7), (-3e7, 1e7), (1e7, -1e7)],
+        SubcellCurve {
+            flatness: 0.35,
+            max_depth: 60,
+        },
+        ink(),
+    );
+    // Whatever it draws lies on the raster; the call returns because off-raster pieces stop.
+    assert!(dots(&raster).iter().all(|&(px, py)| px < 20 && py < 16));
+    // Non-finite control points draw nothing.
+    let mut raster = SubcellRaster::new(10, 4, SubcellMode::Braille);
+    raster.cubic([(0.0, 0.0), (f64::NAN, 1.0), (2.0, 2.0), (3.0, 3.0)], ink());
+    assert_eq!(dots(&raster), NONE);
+}
+
+/// The dots a straight stroke into an arrowhead at `tip` sets, and the arrowhead's.
+fn stroke_and_arrow(
+    tip: (f64, f64),
+    direction: SubcellDirection,
+) -> (SubcellRaster, SubcellRaster) {
+    let from = match direction {
+        SubcellDirection::Right => (tip.0 - 9.0, tip.1),
+        SubcellDirection::Left => (tip.0 + 9.0, tip.1),
+        SubcellDirection::Down => (tip.0, tip.1 - 9.0),
+        SubcellDirection::Up => (tip.0, tip.1 + 9.0),
+    };
+    let mut stroke = SubcellRaster::new(12, 8, SubcellMode::Braille);
+    stroke.line(from, tip, ink());
+    let mut arrow = SubcellRaster::new(12, 8, SubcellMode::Braille);
+    arrow.arrowhead(tip, direction, ink());
+    (stroke, arrow)
+}
+
+#[test]
+fn arrowheads_meet_strokes_at_any_sub_cell_offset() {
+    use SubcellDirection::{Down, Left, Right, Up};
+    let mut checked = 0;
+    for direction in [Right, Left, Down, Up] {
+        for ix in 0..16 {
+            for iy in 0..16 {
+                let tip = (
+                    f64::from(ix).mul_add(0.125, 11.0),
+                    f64::from(iy).mul_add(0.125, 13.0),
+                );
+                let (tx, ty) = (floor(tip.0), floor(tip.1));
+                let (stroke, arrow) = stroke_and_arrow(tip, direction);
+                let context = format!("{direction:?} tip at {tip:?}");
+                // The stroke ends on the arrow's tip and runs along its axis.
+                assert!(stroke.dot_at(tx, ty), "{context}");
+                assert!(arrow.dot_at(tx, ty), "{context}");
+                for (px, py) in dots(&stroke) {
+                    match direction {
+                        Right | Left => assert_eq!(py, ty, "{context}"),
+                        Up | Down => assert_eq!(px, tx, "{context}"),
+                    }
+                }
+                // The arrow is centered on that axis: its base spans one dot each side.
+                let base = match direction {
+                    Right => [(tx - 1, ty - 1), (tx - 1, ty), (tx - 1, ty + 1)],
+                    Left => [(tx + 1, ty - 1), (tx + 1, ty), (tx + 1, ty + 1)],
+                    Down => [(tx - 1, ty - 1), (tx, ty - 1), (tx + 1, ty - 1)],
+                    Up => [(tx - 1, ty + 1), (tx, ty + 1), (tx + 1, ty + 1)],
+                };
+                let mut expected: Vec<_> = base.to_vec();
+                expected.push((tx, ty));
+                expected.sort_by_key(|&(x, y)| (y, x));
+                assert_eq!(dots(&arrow), expected, "{context}");
+                // The stroke continues behind the arrow on the axis, without gaps.
+                let behind = match direction {
+                    Right => (tx - 2, ty),
+                    Left => (tx + 2, ty),
+                    Down => (tx, ty - 2),
+                    Up => (tx, ty + 2),
+                };
+                assert!(stroke.dot_at(behind.0, behind.1), "{context}");
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 4 * 256);
+}
+
+#[test]
+fn a_rightward_arrowhead_on_the_second_dot_row_is_the_classic_glyph() {
+    let mut raster = SubcellRaster::new(1, 1, SubcellMode::Braille);
+    raster.arrowhead((1.6, 1.2), SubcellDirection::Right, ink());
+    assert_eq!(rows(&raster), ["⠗"]);
+}
+
+#[test]
+fn arrowhead_length_grows_the_triangle() {
+    let mut raster = SubcellRaster::new(4, 2, SubcellMode::Braille);
+    raster.arrowhead_with_length((4.0, 3.0), SubcellDirection::Down, 3, ink());
+    assert_eq!(
+        dots(&raster),
+        [
+            (2, 1),
+            (3, 1),
+            (4, 1),
+            (5, 1),
+            (6, 1),
+            (3, 2),
+            (4, 2),
+            (5, 2),
+            (4, 3)
+        ]
+    );
+    let mut tip = SubcellRaster::new(4, 2, SubcellMode::Braille);
+    tip.arrowhead_with_length((4.0, 3.0), SubcellDirection::Up, 0, ink());
+    assert_eq!(dots(&tip), [(4, 3)]);
+}
+
+#[test]
+fn highest_priority_ink_wins_shared_cells_in_any_order() {
+    let dim = SubcellInk::new(Style::new().fg(Color::BrightBlack)).priority(1);
+    let bright = SubcellInk::new(Style::new().fg(Color::Yellow)).priority(5);
+    for bright_first in [false, true] {
+        let mut raster = SubcellRaster::new(1, 1, SubcellMode::Braille);
+        let draws = if bright_first {
+            [bright, dim]
+        } else {
+            [dim, bright]
+        };
+        raster.dot(0, 0, draws[0]);
+        raster.dot(1, 3, draws[1]);
+        assert_eq!(raster.mask(0, 0), 0x01 | 0x80);
+        assert_eq!(raster.ink(0, 0), Some(bright));
+        assert_eq!(
+            raster.glyph(0, 0).map(|(_, style)| style),
+            Some(bright.style)
+        );
+    }
+    // Equal priority: the last write wins.
+    let red = SubcellInk::new(Style::new().fg(Color::Red));
+    let blue = SubcellInk::new(Style::new().fg(Color::Blue));
+    let mut raster = SubcellRaster::new(1, 1, SubcellMode::Braille);
+    raster.dot(0, 0, red);
+    raster.dot(1, 0, blue);
+    assert_eq!(raster.ink(0, 0), Some(blue));
+    // Cells without dots have no ink.
+    assert_eq!(
+        SubcellRaster::new(1, 1, SubcellMode::Braille).ink(0, 0),
+        None
+    );
+}
+
+#[test]
+fn modes_compose_their_own_glyphs() {
+    let mut quadrant = SubcellRaster::new(2, 1, SubcellMode::Quadrant);
+    quadrant.dot(0, 0, ink());
+    quadrant.dot(1, 1, ink());
+    quadrant.fill_rect(2, 0, 4, 2, ink());
+    assert_eq!(rows(&quadrant), ["▚█"]);
+
+    let mut half = SubcellRaster::new(3, 1, SubcellMode::HalfBlock);
+    half.dot(0, 0, ink());
+    half.dot(1, 1, ink());
+    half.fill_rect(2, 0, 3, 2, ink());
+    assert_eq!(rows(&half), ["▀▄█"]);
+
+    let mut braille = SubcellRaster::new(1, 1, SubcellMode::Braille);
+    braille.fill_rect(0, 0, 2, 3, ink());
+    assert_eq!(rows(&braille), ["⠿"]);
+    let substituted = braille
+        .clone()
+        .substitution(BlockSubstitution::HalfBlockFirst);
+    assert_eq!(rows(&substituted), ["▀"]);
+}
+
+#[test]
+fn braille_substitution_matches_exact_block_coverage() {
+    // Exhaustively: a substituted glyph covers exactly the cell's dots.
+    let half_cover = |glyph: char| match glyph {
+        '▀' => Some(0x3f),
+        '▄' => Some(0xc0),
+        '█' => Some(0xff),
+        _ => None,
+    };
+    for mask in 0..=u8::MAX {
+        if let Some(glyph) = braille_as_half_block(mask) {
+            assert_eq!(half_cover(glyph), Some(mask));
+        }
+        if let Some(glyph) = braille_as_quadrant(mask) {
+            let quadrants = (0..16u8)
+                .find(|&q| quadrant_glyph(q) == glyph)
+                .expect("a quadrant glyph");
+            let mut covered = 0;
+            if quadrants & 1 != 0 {
+                covered |= 0x07;
+            }
+            if quadrants & 2 != 0 {
+                covered |= 0x38;
+            }
+            if quadrants & 4 != 0 {
+                covered |= 0x40;
+            }
+            if quadrants & 8 != 0 {
+                covered |= 0x80;
+            }
+            assert_eq!(covered, mask, "mask {mask:#04x} as {glyph}");
+        }
+        assert_eq!(
+            compose_braille(mask, BlockSubstitution::None),
+            braille_glyph(mask)
+        );
+    }
+    assert_eq!(
+        compose_braille(0xc0, BlockSubstitution::HalfBlockFirst),
+        '▄'
+    );
+    assert_eq!(compose_braille(0xc0, BlockSubstitution::QuadrantFirst), '▄');
+    assert_eq!(compose_braille(0x47, BlockSubstitution::QuadrantFirst), '▌');
+    assert_eq!(compose_braille(0x3f, BlockSubstitution::QuadrantFirst), '▀');
+    assert_eq!(
+        compose_braille(0x5c, BlockSubstitution::HalfBlockFirst),
+        '⡜'
+    );
+}
+
+#[test]
+fn circles_fill_and_ring_around_their_center() {
+    let mut filled = SubcellRaster::new(8, 4, SubcellMode::Braille);
+    filled.circle((8.0, 8.0), 4.0, true, ink());
+    let mut ring = SubcellRaster::new(8, 4, SubcellMode::Braille);
+    ring.circle((8.0, 8.0), 4.0, false, ink());
+    for (px, py) in dots(&filled) {
+        let distance = (center(px) - 8.0).hypot(center(py) - 8.0);
+        assert!(distance <= 4.0);
+    }
+    assert!(filled.dot_at(7, 7) && !ring.dot_at(7, 7));
+    for (px, py) in dots(&ring) {
+        let distance = (center(px) - 8.0).hypot(center(py) - 8.0);
+        assert!((distance - 4.0).abs() <= 0.75);
+    }
+    // The ring is connected: every ring dot has a ring neighbour on each side of it.
+    for (px, py) in dots(&ring) {
+        let neighbours = (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dy| (dx, dy)))
+            .filter(|&(dx, dy)| (dx, dy) != (0, 0) && ring.dot_at(px + dx, py + dy))
+            .count();
+        assert!(neighbours >= 2, "ring dot ({px}, {py}) is isolated");
+    }
+    let mut none = SubcellRaster::new(8, 4, SubcellMode::Braille);
+    none.circle((8.0, 8.0), 0.0, true, ink());
+    none.circle((8.0, 8.0), f64::NAN, true, ink());
+    assert_eq!(dots(&none), NONE);
+}
+
+#[test]
+fn fills_clip_to_the_raster() {
+    let mut raster = SubcellRaster::new(2, 1, SubcellMode::Braille);
+    raster.fill_rect(i64::MIN, i64::MIN, i64::MAX, i64::MAX, ink());
+    assert_eq!(rows(&raster), ["⣿⣿"]);
+    raster.clear();
+    assert_eq!(dots(&raster), NONE);
+    raster.fill_where(ink(), |px, py| px == py);
+    assert_eq!(dots(&raster), [(0, 0), (1, 1), (2, 2), (3, 3)]);
+    raster.point(-0.5, 0.0, ink());
+    raster.point(3.9, 3.9, ink());
+    raster.point(f64::NAN, 0.0, ink());
+    assert_eq!(dots(&raster), [(0, 0), (1, 1), (2, 2), (3, 3)]);
+}
+
+#[test]
+fn paints_composed_cells_through_the_paint_context() {
+    let style = Style::new().fg(Color::Green);
+    let mut raster = SubcellRaster::new(2, 1, SubcellMode::Braille);
+    raster.fill_rect(0, 0, 2, 4, SubcellInk::new(style));
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 2));
+    buffer.fill(Rect::new(2, 1, 2, 1), "z", Style::new());
+    let mut frame = Frame::new(&mut buffer);
+    PaintCx::new(&mut frame).with_child(1, 1, LocalRect::new(0, 0, 2, 1), |cx| {
+        raster.paint(cx, 0, 0);
+    });
+    let symbol = |x, y| {
+        frame
+            .buffer()
+            .get(Point::new(x, y))
+            .map(|cell| (cell.symbol.as_str().to_owned(), cell.style))
+    };
+    assert_eq!(symbol(1, 1), Some(("⣿".to_owned(), style)));
+    // Cells without dots are left as they were.
+    assert_eq!(symbol(2, 1).map(|(s, _)| s), Some("z".to_owned()));
+    assert_eq!(symbol(0, 0).map(|(s, _)| s), Some(" ".to_owned()));
+}

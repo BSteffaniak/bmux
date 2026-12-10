@@ -91,6 +91,47 @@ use bmux_tui::composition::{HitArea, TextBlock};
 let activity = HitArea::new("status-activity", TextBlock::new("⠹ Pushing main"));
 ```
 
+## Sub-cell raster
+
+`subcell::SubcellRaster` draws finer than terminal cells: Braille (2 × 4 dots
+per cell), quadrant (2 × 2) or half-block (1 × 2). It is sized to the viewport
+in cells, never to the world it shows, and every primitive clips to it, so a
+shape mostly off screen costs only its visible part.
+
+Coordinates are dots, `(0, 0)` at the top-left corner; a fractional coordinate
+falls in the dot its floor names. Primitives:
+
+- `dot`, `point`: one dot.
+- `line`: clipped to the raster plus one dot (Liang–Barsky), then stepped (DDA);
+  `polyline` joins several.
+- `dot_line`: Bresenham between integer dots, for integer layouts.
+- `cubic` / `cubic_with`: a cubic Bézier, halved (de Casteljau) until flat
+  within `SubcellCurve::flatness` or `max_depth` deep, dropping pieces whose
+  control hull is off the raster.
+- `fill_rect`, `circle`, `fill_where`: areas.
+- `arrowhead`: drawn into the dot grid in four directions, its tip on the dot a
+  stroke to the same point ends on, so stroke and arrowhead line up at any
+  sub-cell offset.
+
+Each cell keeps the ink of its most important dot (`SubcellInk::priority`;
+equal priorities: last write wins), so highlighted strokes win shared cells
+whatever the drawing order. `paint` writes the glyphs through
+`PaintCx::rasterize`; cells without dots stay as they were. Braille cells can
+show an exact block glyph instead (`BlockSubstitution`).
+
+```rust
+use bmux_tui::style::{Color, Style};
+use bmux_tui::subcell::{SubcellDirection, SubcellInk, SubcellMode, SubcellRaster};
+
+let mut raster = SubcellRaster::new(20, 5, SubcellMode::Braille);
+let edge = SubcellInk::new(Style::new().fg(Color::BrightBlack));
+let highlight = SubcellInk::new(Style::new().fg(Color::Yellow)).priority(1);
+raster.cubic([(1.0, 1.5), (20.0, 1.5), (14.0, 17.5), (36.0, 17.5)], edge);
+raster.line((1.0, 17.5), (36.0, 1.5), highlight);
+raster.arrowhead((36.0, 17.5), SubcellDirection::Right, edge);
+assert_eq!(raster.cell_count(), 20 * 5);
+```
+
 ## Streaming subprocess output
 
 `ansi::AnsiLog` incrementally decodes byte chunks into a bounded styled log

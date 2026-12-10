@@ -7,6 +7,9 @@
 //! This crate is intentionally domain-agnostic. It owns reusable terminal UI
 //! foundations such as geometry, style, styled text, render buffers, and layout
 //! helpers. Product behavior belongs in application crates and plugins.
+//!
+//! [`subcell`] draws strokes, curves, fills and arrowheads finer than terminal
+//! cells (Braille, quadrant or half-block dots) into a viewport-sized raster.
 
 pub mod ansi;
 pub mod blend;
@@ -49,6 +52,7 @@ pub mod semantic;
 pub mod sensitive_input;
 pub mod source_map;
 pub mod style;
+pub mod subcell;
 pub mod symbol;
 pub mod terminal;
 #[cfg(test)]
@@ -120,6 +124,9 @@ pub mod prelude {
     };
     pub use crate::source_map::{OffsetSourceRows, SourceMapped};
     pub use crate::style::{Color, Easing, Modifier, Style};
+    pub use crate::subcell::{
+        BlockSubstitution, SubcellCurve, SubcellDirection, SubcellInk, SubcellMode, SubcellRaster,
+    };
     pub use crate::terminal::{AppliedScroll, DrawStats, ScrollRegionAcceleration, Terminal};
     #[cfg(feature = "terminal-io")]
     pub use crate::terminal_io::{
