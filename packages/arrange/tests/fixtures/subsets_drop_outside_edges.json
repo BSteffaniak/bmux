@@ -1,0 +1,28 @@
+{
+"name": "subsets_drop_outside_edges",
+"source": "bdag_graph::layout_folded at bdagster b4b1ae42ae84875dc86d87ac83f66e8e2f562b32, LayoutOptions::default()",
+"contiguous": true,
+"items": [
+[1,["b"],"here","x"],
+[2,["c"],"here","x"]
+],
+"links": [[1,2]],
+"folded": [],
+"expected": {
+"items": [
+[1,"0.0","0.0",0],
+[2,"44.0","0.0",1]
+],
+"connectors": [
+[0,1,["30.0","2.0","44.0","2.0"]]
+],
+"bounds": ["0.0","0.0","74.0","4.0"],
+"labels": ["b","c"],
+"regions": [
+[0,["here"],0,2,[["0.0","0.0","30.0","4.0"],["44.0","0.0","74.0","4.0"]]],
+[1,["here","x"],0,2,[["0.0","0.0","30.0","4.0"],["44.0","0.0","74.0","4.0"]]]
+],
+"folds": [],
+"positions": [[1,0],[2,1]]
+}
+}

@@ -1,0 +1,20 @@
+[package]
+authors     = { workspace = true }
+categories  = ["algorithms", "visualization"]
+description = "Layered arrangement of linked items into columns, with zones, folds and routed connectors"
+edition     = { workspace = true }
+keywords    = ["bmux", "layout", "layered", "sugiyama"]
+license     = { workspace = true }
+name        = "bmux_arrange"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []

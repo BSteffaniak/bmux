@@ -1,0 +1,30 @@
+{
+"name": "labels_are_the_shortest_unique_suffix",
+"source": "bdag_graph::layout_folded at bdagster b4b1ae42ae84875dc86d87ac83f66e8e2f562b32, LayoutOptions::default()",
+"contiguous": true,
+"items": [
+[0,["gold","revenue"],"here","x"],
+[1,["silver","eu","customers"],"here","x"],
+[2,["silver","us","customers"],"here","x"]
+],
+"links": [],
+"folded": [],
+"expected": {
+"items": [
+[0,"0.0","0.0",0],
+[1,"44.0","0.0",0],
+[2,"88.0","0.0",0]
+],
+"connectors": [
+
+],
+"bounds": ["0.0","0.0","118.0","4.0"],
+"labels": ["revenue","eu/customers","us/customers"],
+"regions": [
+[0,["here"],0,3,[["0.0","0.0","30.0","4.0"],["44.0","0.0","74.0","4.0"],["88.0","0.0","118.0","4.0"]]],
+[1,["here","x"],0,3,[["0.0","0.0","30.0","4.0"],["44.0","0.0","74.0","4.0"],["88.0","0.0","118.0","4.0"]]]
+],
+"folds": [],
+"positions": [[0,0],[1,1],[2,2]]
+}
+}
