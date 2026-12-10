@@ -537,13 +537,13 @@ impl ServiceRegistry {
         route: &ServiceRoute,
         context: ServiceInvokeContext,
         payload: Vec<u8>,
-    ) -> Option<ServiceInvokeFuture> {
+    ) -> std::result::Result<ServiceInvokeFuture, Vec<u8>> {
         let checked = bmux_plugin_sdk::service_contract::is_checked(&payload);
         if checked
             && bmux_plugin_sdk::service_contract::interface_id_for(&route.interface_id, &payload)
                 .is_err()
         {
-            return Some(Box::pin(async {
+            return Ok(Box::pin(async {
                 Err(
                     ServiceCompatibilityError("checked frame does not match routed interface")
                         .into(),
@@ -552,14 +552,14 @@ impl ServiceRegistry {
         }
         if let Some(handler) = self.handlers.get(route).cloned() {
             if checked && !self.checked_handlers.contains(route) {
-                return Some(Box::pin(async {
+                return Ok(Box::pin(async {
                     Err(ServiceCompatibilityError(
                         "service handler has no checked BPDL contract boundary",
                     )
                     .into())
                 }));
             }
-            return Some(handler(route.clone(), context, payload));
+            return Ok(handler(route.clone(), context, payload));
         }
         let mut wildcard = route.clone();
         wildcard.operation = "*".to_string();
@@ -567,17 +567,17 @@ impl ServiceRegistry {
             && self.handlers.contains_key(&wildcard)
             && !self.checked_handlers.contains(&wildcard)
         {
-            return Some(Box::pin(async {
+            return Ok(Box::pin(async {
                 Err(ServiceCompatibilityError(
                     "service handler has no checked BPDL contract boundary",
                 )
                 .into())
             }));
         }
-        self.handlers
-            .get(&wildcard)
-            .cloned()
-            .map(|handler| handler(route.clone(), context, payload))
+        if let Some(handler) = self.handlers.get(&wildcard).cloned() {
+            return Ok(handler(route.clone(), context, payload));
+        }
+        Err(payload)
     }
 }
 
@@ -734,20 +734,28 @@ impl ServiceInvokeContext {
         Ok(SelectedServiceAvailability::Absent)
     }
 
+    /// Resolve the current stream provenance directly from host state without
+    /// request encoding or async dispatch.
+    ///
+    /// Host-internal contexts always report [`bmux_ipc::StreamProvenance::HostInternal`].
+    /// Connected streams reflect the live host provenance registry, including
+    /// revocation and disconnect invalidation.
+    #[must_use]
+    pub fn current_stream_provenance(&self) -> bmux_ipc::StreamProvenance {
+        if self.host_internal {
+            return bmux_ipc::StreamProvenance::HostInternal;
+        }
+        lookup_stream_provenance(&self.state.stream_provenance, self.client_id.0)
+    }
+
     /// Answer the stream-metadata kernel request (current stream provenance),
     /// which never reaches service dispatch.
     /// `None` when the request is not a stream-metadata request.
     fn execute_stream_metadata_request(&self, request: &Request) -> Option<Response> {
         if matches!(request, Request::CurrentStreamProvenance) {
-            if self.host_internal {
-                return Some(Response::Ok(ResponsePayload::CurrentStreamProvenance {
-                    provenance: bmux_ipc::StreamProvenance::HostInternal,
-                }));
-            }
-            return Some(current_stream_provenance(
-                &self.state.stream_provenance,
-                self.client_id.0,
-            ));
+            return Some(Response::Ok(ResponsePayload::CurrentStreamProvenance {
+                provenance: self.current_stream_provenance(),
+            }));
         }
         None
     }
@@ -755,7 +763,10 @@ impl ServiceInvokeContext {
     /// Run a nested kernel request inside the client request this context
     /// serves: it inherits that request's deadline, and is recorded as a call
     /// the request waits on until it finishes.
-    async fn execute_request(&self, request: Request) -> Result<Response> {
+    ///
+    /// # Errors
+    /// Returns an error if stream origin validation or request dispatch fails.
+    pub async fn execute_request(&self, request: Request) -> Result<Response> {
         let _nested = self.scope.enter_nested(nested_call_label(&request));
         self.scope
             .clone()
@@ -767,35 +778,37 @@ impl ServiceInvokeContext {
         if let Some(response) = self.execute_stream_metadata_request(&request) {
             return Ok(response);
         }
-        if self.host_dispatch_context.is_some()
-            && let Request::InvokeService {
+        let request = match request {
+            Request::InvokeService {
                 capability,
                 kind,
                 interface_id,
                 operation,
                 payload,
-            } = &request
-        {
-            let route = ServiceRoute {
-                capability: capability.clone(),
-                kind: *kind,
-                interface_id: interface_id.clone(),
-                operation: operation.clone(),
-            };
-            if !self.host_internal {
-                check_stream_origin(&self.state, self.client_id.0)?;
+            } if self.host_dispatch_context.is_some() => {
+                let route = ServiceRoute {
+                    capability,
+                    kind,
+                    interface_id,
+                    operation,
+                };
+                if !self.host_internal {
+                    check_stream_origin(&self.state, self.client_id.0)?;
+                }
+                let invocation = self
+                    .state
+                    .service_registry
+                    .lock()
+                    .map_err(|_| bmux_error::err!("service registry unavailable"))?
+                    .dispatch(&route, self.clone(), payload)
+                    .ok()
+                    .context("bound in-process selected service unavailable")?;
+                return Ok(Response::Ok(ResponsePayload::ServiceInvoked {
+                    payload: invocation.await?.payload,
+                }));
             }
-            let invocation = self
-                .state
-                .service_registry
-                .lock()
-                .map_err(|_| bmux_error::err!("service registry unavailable"))?
-                .dispatch(&route, self.clone(), payload.clone())
-                .context("bound in-process selected service unavailable")?;
-            return Ok(Response::Ok(ResponsePayload::ServiceInvoked {
-                payload: invocation.await?.payload,
-            }));
-        }
+            request => request,
+        };
         if self.host_internal {
             // Preserve host-internal origin across foundational facade calls;
             // no synthetic local Hello or metadata principal is involved.
@@ -819,6 +832,7 @@ impl ServiceInvokeContext {
                     .lock()
                     .map_err(|_| bmux_error::err!("service registry unavailable"))?
                     .dispatch(&route, self.clone(), payload)
+                    .ok()
                     .context("host internal service unavailable")?;
                 return Ok(Response::Ok(ResponsePayload::ServiceInvoked {
                     payload: invocation.await?.payload,
@@ -1173,7 +1187,8 @@ async fn invoke_service_output_as(
     caller_plugin_id: Option<Arc<str>>,
 ) -> Result<ServiceInvokeOutput> {
     check_stream_origin(state, client_id.0)?;
-    let total_timer = PhaseTimer::start();
+    let timing_enabled = PhaseChannel::Service.enabled();
+    let total_timer = timing_enabled.then(PhaseTimer::start);
     let capability = route.capability.clone();
     let kind = route.kind;
     let interface_id = route.interface_id.clone();
@@ -1188,55 +1203,58 @@ async fn invoke_service_output_as(
         caller_plugin_id,
         scope: request_scope::RequestScope::current(),
     };
-    let registry_timer = PhaseTimer::start();
+    let registry_timer = timing_enabled.then(PhaseTimer::start);
     let dispatch = {
         let registry = state
             .service_registry
             .lock()
             .map_err(|_| bmux_error::err!("service registry lock poisoned"))?;
-        registry.dispatch(&route, invoke_context, payload.clone())
+        registry.dispatch(&route, invoke_context, payload)
     };
-    let registry_us = registry_timer.elapsed_us();
-    let resolver_timer = PhaseTimer::start();
-    let invocation = if let Some(invocation) = dispatch {
-        Some(invocation)
-    } else {
-        if bmux_plugin_sdk::service_contract::is_checked(&payload) {
-            return Err(ServiceCompatibilityError(
-                "no checked BPDL provider registered for service route",
-            )
-            .into());
+    let registry_us = registry_timer.map_or(0, |t| t.elapsed_us());
+    let resolver_timer = timing_enabled.then(PhaseTimer::start);
+    let invocation = match dispatch {
+        Ok(invocation) => Some(invocation),
+        Err(payload) => {
+            if bmux_plugin_sdk::service_contract::is_checked(&payload) {
+                return Err(ServiceCompatibilityError(
+                    "no checked BPDL provider registered for service route",
+                )
+                .into());
+            }
+            let resolver = state
+                .service_resolver
+                .lock()
+                .map_err(|_| bmux_error::err!("service resolver lock poisoned"))?
+                .clone();
+            resolver.map(|resolver| resolver(route, payload))
         }
-        let resolver = state
-            .service_resolver
-            .lock()
-            .map_err(|_| bmux_error::err!("service resolver lock poisoned"))?
-            .clone();
-        resolver.map(|resolver| resolver(route, payload))
     };
-    let resolver_us = resolver_timer.elapsed_us();
+    let resolver_us = resolver_timer.map_or(0, |t| t.elapsed_us());
 
     let Some(invocation) = invocation else {
         return Err(bmux_error::err!(
             "no provider for service capability='{capability}' kind='{kind:?}' interface='{interface_id}' operation='{operation}'"
         ));
     };
-    let invocation_timer = PhaseTimer::start();
+    let invocation_timer = timing_enabled.then(PhaseTimer::start);
     let output = request_scope::watch_invocation(&interface_id, &operation, invocation).await?;
-    let invocation_us = invocation_timer.elapsed_us();
-    emit_phase_timing(
-        PhaseChannel::Service,
-        &PhasePayload::new("service.server_invoke")
-            .service_fields(&capability, format!("{kind:?}"), &interface_id, &operation)
-            .field("client_id", client_id)
-            .field("registry_us", registry_us)
-            .field("resolver_us", resolver_us)
-            .field("invocation_us", invocation_us)
-            .field("response_payload_len", output.payload.len())
-            .field("metadata_keys", output.metadata.len())
-            .field("total_us", total_timer.elapsed_us())
-            .finish(),
-    );
+    if let Some(total_timer) = total_timer {
+        let invocation_us = invocation_timer.map_or(0, |t| t.elapsed_us());
+        emit_phase_timing(
+            PhaseChannel::Service,
+            &PhasePayload::new("service.server_invoke")
+                .service_fields(&capability, format!("{kind:?}"), &interface_id, &operation)
+                .field("client_id", client_id)
+                .field("registry_us", registry_us)
+                .field("resolver_us", resolver_us)
+                .field("invocation_us", invocation_us)
+                .field("response_payload_len", output.payload.len())
+                .field("metadata_keys", output.metadata.len())
+                .field("total_us", total_timer.elapsed_us())
+                .finish(),
+        );
+    }
     Ok(output)
 }
 
@@ -1247,15 +1265,16 @@ async fn execute_service_pipeline(
     client_principal_id: Uuid,
     pipeline: ServicePipelineRequest,
 ) -> Result<Vec<ServicePipelineStepResult>> {
-    let total_timer = PhaseTimer::start();
+    let timing_enabled = PhaseChannel::Service.enabled();
+    let total_timer = timing_enabled.then(PhaseTimer::start);
     let step_count = pipeline.steps.len();
     let mut results = Vec::with_capacity(pipeline.steps.len());
     let mut metadata_by_step = Vec::with_capacity(pipeline.steps.len());
     for (step_index, step) in pipeline.steps.into_iter().enumerate() {
-        let step_timer = PhaseTimer::start();
-        let resolve_timer = PhaseTimer::start();
+        let step_timer = timing_enabled.then(PhaseTimer::start);
+        let resolve_timer = timing_enabled.then(PhaseTimer::start);
         let payload = resolve_pipeline_payload(&step.payload, &pipeline.inputs, &metadata_by_step)?;
-        let payload_resolve_us = resolve_timer.elapsed_us();
+        let payload_resolve_us = resolve_timer.map_or(0, |t| t.elapsed_us());
         let payload_len = payload.len();
         let capability = step.capability;
         let kind = step.kind;
@@ -1267,7 +1286,7 @@ async fn execute_service_pipeline(
             interface_id: interface_id.clone(),
             operation: operation.clone(),
         };
-        let invoke_timer = PhaseTimer::start();
+        let invoke_timer = timing_enabled.then(PhaseTimer::start);
         let output = invoke_service_output(
             state,
             shutdown_tx,
@@ -1277,35 +1296,39 @@ async fn execute_service_pipeline(
             payload,
         )
         .await?;
-        let invoke_us = invoke_timer.elapsed_us();
-        emit_phase_timing(
-            PhaseChannel::Service,
-            &PhasePayload::new("service_pipeline.step")
-                .service_fields(&capability, format!("{kind:?}"), &interface_id, &operation)
-                .field("client_id", client_id)
-                .field("step_index", step_index)
-                .field("payload_resolve_us", payload_resolve_us)
-                .field("invoke_us", invoke_us)
-                .field("request_payload_len", payload_len)
-                .field("response_payload_len", output.payload.len())
-                .field("metadata_keys", output.metadata.len())
-                .field("total_us", step_timer.elapsed_us())
-                .finish(),
-        );
+        if let Some(step_timer) = step_timer {
+            let invoke_us = invoke_timer.map_or(0, |t| t.elapsed_us());
+            emit_phase_timing(
+                PhaseChannel::Service,
+                &PhasePayload::new("service_pipeline.step")
+                    .service_fields(&capability, format!("{kind:?}"), &interface_id, &operation)
+                    .field("client_id", client_id)
+                    .field("step_index", step_index)
+                    .field("payload_resolve_us", payload_resolve_us)
+                    .field("invoke_us", invoke_us)
+                    .field("request_payload_len", payload_len)
+                    .field("response_payload_len", output.payload.len())
+                    .field("metadata_keys", output.metadata.len())
+                    .field("total_us", step_timer.elapsed_us())
+                    .finish(),
+            );
+        }
         metadata_by_step.push(output.metadata.clone());
         results.push(ServicePipelineStepResult {
             payload: output.payload,
             metadata: output.metadata,
         });
     }
-    emit_phase_timing(
-        PhaseChannel::Service,
-        &PhasePayload::new("service_pipeline.execute")
-            .field("client_id", client_id)
-            .field("step_count", step_count)
-            .field("total_us", total_timer.elapsed_us())
-            .finish(),
-    );
+    if let Some(total_timer) = total_timer {
+        emit_phase_timing(
+            PhaseChannel::Service,
+            &PhasePayload::new("service_pipeline.execute")
+                .field("client_id", client_id)
+                .field("step_count", step_count)
+                .field("total_us", total_timer.elapsed_us())
+                .finish(),
+        );
+    }
     Ok(results)
 }
 
@@ -3275,20 +3298,29 @@ mod admission_tests {
     }
 }
 
-fn current_stream_provenance(
+fn lookup_stream_provenance(
     registry: &bmux_plugin::stream_admission::StreamProvenanceRegistry,
     host_stream_id: Uuid,
-) -> Response {
+) -> bmux_ipc::StreamProvenance {
     use bmux_plugin::stream_admission::StreamProvenance as HostProvenance;
-    let provenance = match registry.lookup(host_stream_id) {
+    match registry.lookup(host_stream_id) {
         HostProvenance::Local => bmux_ipc::StreamProvenance::Local,
         HostProvenance::Admitted(binding) => bmux_ipc::StreamProvenance::Admitted {
             subject_id: binding.subject_id(),
             connection_id: binding.connection_id(),
         },
         HostProvenance::Invalid => bmux_ipc::StreamProvenance::Invalid,
-    };
-    Response::Ok(ResponsePayload::CurrentStreamProvenance { provenance })
+    }
+}
+
+#[cfg(test)]
+fn current_stream_provenance(
+    registry: &bmux_plugin::stream_admission::StreamProvenanceRegistry,
+    host_stream_id: Uuid,
+) -> Response {
+    Response::Ok(ResponsePayload::CurrentStreamProvenance {
+        provenance: lookup_stream_provenance(registry, host_stream_id),
+    })
 }
 
 /// The principal a connection acts as: the claimed `Hello` principal on a
@@ -4000,8 +4032,9 @@ impl RequestServer {
             decode_us,
         } = received;
         let client_id = self.client_id;
+        let ipc_timing = PhaseChannel::Ipc.enabled();
         let request_kind = request_kind_name(&request);
-        let service_metadata = ipc_service_request_metadata(&request);
+        let service_metadata = ipc_timing.then(|| ipc_service_request_metadata(&request));
         let exclusive = request_requires_exclusive(&request);
         let started_at = Instant::now();
         debug!(
@@ -4011,7 +4044,7 @@ impl RequestServer {
             exclusive,
             "server.request.start"
         );
-        let handle_started = Instant::now();
+        let handle_started = ipc_timing.then(Instant::now);
         let mut response = if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             // Not started, so it had no effect: safe to refuse.
             Response::Err(ErrorResponse {
@@ -4037,7 +4070,7 @@ impl RequestServer {
         {
             error.code = ErrorCode::Internal;
         }
-        let handle_us = handle_started.elapsed().as_micros();
+        let handle_us = handle_started.map_or(0, |t| t.elapsed().as_micros());
         let elapsed_ms = started_at.elapsed().as_millis();
         match &response {
             Response::Ok(payload) => {
@@ -4062,16 +4095,16 @@ impl RequestServer {
                 );
             }
         }
-        let response_send_started = Instant::now();
+        let response_send_started = ipc_timing.then(Instant::now);
         // ServerStop has already requested shutdown. Its acknowledgement must
         // still be queued (with the same finite capacity deadline), rather than
         // cancelled by the shutdown it initiated.
-        let (_ack_shutdown_tx, ack_shutdown_rx) = watch::channel(false);
-        let mut response_shutdown =
+        let (_ack_shutdown_tx, mut response_shutdown) =
             if matches!(response, Response::Ok(ResponsePayload::ServerStopping)) {
-                ack_shutdown_rx
+                let (tx, rx) = watch::channel(false);
+                (Some(tx), rx)
             } else {
-                self.shutdown_tx.subscribe()
+                (None, self.shutdown_tx.subscribe())
             };
         let response_send_timing = match send_response_via_channel(
             &self.frame_tx,
@@ -4108,29 +4141,31 @@ impl RequestServer {
                 return Err(err);
             }
         };
-        let response_send_us = response_send_started.elapsed().as_micros();
-        emit_phase_timing(
-            PhaseChannel::Ipc,
-            &server_ipc_request_phase_payload(
-                request_kind,
-                service_metadata,
-                request_id,
-                &response,
-                read_timing.socket_read_us,
-                read_timing.frame_decode_us,
-                decode_us,
-                0,
-                0,
-                handle_us,
-                0,
-                0,
-                response_send_timing.response_encode,
-                response_send_timing.frame_encode,
-                response_send_timing.writer_queue,
-                response_send_us,
-                started_at.elapsed().as_micros(),
-            ),
-        );
+        if let Some(service_metadata) = service_metadata {
+            let response_send_us = response_send_started.map_or(0, |t| t.elapsed().as_micros());
+            emit_phase_timing(
+                PhaseChannel::Ipc,
+                &server_ipc_request_phase_payload(
+                    request_kind,
+                    service_metadata,
+                    request_id,
+                    &response,
+                    read_timing.socket_read_us,
+                    read_timing.frame_decode_us,
+                    decode_us,
+                    0,
+                    0,
+                    handle_us,
+                    0,
+                    0,
+                    response_send_timing.response_encode,
+                    response_send_timing.frame_encode,
+                    response_send_timing.writer_queue,
+                    response_send_us,
+                    started_at.elapsed().as_micros(),
+                ),
+            );
+        }
         Ok(())
     }
 }
@@ -4485,14 +4520,13 @@ async fn dispatch_request(
             operation,
             payload,
         } => {
-            // Diagnostic span per typed-service call. `Command` kind
-            // lands at `info` because mutating dispatches are both
-            // rarer and more interesting to audit; `Query` kind lands
-            // at `trace` so catalog / listing polls don't flood the
-            // log at default levels. Enable queries with
-            // `RUST_LOG=bmux_server::invoke_service=trace`.
+            // Diagnostic span per typed-service call. Per-call command
+            // telemetry lands at `debug` so hot command routes do not spam
+            // synchronous `info` logs on every keystroke; `Query` kind lands
+            // at `trace`. Slow invocations (>100ms) still warn unconditionally.
+            // Enable with `RUST_LOG=bmux_server::invoke_service=debug` (or `=trace`).
             let span = match kind {
-                bmux_ipc::InvokeServiceKind::Command => switchy_log::info_span!(
+                bmux_ipc::InvokeServiceKind::Command => switchy_log::debug_span!(
                     target: "bmux_server::invoke_service",
                     "invoke_service",
                     capability = %capability,
@@ -4516,18 +4550,12 @@ async fn dispatch_request(
             // await corrupts the subscriber's span stack when tasks interleave.
             async {
                 let started_at = std::time::Instant::now();
-                // Explicit observable entry log for Command-kind typed
-                // dispatches only. Query kind fires too frequently
-                // (catalog polls, current-context reads) to log per-call
-                // at `info`; they still participate in the surrounding
-                // `trace_span!` for context when someone enables trace.
-                //
-                // Counting `invoke command` lines per keystroke answers
-                // "did a single user action fan out into the expected
-                // number of mutating calls?" without dragging in the
-                // query noise.
+                // Per-call entry log for Command-kind typed dispatches at
+                // `debug` so hot commands never pay synchronous `info` log
+                // formatting/flushing under default `bmux=info` while still
+                // remaining directly countable under `debug`.
                 if matches!(kind, bmux_ipc::InvokeServiceKind::Command) {
-                    switchy_log::info!(
+                    switchy_log::debug!(
                         target: "bmux_server::invoke_service",
                         capability = %capability,
                         interface = %interface_id,
@@ -4565,31 +4593,32 @@ async fn dispatch_request(
                         .service_registry
                         .lock()
                         .map_err(|_| bmux_error::err!("service registry lock poisoned"))?;
-                    registry.dispatch(&route, invoke_context.clone(), payload.clone())
+                    registry.dispatch(&route, invoke_context, payload)
                 };
                 let registry_us = registry_started.elapsed().as_micros();
                 let resolver_started = std::time::Instant::now();
-                let invocation = if let Some(invocation) = dispatch {
-                    Some(invocation)
-                } else {
-                    let resolver = state
-                        .service_resolver
-                        .lock()
-                        .map_err(|_| bmux_error::err!("service resolver lock poisoned"))?
-                        .clone();
-                    if bmux_plugin_sdk::service_contract::is_checked(&payload) {
-                        // A provider exists, but this fallback cannot validate checked
-                        // evidence. Never classify that as optional provider absence.
-                        resolver.map(|_| -> ServiceInvokeFuture {
-                            Box::pin(async {
-                                Err(ServiceCompatibilityError(
-                                    "fallback provider has no checked contract boundary",
-                                )
-                                .into())
+                let invocation = match dispatch {
+                    Ok(invocation) => Some(invocation),
+                    Err(payload) => {
+                        let resolver = state
+                            .service_resolver
+                            .lock()
+                            .map_err(|_| bmux_error::err!("service resolver lock poisoned"))?
+                            .clone();
+                        if bmux_plugin_sdk::service_contract::is_checked(&payload) {
+                            // A provider exists, but this fallback cannot validate checked
+                            // evidence. Never classify that as optional provider absence.
+                            resolver.map(|_| -> ServiceInvokeFuture {
+                                Box::pin(async {
+                                    Err(ServiceCompatibilityError(
+                                        "fallback provider has no checked contract boundary",
+                                    )
+                                    .into())
+                                })
                             })
-                        })
-                    } else {
-                        resolver.map(|resolver| resolver(route.clone(), payload))
+                        } else {
+                            resolver.map(|resolver| resolver(route, payload))
+                        }
                     }
                 };
                 let resolver_us = resolver_started.elapsed().as_micros();
@@ -4621,14 +4650,6 @@ async fn dispatch_request(
                 let elapsed_ms = elapsed.as_millis() as u64;
                 #[allow(clippy::cast_possible_truncation)]
                 let dispatch_micros = elapsed.as_micros() as u64;
-                // Companion completion log for Command-kind dispatches so
-                // pair-up analysis ("which invoke begin matches which
-                // outcome?") is direct. The surrounding span is retained
-                // for field context on any nested events the handler
-                // emitted; we don't `span.record(...)` the outcome /
-                // elapsed_ms here because the explicit `info!` already
-                // carries them and double-recording produces a noisy
-                // `outcome="ok" outcome="ok"` in the log.
                 if elapsed > Duration::from_millis(100) {
                     let level = if elapsed > Duration::from_secs(1) {
                         "severe"
@@ -4658,7 +4679,7 @@ async fn dispatch_request(
                         Response::Err(err) if err.code == ErrorCode::NotFound => "err:not_found",
                         Response::Err(_) => "err:internal",
                     };
-                    switchy_log::info!(
+                    switchy_log::debug!(
                         target: "bmux_server::invoke_service",
                         capability = %capability,
                         interface = %interface_id,
@@ -4670,17 +4691,24 @@ async fn dispatch_request(
                         "invoke command complete",
                     );
                 }
-                emit_phase_timing(
-                    PhaseChannel::Service,
-                    &PhasePayload::new("service.server_invoke")
-                        .service_fields(capability, format!("{kind:?}"), interface_id, operation)
-                        .field("client_id", client_id)
-                        .field("registry_us", registry_us)
-                        .field("resolver_us", resolver_us)
-                        .field("invocation_us", invocation_us)
-                        .field("total_us", elapsed.as_micros())
-                        .finish(),
-                );
+                if PhaseChannel::Service.enabled() {
+                    emit_phase_timing(
+                        PhaseChannel::Service,
+                        &PhasePayload::new("service.server_invoke")
+                            .service_fields(
+                                capability,
+                                format!("{kind:?}"),
+                                interface_id,
+                                operation,
+                            )
+                            .field("client_id", client_id)
+                            .field("registry_us", registry_us)
+                            .field("resolver_us", resolver_us)
+                            .field("invocation_us", invocation_us)
+                            .field("total_us", elapsed.as_micros())
+                            .finish(),
+                    );
+                }
                 Ok::<_, bmux_error::Error>(response)
             }
             .instrument(span)
