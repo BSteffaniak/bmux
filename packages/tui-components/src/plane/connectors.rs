@@ -37,7 +37,9 @@
 //! arrowhead's cell is cleared first, so converging strokes never blur it, and it takes the
 //! connector's colour at the highest priority. The arrowhead is drawn with dots on the
 //! stroke's grid rather than as a glyph: a Braille right arrowhead is `⠗`, its tip on the
-//! cell's dot row 1.
+//! cell's dot row 1, and a downward one is `⡤`, its tip on dot column 0 of the bottom row.
+//! Arrowhead dots never leave their own cell, so marks beside an arrowhead keep their dots
+//! and colour.
 //!
 //! The first and last points of every route then snap across the flow to their item's port
 //! (dot row 1 of the port row, or dot column 0 of the port column), so strokes meet their
@@ -390,10 +392,24 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
                 // The port's dot column, on the cell's last dot row.
                 _ => (column * across + (across - 1) / 2, row * down + down - 1),
             };
-            // Dot indices of a viewport convert exactly.
-            #[allow(clippy::cast_precision_loss)]
-            let tip = (tip_x as f64 + 0.5, tip_y as f64 + 0.5);
-            raster.arrowhead(tip, direction, self.ink(connector.ink).priority(u8::MAX));
+            // The arrowhead's dots, two deep (the shape of `SubcellRaster::arrowhead`), kept
+            // inside the cleared cell: a downward tip sits on dot column 0, so the left dot of
+            // its base would otherwise land in the neighbouring cell at the highest priority,
+            // adding a dot to whatever is drawn there and taking over its colour.
+            let ink = self.ink(connector.ink).priority(u8::MAX);
+            let cell_x = column * across..(column + 1) * across;
+            let cell_y = row * down..(row + 1) * down;
+            for k in 0..2_i64 {
+                for side in -k..=k {
+                    let (px, py) = match direction {
+                        SubcellDirection::Right => (tip_x - k, tip_y + side),
+                        _ => (tip_x + side, tip_y - k),
+                    };
+                    if cell_x.contains(&px) && cell_y.contains(&py) {
+                        raster.dot(px, py, ink);
+                    }
+                }
+            }
         }
     }
 

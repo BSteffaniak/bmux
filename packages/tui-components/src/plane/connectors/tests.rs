@@ -15,8 +15,8 @@ const ROWS: [u8; 4] = [0x01 | 0x08, 0x02 | 0x10, 0x04 | 0x20, 0x40 | 0x80];
 const COLUMNS: [u8; 2] = [0x01 | 0x02 | 0x04 | 0x40, 0x08 | 0x10 | 0x20 | 0x80];
 /// The right arrowhead (`⠗`): three dots tall on the left, its tip on dot row 1.
 const RIGHT: u8 = 0x17;
-/// The downward arrowhead's own cell (`⡤`): its tip on dot column 0 of the bottom row, and
-/// the part of its base in this cell (the base's left dot falls in the cell to the left).
+/// The downward arrowhead (`⡤`): its tip on dot column 0 of the bottom row, its base the two
+/// dots of the row above (it never reaches into the cell to its left).
 const DOWN: u8 = 0x40 | 0x04 | 0x20;
 
 const GREY: Rgb = Rgb::new(90, 90, 100);
@@ -277,6 +277,53 @@ fn top_to_bottom_connectors_meet_downward_arrowheads() {
         arrows > 20 && straight > 10,
         "{arrows} arrowheads, {straight} straight runs checked"
     );
+}
+
+#[test]
+fn arrowheads_leave_neighbouring_cells_alone() {
+    // A grey stroke on the dot column just left of each arrowhead's cell (downward) or on the
+    // dot row just above it (rightward) keeps its dots and colour when the arrowhead is drawn.
+    let viewport = Rect::new(0, 0, 30, 30);
+    let projection = |x: f64, y: f64| (x, y);
+    let source = ItemBounds::new(0.0, 0.0, 4.0, 4.0);
+    let target = ItemBounds::new(10.0, 10.0, 4.0, 4.0);
+    let points = [(2.0, 4.0), (12.0, 10.0)];
+    let connector = [Connector::new(
+        &points,
+        source,
+        target,
+        ConnectorInk::new(1, ACCENT),
+    )];
+    for (flow, arrow, neighbour, mask) in [
+        // Downward arrowhead in cell (12, 9); its tip on dot column 24, the neighbour's
+        // right dot column is 23.
+        (ConnectorFlow::TopToBottom, (12, 9), (11, 9), DOWN),
+        // Rightward arrowhead in cell (9, 12); its tip on dot row 49, the neighbour above
+        // ends at dot row 47.
+        (ConnectorFlow::LeftToRight, (9, 12), (9, 11), RIGHT),
+    ] {
+        let layer = ConnectorLayer::new(&projection, viewport)
+            .flow(flow)
+            .arrowheads(true);
+        let mut raster = layer.raster();
+        let grey =
+            bmux_tui::subcell::SubcellInk::new(Style::new().fg(Color::Rgb(GREY.r, GREY.g, GREY.b)))
+                .priority(1);
+        match flow {
+            ConnectorFlow::TopToBottom => raster.dot_line((23, 0), (23, 119), grey),
+            ConnectorFlow::LeftToRight => raster.dot_line((0, 47), (59, 47), grey),
+        }
+        let (nx, ny) = neighbour;
+        let before = (raster.mask(nx, ny), raster.ink(nx, ny));
+        assert_ne!(before.0, 0, "{flow:?}: the stroke reaches the neighbour");
+        layer.draw_arrowheads(&mut raster, &connector);
+        assert_eq!(raster.mask(arrow.0, arrow.1), mask, "{flow:?}: arrowhead");
+        assert_eq!(
+            (raster.mask(nx, ny), raster.ink(nx, ny)),
+            before,
+            "{flow:?}: the neighbour keeps its dots and colour"
+        );
+    }
 }
 
 #[test]
