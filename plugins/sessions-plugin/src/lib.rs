@@ -543,7 +543,7 @@ impl sessions_commands::v1::SessionsCommands for SessionsPlugin {
         cx: &Call,
         selector: StateSessionSelector,
     ) -> author::Result<Result<SessionAck, SelectSessionError>> {
-        Ok(select_session_via_ipc(&self.events(), cx, &selector).await)
+        Ok(select_session_via_ipc(&self.events(), self.manager().as_deref(), cx, &selector).await)
     }
 
     fn rename_session(
@@ -1038,14 +1038,34 @@ fn map_attach_session_error(
 
 async fn select_session_via_ipc(
     events: &SessionEvents,
+    manager: Option<&RwLock<SessionManager>>,
     cx: &Call,
     selector: &StateSessionSelector,
 ) -> Result<SessionAck, SelectSessionError> {
-    let Some(session_selector) = primitive_selector(selector) else {
+    let Some(mut session_selector) = primitive_selector(selector) else {
         return Err(SelectSessionError::Denied {
             reason: "selector must specify either id or name".to_string(),
         });
     };
+    // Resolve and validate against our own `SessionManager` first when active:
+    // unknown or stale selectors fail locally with `NotFound` without an IPC
+    // round-trip into pane-runtime (which would otherwise call back into
+    // `sessions-state/get-session`), and name selectors forward a concrete id.
+    if let Some(state) = manager {
+        let guard = state.read().map_err(|_| SelectSessionError::Denied {
+            reason: "session manager lock poisoned".to_string(),
+        })?;
+        let Some(resolved_id) = guard
+            .list_sessions()
+            .into_iter()
+            .find(|info| matches_session_info(info, &session_selector))
+            .map(|info| info.id.0)
+        else {
+            return Err(SelectSessionError::NotFound);
+        };
+        drop(guard);
+        session_selector = PrimitiveSessionSelector::ById(resolved_id);
+    }
     let host = onward_host(cx, "attach-runtime-commands/attach-session")
         .map_err(|reason| SelectSessionError::Denied { reason })?;
     let result = bmux_pane_runtime_plugin_api::attach_runtime_commands::v1::Client::remote(host)
@@ -1213,6 +1233,26 @@ mod tests {
                 .await
                 .unwrap(),
             Err(KillSessionError::NotFound)
+        ));
+        assert!(matches!(
+            plugin
+                .select_session(&cx, by_name("missing"))
+                .await
+                .unwrap(),
+            Err(SelectSessionError::NotFound)
+        ));
+        assert!(matches!(
+            plugin
+                .select_session(
+                    &cx,
+                    StateSessionSelector {
+                        id: Some(::switchy_uuid::Uuid::new_v4()),
+                        name: None,
+                    }
+                )
+                .await
+                .unwrap(),
+            Err(SelectSessionError::NotFound)
         ));
     }
 
