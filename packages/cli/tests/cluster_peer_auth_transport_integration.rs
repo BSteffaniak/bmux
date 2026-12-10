@@ -65,7 +65,14 @@ fn fixture_failure_retains_only_bounded_diagnostics_after_retirement() {
     ));
     let report = std::fs::read(diagnostics.join("README.txt")).unwrap();
     assert!(report.len() < 4096);
-    assert_eq!(std::fs::read_dir(&diagnostics).unwrap().count(), 1);
+    let mut entries: Vec<String> = std::fs::read_dir(&diagnostics)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    // The report, and the owner file through which a later run's sweep removes the
+    // directory once this process is gone.
+    assert_eq!(entries, [".bmux-fixture-owner", "README.txt"]);
     std::fs::remove_dir_all(diagnostics).unwrap();
 }
 

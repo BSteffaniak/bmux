@@ -121,7 +121,7 @@ impl Drop for TempDirGuard {
             eprintln!("failed retaining bounded diagnostics: {error}");
             return;
         }
-        if let Err(error) = std::fs::remove_dir_all(&self.path) {
+        if let Err(error) = self.dir.remove() {
             eprintln!("failed removing fixture {}: {error}", self.path.display());
         }
     }

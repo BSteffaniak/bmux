@@ -129,35 +129,35 @@ pub struct TestHost {
     settings: std::collections::BTreeMap<String, bmux_toml::Value>,
     /// This host's installation data directory.
     data_dir: std::path::PathBuf,
-    /// Whether the data directory is this host's own, removed with it.
-    owns_data_dir: bool,
+    /// The data directory when it is this host's own, removed with it. Owned
+    /// through [`bmux_test_tmp::FixtureDir`], so a later test run sweeps it when
+    /// this process dies (or leaks the host) before removing it.
+    owned_data_dir: Option<bmux_test_tmp::FixtureDir>,
     /// The plugins' shutdown steps, registered by [`TestHost::start`].
     shutdown_steps: Option<bmux_plugin_runtime::shutdown::ShutdownRegistry>,
 }
 
 impl Drop for TestHost {
     fn drop(&mut self) {
-        if self.owns_data_dir {
-            let _ = std::fs::remove_dir_all(&self.data_dir);
+        if let Some(dir) = &self.owned_data_dir {
+            let _ = dir.remove();
         }
     }
 }
 
-/// A fresh, empty data directory for one host: under `BMUX_TEST_TMP_ROOT`
-/// when set, else the system temporary directory.
-fn fresh_data_dir() -> std::path::PathBuf {
+/// A fresh, empty data directory for one host, under [`bmux_test_tmp::root`]
+/// (`BMUX_TEST_TMP_ROOT` when set).
+fn fresh_data_dir() -> bmux_test_tmp::FixtureDir {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let root = std::env::var_os("BMUX_TEST_TMP_ROOT").map_or_else(std::env::temp_dir, Into::into);
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
-    let dir = root.join(format!(
+    bmux_test_tmp::FixtureDir::create(&format!(
         "bmux-test-host-{}-{unique}-{}",
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).expect("create the test host data directory");
-    dir
+    ))
+    .expect("create the test host data directory")
 }
 
 /// Identity of calls the test itself makes.
@@ -203,8 +203,9 @@ impl TestHost {
     /// Never in practice: a fresh host declares the point once.
     #[must_use]
     pub fn new(mode: Mode) -> Self {
-        let mut host = Self::in_data_dir(mode, fresh_data_dir());
-        host.owns_data_dir = true;
+        let dir = fresh_data_dir();
+        let mut host = Self::in_data_dir(mode, dir.path().to_path_buf());
+        host.owned_data_dir = Some(dir);
         host
     }
 
@@ -230,7 +231,7 @@ impl TestHost {
             ports: Vec::new(),
             settings: std::collections::BTreeMap::new(),
             data_dir,
-            owns_data_dir: false,
+            owned_data_dir: None,
             shutdown_steps: None,
         }
     }

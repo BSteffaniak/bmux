@@ -6230,6 +6230,7 @@ dependencies = [
  "bmux_plugin",
  "bmux_plugin_runtime",
  "bmux_plugin_sdk",
+ "bmux_test_tmp",
  "bmux_toml",
  "serde",
  "serde_json",

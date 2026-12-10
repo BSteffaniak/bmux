@@ -140,6 +140,45 @@ impl FixtureDir {
     pub fn keep(&self) -> std::io::Result<()> {
         std::fs::write(self.path.join(KEEP_MARKER), b"")
     }
+
+    /// Removes the directory, its owner file last (see [`remove_fixture`]).
+    ///
+    /// # Errors
+    /// When an entry cannot be removed; the owner file then remains, so a later
+    /// sweep still recognises the directory once this value is gone.
+    pub fn remove(&self) -> std::io::Result<()> {
+        remove_fixture(&self.path)
+    }
+}
+
+/// Removes the fixture directory `path`, its owner file last.
+///
+/// `remove_dir_all` stops at the first entry it cannot remove (a file a straggling
+/// process created after the removal began, or one it still writes), and by then it
+/// may already have removed the owner file: what remains is a directory no sweep
+/// recognises, kept forever. Removing everything else first leaves a failed removal
+/// with its owner file, so the directory is swept once its owner is gone.
+///
+/// # Errors
+/// When an entry, the owner file, or the directory cannot be removed.
+pub fn remove_fixture(path: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_name() == OWNER_LOCK {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    match std::fs::remove_file(path.join(OWNER_LOCK)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    std::fs::remove_dir(path)
 }
 
 fn sweep_abandoned_once(root: &Path) {
@@ -157,7 +196,7 @@ pub fn sweep_abandoned(root: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) && abandoned(&path) {
-            let _ = std::fs::remove_dir_all(&path);
+            let _ = remove_fixture(&path);
         }
     }
 }
@@ -237,6 +276,41 @@ mod tests {
         drop(server);
         sweep_abandoned(&root());
         assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_that_fails_partway_keeps_the_directory_sweepable() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = FixtureDir::create(&unique("partial")).unwrap();
+        // A subdirectory whose entries cannot be unlinked, as when a straggling
+        // process keeps writing into the fixture while it is removed.
+        let stuck = dir.path().join("stuck");
+        std::fs::create_dir(&stuck).unwrap();
+        std::fs::write(stuck.join("file"), b"").unwrap();
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        assert!(dir.remove().is_err());
+        assert!(
+            dir.path().join(OWNER_LOCK).is_file(),
+            "owner file removed first"
+        );
+
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().to_path_buf();
+        drop(dir);
+        sweep_abandoned(&root());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn remove_deletes_the_whole_directory() {
+        let dir = FixtureDir::create(&unique("remove")).unwrap();
+        std::fs::create_dir_all(dir.path().join("a/b")).unwrap();
+        std::fs::write(dir.path().join("a/b/file"), b"").unwrap();
+        dir.fence("a/b/file").unwrap();
+        dir.remove().unwrap();
+        assert!(!dir.path().exists());
     }
 
     #[test]

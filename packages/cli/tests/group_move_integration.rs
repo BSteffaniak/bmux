@@ -154,12 +154,18 @@ async fn real_group_move_keeps_server_responsive() {
                     pid.to_string(),
                     "1".into(),
                     "1".into(),
+                    // Into this test's output: the fixture root is removed on failure,
+                    // and nothing belongs in the system /tmp.
                     "-file".into(),
-                    "/tmp/bmux-group-hang.sample".into(),
+                    "/dev/stdout".into(),
                 ])
                 .output()
                 .unwrap();
-            eprintln!("sample: {:?}", output.status);
+            eprintln!(
+                "sample: {:?}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout)
+            );
         }
     }
     let probe_ok = probing.await.unwrap();

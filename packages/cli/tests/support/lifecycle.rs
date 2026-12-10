@@ -53,17 +53,16 @@ pub fn keep_artifacts() -> bool {
     std::env::var_os("BMUX_TEST_KEEP_ARTIFACTS").is_some_and(|v| v == "1")
 }
 
+/// Writes a bounded failure report to `<root>-diagnostics` and to stderr.
+///
+/// The directory is an owned fixture directory like every other: this process keeps
+/// it for as long as it lives, and a later run's sweep removes it once the process is
+/// gone. Unowned, it was never swept and piled up with every failure.
 pub fn retain_diagnostics(root: &Path) -> std::io::Result<()> {
-    let destination = root.with_file_name(format!(
+    let destination = bmux_test_tmp::FixtureDir::create(&format!(
         "{}-diagnostics",
         root.file_name().unwrap().to_string_lossy()
-    ));
-    fs::DirBuilder::new().create(&destination)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&destination, fs::Permissions::from_mode(0o700))?;
-    }
+    ))?;
     let mut report = String::from(
         "Test failed; runtime retired and removed. Log contents, credentials, databases, recordings, and executable images are not copied. Full retention requires BMUX_TEST_KEEP_ARTIFACTS=1.\n",
     );
@@ -78,7 +77,12 @@ pub fn retain_diagnostics(root: &Path) -> std::io::Result<()> {
             Err(error) => return Err(error),
         }
     }
-    fs::write(destination.join("README.txt"), report)?;
-    eprintln!("bounded test diagnostics: {}", destination.display());
+    fs::write(destination.path().join("README.txt"), &report)?;
+    eprintln!(
+        "bounded test diagnostics: {}\n{report}",
+        destination.path().display()
+    );
+    // Owned until this process exits, so its report is readable meanwhile.
+    std::mem::forget(destination);
     Ok(())
 }
