@@ -755,6 +755,45 @@ pub struct OutputPush {
     pub(super) unsupported: bool,
     /// Pushed frames not yet applied.
     pub(super) received: Vec<crate::pane_runtime_client::PaneFrameResult>,
+    /// The server cannot pace pushes (`attach-paced-frames-v1`): they are pushed unpaced.
+    pub(super) paced_unsupported: bool,
+    /// Pushes are paced (and a replica started over is sent its reset frame by push).
+    pub(super) paced: bool,
+    /// Pushed panes whose replicas this client started over, until their reset frames arrive.
+    pub(super) awaiting_reset: std::collections::BTreeSet<Uuid>,
+    /// The latest paced push received (stream, sequence), not yet reported applied. Reports are
+    /// cumulative and streams only grow, so reporting this one reports every earlier one.
+    pub(super) unreported: Option<(u64, u64)>,
+}
+
+impl OutputPush {
+    /// A paced push of `stream` numbered `sequence` was received with these frames.
+    pub(super) fn receive_paced(
+        &mut self,
+        stream: u64,
+        sequence: u64,
+        frames: Vec<crate::pane_runtime_client::PaneFrameResult>,
+    ) {
+        self.received.extend(frames);
+        // Stream 0 is a push sent outside any stream: nothing to report.
+        if stream != 0
+            && self
+                .unreported
+                .is_none_or(|latest| (stream, sequence) > latest)
+        {
+            self.unreported = Some((stream, sequence));
+        }
+    }
+
+    /// The received frames, to apply now, and the push to report applied once they are.
+    pub(super) fn take_received(
+        &mut self,
+    ) -> (
+        Vec<crate::pane_runtime_client::PaneFrameResult>,
+        Option<(u64, u64)>,
+    ) {
+        (std::mem::take(&mut self.received), self.unreported.take())
+    }
 }
 
 /// Counts presses of one button on one region in quick succession: double and
@@ -2384,5 +2423,42 @@ mod tests {
         pacer.reset();
         assert_eq!(pacer.deferred_deadline(), None);
         assert!(!pacer.should_defer_background_only(t2 + Duration::from_millis(11)));
+    }
+}
+
+#[cfg(test)]
+mod output_push_tests {
+    use super::OutputPush;
+
+    fn frame(pane: u128) -> crate::pane_runtime_client::PaneFrameResult {
+        crate::pane_runtime_client::PaneFrameResult {
+            pane_id: uuid(pane),
+            sync_update_active: false,
+            sync_updates_ended: 0,
+            encoded: Vec::new(),
+            replay_markers: Vec::new(),
+            clipboard_writes: Vec::new(),
+        }
+    }
+
+    const fn uuid(value: u128) -> switchy_uuid::Uuid {
+        switchy_uuid::Uuid::from_u128(value)
+    }
+
+    #[test]
+    fn the_latest_paced_push_is_reported_once_its_frames_are_taken() {
+        let mut push = OutputPush::default();
+        push.receive_paced(3, 1, vec![frame(1)]);
+        push.receive_paced(3, 2, vec![frame(2)]);
+        // A push of an earlier stream, still in flight when the client resubscribed.
+        push.receive_paced(2, 9, vec![frame(3)]);
+        let (frames, report) = push.take_received();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(report, Some((3, 2)));
+        assert_eq!(push.take_received(), (Vec::new(), None));
+        // A push outside any stream carries frames but nothing to report.
+        push.receive_paced(0, 0, vec![frame(1)]);
+        let (frames, report) = push.take_received();
+        assert_eq!((frames.len(), report), (1, None));
     }
 }

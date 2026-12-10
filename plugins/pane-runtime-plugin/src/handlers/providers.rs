@@ -13,6 +13,9 @@ use bmux_pane_runtime_plugin_api::attach_runtime_state::{
     HistoryFetchError, HistoryImagesV1, HistorySliceV1, ObservedPane, PaneGridSnapshot,
     PaneGridWindowRequest, PaneOutputCursorRead, PaneScrollbackPin, PaneScrollbackUnpinAck,
 };
+use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::{
+    self as paced_frames_api, PacedFrameSubscription,
+};
 use bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::{self as environment_api};
 use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
     TerminalExecutionError, TerminalExecutionRef, TerminalExecutionScreen,
@@ -108,6 +111,38 @@ impl environment_api::v1::PaneRuntimeEnvironmentV1 for crate::PaneRuntimePlugin 
 }
 
 type AttachState<T> = author::Result<Result<T, AttachStateError>>;
+
+impl paced_frames_api::v1::AttachPacedFramesV1 for crate::PaneRuntimePlugin {
+    async fn subscribe(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_ids: Vec<Uuid>,
+        max_history_lines: u32,
+        window: u32,
+    ) -> AttachState<PacedFrameSubscription> {
+        settled(self, cx, move |host, ctx| {
+            attach_state::subscribe_paced_frames(
+                host,
+                &AttachPaneFramesArgs {
+                    session_id,
+                    pane_ids,
+                    max_history_lines,
+                },
+                window,
+                ctx,
+            )
+        })
+        .await
+    }
+
+    async fn applied(&self, cx: &Call, stream: u64, sequence: u64) -> AttachState<()> {
+        settled(self, cx, move |host, ctx| {
+            attach_state::paced_frames_applied(host, stream, sequence, ctx)
+        })
+        .await
+    }
+}
 
 impl pointer_grid_api::v1::PaneRuntimePointerGridV3 for crate::PaneRuntimePlugin {
     async fn capabilities(&self, cx: &Call) -> author::Result<GridCapabilities> {

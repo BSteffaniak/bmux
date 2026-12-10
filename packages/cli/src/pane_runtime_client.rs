@@ -12,9 +12,9 @@ use bmux_client::{
 use bmux_context_state::ContextSelector;
 use bmux_ipc::ErrorCode;
 use bmux_pane_runtime_plugin_api::{
-    attach_runtime_commands as AttachCommands, attach_runtime_state as AttachState,
-    pane_runtime_commands as PaneCommands, pane_runtime_pointer_grid_v3 as PointerGrid,
-    pane_runtime_state as PaneState,
+    attach_paced_frames_v1 as PacedFrames, attach_runtime_commands as AttachCommands,
+    attach_runtime_state as AttachState, pane_runtime_commands as PaneCommands,
+    pane_runtime_pointer_grid_v3 as PointerGrid, pane_runtime_state as PaneState,
 };
 use bmux_session_models::SessionSelector;
 use std::future::Future;
@@ -4148,6 +4148,62 @@ pub async fn attach_pane_frame_push_streaming(
     }
 }
 
+/// Have the server push this client's frames for `pane_ids`, paced by it, with at most `window`
+/// pushes it has not reported applied (`attach-paced-frames-v1`). `Ok(None)` when the server
+/// cannot pace them (an older server): use [`attach_pane_frame_push_streaming`] instead. An empty
+/// list stops pushing.
+pub async fn paced_frame_push_streaming(
+    client: &mut bmux_client::StreamingBmuxClient,
+    session_id: Uuid,
+    pane_ids: Vec<Uuid>,
+    max_history_lines: usize,
+    window: u32,
+) -> ClientResult<Option<PacedFrames::PacedFrameSubscription>> {
+    let max_history_lines = u32::try_from(max_history_lines).unwrap_or(u32::MAX);
+    match PacedFrames::client::subscribe(client, session_id, pane_ids, max_history_lines, window)
+        .await
+    {
+        Ok(Ok(subscription)) => Ok(Some(subscription)),
+        Err(error) if absent_provider(&error, "attach-paced-frames-v1") => Ok(None),
+        Ok(Err(err)) => typed_server_error("attach-paced-frames-v1 subscribe", &err),
+        Err(err) => typed_dispatch_error("attach-paced-frames-v1 subscribe", &err),
+    }
+}
+
+/// Report the paced frame pushes of `stream` through `sequence` applied, without waiting for the
+/// reply: the server then sends more.
+pub async fn send_paced_frames_applied(
+    client: &mut bmux_client::StreamingBmuxClient,
+    stream: u64,
+    sequence: u64,
+) -> ClientResult<()> {
+    let typed_payload =
+        bmux_plugin_sdk::encode_service_message(&PacedFrames::client::AppliedRequest {
+            stream,
+            sequence,
+        })
+        .map_err(|error| ClientError::ServerError {
+            code: ErrorCode::Internal,
+            message: format!("encoding attach-paced-frames-v1 applied payload: {error}"),
+        })?;
+    let request = one_way_typed_service_request::<PacedFrames::client::AppliedEndpoint>(
+        typed_payload,
+        bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(client),
+    )?;
+    client.send_one_way(request).await
+}
+
+/// Whether `error` is the server's report that no plugin provides `interface`.
+fn absent_provider(error: &bmux_plugin_sdk::TypedServiceClientError, interface: &str) -> bool {
+    matches!(
+        error,
+        bmux_plugin_sdk::TypedServiceClientError::Dispatch(
+            bmux_plugin_sdk::TypedDispatchClientError::Server { details, .. },
+        ) if details.contains("no provider for service")
+            && details.contains(&format!("interface='{interface}'"))
+    )
+}
+
 #[derive(serde::Deserialize)]
 struct LayoutPayload {
     panes: Vec<PaneSummary>,
@@ -5314,30 +5370,38 @@ fn decode_attach_snapshot(snap: AttachState::AttachSnapshot) -> ClientResult<Att
     })
 }
 
-/// The chunks of a pane output batch the server pushed (plugin bus kind
-/// `bmux_pane_runtime_plugin_api::OUTPUT_PUSH_KIND`), or `None` when it cannot be decoded.
-#[must_use]
 /// The frames in a pushed `bmux.pane_runtime/frame-push` message.
+#[must_use]
 pub fn decode_pushed_frames(payload: &[u8]) -> Option<Vec<PaneFrameResult>> {
     let batch: AttachState::AttachPaneFrames = bmux_ipc::decode(payload).ok()?;
-    Some(
-        batch
-            .frames
-            .into_iter()
-            .map(|frame| PaneFrameResult {
-                pane_id: frame.pane_id,
-                sync_update_active: frame.sync_update_active,
-                sync_updates_ended: frame.sync_updates_ended,
-                encoded: frame.encoded,
-                replay_markers: frame.replay_markers,
-                clipboard_writes: frame
-                    .clipboard_writes
-                    .into_iter()
-                    .map(|write| write.text)
-                    .collect(),
-            })
-            .collect(),
-    )
+    Some(frame_results(batch))
+}
+
+/// A paced frame push (`bmux.pane_runtime/paced-frame-push`): its stream, its sequence and its
+/// frames.
+#[must_use]
+pub fn decode_paced_frames(payload: &[u8]) -> Option<(u64, u64, Vec<PaneFrameResult>)> {
+    let push: PacedFrames::PacedFrames = bmux_ipc::decode(payload).ok()?;
+    Some((push.stream, push.sequence, frame_results(push.frames)))
+}
+
+fn frame_results(batch: AttachState::AttachPaneFrames) -> Vec<PaneFrameResult> {
+    batch
+        .frames
+        .into_iter()
+        .map(|frame| PaneFrameResult {
+            pane_id: frame.pane_id,
+            sync_update_active: frame.sync_update_active,
+            sync_updates_ended: frame.sync_updates_ended,
+            encoded: frame.encoded,
+            replay_markers: frame.replay_markers,
+            clipboard_writes: frame
+                .clipboard_writes
+                .into_iter()
+                .map(|write| write.text)
+                .collect(),
+        })
+        .collect()
 }
 
 fn pane_chunk_from_record(chunk: AttachState::PaneChunk) -> AttachPaneChunk {

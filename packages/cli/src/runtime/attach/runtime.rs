@@ -2381,8 +2381,9 @@ use crate::pane_runtime_client::{
     AttachGrantTarget, BmuxPaneRuntimeClientExt, GrantAndOpenError, PaneFrameResult,
     StreamingAttachInputExt, attach_pane_frame_push_streaming, attach_pane_frames_streaming,
     attach_pane_grid_snapshot_state_streaming, attach_pane_scrollback_pin_streaming,
-    attach_pane_scrollback_unpin_streaming, grant_and_open,
+    attach_pane_scrollback_unpin_streaming, grant_and_open, paced_frame_push_streaming,
     pane_scrollback_rule_metadata_streaming, reset_attach_pane_frames_streaming,
+    send_paced_frames_applied,
 };
 use bmux_plugin::{RenderDamage, RenderExtensionContext, RenderExtensionLayer, RenderOp};
 
@@ -2392,6 +2393,10 @@ const ATTACH_STRUCTURED_SNAPSHOT_MAX_BYTES_PER_PANE: usize = 0;
 /// History lines a pane's first frame carries: none, as hydration took only the screen. Lines
 /// written after attach arrive in later frames; older ones are fetched as scrollback.
 const ATTACH_FRAME_MAX_HISTORY_LINES: usize = 0;
+/// Paced frame pushes the server may send that the loop has not applied. Two keep one push in
+/// flight while the loop applies and draws the other, and bound what a slow route holds to two
+/// frames, so this client's requests and replies never wait behind more.
+const ATTACH_PACED_FRAME_WINDOW: u32 = 2;
 const ATTACH_GRID_SNAPSHOT_FALLBACK_ROWS_PER_PANE: usize = 1;
 /// Requests one drain may make; with the batch size above, a drain normally takes one.
 const ATTACH_OUTPUT_DRAIN_MAX_ROUNDS: usize = 32;
@@ -2981,7 +2986,17 @@ fn apply_pane_frames(
         }
         let buffer = view_state.pane_buffers.entry(pane_id).or_default();
         let switched = match super::render::apply_pane_frame(buffer, &frame.encoded) {
-            Ok(switched) => switched,
+            Ok(switched) => {
+                // Only a reset frame applies to a replica started over.
+                view_state.output_push.awaiting_reset.remove(&pane_id);
+                switched
+            }
+            Err(bmux_terminal_grid::FrameApplyError::BaseMismatch)
+                if view_state.output_push.awaiting_reset.contains(&pane_id) =>
+            {
+                // Pushed before the server started this replica over: its reset frame follows.
+                continue;
+            }
             Err(error) => {
                 switchy_log::debug!(%pane_id, %error, "pane frame did not apply; starting over");
                 applied.failed.push(pane_id);
@@ -3082,13 +3097,27 @@ fn write_pane_clipboard_text(view_state: &mut AttachViewState, text: &str) {
     }
 }
 
-/// Start the replicas of `pane_ids` over and apply the reset frames that bring them back.
+/// Start the replicas of `pane_ids` over and apply the reset frames that bring them back. A pane
+/// whose frames are pushed paced gets its reset frame pushed: reading it here would apply it ahead
+/// of frames already pushed (replies are not queued behind pushes), which would then fail and start
+/// the replica over again, and again. Until its reset frame arrives, frames pushed before the reset
+/// are dropped.
 async fn recover_pane_frames(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
     pane_ids: Vec<Uuid>,
     frame_needs_render: &mut bool,
 ) -> std::result::Result<AppliedFrames, ClientError> {
+    let (pushed, pane_ids): (Vec<Uuid>, Vec<Uuid>) = pane_ids.into_iter().partition(|pane_id| {
+        view_state.output_push.paced && view_state.output_push.panes.contains(pane_id)
+    });
+    if !pushed.is_empty() {
+        reset_attach_pane_frames_streaming(client, view_state.attached_id, pushed.clone()).await?;
+        view_state.output_push.awaiting_reset.extend(pushed);
+    }
+    if pane_ids.is_empty() {
+        return Ok(AppliedFrames::default());
+    }
     reset_attach_pane_frames_streaming(client, view_state.attached_id, pane_ids.clone()).await?;
     let (frames, _) = attach_pane_frames_streaming(
         client,
@@ -3101,7 +3130,9 @@ async fn recover_pane_frames(
 }
 
 /// Have the server push frames for the panes whose output this client reads, asking only when
-/// that set changes. A server that cannot push is not asked again; frames are then read.
+/// that set changes. Pushes are paced (at most [`ATTACH_PACED_FRAME_WINDOW`] the loop has not
+/// applied) when the server can pace them. A server that cannot push is not asked again; frames
+/// are then read.
 async fn update_output_push(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
@@ -3115,6 +3146,41 @@ async fn update_output_push(
         .collect();
     if wanted == view_state.output_push.panes {
         return;
+    }
+    if !view_state.output_push.paced_unsupported {
+        match paced_frame_push_streaming(
+            client,
+            view_state.attached_id,
+            wanted.iter().copied().collect(),
+            ATTACH_FRAME_MAX_HISTORY_LINES,
+            ATTACH_PACED_FRAME_WINDOW,
+        )
+        .await
+        {
+            Ok(Some(subscription)) => {
+                if subscription.enabled {
+                    view_state.output_push.paced = true;
+                    view_state
+                        .output_push
+                        .awaiting_reset
+                        .retain(|pane_id| wanted.contains(pane_id));
+                    view_state.output_push.panes = wanted;
+                } else if wanted.is_empty() {
+                    view_state.output_push.panes.clear();
+                    view_state.output_push.awaiting_reset.clear();
+                } else {
+                    view_state.output_push.unsupported = true;
+                    view_state.output_push.panes.clear();
+                    view_state.output_push.awaiting_reset.clear();
+                }
+                return;
+            }
+            Ok(None) => view_state.output_push.paced_unsupported = true,
+            Err(error) => {
+                switchy_log::warn!(%error, "pacing pushed pane frames; pushing them unpaced");
+                view_state.output_push.paced_unsupported = true;
+            }
+        }
     }
     match attach_pane_frame_push_streaming(
         client,
@@ -8386,6 +8452,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         if pane_output_pending
             || view_state.scrollback_replay_pending
             || !view_state.output_push.received.is_empty()
+            || view_state.output_push.unreported.is_some()
         {
             let read_requested = pane_output_pending || view_state.scrollback_replay_pending;
             view_state.scrollback_replay_pending = false;
@@ -8415,9 +8482,18 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             // synchronized update holds its last finished frame meanwhile.
             let mut last_round_had_data = false;
             let mut drained_any_data = false;
-            let pushed = std::mem::take(&mut view_state.output_push.received);
-            if !pushed.is_empty() {
-                let applied = apply_pane_frames(&mut view_state, pushed, &mut frame_needs_render);
+            let (pushed, unreported) = view_state.output_push.take_received();
+            let applied = (!pushed.is_empty())
+                .then(|| apply_pane_frames(&mut view_state, pushed, &mut frame_needs_render));
+            // Applied (or found unappliable, recovered below): the server may send the next push
+            // now, built while this one is drawn. Not waited on.
+            if let Some((stream, sequence)) = unreported
+                && let Err(error) = send_paced_frames_applied(&mut client, stream, sequence).await
+            {
+                // Only a failed connection fails a write; the loop sees it end.
+                switchy_log::debug!(%error, "reporting paced pane frames applied");
+            }
+            if let Some(applied) = applied {
                 drained_any_data |= applied.had_data;
                 if !applied.failed.is_empty()
                     && let Some(recovered) = attach_try!('attach_loop, view_state, exit_reason, AttachOp::OutputDrain,
@@ -9145,6 +9221,16 @@ async fn handle_attach_stream_server_event(
                 view_state.output_push.received.extend(frames);
             } else {
                 switchy_log::warn!(kind = %kind, "decoding pushed pane frames");
+            }
+        } else if kind.as_str() == bmux_pane_runtime_plugin_api::PACED_FRAME_PUSH_KIND {
+            if let Some((stream, sequence, frames)) =
+                crate::pane_runtime_client::decode_paced_frames(payload)
+            {
+                view_state
+                    .output_push
+                    .receive_paced(stream, sequence, frames);
+            } else {
+                switchy_log::warn!(kind = %kind, "decoding paced pane frames");
             }
         } else if kind.as_str() == pane_events::EVENT_KIND.as_str() {
             match serde_json::from_slice::<pane_events::PaneEvent>(payload) {

@@ -18,6 +18,7 @@ use bmux_pane_runtime_plugin_api::attach_runtime_state::{
     PaneFrame, PaneGridSnapshot, PaneGridWindow, PaneGridWindowRequest, PaneInputMode,
     PaneMouseProtocol, PaneOutputCursorRead, PaneScrollbackPin, PaneScrollbackUnpinAck,
 };
+use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::PacedFrameSubscription;
 use bmux_plugin_sdk::NativeServiceContext;
 use bmux_session_models::{ClientId, SessionId};
 use serde::{Deserialize, Serialize};
@@ -749,6 +750,10 @@ pub fn attach_pane_frames_reset(
             &req.pane_ids,
         )
         .map_err(attach_runtime_error)?;
+    // A client whose frames are pushed is pushed its reset frames.
+    if let Some(client) = ctx.caller_client_id {
+        super::output_push::frames_reset(host, client);
+    }
     Ok(AttachPaneFramesReset {
         panes: u32::try_from(req.pane_ids.len()).unwrap_or(u32::MAX),
     })
@@ -769,6 +774,55 @@ pub fn attach_pane_frame_push(
             req.pane_ids.clone(),
             req.max_history_lines as usize,
         ),
+    })
+}
+
+/// `attach-paced-frames-v1`'s `subscribe`: push the caller's frames for the panes, paced by it
+/// (see `output_push`).
+pub fn subscribe_paced_frames(
+    host: &crate::runtime::PaneRuntimeHost,
+    req: &AttachPaneFramesArgs,
+    window: u32,
+    ctx: &NativeServiceContext,
+) -> Result<PacedFrameSubscription, AttachStateError> {
+    let client = ctx.caller_client_id.ok_or(AttachStateError::NotAttached)?;
+    let pacing = super::output_push::subscribe_paced_frames(
+        host,
+        client,
+        req.session_id,
+        req.pane_ids.clone(),
+        req.max_history_lines as usize,
+        window,
+    );
+    Ok(pacing.map_or(
+        PacedFrameSubscription {
+            enabled: false,
+            stream: 0,
+            window: 0,
+        },
+        |pacing| PacedFrameSubscription {
+            enabled: true,
+            stream: pacing.stream(),
+            window: pacing.window(),
+        },
+    ))
+}
+
+/// `attach-paced-frames-v1`'s `applied`: the caller applied its paced pushes through `sequence`.
+pub fn paced_frames_applied(
+    host: &crate::runtime::PaneRuntimeHost,
+    stream: u64,
+    sequence: u64,
+    ctx: &NativeServiceContext,
+) -> Result<(), AttachStateError> {
+    let client = ctx.caller_client_id.ok_or(AttachStateError::NotAttached)?;
+    super::output_push::paced_frames_applied(host, client, stream, sequence).map_err(|over| {
+        AttachStateError::Failed {
+            reason: format!(
+                "paced frame push {} of stream {stream} reported applied, but only {} were sent",
+                over.sequence, over.sent
+            ),
+        }
     })
 }
 

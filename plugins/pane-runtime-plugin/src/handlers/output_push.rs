@@ -12,6 +12,14 @@
 //! built when sent, from the grids as they then are, so a client that falls behind is sent one
 //! frame a pane, never a backlog.
 //!
+//! A client may have its frame pushes paced (`subscribe_paced_frames`): it is sent at most a small
+//! window of pushes it has not reported applied ([`FramePacing`]). "Can take a message" only means
+//! the transport took the previous one, and a route holds megabytes (stream windows, resume
+//! buffers, relay sockets) while a client reads eagerly, so without pacing a client behind a slow
+//! route is sent frames faster than it applies them and everything else it receives (replies its
+//! input waits on) queues behind them. Paced, a client that falls behind is sent nothing until it
+//! reports a push applied, and then frames built from the grids as they are then.
+//!
 //! The same mechanism tells a client that its input producer barriers changed, so it reads them
 //! when they do instead of polling.
 
@@ -25,9 +33,11 @@ use bmux_plugin_sdk::WireEventSink;
 use bmux_session_models::{ClientId, SessionId};
 use switchy_uuid::Uuid;
 
+use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::PacedFrames;
 use bmux_pane_runtime_plugin_api::{
-    FRAME_PUSH_KIND, OUTPUT_PUSH_KIND, PRODUCER_BARRIERS_CHANGED_KIND,
+    FRAME_PUSH_KIND, OUTPUT_PUSH_KIND, PACED_FRAME_PUSH_KIND, PRODUCER_BARRIERS_CHANGED_KIND,
 };
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
 struct Subscription {
     session_id: Uuid,
@@ -35,22 +45,97 @@ struct Subscription {
     max_bytes: usize,
 }
 
-/// One pane-runtime activation's push subscriptions, pending barrier
-/// notices and pull-source registration. Owned by that activation's host
-/// handles; nothing here is process-wide.
 /// A client's pushed frames: its panes (session, pane), the history a reset frame carries at
-/// most, and whether it observes them (need not be attached to their sessions).
+/// most, whether it observes them (need not be attached to their sessions), and, when the client
+/// paces them, how many pushes it may still be sent.
 struct FrameSubscription {
     targets: Vec<(Uuid, Uuid)>,
     max_history_lines: usize,
     observer: bool,
+    pacing: Option<FramePacing>,
 }
 
+/// Flow control of one paced frame subscription (a stream): pushes are numbered from 1, and at
+/// most `window` may be sent that the client has not reported applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FramePacing {
+    stream: u64,
+    window: u64,
+    sent: u64,
+    applied: u64,
+}
+
+/// A client reported applied a push it was never sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OverAcknowledged {
+    pub sequence: u64,
+    pub sent: u64,
+}
+
+impl FramePacing {
+    /// The largest window a client may ask for: more only buffers frames in the route.
+    pub(crate) const MAX_WINDOW: u32 = 8;
+
+    /// A new stream with the whole window (asked, kept within 1..=[`Self::MAX_WINDOW`]) free.
+    pub(crate) fn new(stream: u64, window: u32) -> Self {
+        Self {
+            stream,
+            window: u64::from(window.clamp(1, Self::MAX_WINDOW)),
+            sent: 0,
+            applied: 0,
+        }
+    }
+
+    pub(crate) const fn stream(&self) -> u64 {
+        self.stream
+    }
+
+    /// The window in use.
+    pub(crate) fn window(&self) -> u32 {
+        u32::try_from(self.window).unwrap_or(Self::MAX_WINDOW)
+    }
+
+    /// Whether another push may be sent now.
+    pub(crate) const fn has_credit(&self) -> bool {
+        self.sent - self.applied < self.window
+    }
+
+    /// Count a push sent; returns its sequence.
+    pub(crate) const fn send(&mut self) -> u64 {
+        self.sent += 1;
+        self.sent
+    }
+
+    /// The client applied the pushes of `stream` through `sequence`. Returns whether that freed
+    /// window (a report of another stream, or of pushes already reported, frees none).
+    pub(crate) fn applied(&mut self, stream: u64, sequence: u64) -> Result<bool, OverAcknowledged> {
+        if stream != self.stream {
+            return Ok(false);
+        }
+        if sequence > self.sent {
+            return Err(OverAcknowledged {
+                sequence,
+                sent: self.sent,
+            });
+        }
+        if sequence <= self.applied {
+            return Ok(false);
+        }
+        self.applied = sequence;
+        Ok(true)
+    }
+}
+
+/// One pane-runtime activation's push subscriptions, pending barrier
+/// notices and pull-source registration. Owned by that activation's host
+/// handles; nothing here is process-wide.
 #[derive(Default)]
 pub(crate) struct OutputPushState {
     subscriptions: Mutex<BTreeMap<Uuid, Subscription>>,
     frame_subscriptions: Mutex<BTreeMap<Uuid, FrameSubscription>>,
     barriers_changed: Mutex<std::collections::BTreeSet<Uuid>>,
+    /// The last paced stream started (streams are numbered from 1).
+    last_paced_stream: AtomicU64,
     registered: OnceLock<bool>,
 }
 
@@ -91,6 +176,7 @@ fn source_registered(host: &crate::runtime::PaneRuntimeHost) -> bool {
         sink(host).is_some_and(|sink| {
             let output_host = host.clone();
             let frame_host = host.clone();
+            let paced_host = host.clone();
             let barrier_host = host.clone();
             sink.register_pull_source(
                 OUTPUT_PUSH_KIND.to_string(),
@@ -101,6 +187,12 @@ fn source_registered(host: &crate::runtime::PaneRuntimeHost) -> bool {
                     .register_pull_source(
                         FRAME_PUSH_KIND.to_string(),
                         Arc::new(move |client| pull_frames(&frame_host, client)),
+                    )
+                    .is_ok()
+                && sink
+                    .register_pull_source(
+                        PACED_FRAME_PUSH_KIND.to_string(),
+                        Arc::new(move |client| pull_paced_frames(&paced_host, client)),
                     )
                     .is_ok()
                 && sink
@@ -189,10 +281,87 @@ pub fn subscribe_frames(
                 .collect(),
             max_history_lines,
             observer: false,
+            pacing: None,
         },
     );
     // The panes as they are now are sent at once.
     wake(host, client)
+}
+
+/// Push frames of `pane_ids` in `session_id` to `client`, paced by it: as [`subscribe_frames`],
+/// but with at most `window` pushes outstanding (see [`FramePacing`]). Each call starts a new
+/// stream with the whole window free, so a client that lost track of its pushes (it resubscribes
+/// whenever it starts its replicas over or changes panes) is never left without window. Returns
+/// the new stream's pacing, or `None` when frames are not pushed (empty `pane_ids` stops).
+pub fn subscribe_paced_frames(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: Uuid,
+    session_id: Uuid,
+    pane_ids: Vec<Uuid>,
+    max_history_lines: usize,
+    window: u32,
+) -> Option<FramePacing> {
+    if pane_ids.is_empty() {
+        frame_subscriptions(host).remove(&client);
+        return None;
+    }
+    if !source_registered(host) {
+        return None;
+    }
+    let stream = host
+        .output_push()
+        .last_paced_stream
+        .fetch_add(1, Ordering::Relaxed)
+        + 1;
+    let pacing = FramePacing::new(stream, window);
+    frame_subscriptions(host).insert(
+        client,
+        FrameSubscription {
+            targets: pane_ids
+                .into_iter()
+                .map(|pane_id| (session_id, pane_id))
+                .collect(),
+            max_history_lines,
+            observer: false,
+            pacing: Some(pacing),
+        },
+    );
+    // The panes as they are now are sent at once.
+    wake(host, client).then_some(pacing)
+}
+
+/// `client` applied its paced pushes of `stream` through `sequence`: send it more if that freed
+/// window. Reports of an earlier stream (or of a client no longer paced) change nothing.
+pub fn paced_frames_applied(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: Uuid,
+    stream: u64,
+    sequence: u64,
+) -> Result<(), OverAcknowledged> {
+    let freed = frame_subscriptions(host)
+        .get_mut(&client)
+        .and_then(|subscription| subscription.pacing.as_mut())
+        .map_or(Ok(false), |pacing| pacing.applied(stream, sequence))?;
+    if freed {
+        // Frames for what changed while it had no window are built now.
+        wake(host, client);
+    }
+    Ok(())
+}
+
+/// `client`'s replicas were started over: if its frames are pushed, push the reset frames now
+/// (its panes may have no new output to wake it).
+pub fn frames_reset(host: &crate::runtime::PaneRuntimeHost, client: Uuid) {
+    if frame_subscriptions(host).contains_key(&client) {
+        wake(host, client);
+    }
+}
+
+/// `client` disconnected: forget everything pushed to it.
+pub fn forget_client(host: &crate::runtime::PaneRuntimeHost, client: Uuid) {
+    subscriptions(host).remove(&client);
+    frame_subscriptions(host).remove(&client);
+    barriers_changed(host).remove(&client);
 }
 
 /// Push `client` frames of `targets` (session, pane) as an observer, authorized by the caller;
@@ -216,6 +385,7 @@ pub fn observe_frames(
             targets,
             max_history_lines,
             observer: true,
+            pacing: None,
         },
     );
     wake(host, client)
@@ -307,11 +477,52 @@ fn pull(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> Option<Vec<u8>>
     bmux_ipc::encode(&batch).ok()
 }
 
-/// The host can send to `client`: frames for its panes that changed, encoded.
+/// The host can send to `client`: frames for its panes that changed, encoded (an unpaced
+/// subscription).
 fn pull_frames(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> Option<Vec<u8>> {
+    let (frames, still_pending) = build_frames(host, client, false)?;
+    bmux_ipc::encode(&super::attach_state::frames_record(frames, still_pending)).ok()
+}
+
+/// The host can send to `client`: frames for its panes that changed, encoded as the next push of
+/// its paced stream, if it has window for one.
+fn pull_paced_frames(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> Option<Vec<u8>> {
+    let (frames, still_pending) = build_frames(host, client, true)?;
+    let (stream, sequence) = count_paced_push(host, client);
+    bmux_ipc::encode(&PacedFrames {
+        stream,
+        sequence,
+        frames: super::attach_state::frames_record(frames, still_pending),
+    })
+    .ok()
+}
+
+/// Count a paced push to `client`: its stream and sequence. Frames already built are sent even
+/// if the subscription changed meanwhile (the client's replicas expect them): they count against
+/// the stream now subscribed, or are sent outside any (stream 0) if the client is no longer paced.
+fn count_paced_push(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> (u64, u64) {
+    frame_subscriptions(host)
+        .get_mut(&client)
+        .and_then(|subscription| subscription.pacing.as_mut())
+        .map_or((0, 0), |pacing| (pacing.stream(), pacing.send()))
+}
+
+/// Frames for `client`'s panes that changed, and whether more are pending, for a subscription
+/// that is `paced` (and has window) or not as asked.
+fn build_frames(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: Uuid,
+    paced: bool,
+) -> Option<(Vec<bmux_pane_runtime_state::AttachPaneFrame>, bool)> {
     let (targets, max_history_lines, observer) = {
         let subscriptions = frame_subscriptions(host);
         let subscription = subscriptions.get(&client)?;
+        match subscription.pacing {
+            // Without window nothing is built: the client's report of a push applied wakes it.
+            Some(pacing) if !paced || !pacing.has_credit() => return None,
+            None if paced => return None,
+            _ => {}
+        }
         (
             subscription.targets.clone(),
             subscription.max_history_lines,
@@ -354,5 +565,196 @@ fn pull_frames(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> Option<V
     if frames.is_empty() {
         return None;
     }
-    bmux_ipc::encode(&super::attach_state::frames_record(frames, still_pending)).ok()
+    Some((frames, still_pending))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bmux_plugin_sdk::{WireEventSinkError, WirePullSource};
+
+    /// A host that can push to its connected clients, recording each wake.
+    #[derive(Default)]
+    struct Sink {
+        disconnected: Mutex<std::collections::BTreeSet<Uuid>>,
+        wakes: Mutex<Vec<Uuid>>,
+    }
+
+    impl WireEventSink for Sink {
+        fn publish(&self, _event: bmux_ipc::Event) -> Result<(), WireEventSinkError> {
+            Ok(())
+        }
+
+        fn register_pull_source(
+            &self,
+            _kind: String,
+            _source: WirePullSource,
+        ) -> Result<(), WireEventSinkError> {
+            Ok(())
+        }
+
+        fn wake(&self, recipient: Uuid) -> Result<(), WireEventSinkError> {
+            if self.disconnected.lock().unwrap().contains(&recipient) {
+                return Err(WireEventSinkError::PublishFailed("disconnected".into()));
+            }
+            self.wakes.lock().unwrap().push(recipient);
+            Ok(())
+        }
+    }
+
+    impl Sink {
+        fn take_wakes(&self) -> Vec<Uuid> {
+            std::mem::take(&mut *self.wakes.lock().unwrap())
+        }
+    }
+
+    fn host() -> (crate::runtime::PaneRuntimeHost, Arc<Sink>) {
+        let sink = Arc::new(Sink::default());
+        let host = crate::runtime::PaneRuntimeHost::new(None)
+            .with_wire_sink(Arc::clone(&sink) as Arc<dyn WireEventSink>);
+        (host, sink)
+    }
+
+    fn pacing(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> Option<FramePacing> {
+        frame_subscriptions(host)
+            .get(&client)
+            .and_then(|subscription| subscription.pacing)
+    }
+
+    #[test]
+    fn a_window_is_kept_within_bounds() {
+        assert_eq!(FramePacing::new(1, 0).window(), 1);
+        assert_eq!(FramePacing::new(1, 2).window(), 2);
+        assert_eq!(FramePacing::new(1, u32::MAX).window(), FramePacing::MAX_WINDOW);
+    }
+
+    #[test]
+    fn pushes_stop_at_the_window_and_resume_as_they_are_applied() {
+        let mut pacing = FramePacing::new(7, 2);
+        assert!(pacing.has_credit());
+        assert_eq!(pacing.send(), 1);
+        assert!(pacing.has_credit());
+        assert_eq!(pacing.send(), 2);
+        assert!(!pacing.has_credit());
+        assert_eq!(pacing.applied(7, 1), Ok(true));
+        assert!(pacing.has_credit());
+        assert_eq!(pacing.send(), 3);
+        assert!(!pacing.has_credit());
+        // Reports are cumulative: applying through 3 frees both.
+        assert_eq!(pacing.applied(7, 3), Ok(true));
+        assert_eq!(pacing.send(), 4);
+        assert_eq!(pacing.send(), 5);
+        assert!(!pacing.has_credit());
+    }
+
+    #[test]
+    fn stale_reports_change_nothing_and_over_reports_are_refused() {
+        let mut pacing = FramePacing::new(3, 2);
+        pacing.send();
+        pacing.send();
+        // Another stream's report, or one already made, frees nothing.
+        assert_eq!(pacing.applied(2, 2), Ok(false));
+        assert_eq!(pacing.applied(3, 0), Ok(false));
+        assert!(!pacing.has_credit());
+        // Past the last push sent: refused, and no window is made up.
+        assert_eq!(
+            pacing.applied(3, 3),
+            Err(OverAcknowledged {
+                sequence: 3,
+                sent: 2
+            })
+        );
+        assert!(!pacing.has_credit());
+        assert_eq!(pacing.applied(3, 2), Ok(true));
+        assert_eq!(pacing.applied(3, 1), Ok(false));
+        assert!(pacing.has_credit());
+    }
+
+    #[test]
+    fn a_report_that_frees_window_wakes_the_client() {
+        let (host, sink) = host();
+        let client = Uuid::from_u128(1);
+        let started =
+            subscribe_paced_frames(&host, client, Uuid::from_u128(9), vec![Uuid::from_u128(5)], 0, 2)
+                .expect("paced");
+        assert_eq!(started.window(), 2);
+        assert_eq!(sink.take_wakes(), vec![client]);
+        let stream = started.stream();
+        assert_eq!(count_paced_push(&host, client), (stream, 1));
+        assert_eq!(count_paced_push(&host, client), (stream, 2));
+        assert!(!pacing(&host, client).unwrap().has_credit());
+        // Without window nothing is built (and the runtime is not asked).
+        assert!(pull_paced_frames(&host, client).is_none());
+        // Nor does the unpaced source serve a paced client.
+        assert!(pull_frames(&host, client).is_none());
+
+        paced_frames_applied(&host, client, stream, 1).unwrap();
+        assert_eq!(sink.take_wakes(), vec![client]);
+        assert!(pacing(&host, client).unwrap().has_credit());
+        // A repeated or stale report frees nothing and wakes no one.
+        paced_frames_applied(&host, client, stream, 1).unwrap();
+        paced_frames_applied(&host, client, stream - 1, 2).unwrap();
+        assert_eq!(sink.take_wakes(), Vec::<Uuid>::new());
+        assert!(paced_frames_applied(&host, client, stream, 3).is_err());
+        assert_eq!(sink.take_wakes(), Vec::<Uuid>::new());
+        // A client that is not paced may report: nothing happens.
+        paced_frames_applied(&host, Uuid::from_u128(2), stream, 1).unwrap();
+    }
+
+    #[test]
+    fn starting_replicas_over_wakes_only_a_pushed_client() {
+        let (host, sink) = host();
+        let (pushed, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        subscribe_paced_frames(&host, pushed, Uuid::from_u128(9), vec![Uuid::from_u128(5)], 0, 2)
+            .unwrap();
+        sink.take_wakes();
+        frames_reset(&host, pushed);
+        frames_reset(&host, other);
+        assert_eq!(sink.take_wakes(), vec![pushed]);
+    }
+
+    #[test]
+    fn subscribing_again_starts_a_stream_with_the_whole_window() {
+        let (host, _sink) = host();
+        let client = Uuid::from_u128(1);
+        let session = Uuid::from_u128(9);
+        let first = subscribe_paced_frames(&host, client, session, vec![Uuid::from_u128(5)], 0, 1)
+            .unwrap();
+        count_paced_push(&host, client);
+        assert!(!pacing(&host, client).unwrap().has_credit());
+        // Its pushes were lost with the replicas: the client starts over.
+        let second = subscribe_paced_frames(&host, client, session, vec![Uuid::from_u128(5)], 0, 1)
+            .unwrap();
+        assert!(second.stream() > first.stream());
+        assert!(pacing(&host, client).unwrap().has_credit());
+        // The old stream's late report is ignored.
+        paced_frames_applied(&host, client, first.stream(), 1).unwrap();
+        assert_eq!(count_paced_push(&host, client), (second.stream(), 1));
+    }
+
+    #[test]
+    fn unsubscribing_or_disconnecting_forgets_the_client() {
+        let (host, sink) = host();
+        let client = Uuid::from_u128(1);
+        let session = Uuid::from_u128(9);
+        let pane = Uuid::from_u128(5);
+        subscribe_paced_frames(&host, client, session, vec![pane], 0, 2).unwrap();
+        assert!(subscribe_paced_frames(&host, client, session, Vec::new(), 0, 2).is_none());
+        assert!(frame_subscriptions(&host).is_empty());
+        // A push built while it unsubscribed is sent outside any stream.
+        assert_eq!(count_paced_push(&host, client), (0, 0));
+
+        subscribe_paced_frames(&host, client, session, vec![pane], 0, 2).unwrap();
+        subscribe(&host, client, session, vec![pane], 1024);
+        producer_barriers_changed(&host, [client]);
+        forget_client(&host, client);
+        assert!(frame_subscriptions(&host).is_empty());
+        assert!(subscriptions(&host).is_empty());
+        assert!(barriers_changed(&host).is_empty());
+
+        // A client that cannot be reached is not subscribed.
+        sink.disconnected.lock().unwrap().insert(client);
+        assert!(subscribe_paced_frames(&host, client, session, vec![pane], 0, 2).is_none());
+        assert!(frame_subscriptions(&host).is_empty());
+    }
 }

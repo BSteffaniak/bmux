@@ -8,6 +8,7 @@
 //! - [`pane_runtime_commands`] — mutating pane + session-runtime commands.
 //! - [`attach_runtime_commands`] — per-client attach lifecycle.
 //! - [`attach_runtime_state`] — attach-view queries.
+//! - [`attach_paced_frames_v1`] — frame pushes paced by the client.
 //! - [`pane_runtime_events`] — lifecycle event stream.
 //! - [`pane_runtime_pointer_grid_v3`] — explicitly selected pointer-aware
 //!   snapshot/delta/window and execution presentation representation.
@@ -31,6 +32,11 @@ pub const OUTPUT_PUSH_KIND: &str = "bmux.pane_runtime/output-push";
 /// Plugin bus kind of pane frames pushed to an attach client after `attach-pane-frame-push`: an
 /// encoded `attach_runtime_state::AttachPaneFrames`.
 pub const FRAME_PUSH_KIND: &str = "bmux.pane_runtime/frame-push";
+
+/// Plugin bus kind of pane frames pushed to an attach client after `attach-paced-frames-v1`'s
+/// `subscribe`: an encoded `attach_paced_frames_v1::PacedFrames`, which the client reports with
+/// `applied` once it has applied it.
+pub const PACED_FRAME_PUSH_KIND: &str = "bmux.pane_runtime/paced-frame-push";
 
 /// Plugin bus kind telling an attach client that its input producer barriers changed (one began
 /// or settled), so it reads them with `input-producer-barriers-v2` instead of polling. The

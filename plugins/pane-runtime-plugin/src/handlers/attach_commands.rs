@@ -137,6 +137,7 @@ pub(crate) fn client_connected(host: &crate::runtime::PaneRuntimeHost, client: C
 /// A connection ended: its attach stream (or observation) ends and its
 /// observer identity is reclaimed.
 pub(crate) fn client_disconnected(host: &crate::runtime::PaneRuntimeHost, client: ClientId) {
+    super::output_push::forget_client(host, client.0);
     let stream = with_clients(host, |clients| {
         clients.connected.remove(&client);
         clients.detach_disallowed.remove(&client);

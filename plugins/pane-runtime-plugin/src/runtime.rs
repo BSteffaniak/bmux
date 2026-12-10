@@ -610,6 +610,14 @@ impl PaneRuntimeHost {
         self.attach_tokens.as_ref()
     }
 
+    /// Use `sink` as the host's wire-event sink (tests stand in for the host).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_wire_sink(mut self, sink: Arc<dyn bmux_plugin_sdk::WireEventSink>) -> Self {
+        self.wire_sink = Some(sink);
+        self
+    }
+
     /// The host's wire-event sink, when it offered one.
     pub(crate) fn wire_sink(&self) -> Option<Arc<dyn bmux_plugin_sdk::WireEventSink>> {
         self.wire_sink.clone()

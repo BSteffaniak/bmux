@@ -1680,6 +1680,46 @@ interface attach-runtime-state {
     ) -> result<attach-pane-images, attach-state-error>;
 }
 
+// Frame pushes paced by the client (attach-runtime-state's attach-pane-frame-push with flow
+// control). A client is sent at most `window` pushes it has not yet applied: a client that falls
+// behind, over a slow route, is not sent more until it catches up, and then one frame a pane built
+// from the grids as they are, so neither the route nor the client holds a backlog of frames the
+// client's input and requests would wait behind.
+@capability(ATTACH_RUNTIME_READ)
+@access(observe)
+interface attach-paced-frames-v1 {
+    // `stream` names this subscription (a later subscribe starts another); `window` is the window
+    // the server uses (the asked one, kept within the server's bounds).
+    record paced-frame-subscription {
+        enabled: bool,
+        stream: u64,
+        window: u32,
+    }
+
+    // One push, plugin bus kind "bmux.pane_runtime/paced-frame-push" (encoded): the subscription
+    // it belongs to, its place in it (the first push is 1, each next one 1 more) and its frames.
+    record paced-frames {
+        stream: u64,
+        sequence: u64,
+        frames: attach-runtime-state.attach-pane-frames,
+    }
+
+    // Push the caller's frames for `pane_ids`, paced: as attach-pane-frame-push, but with at most
+    // `window` pushes outstanding (sent, not yet reported applied). Each call replaces the set of
+    // panes and starts a new stream with the whole window free; an empty list stops pushing.
+    command subscribe(
+        session_id: uuid,
+        pane_ids: list<uuid>,
+        max_history_lines: u32,
+        window: u32,
+    ) -> result<paced-frame-subscription, attach-runtime-state.attach-state-error>;
+
+    // The caller applied the pushes of `stream` up to and including `sequence`: as many more may
+    // be sent. Reports of an earlier stream, or of pushes already reported, change nothing; one
+    // past the last push sent is refused. Callers need not wait for the reply.
+    command applied(stream: u64, sequence: u64) -> result<unit, attach-runtime-state.attach-state-error>;
+}
+
 interface pane-runtime-events {
     enum attach-view-component {
         scene,
@@ -1846,6 +1886,7 @@ world pane-runtime {
     provide attach-runtime-commands;
     provide attach-viewport-owner-v1;
     provide attach-runtime-state;
+    provide attach-paced-frames-v1;
     provide pane-runtime-events capability bmux.pane_runtime.read;
     provide pane-runtime-terminal-events capability bmux.pane_runtime.read;
     provide pane-runtime-environment-v1;
