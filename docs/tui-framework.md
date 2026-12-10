@@ -148,6 +148,13 @@ immutable and cloned by `Arc`.
   decides output from its clip (`area`) is recorded as it painted at the
   picture's bounds; `PaintCx::hide_cursor` is the clip-relative way to park a
   hidden cursor.
+- Painting a frame that records nothing costs one field test per paint call
+  (no call); only a picture's scratch frame records.
+- `RetainedSurface` (and so `EmbeddedSurface`) records its paint, at its first
+  viewport paint, into a cells-only picture charged to what admission left of
+  `SurfaceLimits::max_bytes`, and copies its cells where that is exact; it
+  paints itself when the picture does not fit, under an inherited style, over
+  committed cells, with wide graphemes, or inside a recording frame.
 
 The design, the replay of each channel and the measurements are in
 `docs/development/plane-foundation-plan.md` (F3). Pictures are not yet cached

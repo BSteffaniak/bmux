@@ -408,7 +408,7 @@ A picture is an immutable `Arc` holding, in the painter's local coordinates:
   to the picture; consecutive operations share one). Text lives in one string per picture.
 - **Channels:** what the scratch frame staged (cursor, hits, focus scope, semantics, selection,
   images, occlusions, images-declared, links, damage, scroll hints, moves, availability), clipped
-  to the bounds, for consumers that read a paint rather than replay it (`ComponentViewport`).
+  to the bounds, for consumers that read a paint rather than replay it.
 - **Identity:** an optional `PictureIdentity` (component `LayoutId` and paint revision; filled in by
   `record_component`), the bounds, the byte size charged against its budget, and `Picture::same`
   for recording identity. These are the parts of the F4 key that the picture can carry.
@@ -417,8 +417,23 @@ Recording runs the paint against a scratch frame of the bounds with a recorder a
 recording `PaintCx` method runs itself unrecorded, then records its operation and folds the cells
 it reported writing into the coverage as its kind says (replace, draw over, restyle, blend; text
 covers only the columns of its graphemes, since `write_line` leaves the rest of its area
-untouched). When nothing records, each method pays one predictable branch. Nested pictures are
+untouched). When nothing records, each method pays one test of the frame's recorder field (a
+macro, not a call, so it adds no counted unit of work to the render gate), and a write notes the
+recorder only when the frame does not paint over committed cells (a scratch frame never does),
+so a frame painted over the last one pays nothing more per write. With both, the render gate
+(`scripts/perf-render.py check --work`) passes against the baselines master re-recorded at
+`f1e6b5ac6`: units of work within 0.002% (full repaint 5,800,752 to 5,800,780), where the first
+version of this change grew them 0.25–0.6% (a call per paint method and a test per write).
+Nested pictures are
 recorded as one operation, and their coverage folded in.
+
+A *cells-only* recording (crate-internal, `PictureRecording::cells_only`) drops the operations
+that only write cells as they are recorded, with their text, and keeps the cells, coverage,
+write runs and metadata operations. It is drawn only with `PaintCx::draw_picture_cells`, which
+draws through the cells path when that is exact and otherwise draws nothing and returns `None`,
+for a caller that then paints the subtree itself; it also declines inside a recording frame,
+which would record the picture as itself and might need its operations to replay it. Such a
+picture is never handed out.
 
 ### Replay
 
@@ -501,19 +516,28 @@ reports, or treating text as opaque) fails the suite.
 
 ### Existing partial implementations
 
-- **`embedded_surface::RetainedSurface`** records its paint once, at ingestion, into a picture of
-  the raster (`RetainedSurface::picture`), and every viewport paint draws it. The recording
-  refills the surface's extent with the blank the viewport was just filled with (no cell changes,
-  no reported span grows), which makes every cell opaque, so a surface without wide graphemes
-  replays as a copy of its cells instead of a `set_cell` per cell. Under an inherited style other
-  than the empty one it was recorded with, the viewport paints the surface itself, through the
-  same function. A unit test compares it with the previous implementation, kept verbatim, over
-  placements, clips, inherited styles, wide content, images and both tracking modes.
-- **Plugin `ComponentViewport`** paints by recording the component into a picture over its raster
-  and lowers the picture's cells, hits, semantics, selection, images and cursor with its transform,
-  as it lowered its scratch frame's. Its budget (65,536 cells, 4M operations, 256 MiB) admits far
-  more paint than such a raster shows; a paint over it yields blank cells and no metadata. A unit
-  test compares it with the previous implementation, kept verbatim.
+- **`embedded_surface::RetainedSurface`** records its paint into a cells-only picture of the
+  raster, lazily at the first viewport paint that can use it (shared by clones), and later
+  paints copy its cells. The recording refills the surface's extent with the blank the viewport
+  was just filled with (no cell changes, no reported span grows), which makes every cell
+  opaque, so a surface without wide graphemes replays as a copy of its cells instead of a
+  `set_cell` per cell. The picture is charged to `SurfaceLimits::max_bytes` with the surface's
+  own bytes: recording runs with what admission left as its byte budget, and a surface whose
+  picture does not fit keeps none. A 100x100 surface's picture is charged 191,600 bytes, about
+  19 per cell (16 of them the cells; the per-cell coverage and write marks charged are scratch
+  while recording, kept as runs), where a full recording held about 84 per cell (one operation
+  per cell); a 9x4 surface with one image keeps one operation. The surface paints itself,
+  through the same function as before, when it has no picture, under an inherited style other
+  than the empty one it was recorded with, where the cells path is not exact (wide graphemes, a
+  frame painting over its committed cells, as an attaching presenter does) and inside a
+  recording frame. A unit test
+  compares it with the previous implementation, kept verbatim, over placements, clips, inherited
+  styles, wide content, images and both tracking modes, and with a picture over the limit.
+- **Plugin `ComponentViewport`**: not adopted. It paints once into a scratch frame and reads the
+  result once; recording a picture there cost about 1.8x the paint for nothing kept, and a
+  recording budget would have made an oversized paint come back blank where painting has no
+  limit. When F4 caches pictures keyed by component identity and paint revision, a viewport
+  can draw a cached one.
 - **Attach compositor** (`bmux_attach_pipeline::RetainedSurfacePayload`,
   `grid_fragment::PreparedGridFragment`): not adopted. Their payloads are transport, not paint
   recordings: plugin render operations and content ids that cross a process boundary (a picture
@@ -527,8 +551,8 @@ reports, or treating text as opaque) fails the suite.
 - Added: `bmux_tui::picture` (`Picture`, `PictureRecording`, `PictureBudget`, `PictureError`,
   `PictureIdentity`, `PictureReplay`, `ReplayPath`, `PictureReplayError`, `CellReplayBlocker`);
   `PaintCx::{picture_recording, record_picture, record_component, draw_picture,
-  draw_picture_with, draw_picture_projected, hide_cursor}`; `RetainedSurface::picture`;
-  `snapshot::check_picture_replay` (testing).
+  draw_picture_with, draw_picture_projected, hide_cursor}`; `snapshot::check_picture_replay`
+  (testing). Crate-internal: `PictureRecording::cells_only`, `PaintCx::draw_picture_cells`.
 - Changed: `PaintCx::declare_images` is no longer `const` (it records).
 
 ### Measurements
@@ -549,3 +573,16 @@ run). Median of nine batches, one run:
 
 Replay through cells is about 14x (plain) and 35x (rich) faster than painting; recording costs
 about 1.8x a paint. Rich cells copied into a frame with tables of its own are re-interned (F1).
+
+Retained surfaces (`cell_bench`, a later run on the same loaded machine, 420x90 viewport paint
+into a reset frame with written-span tracking):
+
+| Surface viewport paint | Plain | Rich |
+| --- | ---: | ---: |
+| Painted (limits leave no room for a picture) | 882 µs | 1,424 µs |
+| From its cells-only picture | 32.4 µs | 33.2 µs |
+| First paint, recording the picture | 1,646 µs | 2,392 µs |
+
+The first paint costs about 1.7–1.9x a painted one and every later paint about 1/27 (plain) to
+1/43 (rich) of one, so a surface painted twice is ahead. Plugin component viewports no longer
+record (see above), so their paint cost is unchanged from before F3.
