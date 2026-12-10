@@ -217,6 +217,12 @@ impl Buffer {
         self.spill.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
+    /// The cells logged so far and not yet taken; empty when not logging.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn pending_spill(&self) -> &[Point] {
+        self.spill.as_deref().unwrap_or_default()
+    }
+
     /// Stop logging spilled cells.
     pub(crate) fn stop_spill(&mut self) {
         self.spill = None;

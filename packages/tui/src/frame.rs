@@ -319,6 +319,17 @@ impl WrittenSpans {
     }
 }
 
+/// A read-only view of a frame's write tracking, for snapshots ([`Frame::tracking`]).
+#[cfg(any(test, feature = "testing"))]
+pub(crate) struct FrameTracking<'frame> {
+    pub(crate) written: Option<&'frame WrittenSpans>,
+    pub(crate) painted: Option<&'frame WrittenSpans>,
+    pub(crate) moved_painted: bool,
+    pub(crate) over: Option<&'frame OverChanges>,
+    pub(crate) changes_only: bool,
+    pub(crate) pending_spill: &'frame [Point],
+}
+
 /// Apply opaque coverage to metadata preceding an overlay, whether staged or retained.
 pub(crate) fn occlude_metadata(
     area: Rect,
@@ -572,6 +583,21 @@ impl<'buffer> Frame<'buffer> {
     #[must_use]
     pub const fn semantics(&self) -> &SemanticScene {
         &self.semantics
+    }
+
+    /// The write tracking a snapshot records: the written and painted spans (with whether a move
+    /// carried painted cells away), the paint-over changes, whether writes report only the cells
+    /// they change, and the spilled cells not yet marked in the changes.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn tracking(&self) -> FrameTracking<'_> {
+        FrameTracking {
+            written: self.written.as_ref(),
+            painted: self.painted.as_ref(),
+            moved_painted: self.moved_painted,
+            over: self.over.as_ref(),
+            changes_only: self.over_committed,
+            pending_spill: self.buffer.pending_spill(),
+        }
     }
 
     /// The damage rectangles components reported, unbounded and in paint order.

@@ -10,6 +10,12 @@
 //!
 //! Wall-clock data (the presentation clock's instant) is reported only as present or absent.
 //!
+//! Write tracking is paint output too: the runtime presents incrementally from the spans a
+//! paint wrote and, painting over the committed cells, from the cells it changed. Tracking is
+//! off in a plain [`Frame::new`]; turn it on before painting with [`track_writes`] (the
+//! `[written]` and `[painted]` sections) or [`track_paint_over`] (the `[over]` section, for a
+//! frame whose buffer starts as the last frame's cells), and the snapshot records it.
+//!
 //! [`check_snapshot`] compares a snapshot with a committed file, or rewrites the file when
 //! [`UPDATE_ENV`] is set.
 //!
@@ -32,13 +38,38 @@ use crate::style::{Color, Modifier, Style};
 /// Environment variable that makes [`check_snapshot`] write snapshots instead of comparing.
 pub const UPDATE_ENV: &str = "BMUX_UPDATE_FRAME_SNAPSHOTS";
 
-/// Serialize everything `frame` holds: its cells and every staged metadata channel.
+/// Serialize everything `frame` holds: its cells, every staged metadata channel, and the write
+/// tracking turned on with [`track_writes`] or [`track_paint_over`].
 #[must_use]
 pub fn frame_snapshot(frame: &Frame<'_>) -> String {
     let mut out = String::new();
     write_cells(&mut out, frame.buffer());
     write_metadata(&mut out, frame);
+    write_tracking(&mut out, frame);
     out
+}
+
+/// Serialize only the write tracking of `frame` (the tracking sections of [`frame_snapshot`]),
+/// or nothing when tracking is off.
+#[must_use]
+pub fn tracking_snapshot(frame: &Frame<'_>) -> String {
+    let mut out = String::new();
+    write_tracking(&mut out, frame);
+    out
+}
+
+/// Record the spans painting `frame` writes and paints, as the runtime does for every frame it
+/// presents. Call before painting.
+pub fn track_writes(frame: &mut Frame<'_>) {
+    frame.track_writes();
+}
+
+/// Record the cells painting `frame` changes, as the runtime does for a frame painted in place.
+///
+/// `frame`'s buffer must start as the last frame's committed cells; writes then report only the
+/// cells they change. Call before painting.
+pub fn track_paint_over(frame: &mut Frame<'_>) {
+    frame.track_over(None);
 }
 
 /// Serialize the cells of `buffer` alone (the `cells` section of [`frame_snapshot`]).
@@ -633,9 +664,90 @@ fn write_presentation(out: &mut String, frame: &Frame<'_>) {
     );
 }
 
+fn spans(spans: &crate::frame::WrittenSpans) -> Vec<String> {
+    spans
+        .spans()
+        .map(|(y, columns)| format!("{y:>3} {}", range_u16(&columns)))
+        .collect()
+}
+
+fn range_u16(range: &std::ops::Range<u16>) -> String {
+    format!("{}..{}", range.start, range.end)
+}
+
+/// The tracking sections: `[written]`, `[painted]` and `[over]`, each only when tracked.
+fn write_tracking(out: &mut String, frame: &Frame<'_>) {
+    let tracking = frame.tracking();
+    if let Some(written) = tracking.written {
+        let mut lines = vec![" tracked".to_owned()];
+        lines.extend(spans(written));
+        section(out, "written", lines);
+    }
+    if let Some(painted) = tracking.painted {
+        let mut lines = vec![if tracking.moved_painted {
+            " tracked moved-painted (not reported)".to_owned()
+        } else {
+            " tracked".to_owned()
+        }];
+        lines.extend(spans(painted));
+        section(out, "painted", lines);
+    }
+    if let Some(over) = tracking.over {
+        let area = over.area();
+        let mut lines = vec![format!(
+            " area={} changes-only={}",
+            rect(area),
+            tracking.changes_only
+        )];
+        let mut marked = 0_usize;
+        for y in area.y..area.bottom() {
+            // The marks, with the spill the changes take in when they are taken.
+            let mut row = vec![false; usize::from(area.width)];
+            for run in over.runs(y) {
+                for x in run {
+                    row[usize::from(x - area.x)] = true;
+                }
+            }
+            for point in tracking.pending_spill {
+                if point.y == y && area.x <= point.x && point.x < area.right() {
+                    row[usize::from(point.x - area.x)] = true;
+                }
+            }
+            let mut runs = Vec::new();
+            let mut column = 0;
+            while let Some(start) = row[column..].iter().position(|dirty| *dirty) {
+                let start = column + start;
+                let end = row[start..]
+                    .iter()
+                    .position(|dirty| !*dirty)
+                    .map_or(row.len(), |length| start + length);
+                marked += end - start;
+                let to = |offset: usize| area.x + u16::try_from(offset).unwrap_or(u16::MAX);
+                runs.push(range_u16(&(to(start)..to(end))));
+                column = end;
+            }
+            if !runs.is_empty() {
+                lines.push(format!("{y:>3} {}", runs.join(" ")));
+            }
+        }
+        lines.insert(1, format!(" marked={marked}"));
+        for moved in &over.moves {
+            lines.push(format!(
+                " move {} rows={} clean-edges={}",
+                rect(moved.area),
+                moved.rows,
+                moved.clean_edges
+            ));
+        }
+        section(out, "over", lines);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{buffer_snapshot, frame_snapshot};
+    use super::{
+        buffer_snapshot, frame_snapshot, track_paint_over, track_writes, tracking_snapshot,
+    };
     use crate::buffer::Buffer;
     use crate::frame::Frame;
     use crate::geometry::{Point, Rect};
@@ -811,6 +923,116 @@ mod tests {
         );
         assert!(snapshot.contains(" images-declared=true"), "{snapshot}");
         assert!(buffer_snapshot(frame.buffer()).contains("  2|zz  |"));
+    }
+
+    #[test]
+    fn tracking_is_absent_unless_turned_on() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 2));
+        let mut frame = Frame::new(&mut buffer);
+        PaintCx::new(&mut frame).write_symbols(0, 0, "ab");
+        let snapshot = frame_snapshot(&frame);
+        for section in ["[written]", "[painted]", "[over]"] {
+            assert!(!snapshot.contains(section), "{snapshot}");
+        }
+        assert_eq!(tracking_snapshot(&frame), "");
+    }
+
+    #[test]
+    fn written_and_painted_spans_are_recorded() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 8, 4));
+        let mut frame = Frame::new(&mut buffer);
+        track_writes(&mut frame);
+        PaintCx::new(&mut frame).write_symbols(2, 1, "ab");
+        let snapshot = frame_snapshot(&frame);
+        // A write's span widens by the wide-grapheme repair it may do beside it.
+        assert!(
+            snapshot.contains("[written]\n tracked\n  1 1..6\n"),
+            "{snapshot}"
+        );
+        assert!(
+            snapshot.contains("[painted]\n tracked\n  1 1..6\n"),
+            "{snapshot}"
+        );
+        assert_eq!(
+            tracking_snapshot(&frame),
+            snapshot[snapshot.find("[written]").unwrap()..]
+        );
+
+        // A move over painted cells leaves the painted spans unreported, and is written.
+        PaintCx::new(&mut frame).move_cells(LocalRect::new(0, 0, 8, 4), 1);
+        let snapshot = frame_snapshot(&frame);
+        assert!(
+            snapshot.contains("[written]\n tracked\n  0 0..8\n  1 0..8\n  2 0..8\n  3 0..8\n"),
+            "{snapshot}"
+        );
+        assert!(
+            snapshot.contains("[painted]\n tracked moved-painted (not reported)\n"),
+            "{snapshot}"
+        );
+    }
+
+    #[test]
+    fn a_write_the_frame_is_not_told_about_changes_the_snapshot() {
+        // A replay that writes cells without reporting them must not match a paint.
+        let paint = |report: bool| {
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 1));
+            let mut frame = Frame::new(&mut buffer);
+            track_writes(&mut frame);
+            frame
+                .buffer_for_write()
+                .set_cell(Point::new(1, 0), "x", Style::new());
+            if report {
+                frame.wrote(Rect::new(1, 0, 1, 1));
+            }
+            frame_snapshot(&frame)
+        };
+        let (reported, silent) = (paint(true), paint(false));
+        assert_eq!(buffer_snapshot_of(&reported), buffer_snapshot_of(&silent));
+        assert_ne!(reported, silent);
+    }
+
+    /// The cells part of a frame snapshot.
+    fn buffer_snapshot_of(snapshot: &str) -> &str {
+        &snapshot[..snapshot.find("[frame]").unwrap()]
+    }
+
+    #[test]
+    fn paint_over_records_only_the_cells_that_change() {
+        let area = Rect::new(0, 0, 6, 3);
+        let mut buffer = Buffer::empty(area);
+        let paint = |cx: &mut PaintCx<'_, '_>, text: &str| {
+            cx.replace_ascii_run(0, 0, text.as_bytes(), Style::new());
+            cx.fill(LocalRect::new(0, 1, 6, 1), "-", Style::new());
+        };
+        paint(&mut PaintCx::new(&mut Frame::new(&mut buffer)), "abcd");
+        let mut frame = Frame::new(&mut buffer);
+        track_paint_over(&mut frame);
+        paint(&mut PaintCx::new(&mut frame), "abXd");
+        let snapshot = frame_snapshot(&frame);
+        assert!(
+            snapshot.contains("[over]\n area=0,0 6x3 changes-only=true\n marked=1\n  0 2..3\n"),
+            "{snapshot}"
+        );
+
+        // A move is recorded with its edges, and carries the marks with the cells.
+        PaintCx::new(&mut frame).move_cells(LocalRect::new(0, 0, 6, 3), -1);
+        let snapshot = tracking_snapshot(&frame);
+        assert!(
+            snapshot.contains(" marked=1\n  1 2..3\n move 0,0 6x3 rows=-1 clean-edges=true\n"),
+            "{snapshot}"
+        );
+    }
+
+    #[test]
+    fn paint_over_records_the_wide_grapheme_spill() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 1));
+        PaintCx::new(&mut Frame::new(&mut buffer)).set_cell(1, 0, "界", Style::new());
+        let mut frame = Frame::new(&mut buffer);
+        track_paint_over(&mut frame);
+        // Writing over the continuation blanks the leader beside it: spilled, not asked for.
+        PaintCx::new(&mut frame).set_cell(2, 0, "x", Style::new());
+        let snapshot = tracking_snapshot(&frame);
+        assert!(snapshot.contains("  0 1..3\n"), "{snapshot}");
     }
 
     #[test]
