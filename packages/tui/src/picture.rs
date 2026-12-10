@@ -66,6 +66,7 @@
 //! drawn. Terminal-space highlights ([`crate::paint::PaintCx::paint_selection_highlights`])
 //! keep terminal coordinates, as they do when painted.
 
+pub mod cache;
 mod record;
 
 use std::sync::Arc;
@@ -221,10 +222,34 @@ pub enum CellReplayBlocker {
     NestedPicture,
 }
 
+/// Why a paint recorded through a real frame kept no picture (crate-internal: the picture
+/// cache counts them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ThroughDecline {
+    /// The recording did not fit its budget.
+    Budget(PictureError),
+    /// Its cells path would not be exact.
+    Blocked(CellReplayBlocker),
+    /// It drew over or restyled cells that were not blank: their patch is not in the frame.
+    DrawsOverUnderlay,
+    /// It read frame state it did not produce: the cursor, selection or focus scope staged
+    /// before it, or the frame's presentation clock.
+    ReadsFrameState,
+}
+
 /// A recording of one paint; see the [module documentation](self).
 #[derive(Clone)]
 pub struct Picture(Arc<PictureInner>);
 
+impl PartialEq for Picture {
+    /// The same recording ([`Self::same`]).
+    fn eq(&self, other: &Self) -> bool {
+        self.same(other)
+    }
+}
+
+// Independent facts about a recording, each read on its own by the replay paths.
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct PictureInner {
     pub(crate) bounds: Rect,
     pub(crate) identity: Option<PictureIdentity>,
@@ -247,6 +272,9 @@ pub(crate) struct PictureInner {
     pub(crate) has_links: bool,
     /// Recorded without the operations that only write cells: replays through its cells only.
     pub(crate) cells_only: bool,
+    /// Its paint read its clip ([`crate::paint::PaintCx::area`] and kin): it is reused only
+    /// where it is drawn whole, as it was recorded (see [`crate::picture::cache`]).
+    pub(crate) reads_clip: bool,
     pub(crate) channels: FrameChannels,
     pub(crate) bytes: usize,
 }
@@ -271,6 +299,49 @@ impl Picture {
 
     pub(crate) fn inner(&self) -> &PictureInner {
         &self.0
+    }
+
+    /// Whether `other` records exactly the paint `self` does, as far as the cells path replays
+    /// it: the same bounds, coverage, write runs, metadata operations, and cells wherever it
+    /// covers them (the cells it never wrote are not part of it).
+    pub(crate) fn same_paint(&self, other: &Self) -> bool {
+        let (a, b) = (self.inner(), other.inner());
+        if self.same(other) {
+            return true;
+        }
+        if a.bounds != b.bounds
+            || a.cover_rows != b.cover_rows
+            || a.cover_runs != b.cover_runs
+            || a.noted_rows != b.noted_rows
+            || a.noted_runs != b.noted_runs
+            || a.blocker != b.blocker
+            || a.metadata_ops.len() != b.metadata_ops.len()
+            || a.text != b.text
+        {
+            return false;
+        }
+        let same_ops = a.metadata_ops.iter().zip(&b.metadata_ops).all(|(mine, theirs)| {
+            let (mine, theirs) = (&a.ops[*mine as usize], &b.ops[*theirs as usize]);
+            let my_context = &a.contexts[mine.context as usize];
+            let their_context = &b.contexts[theirs.context as usize];
+            my_context == their_context && mine.op == theirs.op
+        });
+        if !same_ops {
+            return false;
+        }
+        for row in 0..usize::from(a.bounds.height) {
+            let y = a.bounds.y + u16::try_from(row).unwrap_or(u16::MAX);
+            let runs = &a.cover_runs[a.cover_rows[row] as usize..a.cover_rows[row + 1] as usize];
+            for run in runs {
+                for x in run.start..run.end {
+                    let point = crate::geometry::Point::new(x, y);
+                    if a.raster.get(point) != b.raster.get(point) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// The local rectangle the picture covers; nothing it painted lies outside.

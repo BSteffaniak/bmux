@@ -771,6 +771,20 @@ impl<W: Write> Terminal<W> {
         self.state.presentation_clock()
     }
 
+    /// Paint frames with a picture cache keeping pictures as `config` says, or with none
+    /// (`None`, the opt-out); see [`PresentationState::set_picture_cache`]. Frames drawn with
+    /// [`Self::draw`] and the damage-driven draws use it; frames painted over the last one
+    /// ([`Self::draw_over`]) do not, since a picture cannot replay exactly there.
+    pub fn set_picture_cache(&mut self, config: Option<crate::picture::cache::PictureCacheConfig>) {
+        self.state.set_picture_cache(config);
+    }
+
+    /// The picture cache's counters, when frames are painted with one.
+    #[must_use]
+    pub fn picture_cache_stats(&self) -> Option<crate::picture::cache::PictureCacheStats> {
+        self.state.picture_cache_stats()
+    }
+
     /// Resize the terminal area and force the next draw to repaint fully.
     pub fn resize(&mut self, area: Rect) {
         if area != self.state.area() {

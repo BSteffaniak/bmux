@@ -2312,12 +2312,7 @@ fn paint_child(
     resolved: &ChildLayout,
     cx: &mut PaintCx<'_, '_>,
 ) {
-    cx.with_child_size(
-        i32::try_from(resolved.x).unwrap_or(i32::MAX),
-        i64::try_from(resolved.y).unwrap_or(i64::MAX),
-        resolved.node.size,
-        |cx| child.paint(&resolved.node, cx),
-    );
+    cx.paint_retained(child, resolved);
 }
 
 /// One child in a horizontal row.

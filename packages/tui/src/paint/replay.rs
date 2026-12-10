@@ -34,7 +34,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
     #[must_use]
     pub const fn picture_recording(&self, bounds: Rect) -> PictureRecording {
         PictureRecording::new(bounds)
-            .clock(self.clock())
+            .clock(self.frame.clock())
             .inherited_style(self.inherited_style)
     }
 

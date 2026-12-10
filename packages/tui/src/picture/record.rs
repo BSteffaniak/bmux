@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::{
     CellReplayBlocker, Picture, PictureBudget, PictureError, PictureIdentity, PictureInner,
+    ThroughDecline,
 };
 use crate::blend::CellBlend;
 use crate::buffer::Buffer;
@@ -105,7 +106,7 @@ impl Sym {
 }
 
 /// One cell of a recorded [`crate::paint::PaintCx::replace_cells`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordedCell {
     pub symbol: Sym,
     pub width: u8,
@@ -123,7 +124,7 @@ pub struct OpContext {
 }
 
 /// One recorded paint operation, with the arguments it was called with.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Op {
     SetCell {
         x: i32,
@@ -324,7 +325,7 @@ impl Op {
 }
 
 /// An operation and the index of its context.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecordedOp {
     pub context: u32,
     pub op: Op,
@@ -333,7 +334,11 @@ pub struct RecordedOp {
 /// The state of a frame recording a picture.
 #[derive(Debug)]
 pub struct Recorder {
+    /// The cells recorded, in the recording frame's coordinates.
     bounds: Rect,
+    /// Where the picture's local origin is in the recording frame: `(0, 0)` for a scratch frame,
+    /// the painting context's origin for a paint recorded through a real frame.
+    offset: (i32, i64),
     budget: PictureBudget,
     ops: Vec<RecordedOp>,
     contexts: Vec<OpContext>,
@@ -361,6 +366,7 @@ impl Recorder {
         let cells = usize::from(bounds.width) * usize::from(bounds.height);
         Self {
             bounds,
+            offset: (0, 0),
             budget,
             ops: Vec::new(),
             contexts: Vec::new(),
@@ -375,6 +381,55 @@ impl Recorder {
             overflow: None,
             keep_cell_ops: true,
         }
+    }
+
+    /// Record a paint into a real frame whose cells over `bounds` (in its coordinates) are the
+    /// picture's, with the picture's local origin at `offset` there.
+    pub fn new_through(bounds: Rect, offset: (i32, i64), budget: PictureBudget) -> Self {
+        let mut recorder = Self::new(bounds, budget);
+        recorder.offset = offset;
+        recorder
+    }
+
+    /// Where the picture's local origin is in the recording frame.
+    pub const fn offset(&self) -> (i32, i64) {
+        self.offset
+    }
+
+    /// Whether the operations that only write cells are kept (see [`Self::cells_only`]).
+    pub const fn keeps_cell_ops(&self) -> bool {
+        self.keep_cell_ops
+    }
+
+    /// The picture's local bounds.
+    fn local_bounds(&self) -> Rect {
+        let x = i64::from(self.bounds.x) - i64::from(self.offset.0);
+        let y = i64::from(self.bounds.y) - self.offset.1;
+        Rect::new(
+            u16::try_from(x).unwrap_or(0),
+            u16::try_from(y).unwrap_or(0),
+            self.bounds.width,
+            self.bounds.height,
+        )
+    }
+
+    /// Fold the cells an operation that only writes cells reported into the coverage, without
+    /// keeping the operation: what a cells-only recording does for each of them.
+    pub fn push_cells(&mut self, effect: Effect) {
+        if self.overflow.is_some() {
+            return;
+        }
+        match effect {
+            Effect::Text { columns } => self.cover(columns, effect),
+            Effect::None => {}
+            _ => {
+                for index in 0..self.pending.len() {
+                    let area = self.pending[index];
+                    self.cover(area, effect);
+                }
+            }
+        }
+        self.pending.clear();
     }
 
     /// Keep only the operations the cells path replays (metadata, occlusions and links): the
@@ -453,17 +508,7 @@ impl Recorder {
         if self.overflow.is_some() {
             return;
         }
-        match effect {
-            Effect::Text { columns } => self.cover(columns, effect),
-            Effect::None => {}
-            _ => {
-                for index in 0..self.pending.len() {
-                    let area = self.pending[index];
-                    self.cover(area, effect);
-                }
-            }
-        }
-        self.pending.clear();
+        self.push_cells(effect);
         if !self.keep_cell_ops && op.only_cells() {
             self.text.truncate(text_mark);
             return;
@@ -491,6 +536,14 @@ impl Recorder {
 
     fn cover(&mut self, area: Rect, effect: Effect) {
         let area = area.intersection(self.bounds);
+        if matches!(effect, Effect::Replace) {
+            // Whatever a cell was covered as, replacing it makes it opaque: a memory fill.
+            for y in area.y..area.bottom() {
+                let start = self.index(area.x, y);
+                self.coverage[start..start + usize::from(area.width)].fill(Coverage::Opaque as u8);
+            }
+            return;
+        }
         for y in area.y..area.bottom() {
             let start = self.index(area.x, y);
             for cell in &mut self.coverage[start..start + usize::from(area.width)] {
@@ -560,9 +613,52 @@ impl Recorder {
         channels: FrameChannels,
         identity: Option<PictureIdentity>,
     ) -> Result<Picture, PictureError> {
+        self.finish_with(raster, channels, identity, false)
+    }
+
+    /// The picture of a paint recorded through a real frame ([`Self::new_through`]): `raster`
+    /// holds the frame's cells over the bounds after the paint and `base` the cells before it,
+    /// both in local coordinates. It is kept only when its cells path is exact anywhere: no
+    /// [`CellReplayBlocker`], and every cell it drew over or restyled was blank before (so the
+    /// frame's cell there is the patch a scratch frame would hold).
+    pub fn finish_through(
+        self,
+        raster: Buffer,
+        base: &Buffer,
+        reads_clip: bool,
+    ) -> Result<Picture, ThroughDecline> {
+        if let Some(error) = self.overflow {
+            return Err(ThroughDecline::Budget(error));
+        }
+        if let Some(blocker) = self.blocker {
+            return Err(ThroughDecline::Blocked(blocker));
+        }
+        let base_cells = base.raw_cells();
+        let blank = crate::buffer::Cell::BLANK;
+        let layered = self.coverage.iter().zip(base_cells).any(|(coverage, cell)| {
+            matches!(
+                Coverage::from_u8(*coverage),
+                Coverage::Overlay | Coverage::Restyle
+            ) && *cell != blank
+        });
+        if layered {
+            return Err(ThroughDecline::DrawsOverUnderlay);
+        }
+        self.finish_with(raster, FrameChannels::default(), None, reads_clip)
+            .map_err(ThroughDecline::Budget)
+    }
+
+    fn finish_with(
+        self,
+        raster: Buffer,
+        channels: FrameChannels,
+        identity: Option<PictureIdentity>,
+        reads_clip: bool,
+    ) -> Result<Picture, PictureError> {
         if let Some(error) = self.overflow {
             return Err(error);
         }
+        let local = self.local_bounds();
         let width = usize::from(self.bounds.width);
         let rows = usize::from(self.bounds.height);
         let mut cover_rows = Vec::with_capacity(rows + 1);
@@ -570,7 +666,7 @@ impl Recorder {
         let mut noted_rows = Vec::with_capacity(rows + 1);
         let mut noted_runs = Vec::new();
         let mut has_overlay = false;
-        let column = |offset: usize| self.bounds.x + u16::try_from(offset).unwrap_or(u16::MAX);
+        let column = |offset: usize| local.x + u16::try_from(offset).unwrap_or(u16::MAX);
         for row in 0..rows {
             cover_rows.push(u32::try_from(cover_runs.len()).unwrap_or(u32::MAX));
             noted_rows.push(u32::try_from(noted_runs.len()).unwrap_or(u32::MAX));
@@ -620,7 +716,7 @@ impl Recorder {
             + raster.symbol_bytes()
             + (cover_runs.len() + noted_runs.len()) * 8;
         Ok(Picture::from_inner(PictureInner {
-            bounds: self.bounds,
+            bounds: local,
             identity,
             raster,
             cover_rows,
@@ -635,6 +731,7 @@ impl Recorder {
             has_overlay,
             has_links,
             cells_only: !self.keep_cell_ops,
+            reads_clip,
             channels,
             bytes,
         }))

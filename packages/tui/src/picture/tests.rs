@@ -15,7 +15,7 @@ use crate::paint::{LocalRect, PaintCx, SizedCell};
 use crate::pointer::{PointerIntent, PointerShape};
 use crate::selection::{SelectionCell, SelectionFragment, SelectionScope, SelectionTextRun};
 use crate::semantic::{SemanticAccessibility, SemanticAction, SemanticRegion};
-use crate::snapshot::{check_picture_replay, frame_snapshot};
+use crate::snapshot::{check_picture_replay, check_picture_replay_counts, frame_snapshot};
 use crate::style::{Color, Modifier, Style};
 use crate::text::{Line, Span};
 
@@ -350,6 +350,18 @@ fn replay_takes_the_cells_path_where_it_is_exact() {
     assert_eq!(check_picture_replay("card", Size::new(12, 4), card), 12);
     assert!(check_picture_replay("text", Size::new(9, 4), text_over_the_frame) >= 8);
     assert!(check_picture_replay("occluding", Size::new(8, 3), occluding) >= 8);
+    // Recorded through a frame over blank cells, each keeps a picture that draws wherever the
+    // cells path is exact (the harness compares every draw with the paint).
+    for (name, size, counts) in [
+        ("card", Size::new(12, 4), check_picture_replay_counts("card", Size::new(12, 4), card)),
+        (
+            "text",
+            Size::new(9, 4),
+            check_picture_replay_counts("text", Size::new(9, 4), text_over_the_frame),
+        ),
+    ] {
+        assert!(counts.through >= 8, "{name} {size:?}: {counts:?}");
+    }
 }
 
 #[test]

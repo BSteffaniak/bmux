@@ -827,6 +827,55 @@ impl<E: std::error::Error + 'static> std::error::Error for PresentationError<E> 
 #[derive(Debug, Default)]
 struct SpareBuffer(std::sync::Mutex<Option<Spare>>);
 
+/// The picture cache prepared frames are painted with ([`crate::picture::cache`]), or none.
+/// Lent to each prepared frame and taken back after its paint; clones start empty with the same
+/// configuration: the cache is derived, not state.
+#[derive(Debug)]
+struct PictureCacheSlot {
+    config: Option<crate::picture::cache::PictureCacheConfig>,
+    cache: std::sync::Mutex<Option<Box<crate::picture::cache::PictureCache>>>,
+}
+
+impl PictureCacheSlot {
+    fn new(config: Option<crate::picture::cache::PictureCacheConfig>) -> Self {
+        Self {
+            config,
+            cache: std::sync::Mutex::new(
+                config.map(|config| Box::new(crate::picture::cache::PictureCache::with_config(config))),
+            ),
+        }
+    }
+
+    fn take(&self) -> Option<Box<crate::picture::cache::PictureCache>> {
+        self.config?;
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    fn put(&self, cache: Box<crate::picture::cache::PictureCache>) {
+        *self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cache);
+    }
+
+    fn stats(&self) -> Option<crate::picture::cache::PictureCacheStats> {
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|cache| cache.stats())
+    }
+}
+
+impl Clone for PictureCacheSlot {
+    fn clone(&self) -> Self {
+        Self::new(self.config)
+    }
+}
+
 /// What a prepared frame's cells start as before painting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Start {
@@ -924,6 +973,7 @@ pub struct PresentationState {
     projected_metadata: Option<ProjectedMetadata>,
     metadata_availability: Vec<SurfaceMetadataAvailability>,
     clock: Option<crate::clock::PresentationClock>,
+    picture_cache: PictureCacheSlot,
 }
 
 impl PresentationState {
@@ -976,7 +1026,27 @@ impl PresentationState {
             projected_metadata: None,
             metadata_availability: Vec::new(),
             clock: None,
+            picture_cache: PictureCacheSlot::new(Some(
+                crate::picture::cache::PictureCacheConfig::DEFAULT,
+            )),
         }
+    }
+
+    /// Paint prepared frames with a picture cache keeping pictures as `config` says, or with
+    /// none (`None`). A fresh state has one with the
+    /// [default configuration](crate::picture::cache::PictureCacheConfig::DEFAULT): components
+    /// painted through
+    /// [`PaintCx::paint_retained`](crate::paint::PaintCx::paint_retained) are drawn from their
+    /// pictures while their identity, revisions, layout, size and inherited style are unchanged
+    /// (see [`crate::picture::cache`]). Replacing the configuration drops every picture.
+    pub fn set_picture_cache(&mut self, config: Option<crate::picture::cache::PictureCacheConfig>) {
+        self.picture_cache = PictureCacheSlot::new(config);
+    }
+
+    /// The picture cache's counters, when frames are painted with one.
+    #[must_use]
+    pub fn picture_cache_stats(&self) -> Option<crate::picture::cache::PictureCacheStats> {
+        self.picture_cache.stats()
     }
 
     /// Set the presentation clock given to the next prepared frames.
@@ -1426,6 +1496,9 @@ impl PresentationState {
         ) = {
             let mut frame = Frame::new(&mut buffer);
             frame.set_clock(self.clock);
+            if let Some(cache) = self.picture_cache.take() {
+                frame.lend_picture_cache(cache);
+            }
             if in_place.is_some() {
                 frame.track_writes();
                 for region in &requested_regions {
@@ -1438,6 +1511,9 @@ impl PresentationState {
                 frame.paint_over_committed();
             }
             PresentationPhase::Paint.measure(|| render(&mut PaintCx::new(&mut frame)), |()| true);
+            if let Some(cache) = frame.take_picture_cache() {
+                self.picture_cache.put(cache);
+            }
             written = frame.take_written();
             painted = frame
                 .take_painted()

@@ -95,7 +95,22 @@ pub struct Frame<'buffer> {
     /// Read directly by [`crate::paint`]'s recording check, so a frame that records nothing
     /// costs each paint call one field test and no call.
     pub(crate) recorder: Option<Box<crate::picture::Recorder>>,
+    /// Which frame state painting read ([`READ_CLOCK`], [`READ_CLIP`], [`READ_STATE`]) since
+    /// [`Self::take_reads`]: a picture of a paint that read state it did not produce is reused
+    /// only where that state is the same (see [`crate::picture::cache`]).
+    reads: std::cell::Cell<u8>,
+    /// The picture cache lent to this frame by its driver.
+    pub(crate) picture_cache: Option<Box<crate::picture::cache::PictureCache>>,
 }
+
+/// A paint read the presentation clock ([`crate::paint::PaintCx::clock`],
+/// [`crate::paint::PaintCx::layout_cx`]).
+pub(crate) const READ_CLOCK: u8 = 1;
+/// A paint read its clip ([`crate::paint::PaintCx::area`], [`crate::paint::PaintCx::clip`],
+/// [`crate::paint::PaintCx::project_raster_rect`]).
+pub(crate) const READ_CLIP: u8 = 2;
+/// A paint read metadata other paints staged (the cursor, selection or focus scope).
+pub(crate) const READ_STATE: u8 = 4;
 
 /// Every metadata channel a frame staged, taken out of it (for a recorded picture).
 #[derive(Debug, Clone, Default)]
@@ -426,7 +441,37 @@ impl<'buffer> Frame<'buffer> {
             over_committed: false,
             changed_columns: crate::buffer::ChangedColumns::new(),
             recorder: None,
+            reads: std::cell::Cell::new(0),
+            picture_cache: None,
         }
+    }
+
+    /// Note that painting read frame state (`flag`: [`READ_CLOCK`], [`READ_CLIP`] or
+    /// [`READ_STATE`]).
+    pub(crate) fn note_read(&self, flag: u8) {
+        self.reads.set(self.reads.get() | flag);
+    }
+
+    /// The frame state read since the last call, cleared.
+    pub(crate) const fn take_reads(&self) -> u8 {
+        self.reads.replace(0)
+    }
+
+    /// Lend `cache` to this frame: components painted through
+    /// [`crate::paint::PaintCx::paint_retained`] reuse and refresh its pictures. Take it back
+    /// with [`Self::take_picture_cache`] once the frame is painted.
+    /// One lending is one frame of the cache: it ages its entries when taken back.
+    pub fn lend_picture_cache(&mut self, mut cache: Box<crate::picture::cache::PictureCache>) {
+        cache.begin_frame();
+        self.picture_cache = Some(cache);
+    }
+
+    /// Take back the picture cache lent with [`Self::lend_picture_cache`], ending its frame:
+    /// idle entries are dropped and pictures over its memory bound evicted.
+    pub fn take_picture_cache(&mut self) -> Option<Box<crate::picture::cache::PictureCache>> {
+        let mut cache = self.picture_cache.take()?;
+        cache.end_frame();
+        Some(cache)
     }
 
     /// Record everything painting this frame produces into a picture.

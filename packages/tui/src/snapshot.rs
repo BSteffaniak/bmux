@@ -140,8 +140,36 @@ pub fn check_snapshot(path: &Path, actual: &str) {
 pub fn check_picture_replay(
     name: &str,
     size: crate::geometry::Size,
-    mut paint: impl FnMut(&mut crate::paint::PaintCx<'_, '_>),
+    paint: impl FnMut(&mut crate::paint::PaintCx<'_, '_>),
 ) -> usize {
+    check_picture_replay_counts(name, size, paint).cells
+}
+
+/// How many draws of [`check_picture_replay_counts`] took the cells path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayCounts {
+    /// Draws of the scratch recording through the cells path.
+    pub cells: usize,
+    /// Draws of pictures recorded through a real frame (the picture cache's recordings), all
+    /// through the cells path.
+    pub through: usize,
+}
+
+/// [`check_picture_replay`], also checking pictures recorded while painting into a real frame.
+///
+/// The picture cache records that way ([`crate::picture::cache`]): over each background and with each kind of
+/// tracking, the frame must be exactly the plain paint's; a picture recorded over blank cells
+/// must be the one a scratch frame records (cells only) whenever that one replays through its
+/// cells; and each picture kept is drawn through the cells path at every placement, over every
+/// background, with both kinds of tracking, and compared with the paint wherever it draws.
+///
+/// # Panics
+/// As [`check_picture_replay`].
+pub fn check_picture_replay_counts(
+    name: &str,
+    size: crate::geometry::Size,
+    mut paint: impl FnMut(&mut crate::paint::PaintCx<'_, '_>),
+) -> ReplayCounts {
     use crate::paint::LocalRect;
     use crate::picture::{PictureRecording, PictureReplay, ReplayPath};
 
@@ -207,7 +235,132 @@ pub fn check_picture_replay(
             }
         }
     }
-    cells
+    let through = check_through_replay(name, size, area, &placements, &picture, &mut paint);
+    ReplayCounts { cells, through }
+}
+
+/// The paint-through half of [`check_picture_replay`]: record `paint` while it paints into a
+/// real frame (over each background, with each kind of tracking), check that the frame is
+/// exactly the plain paint's, that a picture recorded over blank cells is the one a scratch
+/// frame records whenever that one replays through its cells, and draw each picture kept at
+/// every placement through the cells path, comparing with the paint wherever it draws.
+fn check_through_replay(
+    name: &str,
+    size: crate::geometry::Size,
+    area: Rect,
+    placements: &[((i32, i64), Rect)],
+    scratch: &crate::picture::Picture,
+    paint: &mut ScenePaint<'_>,
+) -> usize {
+    use crate::paint::LocalRect;
+    use crate::picture::{PictureBudget, PictureRecording};
+
+    let bounds = Rect::new(0, 0, size.width, size.height);
+    let cells_only = PictureRecording::new(bounds)
+        .cells_only()
+        .record(&mut *paint)
+        .unwrap_or_else(|error| panic!("{name}: cells-only recording failed: {error}"));
+    let mut drawn = 0;
+    for background in [Background::Blank, Background::Busy, Background::Wide] {
+        for over in [false, true] {
+            let scene = ReplayScene {
+                area,
+                background,
+                over,
+                offset: (3, 2),
+                enclosing: LocalRect::terminal(area),
+                bounds,
+            };
+            let plain = scene.frame(paint, &mut |cx, paint| {
+                cx.with_child(3, 2, LocalRect::terminal(bounds), paint);
+            });
+            let mut outcome = None;
+            let through = scene.frame(paint, &mut |cx, paint| {
+                outcome = Some(cx.paint_through(3, 2, bounds, PictureBudget::DEFAULT, paint));
+            });
+            assert!(
+                plain == through,
+                "{name}: painting while recording differs from painting over {background:?} \
+                 (paint-over={over})\n{}--- painted\n{plain}\n--- recorded\n{through}",
+                first_difference(&plain, &through),
+            );
+            let Some(Ok(result)) = outcome else {
+                assert!(over, "{name}: a whole child in a plain frame records");
+                continue;
+            };
+            let picture = match result {
+                Ok(picture) => picture,
+                Err(decline) => {
+                    assert!(
+                        background != Background::Blank
+                            || scratch.cell_replay_blocker().is_some()
+                            || decline == crate::picture::ThroughDecline::ReadsFrameState,
+                        "{name}: recording over blank cells kept no picture ({decline:?}) \
+                         where a scratch recording replays through its cells"
+                    );
+                    continue;
+                }
+            };
+            assert!(
+                picture.same_paint(&cells_only),
+                "{name}: the picture recorded through the frame over {background:?} differs from \
+                 the scratch recording"
+            );
+            drawn += draw_through(name, area, placements, &picture, paint);
+        }
+    }
+    drawn
+}
+
+/// Draw `picture` (recorded through a frame) through the cells path at every placement, over
+/// every background, with both kinds of tracking, comparing with the paint wherever it draws.
+fn draw_through(
+    name: &str,
+    area: Rect,
+    placements: &[((i32, i64), Rect)],
+    picture: &crate::picture::Picture,
+    paint: &mut ScenePaint<'_>,
+) -> usize {
+    use crate::paint::LocalRect;
+
+    let mut drawn = 0;
+    for background in [Background::Blank, Background::Busy, Background::Wide] {
+        for &((x, y), clip) in placements {
+            for over in [false, true] {
+                let scene = ReplayScene {
+                    area,
+                    background,
+                    over,
+                    offset: (x, y),
+                    enclosing: LocalRect::terminal(clip),
+                    bounds: picture.bounds(),
+                };
+                let mut path = None;
+                let replayed = scene.frame(paint, &mut |cx, paint| {
+                    path = cx.draw_picture_cells(picture, x, y);
+                    if path.is_none() {
+                        cx.with_child(x, y, LocalRect::terminal(picture.bounds()), paint);
+                    }
+                });
+                if path.is_none() {
+                    continue;
+                }
+                drawn += 1;
+                let painted = scene.frame(paint, &mut |cx, paint| {
+                    cx.with_child(x, y, LocalRect::terminal(picture.bounds()), paint);
+                });
+                assert!(
+                    painted == replayed,
+                    "{name}: a picture recorded through a frame replays ({path:?}) differently \
+                     from the paint at offset {x},{y} clip {} over {background:?} \
+                     (paint-over={over})\n{}--- painted\n{painted}\n--- replayed\n{replayed}",
+                    rect(clip),
+                    first_difference(&painted, &replayed),
+                );
+            }
+        }
+    }
+    drawn
 }
 
 /// One frame of [`check_picture_replay`].
