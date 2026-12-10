@@ -8,14 +8,16 @@ change any invariant yet.
 ## Status
 
 - **Decision:** approved by the maintainer (Braden Steffaniak), 2026-12-09.
-- **Invariant text:** unchanged until phase F4. `INVARIANTS.md`,
-  `docs/tui-framework.md` and the architecture checks keep their current wording
-  until pictures (F3) exist and the picture cache (F4) lands with the updates
-  listed under [What F4 must change](#what-f4-must-change).
+- **Invariant text:** changed with F4, as listed under
+  [What F4 must change](#what-f4-must-change): `INVARIANTS.md` carries the
+  picture invariant, `docs/tui-framework.md` the picture-cache rules, and
+  `scripts/check-tui-paint-caches.sh` the architecture check.
 - **Plan progress:** F0 is complete (frame snapshots and baselines; see
   [F0 deliverables](#f0-deliverables)). F1 is complete (compact cells; see
   [F1: compact cells](#f1-compact-cells)). F3 is complete (pictures; see
-  [F3: pictures](#f3-pictures)). F2 and F4 to F8 are not started.
+  [F3: pictures](#f3-pictures)). F4 is complete (the picture cache, on by
+  default; see [F4: picture cache](#f4-picture-cache)). F2 and F5 to F8 are not
+  started.
 
 ## Vocabulary
 
@@ -586,3 +588,163 @@ into a reset frame with written-span tracking):
 The first paint costs about 1.7–1.9x a painted one and every later paint about 1/27 (plain) to
 1/43 (rich) of one, so a surface painted twice is ahead. Plugin component viewports no longer
 record (see above), so their paint cost is unchanged from before F3.
+
+## F4: picture cache
+
+The framework keeps pictures of component paints across frames and draws them instead of
+painting while nothing the paint depends on changed. It is on by default for every frame a
+`PresentationState` (so a `Terminal`, so the runtime's terminal presenter) prepares; no committed
+frame snapshot changed.
+
+### Recording through the frame
+
+`PaintCx::paint_through` (crate-internal) paints a subtree into the real frame with a cells-only
+recorder attached, then copies the cells it covered out of the frame (one memory copy per row,
+sharing the frame's tables) and keeps only its metadata operations: operations that only write
+cells are not even built. The recorder works in frame coordinates with the picture's local origin
+as an offset, so the operations it keeps carry contexts relative to the picture, as a scratch
+recording's do. The frame ends up exactly as a plain paint leaves it, write tracking included.
+
+A picture recorded this way is kept only when its cells path is exact anywhere:
+
+- no replay blocker (wide graphemes, blends of unpainted cells, moves and copies, terminal-space
+  highlights);
+- every cell it drew over or restyled was blank before it painted, so the frame's cell there is
+  the patch a scratch frame would hold (a copy of the cells before the paint is taken for that
+  check); a component writing text over a parent's fill keeps no picture of its own, and is
+  cached as part of its parent;
+- its paint read no metadata other paints staged (`cursor`, `logical_cursor`, `selection`,
+  `focus_scope`) and no presentation clock the frame has (`clock`, `layout_cx`). These accessors
+  now note the read on the frame (and are no longer `const`); a paint that read its clip (`area`,
+  `clip`, `project_raster_rect`) is kept but reused only where it is wholly visible, as recorded.
+
+Inside such a recording a child may be drawn from its own picture: its cells and coverage become
+the recording's, and its metadata operations, link registrations and occlusions are recorded as
+the parent's own as they replay, so the parent holds no nested picture and stays replayable
+through its cells.
+
+`snapshot::check_picture_replay` now also records every scene through a real frame (over each
+background, with each kind of tracking): the frame must equal the plain paint, the picture must
+equal the scratch cells-only recording (`Picture::same_paint`), and every draw of it through the
+cells path, at every placement, background and tracking mode, must snapshot exactly as the paint
+(`check_picture_replay_counts` reports the draws). All 49 suite scenes that replay through cells
+keep a picture recorded this way; the 13 that write wide graphemes keep none, as their scratch
+recordings replay through operations.
+
+### Cache
+
+`bmux_tui::picture::cache::PictureCache`, lent to a frame with `Frame::lend_picture_cache` and
+taken back after its paint (one lending is one frame of the cache). `PaintCx::paint_retained`
+consults it; composition containers paint every child through it and `PaintCx::paint_component`
+paints through it.
+
+- **Key.** An entry is found by `LayoutId` and matches only when the component's
+  `ComponentRevision` (layout and paint), a fingerprint of the resolved `LayoutNode` (identity,
+  size, metadata, child placements, recursively; a fixed-key multiply-rotate hash computed only
+  once the rest of the key repeats), the size and the inherited style all equal the recording's.
+  The revision must be *declared*: `ComponentRevision` gained a private `declared` flag, set by
+  `new`, unset in `Default` (what `Component::revision` returns unless overridden), and kept by
+  `combine` only when both sides are, so components that never reported revisions, and containers
+  holding one, are always painted. `ComponentRevision::paint` is now used.
+- **Warm-up and confirmation.** A key is recorded on its second consecutive frame, and the
+  recording must be reproduced exactly by one more recording before it is drawn (from the fourth
+  frame). A difference for an unchanged key proves the revisions incomplete: the identity is never
+  cached again while its entry lives (`revision_mismatches`). With `verify` (the default in debug
+  builds) every reuse is such a confirmation and nothing is drawn from the cache, so debug runs
+  and tests report dishonest revisions instead of showing stale frames. Content that changes every
+  frame never records and never fingerprints its layout.
+- **Drawing.** Only through the exact cells path (`draw_picture_cells`); where it would not be
+  exact (a frame painting over its committed cells, wide graphemes under drawn-over cells, link
+  keys the frame gives differently) the component paints and the decline is counted. Inside
+  another component's recording a child may only be drawn (flattened), never recorded.
+- **Memory.** Pictures are bounded by `max_bytes` (32 MiB) of their charged bytes; recordings by
+  their own budget (256 Ki cells, 64 Ki operations, 16 MiB). When a frame ends, entries unpainted
+  for 120 frames are dropped, then pictures are evicted least recently painted first, ties in
+  `LayoutId` order, until the rest fit.
+- **Counters.** `PictureCacheStats`: hits, misses, recorded, declined, replay declines, confirmed,
+  revision mismatches, evicted, entries and bytes, from `PresentationState::picture_cache_stats`
+  and `Terminal::picture_cache_stats`.
+- **Opt-out.** `PresentationState::set_picture_cache(None)` / `Terminal::set_picture_cache(None)`
+  (or another `PictureCacheConfig`); a terminal presenter reaches it through `terminal_mut()`.
+  `Terminal::draw_over` frames, which paint over the committed cells, are not lent the cache.
+- **Ownership.** `PresentationState` keeps the cache behind a mutex slot (preparation takes
+  `&self`); clones start with an empty cache of the same configuration: it is derived data.
+
+### Invariant and checks
+
+`INVARIANTS.md` has the invariant proposed above verbatim. `docs/tui-framework.md` replaces the
+rendered-row cache prohibition with the picture-cache rules and the remaining prohibitions, and
+documents the key, verification, eviction and counters in the performance contract.
+`packages/tui-components/README.md` keeps wrapped-row caches unsupported and points to pictures.
+`scripts/check-tui-paint-caches.sh` (run in CI with `bmux_tui`) rejects rendered-row, wrapped-row
+and line caches in the TUI layers and any use of `PictureCache`, `lend_picture_cache` or
+`take_picture_cache` outside `bmux_tui`.
+
+### API changes
+
+- Added: `bmux_tui::picture::cache` (`PictureCache`, `PictureCacheConfig`, `PictureCacheStats`),
+  `PaintCx::paint_retained`, `Frame::{lend_picture_cache, take_picture_cache}`,
+  `PresentationState::{set_picture_cache, picture_cache_stats}`,
+  `Terminal::{set_picture_cache, picture_cache_stats}`, `ComponentRevision::is_declared`,
+  `snapshot::{check_picture_replay_counts, ReplayCounts}`.
+- Changed: `ComponentRevision` has a private field (construct it with `new`); `PaintCx::{clock,
+  layout_cx, clip, cursor, selection, focus_scope}` are no longer `const` (they note the read);
+  `PaintCx::paint_component` and composition children paint through `paint_retained`.
+
+### Measurements
+
+Apple M5 Pro shared with parallel builds; times are medians of nine batches and vary run to run
+by 10–20% on this machine, so compare within a run. Instruction and allocation counts (the
+components bench) repeat.
+
+**Recording through the frame** (`cell_bench`, 420x90 unless noted; best of three runs):
+
+| Paint | Plain paint | Recorded through the frame | Overhead |
+| --- | ---: | ---: | ---: |
+| `replace_cells` rows, plain styles | 242 µs | 289 µs | +19% |
+| `replace_cells` rows, rich styles (tables) | 538–637 µs | 617–736 µs | +3% to +37% (noisy) |
+| 300 cards of 20x6 (a fill, 40 border cells, text, a hit each) | 400 µs | 743 µs | +85% |
+| Scratch recording of the rows, cells only (for comparison) | | 276–283 µs | |
+
+The target of at most ~5% over a plain paint is **not met**. Rows of many cells cost about a
+fifth more (two region copies, coverage and write marks, run extraction); small items cost
+nearly double, about 0.45 µs of fixed cost per recording (a dozen allocations) and some 14 ns per
+cell write recorded. What makes the cache cheap anyway is that a key is recorded only twice (its
+recording and its confirmation) and content that changes every frame is never recorded; with
+verification on (debug builds) every reuse records.
+
+**The cache** (`cell_bench::picture_cache_bench`: 300 card components through
+`paint_component`, a frame lent the cache with verification off, against no cache; paint only):
+
+| Scenario | No cache | Cached | Change |
+| --- | ---: | ---: | ---: |
+| One card of 300 changes each frame | 428 µs | 93 µs | 4.6x faster |
+| All 300 change each frame | 427 µs | 442 µs | +3.5% (+0.6% to +13% under load) |
+| The plane pans (cards move, some cut by the edges) | 520 µs | 138 µs | 3.8x faster |
+
+**Whole frames through `Terminal::draw`** (`components` bench in `scripts/perf-render.py`,
+200x60: building the components, layout, paint and encoding), instructions and allocations per
+frame:
+
+| Scenario | No cache | Cached | Change |
+| --- | ---: | ---: | ---: |
+| `components/static-ticker` | 9,471,868 instr, 9,881 allocs | 8,512,899 instr, 8,605 allocs | −10.1% instr, −12.9% allocs |
+| `components/all-change` | 11,337,122 instr, 9,882 allocs | 11,474,077 instr, 9,882 allocs | +1.2% instr |
+| `components/plane-pan` | 7,583,508 instr, 733 allocs | 5,633,013 instr, 579 allocs | −25.7% instr, −21% allocs |
+
+Paint is only part of these frames: the application builds 59 text blocks and lays them out
+every frame, and a panning plane encodes most of the screen again, which the cache does not
+change. The cached and uncached frames write the same bytes (tested).
+
+Units of work (coverage counts, exact on any machine) per frame for the same scenarios:
+static ticker 677,485 to 574,297 (−15.2%), all changing 1,128,241 to 1,131,701 (+0.31%), plane
+panning 1,341,816 to 1,059,749 (−21.0%). Both reports are committed as the components baselines
+(`docs/perf-baselines/render/components-macos.json`, `work-components-macos.json`), so the gate
+now also holds the cached scenarios to these numbers.
+
+The existing render gate (`scripts/perf-render.py check --work`) passes against master's
+baselines: allocations, bytes and instructions for the pipeline, pane reader and surfaces, and
+units of work (full repaint 5,800,779.57 units a frame, as at F3; idle root surfaces 32,383.58,
+against 32,378 at F1). Those paths prepare frames through `PresentationState` and now lend it the
+cache each frame, which costs no counted work beyond noise; they paint no `paint_retained`
+components, so their output is unchanged.
