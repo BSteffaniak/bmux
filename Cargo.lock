@@ -7166,6 +7166,7 @@ dependencies = [
  "bmux_tui_runtime",
  "bmux_unicode_segmentation",
  "chrono",
+ "libm",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",

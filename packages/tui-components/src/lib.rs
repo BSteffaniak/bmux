@@ -76,6 +76,8 @@ pub mod panel_group;
 pub mod panel_window;
 #[cfg(feature = "picker-frame")]
 pub mod picker_frame;
+#[cfg(feature = "plane")]
+pub mod plane;
 #[cfg(feature = "progress-bar")]
 pub mod progress_bar;
 #[cfg(feature = "radio-group")]

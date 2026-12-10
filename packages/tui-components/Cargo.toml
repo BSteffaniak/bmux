@@ -34,6 +34,7 @@ bmux_text_edit = { workspace = true, features = [
 bmux_tui = { workspace = true }
 bmux_unicode_segmentation = { workspace = true, optional = true }
 chrono = { workspace = true, features = ["serde"], optional = true }
+libm = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 
@@ -100,6 +101,7 @@ pane = ["scroll-view"]
 panel-group = []
 panel-window = ["pane", "panel-group", "dep:bmux_unicode_segmentation"]
 picker-frame = []
+plane = ["dep:libm"]
 progress-bar = []
 radio-group = ["keyboard-input"]
 resident-window = []
@@ -161,6 +163,7 @@ all = [
     "panel-group",
     "panel-window",
     "picker-frame",
+    "plane",
     "progress-bar",
     "radio-group",
     "resident-window",
@@ -194,6 +197,7 @@ data-display = [
     "compact",
     "empty-state",
     "labeled-details",
+    "plane",
     "progress-bar",
     "sparkline",
     "spinner",

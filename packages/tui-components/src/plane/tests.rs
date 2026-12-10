@@ -1,0 +1,450 @@
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+use bmux_tui::geometry::Rect;
+
+use super::*;
+
+fn view() -> PlaneState {
+    let mut state = PlaneState::default();
+    state.set_viewport(Rect::new(0, 0, 100, 40));
+    state
+}
+
+/// A deterministic xorshift generator.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// Uniform in `[0, 1)`.
+    #[allow(clippy::cast_precision_loss)] // 53-bit mantissa by construction
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        (hi - lo).mul_add(self.unit(), lo)
+    }
+}
+
+// Ported from bdag's `graph_view` tests.
+
+#[test]
+fn screen_world_round_trip() {
+    let mut v = view();
+    v.set_camera(PlaneCamera::new(10.0, 5.0, 0.5));
+    let (sx, sy) = v.to_screen(30.0, 9.0);
+    let (wx, wy) = v.to_world(sx, sy);
+    assert!((wx - 30.0).abs() < 1e-9 && (wy - 9.0).abs() < 1e-9);
+    assert!((sx - 60.0).abs() < 1e-9 && (sy - 22.0).abs() < 1e-9);
+}
+
+#[test]
+fn anchored_zoom_keeps_the_point_under_the_pointer() {
+    let mut v = view();
+    let at = (80.0, 10.0);
+    let before = v.to_world(at.0, at.1);
+    v.zoom_by(2.0, Some(at));
+    let mut now = Instant::now();
+    while v.step(now) {
+        now += Duration::from_millis(16);
+        // Mid-animation, the anchor holds.
+        let mid = v.to_world(at.0, at.1);
+        assert!((mid.0 - before.0).abs() < 1e-6 && (mid.1 - before.1).abs() < 1e-6);
+    }
+    assert!((v.camera().zoom - 2.0).abs() < 1e-9);
+    let after = v.to_world(at.0, at.1);
+    assert!((after.0 - before.0).abs() < 1e-6);
+}
+
+#[test]
+fn zoom_is_continuous_and_clamped() {
+    let mut v = view();
+    for _ in 0..200 {
+        v.zoom_by(1.07, None);
+    }
+    assert!((v.target().zoom - ZoomLimits::DEFAULT.max).abs() < 1e-9);
+    for _ in 0..400 {
+        v.zoom_by(1.0 / 1.07, None);
+    }
+    assert!((v.target().zoom - ZoomLimits::DEFAULT.min).abs() < 1e-9);
+    let target = v.target();
+    v.set_target(PlaneCamera {
+        zoom: 0.5,
+        ..target
+    });
+    v.zoom_by(1.01, None);
+    assert!((v.target().zoom - 0.505).abs() < 1e-9);
+}
+
+#[test]
+fn animation_converges() {
+    let mut v = view();
+    v.pan_by(50.0, -20.0);
+    let mut now = Instant::now();
+    let mut frames = 0;
+    while v.step(now) {
+        now += Duration::from_millis(16);
+        frames += 1;
+        assert!(frames < 200);
+    }
+    assert_eq!(v.camera(), v.target());
+    assert!(frames > 5, "it should glide, not jump");
+}
+
+// Beyond bdag's tests.
+
+#[test]
+fn advance_reports_the_next_frame_until_the_camera_arrives() {
+    let mut v = view();
+    let start = Instant::now();
+    let frame = Duration::from_millis(16);
+    assert_eq!(v.next_frame(start, frame), None, "at rest, no frame is due");
+    assert_eq!(v.advance(start, frame), None);
+    v.pan_by(30.0, 0.0);
+    assert_eq!(v.next_frame(start, frame), Some(start + frame));
+    let mut now = start;
+    let mut frames = 0;
+    while let Some(next) = v.advance(now, frame) {
+        assert_eq!(next, now + frame);
+        now = next;
+        frames += 1;
+        assert!(frames < 200);
+    }
+    assert!(!v.is_animating());
+    // A clock-driven advance reads the frame's instant.
+    v.pan_by(-30.0, 0.0);
+    let clock = bmux_tui::clock::PresentationClock::new(now);
+    assert_eq!(v.advance_to(clock, frame), Some(now + frame));
+}
+
+#[test]
+fn late_frames_move_no_further_than_the_longest_step() {
+    let mut a = view();
+    let mut b = view();
+    a.pan_by(80.0, 0.0);
+    b.pan_by(80.0, 0.0);
+    let start = Instant::now();
+    a.step(start);
+    b.step(start);
+    a.step(start + Duration::from_millis(100));
+    b.step(start + Duration::from_secs(5));
+    assert_eq!(a.camera(), b.camera());
+}
+
+#[test]
+fn state_round_trips_through_serde_without_transient_fields() {
+    let mut v = view();
+    v.zoom_by(1.6, Some((10.0, 10.0)));
+    let json = serde_json::to_string(&v).expect("serialize");
+    let mut back: PlaneState = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(
+        back.viewport(),
+        Rect::default(),
+        "the viewport is layout write-back"
+    );
+    back.set_viewport(v.viewport());
+    // JSON numbers may round the last bit; the state is otherwise complete.
+    let close = |a: PlaneCamera, b: PlaneCamera| {
+        (a.x - b.x).abs() < 1e-12 && (a.y - b.y).abs() < 1e-12 && (a.zoom - b.zoom).abs() < 1e-12
+    };
+    let now = Instant::now();
+    let mut resumed = v.clone();
+    resumed.step(now);
+    back.step(now);
+    assert!(
+        close(back.camera(), resumed.camera()),
+        "the anchor survives"
+    );
+    assert!(close(back.target(), resumed.target()));
+}
+
+#[test]
+fn frame_fits_bounds_and_caps_small_content() {
+    let mut v = view();
+    v.frame(WorldBounds::new(0.0, 0.0, 960.0, 38.0));
+    assert!((v.target().zoom - 0.1).abs() < 1e-12);
+    assert_eq!((v.target().x, v.target().y), (480.0, 19.0));
+    v.frame(WorldBounds::new(0.0, 0.0, 2.0, 2.0));
+    assert!(
+        (v.target().zoom - 1.25).abs() < 1e-12,
+        "small content is not blown up"
+    );
+}
+
+#[test]
+fn reveal_pans_just_enough() {
+    let mut v = view();
+    v.reveal(&WorldRect::new(10.0, 0.0, 30.0, 4.0));
+    assert_eq!(v.target(), PlaneCamera::default(), "already in view");
+    v.reveal(&WorldRect::new(60.0, 0.0, 30.0, 4.0));
+    // Right edge 90 plus a margin of 6 must reach the viewport's right edge at 50.
+    assert!((v.target().x - 46.0).abs() < 1e-12);
+    v.reveal(&WorldRect::new(-100.0, -40.0, 30.0, 4.0));
+    assert!((v.target().x - (-100.0 - 6.0 + 50.0)).abs() < 1e-12);
+    assert!((v.target().y - (-40.0 - 2.0 + 20.0)).abs() < 1e-12);
+}
+
+fn grid_index(columns: u64, rows: u64) -> PlaneIndex {
+    let mut items = Vec::new();
+    for row in 0..rows {
+        for column in 0..columns {
+            #[allow(clippy::cast_precision_loss)] // small test grids
+            let rect = WorldRect::new(column as f64 * 44.0, row as f64 * 6.0, 30.0, 4.0);
+            items.push((ItemId(row * columns + column), rect));
+        }
+    }
+    PlaneIndex::from_items(items)
+}
+
+#[test]
+fn neighbor_prefers_the_heading_and_linked_items() {
+    let index = grid_index(3, 3);
+    let v = view();
+    let none = BTreeSet::new();
+    assert_eq!(
+        v.neighbor(&index, ItemId(4), Heading::Right, &none),
+        Some(ItemId(5))
+    );
+    assert_eq!(
+        v.neighbor(&index, ItemId(4), Heading::Left, &none),
+        Some(ItemId(3))
+    );
+    assert_eq!(
+        v.neighbor(&index, ItemId(4), Heading::Up, &none),
+        Some(ItemId(1))
+    );
+    assert_eq!(
+        v.neighbor(&index, ItemId(4), Heading::Down, &none),
+        Some(ItemId(7))
+    );
+    assert_eq!(v.neighbor(&index, ItemId(5), Heading::Right, &none), None);
+    let linked = BTreeSet::from([ItemId(8)]);
+    assert_eq!(
+        v.neighbor(&index, ItemId(4), Heading::Right, &linked),
+        Some(ItemId(8))
+    );
+    assert_eq!(v.neighbor(&index, ItemId(99), Heading::Right, &none), None);
+}
+
+#[test]
+fn hit_test_gives_small_items_a_cell() {
+    let index = PlaneIndex::from_items([
+        (ItemId(1), WorldRect::new(0.0, 0.0, 30.0, 4.0)),
+        (ItemId(2), WorldRect::new(20.0, 0.0, 30.0, 4.0)),
+    ]);
+    let mut v = view();
+    v.set_camera(PlaneCamera::new(25.0, 2.0, 1.0));
+    // Overlap: the later item is on top.
+    assert_eq!(v.item_at(&index, 50, 20), Some(ItemId(2)));
+    assert_eq!(v.item_at(&index, 30, 20), Some(ItemId(1)));
+    assert_eq!(v.item_at(&index, 50, 30), None);
+    // Far out, an item a tenth of a row tall still takes the cell it is drawn in.
+    v.set_camera(PlaneCamera::new(25.0, 2.0, 0.02));
+    assert_eq!(v.item_at(&index, 50, 20), Some(ItemId(2)));
+}
+
+#[test]
+fn detail_levels_follow_on_screen_size() {
+    let d = DetailThresholds::DEFAULT;
+    assert_eq!(d.level(30.0, 4.0, 1.0), DetailLevel::Live);
+    assert_eq!(d.level(30.0, 4.0, 0.75), DetailLevel::Reflowed);
+    assert_eq!(d.level(30.0, 4.0, 2.0), DetailLevel::Reflowed);
+    assert_eq!(d.level(30.0, 4.0, 0.5), DetailLevel::Label);
+    assert_eq!(d.level(30.0, 4.0, 0.2), DetailLevel::Label);
+    assert_eq!(d.level(30.0, 4.0, 0.19), DetailLevel::Point);
+    let thumbs = DetailThresholds {
+        thumbnail: Some(ScreenSize::new(6.0, 2.0)),
+        live: None,
+        ..d
+    };
+    assert_eq!(thumbs.level(30.0, 4.0, 1.0), DetailLevel::Reflowed);
+    assert_eq!(thumbs.level(30.0, 4.0, 0.5), DetailLevel::Thumbnail);
+    assert_eq!(thumbs.level(30.0, 4.0, 0.3), DetailLevel::Label);
+}
+
+/// Every item touching `area`, by brute force, in index order.
+fn brute(index: &PlaneIndex, area: WorldBounds) -> Vec<ItemId> {
+    index
+        .iter()
+        .filter(|(_, rect)| rect.intersects(&area))
+        .map(|(id, _)| id)
+        .collect()
+}
+
+#[test]
+fn index_queries_match_brute_force() {
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut index = PlaneIndex::new(16.0);
+    for id in 0..600 {
+        let rect = WorldRect::new(
+            rng.range(-500.0, 500.0),
+            rng.range(-300.0, 300.0),
+            rng.range(0.0, 60.0),
+            rng.range(0.0, 12.0),
+        );
+        assert!(index.insert(ItemId(id), rect));
+    }
+    // A zone wider than the grid allows, and edits.
+    assert!(index.insert(
+        ItemId(1000),
+        WorldRect::new(-2000.0, -2000.0, 4000.0, 4000.0)
+    ));
+    for id in (0..600).step_by(7) {
+        let rect = WorldRect::new(rng.range(-500.0, 500.0), rng.range(-300.0, 300.0), 5.0, 5.0);
+        index.insert(ItemId(id), rect);
+    }
+    for id in (0..600).step_by(11) {
+        assert!(index.remove(ItemId(id)).is_some());
+    }
+    assert!(!index.insert(ItemId(5000), WorldRect::new(f64::NAN, 0.0, 1.0, 1.0)));
+    for _ in 0..400 {
+        let (x, y) = (rng.range(-700.0, 700.0), rng.range(-400.0, 400.0));
+        let area = WorldBounds::new(x, y, x + rng.range(0.0, 300.0), y + rng.range(0.0, 100.0));
+        let found: Vec<ItemId> = index.query(area).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(found, brute(&index, area));
+    }
+    // Touching edges count, and an inverted area matches brute force too.
+    let rect = index.rect(ItemId(1)).expect("indexed");
+    let touching = WorldBounds::new(
+        rect.right(),
+        rect.bottom(),
+        rect.right() + 1.0,
+        rect.bottom() + 1.0,
+    );
+    assert!(index.query(touching).iter().any(|(id, _)| *id == ItemId(1)));
+    let inverted = WorldBounds::new(1.0, 1.0, 0.0, 0.0);
+    let found: Vec<ItemId> = index
+        .query(inverted)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(found, brute(&index, inverted));
+}
+
+#[test]
+fn camera_queries_match_brute_force() {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let index = grid_index(40, 60);
+    for _ in 0..200 {
+        let mut v = view();
+        v.set_camera(PlaneCamera::new(
+            rng.range(-100.0, 1900.0),
+            rng.range(-50.0, 400.0),
+            rng.range(0.004, 3.0),
+        ));
+        let area = v.visible_world();
+        assert_eq!(v.visible(&index), brute(&index, area));
+        let (sx, sy) = (rng.next() % 100, rng.next() % 40);
+        let (sx, sy) = (
+            u16::try_from(sx).expect("small"),
+            u16::try_from(sy).expect("small"),
+        );
+        let zoom = v.camera().zoom;
+        let (wx, wy) = v.to_world(f64::from(sx) + 0.5, f64::from(sy) + 0.5);
+        let pad = 0.5 / zoom;
+        let expected = index
+            .iter()
+            .filter(|(_, n)| {
+                let pad_y = if zoom * n.height < 1.0 { pad } else { 0.0 };
+                wx >= n.x - pad
+                    && wx <= n.x + n.width + pad
+                    && wy >= n.y - pad_y
+                    && wy <= n.y + n.height + pad_y
+            })
+            .map(|(id, _)| id)
+            .last();
+        assert_eq!(v.item_at(&index, sx, sy), expected);
+    }
+}
+
+#[test]
+fn queries_examine_what_is_on_screen_not_the_whole_plane() {
+    // 100 000 items; a viewport at reading zoom shows a few dozen.
+    let index = grid_index(250, 400);
+    assert_eq!(index.len(), 100_000);
+    let mut v = view();
+    v.set_camera(PlaneCamera::new(5000.0, 1200.0, 1.0));
+    let visible = v.visible(&index);
+    let stats = index.last_query();
+    assert_eq!(stats.matched, visible.len());
+    assert!(
+        !visible.is_empty() && visible.len() < 60,
+        "{}",
+        visible.len()
+    );
+    assert!(stats.examined <= 4 * visible.len().max(16), "{stats:?}");
+    assert!(stats.buckets < 64, "{stats:?}");
+    // Hit testing examines a handful.
+    let _ = v.item_at(&index, 50, 20);
+    assert!(index.last_query().examined < 16, "{:?}", index.last_query());
+}
+
+#[test]
+fn overview_layout_maps_cells_to_world_points() {
+    let bounds = WorldBounds::new(0.0, 0.0, 1000.0, 100.0);
+    let viewport = Rect::new(0, 0, 120, 40);
+    let visible = WorldBounds::new(0.0, 0.0, 120.0, 40.0);
+    let layout = OverviewLayout::compute(bounds, visible, viewport, &OverviewConfig::DEFAULT)
+        .expect("shown");
+    assert_eq!(layout.rect().right(), 119);
+    assert_eq!(layout.rect().y, 1);
+    let inner = layout.inner();
+    assert_eq!(
+        layout.jump(inner.x, inner.y).0,
+        1000.0 * 0.5 / f64::from(inner.width)
+    );
+    assert_eq!(layout.jump(0, 0), (0.0, 0.0), "clamped to the bounds");
+    assert_eq!(layout.jump(u16::MAX, u16::MAX), (1000.0, 100.0));
+    assert!(layout.contains(inner.x, inner.y));
+    assert!(!layout.contains(0, 0));
+    // Everything in view, or a small viewport: no overview.
+    assert!(
+        OverviewLayout::compute(
+            bounds,
+            WorldBounds::new(-1.0, -1.0, 1001.0, 101.0),
+            viewport,
+            &OverviewConfig::DEFAULT
+        )
+        .is_none()
+    );
+    assert!(
+        OverviewLayout::compute(
+            bounds,
+            visible,
+            Rect::new(0, 0, 49, 40),
+            &OverviewConfig::DEFAULT
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn zoom_control_hits_buttons_and_track() {
+    let control = ZoomControl::DEFAULT;
+    let viewport = Rect::new(0, 0, 80, 20);
+    let layout = control.layout(viewport, 1.0).expect("fits");
+    assert_eq!(layout.rect().width, 2 + 14 + 2 + 5);
+    assert_eq!(layout.rect().right(), 79);
+    assert_eq!(layout.rect().y, 19);
+    let minus = layout.zoom_out();
+    let plus = layout.zoom_in();
+    assert_eq!(layout.hit(minus.x, minus.y), Some(ZoomControlHit::ZoomOut));
+    assert_eq!(layout.hit(plus.x + 1, plus.y), Some(ZoomControlHit::ZoomIn));
+    let track = layout.track();
+    let Some(ZoomControlHit::Track(low)) = layout.hit(track.x, track.y) else {
+        panic!("track");
+    };
+    let Some(ZoomControlHit::Track(high)) = layout.hit(track.right() - 1, track.y) else {
+        panic!("track");
+    };
+    assert!((low - 0.004).abs() < 1e-12 && (high - 3.0).abs() < 1e-12);
+    assert_eq!(layout.hit(layout.label().x, layout.label().y), None);
+    assert!(control.layout(Rect::new(0, 0, 25, 3), 1.0).is_none());
+}

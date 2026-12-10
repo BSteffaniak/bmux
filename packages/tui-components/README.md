@@ -685,6 +685,42 @@ instead; shapes inside the bounds look the same either way. For strokes,
 Béziers, arrowheads and priority inks in screen coordinates, use
 `SubcellRaster` directly.
 
+## Plane camera, index and overview
+
+The `plane` feature holds the parts of a zoomable, pannable plane that do not
+depend on how its items are drawn. Items are caller-owned `ItemId`s placed at
+`WorldRect`s in world coordinates (one unit is one cell at zoom 1).
+
+* `plane::PlaneState` is caller-owned camera state (serializable; the viewport
+  and the last step time are layout write-back and transient). It maps world
+  to screen and back, zooms around a screen point (composing repeated zooms
+  through the target camera, so a zoom started mid-animation continues
+  smoothly), pans, drags, frames bounds, focuses and reveals items, scores
+  keyboard navigation by `Heading`, lists visible items and hit tests with at
+  least a one-cell target per item.
+* Motion eases exponentially in log-zoom. BMUX never reads a clock:
+  `PlaneState::advance(now, frame_interval)` (or `advance_to` with a frame's
+  `PresentationClock`) steps the camera and returns when the next frame is due,
+  or `None` once it has arrived; schedule that instant with a keyed runtime
+  timer.
+* `plane::PlaneIndex` is a deterministic uniform grid (`BTreeMap` buckets) over
+  item rectangles. Visibility and hit tests examine the items near the query,
+  not the whole plane; `PlaneIndex::last_query` reports the work done.
+* `plane::OverviewLayout` (the small map of the whole plane with the visible
+  region outlined) and `plane::ZoomControl` (the `− ━━●─┆── + 100%` slider)
+  paint on a Braille `SubcellRaster` with caller-supplied `PlaneStyles`
+  (`From<ComponentTheme>`), and map pointer cells back to a world point to
+  jump to, or to zooming out, in, or to a zoom on the track.
+* `plane::PlaneConfig` sets the zoom limits (`0.004..=3` by default), fitting
+  and reveal margins, motion constants, navigation scoring and the
+  `DetailThresholds` that pick an item's `DetailLevel` (`Live`, `Reflowed`,
+  `Thumbnail`, `Label`, `Point`) from its on-screen size.
+
+Arithmetic is IEEE operations, fused multiply-adds and `libm`, so results are
+the same on every system. With the defaults the camera, overview and zoom
+control reproduce bdag's asset graph canvas exactly; `tests/plane_parity.rs`
+replays sessions recorded from bdag's own code.
+
 ## Component conventions
 
 Interactive components should follow the same shape as the existing text input
