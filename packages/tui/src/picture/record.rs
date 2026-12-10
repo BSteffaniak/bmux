@@ -371,8 +371,7 @@ impl Recorder {
             suppressed: 0,
             in_op: false,
             blocker: None,
-            // Raster cells, coverage and write marks.
-            bytes: cells * (16 + 2),
+            bytes: Self::base_bytes(cells),
             overflow: None,
             keep_cell_ops: true,
         }
@@ -388,6 +387,12 @@ impl Recorder {
     /// The length of the recording's text storage, to pass to [`Self::push`].
     pub const fn text_len(&self) -> usize {
         self.text.len()
+    }
+
+    /// The bytes a recording of `cells` cells holds before any operation: the raster's cells,
+    /// and their coverage and write marks.
+    pub const fn base_bytes(cells: usize) -> usize {
+        cells.saturating_mul(16 + 2)
     }
 
     /// Whether operations are recorded now.

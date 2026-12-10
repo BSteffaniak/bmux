@@ -491,6 +491,19 @@ fn budgets_bound_recording() {
         too_big.unwrap_err(),
         PictureError::TooManyBytes { max: 1_000 }
     );
+    // A raster that alone exceeds the bytes is refused before anything paints.
+    let mut painted = false;
+    let raster = PictureRecording::new(Rect::new(0, 0, 100, 10))
+        .budget(PictureBudget {
+            max_bytes: 1_000,
+            ..PictureBudget::DEFAULT
+        })
+        .record(|_| painted = true);
+    assert_eq!(
+        raster.unwrap_err(),
+        PictureError::TooManyBytes { max: 1_000 }
+    );
+    assert!(!painted);
     let fits = recorded(card, Size::new(12, 4));
     assert!(fits.bytes() > 12 * 4 * 16);
     assert_eq!(fits.operations(), 33);
@@ -667,7 +680,7 @@ fn cells_only_pictures_draw_through_cells_or_decline() {
             let path = picture.and_then(|picture| cx.draw_picture_cells(picture, 2, 1));
             if path.is_none() {
                 cx.with_child(2, 1, LocalRect::new(0, 0, size.width, size.height), |cx| {
-                    paint(cx)
+                    paint(cx);
                 });
             }
             (path, frame_snapshot(&frame))

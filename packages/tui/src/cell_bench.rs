@@ -421,6 +421,69 @@ fn pictures(kind: &str, content: &[Vec<(String, Style)>], target: &mut Buffer) {
     if kind.is_empty() {
         picture_cards(target);
     }
+    surfaces(kind, content, target);
+}
+
+/// A retained surface's viewport paint: from its cells-only picture, against painting it (a
+/// surface whose limits leave no room for a picture), and a first paint, which records.
+fn surfaces(kind: &str, content: &[Vec<(String, Style)>], target: &mut Buffer) {
+    use crate::embedded_surface::{RetainedSurface, SurfaceIdentity, SurfaceLimits};
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    let cells = std::sync::Arc::new(painted(content));
+    let images = std::sync::Arc::new(crate::image_scene::ImageScene::default());
+    let surface = |max_bytes: usize| {
+        RetainedSurface::new(
+            SurfaceIdentity {
+                owner: "bench".into(),
+                generation: 1,
+                revision: 1,
+            },
+            cells.clone(),
+            images.clone(),
+            SurfaceLimits {
+                max_cells: CELLS as usize,
+                max_bytes,
+            },
+        )
+        .ok()
+    };
+    let admitted = cells.symbol_bytes();
+    let (Some(painting), Some(pictured)) = (surface(admitted), surface(64 << 20)) else {
+        return;
+    };
+    let mut paint = |name: &str, surface: &RetainedSurface, iterations: u32| {
+        measure(
+            &format!("{kind}surface: {name}, 420x90"),
+            iterations,
+            CELLS,
+            || {
+                target.reset(area);
+                let mut frame = Frame::new(target);
+                frame.track_writes();
+                black_box(surface.paint_viewport(&mut PaintCx::new(&mut frame), WIDTH, HEIGHT));
+            },
+        );
+    };
+    paint(
+        "viewport paint, painted (no room for a picture)",
+        &painting,
+        20,
+    );
+    paint("viewport paint from its picture", &pictured, 50);
+    measure(
+        &format!("{kind}surface: first viewport paint (records), 420x90"),
+        10,
+        CELLS,
+        || {
+            let Some(fresh) = surface(64 << 20) else {
+                return;
+            };
+            target.reset(area);
+            let mut frame = Frame::new(target);
+            frame.track_writes();
+            black_box(fresh.paint_viewport(&mut PaintCx::new(&mut frame), WIDTH, HEIGHT));
+        },
+    );
 }
 
 /// A plane's worth of small items drawn from their pictures, against painting each.

@@ -783,6 +783,26 @@ mod tests {
             "{} bytes for {cells} cells",
             picture.bytes()
         );
+        // A 100x100 surface: about 19 bytes per cell as charged (16 of them the cells), where a
+        // full recording held about 84.
+        let mut cells = Buffer::empty(Rect::new(0, 0, 100, 100));
+        cells.fill(Rect::new(0, 0, 100, 100), "x", Style::new().fg(Color::Red));
+        let large = RetainedSurface::new(
+            SurfaceIdentity {
+                owner: "sensor/large".into(),
+                generation: 1,
+                revision: 1,
+            },
+            Arc::new(cells),
+            Arc::new(ImageScene::default()),
+            SurfaceLimits {
+                max_cells: 10_000,
+                max_bytes: 1 << 20,
+            },
+        )
+        .unwrap();
+        let bytes = large.picture().map_or(usize::MAX, Picture::bytes);
+        assert!(bytes <= 10_000 * 20, "{bytes} bytes for 10,000 cells");
     }
 
     #[test]

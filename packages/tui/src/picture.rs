@@ -479,6 +479,12 @@ impl PictureRecording {
                 max: self.budget.max_cells,
             });
         }
+        if Recorder::base_bytes(cells) > self.budget.max_bytes {
+            // Nothing recorded would fit: do not paint at all.
+            return Err(PictureError::TooManyBytes {
+                max: self.budget.max_bytes,
+            });
+        }
         let mut buffer = Buffer::empty(self.bounds);
         let (recorder, channels) = {
             let mut frame = Frame::new(&mut buffer);
