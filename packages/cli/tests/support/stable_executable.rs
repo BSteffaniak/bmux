@@ -127,7 +127,17 @@ fn reap_earlier(root: &Path, name: &str, build: &str) {
     for entry in entries.flatten() {
         let other = entry.file_name();
         let other = other.to_string_lossy();
-        if !other.starts_with(&earlier) || other == build {
+        // Only directories named like a published build (`<name>-<len>-<mtime>`):
+        // tests keep scratch directories here too (`bmux-git-source-*`), which carry
+        // no lock file and would otherwise look like unheld earlier builds.
+        let is_build = other.strip_prefix(&earlier).is_some_and(|identity| {
+            identity.split_once('-').is_some_and(|(len, modified)| {
+                [len, modified]
+                    .iter()
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            })
+        });
+        if !is_build || other == build {
             continue;
         }
         let directory = entry.path();

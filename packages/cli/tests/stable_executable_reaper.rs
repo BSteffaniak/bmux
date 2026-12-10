@@ -76,8 +76,20 @@ fn earlier_build_survives_while_another_process_runs_it() {
         "holder failed"
     );
 
+    // A test's scratch directory beside the links, named after the executable but
+    // not a published build, is never reaped.
+    let unrelated = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("stable-executables")
+        .join(format!("{name}-git-source-scratch"));
+    std::fs::create_dir_all(&unrelated).expect("create unrelated scratch directory");
+
     let third_link = stable_executable::cargo_bin(third.to_str().expect("utf-8 path"));
     assert_ne!(third_link, third, "fell back to the uplifted path");
+    assert!(
+        unrelated.exists(),
+        "the reaper removed a directory that is not a published build"
+    );
+    let _ = std::fs::remove_dir_all(&unrelated);
     assert!(
         !first_link.exists(),
         "an earlier build no process runs was kept"
