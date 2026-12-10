@@ -14,6 +14,7 @@
 
 mod cellfont;
 mod net;
+mod reconcile;
 mod style;
 mod walk;
 
@@ -219,6 +220,9 @@ pub struct BlitzPage {
     /// and drawn as a line in their color: the height set and whether the
     /// line is heavy.
     bars: BTreeMap<blitz_dom::NodeId, EdgeWeight>,
+    /// The document a new source is parsed into before it is reconciled with
+    /// this one ([`Page::replace_source`]), kept between updates.
+    scratch: Option<blitz_dom::BaseDocument>,
 }
 
 /// A border edge normalized to one cell.
@@ -289,6 +293,7 @@ impl BlitzPage {
             dirty: true,
             border_weights: BTreeMap::new(),
             bars: BTreeMap::new(),
+            scratch: None,
         })
     }
 
@@ -798,6 +803,46 @@ impl LayoutEngine for BlitzPage {
 impl Page for BlitzPage {
     fn base_url(&self) -> &str {
         self.assets.base()
+    }
+
+    /// Parse `source` into a scratch document (no network, no fonts) and
+    /// reconcile this document with it (see [`reconcile`]).
+    fn replace_source(&mut self, source: &str) -> Result<(), HtmlError> {
+        let scratch = self.scratch.get_or_insert_with(|| {
+            blitz_dom::BaseDocument::new(DocumentConfig {
+                html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
+                ..DocumentConfig::default()
+            })
+        });
+        let scratch_root = scratch.root_node().id;
+        {
+            let mut mutator = scratch.mutate();
+            mutator.remove_and_drop_all_children(scratch_root);
+            blitz_html::DocumentHtmlParser::parse_into_mutator(&mut mutator, source);
+        }
+        let live_root = self.doc.root_node().id;
+        let mut ops = Vec::new();
+        reconcile::plan(&self.doc, live_root, scratch, scratch_root, &mut ops);
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let mut dropped = Vec::new();
+        for op in &ops {
+            if let reconcile::Op::Replace(id, _) | reconcile::Op::Remove(id) = op {
+                reconcile::subtree(&self.doc, *id, &mut dropped);
+            }
+        }
+        let mut mutator = self.doc.mutate();
+        reconcile::apply(&mut mutator, scratch, ops);
+        drop(mutator);
+        // Removed node ids are reused by later nodes: forget what was
+        // recorded for them.
+        for id in dropped {
+            self.border_weights.remove(&id);
+            self.bars.remove(&id);
+        }
+        self.dirty = true;
+        Ok(())
     }
 
     fn island_content(&self, island: IslandId) -> Result<IslandContent, HtmlError> {

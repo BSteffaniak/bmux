@@ -56,7 +56,30 @@ pub fn index_bands(snapshot: &mut LayoutSnapshot, band_rows: u32) {
         let index = index_u32(index);
         place(island.rect.rows(), &mut |band| band.islands.push(index));
     }
+    for band in &mut bands {
+        band.signature = band_signature(snapshot, band);
+    }
     snapshot.bands = bands;
+}
+
+/// Hash of what `band` paints (see [`Band::signature`]).
+fn band_signature(snapshot: &LayoutSnapshot, band: &Band) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    band.rows.hash(&mut hasher);
+    for &index in &band.boxes {
+        snapshot.boxes[index as usize].hash(&mut hasher);
+    }
+    for &index in &band.rules {
+        snapshot.rules[index as usize].hash(&mut hasher);
+    }
+    for &index in &band.runs {
+        snapshot.runs[index as usize].hash(&mut hasher);
+    }
+    for &index in &band.islands {
+        snapshot.islands[index as usize].hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 fn index_u32(index: usize) -> u32 {

@@ -1,0 +1,36 @@
+<!doctype html>
+<html><head><meta name="guide-order" content="1"><title>Reviewing the reconcile change</title>
+<style>
+body{font-family:system-ui;line-height:1.4}
+h1{border-bottom:2px solid #888;padding-bottom:4px}
+.note{border-left:4px solid #4a8;padding:4px 8px;background:#eef}
+table{border-collapse:collapse} td,th{border:1px solid #999;padding:2px 6px}
+code{background:#eee} li:last-child{font-weight:bold}
+.steps>li~li{margin-top:2px}
+</style></head>
+<body>
+<h1>Reviewing the reconcile change</h1>
+<p>This guide walks the change <em>page by page</em>. Start with the overview, then read the
+files in the order below. Each section says <strong>what changed</strong> and why.</p>
+<div class="note"><p>Pages stream while the model writes them. The final page is a fresh load.</p></div>
+<h2 id="files">Files</h2>
+<ol class="steps">
+<li><code>packages/html/src/blitz/reconcile.rs</code>: the tree walk.</li>
+<li><code>packages/html/src/streaming.rs</code>: the document handle.</li>
+<li><code>packages/html-view/src/lib.rs</code>: band signatures.</li>
+</ol>
+<h2>Risks</h2>
+<table>
+<tr><th>Risk</th><th>Mitigation</th></tr>
+<tr><td>Deep nesting</td><td>Bench the walk</td></tr>
+<tr><td><code>:has()</code> selectors</td><td>Coalesce updates</td></tr>
+</table>
+<details open><summary>Why re-parse?</summary>
+<p>Blitz's parser borrows the mutator for its whole life, so it cannot be kept between frames.</p>
+</details>
+<blockquote>Cost scales with what changed, not with the page.</blockquote>
+<pre><code>fn plan(live, new) {
+    for (a, b) in zip(live.children, new.children) { ... }
+}</code></pre>
+<p>See <a href="#files">the file list</a> again, or <a href="https://example.com/doc">the design note</a>.</p>
+</body></html>

@@ -54,6 +54,7 @@ mod raster;
 mod script;
 mod seams;
 pub mod snapshot;
+mod streaming;
 mod svg_markup;
 
 #[cfg(feature = "blitz")]
@@ -83,6 +84,7 @@ pub use seams::{
     StyleEngine, script_stopped,
 };
 pub use snapshot::{FindMatch, HitTarget};
+pub use streaming::StreamingDocument;
 
 use models::{HtmlError, PagePolicy};
 
@@ -232,6 +234,29 @@ impl HtmlEngine {
                 unreachable!("no backend is enabled")
             }
         }
+    }
+}
+
+impl HtmlEngine {
+    /// An empty document to stream a source into ([`StreamingDocument::update`]), whose
+    /// relative references resolve against `base` (or [`DEFAULT_BASE`]).
+    ///
+    /// Scripts never run in it, whatever `policy` says; its network policy and limits apply
+    /// as for [`Self::load`].
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::load`].
+    pub fn load_streaming(
+        &self,
+        base: Option<&str>,
+        policy: PagePolicy,
+    ) -> Result<StreamingDocument, HtmlError> {
+        let policy = PagePolicy {
+            script: models::ScriptPolicy::Off,
+            ..policy
+        };
+        self.load("", base, policy).map(StreamingDocument::new)
     }
 }
 

@@ -767,7 +767,7 @@ pub struct ComputedStyle {
 }
 
 /// A laid-out element box.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LayoutBox {
     /// The element.
@@ -834,7 +834,7 @@ pub enum TextRunKind {
 }
 
 /// A horizontal run of text on one row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextRun {
     /// The element whose style the run uses.
@@ -909,7 +909,7 @@ pub struct RasterImage {
 }
 
 /// How a consumer obtains an island's pixels.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum IslandSource {
     /// Request pixels from the document at the size the consumer will show.
@@ -922,7 +922,7 @@ pub enum IslandSource {
 }
 
 /// Content that needs pixels: inline SVG, images, and canvases.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RasterIsland {
     /// Stable island id.
@@ -1033,6 +1033,10 @@ pub struct Band {
     pub runs: Vec<u32>,
     /// Indexes into [`LayoutSnapshot::islands`].
     pub islands: Vec<u32>,
+    /// Hash of everything painted in the band: its rows and the boxes, rules, runs and
+    /// islands it lists. Equal signatures in two snapshots mean the band paints the same, so
+    /// a host can skip work for it (see [`LayoutSnapshot::changed_bands`]).
+    pub signature: u64,
 }
 
 /// Why a snapshot holds no (or only partial) content.
@@ -1114,6 +1118,10 @@ pub struct LayoutSnapshot {
     pub bands: Vec<Band>,
     /// Set when the snapshot stands in for a failed layout.
     pub error: Option<HtmlError>,
+    /// Whether the snapshot is of a document whose source is still arriving (no scripts ran,
+    /// and the content may change with the next update).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub streaming: bool,
 }
 
 /// A laid-out document as a host shows it: its layout snapshot and the pixels of the islands
@@ -1156,6 +1164,23 @@ impl LayoutSnapshot {
             error: Some(error),
             ..Self::default()
         }
+    }
+
+    /// The rows of the bands that paint differently from `previous`: bands whose signature
+    /// changed, and every band past the end of the shorter snapshot.
+    #[must_use]
+    pub fn changed_bands(&self, previous: &Self) -> Vec<Range<u32>> {
+        self.bands
+            .iter()
+            .enumerate()
+            .filter(|(index, band)| {
+                previous
+                    .bands
+                    .get(*index)
+                    .is_none_or(|old| old.rows != band.rows || old.signature != band.signature)
+            })
+            .map(|(_, band)| band.rows.clone())
+            .collect()
     }
 
     /// The bands that intersect `rows`, in order.

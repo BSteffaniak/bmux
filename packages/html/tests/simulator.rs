@@ -69,3 +69,17 @@ fn layouts_are_deterministic() {
         .layout(Viewport::new(30, 10));
     assert_eq!(first, second);
 }
+
+#[test]
+fn streaming_documents_reload_their_source_in_full() {
+    let document = HtmlEngine::simulator()
+        .load_streaming(None, PagePolicy::default())
+        .unwrap();
+    document.update("<p>first</p><p>sec").unwrap();
+    let partial = document.layout(Viewport::new(40, 10));
+    assert!(partial.streaming);
+    assert!(partial.runs.iter().any(|run| run.text.contains("sec")));
+    document.update("<p>first</p><p>second</p>").unwrap();
+    let complete = document.layout(Viewport::new(40, 10));
+    assert!(complete.runs.iter().any(|run| run.text.contains("second")));
+}

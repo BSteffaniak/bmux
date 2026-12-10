@@ -1142,6 +1142,15 @@ impl Page for SimulatorPage {
         self.assets.base()
     }
 
+    /// A full reload: the simulator rebuilds its tree from `source`.
+    fn replace_source(&mut self, source: &str) -> Result<(), HtmlError> {
+        let options = SimulatorOptions {
+            log: self.log.clone(),
+        };
+        *self = Self::load(source, self.assets.clone(), &options);
+        Ok(())
+    }
+
     fn island_content(&self, island: IslandId) -> Result<IslandContent, HtmlError> {
         self.islands
             .get(&island)

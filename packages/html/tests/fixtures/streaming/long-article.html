@@ -1,0 +1,13 @@
+<style>article p:first-of-type{font-style:italic} section+section{border-top:1px solid #aaa} :has(> h2) {padding-left:1ch}</style>
+<article>
+<h1>Designing a resilient streaming interface</h1>
+<section><h2>Start with explicit ownership</h2>
+<p>The provider owns accepted bytes and terminal outcomes. The shared semantic projection owns grapheme-safe visible prefixes, interpolation, backlog accounting, and convergence.</p>
+<p>The terminal frontend owns layout, focus, scrolling, input, timers, and damage.</p></section>
+<section><h2>Bursts, gaps, and catch-up</h2>
+<p>Imagine a provider sending tiny fragments for a few hundred milliseconds, then combining an entire paragraph into one chunk.</p>
+<ol><li>accepted text is monotonic;</li><li>cancellation is absorbing;</li><li>work stays bounded.</li></ol></section>
+<section><h2>Testing the complete path</h2>
+<p>Unit tests should prove deterministic chunk schedules, valid UTF-8 boundaries, normalization, and exact concatenation.</p>
+<table><thead><tr><th>Check</th><th>Kind</th></tr></thead><tbody><tr><td>Schedules</td><td>unit</td></tr><tr><td>Rendering</td><td>scenario</td></tr></tbody></table></section>
+</article>

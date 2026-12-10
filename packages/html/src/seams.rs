@@ -300,6 +300,20 @@ pub trait Page: StyleEngine + LayoutEngine {
 
     /// Process completed resource loads and other pending work.
     fn tick(&mut self, now: Duration) -> Dirty;
+
+    /// Replace the document's content with a new parse of `source`, keeping the nodes whose
+    /// tag, namespace and attributes are unchanged (see [`crate::StreamingDocument`]).
+    ///
+    /// # Errors
+    ///
+    /// * The backend cannot replace its source (the default).
+    fn replace_source(&mut self, source: &str) -> Result<(), HtmlError> {
+        let _ = source;
+        Err(HtmlError::new(
+            crate::models::ErrorKind::Load,
+            "this backend cannot replace its source",
+        ))
+    }
 }
 
 /// A page shared between the document and its script engine.

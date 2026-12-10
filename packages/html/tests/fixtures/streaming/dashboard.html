@@ -1,0 +1,24 @@
+<style>
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.card{border:1px solid #777;border-radius:4px;padding:6px}
+.card h3{margin:0 0 4px 0}
+.bar{height:2px;background:#4a8}
+.muted{color:#888}
+.flex{display:flex;justify-content:space-between}
+</style>
+<h1>Build health</h1>
+<p class="muted">Last 24 hours, all branches.</p>
+<div class="grid">
+<div class="card"><h3>Pass rate</h3><p>97.2%</p><div class="bar" style="width:97%"></div></div>
+<div class="card"><h3>Median time</h3><p>6m 41s</p><div class="bar" style="width:40%"></div></div>
+<div class="card"><h3>Flaky tests</h3><p>3</p><div class="bar" style="width:10%"></div></div>
+</div>
+<h2>Trend</h2>
+<svg width="160" height="40" viewBox="0 0 160 40"><polyline fill="none" stroke="#4a8" points="0,30 20,25 40,28 60,15 80,18 100,10 120,12 140,5 160,8"/><title>pass rate trend</title></svg>
+<div class="flex"><span>Mon</span><span>Wed</span><span>Fri</span></div>
+<ul>
+<li>Slowest job: <b>integration (linux)</b></li>
+<li>Most retried: <i>ui snapshot tests</i></li>
+<li>New failures: none</li>
+</ul>
+<footer><small>Generated from CI history.</small></footer>
