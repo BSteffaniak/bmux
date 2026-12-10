@@ -58,6 +58,8 @@ fail-on-warnings = [
 ]
 serde = ["dep:serde", "bmux_keyboard/serde", "bmux_text_edit/serde"]
 terminal-io = ["dep:bmux_terminal", "dep:switchy_async"]
+# Frame snapshots (`snapshot`) for downstream test builds. Not for production.
+testing = []
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]

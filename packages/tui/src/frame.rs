@@ -574,6 +574,12 @@ impl<'buffer> Frame<'buffer> {
         &self.semantics
     }
 
+    /// The damage rectangles components reported, unbounded and in paint order.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn damage_regions(&self) -> &[Rect] {
+        &self.damage
+    }
+
     /// Return bounded damage requested by rendered components.
     #[must_use]
     pub fn damage(&self, policy: DamagePolicy) -> Damage {

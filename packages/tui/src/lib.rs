@@ -50,6 +50,8 @@ pub mod raised_card;
 pub mod selection;
 pub mod semantic;
 pub mod sensitive_input;
+#[cfg(any(test, feature = "testing"))]
+pub mod snapshot;
 pub mod source_map;
 pub mod style;
 pub mod subcell;

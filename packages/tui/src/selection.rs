@@ -533,6 +533,18 @@ impl SelectionTextRun {
         })
     }
 
+    /// The run's origin column (terminal once registered) and row.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) const fn origin(&self) -> (i32, u16) {
+        (self.x, self.y)
+    }
+
+    /// Cell offsets, relative to the origin, within which units are materialized.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn visible_offsets(&self) -> std::ops::Range<i32> {
+        self.visible.clone()
+    }
+
     /// Smallest rectangle covering every visible unit.
     #[must_use]
     pub fn visible_area(&self) -> Option<Rect> {
@@ -917,6 +929,18 @@ impl SelectionScene {
     pub fn push_text_run(&mut self, run: SelectionTextRun) {
         self.runs.push((self.fragments.len(), run));
         self.materialized.take();
+    }
+
+    /// Eagerly registered fragments, without the fragments of text runs.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn eager_fragments(&self) -> &[SelectionFragment] {
+        &self.fragments
+    }
+
+    /// Registered text runs, each with the number of eager fragments registered before it.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn text_runs(&self) -> &[(usize, SelectionTextRun)] {
+        &self.runs
     }
 
     /// Mutable access to the registered scopes (identities must stay unique).

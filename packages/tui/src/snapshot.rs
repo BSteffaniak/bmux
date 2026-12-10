@@ -1,0 +1,823 @@
+//! Canonical text snapshots of everything a paint produces, for tests.
+//!
+//! [`frame_snapshot`] serializes a painted [`Frame`]: every cell (symbol, width, wide
+//! continuation, and complete style), and every metadata channel the frame staged — cursor,
+//! focus scope, hit regions, semantics, selection scopes, fragments and text runs, image
+//! contributions and occlusions, the link table, damage, scroll hints, cell moves, and
+//! metadata-availability declarations. The output is deterministic (paint order where order is
+//! meaningful, key order for keyed tables) and line oriented, so a change shows as a readable
+//! diff. Two paints with equal snapshots produced the same buffer and the same metadata.
+//!
+//! Wall-clock data (the presentation clock's instant) is reported only as present or absent.
+//!
+//! [`check_snapshot`] compares a snapshot with a committed file, or rewrites the file when
+//! [`UPDATE_ENV`] is set.
+//!
+//! Available in this crate's tests and, for other crates' tests, behind the `testing` feature.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use crate::buffer::{Buffer, Cell};
+use crate::frame::Frame;
+use crate::geometry::{Point, Rect};
+use crate::hit::{HitRegion, HitRole};
+use crate::image::{ImageContribution, ImageFit, ImageLifecycle, ImagePayload, ImagePixelFormat};
+use crate::pointer::PointerIntent;
+use crate::selection::{SelectionCapture, SelectionFragment, SelectionScope, SelectionTextRun};
+use crate::semantic::SemanticRegion;
+use crate::style::{Color, Modifier, Style};
+
+/// Environment variable that makes [`check_snapshot`] write snapshots instead of comparing.
+pub const UPDATE_ENV: &str = "BMUX_UPDATE_FRAME_SNAPSHOTS";
+
+/// Serialize everything `frame` holds: its cells and every staged metadata channel.
+#[must_use]
+pub fn frame_snapshot(frame: &Frame<'_>) -> String {
+    let mut out = String::new();
+    write_cells(&mut out, frame.buffer());
+    write_metadata(&mut out, frame);
+    out
+}
+
+/// Serialize the cells of `buffer` alone (the `cells` section of [`frame_snapshot`]).
+#[must_use]
+pub fn buffer_snapshot(buffer: &Buffer) -> String {
+    let mut out = String::new();
+    write_cells(&mut out, buffer);
+    out
+}
+
+/// Compare `actual` with the snapshot file at `path`, or write it there when [`UPDATE_ENV`] is
+/// set.
+///
+/// # Panics
+/// Panics when the file is missing or differs (naming the first differing line), or when the
+/// file cannot be written in update mode.
+pub fn check_snapshot(path: &Path, actual: &str) {
+    if std::env::var_os(UPDATE_ENV).is_some() {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .unwrap_or_else(|error| panic!("create {}: {error}", parent.display()));
+        }
+        let unchanged = std::fs::read_to_string(path).is_ok_and(|expected| expected == actual);
+        if !unchanged {
+            std::fs::write(path, actual)
+                .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
+        }
+        return;
+    }
+    let expected = std::fs::read_to_string(path).unwrap_or_else(|error| {
+        panic!(
+            "missing frame snapshot {} ({error}); run with {UPDATE_ENV}=1",
+            path.display()
+        )
+    });
+    if expected != actual {
+        let first = expected
+            .lines()
+            .zip(actual.lines())
+            .position(|(expected, actual)| expected != actual)
+            .unwrap_or_else(|| expected.lines().count().min(actual.lines().count()));
+        panic!(
+            "frame snapshot {} changed at line {}: expected {:?}, got {:?}\n\
+             (run with {UPDATE_ENV}=1 to accept)\n--- expected\n{expected}\n--- actual\n{actual}",
+            path.display(),
+            first + 1,
+            expected.lines().nth(first).unwrap_or("<end>"),
+            actual.lines().nth(first).unwrap_or("<end>"),
+        );
+    }
+}
+
+fn rect(area: Rect) -> String {
+    format!("{},{} {}x{}", area.x, area.y, area.width, area.height)
+}
+
+fn point(at: Point) -> String {
+    format!("{},{}", at.x, at.y)
+}
+
+fn color(color: Color) -> String {
+    match color {
+        Color::Default => "default".to_owned(),
+        Color::Black => "black".to_owned(),
+        Color::Red => "red".to_owned(),
+        Color::Green => "green".to_owned(),
+        Color::Yellow => "yellow".to_owned(),
+        Color::Blue => "blue".to_owned(),
+        Color::Magenta => "magenta".to_owned(),
+        Color::Cyan => "cyan".to_owned(),
+        Color::White => "white".to_owned(),
+        Color::BrightBlack => "bright-black".to_owned(),
+        Color::BrightRed => "bright-red".to_owned(),
+        Color::BrightGreen => "bright-green".to_owned(),
+        Color::BrightYellow => "bright-yellow".to_owned(),
+        Color::BrightBlue => "bright-blue".to_owned(),
+        Color::BrightMagenta => "bright-magenta".to_owned(),
+        Color::BrightCyan => "bright-cyan".to_owned(),
+        Color::BrightWhite => "bright-white".to_owned(),
+        Color::Indexed(index) => format!("i{index}"),
+        Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+    }
+}
+
+const MODIFIER_NAMES: [(Modifier, &str); 12] = [
+    (Modifier::BOLD, "bold"),
+    (Modifier::DIM, "dim"),
+    (Modifier::ITALIC, "italic"),
+    (Modifier::UNDERLINE, "underline"),
+    (Modifier::SLOW_BLINK, "blink"),
+    (Modifier::REVERSED, "reversed"),
+    (Modifier::HIDDEN, "hidden"),
+    (Modifier::CROSSED_OUT, "crossed-out"),
+    (Modifier::UNDERLINE_DOUBLE, "ul-double"),
+    (Modifier::UNDERLINE_CURLY, "ul-curly"),
+    (Modifier::UNDERLINE_DOTTED, "ul-dotted"),
+    (Modifier::UNDERLINE_DASHED, "ul-dashed"),
+];
+
+fn modifiers(modifiers: Modifier) -> String {
+    let mut names: Vec<String> = MODIFIER_NAMES
+        .iter()
+        .filter(|(bit, _)| modifiers.contains(*bit))
+        .map(|(_, name)| (*name).to_owned())
+        .collect();
+    let unknown = modifiers.difference(Modifier::ALL);
+    if !unknown.is_empty() {
+        names.push(format!("0x{:x}", unknown.bits()));
+    }
+    names.join("+")
+}
+
+fn style(style: Style) -> String {
+    let mut parts = Vec::new();
+    if let Some(fg) = style.fg {
+        parts.push(format!("fg={}", color(fg)));
+    }
+    if let Some(bg) = style.bg {
+        parts.push(format!("bg={}", color(bg)));
+    }
+    if !style.modifiers.is_empty() {
+        parts.push(format!("mod={}", modifiers(style.modifiers)));
+    }
+    if let Some(underline) = style.underline_color {
+        parts.push(format!("ul={}", color(underline)));
+    }
+    if let Some(link) = style.link {
+        parts.push(format!("link={:08x}", link.get()));
+    }
+    if parts.is_empty() {
+        "plain".to_owned()
+    } else {
+        parts.join(" ")
+    }
+}
+
+/// A cell's symbol as shown in a text row: control characters escaped.
+fn shown_symbol(symbol: &str) -> String {
+    symbol
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || ch == '\\' {
+                ch.escape_default().to_string()
+            } else {
+                ch.to_string()
+            }
+        })
+        .collect()
+}
+
+/// Whether a cell is fully described by its character in the text row.
+fn plain_cell(cell: &Cell) -> bool {
+    let mut chars = cell.symbol.as_str().chars();
+    !cell.is_wide_continuation()
+        && cell.width() == 1
+        && chars.next().is_some()
+        && chars.next().is_none()
+}
+
+/// The cells section: text rows, then per-row exceptions (cells not one plain one-cell char),
+/// then a style palette and per-row style runs over physical cells.
+fn write_cells(out: &mut String, buffer: &Buffer) {
+    let area = buffer.area();
+    let _ = writeln!(out, "area {}", rect(area));
+    let _ = writeln!(out, "[text]");
+    let mut exceptions = Vec::new();
+    // Styles are numbered in first-appearance order, keyed by their canonical text.
+    let mut palette: BTreeMap<String, usize> = BTreeMap::new();
+    let mut ordered: Vec<String> = Vec::new();
+    let mut runs = Vec::new();
+    for y in area.y..area.bottom() {
+        let mut text = String::new();
+        let mut row_exceptions = Vec::new();
+        let mut row_runs: Vec<(usize, usize)> = Vec::new();
+        for x in area.x..area.right() {
+            let Some(cell) = buffer.get(Point::new(x, y)) else {
+                continue;
+            };
+            if !cell.is_wide_continuation() {
+                text.push_str(&shown_symbol(cell.symbol.as_str()));
+            }
+            if !plain_cell(cell) {
+                row_exceptions.push(if cell.is_wide_continuation() {
+                    if cell.symbol.as_str().is_empty() && cell.width() == 0 {
+                        format!("{x}:cont")
+                    } else {
+                        format!("{x}:cont{}{:?}", cell.width(), cell.symbol.as_str())
+                    }
+                } else {
+                    format!("{x}:w{}{:?}", cell.width(), cell.symbol.as_str())
+                });
+            }
+            let next = palette.len();
+            let index = *palette.entry(style(cell.style)).or_insert_with_key(|text| {
+                ordered.push(text.clone());
+                next
+            });
+            match row_runs.last_mut() {
+                Some((last, count)) if *last == index => *count += 1,
+                _ => row_runs.push((index, 1)),
+            }
+        }
+        let _ = writeln!(out, "{y:>3}|{text}|");
+        if !row_exceptions.is_empty() {
+            exceptions.push(format!("{y:>3} {}", row_exceptions.join(" ")));
+        }
+        runs.push(format!(
+            "{y:>3} {}",
+            row_runs
+                .iter()
+                .map(|(index, count)| format!("s{index}*{count}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+    }
+    if !exceptions.is_empty() {
+        let _ = writeln!(out, "[cells]");
+        for line in exceptions {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+    let _ = writeln!(out, "[styles]");
+    for (index, entry) in ordered.iter().enumerate() {
+        let _ = writeln!(out, " s{index} {entry}");
+    }
+    let _ = writeln!(out, "[style-runs]");
+    for line in runs {
+        let _ = writeln!(out, "{line}");
+    }
+}
+
+fn role(role: HitRole) -> String {
+    match role {
+        HitRole::Action => "action".to_owned(),
+        HitRole::TextInput => "text-input".to_owned(),
+        HitRole::ListItem => "list-item".to_owned(),
+        HitRole::Scroll => "scroll".to_owned(),
+        HitRole::ResizeHandle => "resize-handle".to_owned(),
+        HitRole::DragHandle => "drag-handle".to_owned(),
+        HitRole::Background => "background".to_owned(),
+        HitRole::Custom(code) => format!("custom({code})"),
+    }
+}
+
+fn pointer(intent: PointerIntent) -> String {
+    match intent {
+        PointerIntent::Auto => "auto".to_owned(),
+        PointerIntent::Shape(shape) => format!("{shape:?}"),
+        PointerIntent::Hidden => "hidden".to_owned(),
+    }
+}
+
+fn hit(region: &HitRegion) -> String {
+    let flag = |set: bool, ch: char| if set { ch } else { '-' };
+    let flags: String = [
+        flag(region.visible, 'v'),
+        flag(region.pointer_events, 'p'),
+        flag(region.hoverable, 'h'),
+        flag(region.focusable, 'f'),
+        flag(region.enabled, 'e'),
+    ]
+    .into_iter()
+    .collect();
+    let mut line = format!(
+        " {:?} {} layer={} role={} pointer={} flags={flags} tab={}",
+        region.id.as_str(),
+        rect(region.area),
+        region.layer,
+        role(region.role),
+        pointer(region.pointer_intent),
+        region.tab_order,
+    );
+    if let Some(scope) = &region.focus_scope {
+        let _ = write!(line, " scope={:?}", scope.as_str());
+    }
+    line
+}
+
+fn semantic(region: &SemanticRegion) -> String {
+    let mut line = format!(
+        " {:?} {} role={:?}",
+        region.id,
+        rect(region.area),
+        region.role
+    );
+    if let Some(access) = &region.accessibility {
+        let text = |name: &str, value: &Option<String>| {
+            value
+                .as_ref()
+                .map(|value| format!(" {name}={value:?}"))
+                .unwrap_or_default()
+        };
+        line.push_str(&text("label", &access.label));
+        line.push_str(&text("description", &access.description));
+        line.push_str(&text("text", &access.text));
+        for (set, name) in [
+            (access.sensitive, "sensitive"),
+            (access.disabled, "disabled"),
+            (access.focused, "focused"),
+        ] {
+            if set {
+                let _ = write!(line, " {name}");
+            }
+        }
+        if let Some(selected) = access.selected {
+            let _ = write!(line, " selected={selected}");
+        }
+        if !access.actions.is_empty() {
+            let _ = write!(line, " actions={:?}", access.actions);
+        }
+    }
+    line
+}
+
+const fn capture(capture: SelectionCapture) -> &'static str {
+    match capture {
+        SelectionCapture::Capture => "capture",
+        SelectionCapture::Delegate => "delegate",
+        SelectionCapture::Disabled => "disabled",
+    }
+}
+
+fn scope(scope: &SelectionScope) -> String {
+    let mut line = format!(" {:?}", scope.id.as_str());
+    if let Some(parent) = &scope.parent {
+        let _ = write!(line, " parent={:?}", parent.as_str());
+    }
+    let _ = write!(
+        line,
+        " area={} init={} capture={} order={} rev={} autoscroll={}",
+        rect(scope.area),
+        rect(scope.initiation_area),
+        capture(scope.capture),
+        scope.order,
+        scope.revision,
+        if scope.auto_scroll.enabled {
+            format!("edge{}", scope.auto_scroll.edge_threshold)
+        } else {
+            format!("off{}", scope.auto_scroll.edge_threshold)
+        },
+    );
+    line
+}
+
+fn range(range: &std::ops::Range<usize>) -> String {
+    format!("{}..{}", range.start, range.end)
+}
+
+fn fragment(fragment: &SelectionFragment) -> String {
+    let mut line = format!(
+        " frag {:?} scope={:?} content={:?} {} order={} src={}",
+        fragment.id.as_str(),
+        fragment.scope_id.as_str(),
+        fragment.content_id.as_str(),
+        rect(fragment.area),
+        fragment.order,
+        range(&fragment.source_range),
+    );
+    if let Some(word) = &fragment.word_range {
+        let _ = write!(line, " word={}", range(word));
+    }
+    if let Some(row) = &fragment.line_range {
+        let _ = write!(line, " line={}", range(row));
+    }
+    let _ = write!(line, " rev={}", fragment.revision);
+    line
+}
+
+fn text_run(run: &SelectionTextRun) -> String {
+    let (x, y) = run.origin();
+    let visible = run.visible_offsets();
+    let cells = run
+        .cells()
+        .iter()
+        .map(|cell| format!("{}+{}:{}..{}", cell.x, cell.width, cell.start, cell.end))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        " run scope={:?} content={:?} origin={x},{y} visible={}..{} order={} rev={} cells=[{cells}]",
+        run.scope_id.as_str(),
+        run.content_id.as_str(),
+        visible.start,
+        visible.end,
+        run.order,
+        run.revision,
+    )
+}
+
+/// A stable 64-bit FNV-1a digest of image bytes.
+fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn image(contribution: &ImageContribution) -> String {
+    match contribution {
+        ImageContribution::Remove(key) => format!(" remove {:?}", key.as_str()),
+        ImageContribution::Present(placement) => {
+            let payload = match &placement.payload {
+                ImagePayload::Png {
+                    bytes,
+                    width,
+                    height,
+                } => format!(
+                    "png {width}x{height} {}B {:016x}",
+                    bytes.len(),
+                    digest(bytes)
+                ),
+                ImagePayload::Pixels {
+                    bytes,
+                    width,
+                    height,
+                    format,
+                } => format!(
+                    "{} {width}x{height} {}B {:016x}",
+                    match format {
+                        ImagePixelFormat::Rgb8 => "rgb8",
+                        ImagePixelFormat::Rgba8 => "rgba8",
+                    },
+                    bytes.len(),
+                    digest(bytes)
+                ),
+            };
+            let mut line = format!(
+                " present {:?} {payload} dest={} fit={}",
+                placement.key.as_str(),
+                rect(placement.destination),
+                match placement.fit {
+                    ImageFit::Stretch => "stretch",
+                    ImageFit::Contain => "contain",
+                },
+            );
+            if let Some(allocation) = placement.allocation {
+                let _ = write!(
+                    line,
+                    " alloc={},{} {}x{}",
+                    allocation.x, allocation.y, allocation.width, allocation.height
+                );
+            }
+            let _ = write!(
+                line,
+                " clip={} lifecycle={} z={}",
+                rect(placement.clip),
+                match placement.lifecycle {
+                    ImageLifecycle::Frame => "frame",
+                    ImageLifecycle::Persistent => "persistent",
+                },
+                placement.z,
+            );
+            line
+        }
+    }
+}
+
+/// Write `[name]` and its lines, or nothing when there are none.
+fn section(out: &mut String, name: &str, lines: impl IntoIterator<Item = String>) {
+    let mut lines = lines.into_iter().peekable();
+    if lines.peek().is_none() {
+        return;
+    }
+    let _ = writeln!(out, "[{name}]");
+    for line in lines {
+        let _ = writeln!(out, "{line}");
+    }
+}
+
+fn write_metadata(out: &mut String, frame: &Frame<'_>) {
+    let _ = writeln!(out, "[frame]");
+    let _ = writeln!(
+        out,
+        " cursor={}",
+        frame.cursor().map_or_else(
+            || "none".to_owned(),
+            |cursor| format!(
+                "{} {}",
+                point(cursor.position),
+                if cursor.visible { "visible" } else { "hidden" }
+            )
+        )
+    );
+    let _ = writeln!(
+        out,
+        " focus-scope={}",
+        frame.focus_scope().map_or_else(
+            || "none".to_owned(),
+            |scope| format!("{:?}", scope.as_str())
+        )
+    );
+    let _ = writeln!(out, " images-declared={}", frame.images_declared());
+    let _ = writeln!(
+        out,
+        " clock={}",
+        if frame.clock().is_some() {
+            "present"
+        } else {
+            "none"
+        }
+    );
+    section(out, "hits", frame.hits().regions().iter().map(hit));
+    section(
+        out,
+        "semantics",
+        frame.semantics().regions().iter().map(semantic),
+    );
+    write_selection(out, frame.selection());
+    write_presentation(out, frame);
+}
+
+fn write_selection(out: &mut String, selection: &crate::selection::SelectionScene) {
+    section(
+        out,
+        "selection-scopes",
+        selection.scopes().iter().map(scope),
+    );
+    // Content in registration order: eager fragments interleaved with text runs, as registered.
+    let mut content = Vec::new();
+    let eager = selection.eager_fragments();
+    let mut next = 0;
+    for (position, run) in selection.text_runs() {
+        content.extend(eager[next..*position].iter().map(fragment));
+        next = *position;
+        content.push(text_run(run));
+    }
+    content.extend(eager[next..].iter().map(fragment));
+    if !content.is_empty() {
+        content.insert(
+            0,
+            format!(" materialized-fragments={}", selection.fragments().len()),
+        );
+    }
+    section(out, "selection-content", content);
+}
+
+/// Images, occlusions, links, damage, scroll hints, moves, and availability declarations.
+fn write_presentation(out: &mut String, frame: &Frame<'_>) {
+    section(out, "images", frame.images().iter().map(image));
+    section(
+        out,
+        "occlusions",
+        frame
+            .occlusions()
+            .iter()
+            .map(|(before, area)| format!(" before-image={before} {}", rect(*area))),
+    );
+    section(
+        out,
+        "links",
+        frame.links().iter().map(|(key, link)| {
+            let mut line = format!(" {:08x} {:?}", key.get(), link.uri);
+            if let Some(id) = &link.id {
+                let _ = write!(line, " id={id:?}");
+            }
+            line
+        }),
+    );
+    section(
+        out,
+        "damage",
+        frame
+            .damage_regions()
+            .iter()
+            .map(|area| format!(" {}", rect(*area))),
+    );
+    section(
+        out,
+        "scroll-hints",
+        frame
+            .scroll_hints()
+            .iter()
+            .map(|(area, rows)| format!(" {} rows={rows}", rect(*area))),
+    );
+    section(
+        out,
+        "moves",
+        frame
+            .moves()
+            .iter()
+            .map(|(area, rows)| format!(" {} rows={rows}", rect(*area))),
+    );
+    section(
+        out,
+        "metadata-availability",
+        frame.metadata_availability().iter().map(|declaration| {
+            format!(
+                " {} selection={} semantics={}",
+                rect(declaration.area),
+                declaration.selection,
+                declaration.semantics
+            )
+        }),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{buffer_snapshot, frame_snapshot};
+    use crate::buffer::Buffer;
+    use crate::frame::Frame;
+    use crate::geometry::{Point, Rect};
+    use crate::hit::{HitRegion, HitRole};
+    use crate::image::{
+        ImageContribution, ImageFit, ImageKey, ImageLifecycle, ImagePayload, ImagePlacement,
+    };
+    use crate::paint::{LocalRect, PaintCx};
+    use crate::pointer::{PointerIntent, PointerShape};
+    use crate::selection::{SelectionCell, SelectionFragment, SelectionScope, SelectionTextRun};
+    use crate::semantic::{SemanticAccessibility, SemanticAction, SemanticRegion};
+    use crate::style::{Color, Modifier, Style};
+
+    fn paint_everything(cx: &mut PaintCx<'_, '_>) {
+        let link = cx.link("https://example.com/a", Some("a"));
+        let mut linked = Style::new().fg(Color::Rgb(1, 2, 3)).bg(Color::Indexed(7));
+        if let Some(link) = link {
+            linked = linked.link(link);
+        }
+        cx.set_cell(0, 0, "a", linked);
+        cx.set_cell(1, 0, "界", Style::new().add_modifier(Modifier::BOLD));
+        cx.set_cell(
+            3,
+            0,
+            "e\u{301}",
+            Style::new()
+                .add_modifier(Modifier::UNDERLINE | Modifier::UNDERLINE_CURLY)
+                .underline_color(Color::BrightCyan),
+        );
+        cx.set_cursor_local(2, 1, true);
+        cx.set_focus_scope(Some("dialog".into()));
+        cx.push_hit(
+            HitRegion::new("button", Rect::new(0, 1, 3, 1))
+                .layer(2)
+                .role(HitRole::Custom(9))
+                .pointer_intent(PointerIntent::Shape(PointerShape::Pointer))
+                .hoverable(true)
+                .focusable(true)
+                .tab_order(-1),
+        );
+        let mut label = SemanticRegion::new("label", Rect::new(0, 0, 4, 1), "text");
+        label.accessibility = Some(SemanticAccessibility {
+            label: Some("Label".to_owned()),
+            selected: Some(true),
+            actions: vec![SemanticAction::Activate],
+            ..SemanticAccessibility::default()
+        });
+        cx.push_semantic(label);
+        cx.push_selection_scope(SelectionScope::new("doc", Rect::new(0, 0, 6, 3)));
+        cx.push_selection_fragment(SelectionFragment::new(
+            "doc",
+            "body",
+            Rect::new(0, 2, 1, 1),
+            0,
+            0..1,
+        ));
+        cx.push_selection_text_run(SelectionTextRun::new(
+            "doc",
+            "body",
+            Point::new(1, 2),
+            1,
+            vec![
+                SelectionCell::new(0, 1, 1..2),
+                SelectionCell::new(1, 2, 2..5),
+            ]
+            .into(),
+        ));
+        cx.push_image(ImageContribution::Present(ImagePlacement {
+            key: ImageKey::new("img"),
+            payload: ImagePayload::Png {
+                bytes: vec![1, 2, 3].into(),
+                width: 4,
+                height: 2,
+            },
+            destination: Rect::new(4, 1, 2, 1),
+            fit: ImageFit::Stretch,
+            allocation: None,
+            clip: Rect::new(4, 1, 2, 1),
+            lifecycle: ImageLifecycle::Frame,
+            z: -1,
+        }));
+        cx.occlude_images(LocalRect::new(5, 1, 1, 1));
+        cx.push_damage(LocalRect::new(0, 0, 2, 1));
+        cx.hint_scroll(LocalRect::new(0, 0, 6, 3), 1);
+    }
+
+    #[test]
+    fn snapshot_covers_cells_and_every_metadata_channel() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 6, 3));
+        let mut frame = Frame::new(&mut buffer);
+        paint_everything(&mut PaintCx::new(&mut frame));
+        let snapshot = frame_snapshot(&frame);
+        let expected = [
+            "area 0,0 6x3",
+            "[text]",
+            "  0|a界e\u{301}  |",
+            "  1|      |",
+            "  2|      |",
+            "[cells]",
+            "  0 1:w2\"界\" 2:cont 3:w1\"e\\u{301}\"",
+            "[styles]",
+            " s0 fg=#010203 bg=i7 link=",
+        ];
+        for (line, want) in snapshot.lines().zip(expected) {
+            assert!(line.starts_with(want), "{line:?} vs {want:?}\n{snapshot}");
+        }
+        for needle in [
+            "s1 mod=bold",
+            "s2 mod=underline+ul-curly ul=bright-cyan",
+            "s3 plain",
+            "  0 s0*1 s1*2 s2*1 s3*2",
+            " cursor=2,1 visible",
+            " focus-scope=\"dialog\"",
+            " \"button\" 0,1 3x1 layer=2 role=custom(9) pointer=Pointer flags=vphfe tab=-1 scope=\"dialog\"",
+            " \"label\" 0,0 4x1 role=\"text\" label=\"Label\" selected=true actions=[Activate]",
+            " \"doc\" area=0,0 6x3 init=0,0 6x3 capture=capture order=0 rev=0 autoscroll=edge1",
+            " materialized-fragments=3",
+            " frag \"body:0:0:1\" scope=\"doc\" content=\"body\" 0,2 1x1 order=0 src=0..1 rev=0",
+            " run scope=\"doc\" content=\"body\" origin=1,2 visible=0..5 order=1 rev=0 cells=[0+1:1..2,1+2:2..5]",
+            " present \"img\" png 4x2 3B ",
+            " dest=4,1 2x1 fit=stretch clip=4,1 2x1 lifecycle=frame z=-1",
+            "[occlusions]\n before-image=1 5,1 1x1",
+            "\"https://example.com/a\" id=\"a\"",
+            "[damage]\n 0,0 2x1",
+            "[scroll-hints]\n 0,0 6x3 rows=1",
+        ] {
+            assert!(
+                snapshot.contains(needle),
+                "missing {needle:?} in\n{snapshot}"
+            );
+        }
+    }
+
+    #[test]
+    fn snapshots_are_deterministic_and_distinguish_every_cell_field() {
+        let paint = |style: Style, symbol: &str| {
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1));
+            let mut frame = Frame::new(&mut buffer);
+            PaintCx::new(&mut frame).set_cell(0, 0, symbol, style);
+            frame_snapshot(&frame)
+        };
+        let base = paint(Style::new(), "x");
+        assert_eq!(base, paint(Style::new(), "x"));
+        for (style, symbol) in [
+            (Style::new().fg(Color::Default), "x"),
+            (Style::new().bg(Color::Black), "x"),
+            (Style::new().add_modifier(Modifier::DIM), "x"),
+            (Style::new().underline_color(Color::Red), "x"),
+            (Style::new(), "y"),
+            (Style::new(), "xy"),
+            (Style::new(), "界"),
+        ] {
+            assert_ne!(base, paint(style, symbol), "{style:?} {symbol:?}");
+        }
+    }
+
+    #[test]
+    fn moves_and_availability_are_recorded() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 4));
+        let mut frame = Frame::new(&mut buffer);
+        {
+            let mut cx = PaintCx::new(&mut frame);
+            cx.write_symbols(0, 3, "zz");
+            cx.move_cells(LocalRect::new(0, 0, 4, 4), 1);
+            cx.declare_metadata_availability(LocalRect::new(0, 0, 2, 2), true, false);
+            cx.declare_images();
+        }
+        let snapshot = frame_snapshot(&frame);
+        assert!(snapshot.contains("[moves]\n 0,0 4x4 rows=1"), "{snapshot}");
+        assert!(
+            snapshot.contains("[metadata-availability]\n 0,0 2x2 selection=true semantics=false"),
+            "{snapshot}"
+        );
+        assert!(snapshot.contains(" images-declared=true"), "{snapshot}");
+        assert!(buffer_snapshot(frame.buffer()).contains("  2|zz  |"));
+    }
+
+    #[test]
+    fn control_and_backslash_symbols_stay_on_one_line() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
+        buffer.set_cell(Point::new(0, 0), "\\", Style::new());
+        let snapshot = buffer_snapshot(&buffer);
+        assert!(snapshot.contains("  0|\\\\ |"), "{snapshot}");
+    }
+}
