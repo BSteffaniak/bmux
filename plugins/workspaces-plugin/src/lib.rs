@@ -19,7 +19,7 @@ mod snapshot;
 use bmux_clients_plugin_api::clients_state;
 use bmux_contexts_plugin_api::{contexts_activation_v1, contexts_commands, contexts_state};
 use bmux_plugin::EventBus;
-use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::definition::{PluginFuture, PluginHostServices};
 use bmux_plugin_sdk::{
     EXIT_OK, HostServiceOwnedRequest, NativeCommandContext, PluginCommandError, ServiceKind,
@@ -38,6 +38,7 @@ use declaration::provides::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
 
@@ -48,6 +49,10 @@ const ACTIVE_BY_CLIENT_KEY: &str = "workspaces.active_by_client";
 const PREVIOUS_BY_CLIENT_KEY: &str = "workspaces.previous_by_client";
 
 const HISTORY_KEY: &str = "workspaces.navigation_history.v1";
+
+/// Debounce window for coalescing rapid workspace navigation history writes so
+/// tab clicks and workspace switches never block on synchronous `fsync()`.
+const HISTORY_PERSIST_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
 
 const STORAGE_CAPABILITY: &str = "bmux.storage";
 
@@ -103,12 +108,14 @@ impl WorkspaceState {
             .unwrap_or_else(Uuid::nil)
     }
 
-    fn select(&mut self, client_id: Uuid, workspace_id: Uuid) {
+    fn select(&mut self, client_id: Uuid, workspace_id: Uuid) -> bool {
         let current = self.active_id(client_id);
         if current != workspace_id {
             self.previous_by_client.insert(client_id, current);
             self.active_by_client.insert(client_id, workspace_id);
+            return true;
         }
+        false
     }
 
     fn remove(&mut self, workspace_id: Uuid) -> Uuid {
@@ -166,6 +173,75 @@ impl StateSlot {
     }
 }
 
+/// Coordinates debounced/coalesced background persistence of workspace
+/// navigation history so tab clicks and workspace switches never block on
+/// synchronous storage `fsync()` calls while still flushing cleanly on
+/// deactivation.
+#[derive(Default)]
+struct HistoryPersistence {
+    /// Monotonically incremented after every in-memory navigation history change.
+    dirty_gen: AtomicU64,
+    /// Highest generation durably written to `bmux.storage`.
+    persisted_gen: AtomicU64,
+    /// Wakes the background persistence writer.
+    notify: switchy_async::sync::Notify,
+    /// Serializes history writes so an older snapshot never overwrites a newer one.
+    writes: switchy_async::sync::Mutex<()>,
+}
+
+impl HistoryPersistence {
+    fn mark_dirty(&self) -> u64 {
+        let generation = self
+            .dirty_gen
+            .fetch_add(1, Ordering::Release)
+            .saturating_add(1);
+        self.notify.notify_one();
+        generation
+    }
+
+    fn is_dirty(&self) -> bool {
+        self.dirty_gen.load(Ordering::Acquire) > self.persisted_gen.load(Ordering::Acquire)
+    }
+
+    async fn flush_if_dirty(
+        &self,
+        state: &RwLock<WorkspaceState>,
+        host: &impl Host,
+    ) -> Result<bool, WorkspaceCommandError> {
+        let _guard = self.writes.lock().await;
+        // Load the dirty generation BEFORE reading `state` so any mutation that
+        // lands after we snapshot `state` advances `dirty_gen` beyond
+        // `target_gen` and triggers another flush.
+        let target_gen = self.dirty_gen.load(Ordering::Acquire);
+        if target_gen <= self.persisted_gen.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let history = {
+            let guard = state.read().map_err(|_| lock_poisoned())?;
+            guard.navigation_history()
+        };
+        save_navigation_history(host, &history).await?;
+        self.persisted_gen.fetch_max(target_gen, Ordering::Release);
+        Ok(true)
+    }
+
+    async fn save_immediately(
+        &self,
+        state: &RwLock<WorkspaceState>,
+        host: &impl Host,
+    ) -> Result<(), WorkspaceCommandError> {
+        let _guard = self.writes.lock().await;
+        let target_gen = self.dirty_gen.load(Ordering::Acquire);
+        let history = {
+            let guard = state.read().map_err(|_| lock_poisoned())?;
+            guard.navigation_history()
+        };
+        save_navigation_history(host, &history).await?;
+        self.persisted_gen.fetch_max(target_gen, Ordering::Release);
+        Ok(())
+    }
+}
+
 /// This activation's workspace event publisher. Without a host-supplied bus
 /// (for example a dynamic artifact) events are dropped, never routed to a
 /// process-wide bus.
@@ -178,6 +254,8 @@ struct WorkspaceEvents {
     /// concurrent writers never persist lists that each miss the other's
     /// change. State queries never take it (they stay re-entrant).
     writes: Arc<switchy_async::sync::Mutex<()>>,
+    /// Debounced background persistence for navigation history.
+    persistence: Arc<HistoryPersistence>,
 }
 
 impl Default for WorkspaceEvents {
@@ -192,6 +270,7 @@ impl WorkspaceEvents {
             bus,
             states,
             writes: Arc::default(),
+            persistence: Arc::default(),
         }
     }
 
@@ -283,7 +362,72 @@ impl Plugin for WorkspacesPlugin {
         if let Some(bus) = &events.bus {
             bus.register_channel::<WorkspaceEvent>(workspaces_events::EVENT_KIND);
         }
+        if let Some(tasks) = cx.tasks() {
+            spawn_history_writer(
+                tasks,
+                state,
+                Arc::clone(&events.persistence),
+                host,
+                HISTORY_PERSIST_DEBOUNCE,
+            )?;
+        }
         Ok(())
+    }
+
+    async fn deactivate(&self, cx: &mut Deactivation) -> author::Result<()> {
+        let events = self.events();
+        let Ok(state) = events.state() else {
+            return Ok(());
+        };
+        let Some(host) = cx.native().host_service_port.clone() else {
+            return Ok(());
+        };
+        events
+            .persistence
+            .flush_if_dirty(&state, &host)
+            .await
+            .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
+        Ok(())
+    }
+}
+
+fn spawn_history_writer(
+    tasks: &bmux_plugin_sdk::HostAsyncHandle,
+    state: Arc<RwLock<WorkspaceState>>,
+    persistence: Arc<HistoryPersistence>,
+    host: PluginHostServices,
+    debounce: std::time::Duration,
+) -> author::Result<()> {
+    tasks
+        .spawn_background(
+            "workspaces-history-writer",
+            move |mut cancellation| async move {
+                switchy_async::select! {
+                    () = cancellation.cancelled() => {}
+                    () = run_history_writer_loop(state, persistence, host, debounce) => {}
+                }
+                Ok(())
+            },
+        )
+        .map_err(author::Error::failed)
+}
+
+async fn run_history_writer_loop<H: Host>(
+    state: Arc<RwLock<WorkspaceState>>,
+    persistence: Arc<HistoryPersistence>,
+    host: H,
+    debounce: std::time::Duration,
+) {
+    loop {
+        if !persistence.is_dirty() {
+            persistence.notify.notified().await;
+        }
+        switchy_async::time::sleep(debounce).await;
+        if persistence.flush_if_dirty(&state, &host).await.is_err() {
+            // Keep `dirty_gen > persisted_gen` so the next mutation or
+            // deactivation retries without spinning tightly on storage errors.
+            persistence.notify.notified().await;
+        }
     }
 }
 
@@ -777,21 +921,17 @@ async fn kill_workspace(
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
     let (id, fallback_id, records) = {
         let _writes = events.writes.lock().await;
-        let (id, fallback_id, records, history) = {
+        let (id, fallback_id, records) = {
             let mut guard = state.write().map_err(|_| lock_poisoned())?;
             let id = guard
                 .resolve(selector)
                 .map(|record| record.id)
                 .ok_or(WorkspaceCommandError::NotFound)?;
             let fallback_id = guard.remove(id);
-            (
-                id,
-                fallback_id,
-                guard.records.clone(),
-                guard.navigation_history(),
-            )
+            (id, fallback_id, guard.records.clone())
         };
-        save_navigation_history(host, &history).await?;
+        events.persistence.mark_dirty();
+        events.persistence.save_immediately(&state, host).await?;
         (id, fallback_id, records)
     };
     for context in contexts
@@ -841,7 +981,7 @@ async fn activate_tab_for_client(
         .find(|context| context.id == context_id)
         .ok_or(WorkspaceCommandError::NotFound)?;
     let workspace_id = context_workspace_id(target);
-    select_workspace_target(
+    select_workspace_target_with_contexts(
         events,
         host,
         &WorkspaceSelector {
@@ -850,6 +990,7 @@ async fn activate_tab_for_client(
         },
         client_id,
         Some(context_id),
+        contexts,
     )
     .await
 }
@@ -889,6 +1030,25 @@ async fn select_workspace_target(
     let contexts = list_contexts(host)
         .await
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
+    select_workspace_target_with_contexts(
+        events,
+        host,
+        selector,
+        client_id,
+        exact_context_id,
+        contexts,
+    )
+    .await
+}
+
+async fn select_workspace_target_with_contexts(
+    events: &WorkspaceEvents,
+    host: &impl Host,
+    selector: &WorkspaceSelector,
+    client_id: Uuid,
+    exact_context_id: Option<Uuid>,
+    contexts: Vec<contexts_state::ContextSummary>,
+) -> Result<WorkspaceAck, WorkspaceCommandError> {
     let state = events
         .state()
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
@@ -897,29 +1057,32 @@ async fn select_workspace_target(
         .await
         .ok()
         .flatten();
-    let workspace_id = {
+    let (workspace_id, remembered) = {
         let mut guard = state.write().map_err(|_| lock_poisoned())?;
         if let Some(context) = current_context {
             guard
                 .selected_context_by_client_workspace
                 .insert((client_id, context_workspace_id(&context)), context.id);
         }
-        guard
+        let workspace_id = guard
             .resolve(selector)
             .map(|record| record.id)
-            .ok_or(WorkspaceCommandError::NotFound)?
+            .ok_or(WorkspaceCommandError::NotFound)?;
+        let remembered = if exact_context_id.is_some() {
+            None
+        } else {
+            guard
+                .selected_context_by_client_workspace
+                .get(&(client_id, workspace_id))
+                .copied()
+                .filter(|id| {
+                    contexts.iter().any(|context| {
+                        context.id == *id && context_workspace_id(context) == workspace_id
+                    })
+                })
+        };
+        (workspace_id, remembered)
     };
-    let remembered = state
-        .read()
-        .map_err(|_| lock_poisoned())?
-        .selected_context_by_client_workspace
-        .get(&(client_id, workspace_id))
-        .copied()
-        .filter(|id| {
-            contexts
-                .iter()
-                .any(|context| context.id == *id && context_workspace_id(context) == workspace_id)
-        });
     let context_id = if let Some(id) = exact_context_id {
         if !contexts
             .iter()
@@ -939,12 +1102,13 @@ async fn select_workspace_target(
     } else {
         select_context(host, context_id).await?;
     }
-    let history = {
+    let history_changed = {
         let mut guard = state.write().map_err(|_| lock_poisoned())?;
-        guard.select(client_id, workspace_id);
-        guard.navigation_history()
+        guard.select(client_id, workspace_id)
     };
-    save_navigation_history(host, &history).await?;
+    if history_changed {
+        events.persistence.mark_dirty();
+    }
     events.emit(WorkspaceEvent::Selected {
         workspace_id,
         context_id,
@@ -1450,6 +1614,8 @@ mod tests {
         contexts: Mutex<Vec<contexts_state::ContextSummary>>,
         selected_contexts: Mutex<Vec<Uuid>>,
         storage: Mutex<BTreeMap<String, Vec<u8>>>,
+        list_contexts_calls: std::sync::atomic::AtomicUsize,
+        storage_set_calls: std::sync::atomic::AtomicUsize,
     }
 
     impl MockHost {
@@ -1459,6 +1625,8 @@ mod tests {
                 contexts: Mutex::new(contexts),
                 selected_contexts: Mutex::new(Vec::new()),
                 storage: Mutex::new(BTreeMap::new()),
+                list_contexts_calls: std::sync::atomic::AtomicUsize::new(0),
+                storage_set_calls: std::sync::atomic::AtomicUsize::new(0),
             }
         }
 
@@ -1507,13 +1675,16 @@ mod tests {
                         });
                         encode_service_message(&result)
                     }
-                    ("contexts-state", "list-contexts") => encode_service_message(
-                        &self
-                            .contexts
-                            .lock()
-                            .expect("contexts lock should succeed")
-                            .clone(),
-                    ),
+                    ("contexts-state", "list-contexts") => {
+                        self.list_contexts_calls.fetch_add(1, Ordering::Relaxed);
+                        encode_service_message(
+                            &self
+                                .contexts
+                                .lock()
+                                .expect("contexts lock should succeed")
+                                .clone(),
+                        )
+                    }
                     ("contexts-activation-v1", "activate") => {
                         let request: bmux_contexts_plugin_api::contexts_activation_v1::client::ActivateRequest = decode_service_message(&payload)?;
                         self.selected_contexts
@@ -1611,6 +1782,7 @@ mod tests {
                         encode_service_message(&StorageGetResponse { value })
                     }
                     ("storage-command/v1", "set") => {
+                        self.storage_set_calls.fetch_add(1, Ordering::Relaxed);
                         let request: StorageSetRequest = decode_service_message(&payload)?;
                         self.storage
                             .lock()
@@ -2096,6 +2268,159 @@ mod tests {
         assert_eq!(workspace_attribute(Uuid::nil()), "default");
         let id = Uuid::from_u128(42);
         assert_eq!(workspace_attribute(id), id.to_string());
+    }
+
+    #[switchy_async::test]
+    async fn activate_tab_avoids_duplicate_context_listing_and_blocking_history_write() {
+        let client = Uuid::from_u128(1);
+        let default_ws = Uuid::nil();
+        let other_ws = Uuid::from_u128(4);
+        let tab_a = context(101, default_ws);
+        let tab_b = context(102, default_ws);
+        let tab_c = context(103, other_ws);
+        let host = Arc::new(MockHost::new(
+            client,
+            vec![tab_a.clone(), tab_b.clone(), tab_c.clone()],
+        ));
+        let workspace_states = Arc::new(StateSlot::default());
+        install_workspace_state(
+            &workspace_states,
+            WorkspaceState {
+                records: vec![
+                    WorkspaceRecord {
+                        id: default_ws,
+                        name: DEFAULT_WORKSPACE_NAME.into(),
+                    },
+                    WorkspaceRecord {
+                        id: other_ws,
+                        name: "other".into(),
+                    },
+                ],
+                ..WorkspaceState::default()
+            },
+        );
+        let events = WorkspaceEvents::new(None, Arc::clone(&workspace_states));
+        let transport = Transport(Arc::clone(&host));
+
+        // Same-workspace tab switch: single `list-contexts`, zero storage writes,
+        // and history is not even dirtied.
+        activate_tab_for_client(&events, &transport, tab_b.id, client)
+            .await
+            .unwrap();
+        assert_eq!(host.list_contexts_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(host.storage_set_calls.load(Ordering::Relaxed), 0);
+        assert!(!events.persistence.is_dirty());
+
+        // Cross-workspace tab switch: still only one `list-contexts`, zero
+        // synchronous storage writes, and history is marked dirty for async flush.
+        activate_tab_for_client(&events, &transport, tab_c.id, client)
+            .await
+            .unwrap();
+        assert_eq!(host.list_contexts_calls.load(Ordering::Relaxed), 2);
+        assert_eq!(host.storage_set_calls.load(Ordering::Relaxed), 0);
+        assert!(events.persistence.is_dirty());
+
+        // Explicit flush (as on deactivation) persists the latest navigation history.
+        let state = workspace_states.get().unwrap();
+        assert!(
+            events
+                .persistence
+                .flush_if_dirty(&state, &transport)
+                .await
+                .unwrap()
+        );
+        assert_eq!(host.storage_set_calls.load(Ordering::Relaxed), 1);
+        assert!(!events.persistence.is_dirty());
+        let saved: NavigationHistory =
+            serde_json::from_slice(&host.storage.lock().unwrap()[HISTORY_KEY]).unwrap();
+        assert_eq!(saved.active_by_client.get(&client), Some(&other_ws));
+        assert_eq!(saved.previous_by_client.get(&client), Some(&default_ws));
+
+        // Repeated flush with no new changes is a no-op.
+        assert!(
+            !events
+                .persistence
+                .flush_if_dirty(&state, &transport)
+                .await
+                .unwrap()
+        );
+        assert_eq!(host.storage_set_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[switchy_async::test]
+    async fn background_history_writer_coalesces_rapid_workspace_switches() {
+        let client = Uuid::from_u128(1);
+        let ws_a = Uuid::nil();
+        let ws_b = Uuid::from_u128(2);
+        let ws_c = Uuid::from_u128(3);
+        let host = Arc::new(MockHost::new(
+            client,
+            vec![context(10, ws_a), context(20, ws_b), context(30, ws_c)],
+        ));
+        let workspace_states = Arc::new(StateSlot::default());
+        install_workspace_state(
+            &workspace_states,
+            WorkspaceState {
+                records: vec![
+                    WorkspaceRecord {
+                        id: ws_a,
+                        name: DEFAULT_WORKSPACE_NAME.into(),
+                    },
+                    WorkspaceRecord {
+                        id: ws_b,
+                        name: "b".into(),
+                    },
+                    WorkspaceRecord {
+                        id: ws_c,
+                        name: "c".into(),
+                    },
+                ],
+                ..WorkspaceState::default()
+            },
+        );
+        let events = WorkspaceEvents::new(None, Arc::clone(&workspace_states));
+        let transport = Transport(Arc::clone(&host));
+        let state = workspace_states.get().unwrap();
+        let (stop_tx, mut stop_rx) = switchy_async::sync::watch::channel(false);
+        let writer = switchy_async::task::spawn({
+            let state = Arc::clone(&state);
+            let persistence = Arc::clone(&events.persistence);
+            let transport = transport.clone();
+            async move {
+                switchy_async::select! {
+                    _ = stop_rx.changed() => {}
+                    () = run_history_writer_loop(
+                        state,
+                        persistence,
+                        transport,
+                        std::time::Duration::from_millis(40),
+                    ) => {}
+                }
+            }
+        });
+
+        // Rapid burst of 3 workspace switches: none blocks on storage.
+        for target in [20_u128, 30, 20] {
+            activate_tab_for_client(&events, &transport, Uuid::from_u128(target), client)
+                .await
+                .unwrap();
+        }
+        assert_eq!(host.storage_set_calls.load(Ordering::Relaxed), 0);
+
+        // After the debounce window, all 3 switches coalesce into a single write.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while events.persistence.is_dirty() && std::time::Instant::now() < deadline {
+            switchy_async::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let _ = stop_tx.send(true);
+        let _ = writer.await;
+
+        assert!(!events.persistence.is_dirty());
+        assert_eq!(host.storage_set_calls.load(Ordering::Relaxed), 1);
+        let saved: NavigationHistory =
+            serde_json::from_slice(&host.storage.lock().unwrap()[HISTORY_KEY]).unwrap();
+        assert_eq!(saved.active_by_client.get(&client), Some(&ws_b));
+        assert_eq!(saved.previous_by_client.get(&client), Some(&ws_c));
     }
 }
 
