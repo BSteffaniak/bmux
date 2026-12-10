@@ -174,6 +174,7 @@ members = [
     "plugins/tab-bar-plugin",
     "plugins/tab-bar-plugin-api",
     "plugins/theme-plugin",
+    "plugins/theme-plugin-api",
     "plugins/visual-adapters-plugin-renderer",
     "plugins/tabs-plugin",
     "plugins/tabs-plugin-api",
@@ -441,6 +442,7 @@ bmux_tab_bar_plugin_api                  = { version = "0.0.1-alpha.4", default-
 bmux_tabs_plugin                         = { version = "0.0.1-alpha.4", default-features = false, path = "plugins/tabs-plugin" }
 bmux_tabs_plugin_api                     = { version = "0.0.1-alpha.4", default-features = false, path = "plugins/tabs-plugin-api" }
 bmux_theme_plugin                        = { version = "0.0.1-alpha.4", default-features = false, path = "plugins/theme-plugin" }
+bmux_theme_plugin_api                    = { version = "0.0.1-alpha.4", default-features = false, path = "plugins/theme-plugin-api" }
 bmux_visual_adapters_plugin_renderer     = { version = "0.0.1-alpha.4", default-features = false, path = "plugins/visual-adapters-plugin-renderer" }
 bmux_workspaces_plugin                   = { version = "0.0.1-alpha.4", default-features = false, path = "plugins/workspaces-plugin" }
 bmux_workspaces_plugin_api               = { version = "0.0.1-alpha.4", default-features = false, path = "plugins/workspaces-plugin-api" }
@@ -520,20 +522,13 @@ font8x8 = { version = "0.3.1", features = ["unicode"] }
 fontdb = { version = "0.24.0" }
 # HTML engine (bmux_html `blitz`). Blitz pins exact Stylo and Parley versions;
 # keep these equal to its pins.
-blitz-dom = { version = "=0.3.0-beta.6", default-features = false }
-blitz-html = { version = "=0.3.0-beta.6", default-features = false }
+blitz-dom    = { version = "=0.3.0-beta.6", default-features = false }
+blitz-html   = { version = "=0.3.0-beta.6", default-features = false }
 blitz-traits = { version = "=0.3.0-beta.6", default-features = false }
 icu_provider = { version = "2.4.0", default-features = false }
-parley = { version = "=0.13.0", default-features = false, features = ["std"] }
-stylo = { version = "=0.24.0", default-features = false }
+parley       = { version = "=0.13.0", default-features = false, features = ["std"] }
+stylo        = { version = "=0.24.0", default-features = false }
 # HTML engine scripts (bmux_html `quickjs`) and Canvas 2D (`vello`).
-rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
-skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
-vello_cpu = { version = "0.5.0", default-features = false, features = [
-    "std",
-    "text",
-    "u8_pipeline",
-] }
 futures-core = { version = "0.3.34", default-features = false }
 futures-util = { version = "0.3.34", default-features = false }
 httparse = { version = "1.10", default-features = false, features = ["std"] }
@@ -543,6 +538,13 @@ iroh-relay = { version = "1.5.0", default-features = false }
 js-sys = { version = "0.3.107" }
 libc = { version = "0.2" }
 listeners = { version = "0.6.1" }
+rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
+skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
+vello_cpu = { version = "0.5.0", default-features = false, features = [
+    "std",
+    "text",
+    "u8_pipeline",
+] }
 # Floating-point functions with the same bits on every system (std's call the platform's math
 # library, which rounds differently between systems; simulations replay across them).
 libm = { version = "0.2.16", default-features = false }

@@ -65,31 +65,10 @@ above      = ["performance.border"]
 entrypoint = "header"
 script     = "performance_header"
 
+# The performance plugin owns these settings: it serves the theme plugin's
+# settings-provider protocol (`bmux_theme_plugin_api`).
 [settings.providers.performance]
+external         = true
 modal_id         = "performance-advanced-settings"
 prompt_on_select = true
 storage_key      = "theme_settings.performance"
-
-[settings.providers.performance.form]
-capability   = "bmux.theme.settings"
-interface_id = "performance-theme-settings"
-kind         = "query"
-operation    = "build-form"
-
-[settings.providers.performance.apply_form]
-capability   = "bmux.theme.settings"
-interface_id = "performance-theme-settings"
-kind         = "command"
-operation    = "apply-form"
-
-[settings.providers.performance.reset_settings]
-capability   = "bmux.performance.write"
-interface_id = "performance-commands"
-kind         = "command"
-operation    = "reset-theme-header-settings"
-
-[settings.providers.performance.apply_settings]
-capability   = "bmux.theme.settings"
-interface_id = "performance-theme-settings"
-kind         = "command"
-operation    = "set-settings"

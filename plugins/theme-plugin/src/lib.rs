@@ -33,6 +33,12 @@ pub mod control_contract {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/theme-plugin.bpdl",
         manifest: true,
+        imports: {
+            theme_settings: {
+                schema: ::bmux_theme_plugin_api::export_schema,
+                crate_path: ::bmux_theme_plugin_api,
+            },
+        },
     }
 }
 
@@ -880,27 +886,11 @@ struct ThemeSettingsProviderSpec {
     modal_id: Option<String>,
     storage_key: Option<String>,
     prompt_on_select: Option<bool>,
-    form: Option<ThemeSettingsEndpoint>,
-    apply_form: Option<ThemeSettingsEndpoint>,
-    apply_settings: Option<ThemeSettingsEndpoint>,
-    reset_settings: Option<ThemeSettingsEndpoint>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ThemeSettingsEndpoint {
-    capability: String,
-    interface_id: String,
-    operation: String,
-    #[serde(default)]
-    kind: ThemeSettingsServiceKind,
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum ThemeSettingsServiceKind {
-    #[default]
-    Query,
-    Command,
+    /// The provider's settings belong to the plugin serving the
+    /// settings-provider protocol (`bmux_theme_plugin_api`), which builds
+    /// its form, applies and resets them; otherwise the theme's own
+    /// `[settings.forms.<id>]` form edits component settings.
+    external: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -911,15 +901,6 @@ struct ThemeSettingsPayload {
 impl ThemeSettingsPayload {
     fn from_value(value: &serde_json::Value) -> Option<Self> {
         serde_json::to_vec(value).ok().map(|json| Self { json })
-    }
-}
-
-impl From<ThemeSettingsServiceKind> for ServiceKind {
-    fn from(kind: ThemeSettingsServiceKind) -> Self {
-        match kind {
-            ThemeSettingsServiceKind::Query => Self::Query,
-            ThemeSettingsServiceKind::Command => Self::Command,
-        }
     }
 }
 
@@ -1776,14 +1757,8 @@ async fn configure_theme_settings_provider(
         provider_id,
         settings,
     );
-    let request = if let Some(form_endpoint) = provider.form.as_ref() {
-        match call_theme_settings_service_async::<_, bmux_plugin_sdk::PromptRequest>(
-            control,
-            form_endpoint,
-            &defaults,
-        )
-        .await
-        {
+    let request = if provider.external {
+        match build_external_settings_form(control, &defaults).await {
             Ok(request) => request,
             Err(error) => {
                 warn!(%error, provider_id, "failed building theme settings form");
@@ -1814,7 +1789,7 @@ async fn configure_theme_settings_provider(
     let PromptResponse::Submitted(PromptValue::Form(values)) = response else {
         return;
     };
-    if revision.is_none() && provider.apply_form.is_some() {
+    if revision.is_none() && provider.external {
         submit_external_settings(control, form_revision, provider_id, &values).await;
         return;
     }
@@ -1842,20 +1817,40 @@ async fn configure_theme_settings_provider(
     }
 }
 
-fn apply_theme_settings_provider_payload(
-    context: &impl ServiceCaller,
+/// The external provider's settings form, filled from `defaults`.
+async fn build_external_settings_form(
+    control: &mut PickerControl,
+    defaults: &ThemeSettingsPayload,
+) -> Result<bmux_plugin_sdk::PromptRequest, String> {
+    let form = bmux_theme_plugin_api::theme_settings_form::client::build_form(
+        control,
+        defaults.json.clone(),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    bmux_plugin_sdk::PromptRequest::try_from(form).map_err(|error| error.to_string())
+}
+
+/// Apply a stored settings payload through the external provider serving
+/// the settings-provider protocol.
+async fn apply_theme_settings_provider_payload(
+    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
     provider_id: &str,
     provider: &ThemeSettingsProviderSpec,
     payload: &ThemeSettingsPayload,
 ) -> Result<(), String> {
-    let Some(endpoint) = provider.apply_settings.as_ref() else {
+    if !provider.external {
         return Err(format!(
-            "settings provider {provider_id} has no apply_settings contract"
+            "settings provider {provider_id} is not an external settings provider"
         ));
-    };
-    call_theme_settings_service::<_, ThemeSettingsPayload>(context, endpoint, payload)
-        .map(|_| ())
-        .map_err(|error| format!("settings provider {provider_id}: {error}"))
+    }
+    bmux_theme_plugin_api::theme_settings_commands::client::set_settings(
+        client,
+        payload.json.clone(),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|error| format!("settings provider {provider_id}: {error}"))
 }
 
 fn effective_theme_settings_payload(
@@ -2158,56 +2153,6 @@ fn storage_key_from_string(key: &str) -> StorageKey {
     StorageKey::new(key).unwrap_or_else(|_| bmux_plugin_sdk::storage_key!("theme_settings.invalid"))
 }
 
-#[allow(clippy::result_large_err)] // Mirrors ServiceCaller's public result type for thin forwarding.
-fn call_theme_settings_service<Request, Response>(
-    context: &impl ServiceCaller,
-    endpoint: &ThemeSettingsEndpoint,
-    request: &Request,
-) -> bmux_plugin_sdk::Result<Response>
-where
-    Request: Serialize,
-    Response: serde::de::DeserializeOwned,
-{
-    context.call_service(
-        &endpoint.capability,
-        endpoint.kind.into(),
-        &endpoint.interface_id,
-        &endpoint.operation,
-        request,
-    )
-}
-
-/// Async form of [`call_theme_settings_service`] over the picker's transport.
-async fn call_theme_settings_service_async<Request, Response>(
-    control: &mut PickerControl,
-    endpoint: &ThemeSettingsEndpoint,
-    request: &Request,
-) -> bmux_plugin_sdk::Result<Response>
-where
-    Request: Serialize + Sync,
-    Response: serde::de::DeserializeOwned,
-{
-    use bmux_plugin_sdk::TypedDispatchClient as _;
-    let payload = bmux_plugin_sdk::encode_service_message(request)?;
-    let kind = match endpoint.kind {
-        ThemeSettingsServiceKind::Query => bmux_ipc::InvokeServiceKind::Query,
-        ThemeSettingsServiceKind::Command => bmux_ipc::InvokeServiceKind::Command,
-    };
-    let response = control
-        .invoke_service_raw(
-            &endpoint.capability,
-            kind,
-            &endpoint.interface_id,
-            &endpoint.operation,
-            payload,
-        )
-        .await
-        .map_err(|error| bmux_plugin_sdk::PluginError::ServiceProtocol {
-            details: error.to_string(),
-        })?;
-    bmux_plugin_sdk::decode_service_message(&response)
-}
-
 fn try_parse_settings(settings: Option<&bmux_toml::Value>) -> Result<ThemePluginSettings, String> {
     settings
         .cloned()
@@ -2392,8 +2337,7 @@ fn validate_provider_transition(
                 .settings
                 .providers
                 .get(id)
-                .and_then(|provider| provider.reset_settings.as_ref())
-                .is_none()
+                .is_none_or(|provider| !provider.external)
         {
             return Err(format!(
                 "settings provider {id} requires an explicit reset contract before removing its active payload"
@@ -3097,11 +3041,8 @@ async fn try_apply_theme_extensions(
             .get(id)
             .ok_or_else(|| format!("missing settings provider {id}"))?
             .clone();
-        let (id, payload) = (id.clone(), payload.clone());
-        host.blocking("theme-apply-settings", move |host| {
-            apply_theme_settings_provider_payload(host, &id, &provider, &payload)
-        })
-        .await??;
+        apply_theme_settings_provider_payload(&mut host.services.clone(), id, &provider, payload)
+            .await?;
     }
     Ok(())
 }
@@ -3164,6 +3105,7 @@ mod tests {
                     bmux_plugin_sdk::service_contract::interface_id_for(interface, &payload)?;
                 let contract = <bmux_decoration_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(checked_interface)
                 .or_else(|| <control_contract::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(checked_interface))
+                .or_else(|| <bmux_theme_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(checked_interface))
                     .expect("mock service must have a declared generated contract");
                 let request =
                     bmux_plugin_sdk::service_contract::decode_for(interface, contract, &payload)?
@@ -4653,6 +4595,45 @@ mod tests {
         assert_eq!(&*cancelled.lock().expect("cancelled"), &[7]);
     }
 
+    #[switchy_async::test]
+    #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
+    async fn external_settings_form_comes_from_the_settings_provider_protocol() {
+        use bmux_theme_plugin_api::theme_settings_form::client::BuildFormRequest;
+        let router: TestServiceRouter = Arc::new(
+            move |_, _, capability, kind, interface, operation, payload| {
+                assert_eq!(
+                    (capability, kind, interface, operation),
+                    (
+                        "bmux.theme.settings",
+                        ServiceKind::Query,
+                        "theme-settings-form",
+                        "build-form"
+                    )
+                );
+                let request: BuildFormRequest = decode_service_message(&payload).expect("request");
+                assert_eq!(request.defaults, br#"{"enabled":true}"#);
+                let form = bmux_plugin_sdk::PromptRequest::form("Performance Settings", Vec::new());
+                encode_service_message(
+                    &bmux_theme_plugin_api::SettingsForm::try_from(&form).expect("form encodes"),
+                )
+            },
+        );
+        let _router = install_test_service_router(checked_test_router(router));
+        let mut control = PickerControl {
+            transport: PickerTransport::Context(Box::new(picker_context())),
+        };
+        let defaults = ThemeSettingsPayload {
+            json: br#"{"enabled":true}"#.to_vec(),
+        };
+        let form = build_external_settings_form(&mut control, &defaults)
+            .await
+            .expect("form");
+        assert_eq!(
+            serde_json::to_value(&form).expect("form")["title"],
+            "Performance Settings"
+        );
+    }
+
     #[test]
     #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
     fn failed_preview_restoration_blocks_authoritative_queries() {
@@ -5257,19 +5238,21 @@ mod tests {
     }
 
     #[test]
-    fn external_payload_without_apply_contract_is_rejected() {
+    fn payload_for_a_provider_that_is_not_external_is_rejected() {
         let mut provider = performance_settings_provider();
-        provider.apply_settings = None;
+        provider.external = false;
+        let context = service_context(None);
         let error = apply_theme_settings_provider_payload(
-            &service_context(None),
+            &mut bmux_plugin::ServiceCallerDispatchClient::new(&context),
             "performance",
             &provider,
             &ThemeSettingsPayload {
                 json: b"{}".to_vec(),
             },
         )
-        .expect_err("missing apply contract");
-        assert!(error.contains("apply_settings contract"));
+        .now()
+        .expect_err("not external");
+        assert!(error.contains("not an external settings provider"));
     }
 
     #[test]
@@ -5292,25 +5275,27 @@ mod tests {
     }
 
     #[test]
-    fn performance_provider_is_not_required_for_theme_activation() {
+    fn settings_providers_are_not_required_for_theme_activation() {
         let declaration: bmux_toml::Value =
             bmux_toml::from_str(crate::control_contract::PLUGIN_MANIFEST).expect("valid manifest");
-        let required = declaration["required_capabilities"]
-            .as_array()
-            .expect("required capabilities");
+        let names = |key: &str| -> Vec<String> {
+            declaration
+                .get(key)
+                .and_then(bmux_toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(bmux_toml::Value::as_str)
+                .map(str::to_string)
+                .collect()
+        };
         assert!(
-            !required
+            !names("required_capabilities")
                 .iter()
-                .any(|value| value.as_str() == Some("bmux.performance.write"))
+                .any(|capability| capability.starts_with("bmux.performance")
+                    || capability == "bmux.theme.settings")
         );
-        let optional = declaration["optional_capabilities"]
-            .as_array()
-            .expect("optional capabilities");
-        assert!(
-            optional
-                .iter()
-                .any(|value| value.as_str() == Some("bmux.performance.write"))
-        );
+        assert!(names("optional_capabilities").contains(&"bmux.theme.settings".to_string()));
+        assert!(!names("provided_capabilities").contains(&"bmux.theme.settings".to_string()));
     }
 
     #[switchy_async::test]
@@ -5613,11 +5598,12 @@ mod tests {
         let persisted = read_persisted_theme_settings(&context, "performance-header", &provider)
             .expect("persisted settings should read");
         apply_theme_settings_provider_payload(
-            &context,
+            &mut bmux_plugin::ServiceCallerDispatchClient::new(&context),
             "performance-header",
             &provider,
             &persisted,
         )
+        .now()
         .expect("apply provider settings");
 
         let stored_keys_snapshot = {
@@ -6536,18 +6522,10 @@ mod tests {
 
     fn performance_settings_provider() -> ThemeSettingsProviderSpec {
         ThemeSettingsProviderSpec {
-            reset_settings: None,
             modal_id: Some("performance-advanced-settings".to_string()),
             storage_key: Some("theme_settings.performance".to_string()),
             prompt_on_select: Some(true),
-            form: None,
-            apply_form: None,
-            apply_settings: Some(ThemeSettingsEndpoint {
-                capability: "bmux.theme.settings".to_string(),
-                interface_id: "performance-theme-settings".to_string(),
-                operation: "set-settings".to_string(),
-                kind: ThemeSettingsServiceKind::Command,
-            }),
+            external: true,
         }
     }
 
@@ -6590,18 +6568,19 @@ mod tests {
                     (
                         "bmux.theme.settings",
                         ServiceKind::Command,
-                        "performance-theme-settings",
+                        "theme-settings-commands",
                         "set-settings",
                     ) => {
-                        let settings: ThemeSettingsPayload = decode_service_message(&payload)
+                        use bmux_theme_plugin_api::theme_settings_commands::client::SetSettingsRequest;
+                        let request: SetSettingsRequest = decode_service_message(&payload)
                             .expect("theme settings payload should decode");
                         let settings_value: serde_json::Value =
-                            serde_json::from_slice(&settings.json).expect("json decodes");
+                            serde_json::from_slice(&request.settings).expect("json decodes");
                         applied_settings
                             .lock()
                             .expect("applied settings lock should hold")
                             .push(settings_value);
-                        encode_service_message(&settings)
+                        encode_service_message(&request.settings)
                     }
                     other => panic!("unexpected service call: {other:?}"),
                 }

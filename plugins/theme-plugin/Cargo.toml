@@ -21,6 +21,7 @@ bmux_ipc = { workspace = true }
 bmux_plugin = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
+bmux_theme_plugin_api = { workspace = true }
 bmux_toml = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
@@ -68,6 +69,7 @@ fail-on-warnings = [
     "bmux_ipc/fail-on-warnings",
     "bmux_plugin/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
+    "bmux_theme_plugin_api/fail-on-warnings",
 ]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native

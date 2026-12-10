@@ -2,6 +2,8 @@
 // shared by the picker and the versioned control protocol as it is introduced.
 plugin bmux.theme version 1;
 
+import theme_settings = bmux.theme_settings;
+
 capability THEME_CONTROL = bmux.theme.write;
 capability THEME_READ = bmux.theme.read;
 
@@ -96,10 +98,12 @@ interface theme-control-v1 {
 world theme {
     provide theme-state;
     provide theme-control-v1;
-    provide capability bmux.theme.settings;
     require capability bmux.storage;
     require capability bmux.decoration.write;
-    require optional capability bmux.performance.write;
+    // External settings providers (`external = true` in a theme's
+    // `[settings.providers.<id>]`); themes without one need no provider.
+    require optional theme_settings.theme-settings-form;
+    require optional theme_settings.theme-settings-commands;
 
     provide feature bmux.theme;
     require plugin bmux.decoration ">=0.0.1-alpha.0";

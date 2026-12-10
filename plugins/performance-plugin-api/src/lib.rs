@@ -17,6 +17,12 @@ use bmux_plugin_sdk::{PluginEventKind, PromptRequest};
 bmux_plugin_schema_macros::schema! {
     source: "bpdl/performance-plugin.bpdl",
     export: export_schema,
+    imports: {
+        theme_settings: {
+            schema: ::bmux_theme_plugin_api::export_schema,
+            crate_path: ::bmux_theme_plugin_api,
+        },
+    },
 }
 
 pub use bmux_performance_state::{

@@ -4,9 +4,13 @@ Owns attachment-local theme selection for bmux. Declare the baseline theme in
 `[plugins.settings."bmux.theme"]`; use the picker for a temporary per-view
 selection and explicit default control to save a startup preference.
 
-The performance settings capability is optional: themes without performance
-settings do not require the performance plugin. Applying settings for an absent
-provider returns an error rather than silently accepting an incomplete theme.
+A theme's settings provider marked `external = true` belongs to the plugin
+serving the settings-provider protocol (`bmux_theme_plugin_api`:
+`theme-settings-form` and `theme-settings-commands`), which builds its form and
+applies its settings; the performance theme's provider is the performance
+plugin. The protocol is optional: themes without an external provider do not
+require it. Applying settings for an absent provider returns an error rather
+than silently accepting an incomplete theme.
 Decoration remains a required dependency for extension application and script
 preview checkpoints.
 

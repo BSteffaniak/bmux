@@ -199,6 +199,9 @@ plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-local-view e2a56561619c6a4f79
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-list 96248d9ff2adca93539a04af0c857d2c58dc240e892b3a434292f247ea319fb2
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-status 5afa7f7c2e87df902c49617638cbd691436309a3919f7baa08112be3c365b4b0
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-bells 6dd4b9bec5b60de0399ab3c321b1a2ed916435c683300e6b0e7194b95244f65f
+plugins/theme-plugin-api/bpdl/theme-settings.bpdl theme-settings-types 2dbce003d4418285dcf1de788ce025e36df15d8d498f4f9213dd1ebc73b9ea6a
+plugins/theme-plugin-api/bpdl/theme-settings.bpdl theme-settings-form ab25f4d0ae1f001a5bbfd9d648fe4c9753c97fe9f652e06d612944b3f3d0bdc3
+plugins/theme-plugin-api/bpdl/theme-settings.bpdl theme-settings-commands 8011705b0a285a6493eefc2196a94d4649c366f501cb6d3f032c58bdec0b41e8
 plugins/theme-plugin/bpdl/theme-plugin.bpdl theme-state 39f0c6f53db098043cfcbc02cffe58396dcdcab4ebbbf86852c6f1dda99b245a
 plugins/theme-plugin/bpdl/theme-plugin.bpdl theme-control-v1 263c203111698b4a7b62c3a051bf7c2a5181b02aee46d505225f562807996c70
 plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-state b69080a80eb280b3041320c62c4bb43885f055a42ff0cb11ea1108e069c0d156

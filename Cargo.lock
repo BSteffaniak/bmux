@@ -5952,8 +5952,10 @@ dependencies = [
  "bmux_plugin",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_plugin_test",
  "bmux_session_models",
  "bmux_test_support",
+ "bmux_theme_plugin_api",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -5971,6 +5973,7 @@ dependencies = [
  "bmux_performance_state",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_theme_plugin_api",
  "serde",
  "serde_json",
  "switchy_uuid",
@@ -7097,6 +7100,7 @@ dependencies = [
  "bmux_plugin_sdk",
  "bmux_plugin_test",
  "bmux_test_support",
+ "bmux_theme_plugin_api",
  "bmux_toml",
  "serde",
  "serde_json",
@@ -7104,6 +7108,18 @@ dependencies = [
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_log",
  "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_theme_plugin_api"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

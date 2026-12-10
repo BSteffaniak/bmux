@@ -2,6 +2,8 @@
 
 plugin bmux.performance version 1;
 
+import theme_settings = bmux.theme_settings;
+
 capability PERFORMANCE_READ = bmux.performance.read;
 capability PERFORMANCE_WRITE = bmux.performance.write;
 
@@ -201,8 +203,10 @@ interface metrics-state {
 world performance {
     provide performance-state;
     provide performance-commands;
-    provide opaque performance-theme-settings: query capability bmux.theme.settings;
-    provide opaque performance-theme-settings: command capability bmux.theme.settings;
+    // The performance theme's header settings, through the theme plugin's
+    // settings-provider protocol.
+    provide theme_settings.theme-settings-form;
+    provide theme_settings.theme-settings-commands;
 
     provide feature bmux.performance;
     // The metrics sampler reads the host's pane processes.

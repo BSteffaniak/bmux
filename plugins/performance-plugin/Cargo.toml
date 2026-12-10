@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+bmux_cli_args                = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_pane_runtime_state      = { workspace = true }
 bmux_performance_plugin_api  = { workspace = true }
@@ -19,7 +20,7 @@ bmux_plugin                  = { workspace = true }
 bmux_plugin_schema_macros    = { workspace = true }
 bmux_plugin_sdk              = { workspace = true }
 bmux_session_models          = { workspace = true }
-bmux_cli_args = { workspace = true }
+bmux_theme_plugin_api        = { workspace = true }
 serde                        = { workspace = true, features = ["derive", "std"] }
 serde_json                   = { workspace = true }
 switchy_async                = { workspace = true, features = ["macros", "sync"] }
@@ -28,6 +29,7 @@ switchy_uuid                 = { workspace = true }
 sysinfo                      = { workspace = true }
 
 [dev-dependencies]
+bmux_plugin_test = { workspace = true }
 bmux_test_support = { workspace = true }
 switchy_async = { workspace = true, features = [
     "io",
@@ -56,6 +58,7 @@ fail-on-warnings = [
     "bmux_performance_plugin_api/fail-on-warnings",
     "bmux_performance_state/fail-on-warnings",
     "bmux_session_models/fail-on-warnings",
+    "bmux_theme_plugin_api/fail-on-warnings",
 ]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native

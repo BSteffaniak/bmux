@@ -1,0 +1,47 @@
+// The theme plugin's settings-provider protocol.
+//
+// A theme marks a settings provider `external` in
+// `[settings.providers.<id>]` when a plugin, not the theme file, owns that
+// provider's settings: the theme plugin asks the plugin serving these
+// interfaces to build the settings form, apply what the user submits, apply
+// stored settings and reset them. Settings travel as the provider's JSON
+// object, which the theme plugin stores and merges without reading it.
+plugin bmux.theme_settings version 1;
+
+capability THEME_SETTINGS = bmux.theme.settings;
+
+interface theme-settings-types {
+    // A `bmux_plugin_sdk::PromptRequest` form, JSON encoded.
+    record settings-form {
+        encoded: bytes,
+    }
+
+    // One submitted form field (`bmux_plugin_sdk::PromptFormValue`).
+    variant form-value {
+        bool { value: bool },
+        text { value: string },
+        integer { value: i64 },
+        number { value: string },
+        single { value: string },
+        multi { values: list<string> },
+    }
+}
+
+@capability(THEME_SETTINGS)
+@access(observe)
+interface theme-settings-form {
+    // The settings form, filled from `defaults` (the settings JSON object in
+    // effect; empty when there is none).
+    query build-form(defaults: bytes) -> theme-settings-types.settings-form;
+}
+
+@capability(THEME_SETTINGS)
+@access(manage)
+interface theme-settings-commands {
+    // Apply a submitted form; answers the settings JSON now in effect.
+    command apply-form(values: map<string, theme-settings-types.form-value>) -> bytes;
+    // Apply a settings JSON object; answers the settings JSON now in effect.
+    command set-settings(settings: bytes) -> bytes;
+    // Return to the provider's defaults.
+    command reset-settings() -> unit;
+}

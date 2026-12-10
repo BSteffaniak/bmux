@@ -22,6 +22,12 @@ pub mod declaration {
             schema: ::bmux_performance_plugin_api::export_schema,
             crate_path: ::bmux_performance_plugin_api,
         },
+        imports: {
+            theme_settings: {
+                schema: ::bmux_theme_plugin_api::export_schema,
+                crate_path: ::bmux_theme_plugin_api,
+            },
+        },
     }
 }
 
@@ -37,8 +43,11 @@ use bmux_performance_state::{
 use bmux_plugin::EventBus;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
+use bmux_theme_plugin_api::{FormValue, SettingsForm};
 use declaration::provides::performance_commands::v1::PerformanceCommands;
 use declaration::provides::performance_state::v1::PerformanceState;
+use declaration::provides::theme_settings_commands::v1::ThemeSettingsCommands;
+use declaration::provides::theme_settings_form::v1::ThemeSettingsForm;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -297,11 +306,9 @@ impl Plugin for PerformancePlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn PerformanceState>()
             .provide::<dyn PerformanceCommands>()
-            .commands::<dyn declaration::Commands>()
-            // `performance-theme-settings` is opaque: its one wire id serves a
-            // query and commands, which a BPDL interface (one service kind)
-            // cannot model, so it stays a hand-routed body.
-            .blocking_services(Self::invoke_theme_settings, None);
+            .provide::<dyn ThemeSettingsForm>()
+            .provide::<dyn ThemeSettingsCommands>()
+            .commands::<dyn declaration::Commands>();
     }
 
     // `Plugin::activate` is async by signature; activation binds host
@@ -444,38 +451,58 @@ impl PerformancePlugin {
         }
         cli::run(cx, context).await
     }
+}
 
-    /// Serve the opaque `performance-theme-settings` routes (synchronous body).
-    fn invoke_theme_settings(&self, context: &NativeServiceContext) -> ServiceResponse {
-        bmux_plugin_sdk::route_service!(context, {
-            "performance-theme-settings", "build-form" => |defaults: ThemeSettingsPayload, _ctx| {
-                Ok::<bmux_plugin_sdk::PromptRequest, ServiceResponse>(self.handle_build_theme_header_settings_form_with_defaults(defaults))
-            },
-            "performance-theme-settings", "apply-form" => |values: BTreeMap<String, bmux_plugin_sdk::PromptFormValue>, _ctx| {
-                Ok::<ThemeSettingsPayload, ServiceResponse>(self.handle_apply_theme_header_settings_form_payload(&values))
-            },
-            "performance-theme-settings", "set-settings" => |settings: ThemeSettingsPayload, _ctx| {
-                Ok::<ThemeSettingsPayload, ServiceResponse>(self.handle_set_theme_header_settings_payload(settings))
-            },
-        })
+// The performance theme's header settings, served through the theme plugin's
+// settings-provider protocol. Settings travel as the header settings' JSON.
+impl ThemeSettingsForm for PerformancePlugin {
+    // Provider methods are `async fn` by signature; these read and update
+    // plugin-owned state synchronously and await nothing.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn build_form(&self, _cx: &Call, defaults: Vec<u8>) -> author::Result<SettingsForm> {
+        let form = self.handle_build_theme_header_settings_form_with_defaults(&defaults);
+        SettingsForm::try_from(&form)
+            .map_err(|error| PluginCommandError::failed(format!("settings form: {error}")))
     }
 }
 
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
-struct ThemeSettingsPayload {
-    json: Vec<u8>,
+impl ThemeSettingsCommands for PerformancePlugin {
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn apply_form(
+        &self,
+        _cx: &Call,
+        values: BTreeMap<String, FormValue>,
+    ) -> author::Result<Vec<u8>> {
+        let values = values
+            .into_iter()
+            .map(|(key, value)| (key, value.into()))
+            .collect();
+        theme_header_settings_json(&self.handle_apply_theme_header_settings_form(&values))
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn set_settings(&self, _cx: &Call, settings: Vec<u8>) -> author::Result<Vec<u8>> {
+        let settings = theme_header_settings_from_json(&settings).unwrap_or_default();
+        theme_header_settings_json(&self.handle_set_theme_header_settings(settings))
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn reset_settings(&self, _cx: &Call) -> author::Result<()> {
+        self.handle_set_theme_header_settings(ThemeHeaderSettings::default());
+        Ok(())
+    }
 }
 
-impl ThemeSettingsPayload {
-    fn from_settings(settings: &ThemeHeaderSettings) -> Self {
-        Self {
-            json: serde_json::to_vec(settings).unwrap_or_default(),
-        }
-    }
+/// Header settings as the JSON object the settings-provider protocol carries.
+fn theme_header_settings_json(settings: &ThemeHeaderSettings) -> author::Result<Vec<u8>> {
+    serde_json::to_vec(settings)
+        .map_err(|error| PluginCommandError::failed(format!("settings encode: {error}")))
+}
 
-    fn into_value(self) -> serde_json::Value {
-        serde_json::from_slice(&self.json).unwrap_or(serde_json::Value::Null)
-    }
+/// Header settings from a protocol settings JSON object, if it holds any.
+fn theme_header_settings_from_json(json: &[u8]) -> Option<ThemeHeaderSettings> {
+    let value = serde_json::from_slice(json).unwrap_or(serde_json::Value::Null);
+    theme_header_settings_from_value(&value)
 }
 
 impl PerformancePlugin {
@@ -554,15 +581,14 @@ impl PerformancePlugin {
 
     fn handle_build_theme_header_settings_form_with_defaults(
         &self,
-        defaults: ThemeSettingsPayload,
+        defaults: &[u8],
     ) -> bmux_plugin_sdk::PromptRequest {
-        let settings =
-            theme_header_settings_from_value(&defaults.into_value()).unwrap_or_else(|| {
-                self.metrics.lock().map_or_else(
-                    |_| ThemeHeaderSettings::default(),
-                    |state| state.theme_header_settings.clone(),
-                )
-            });
+        let settings = theme_header_settings_from_json(defaults).unwrap_or_else(|| {
+            self.metrics.lock().map_or_else(
+                |_| ThemeHeaderSettings::default(),
+                |state| state.theme_header_settings.clone(),
+            )
+        });
         theme_header_settings_form(&normalize_theme_header_settings(settings))
     }
 
@@ -571,22 +597,6 @@ impl PerformancePlugin {
         values: &BTreeMap<String, bmux_plugin_sdk::PromptFormValue>,
     ) -> ThemeHeaderSettings {
         self.handle_set_theme_header_settings(settings_from_form_values(values))
-    }
-
-    fn handle_apply_theme_header_settings_form_payload(
-        &self,
-        values: &BTreeMap<String, bmux_plugin_sdk::PromptFormValue>,
-    ) -> ThemeSettingsPayload {
-        ThemeSettingsPayload::from_settings(&self.handle_apply_theme_header_settings_form(values))
-    }
-
-    fn handle_set_theme_header_settings_payload(
-        &self,
-        settings: ThemeSettingsPayload,
-    ) -> ThemeSettingsPayload {
-        let settings_value = settings.into_value();
-        let settings = theme_header_settings_from_value(&settings_value).unwrap_or_default();
-        ThemeSettingsPayload::from_settings(&self.handle_set_theme_header_settings(settings))
     }
 }
 
@@ -1392,9 +1402,7 @@ mod tests {
         }
     }
     // The interfaces' generated providers, called the way the generated
-    // dispatchers call them. (`TestHost` routes one service kind per
-    // interface id, so the opaque `performance-theme-settings` query and
-    // command routes keep the plugin out of a both-modes host test.)
+    // dispatchers call them (`tests/both_modes.rs` runs them through a host).
     #[switchy_async::test]
     async fn generated_providers_serve_plugin_owned_state() {
         let plugin = PerformancePlugin::with_host(Arc::new(Host));
