@@ -94,7 +94,8 @@ impl<'buffer> PaintCx<'_, 'buffer> {
     /// paints a child: clipped to its size), reusing a picture of its last paint from the frame's
     /// picture cache when that is exactly what painting it would produce. Without a cache lent to
     /// the frame, with an [undeclared](crate::component::ComponentRevision::is_declared)
-    /// revision, or inside a recording, it simply paints. See [`crate::picture::cache`].
+    /// revision, or inside a recording other than the cache's own (where it may only draw, the
+    /// picture flattened into that recording), it simply paints. See [`crate::picture::cache`].
     pub fn paint_retained(&mut self, component: &(impl Component + ?Sized), placement: &ChildLayout) {
         let x = i32::try_from(placement.x).unwrap_or(i32::MAX);
         let y = i64::try_from(placement.y).unwrap_or(i64::MAX);

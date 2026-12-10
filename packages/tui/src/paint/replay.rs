@@ -162,6 +162,10 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             return None;
         }
         cx.replay_cells(picture);
+        if picture.inner().reads_clip {
+            // The child's paint read its clip; the recording holding it now depends on it too.
+            self.frame.note_read(crate::frame::READ_CLIP);
+        }
         if let Some(recorder) = self.frame.recorder_mut() {
             recorder.cover_flattened(picture, (i64::from(origin_x), origin_y), clip);
         }
