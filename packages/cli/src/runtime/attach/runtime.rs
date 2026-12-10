@@ -1594,9 +1594,14 @@ impl RealAttachTerminal {
         if let Some(probe) = self.startup_probe {
             return probe;
         }
-        // The queries are written to the terminal directly, after everything queued.
+        // The queries are written to the terminal directly, after everything queued,
+        // while the background TTY input reader is synchronously paused so it
+        // cannot steal query reply bytes out from under the startup probe.
         let _ = self.terminal.writer_mut().drain();
-        let probe = probe_startup_terminal_capabilities();
+        let probe = self
+            .terminal
+            .with_input_paused(probe_startup_terminal_capabilities)
+            .unwrap_or_default();
         self.startup_probe = Some(probe);
         probe
     }

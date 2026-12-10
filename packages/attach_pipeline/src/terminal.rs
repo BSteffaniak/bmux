@@ -551,6 +551,25 @@ impl<W: Write> TerminalIo<W> {
         Ok(())
     }
 
+    /// Run `run` while the fenced background TTY input reader (when active) is
+    /// synchronously paused so direct terminal query/reply probes on the TTY
+    /// cannot race with the background reader thread.
+    ///
+    /// On backends without a fenced background input reader, `run` executes
+    /// directly without altering input pause state.
+    ///
+    /// # Errors
+    /// Reports failure to pause or resume an active fenced input reader.
+    pub fn with_input_paused<T>(&mut self, run: impl FnOnce() -> T) -> io::Result<T> {
+        if self.fenced_input.is_none() || self.input_paused {
+            return Ok(run());
+        }
+        let generation = self.fence_input()?;
+        let output = run();
+        self.resume_input(generation)?;
+        Ok(output)
+    }
+
     /// Enter raw mode and acquire the requested outer-terminal modes.
     ///
     /// # Errors
@@ -1522,6 +1541,110 @@ mod tests {
                 input.shared.state().queue.len() >= RAW_INPUT_QUEUE_CAPACITY
             });
             drop(input);
+        }
+
+        #[switchy_async::test]
+        async fn with_input_paused_prevents_reader_thread_from_stealing_startup_probe_reply() {
+            use std::io::Read as _;
+            use std::os::fd::{AsRawFd as _, FromRawFd as _};
+
+            let _owner = PTY_OWNER.lock().await;
+            let mut master_fd = -1;
+            let mut slave_fd = -1;
+            // SAFETY: valid out-pointers with null optional termios/winsize.
+            assert_eq!(
+                unsafe {
+                    libc::openpty(
+                        &raw mut master_fd,
+                        &raw mut slave_fd,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    )
+                },
+                0
+            );
+            // SAFETY: `master_fd` and `slave_fd` are newly opened descriptors.
+            let mut master = unsafe { std::fs::File::from_raw_fd(master_fd) };
+            // SAFETY: `slave_fd` is a newly opened PTY slave descriptor.
+            let slave = unsafe { std::fs::File::from_raw_fd(slave_fd) };
+            // SAFETY: `slave` is a live file descriptor.
+            let probe_fd = unsafe { libc::dup(slave.as_raw_fd()) };
+            assert!(probe_fd >= 0, "dup slave fd failed");
+            // SAFETY: `probe_fd` is a newly duplicated descriptor.
+            let mut probe_file = unsafe { std::fs::File::from_raw_fd(probe_fd) };
+            let mut attrs = std::mem::MaybeUninit::<libc::termios>::zeroed();
+            // SAFETY: `slave` is a live PTY slave and `attrs` is valid writable memory.
+            assert_eq!(
+                unsafe { libc::tcgetattr(slave.as_raw_fd(), attrs.as_mut_ptr()) },
+                0
+            );
+            // SAFETY: `tcgetattr` succeeded and initialized `attrs`.
+            let mut attrs = unsafe { attrs.assume_init() };
+            // SAFETY: initialized termios and live PTY slave descriptor.
+            unsafe {
+                libc::cfmakeraw(&raw mut attrs);
+                assert_eq!(
+                    libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &raw const attrs),
+                    0
+                );
+            }
+            // SAFETY: live PTY slave descriptor.
+            assert_eq!(
+                unsafe { libc::fcntl(slave.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
+                0
+            );
+
+            let reader = bmux_tui::terminal_io::input::RawInput::from_owned_tty(slave).unwrap();
+            let mut terminal = TerminalIo::new(Vec::<u8>::new());
+            terminal
+                .install_fenced_input(RawFencedInput::from_raw_input(reader).unwrap())
+                .unwrap();
+
+            // Simulate a startup DECRPM + DA1 probe reply arriving while the
+            // background reader is paused: all bytes must be read by the probe
+            // without any being stolen by `bmux-tty-input`.
+            let probe_reply = b"\x1b[?69;2$y\x1b[?62;4c";
+            let read_back = terminal
+                .with_input_paused(|| {
+                    master.write_all(probe_reply).unwrap();
+                    let mut received = Vec::new();
+                    let deadline = Instant::now() + Duration::from_secs(1);
+                    while received.len() < probe_reply.len() && Instant::now() < deadline {
+                        let mut buf = [0u8; 64];
+                        match probe_file.read(&mut buf) {
+                            Ok(n) if n > 0 => received.extend_from_slice(&buf[..n]),
+                            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                                std::thread::sleep(Duration::from_millis(1));
+                            }
+                            other => panic!("unexpected probe read result: {other:?}"),
+                        }
+                    }
+                    received
+                })
+                .unwrap();
+            assert_eq!(read_back, probe_reply);
+
+            // After resuming, normal interactive keys are delivered promptly
+            // (skipping any initial Resize notification from RawInput).
+            master.write_all(b"x").unwrap();
+            let mut key_received = false;
+            for _ in 0..2 {
+                let event =
+                    switchy_async::time::timeout(Duration::from_secs(1), terminal.next_event())
+                        .await
+                        .expect("event after startup probe")
+                        .unwrap();
+                match event {
+                    Some(Event::Resize(_, _)) => {}
+                    Some(Event::Key(key)) if key.code == KeyCode::Char('x') => {
+                        key_received = true;
+                        break;
+                    }
+                    other => panic!("expected 'x' after probe resume, got {other:?}"),
+                }
+            }
+            assert!(key_received, "expected 'x' after probe resume");
         }
     }
 }
