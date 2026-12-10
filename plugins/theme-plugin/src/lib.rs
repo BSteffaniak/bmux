@@ -2040,7 +2040,7 @@ fn builtin_theme_settings_form_field(
         ThemeSettingsFormFieldType::Integer => bmux_plugin_sdk::PromptFormFieldKind::Integer {
             initial_value: default
                 .as_ref()
-                .and_then(bmux_toml::Value::as_integer)
+                .and_then(toml_value_as_integer)
                 .unwrap_or(0),
             min: field.min,
             max: field.max,
@@ -2088,6 +2088,16 @@ fn toml_to_json_value(value: &bmux_toml::Value) -> serde_json::Value {
                 .collect(),
         ),
         bmux_toml::Value::Datetime(value) => serde_json::Value::String(value.to_string()),
+    }
+}
+
+/// Decoration component settings are string maps, so a theme's declared
+/// component defaults reach integer fields as strings such as `"115"`.
+fn toml_value_as_integer(value: &bmux_toml::Value) -> Option<i64> {
+    match value {
+        bmux_toml::Value::Integer(value) => Some(*value),
+        bmux_toml::Value::String(value) => value.trim().parse().ok(),
+        _ => None,
     }
 }
 
@@ -6422,6 +6432,58 @@ mod tests {
             field.kind,
             bmux_plugin_sdk::PromptFormFieldKind::Bool { default: false }
         );
+    }
+
+    #[test]
+    fn bundled_theme_settings_forms_open_with_their_declared_integer_defaults() {
+        let catalog = load_theme_catalog(&[]);
+        let context = lifecycle_context(None);
+        let mut checked = BTreeMap::new();
+        for entry in &catalog {
+            let resolved = resolve_theme_stack(&catalog, std::slice::from_ref(&entry.name))
+                .expect("bundled theme resolves");
+            for (provider_id, form) in &resolved.settings.forms {
+                let persisted = resolved
+                    .settings
+                    .providers
+                    .get(provider_id)
+                    .and_then(|provider| {
+                        read_persisted_theme_settings(&context, provider_id, provider)
+                    });
+                let defaults = effective_theme_settings_payload(
+                    persisted,
+                    &resolved,
+                    provider_id,
+                    &ThemePluginSettings::default(),
+                );
+                let request = build_builtin_theme_settings_form(provider_id, form, &defaults);
+                let bmux_plugin_sdk::PromptField::Form { sections, .. } = request.field else {
+                    panic!("settings prompt should be a form");
+                };
+                for field in sections.iter().flat_map(|section| section.fields.iter()) {
+                    let bmux_plugin_sdk::PromptFormFieldKind::Integer {
+                        initial_value,
+                        min,
+                        max,
+                    } = field.kind
+                    else {
+                        continue;
+                    };
+                    assert!(
+                        min.is_none_or(|min| initial_value >= min)
+                            && max.is_none_or(|max| initial_value <= max),
+                        "{}/{}: initial value {initial_value} is outside {min:?}..={max:?}",
+                        entry.name,
+                        field.id,
+                    );
+                    checked.insert(format!("{provider_id}.{}", field.id), initial_value);
+                }
+            }
+        }
+        assert_eq!(checked.get("tetris.step_ms"), Some(&115));
+        assert_eq!(checked.get("tetris.skill"), Some(&78));
+        assert_eq!(checked.get("tetris.game_over_ms"), Some(&2200));
+        assert_eq!(checked.get("pong.rally_ms"), Some(&5500));
     }
 
     #[test]
