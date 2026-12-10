@@ -462,3 +462,74 @@ fn zoom_control_hits_buttons_and_track() {
     assert_eq!(layout.hit(layout.label().x, layout.label().y), None);
     assert!(control.layout(Rect::new(0, 0, 25, 3), 1.0).is_none());
 }
+
+/// A hovered card drawn wider than its world rectangle reports the widened cells, and the
+/// interaction controller hits the item there.
+#[test]
+fn widened_hover_is_reported_and_hit() {
+    use std::collections::BTreeMap;
+
+    use bmux_tui::buffer::Buffer;
+    use bmux_tui::event::{MouseButton, MouseEvent, MouseEventKind};
+    use bmux_tui::frame::Frame;
+    use bmux_tui::geometry::Point;
+    use bmux_tui::paint::PaintCx;
+
+    use super::{
+        ItemEmphasis, ItemRole, Plane, PlaneCamera, PlaneController, PlaneInputContext, PlaneItem,
+        PlaneOutcome, PlaneStyles,
+    };
+    use crate::theme::ComponentTheme;
+
+    let id = ItemId(1);
+    let rect = WorldRect::new(0.0, 0.0, 12.0, 4.0);
+    let mut item = PlaneItem::new(id, rect, "short");
+    item.expanded_label = Some("a much longer name than the card".into());
+    item.emphasis = ItemEmphasis {
+        role: ItemRole::Hovered,
+        hovered: true,
+        ..ItemEmphasis::default()
+    };
+    let items = BTreeMap::from([(id, item)]);
+    let mut index = PlaneIndex::default();
+    index.insert(id, rect);
+    let viewport = Rect::new(0, 0, 80, 20);
+    let mut state = PlaneState::default();
+    state.set_viewport(viewport);
+    state.set_camera(PlaneCamera::new(6.0, 2.0, 1.0));
+    let mut buffer = Buffer::empty(viewport);
+    let paint = {
+        let mut frame = Frame::new(&mut buffer);
+        Plane::new(
+            &items,
+            &index,
+            PlaneStyles::from(ComponentTheme::opaque_dark()),
+        )
+        .paint(&mut PaintCx::new(&mut frame), &mut state, viewport)
+    };
+    let expanded = paint.expanded.expect("the hovered card is widened");
+    assert_eq!(expanded.id, id);
+    assert!(expanded.rect.width > 12, "{expanded:?}");
+    // A click on the widened part, right of the world rectangle, hits the item.
+    let x = expanded.rect.right() - 2;
+    let y = expanded.rect.y + 1;
+    let context = PlaneInputContext::new(&index).expanded(core::slice::from_ref(&expanded));
+    let mut controller = PlaneController::default();
+    let now = std::time::Instant::now();
+    let mut clicked = None;
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        let response = controller.handle_mouse(
+            &MouseEvent::new(kind, Point::new(x, y)),
+            &mut state,
+            &context,
+            now,
+        );
+        if let PlaneOutcome::Click { item, .. } = response.outcome {
+            clicked = Some(item);
+        }
+    }
+    assert_eq!(clicked, Some(id));
+}

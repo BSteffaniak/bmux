@@ -55,6 +55,7 @@ use super::camera::{DetailLevel, PlaneState};
 use super::connectors::{Connector, ConnectorFlow, ConnectorLayer};
 use super::geometry::{ItemId, WorldBounds, WorldRect};
 use super::index::PlaneIndex;
+use super::input::ExpandedItem;
 use super::items::{ItemPainter, PlaneItem, PlaneItems, is_card};
 use super::labels::{LabelPolicy, Occupancy};
 use super::overview::{OverviewConfig, OverviewItem, OverviewLayout};
@@ -152,6 +153,10 @@ pub struct PlanePaint {
     pub zoom_control: Option<ZoomControlLayout>,
     /// Whether this paint framed the plane ([`Plane::frame_initially`]).
     pub framed: bool,
+    /// The item drawn wider than its world rectangle (the hovered card or pill widened to its
+    /// whole name), for [`PlaneInputContext::expanded`](super::PlaneInputContext) so a click
+    /// on the widened part hits it.
+    pub expanded: Option<ExpandedItem>,
 }
 
 /// One frame of a plane. See the [module docs](self).
@@ -301,6 +306,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             overview: None,
             zoom_control: None,
             framed,
+            expanded: None,
         };
         cx.with_child(0, 0, LocalRect::terminal(viewport), |cx| {
             self.paint_inside(cx, state, viewport, &mut out);
@@ -343,9 +349,11 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             viewport,
             hits: !self.dragging,
             hit_prefix: self.hit_prefix,
+            expanded: core::cell::Cell::new(None),
         };
         self.paint_raster(cx, state, viewport, &painter, &visible);
         self.paint_items(cx, &painter, &visible);
+        out.expanded = painter.expanded.get();
         // Labels never cover items, nor each other.
         let mut occupancy = Occupancy::new(viewport);
         for (item, _) in &visible {

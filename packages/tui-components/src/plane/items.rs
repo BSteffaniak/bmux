@@ -81,6 +81,7 @@ use bmux_tui::text_width::display_width;
 use super::camera::DetailLevel;
 use super::connectors::WorldToScreen;
 use super::geometry::{ItemId, WorldRect};
+use super::input::ExpandedItem;
 use super::overview::OverviewEmphasis;
 use super::styles::{PlanePalette, blend, tint};
 
@@ -243,6 +244,8 @@ pub(crate) struct ItemPainter<'a, P: WorldToScreen + ?Sized> {
     pub hits: bool,
     /// Prefix of the items' hit ids.
     pub hit_prefix: &'a str,
+    /// The item this frame drew wider than its world rectangle (the hovered one), if any.
+    pub expanded: core::cell::Cell<Option<ExpandedItem>>,
 }
 
 impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
@@ -260,6 +263,26 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         let (left, right) = (i32::from(v.x), i32::from(v.right()));
         let w = needed.min(right - left);
         (x0.min(right - w).max(left), w)
+    }
+
+    /// Note that `id` was drawn widened over `x0..x0 + w`, rows `y0..y1`.
+    fn note_expanded(&self, id: ItemId, (x0, w): (i64, i64), (y0, y1): (i64, i64)) {
+        let v = self.viewport;
+        let left = x0.max(i64::from(v.x));
+        let right = (x0 + w).min(i64::from(v.right()));
+        let top = y0.max(i64::from(v.y));
+        let bottom = y1.min(i64::from(v.bottom()));
+        if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+            u16::try_from(left),
+            u16::try_from(top),
+            u16::try_from(right - left),
+            u16::try_from(bottom - top),
+        ) && w > 0
+            && h > 0
+        {
+            self.expanded
+                .set(Some(ExpandedItem::new(id, Rect::new(x, y, w, h))));
+        }
     }
 
     /// A drawn item takes a hand pointer (a click selects it), clipped to the viewport.
@@ -314,8 +337,11 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         let (x0, x1, w) = {
             let (x0i, wi) = (screen_i32(x0), screen_i32(w));
             let needed = i32::try_from(display_width(item.name())).unwrap_or(i32::MAX - 12) + 11;
-            let (x0i, wi) = self.span(item, x0i, wi, needed);
-            (i64::from(x0i), i64::from(x0i + wi), i64::from(wi))
+            let (x0w, ww) = self.span(item, x0i, wi, needed);
+            if ww > wi {
+                self.note_expanded(item.id, (i64::from(x0w), i64::from(ww)), (y0, y1));
+            }
+            (i64::from(x0w), i64::from(x0w + ww), i64::from(ww))
         };
         self.pointer(cx, item.id, (x0, y0), (x1, y1));
         let tinted = match e.role {
@@ -426,12 +452,16 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         let bg_style = self.fade(Style::new().bg(bg), e);
         let faded_bg = bg_style.bg.unwrap_or(bg);
         let name = item.name();
-        let (x0, w) = self.span(
+        let (x0w, ww) = self.span(
             item,
             x0,
             w,
             i32::try_from(display_width(name)).unwrap_or(i32::MAX - 2) + 2,
         );
+        if ww > w {
+            self.note_expanded(item.id, (i64::from(x0w), i64::from(ww)), (y, y + 1));
+        }
+        let (x0, w) = (x0w, ww);
         // A status stripe on the left, the name, and a soft cap on the right.
         let stripe = if e.role == ItemRole::Selected {
             self.fade(Style::new().fg(p.on_selected), e)

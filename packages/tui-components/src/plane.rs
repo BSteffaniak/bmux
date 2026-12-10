@@ -62,9 +62,9 @@ mod camera;
 pub mod connectors;
 mod geometry;
 mod index;
+mod input;
 pub mod items;
 pub mod labels;
-mod input;
 mod overview;
 pub mod paint;
 mod styles;
@@ -80,12 +80,12 @@ pub use connectors::{
 };
 pub use geometry::{Heading, ItemId, WorldBounds, WorldRect};
 pub use index::{PlaneIndex, PlaneQueryStats};
-pub use items::{CardInterior, ItemEmphasis, ItemRole, PlaneItem, PlaneItems};
-pub use labels::{Claim, LabelPolicy, Occupancy};
 pub use input::{
     ExpandedItem, PlaneController, PlaneGesture, PlaneInputConfig, PlaneInputContext, PlaneOutcome,
     PlaneResponse,
 };
+pub use items::{CardInterior, ItemEmphasis, ItemRole, PlaneItem, PlaneItems};
+pub use labels::{Claim, LabelPolicy, Occupancy};
 pub use overview::{OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout};
 pub use paint::{InitialFraming, Plane, PlaneOptions, PlanePaint};
 pub use styles::{
