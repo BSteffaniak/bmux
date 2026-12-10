@@ -664,8 +664,10 @@ async fn observer_role_denies_mutation_and_admin() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
+    let policy = Arc::new(PolicyStore::default());
 
     grant_entry(
+        &policy,
         &host,
         GrantRequest {
             session: "alpha".to_string(),
@@ -677,6 +679,7 @@ async fn observer_role_denies_mutation_and_admin() {
     .expect("grant should succeed");
 
     let mutation = evaluate_policy(
+        &policy,
         &host,
         &SessionPolicyCheckRequest {
             session_id,
@@ -694,6 +697,7 @@ async fn observer_role_denies_mutation_and_admin() {
     assert!(!mutation.allowed);
 
     let admin = evaluate_policy(
+        &policy,
         &host,
         &SessionPolicyCheckRequest {
             session_id,
@@ -757,8 +761,10 @@ async fn writer_role_allows_mutation_but_denies_admin() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
+    let policy = Arc::new(PolicyStore::default());
 
     grant_entry(
+        &policy,
         &host,
         GrantRequest {
             session: "alpha".to_string(),
@@ -770,6 +776,7 @@ async fn writer_role_allows_mutation_but_denies_admin() {
     .expect("grant should succeed");
 
     let mutation = evaluate_policy(
+        &policy,
         &host,
         &SessionPolicyCheckRequest {
             session_id,
@@ -787,6 +794,7 @@ async fn writer_role_allows_mutation_but_denies_admin() {
     assert!(mutation.allowed);
 
     let admin = evaluate_policy(
+        &policy,
         &host,
         &SessionPolicyCheckRequest {
             session_id,
@@ -809,8 +817,10 @@ async fn owner_role_allows_admin() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
+    let policy = Arc::new(PolicyStore::default());
 
     grant_entry(
+        &policy,
         &host,
         GrantRequest {
             session: "alpha".to_string(),
@@ -822,6 +832,7 @@ async fn owner_role_allows_admin() {
     .expect("grant should succeed");
 
     let admin = evaluate_policy(
+        &policy,
         &host,
         &SessionPolicyCheckRequest {
             session_id,
@@ -844,8 +855,10 @@ async fn observer_role_denies_granular_mutation_action() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
+    let policy = Arc::new(PolicyStore::default());
 
     grant_entry(
+        &policy,
         &host,
         GrantRequest {
             session: "alpha".to_string(),
@@ -857,6 +870,7 @@ async fn observer_role_denies_granular_mutation_action() {
     .expect("grant should succeed");
 
     let decision = evaluate_policy(
+        &policy,
         &host,
         &SessionPolicyCheckRequest {
             session_id,
@@ -879,8 +893,10 @@ async fn writer_role_allows_granular_mutation_action() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
+    let policy = Arc::new(PolicyStore::default());
 
     grant_entry(
+        &policy,
         &host,
         GrantRequest {
             session: "alpha".to_string(),
@@ -892,6 +908,7 @@ async fn writer_role_allows_granular_mutation_action() {
     .expect("grant should succeed");
 
     let decision = evaluate_policy(
+        &policy,
         &host,
         &SessionPolicyCheckRequest {
             session_id,
@@ -914,8 +931,10 @@ async fn policy_rejects_legacy_alias_action_names() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
+    let policy = Arc::new(PolicyStore::default());
 
     grant_entry(
+        &policy,
         &host,
         GrantRequest {
             session: "alpha".to_string(),
@@ -927,6 +946,7 @@ async fn policy_rejects_legacy_alias_action_names() {
     .expect("grant should succeed");
 
     let decision = evaluate_policy(
+        &policy,
         &host,
         &SessionPolicyCheckRequest {
             session_id,
@@ -955,8 +975,10 @@ async fn missing_entry_defaults_to_allow() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
+    let policy = Arc::new(PolicyStore::default());
 
     let decision = evaluate_policy(
+        &policy,
         &host,
         &SessionPolicyCheckRequest {
             session_id,
@@ -1152,8 +1174,10 @@ async fn revoke_preserves_explicit_denial_in_policy_state() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
+    let policy = Arc::new(PolicyStore::default());
 
     grant_entry(
+        &policy,
         &host,
         GrantRequest {
             session: "alpha".to_string(),
@@ -1164,6 +1188,7 @@ async fn revoke_preserves_explicit_denial_in_policy_state() {
     .await
     .expect("grant should succeed");
     revoke_entry(
+        &policy,
         &host,
         &RevokeRequest {
             session: "alpha".to_string(),
@@ -1174,6 +1199,7 @@ async fn revoke_preserves_explicit_denial_in_policy_state() {
     .expect("revoke should succeed");
 
     let decision = evaluate_policy(
+        &policy,
         &host,
         &SessionPolicyCheckRequest {
             session_id,
@@ -1721,7 +1747,9 @@ async fn hot_path_execution_denies_interpreter_without_override() {
     let session_id = Uuid::new_v4();
     let context_id = Uuid::from_u128(0xbbbb_bbbb_bbbb_bbbb_bbbb_bbbb_bbbb_bbbb);
     let host = MockHost::with_session(session_id, "alpha");
+    let policy = Arc::new(PolicyStore::default());
     let decision = evaluate_policy(
+        &policy,
         &host,
         &SessionPolicyCheckRequest {
             session_id,
@@ -1744,7 +1772,9 @@ async fn hot_path_execution_allows_with_scoped_override() {
     let session_id = Uuid::new_v4();
     let context_id = Uuid::from_u128(0xbbbb_bbbb_bbbb_bbbb_bbbb_bbbb_bbbb_bbbb);
     let host = MockHost::with_session(session_id, "alpha");
+    let policy = Arc::new(PolicyStore::default());
     grant_hot_path_override(
+        &policy,
         &host,
         GrantHotPathOverrideRequest {
             plugin_id: "example.interpreter".to_string(),
@@ -1759,6 +1789,7 @@ async fn hot_path_execution_allows_with_scoped_override() {
     .expect("override grant should succeed");
 
     let decision = evaluate_policy(
+        &policy,
         &host,
         &SessionPolicyCheckRequest {
             session_id,
@@ -1780,7 +1811,9 @@ async fn hot_path_execution_allows_with_scoped_override() {
 async fn inspect_hot_path_decision_reports_precedence_scope() {
     let session_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
+    let policy = Arc::new(PolicyStore::default());
     grant_hot_path_override(
+        &policy,
         &host,
         GrantHotPathOverrideRequest {
             plugin_id: "example.interpreter".to_string(),
@@ -1794,6 +1827,7 @@ async fn inspect_hot_path_decision_reports_precedence_scope() {
     .await
     .expect("global grant should succeed");
     grant_hot_path_override(
+        &policy,
         &host,
         GrantHotPathOverrideRequest {
             plugin_id: "example.interpreter".to_string(),
@@ -1808,6 +1842,7 @@ async fn inspect_hot_path_decision_reports_precedence_scope() {
     .expect("session grant should succeed");
 
     let decision = inspect_hot_path_decision(
+        &policy,
         &host,
         &CheckHotPathDecisionRequest {
             plugin_id: "example.interpreter".to_string(),
@@ -1827,7 +1862,9 @@ async fn inspect_hot_path_decision_reports_precedence_scope() {
 async fn inspect_hot_path_decision_allows_native_fast_without_override() {
     let session_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
+    let policy = Arc::new(PolicyStore::default());
     let decision = inspect_hot_path_decision(
+        &policy,
         &host,
         &CheckHotPathDecisionRequest {
             plugin_id: "example.fast".to_string(),
@@ -2022,4 +2059,171 @@ async fn peer_grants_come_only_from_host_plugins_and_never_override_the_owner() 
             .is_none()
     );
     assert!(authorizer.allows(peer, RouteAccess::Observe));
+}
+
+#[switchy_async::test]
+#[allow(clippy::too_many_lines)]
+async fn policy_cache_avoids_repeated_storage_reads_and_updates_immediately_on_mutation() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let base = install_service_test_router();
+    let storage_reads = Arc::new(AtomicUsize::new(0));
+    let fail_pane_sync = Arc::new(AtomicBool::new(false));
+    let reads_counter = Arc::clone(&storage_reads);
+    let fail_sync_flag = Arc::clone(&fail_pane_sync);
+    let router = InvocationTestHost(Arc::new(
+        #[allow(clippy::result_large_err)]
+        move |plugin, caller, capability, kind, interface, operation, payload| {
+            if interface == "storage-query/v1" && operation == "get" {
+                reads_counter.fetch_add(1, Ordering::SeqCst);
+            }
+            if interface == "pane-runtime-commands"
+                && operation == "set-client-write-permission"
+                && fail_sync_flag.load(Ordering::SeqCst)
+            {
+                return Err(bmux_plugin_sdk::PluginError::ServiceProtocol {
+                    details: "injected pane-runtime sync failure".into(),
+                });
+            }
+            (base.0)(
+                plugin, caller, capability, kind, interface, operation, payload,
+            )
+        },
+    ));
+
+    let plugin = PermissionsPlugin::default();
+    let data_dir = service_test_data_dir();
+    let session_id = service_test_session_id();
+    let client_id = Uuid::new_v4();
+
+    let check_mutation = || {
+        let context = service_test_context(
+            &router,
+            "session-policy-state",
+            "check",
+            encode_service_message(&SessionPolicyCheckRequest {
+                session_id,
+                client_id,
+                principal_id: Uuid::new_v4(),
+                action: "pane.direct_input".to_string(),
+                context_id: None,
+                plugin_id: None,
+                capability: None,
+                execution_class: None,
+            })
+            .expect("policy check should encode"),
+            "bmux.sessions.policy",
+            ServiceKind::Query,
+            &data_dir,
+        );
+        let plugin = &plugin;
+        async move {
+            let response = plugin.serve(&context).await;
+            assert!(
+                response.error.is_none(),
+                "unexpected check error: {:?}",
+                response.error
+            );
+            decode_service_message::<SessionPolicyCheckResponse>(&response.payload)
+                .expect("policy response should decode")
+                .allowed
+        }
+    };
+
+    // First check lazily loads permissions-v1 once; subsequent checks hit memory.
+    for _ in 0..10 {
+        assert!(check_mutation().await);
+    }
+    assert_eq!(
+        storage_reads.load(Ordering::SeqCst),
+        1,
+        "repeated policy checks must read permissions-v1 storage only once"
+    );
+
+    // Granting observer updates the in-memory cache immediately with zero extra reads.
+    let grant_observer = service_test_context(
+        &router,
+        "permissions-commands",
+        "grant",
+        encode_service_message(&GrantRequest {
+            session: session_id.to_string(),
+            client_id: client_id.to_string(),
+            role: "observer".to_string(),
+        })
+        .expect("grant should encode"),
+        "bmux.permissions.write",
+        ServiceKind::Command,
+        &data_dir,
+    );
+    assert!(plugin.serve(&grant_observer).await.error.is_none());
+    assert!(!check_mutation().await);
+    assert_eq!(storage_reads.load(Ordering::SeqCst), 1);
+
+    // Granting writer restores write permission immediately.
+    let grant_writer = service_test_context(
+        &router,
+        "permissions-commands",
+        "grant",
+        encode_service_message(&GrantRequest {
+            session: session_id.to_string(),
+            client_id: client_id.to_string(),
+            role: "writer".to_string(),
+        })
+        .expect("grant should encode"),
+        "bmux.permissions.write",
+        ServiceKind::Command,
+        &data_dir,
+    );
+    assert!(plugin.serve(&grant_writer).await.error.is_none());
+    assert!(check_mutation().await);
+    assert_eq!(storage_reads.load(Ordering::SeqCst), 1);
+
+    // A failed pane-runtime sync rolls back both storage and the in-memory cache.
+    fail_pane_sync.store(true, Ordering::SeqCst);
+    let failing_revoke = service_test_context(
+        &router,
+        "permissions-commands",
+        "revoke",
+        encode_service_message(&RevokeRequest {
+            session: session_id.to_string(),
+            client_id: client_id.to_string(),
+        })
+        .expect("revoke should encode"),
+        "bmux.permissions.write",
+        ServiceKind::Command,
+        &data_dir,
+    );
+    assert!(plugin.serve(&failing_revoke).await.error.is_some());
+    assert!(
+        check_mutation().await,
+        "rolled-back revoke must restore writer decision in cache"
+    );
+    fail_pane_sync.store(false, Ordering::SeqCst);
+
+    // Successful revoke immediately denies via cache with zero extra reads.
+    let revoke = service_test_context(
+        &router,
+        "permissions-commands",
+        "revoke",
+        encode_service_message(&RevokeRequest {
+            session: session_id.to_string(),
+            client_id: client_id.to_string(),
+        })
+        .expect("revoke should encode"),
+        "bmux.permissions.write",
+        ServiceKind::Command,
+        &data_dir,
+    );
+    assert!(plugin.serve(&revoke).await.error.is_none());
+    assert!(!check_mutation().await);
+    assert_eq!(storage_reads.load(Ordering::SeqCst), 1);
+
+    // Deactivation clears the cache so the next check reloads from storage.
+    plugin.policy.deactivate();
+    assert!(!check_mutation().await);
+    assert_eq!(
+        storage_reads.load(Ordering::SeqCst),
+        2,
+        "deactivation must clear the cache so reactivation reloads from storage"
+    );
 }
