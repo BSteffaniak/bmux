@@ -90,6 +90,35 @@ same transform and clip:
 
 Offscreen descendants contribute no visible or interactive metadata.
 
+## Projections
+
+`bmux_tui::projection::Projection` is the one transform family for mapping
+local geometry (a grid, a recorded picture, an item on a plane) to root
+coordinates. It is a normalised 3x3 matrix plus its `ProjectionClass`, the
+simplest class that represents it exactly: `IntegerTranslate`, `UniformScale`,
+`Affine` or `Projective`. A composition (`then`) or inverse reports the class
+its matrix has exactly, so consumers branch on the class instead of on matrix
+entries: an integer translation stays a cell offset, a uniform scale stays a
+zoom.
+
+- Constructors (`translate`, `scale`, `scale_about`, `scale_xy`, `rotate`,
+  `skew`, `from_affine`, `from_matrix`, `quad_to_quad`) validate against
+  `ProjectionLimits` (finite, invertible, coefficient budgets); `validate`
+  rechecks a tighter caller budget, and the `*_within` variants apply one.
+- `project` and `unproject` return `None` for non-finite input, overflow, and
+  points on or behind a homography's horizon (`w <= 0`). `apply` and
+  `apply_inverse` are the unchecked formulas for callers that validate
+  themselves.
+- `project_rect`, `project_cell_rect` and `project_quad` give a `Quad`;
+  `Quad::bounds` gives the `semantic::ProjectedBounds` used by semantics,
+  selection and IME placement.
+- Arithmetic is deterministic: IEEE operations and fused multiply-adds, with
+  `libm` for rotation (never the platform math library).
+
+`grid_fragment::GridTransform` is a checked uniform scale in thousandths built
+on `Projection` (`GridTransform::projection`); its results are bit-identical to
+its earlier dedicated implementation.
+
 ## Composition primitives
 
 `composition` contains orthogonal containers and wrappers rather than

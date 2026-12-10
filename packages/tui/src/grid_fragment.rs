@@ -8,6 +8,7 @@ use crate::buffer::Buffer;
 use crate::frame::Cursor;
 use crate::geometry::{Point, Rect};
 use crate::image::{ImagePayload, ImagePlacement};
+use crate::projection::Projection;
 
 /// Checked uniform local-cell to root-cell transform. Scale is in thousandths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,13 +46,20 @@ impl GridTransform {
         f64::from(self.scale_millis) / 1000.0
     }
 
+    /// The same mapping as a [`Projection`]: an integer translation at scale 1,
+    /// otherwise a uniform scale.
+    #[must_use]
+    pub fn projection(self) -> Projection {
+        Projection::uniform_unchecked(
+            self.scale(),
+            [f64::from(self.origin.x), f64::from(self.origin.y)],
+        )
+    }
+
     /// Forward mapping in root-cell units; no integer rounding before clipping.
     #[must_use]
     pub fn project(self, local: [f64; 2]) -> [f64; 2] {
-        [
-            local[0].mul_add(self.scale(), f64::from(self.origin.x)),
-            local[1].mul_add(self.scale(), f64::from(self.origin.y)),
-        ]
+        self.projection().apply(local)
     }
 
     /// Inverse mapping for the compositor's fractional root-cell pointer position.
@@ -61,10 +69,7 @@ impl GridTransform {
         if !root.iter().all(|value| value.is_finite()) {
             return None;
         }
-        Some([
-            (root[0] - f64::from(self.origin.x)) / self.scale(),
-            (root[1] - f64::from(self.origin.y)) / self.scale(),
-        ])
+        Some(self.projection().apply_inverse(root))
     }
 }
 
@@ -367,6 +372,170 @@ mod tests {
         );
         image.destination = Rect::new(1, 1, 2, 2);
         assert!(fragment.with_images(vec![Arc::new(image)]).is_none());
+    }
+
+    /// `GridTransform` before it was built on `Projection`, verbatim, as the
+    /// reference the projection-backed version must match bit for bit.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct LegacyGridTransform {
+        origin: Point,
+        scale_millis: u16,
+    }
+
+    impl LegacyGridTransform {
+        const fn new(origin: Point, scale_millis: u16) -> Option<Self> {
+            if scale_millis < 125 || scale_millis > 8000 {
+                return None;
+            }
+            Some(Self {
+                origin,
+                scale_millis,
+            })
+        }
+
+        fn scale(self) -> f64 {
+            f64::from(self.scale_millis) / 1000.0
+        }
+
+        fn project(self, local: [f64; 2]) -> [f64; 2] {
+            [
+                local[0].mul_add(self.scale(), f64::from(self.origin.x)),
+                local[1].mul_add(self.scale(), f64::from(self.origin.y)),
+            ]
+        }
+
+        fn unproject(self, root: [f64; 2]) -> Option<[f64; 2]> {
+            if !root.iter().all(|value| value.is_finite()) {
+                return None;
+            }
+            Some([
+                (root[0] - f64::from(self.origin.x)) / self.scale(),
+                (root[1] - f64::from(self.origin.y)) / self.scale(),
+            ])
+        }
+    }
+
+    /// Bitwise equality, with every NaN equal to every other NaN.
+    fn same_bits(a: [f64; 2], b: [f64; 2]) -> bool {
+        a.iter()
+            .zip(b)
+            .all(|(a, b)| (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits())
+    }
+
+    fn assert_matches_legacy(origin: Point, scale_millis: u16, points: &[[f64; 2]]) {
+        let legacy = LegacyGridTransform::new(origin, scale_millis);
+        let current = GridTransform::new(origin, scale_millis);
+        assert_eq!(legacy.is_some(), current.is_some(), "{scale_millis}");
+        let (Some(legacy), Some(current)) = (legacy, current) else {
+            return;
+        };
+        assert_eq!(current.origin(), legacy.origin);
+        assert_eq!(current.scale_millis(), legacy.scale_millis);
+        assert_eq!(current.scale().to_bits(), legacy.scale().to_bits());
+        for &point in points {
+            assert!(
+                same_bits(current.project(point), legacy.project(point)),
+                "project {point:?} at {origin:?} x{scale_millis}"
+            );
+            match (current.unproject(point), legacy.unproject(point)) {
+                (Some(current), Some(legacy)) => assert!(
+                    same_bits(current, legacy),
+                    "unproject {point:?} at {origin:?} x{scale_millis}"
+                ),
+                (None, None) => {}
+                other => panic!("unproject {point:?} at {origin:?} x{scale_millis}: {other:?}"),
+            }
+        }
+    }
+
+    fn special_values() -> Vec<f64> {
+        vec![
+            0.0,
+            -0.0,
+            0.5,
+            -0.5,
+            1.0 / 3.0,
+            65_535.0,
+            65_535.999,
+            1.0e300,
+            -1.0e300,
+            f64::MAX,
+            f64::MIN,
+            f64::MIN_POSITIVE,
+            f64::from_bits(1),
+            f64::EPSILON,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ]
+    }
+
+    #[test]
+    fn projection_backed_transform_matches_legacy_bit_for_bit() {
+        // A dense lattice of local and root positions (eighths of a cell, the
+        // compositor's fractional pointer positions included) plus boundary values.
+        let lattice: Vec<f64> = (-640..=640).map(|step| f64::from(step) / 8.0).collect();
+        let mut points: Vec<[f64; 2]> = lattice
+            .iter()
+            .enumerate()
+            .map(|(index, &x)| [x, lattice[(index * 37 + 11) % lattice.len()]])
+            .collect();
+        let specials = special_values();
+        for &x in &specials {
+            for &y in &[0.0, 7.25, f64::NAN, f64::MAX] {
+                points.push([x, y]);
+                points.push([y, x]);
+            }
+        }
+        // Rejected scales must stay rejected; every accepted one must match.
+        for scale_millis in (0..125).chain(8001..8100).chain([u16::MAX]) {
+            assert_matches_legacy(Point::new(0, 0), scale_millis, &points);
+        }
+        for origin in [Point::new(0, 0), Point::new(3, 4), Point::new(u16::MAX, 1)] {
+            for scale_millis in 125..=8000 {
+                assert_matches_legacy(origin, scale_millis, &points);
+            }
+        }
+    }
+
+    #[test]
+    fn projection_classes_follow_scale() {
+        use crate::projection::ProjectionClass;
+        let class = |millis| {
+            GridTransform::new(Point::new(2, 3), millis)
+                .unwrap()
+                .projection()
+                .class()
+        };
+        assert_eq!(class(1000), ProjectionClass::IntegerTranslate);
+        assert_eq!(class(500), ProjectionClass::UniformScale);
+        assert_eq!(class(8000), ProjectionClass::UniformScale);
+        let transform = GridTransform::new(Point::new(2, 3), 1500).unwrap();
+        assert_eq!(
+            transform
+                .projection()
+                .validate(&crate::projection::ProjectionLimits::DEFAULT),
+            Ok(())
+        );
+        assert_eq!(
+            transform.projection().project([1.0, 2.0]),
+            Some(transform.project([1.0, 2.0]))
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn projection_backed_transform_matches_legacy_for_any_input(
+            origin in (proptest::num::u16::ANY, proptest::num::u16::ANY),
+            scale_millis in 125_u16..=8000,
+            point in (proptest::num::f64::ANY, proptest::num::f64::ANY),
+        ) {
+            assert_matches_legacy(
+                Point::new(origin.0, origin.1),
+                scale_millis,
+                &[<[f64; 2]>::from(point)],
+            );
+        }
     }
 
     #[test]
