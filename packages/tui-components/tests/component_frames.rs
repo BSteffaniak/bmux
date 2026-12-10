@@ -452,6 +452,51 @@ fn picker_frame() {
 }
 
 #[test]
+fn plane_overview_and_zoom_control() {
+    use bmux_tui_components::plane::{
+        ItemId, OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout, PlaneCamera,
+        PlaneIndex, PlaneState, PlaneStyles, WorldRect, ZoomControl,
+    };
+    use bmux_tui_components::theme::ComponentTheme;
+    // A 12 × 6 grid of 30 × 4 items, a reading-zoom view of its top-left corner.
+    let index = PlaneIndex::from_items((0..72_u32).map(|i| {
+        let (column, row) = (i % 12, i / 12);
+        let rect = WorldRect::new(f64::from(column) * 44.0, f64::from(row) * 6.0, 30.0, 4.0);
+        (ItemId(u64::from(i)), rect)
+    }));
+    let viewport = Rect::new(0, 0, 60, 18);
+    let mut state = PlaneState::default();
+    state.set_viewport(viewport);
+    state.set_camera(PlaneCamera::new(40.0, 10.0, 0.8));
+    let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+    let emphasis = |id: ItemId| match id.0 {
+        13 => OverviewEmphasis::Selected,
+        12 | 14 => OverviewEmphasis::Related,
+        40 => OverviewEmphasis::Marked,
+        _ => OverviewEmphasis::Normal,
+    };
+    scene("plane_overview_and_zoom_control", 60, 18, |cx| {
+        let visible = state.visible_world();
+        let overview =
+            OverviewLayout::compute(index.bounds(), visible, viewport, &OverviewConfig::DEFAULT)
+                .expect("the grid does not fit");
+        overview.paint(
+            cx,
+            index
+                .iter()
+                .map(|(id, rect)| OverviewItem::new(rect, emphasis(id))),
+            visible,
+            &styles.overview,
+        );
+        cx.push_hit(overview.hit_region("overview"));
+        let zoom = ZoomControl::DEFAULT
+            .paint(cx, viewport, state.camera().zoom, &styles.zoom_control)
+            .expect("fits");
+        cx.push_hit(zoom.hit_region("zoom"));
+    });
+}
+
+#[test]
 fn progress_bar() {
     use bmux_tui_components::progress_bar::{ProgressBarComponent, ProgressBarValue};
     scene("progress_bar", 12, 2, |cx| {
