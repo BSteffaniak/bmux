@@ -77,6 +77,8 @@ use bmux_tui::subcell::{
     SubcellDirection, SubcellInk, SubcellLineClip, SubcellMode, SubcellRaster,
 };
 
+use super::styles::mix;
+
 /// Maps world coordinates to screen cells (fractional), in the frame the layer's area is in.
 pub trait WorldToScreen {
     /// The screen position of world point `(x, y)`, in cells.
@@ -464,19 +466,6 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
 fn dots_per_cell(mode: SubcellMode) -> (f64, f64) {
     let (across, down) = mode.dots_per_cell();
     (f64::from(across), f64::from(down))
-}
-
-/// Blend `a` toward `b` by `t` (0 = a, 1 = b), per channel, rounded.
-fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
-    // Clamped to 0..=255 before converting.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let channel = |x: u8, y: u8| -> u8 {
-        (f64::from(y) - f64::from(x))
-            .mul_add(t, f64::from(x))
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
-    Rgb::new(channel(a.r, b.r), channel(a.g, b.g), channel(a.b, b.b))
 }
 
 /// The cell containing screen coordinate `v`.
