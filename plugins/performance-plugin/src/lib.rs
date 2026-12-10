@@ -59,6 +59,10 @@ use sysinfo::{
 const DEFAULT_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 /// Upper bound on the sampling period, matching the settings form's maximum.
 const MAX_SAMPLE_INTERVAL_MS: u64 = 60_000;
+/// Global CPU usage (%) above which metrics sampling backs off 2x.
+const HIGH_CPU_LOAD_THRESHOLD: f32 = 80.0;
+/// Global CPU usage (%) above which metrics sampling backs off 4x.
+const EXTREME_CPU_LOAD_THRESHOLD: f32 = 92.0;
 
 /// The sampling period: the most frequent active watch, bounded to
 /// `MIN_METRICS_INTERVAL_MS..=MAX_SAMPLE_INTERVAL_MS`, or one second with no
@@ -76,26 +80,43 @@ fn sample_interval<'a>(watches: impl IntoIterator<Item = &'a MetricWatch>) -> Du
         })
 }
 
-/// Refresh exactly what a snapshot reads: global CPU usage, RAM, and each
-/// process's CPU and memory (parent links come with every process refresh).
-/// Command lines, environments, executables, disk and GPU usage are never
-/// read, so one sample stays a small fraction of a full `refresh_all`.
-fn refresh_sampled_metrics(system: &mut System) {
+/// Adaptively stretch the next sampling sleep interval under heavy system CPU
+/// load so background metrics polling yields CPU to interactive work.
+fn adaptive_sample_interval(base: Duration, global_cpu_usage: f32) -> Duration {
+    let multiplier: u32 = if global_cpu_usage >= EXTREME_CPU_LOAD_THRESHOLD {
+        4
+    } else if global_cpu_usage >= HIGH_CPU_LOAD_THRESHOLD {
+        2
+    } else {
+        1
+    };
+    let max_interval = Duration::from_millis(MAX_SAMPLE_INTERVAL_MS);
+    base.saturating_mul(multiplier).min(max_interval)
+}
+
+/// Refresh exactly what a snapshot reads: global CPU usage, RAM, and—only when
+/// `include_processes` is true—each process's CPU and memory (parent links
+/// come with every process refresh). Command lines, environments, executables,
+/// disk and GPU usage are never read, so one sample stays a small fraction of
+/// a full `refresh_all`.
+fn refresh_sampled_metrics(system: &mut System, include_processes: bool) {
     system.refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
     system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_cpu().with_memory(),
-    );
+    if include_processes {
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_cpu().with_memory(),
+        );
+    }
 }
 
 /// A system handle primed with one refresh, so the first published sample
 /// already carries CPU deltas rather than zeros.
-fn primed_system() -> Result<System, String> {
+fn primed_system(include_processes: bool) -> Result<System, String> {
     let mut system = System::new_with_specifics(RefreshKind::nothing())
         .map_err(|error| format!("failed initializing system metrics: {error}"))?;
-    refresh_sampled_metrics(&mut system);
+    refresh_sampled_metrics(&mut system, include_processes);
     Ok(system)
 }
 
@@ -956,10 +977,12 @@ impl PerformancePlugin {
         // on the blocking pool).
         let task = bmux_plugin_sdk::rt::spawn_named("bmux-performance-metrics", async move {
             let mut system = None;
+            let mut last_global_cpu_usage = 0.0_f32;
             while !stopped.load(std::sync::atomic::Ordering::Acquire) {
-                let interval = metrics.lock().map_or(DEFAULT_SAMPLE_INTERVAL, |state| {
+                let base_interval = metrics.lock().map_or(DEFAULT_SAMPLE_INTERVAL, |state| {
                     sample_interval(state.watches.values())
                 });
+                let interval = adaptive_sample_interval(base_interval, last_global_cpu_usage);
                 switchy_async::select! {
                     () = bmux_plugin_sdk::rt::time::sleep(interval) => {}
                     () = woken.notified() => {}
@@ -973,6 +996,7 @@ impl PerformancePlugin {
                 // primed system).
                 let (sampled, outcome) =
                     sample_and_publish(host.as_ref(), &metrics, system.take()).await;
+                last_global_cpu_usage = sampled.as_ref().map_or(0.0, System::global_cpu_usage);
                 system = sampled;
                 report(outcome);
             }
@@ -995,14 +1019,19 @@ async fn sample_and_publish(
         Ok(state) => state.watches.values().cloned().collect::<Vec<_>>(),
         Err(_) => return (system, Err("metrics lock poisoned".into())),
     };
-    let panes = match host.pane_processes().await {
-        Ok(panes) => panes,
-        Err(error) => return (system, Err(error)),
+    let include_processes = !watches.is_empty();
+    let panes = if include_processes {
+        match host.pane_processes().await {
+            Ok(panes) => panes,
+            Err(error) => return (system, Err(error)),
+        }
+    } else {
+        Vec::new()
     };
     let sampled = bmux_plugin_sdk::rt::spawn_blocking(move || {
         let mut system = match system {
             Some(system) => system,
-            None => primed_system()?,
+            None => primed_system(include_processes)?,
         };
         let snapshot = sample_metrics(&mut system, watches, panes);
         Ok::<_, String>((system, snapshot))
@@ -1037,61 +1066,67 @@ fn sample_metrics(
     watches: Vec<MetricWatch>,
     pane_identities: Vec<bmux_pane_runtime_state::PaneProcessIdentity>,
 ) -> MetricsSnapshot {
-    refresh_sampled_metrics(system);
+    let include_processes = !watches.is_empty() || !pane_identities.is_empty();
+    refresh_sampled_metrics(system, include_processes);
 
-    let mut process_roots = BTreeSet::new();
-    for watch in &watches {
-        if let MetricTarget::Process { pid } = watch.target {
-            process_roots.insert(pid);
+    let (processes, panes) = if include_processes {
+        let mut process_roots = BTreeSet::new();
+        for watch in &watches {
+            if let MetricTarget::Process { pid } = watch.target {
+                process_roots.insert(pid);
+            }
         }
-    }
-    for identity in &pane_identities {
-        if let Some(pid) = identity.pid {
-            process_roots.insert(pid);
+        for identity in &pane_identities {
+            if let Some(pid) = identity.pid {
+                process_roots.insert(pid);
+            }
         }
-    }
 
-    let cpu_count = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let cpu_percent_mode = effective_cpu_percent_mode(&watches);
-    let process_tree = ProcessTree::from_system(system, cpu_count, cpu_percent_mode);
-    let processes = process_roots
-        .into_iter()
-        .map(|pid| (pid, process_tree.snapshot_for_root(pid)))
-        .collect::<BTreeMap<_, _>>();
+        let cpu_count = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let cpu_percent_mode = effective_cpu_percent_mode(&watches);
+        let process_tree = ProcessTree::from_system(system, cpu_count, cpu_percent_mode);
+        let processes = process_roots
+            .into_iter()
+            .map(|pid| (pid, process_tree.snapshot_for_root(pid)))
+            .collect::<BTreeMap<_, _>>();
 
-    let panes = pane_identities
-        .into_iter()
-        .map(|identity| {
-            let snapshot = identity
-                .pid
-                .and_then(|pid| processes.get(&pid))
-                // A pid no longer in the process table measured nothing.
-                .filter(|process| process.process_count > 0)
-                .map_or_else(
-                    || PaneMetricsSnapshot {
-                        pane_id: identity.pane_id,
-                        session_id: Some(identity.session_id.0),
-                        pid: identity.pid,
-                        process_group_id: identity.process_group_id,
-                        available: false,
-                        ..PaneMetricsSnapshot::default()
-                    },
-                    |process| PaneMetricsSnapshot {
-                        pane_id: identity.pane_id,
-                        session_id: Some(identity.session_id.0),
-                        pid: identity.pid,
-                        process_group_id: identity.process_group_id,
-                        cpu_percent: process.cpu_percent,
-                        cpu_raw_percent: process.cpu_raw_percent,
-                        cpu_normalized_percent: process.cpu_normalized_percent,
-                        memory_bytes: process.memory_bytes,
-                        process_count: process.process_count,
-                        available: true,
-                    },
-                );
-            (identity.pane_id, snapshot)
-        })
-        .collect();
+        let panes = pane_identities
+            .into_iter()
+            .map(|identity| {
+                let snapshot = identity
+                    .pid
+                    .and_then(|pid| processes.get(&pid))
+                    // A pid no longer in the process table measured nothing.
+                    .filter(|process| process.process_count > 0)
+                    .map_or_else(
+                        || PaneMetricsSnapshot {
+                            pane_id: identity.pane_id,
+                            session_id: Some(identity.session_id.0),
+                            pid: identity.pid,
+                            process_group_id: identity.process_group_id,
+                            available: false,
+                            ..PaneMetricsSnapshot::default()
+                        },
+                        |process| PaneMetricsSnapshot {
+                            pane_id: identity.pane_id,
+                            session_id: Some(identity.session_id.0),
+                            pid: identity.pid,
+                            process_group_id: identity.process_group_id,
+                            cpu_percent: process.cpu_percent,
+                            cpu_raw_percent: process.cpu_raw_percent,
+                            cpu_normalized_percent: process.cpu_normalized_percent,
+                            memory_bytes: process.memory_bytes,
+                            process_count: process.process_count,
+                            available: true,
+                        },
+                    );
+                (identity.pane_id, snapshot)
+            })
+            .collect();
+        (processes, panes)
+    } else {
+        (BTreeMap::new(), BTreeMap::new())
+    };
 
     MetricsSnapshot {
         sampled_at_epoch_ms: epoch_millis_now(),
@@ -1528,6 +1563,80 @@ mod tests {
         assert_eq!(sample_interval(&[watch(u64::MAX)]), Duration::from_secs(60));
     }
 
+    #[test]
+    fn adaptive_sample_interval_backs_off_under_high_cpu_and_caps_at_max() {
+        let base = Duration::from_secs(1);
+        assert_eq!(adaptive_sample_interval(base, 0.0), Duration::from_secs(1));
+        assert_eq!(adaptive_sample_interval(base, 79.9), Duration::from_secs(1));
+        assert_eq!(adaptive_sample_interval(base, 80.0), Duration::from_secs(2));
+        assert_eq!(adaptive_sample_interval(base, 91.9), Duration::from_secs(2));
+        assert_eq!(adaptive_sample_interval(base, 92.0), Duration::from_secs(4));
+        assert_eq!(
+            adaptive_sample_interval(base, 100.0),
+            Duration::from_secs(4)
+        );
+        // Capped at MAX_SAMPLE_INTERVAL_MS even with large base interval.
+        assert_eq!(
+            adaptive_sample_interval(Duration::from_secs(30), 95.0),
+            Duration::from_millis(MAX_SAMPLE_INTERVAL_MS)
+        );
+        // NaN does not trigger backoff.
+        assert_eq!(
+            adaptive_sample_interval(base, f32::NAN),
+            Duration::from_secs(1)
+        );
+    }
+
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sample_and_publish_skips_process_scan_when_no_watches_active() {
+        struct CountingHost {
+            pane_process_calls: std::sync::atomic::AtomicUsize,
+        }
+        impl PerformanceHost for CountingHost {
+            fn activate_channels(&self, _initial: MetricsSnapshot) -> Result<(), String> {
+                Ok(())
+            }
+            fn settings(&self) -> Result<PerformanceRuntimeSettings, String> {
+                Err("unused".into())
+            }
+            fn set_settings(
+                &self,
+                _settings: &PerformanceRuntimeSettings,
+            ) -> Result<PerformanceRuntimeSettings, String> {
+                Err("unused".into())
+            }
+            fn pane_processes(&self) -> PaneProcesses<'_> {
+                self.pane_process_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(std::future::ready(Ok(Vec::new())))
+            }
+            fn publish_metrics(&self, _snapshot: &MetricsSnapshot) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let host = CountingHost {
+            pane_process_calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let metrics = Mutex::new(MetricsState {
+            watches: BTreeMap::new(),
+            snapshot: MetricsSnapshot::default(),
+            theme_header_settings: ThemeHeaderSettings::default(),
+        });
+        let (sampled, outcome) = sample_and_publish(&host, &metrics, None).await;
+        outcome.unwrap();
+        let system = sampled.expect("system returned");
+        assert_eq!(
+            host.pane_process_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "pane_processes should not be queried with no active watches"
+        );
+        assert!(
+            system.processes().is_empty(),
+            "process table should not be scanned when no watches are active"
+        );
+    }
+
     /// Kills and reaps the spawned tree when a test ends. The child leads its
     /// own process group, so the whole group is killed, not only the leader.
     #[cfg(unix)]
@@ -1580,7 +1689,7 @@ mod tests {
             .expect("spawn process tree");
         let child = ChildGuard(child);
         let root = child.0.id();
-        let mut system = primed_system().expect("system metrics");
+        let mut system = primed_system(true).expect("system metrics");
         let panes = || {
             vec![
                 identity(10, Some(root)),
