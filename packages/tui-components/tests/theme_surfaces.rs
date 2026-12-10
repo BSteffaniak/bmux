@@ -20,20 +20,12 @@ use bmux_tui_components::theme::ComponentTheme;
 /// The theme's surfaces painted, checked against the frame snapshot `theme_surfaces_{name}`.
 fn rendered(name: &str, theme: ComponentTheme) -> Buffer {
     let area = Rect::new(0, 0, 40, 12);
-    let mut buffer = Buffer::empty(area);
-    let mut frame = Frame::new(&mut buffer);
-    bmux_tui::snapshot::track_writes(&mut frame);
-    PaintCx::new(&mut frame).fill(LocalRect::terminal(area), " ", theme.canvas);
-
     let mut focused = ButtonState::new();
     focused.set_focused(true);
     let focused = Cell::new(focused);
     let button =
         ButtonComponent::new("theme.action", "Action", &focused).styles(theme.button_styles());
     let button_layout = button.layout(Constraints::for_width(12), &mut LayoutCx::new());
-    PaintCx::new(&mut frame).with_child(1, 1, LocalRect::new(0, 0, 12, 1), |cx| {
-        button.paint(&button_layout, cx)
-    });
 
     let picker = PickerFrameComponent::new(
         "theme.picker",
@@ -44,13 +36,7 @@ fn rendered(name: &str, theme: ComponentTheme) -> Buffer {
         TextBlock::new("").id("theme.picker.list"),
     );
     let picker_area = Rect::new(1, 3, 20, 7);
-    let layout = picker.layout(Constraints::tight(picker_area.size()), &mut LayoutCx::new());
-    PaintCx::new(&mut frame).with_child(
-        i32::from(picker_area.x),
-        i64::from(picker_area.y),
-        LocalRect::new(0, 0, picker_area.width, picker_area.height),
-        |cx| picker.paint(&layout, cx),
-    );
+    let picker_layout = picker.layout(Constraints::tight(picker_area.size()), &mut LayoutCx::new());
 
     let modal_area = Rect::new(24, 3, 15, 6);
     let modal = ModalFrameComponent::new(
@@ -62,15 +48,37 @@ fn rendered(name: &str, theme: ComponentTheme) -> Buffer {
         .title("Modal"),
         TextBlock::new(""),
     );
-    let layout = modal.layout(Constraints::tight(modal_area.size()), &mut LayoutCx::new());
-    PaintCx::new(&mut frame).with_child(
-        i32::from(modal_area.x),
-        i64::from(modal_area.y),
-        LocalRect::new(0, 0, modal_area.width, modal_area.height),
-        |cx| modal.paint(&layout, cx),
-    );
+    let modal_layout = modal.layout(Constraints::tight(modal_area.size()), &mut LayoutCx::new());
+    let paint = |cx: &mut PaintCx<'_, '_>| {
+        cx.fill(LocalRect::terminal(area), " ", theme.canvas);
+        cx.with_child(1, 1, LocalRect::new(0, 0, 12, 1), |cx| {
+            button.paint(&button_layout, cx);
+        });
+        cx.with_child(
+            i32::from(picker_area.x),
+            i64::from(picker_area.y),
+            LocalRect::new(0, 0, picker_area.width, picker_area.height),
+            |cx| picker.paint(&picker_layout, cx),
+        );
+        cx.with_child(
+            i32::from(modal_area.x),
+            i64::from(modal_area.y),
+            LocalRect::new(0, 0, modal_area.width, modal_area.height),
+            |cx| modal.paint(&modal_layout, cx),
+        );
+    };
+    let mut buffer = Buffer::empty(area);
+    let mut frame = Frame::new(&mut buffer);
+    bmux_tui::snapshot::track_writes(&mut frame);
+    paint(&mut PaintCx::new(&mut frame));
     frame_snapshot_support::check(&format!("theme_surfaces_{name}"), &frame);
     drop(frame);
+    frame_snapshot_support::check_replay(
+        &format!("theme_surfaces_{name}"),
+        area.width,
+        area.height,
+        paint,
+    );
     buffer
 }
 

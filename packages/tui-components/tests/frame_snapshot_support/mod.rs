@@ -3,11 +3,16 @@
 //! Each scene's snapshot ([`bmux_tui::snapshot::frame_snapshot`]) records every cell, every
 //! metadata channel, and the write tracking its paint produced. Tests fail on any difference;
 //! run them with `BMUX_UPDATE_FRAME_SNAPSHOTS=1` to rewrite the files after an intended change.
+//!
+//! Every scene is also checked against its picture ([`check_replay`]): recorded once and drawn
+//! at several offsets, clips and backgrounds, the replay must snapshot exactly as the paint.
 
 use std::path::Path;
 
 use bmux_tui::frame::Frame;
-use bmux_tui::snapshot::{check_snapshot, frame_snapshot};
+use bmux_tui::geometry::Size;
+use bmux_tui::paint::PaintCx;
+use bmux_tui::snapshot::{check_picture_replay, check_snapshot, frame_snapshot};
 
 /// Check `frame` against `tests/frame_snapshots/{name}.snap`.
 pub fn check(name: &str, frame: &Frame<'_>) {
@@ -20,4 +25,10 @@ pub fn check_text(name: &str, snapshot: &str) {
         .join("tests/frame_snapshots")
         .join(format!("{name}.snap"));
     check_snapshot(&path, snapshot);
+}
+
+/// Check that the scene `paint` paints in a `width`x`height` area replays from a picture
+/// exactly as it paints ([`check_picture_replay`]).
+pub fn check_replay(name: &str, width: u16, height: u16, paint: impl FnMut(&mut PaintCx<'_, '_>)) {
+    check_picture_replay(name, Size::new(width, height), paint);
 }

@@ -34,18 +34,11 @@ fn buffer_rows(buffer: &Buffer) -> Vec<String> {
 
 #[test]
 fn golden_styled_truncation_components() {
-    let mut buffer = Buffer::empty(Rect::new(0, 0, 12, 6));
-    let mut frame = Frame::new(&mut buffer);
-    bmux_tui::snapshot::track_writes(&mut frame);
-
     let badge = BadgeComponent::new("golden.badge", "very-long");
     let badge_layout = badge.layout(
         Constraints::tight(Rect::new(0, 0, 6, 1).size()),
         &mut LayoutCx::new(),
     );
-    PaintCx::new(&mut frame).with_child(0, 0, LocalRect::new(0, 0, 6, 1), |cx| {
-        badge.paint(&badge_layout, cx);
-    });
 
     let breadcrumbs_items = [
         BreadcrumbItem::new("home", "Home"),
@@ -58,9 +51,6 @@ fn golden_styled_truncation_components() {
         Constraints::tight(Rect::new(0, 1, 8, 1).size()),
         &mut LayoutCx::new(),
     );
-    PaintCx::new(&mut frame).with_child(0, 1, LocalRect::new(0, 0, 8, 1), |cx| {
-        breadcrumbs.paint(&breadcrumbs_layout, cx);
-    });
 
     let hints = [KeyHint::new("Ctrl+O", "Open")];
     let hints_component = KeyHintBarComponent::new("golden.hints", &hints);
@@ -68,9 +58,6 @@ fn golden_styled_truncation_components() {
         Constraints::tight(Rect::new(0, 2, 8, 1).size()),
         &mut LayoutCx::new(),
     );
-    PaintCx::new(&mut frame).with_child(0, 2, LocalRect::new(0, 0, 8, 1), |cx| {
-        hints_component.paint(&hints_layout, cx);
-    });
 
     let status_segments = [
         StatusSegment::new("ready"),
@@ -81,9 +68,6 @@ fn golden_styled_truncation_components() {
         Constraints::tight(Rect::new(0, 3, 9, 1).size()),
         &mut LayoutCx::new(),
     );
-    PaintCx::new(&mut frame).with_child(0, 3, LocalRect::new(0, 0, 9, 1), |cx| {
-        status.paint(&status_layout, cx);
-    });
 
     let tabs = [
         bmux_tui_components::tab_bar::TabItem::new("one", "One"),
@@ -99,11 +83,30 @@ fn golden_styled_truncation_components() {
         Constraints::tight(Rect::new(0, 4, 9, 1).size()),
         &mut LayoutCx::new(),
     );
-    PaintCx::new(&mut frame).with_child(0, 4, LocalRect::new(0, 0, 9, 1), |cx| {
-        tabs_component.paint(&tabs_layout, cx);
-    });
 
+    let paint = |cx: &mut PaintCx<'_, '_>| {
+        cx.with_child(0, 0, LocalRect::new(0, 0, 6, 1), |cx| {
+            badge.paint(&badge_layout, cx);
+        });
+        cx.with_child(0, 1, LocalRect::new(0, 0, 8, 1), |cx| {
+            breadcrumbs.paint(&breadcrumbs_layout, cx);
+        });
+        cx.with_child(0, 2, LocalRect::new(0, 0, 8, 1), |cx| {
+            hints_component.paint(&hints_layout, cx);
+        });
+        cx.with_child(0, 3, LocalRect::new(0, 0, 9, 1), |cx| {
+            status.paint(&status_layout, cx);
+        });
+        cx.with_child(0, 4, LocalRect::new(0, 0, 9, 1), |cx| {
+            tabs_component.paint(&tabs_layout, cx);
+        });
+    };
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 12, 6));
+    let mut frame = Frame::new(&mut buffer);
+    bmux_tui::snapshot::track_writes(&mut frame);
+    paint(&mut PaintCx::new(&mut frame));
     frame_snapshot_support::check("golden_styled_truncation_components", &frame);
+    frame_snapshot_support::check_replay("golden_styled_truncation_components", 12, 6, paint);
     assert_eq!(
         buffer_rows(frame.buffer()),
         vec![
@@ -146,6 +149,11 @@ fn golden_text_view_both_axis_scrollbars() {
     });
 
     frame_snapshot_support::check("golden_text_view_both_axis_scrollbars", &text_frame);
+    frame_snapshot_support::check_replay("golden_text_view_both_axis_scrollbars", 4, 3, |cx| {
+        cx.with_child(0, 0, LocalRect::new(0, 0, 4, 3), |cx| {
+            view.paint(&layout, cx);
+        });
+    });
     assert_eq!(
         buffer_rows(text_frame.buffer()),
         vec!["hij│", "nop█", "█── "]
@@ -172,6 +180,11 @@ fn golden_table_rich_truncation_and_text_view_wrapping() {
         table.paint(&table_layout, cx);
     });
     frame_snapshot_support::check("golden_table_rich_truncation", &table_frame);
+    frame_snapshot_support::check_replay("golden_table_rich_truncation", 5, 2, |cx| {
+        cx.with_child(0, 0, LocalRect::new(0, 0, 5, 2), |cx| {
+            table.paint(&table_layout, cx);
+        });
+    });
     assert_eq!(buffer_rows(table_frame.buffer()), vec!["Name ", "abcd…"]);
 
     let text_lines = [Line::from_spans([
@@ -195,6 +208,11 @@ fn golden_table_rich_truncation_and_text_view_wrapping() {
         view.paint(&layout, cx);
     });
     frame_snapshot_support::check("golden_text_view_wrapping", &text_frame);
+    frame_snapshot_support::check_replay("golden_text_view_wrapping", 4, 2, |cx| {
+        cx.with_child(0, 0, LocalRect::new(0, 0, 4, 2), |cx| {
+            view.paint(&layout, cx);
+        });
+    });
     assert_eq!(buffer_rows(text_frame.buffer()), vec!["one ", "two "]);
 }
 
@@ -221,6 +239,11 @@ fn golden_recent_list_menu_and_chart_polish() {
         list.paint(&list_layout, cx);
     });
     frame_snapshot_support::check("golden_selectable_list_scrolled", &list_frame);
+    frame_snapshot_support::check_replay("golden_selectable_list_scrolled", 6, 2, |cx| {
+        cx.with_child(0, 0, LocalRect::new(0, 0, 6, 2), |cx| {
+            list.paint(&list_layout, cx);
+        });
+    });
     assert_eq!(buffer_rows(list_frame.buffer()), vec!["  Two│", "  Thr█"]);
 
     let menu_items = [MenuItem::rich(
@@ -244,6 +267,11 @@ fn golden_recent_list_menu_and_chart_polish() {
         menu.paint(&menu_layout, cx);
     });
     frame_snapshot_support::check("golden_menu_submenu", &menu_frame);
+    frame_snapshot_support::check_replay("golden_menu_submenu", 10, 1, |cx| {
+        cx.with_child(0, 0, LocalRect::new(0, 0, 10, 1), |cx| {
+            menu.paint(&menu_layout, cx);
+        });
+    });
     assert_eq!(buffer_rows(menu_frame.buffer()), vec!["> New >   "]);
 
     let points_a = [ChartPoint::new(0.0, 0.0)];
@@ -266,6 +294,11 @@ fn golden_recent_list_menu_and_chart_polish() {
         chart.paint(&chart_layout, cx);
     });
     frame_snapshot_support::check("golden_chart_legend", &chart_frame);
+    frame_snapshot_support::check_replay("golden_chart_legend", 8, 2, |cx| {
+        cx.with_child(0, 0, LocalRect::new(0, 0, 8, 2), |cx| {
+            chart.paint(&chart_layout, cx);
+        });
+    });
     assert_eq!(
         buffer_rows(chart_frame.buffer()),
         vec!["alpha b…", "•       "]

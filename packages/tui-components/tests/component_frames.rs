@@ -56,6 +56,8 @@ fn scene(name: &str, width: u16, height: u16, mut paint: impl FnMut(&mut PaintCx
     }
     snapshot.push_str(&tracking_snapshot(&frame));
     frame_snapshot_support::check_text(name, &snapshot);
+    drop(frame);
+    frame_snapshot_support::check_replay(name, width, height, paint);
 }
 
 /// Lay `component` out tightly in `area` and paint it there.
@@ -937,6 +939,10 @@ fn virtual_list_scrolled_over() {
     place(&mut PaintCx::new(&mut frame), &component, area);
     assert!(frame_snapshot(&frame).contains("[scroll-hints]\n 0,0 12x5 rows=2\n"));
     frame_snapshot_support::check("virtual_list_scrolled_over", &frame);
+    drop(frame);
+    frame_snapshot_support::check_replay("virtual_list_scrolled_over", 12, 5, |cx| {
+        place(cx, &component, area);
+    });
 }
 
 #[test]
@@ -955,13 +961,13 @@ fn rows_moved_over() {
     let mut frame = Frame::new(&mut buffer);
     track_writes(&mut frame);
     track_paint_over(&mut frame);
-    {
-        let mut cx = PaintCx::new(&mut frame);
+    let moved = |cx: &mut PaintCx<'_, '_>| {
         cx.write_line(LocalRect::new(0, 0, 10, 1), &line(0));
         cx.move_cells(LocalRect::new(0, 0, 10, 4), 1);
         cx.write_line(LocalRect::new(0, 3, 10, 1), &line(4));
         cx.replace_ascii_run(0, 0, b"row 1", Style::new());
-    }
+    };
+    moved(&mut PaintCx::new(&mut frame));
     let snapshot = frame_snapshot(&frame);
     assert!(
         snapshot.contains(" move 0,0 10x4 rows=1 clean-edges="),
@@ -969,6 +975,8 @@ fn rows_moved_over() {
     );
     assert!(snapshot.contains("moved-painted"), "{snapshot}");
     frame_snapshot_support::check("rows_moved_over", &frame);
+    drop(frame);
+    frame_snapshot_support::check_replay("rows_moved_over", 10, 4, moved);
 }
 
 #[test]
