@@ -47,6 +47,8 @@ const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const ATTACH_TOKEN_TTL: Duration = Duration::from_secs(10);
 
 const EVENT_PUSH_CHANNEL_CAPACITY: usize = 256;
+const CONTROL_FRAME_CHANNEL_CAPACITY: usize = 32;
+const BULK_FRAME_CHANNEL_CAPACITY: usize = 16;
 
 const RETAINED_RECIPIENT_LIMIT: usize = 4096;
 const RETAINED_KIND_LIMIT: usize = 64;
@@ -320,6 +322,10 @@ struct ServerState {
     server_control_principal_id: Uuid,
     handshake_timeout: Duration,
     service_registry: Mutex<ServiceRegistry>,
+    /// Service `(interface_id, operation)` routes promoted to the per-connection
+    /// express ordered lane. An operation of `"*"` promotes every command
+    /// operation on that interface.
+    express_routes: std::sync::RwLock<BTreeMap<String, BTreeSet<String>>>,
     service_resolver: Mutex<Option<Arc<ServiceResolverHandler>>>,
     plugin_state_replayers: Mutex<Vec<PluginStateReplayer>>,
     #[cfg(feature = "device-seal")]
@@ -333,6 +339,17 @@ struct DeviceSealPending {
 }
 
 type PluginStateReplayer = Arc<dyn Fn() -> Option<Event> + Send + Sync>;
+
+impl ServerState {
+    fn is_express_route(&self, interface_id: &str, operation: &str) -> bool {
+        self.express_routes.read().is_ok_and(|routes| {
+            !routes.is_empty()
+                && routes
+                    .get(interface_id)
+                    .is_some_and(|ops| ops.contains(operation) || ops.contains("*"))
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ServiceRoute {
@@ -1829,6 +1846,7 @@ impl BmuxServer {
                 server_control_principal_id,
                 handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
                 service_registry: Mutex::new(ServiceRegistry::default()),
+                express_routes: std::sync::RwLock::new(BTreeMap::new()),
                 service_resolver: Mutex::new(None),
                 plugin_state_replayers: Mutex::new(Vec::new()),
                 #[cfg(feature = "device-seal")]
@@ -2093,6 +2111,33 @@ impl BmuxServer {
                 },
                 wrapped,
             );
+        Ok(())
+    }
+
+    /// Mark a service `(interface_id, operation)` route as express-ordered.
+    ///
+    /// Command requests matching an express route execute in strict arrival
+    /// order on a dedicated per-connection express lane without waiting behind
+    /// slower general ordered commands. Pass `"*"` as `operation` to mark every
+    /// command operation on `interface_id` as express-ordered.
+    ///
+    /// # Errors
+    /// Returns an error if the express-route registry lock is poisoned.
+    pub fn mark_service_route_express(
+        &self,
+        interface_id: impl Into<String>,
+        operation: impl Into<String>,
+    ) -> Result<()> {
+        let mut routes = self
+            .state
+            .express_routes
+            .write()
+            .map_err(|_| bmux_error::err!("express route registry lock poisoned"))?;
+        routes
+            .entry(interface_id.into())
+            .or_default()
+            .insert(operation.into());
+        drop(routes);
         Ok(())
     }
 
@@ -3398,18 +3443,19 @@ async fn handle_connection(
         // encode_frame_compressed call site in send_response_via_channel.
     }
 
-    // Channel-based writer: all outgoing frames (responses + pushed events)
-    // are sent through this channel to a single writer task. This eliminates
-    // mutex contention between the request loop and the event push task.
-    // Encoded frames have an IPC size ceiling. Bound queued frames as well:
+    // Channel-based writer with two QoS lanes: control frames (RPC responses,
+    // errors, retained-state replays, urgent lifecycle events) are drained
+    // strictly ahead of bulk frames (streamed events and pull sources).
+    // Encoded frames have an IPC size ceiling. Bound both queues as well:
     // a stalled writer must not retain an unbounded stream of encoded output.
-    let (frame_tx, frame_rx) = mpsc::channel::<Vec<u8>>(16);
+    let (control_tx, control_rx) = mpsc::channel::<Vec<u8>>(CONTROL_FRAME_CHANNEL_CAPACITY);
+    let (bulk_tx, bulk_rx) = mpsc::channel::<Vec<u8>>(BULK_FRAME_CHANNEL_CAPACITY);
     let writer_admission = Arc::clone(&admission);
     let (writer_done_tx, mut writer_done_rx) = oneshot::channel();
     let mut connection_shutdown = shutdown_tx.subscribe();
     let writer_task = switchy_async::task::spawn(async move {
         // A cancelled handler must not release admission while its writer lives.
-        write_queued_frames(writer, frame_rx, Duration::from_secs(5)).await;
+        write_queued_frames(writer, control_rx, bulk_rx, Duration::from_secs(5)).await;
         drop(writer_admission);
         let _ = writer_done_tx.send(());
     });
@@ -3422,15 +3468,15 @@ async fn handle_connection(
     //
     // Requests of one connection run in the order they arrive, except where
     // their declared `RequestOrdering` lets them run alongside others (see
-    // `ConnectionLanes`): one slow command no longer holds up every query the
-    // client sends after it.
+    // `ConnectionLanes`): one slow command no longer holds up every query or
+    // express command the client sends after it.
 
     let request_server = RequestServer {
         state: Arc::clone(&state),
         shutdown_tx: shutdown_tx.clone(),
         client_id,
         client_principal_id,
-        frame_tx: frame_tx.clone(),
+        frame_tx: control_tx.clone(),
         frame_codec: negotiated_frame_codec.clone(),
         supports_service_contract_v2,
     };
@@ -3485,7 +3531,7 @@ async fn handle_connection(
             Ok(request) => request,
             Err(error) => {
                 send_error_via_channel(
-                    &frame_tx,
+                    &control_tx,
                     envelope.request_id,
                     ErrorCode::InvalidRequest,
                     format!("failed parsing request: {error:#}"),
@@ -3507,7 +3553,7 @@ async fn handle_connection(
             && let Err(message) = authorize_admitted_request(&state, binding, &request).await
         {
             send_error_via_channel(
-                &frame_tx,
+                &control_tx,
                 envelope.request_id,
                 ErrorCode::PermissionDenied,
                 message,
@@ -3527,7 +3573,11 @@ async fn handle_connection(
             lease_revoked = true;
             break;
         }
-        let ordering = request.ordering();
+        let ordering = request.ordering_with_express(
+            &|_capability, _kind, interface_id, operation| {
+                state.is_express_route(interface_id, operation)
+            },
+        );
         let job = request_server.clone().serve(ReceivedRequest {
             request_id: envelope.request_id,
             request,
@@ -3554,6 +3604,7 @@ async fn handle_connection(
                     served = job => served?,
                 }
             }
+            bmux_ipc::RequestOrdering::ExpressOrdered => lanes.spawn_express_ordered(job),
             bmux_ipc::RequestOrdering::Ordered => lanes.spawn_ordered(job),
             bmux_ipc::RequestOrdering::Concurrent => lanes.spawn_concurrent(job),
         }
@@ -3561,7 +3612,8 @@ async fn handle_connection(
 
         // After responding to EnableEventPush, spawn the event push task.
         // It receives events from the broadcast channel and forwards them
-        // as serialized frames through the writer channel.
+        // as serialized frames through the bulk writer channel (with urgent
+        // lifecycle/broker events routed to the control channel).
         //
         if is_enable_push && event_push_task.is_none() {
             state.event_push_clients.lock().await.insert(client_id);
@@ -3573,12 +3625,13 @@ async fn handle_connection(
                 std::time::Duration::from_secs(5),
                 replay_retained_plugin_state_to_client(
                     &state,
-                    &frame_tx,
+                    &control_tx,
                     negotiated_frame_codec.as_deref(),
                 ),
             ).await.context("writer stalled during retained-state replay")?;
             let retained_ready = Arc::clone(&retained_registration.ready);
-            let push_frame_tx = frame_tx.clone();
+            let push_control_tx = control_tx.clone();
+            let push_bulk_tx = bulk_tx.clone();
             let push_frame_codec = negotiated_frame_codec.clone();
             let push_state = Arc::clone(&state);
             let push_client_id = client_id;
@@ -3613,7 +3666,7 @@ async fn handle_connection(
                         () = retained_ready.notified() => {
                             // Reserve before selecting the latest value: a slow writer
                             // must not build a second queue of obsolete retained values.
-                            let Ok(permit) = push_frame_tx.reserve().await else {
+                            let Ok(permit) = push_bulk_tx.reserve().await else {
                                 return;
                             };
                             if let Some(event) = push_state.retained_wire_events.take_pending(push_client_id.0) {
@@ -3635,7 +3688,7 @@ async fn handle_connection(
                                     };
                                     let permit = match permit.take() {
                                         Some(permit) => permit,
-                                        None => match push_frame_tx.reserve().await {
+                                        None => match push_bulk_tx.reserve().await {
                                             Ok(permit) => permit,
                                             Err(_) => return,
                                         },
@@ -3650,13 +3703,22 @@ async fn handle_connection(
                         // The host's device-seal broker exchange stays on local streams.
                         Ok(Event::DeviceSealBrokerRequest { .. }) if push_admitted => {}
                         Ok(event) => {
+                            let urgent = matches!(
+                                event,
+                                Event::ServerStopping | Event::DeviceSealBrokerRequest { .. }
+                            );
                             let Some(frame) =
                                 encode_event_frame(&event, push_frame_codec.as_deref())
                             else {
                                 continue;
                             };
                             let frame_len = frame.len();
-                            if push_frame_tx.send(frame).await.is_err() {
+                            let target_tx = if urgent {
+                                &push_control_tx
+                            } else {
+                                &push_bulk_tx
+                            };
+                            if target_tx.send(frame).await.is_err() {
                                 return; // writer dropped (client disconnected)
                             }
                             if push_perf_settings.enabled() {
@@ -3739,7 +3801,7 @@ async fn handle_connection(
                                     continue;
                                 };
                                 let frame_len = frame.len();
-                                if push_frame_tx.send(frame).await.is_err() {
+                                if push_bulk_tx.send(frame).await.is_err() {
                                     return;
                                 }
                                 if push_perf_settings.enabled() {
@@ -3781,9 +3843,10 @@ async fn handle_connection(
         task.abort();
         let _ = task.await;
     }
-    // Drop the frame sender so the writer task exits. A revoked stream gets
+    // Drop both frame senders so the writer task exits. A revoked stream gets
     // nothing more: its writer is aborted rather than drained.
-    drop(frame_tx);
+    drop(control_tx);
+    drop(bulk_tx);
     if admitted
         .as_ref()
         .is_some_and(|binding| binding.is_revoked())
@@ -3810,12 +3873,15 @@ async fn handle_connection(
 const MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION: usize = 32;
 
 /// The requests one connection is running, by [`bmux_ipc::RequestOrdering`]:
-/// ordered requests run one after another in arrival order (each waits for
-/// the one before it), concurrent ones start at once, and exclusive ones run
-/// on the connection's own task once everything else has finished.
+/// express-ordered and general ordered requests each run one after another in
+/// arrival order on independent tails, concurrent ones start at once, and
+/// exclusive ones run on the connection's own task once everything else has
+/// finished.
 #[derive(Default)]
 struct ConnectionLanes {
     in_flight: switchy_async::task::JoinSet<Result<()>>,
+    /// Closes when the most recently queued express-ordered request has finished.
+    express_tail: Option<oneshot::Receiver<()>>,
     /// Closes when the most recently queued ordered request has finished.
     ordered_tail: Option<oneshot::Receiver<()>>,
 }
@@ -3823,6 +3889,21 @@ struct ConnectionLanes {
 impl ConnectionLanes {
     fn has_room(&self) -> bool {
         self.in_flight.len() < MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION
+    }
+
+    fn spawn_express_ordered(&mut self, job: impl Future<Output = Result<()>> + Send + 'static) {
+        let previous = self.express_tail.take();
+        let (finished, tail) = oneshot::channel::<()>();
+        self.express_tail = Some(tail);
+        self.in_flight.spawn(async move {
+            if let Some(previous) = previous {
+                // Closed, never sent: closing is the signal.
+                let _ = previous.await;
+            }
+            let result = job.await;
+            drop(finished);
+            result
+        });
     }
 
     fn spawn_ordered(&mut self, job: impl Future<Output = Result<()>> + Send + 'static) {
@@ -3852,6 +3933,7 @@ impl ConnectionLanes {
                 first_error.get_or_insert(error);
             }
         }
+        self.express_tail = None;
         self.ordered_tail = None;
         first_error.map_or(Ok(()), Err)
     }
@@ -4055,12 +4137,34 @@ impl RequestServer {
 
 async fn write_queued_frames(
     mut writer: bmux_ipc::transport::ErasedIpcStreamWriter,
-    mut frames: mpsc::BoundedReceiver<Vec<u8>>,
+    mut control_frames: mpsc::BoundedReceiver<Vec<u8>>,
+    mut bulk_frames: mpsc::BoundedReceiver<Vec<u8>>,
     deadline: Duration,
 ) {
-    while let Some(frame) = frames.recv().await {
+    let mut control_open = true;
+    let mut bulk_open = true;
+    while control_open || bulk_open {
+        let frame = switchy_async::select! {
+            biased;
+            received = control_frames.recv(), if control_open => {
+                if let Some(frame) = received {
+                    frame
+                } else {
+                    control_open = false;
+                    continue;
+                }
+            }
+            received = bulk_frames.recv(), if bulk_open => {
+                if let Some(frame) = received {
+                    frame
+                } else {
+                    bulk_open = false;
+                    continue;
+                }
+            }
+        };
         // A timeout may leave a partial frame on the wire. Close the transport
-        // and discard the queue; never resume or retry this frame.
+        // and discard both queues; never resume or retry this frame.
         match switchy_async::time::timeout(deadline, writer.write_raw_frame(&frame)).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
@@ -5872,6 +5976,127 @@ mod tests {
 
     #[cfg(unix)]
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn express_routes_run_ahead_of_slow_commands_and_preserve_express_order() {
+        let path = private_socket_path();
+        let endpoint = IpcEndpoint::unix_socket(path.clone());
+        let server = BmuxServer::new(endpoint.clone());
+        let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let release_slow = Arc::new(switchy_async::sync::Semaphore::new(0));
+        let release_express = Arc::new(switchy_async::sync::Semaphore::new(0));
+
+        for operation in ["slow", "fast", "express_a", "express_b"] {
+            let log = Arc::clone(&log);
+            let release_slow = Arc::clone(&release_slow);
+            let release_express = Arc::clone(&release_express);
+            server
+                .register_service_handler(
+                    "test.lanes",
+                    bmux_ipc::InvokeServiceKind::Command,
+                    "lanes/v1",
+                    operation,
+                    move |_, _, _| {
+                        let log = Arc::clone(&log);
+                        let release_slow = Arc::clone(&release_slow);
+                        let release_express = Arc::clone(&release_express);
+                        async move {
+                            log.lock().unwrap().push(operation);
+                            if operation == "slow" {
+                                release_slow.acquire().await.unwrap().forget();
+                                log.lock().unwrap().push("slow done");
+                            } else if operation == "express_a" {
+                                release_express.acquire().await.unwrap().forget();
+                                log.lock().unwrap().push("express_a done");
+                            }
+                            Ok(vec![1])
+                        }
+                    },
+                )
+                .unwrap();
+        }
+        server
+            .mark_service_route_express("lanes/v1", "express_a")
+            .unwrap();
+        server
+            .mark_service_route_express("lanes/v1", "express_b")
+            .unwrap();
+
+        let listener = LocalIpcListener::bind(&endpoint).unwrap();
+        let mut peer = LocalIpcStream::connect(&endpoint).await.unwrap();
+        let stream = listener.accept().await.unwrap();
+        let pool = Arc::new(switchy_async::sync::Semaphore::new(1));
+        let permit = Arc::new(ConnectionSlot::try_acquire(&pool).unwrap());
+        let task = switchy_async::task::spawn(handle_connection(
+            Arc::clone(&server.state),
+            server.shutdown_tx.clone(),
+            stream.into(),
+            None,
+            permit,
+        ));
+        let task_abort = AbortOnDrop(task.abort_handle());
+        retained_transport_request(
+            &mut peer,
+            Request::Hello {
+                contract: ProtocolContract::current(
+                    CORE_PROTOCOL_CAPABILITIES
+                        .iter()
+                        .map(|value| (*value).to_string())
+                        .collect(),
+                ),
+                client_name: "express-lanes-test".into(),
+                principal_id: Uuid::new_v4(),
+            },
+        )
+        .await;
+
+        let mut fixture = LaneFixture {
+            peer,
+            log,
+            release: release_slow,
+            _task: task_abort,
+            _listener: listener,
+            path,
+        };
+
+        // Block the general ordered lane with `slow` and queue `fast` behind it.
+        fixture.send(2, &lane_request("slow")).await;
+        fixture.started("slow").await;
+        fixture.send(3, &lane_request("fast")).await;
+
+        // Send two express commands while `slow` is still blocked.
+        fixture.send(4, &lane_request("express_a")).await;
+        fixture.started("express_a").await;
+        fixture.send(5, &lane_request("express_b")).await;
+        // `express_b` waits behind `express_a`, not behind `slow`.
+        assert_eq!(fixture.log(), ["slow", "express_a"]);
+
+        // Releasing `express_a` lets both express commands complete before `slow` finishes.
+        release_express.add_permits(1);
+        assert_eq!(fixture.reply().await.0, 4);
+        assert_eq!(fixture.reply().await.0, 5);
+        assert_eq!(
+            fixture.log(),
+            ["slow", "express_a", "express_a done", "express_b"]
+        );
+
+        // Now release `slow` so `slow` and `fast` finish in order.
+        fixture.release.add_permits(1);
+        assert_eq!(fixture.reply().await.0, 2);
+        assert_eq!(fixture.reply().await.0, 3);
+        assert_eq!(
+            fixture.log(),
+            [
+                "slow",
+                "express_a",
+                "express_a done",
+                "express_b",
+                "slow done",
+                "fast",
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_request_whose_deadline_passes_before_it_starts_is_refused_unrun() {
         let mut fixture = lane_fixture().await;
         fixture.send(2, &lane_request("slow")).await;
@@ -6430,17 +6655,19 @@ mod tests {
         let peer = LocalIpcStream::connect(&endpoint).await.unwrap();
         let stream: ErasedIpcStream = listener.accept().await.unwrap().into();
         let (reader, writer) = stream.into_split();
-        let (tx, rx) = mpsc::channel(16);
+        let (control_tx, control_rx) = mpsc::channel(16);
+        let (_bulk_tx, bulk_rx) = mpsc::channel(16);
         let pool = Arc::new(switchy_async::sync::Semaphore::new(1));
         let permit = Arc::clone(&pool).try_acquire_owned().unwrap();
         // Large valid-sized frames exceed the socket buffer while the peer
-        // deliberately performs no reads. Keep tx alive to exclude queue EOF.
+        // deliberately performs no reads. Keep senders alive to exclude queue EOF.
         for _ in 0..16 {
-            tx.try_send(vec![0; bmux_ipc::frame::MAX_FRAME_PAYLOAD_SIZE])
+            control_tx
+                .try_send(vec![0; bmux_ipc::frame::MAX_FRAME_PAYLOAD_SIZE])
                 .unwrap();
         }
         let task = switchy_async::task::spawn(async move {
-            write_queued_frames(writer, rx, Duration::from_millis(50)).await;
+            write_queued_frames(writer, control_rx, bulk_rx, Duration::from_millis(50)).await;
             drop(permit);
         });
         let _abort = AbortOnDrop(task.abort_handle());
@@ -6448,7 +6675,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(tx.is_closed());
+        assert!(control_tx.is_closed());
         assert_eq!(pool.available_permits(), 1);
         drop((reader, peer, listener));
         assert!(
@@ -6456,6 +6683,166 @@ mod tests {
             "generic listener drop preserves endpoint ownership"
         );
         remove_private_socket(&path).unwrap(); // This isolated fixture owns the socket pathname.
+    }
+
+    #[cfg(unix)]
+    #[switchy_async::test]
+    async fn write_queued_frames_drains_control_ahead_of_bulk() {
+        let path = private_socket_path();
+        let endpoint = IpcEndpoint::UnixSocket(path.clone());
+        let listener = LocalIpcListener::bind(&endpoint).unwrap();
+        let mut peer = LocalIpcStream::connect(&endpoint).await.unwrap();
+        let stream: ErasedIpcStream = listener.accept().await.unwrap().into();
+        let (_reader, writer) = stream.into_split();
+        let (control_tx, control_rx) = mpsc::channel(8);
+        let (bulk_tx, bulk_rx) = mpsc::channel(8);
+
+        // Pre-populate bulk frames first, then control frames, before the
+        // writer begins draining. Biased selection must drain every control
+        // frame before any bulk frame.
+        for id in 100..104_u64 {
+            let envelope = Envelope::new(id, EnvelopeKind::Event, Vec::new());
+            bulk_tx
+                .try_send(bmux_ipc::frame::encode_frame(&envelope).unwrap())
+                .unwrap();
+        }
+        for id in 1..5_u64 {
+            let envelope = Envelope::new(id, EnvelopeKind::Response, Vec::new());
+            control_tx
+                .try_send(bmux_ipc::frame::encode_frame(&envelope).unwrap())
+                .unwrap();
+        }
+        // Drop both senders before spawning so the writer exits once both
+        // channels have been completely drained.
+        drop(control_tx);
+        drop(bulk_tx);
+
+        let writer_task = switchy_async::task::spawn(async move {
+            write_queued_frames(writer, control_rx, bulk_rx, Duration::from_secs(2)).await;
+        });
+        let mut received = Vec::new();
+        for _ in 0..8 {
+            let envelope =
+                switchy_async::time::timeout(Duration::from_secs(2), peer.recv_envelope())
+                    .await
+                    .expect("expected queued frame")
+                    .unwrap();
+            received.push((envelope.kind, envelope.request_id));
+        }
+        switchy_async::time::timeout(Duration::from_secs(2), writer_task)
+            .await
+            .expect("writer exits cleanly after both senders drop")
+            .unwrap();
+        assert_eq!(
+            received,
+            vec![
+                (EnvelopeKind::Response, 1),
+                (EnvelopeKind::Response, 2),
+                (EnvelopeKind::Response, 3),
+                (EnvelopeKind::Response, 4),
+                (EnvelopeKind::Event, 100),
+                (EnvelopeKind::Event, 101),
+                (EnvelopeKind::Event, 102),
+                (EnvelopeKind::Event, 103),
+            ]
+        );
+        drop((peer, listener));
+        remove_private_socket(&path).unwrap();
+    }
+
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connection_lanes_express_runs_ahead_of_blocked_ordered_and_stays_ordered() {
+        let mut lanes = ConnectionLanes::default();
+        let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let (ordered_started_tx, ordered_started_rx) = oneshot::channel();
+        let (release_ordered_tx, release_ordered_rx) = oneshot::channel();
+        let (express1_started_tx, express1_started_rx) = oneshot::channel();
+        let (release_express1_tx, release_express1_rx) = oneshot::channel();
+        let (express2_done_tx, express2_done_rx) = oneshot::channel();
+
+        // Spawn a slow general ordered task that blocks until released.
+        {
+            let events = Arc::clone(&events);
+            lanes.spawn_ordered(async move {
+                events.lock().unwrap().push("ordered-1-start");
+                let _ = ordered_started_tx.send(());
+                let _ = release_ordered_rx.await;
+                events.lock().unwrap().push("ordered-1-end");
+                Ok(())
+            });
+        }
+        // Queue a second general ordered task behind the first.
+        {
+            let events = Arc::clone(&events);
+            lanes.spawn_ordered(async move {
+                events.lock().unwrap().push("ordered-2");
+                Ok(())
+            });
+        }
+        ordered_started_rx.await.unwrap();
+
+        // Queue two express tasks while ordered-1 is still blocked.
+        {
+            let events = Arc::clone(&events);
+            lanes.spawn_express_ordered(async move {
+                events.lock().unwrap().push("express-1-start");
+                let _ = express1_started_tx.send(());
+                let _ = release_express1_rx.await;
+                events.lock().unwrap().push("express-1-end");
+                Ok(())
+            });
+        }
+        {
+            let events = Arc::clone(&events);
+            lanes.spawn_express_ordered(async move {
+                events.lock().unwrap().push("express-2");
+                let _ = express2_done_tx.send(());
+                Ok(())
+            });
+        }
+
+        // express-1 must start immediately despite ordered-1 being blocked,
+        // and express-2 must wait for express-1.
+        switchy_async::time::timeout(Duration::from_secs(2), express1_started_rx)
+            .await
+            .expect("express-1 started")
+            .unwrap();
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["ordered-1-start", "express-1-start"]
+        );
+
+        // Releasing express-1 lets express-2 run and finish while ordered-1 is
+        // still blocked.
+        let _ = release_express1_tx.send(());
+        switchy_async::time::timeout(Duration::from_secs(2), express2_done_rx)
+            .await
+            .expect("express-2 finished")
+            .unwrap();
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                "ordered-1-start",
+                "express-1-start",
+                "express-1-end",
+                "express-2"
+            ]
+        );
+
+        // Release ordered-1 and verify drain waits for ordered-2 as well.
+        let _ = release_ordered_tx.send(());
+        lanes.drain().await.unwrap();
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                "ordered-1-start",
+                "express-1-start",
+                "express-1-end",
+                "express-2",
+                "ordered-1-end",
+                "ordered-2",
+            ]
+        );
     }
 
     #[switchy_async::test]

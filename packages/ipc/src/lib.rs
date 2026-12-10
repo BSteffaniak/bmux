@@ -414,13 +414,19 @@ pub enum Request {
 /// How a request may run relative to the other requests of its connection.
 ///
 /// A server runs the requests of one connection in the order it reads them,
-/// except that it may run [`Self::Concurrent`] requests alongside the others.
+/// except that it may run [`Self::Concurrent`] requests alongside the others
+/// and [`Self::ExpressOrdered`] requests in arrival order on a dedicated
+/// express lane independent of slower [`Self::Ordered`] requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestOrdering {
     /// Runs alone: after every earlier request of the connection has finished,
     /// and before any later one starts. For requests that change the
     /// connection itself (its event delivery, the server's lifecycle).
     Exclusive,
+    /// Runs after every earlier express-ordered request of the connection has
+    /// finished, in arrival order, without waiting behind slower general
+    /// [`Self::Ordered`] requests.
+    ExpressOrdered,
     /// Runs after every earlier ordered request of the connection has
     /// finished, so effects apply in the order the client sent them.
     Ordered,
@@ -448,6 +454,17 @@ impl Request {
     /// choose.
     #[must_use]
     pub fn ordering(&self) -> RequestOrdering {
+        self.ordering_with_express(&|_, _, _, _| false)
+    }
+
+    /// How this request may run relative to the other requests of its
+    /// connection, using `is_express` to promote latency-critical ordered
+    /// service routes onto [`RequestOrdering::ExpressOrdered`].
+    #[must_use]
+    pub fn ordering_with_express<F>(&self, is_express: &F) -> RequestOrdering
+    where
+        F: Fn(&str, InvokeServiceKind, &str, &str) -> bool,
+    {
         match self {
             // Handshake-only, server lifecycle and the connection's own event
             // delivery state.
@@ -464,22 +481,53 @@ impl Request {
             // behind this connection's own work.
             | Self::DeviceSealBroker { .. }
             | Self::DeviceSealBrokerResponse { .. } => RequestOrdering::Concurrent,
-            Self::InvokeService { kind, .. } | Self::InvokeServiceAsPlugin { kind, .. } => {
-                kind.ordering()
+            Self::InvokeService {
+                capability,
+                kind,
+                interface_id,
+                operation,
+                ..
             }
-            Self::InvokeServicePipeline { pipeline } => {
-                if pipeline
-                    .steps
-                    .iter()
-                    .all(|step| step.kind.ordering() == RequestOrdering::Concurrent)
+            | Self::InvokeServiceAsPlugin {
+                capability,
+                kind,
+                interface_id,
+                operation,
+                ..
+            } => match kind.ordering() {
+                RequestOrdering::Ordered
+                    if is_express(capability, *kind, interface_id, operation) =>
                 {
+                    RequestOrdering::ExpressOrdered
+                }
+                ordering => ordering,
+            },
+            Self::InvokeServicePipeline { pipeline } => {
+                let mut has_ordered = false;
+                let mut all_ordered_express = true;
+                for step in &pipeline.steps {
+                    if step.kind.ordering() != RequestOrdering::Concurrent {
+                        has_ordered = true;
+                        if !is_express(
+                            &step.capability,
+                            step.kind,
+                            &step.interface_id,
+                            &step.operation,
+                        ) {
+                            all_ordered_express = false;
+                        }
+                    }
+                }
+                if !has_ordered {
                     RequestOrdering::Concurrent
+                } else if all_ordered_express {
+                    RequestOrdering::ExpressOrdered
                 } else {
                     RequestOrdering::Ordered
                 }
             }
             Self::EmitOnPluginBus { .. } => RequestOrdering::Ordered,
-            Self::WithDeadline { request, .. } => request.ordering(),
+            Self::WithDeadline { request, .. } => request.ordering_with_express(is_express),
         }
     }
 
@@ -1000,6 +1048,72 @@ mod tests {
                 step(InvokeServiceKind::Command)
             ])
             .ordering(),
+            RequestOrdering::Ordered
+        );
+    }
+
+    #[test]
+    fn request_ordering_with_express_promotes_matching_commands() {
+        let invoke = |kind, interface_id: &str, operation: &str| Request::InvokeService {
+            capability: "c".into(),
+            kind,
+            interface_id: interface_id.into(),
+            operation: operation.into(),
+            payload: Vec::new(),
+        };
+        let is_express = |_cap: &str, _kind: InvokeServiceKind, iface: &str, op: &str| {
+            iface == "fast/v1" && op == "send"
+        };
+        assert_eq!(
+            invoke(InvokeServiceKind::Command, "fast/v1", "send")
+                .ordering_with_express(&is_express),
+            RequestOrdering::ExpressOrdered
+        );
+        assert_eq!(
+            invoke(InvokeServiceKind::Command, "fast/v1", "send")
+                .with_deadline(std::time::Duration::from_secs(1))
+                .ordering_with_express(&is_express),
+            RequestOrdering::ExpressOrdered
+        );
+        assert_eq!(
+            invoke(InvokeServiceKind::Command, "fast/v1", "other")
+                .ordering_with_express(&is_express),
+            RequestOrdering::Ordered
+        );
+        // Queries stay Concurrent even if the route matches the predicate.
+        assert_eq!(
+            invoke(InvokeServiceKind::Query, "fast/v1", "send").ordering_with_express(&is_express),
+            RequestOrdering::Concurrent
+        );
+        let step = |kind, iface: &str, op: &str| ServicePipelineStep {
+            capability: "c".into(),
+            kind,
+            interface_id: iface.into(),
+            operation: op.into(),
+            payload: ServicePipelinePayload::Encoded {
+                payload: Vec::new(),
+            },
+        };
+        let pipeline = |steps| Request::InvokeServicePipeline {
+            pipeline: ServicePipelineRequest {
+                inputs: BTreeMap::new(),
+                steps,
+            },
+        };
+        assert_eq!(
+            pipeline(vec![
+                step(InvokeServiceKind::Query, "other/v1", "read"),
+                step(InvokeServiceKind::Command, "fast/v1", "send"),
+            ])
+            .ordering_with_express(&is_express),
+            RequestOrdering::ExpressOrdered
+        );
+        assert_eq!(
+            pipeline(vec![
+                step(InvokeServiceKind::Command, "fast/v1", "send"),
+                step(InvokeServiceKind::Command, "other/v1", "slow"),
+            ])
+            .ordering_with_express(&is_express),
             RequestOrdering::Ordered
         );
     }
