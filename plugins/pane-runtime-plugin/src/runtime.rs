@@ -8629,42 +8629,52 @@ impl SessionRuntimeManager {
                 },
                 None => None,
             };
-            let capture_started = match &capture_writer {
-                Some(writer) => startup_capture::start_ordered(
+            let (mut reader, mut capture_owner) = match &capture_writer {
+                Some(writer) => match startup_capture::start_ordered(
                     raw_reader,
                     Arc::clone(&execution_for_task),
                     writer.clone(),
-                ),
-                None => {
-                    startup_capture::start_captured(raw_reader, Arc::clone(&execution_for_task))
-                }
-            };
-            let (mut reader, capture_thread) = match capture_started {
-                Ok(capture) => capture,
-                Err(error) => {
-                    let mut reason = format!("failed to start PTY capture: {error}");
-                    if let (Some(mut owner), Some(writer)) =
-                        (writer_owner.take(), capture_writer.as_ref())
-                    {
-                        writer.fail(&reason);
-                        reason = startup_capture::acknowledge_cleanup(
-                            &host,
-                            vec![owner.take()],
-                            &cleanup_tx,
-                            Some(Ok(())),
-                            reason,
-                        )
-                        .await;
-                        child_spawned = true;
+                ) {
+                    Ok((reader, thread)) => {
+                        let mut owner = startup_capture::CaptureOwner::new(thread);
+                        if let Some(writer_owner) = writer_owner.take() {
+                            owner.add_writer(writer_owner, writer.clone());
+                        }
+                        (reader, owner)
                     }
-                    fail_startup!(reason);
-                    return;
-                }
+                    Err(error) => {
+                        let mut reason = format!("failed to start PTY capture: {error}");
+                        if let Some(mut owner) = writer_owner.take() {
+                            writer.fail(&reason);
+                            reason = startup_capture::acknowledge_cleanup(
+                                &host,
+                                vec![owner.take()],
+                                &cleanup_tx,
+                                Some(Ok(())),
+                                reason,
+                            )
+                            .await;
+                            child_spawned = true;
+                        }
+                        fail_startup!(reason);
+                        return;
+                    }
+                },
+                None if console_query => match startup_capture::start_captured(
+                    raw_reader,
+                    Arc::clone(&execution_for_task),
+                ) {
+                    Ok((reader, thread)) => (reader, startup_capture::CaptureOwner::new(thread)),
+                    Err(error) => {
+                        fail_startup!(format!("failed to start PTY capture: {error}"));
+                        return;
+                    }
+                },
+                None => (
+                    startup_capture::direct(raw_reader, Arc::clone(&execution_for_task)),
+                    startup_capture::CaptureOwner::empty(),
+                ),
             };
-            let mut capture_owner = startup_capture::CaptureOwner::new(capture_thread);
-            if let (Some(owner), Some(writer)) = (writer_owner.take(), capture_writer.as_ref()) {
-                capture_owner.add_writer(owner, writer.clone());
-            }
             macro_rules! fail_captured_startup {
                 ($reason:expr, $previous:expr) => {{
                     let reason = $reason;

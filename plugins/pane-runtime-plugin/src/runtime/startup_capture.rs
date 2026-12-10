@@ -9,6 +9,13 @@ pub(super) struct CaptureOwner {
     runtime: bmux_plugin_sdk::rt::RuntimeContext,
 }
 impl CaptureOwner {
+    pub(super) fn empty() -> Self {
+        Self {
+            threads: Vec::new(),
+            writer: None,
+            runtime: super::host_runtime(),
+        }
+    }
     pub(super) fn new(thread: JoinHandle<()>) -> Self {
         Self {
             threads: vec![thread],
@@ -56,50 +63,182 @@ struct StartupChunk {
     ticket: Option<super::capture_writer::Ticket>,
 }
 
-pub(super) struct StartupReader {
-    receiver: Receiver<io::Result<StartupChunk>>,
-    pending: Vec<u8>,
-    offset: usize,
-    publication_ticket: Option<super::capture_writer::Ticket>,
-    pending_ticket: Option<super::capture_writer::Ticket>,
-    ended: bool,
+pub(super) struct StartupReader(StartupReaderKind);
+
+enum StartupReaderKind {
+    Buffered {
+        receiver: Receiver<io::Result<StartupChunk>>,
+        pending: Vec<u8>,
+        offset: usize,
+        publication_ticket: Option<super::capture_writer::Ticket>,
+        pending_ticket: Option<super::capture_writer::Ticket>,
+        ended: bool,
+    },
+    /// Reads directly from the PTY master inside the single `bmux-server-pane`
+    /// reader thread without an intermediate proxy thread, bounded channel,
+    /// per-read heap allocation, or double copy.
+    Direct {
+        raw: Box<dyn Read + Send>,
+        execution: switchy_thread::sync::Arc<super::execution::ExecutionCapture>,
+        ended: bool,
+    },
 }
 
 impl StartupReader {
+    fn buffered(receiver: Receiver<io::Result<StartupChunk>>) -> Self {
+        Self(StartupReaderKind::Buffered {
+            receiver,
+            pending: Vec::new(),
+            offset: 0,
+            publication_ticket: None,
+            pending_ticket: None,
+            ended: false,
+        })
+    }
+
     /// Mark this ticket projected only after processing the returned bytes.
     /// None means that an ordered chunk has only been partially consumed.
     pub(super) fn publication_ticket(&self) -> Option<super::capture_writer::Ticket> {
-        self.publication_ticket
+        match &self.0 {
+            StartupReaderKind::Buffered {
+                publication_ticket, ..
+            } => *publication_ticket,
+            StartupReaderKind::Direct { .. } => None,
+        }
+    }
+}
+
+fn read_direct(
+    raw: &mut dyn Read,
+    execution: &super::execution::ExecutionCapture,
+    ended: &mut bool,
+    output: &mut [u8],
+) -> io::Result<usize> {
+    if output.is_empty() || *ended {
+        return Ok(0);
+    }
+    let result = loop {
+        match raw.read(output) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            other => break other,
+        }
+    };
+    match result {
+        Ok(count) => {
+            if count == 0 {
+                *ended = true;
+            }
+            // Fast path: ordinary panes have no legacy synchronous durable capture.
+            // If one is attached, preserve the capture_order -> durable_capture
+            // lock ordering used by resize_pty_under_order.
+            let has_legacy_capture = execution
+                .durable_capture
+                .lock()
+                .map_err(|_| io::Error::other("capture authority lock poisoned"))?
+                .is_some();
+            if has_legacy_capture {
+                let _order = execution
+                    .capture_order
+                    .lock()
+                    .map_err(|_| io::Error::other("capture ordering lock poisoned"))?;
+                let mut capture = execution
+                    .durable_capture
+                    .lock()
+                    .map_err(|_| io::Error::other("capture authority lock poisoned"))?;
+                if let Some(capture) = capture.as_mut() {
+                    if count == 0 {
+                        capture.end(None)?;
+                    } else {
+                        capture.append(&output[..count])?;
+                    }
+                }
+            }
+            if count == 0 {
+                #[cfg(test)]
+                eprintln!("startup raw capture boundary: eof=true error=None");
+                switchy_log::debug!(
+                    eof = true,
+                    error = ?Option::<&io::Error>::None,
+                    "startup raw capture reached terminal read boundary"
+                );
+            }
+            Ok(count)
+        }
+        Err(error) => {
+            *ended = true;
+            if let Ok(mut capture) = execution.durable_capture.lock()
+                && let Some(capture) = capture.as_mut()
+            {
+                let _ = capture.end(Some(error.to_string()));
+            }
+            #[cfg(test)]
+            eprintln!("startup raw capture boundary: eof=false error=Some({error:?})");
+            switchy_log::debug!(
+                eof = false,
+                error = ?Some(&error),
+                "startup raw capture reached terminal read boundary"
+            );
+            Err(error)
+        }
     }
 }
 
 impl Read for StartupReader {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        self.publication_ticket = None;
-        if output.is_empty() || self.ended {
-            return Ok(0);
-        }
-        if self.offset == self.pending.len() {
-            let chunk = self.receiver.recv().map_err(|_| {
-                io::Error::other("capture producer disconnected without terminal boundary")
-            })??;
-            self.pending = chunk.bytes;
-            self.pending_ticket = chunk.ticket;
-            self.offset = 0;
-            if self.pending.is_empty() {
-                self.ended = true;
-                self.publication_ticket = self.pending_ticket;
-                return Ok(0);
+        match &mut self.0 {
+            StartupReaderKind::Buffered {
+                receiver,
+                pending,
+                offset,
+                publication_ticket,
+                pending_ticket,
+                ended,
+            } => {
+                *publication_ticket = None;
+                if output.is_empty() || *ended {
+                    return Ok(0);
+                }
+                if *offset == pending.len() {
+                    let chunk = receiver.recv().map_err(|_| {
+                        io::Error::other("capture producer disconnected without terminal boundary")
+                    })??;
+                    *pending = chunk.bytes;
+                    *pending_ticket = chunk.ticket;
+                    *offset = 0;
+                    if pending.is_empty() {
+                        *ended = true;
+                        *publication_ticket = *pending_ticket;
+                        return Ok(0);
+                    }
+                }
+                let count = output.len().min(pending.len() - *offset);
+                output[..count].copy_from_slice(&pending[*offset..*offset + count]);
+                *offset += count;
+                if *offset == pending.len() {
+                    *publication_ticket = *pending_ticket;
+                }
+                Ok(count)
             }
+            StartupReaderKind::Direct {
+                raw,
+                execution,
+                ended,
+            } => read_direct(&mut **raw, execution, ended, output),
         }
-        let count = output.len().min(self.pending.len() - self.offset);
-        output[..count].copy_from_slice(&self.pending[self.offset..self.offset + count]);
-        self.offset += count;
-        if self.offset == self.pending.len() {
-            self.publication_ticket = self.pending_ticket;
-        }
-        Ok(count)
     }
+}
+
+/// Direct PTY reader used when neither durable ordered capture nor `ConPTY`
+/// pre-spawn cursor negotiation requires an intermediate capture thread.
+pub(super) fn direct(
+    raw: Box<dyn Read + Send>,
+    execution: switchy_thread::sync::Arc<super::execution::ExecutionCapture>,
+) -> StartupReader {
+    StartupReader(StartupReaderKind::Direct {
+        raw,
+        execution,
+        ended: false,
+    })
 }
 
 #[cfg(test)]
@@ -151,17 +290,7 @@ pub(super) fn start_captured(
                 }
             }
         })?;
-    Ok((
-        StartupReader {
-            receiver,
-            pending: Vec::new(),
-            offset: 0,
-            publication_ticket: None,
-            pending_ticket: None,
-            ended: false,
-        },
-        thread,
-    ))
+    Ok((StartupReader::buffered(receiver), thread))
 }
 
 /// Async persistence path. The coordinator installs the same writer on the
@@ -260,17 +389,7 @@ pub(super) fn start_ordered(
                 }
             }
         })?;
-    Ok((
-        StartupReader {
-            receiver,
-            pending: Vec::new(),
-            offset: 0,
-            publication_ticket: None,
-            pending_ticket: None,
-            ended: false,
-        },
-        thread,
-    ))
+    Ok((StartupReader::buffered(receiver), thread))
 }
 
 pub(super) async fn acknowledge_cleanup(
@@ -309,25 +428,11 @@ mod tests {
     #[test]
     fn channel_disconnect_is_not_eof_and_explicit_eof_is_sticky() {
         let (sender, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
-        let mut reader = super::StartupReader {
-            receiver,
-            pending: Vec::new(),
-            offset: 0,
-            publication_ticket: None,
-            pending_ticket: None,
-            ended: false,
-        };
+        let mut reader = super::StartupReader::buffered(receiver);
         drop(sender);
         assert!(reader.read(&mut [0; 1]).is_err());
         let (sender, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
-        let mut reader = super::StartupReader {
-            receiver,
-            pending: Vec::new(),
-            offset: 0,
-            publication_ticket: None,
-            pending_ticket: None,
-            ended: false,
-        };
+        let mut reader = super::StartupReader::buffered(receiver);
         sender
             .send(Ok(super::StartupChunk {
                 bytes: Vec::new(),
@@ -352,14 +457,7 @@ mod tests {
                 ticket: Some(ticket),
             }))
             .unwrap();
-        let mut reader = super::StartupReader {
-            receiver,
-            pending: Vec::new(),
-            offset: 0,
-            publication_ticket: None,
-            pending_ticket: None,
-            ended: false,
-        };
+        let mut reader = super::StartupReader::buffered(receiver);
         assert_eq!(reader.read(&mut [0; 2]).unwrap(), 2);
         assert!(reader.publication_ticket().is_none());
         assert_eq!(reader.read(&mut [0; 2]).unwrap(), 2);
@@ -516,5 +614,73 @@ mod tests {
         let mut captured = Vec::new();
         reader.read_to_end(&mut captured).unwrap();
         assert_eq!(captured, bytes);
+    }
+
+    #[test]
+    fn direct_reader_streams_without_proxy_thread_and_handles_interrupts_eof_and_errors() {
+        struct Scripted {
+            step: usize,
+        }
+        impl Read for Scripted {
+            fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+                self.step += 1;
+                match self.step {
+                    1 => Err(std::io::ErrorKind::Interrupted.into()),
+                    2 => {
+                        output[..5].copy_from_slice(b"hello");
+                        Ok(5)
+                    }
+                    3 => Ok(0),
+                    _ => panic!("direct reader must not poll raw reader past EOF"),
+                }
+            }
+        }
+        let execution =
+            switchy_thread::sync::Arc::new(super::super::execution::ExecutionCapture::default());
+        let mut reader = super::direct(Box::new(Scripted { step: 0 }), execution);
+        assert!(reader.publication_ticket().is_none());
+        let mut buf = [0_u8; 16];
+        assert_eq!(reader.read(&mut buf).unwrap(), 5);
+        assert_eq!(&buf[..5], b"hello");
+        assert_eq!(reader.read(&mut buf).unwrap(), 0);
+        // Sticky EOF: does not poll underlying reader again.
+        assert_eq!(reader.read(&mut buf).unwrap(), 0);
+    }
+
+    #[switchy_async::test]
+    async fn direct_reader_supports_legacy_durable_capture_and_empty_owner_cleanup() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let capture = super::super::durable_capture::DurableCapture::create(root.path()).unwrap();
+        let execution =
+            switchy_thread::sync::Arc::new(super::super::execution::ExecutionCapture::default());
+        *execution.durable_capture.lock().unwrap() = Some(capture);
+
+        let mut reader = super::direct(
+            Box::new(std::io::Cursor::new(b"direct-bytes".to_vec())),
+            execution,
+        );
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out).unwrap();
+        assert_eq!(out, b"direct-bytes");
+        let (boundary, stored) =
+            super::super::durable_capture::DurableCapture::read(root.path(), 0, 128).unwrap();
+        assert!(boundary.eof);
+        assert!(boundary.error.is_none());
+        assert_eq!(stored, b"direct-bytes");
+
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let mut owner = super::CaptureOwner::empty();
+        let (cleanup, mut acknowledged) = switchy_async::sync::watch::channel(None);
+        let reason = super::acknowledge_cleanup(
+            &host,
+            owner.take(),
+            &cleanup,
+            Some(Ok(())),
+            "done".into(),
+        )
+        .await;
+        acknowledged.changed().await.unwrap();
+        assert_eq!(reason, "done");
+        assert_eq!(*acknowledged.borrow(), Some(Ok(())));
     }
 }
