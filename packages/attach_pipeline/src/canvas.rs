@@ -68,7 +68,7 @@ impl<'canvas, 'frame, 'buffer> Canvas<'canvas, 'frame, 'buffer> {
 
     /// The frame's area.
     #[must_use]
-    pub const fn area(&self) -> Rect {
+    pub fn area(&self) -> Rect {
         self.cx.clip()
     }
 
