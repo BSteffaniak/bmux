@@ -1,6 +1,7 @@
 use super::{
-    args::{Cli, Command, ReportFormat, RunArgs},
-    human_summary, resolve_run, run_from, safe,
+    args::{Cli, Command, ReportFormat, RunArgs, StressArgs, StressModeArg},
+    human_summary, resolve_run, run_from, run_from_with_cancel, safe,
+    stress::resolve_config as resolve_stress,
 };
 use bmux_bench::{
     artifact, config,
@@ -400,4 +401,194 @@ fn caller_owned_cancellation_is_preserved_and_returns_cancelled_record() {
 #[test]
 fn internal_flag_is_unavailable_without_feature() {
     assert!(Cli::try_parse_from(["bmux-bench", "run", "--internal"]).is_err());
+}
+
+fn stress_args(options: &[&str]) -> StressArgs {
+    let cli = Cli::try_parse_from(
+        ["bmux-bench", "stress"]
+            .into_iter()
+            .chain(options.iter().copied()),
+    )
+    .unwrap();
+    let Command::Stress(args) = cli.command else {
+        panic!("expected stress")
+    };
+    args
+}
+
+#[test]
+fn stress_cli_defaults_and_overrides_parse_and_resolve() {
+    let defaults = stress_args(&[]);
+    assert_eq!(defaults.duration_secs, 5);
+    assert!(defaults.cpu_workers.is_none());
+    assert!(!defaults.bg_pane_flood);
+    assert_eq!(defaults.mode, StressModeArg::Auto);
+    assert_eq!(defaults.fps, 60);
+    assert!(!defaults.json);
+    let resolved = resolve_stress(&defaults).unwrap();
+    assert_eq!(resolved.duration_ms, 5_000);
+    assert_eq!(
+        resolved.cpu_workers,
+        bmux_bench::stress::default_cpu_workers()
+    );
+    assert_eq!(resolved.budgets.input_p99_ms, 5.0);
+    assert_eq!(resolved.budgets.wakeup_jitter_p99_ms, 10.0);
+    assert_eq!(resolved.budgets.frame_p99_ms, 16.0);
+
+    let custom = stress_args(&[
+        "--duration-secs",
+        "12",
+        "--cpu-workers",
+        "0",
+        "--bg-pane-flood",
+        "--bg-pane-tty",
+        "/dev/pts/9",
+        "--mode",
+        "headless",
+        "--probe-interval-ms",
+        "25",
+        "--wakeup-interval-ms",
+        "5",
+        "--fps",
+        "120",
+        "--generated",
+        "full-repaint",
+        "--replay-log",
+        "/tmp/replay.log",
+        "--budget-input-p99-ms",
+        "3.5",
+        "--budget-jitter-p99-ms",
+        "7.5",
+        "--budget-frame-p99-ms",
+        "12.0",
+        "--seed",
+        "99",
+        "--json",
+    ]);
+    assert_eq!(custom.mode, StressModeArg::Headless);
+    assert!(custom.json);
+    assert_eq!(custom.replay_log, Some(PathBuf::from("/tmp/replay.log")));
+    let resolved = resolve_stress(&custom).unwrap();
+    assert_eq!(resolved.duration_ms, 12_000);
+    assert_eq!(resolved.cpu_workers, 0);
+    assert!(resolved.bg_pane_flood);
+    assert_eq!(resolved.bg_pane_tty.as_deref(), Some("/dev/pts/9"));
+    assert_eq!(resolved.probe_interval_ms, 25);
+    assert_eq!(resolved.wakeup_interval_ms, 5);
+    assert_eq!(resolved.fps, 120);
+    assert_eq!(resolved.corpus_name, "full-repaint");
+    assert_eq!(resolved.budgets.input_p99_ms, 3.5);
+    assert_eq!(resolved.budgets.wakeup_jitter_p99_ms, 7.5);
+    assert_eq!(resolved.budgets.frame_p99_ms, 12.0);
+    assert_eq!(resolved.seed, 99);
+}
+
+#[test]
+fn stress_cli_rejects_invalid_and_conflicting_arguments() {
+    for argv in [
+        vec![
+            "bmux-bench",
+            "stress",
+            "--corpus",
+            "a.bin",
+            "--generated",
+            "su-scroll",
+        ],
+        vec![
+            "bmux-bench",
+            "stress",
+            "--bg-pane-tty",
+            "/dev/pts/1",
+            "--bg-pane-cmd",
+            "yes",
+        ],
+        vec!["bmux-bench", "stress", "--mode", "bogus"],
+        vec!["bmux-bench", "stress", "--cpu-workers", "-1"],
+        vec!["bmux-bench", "stress", "--budget-frame-p99-ms", "-2.0"],
+    ] {
+        assert!(Cli::try_parse_from(argv).is_err());
+    }
+
+    for invalid_flags in [
+        vec!["--duration-secs", "0"],
+        vec!["--duration-secs", "3601"],
+        vec!["--cpu-workers", "2000"],
+        vec!["--probe-interval-ms", "1"],
+        vec!["--wakeup-interval-ms", "0"],
+        vec!["--fps", "0"],
+        vec!["--fps", "241"],
+        vec!["--generated", "nonexistent"],
+        vec!["--budget-input-p99-ms", "0"],
+        vec!["--budget-frame-p99-ms=-2.0"],
+        vec!["--budget-jitter-p99-ms=NaN"],
+    ] {
+        assert!(
+            resolve_stress(&stress_args(&invalid_flags)).is_err(),
+            "{invalid_flags:?}"
+        );
+    }
+}
+
+#[test]
+fn stress_cli_headless_run_reports_pass_fail_and_cancelled_exit_codes() {
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let pass_code = run_from_with_cancel(
+        [
+            "bmux-bench",
+            "stress",
+            "--mode",
+            "headless",
+            "--duration-secs",
+            "1",
+            "--cpu-workers",
+            "0",
+            "--budget-input-p99-ms",
+            "5000",
+            "--budget-jitter-p99-ms",
+            "5000",
+            "--budget-frame-p99-ms",
+            "5000",
+            "--json",
+        ],
+        std::sync::Arc::clone(&cancelled),
+    )
+    .unwrap();
+    assert_eq!(pass_code, 0);
+
+    let fail_code = run_from_with_cancel(
+        [
+            "bmux-bench",
+            "stress",
+            "--mode",
+            "headless",
+            "--duration-secs",
+            "1",
+            "--cpu-workers",
+            "0",
+            "--budget-input-p99-ms",
+            "0.000001",
+            "--json",
+        ],
+        std::sync::Arc::clone(&cancelled),
+    )
+    .unwrap();
+    assert_eq!(fail_code, 1);
+
+    let pre_cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let cancel_code = run_from_with_cancel(
+        [
+            "bmux-bench",
+            "stress",
+            "--mode",
+            "headless",
+            "--duration-secs",
+            "5",
+            "--cpu-workers",
+            "1",
+            "--json",
+        ],
+        pre_cancelled,
+    )
+    .unwrap();
+    assert_eq!(cancel_code, 130);
 }

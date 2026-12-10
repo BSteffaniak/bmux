@@ -19,6 +19,9 @@ bmux-bench compare results-a results-b
 bmux-bench compare results-a results-b --json
 bmux-bench report results-a --format markdown
 bmux-bench report results-a --format json
+bmux-bench stress --duration-secs 5 --cpu-workers 0            # unloaded baseline
+bmux-bench stress --duration-secs 10 --bg-pane-flood           # host CPU + background pane flood
+bmux-bench stress --duration-secs 10 --bg-pane-tty /dev/pts/4 --replay-log /tmp/replay.log --json
 ```
 
 Real-terminal runs require a controlling terminal. Redirecting stdout is
@@ -226,6 +229,32 @@ hashes
 provide integrity, not publisher authentication. Private credentials and
 wholesale
 environment capture are not part of the contract.
+
+## Heavy-load stress harness
+
+`bmux-bench stress` reproduces heavy host and pane load for a bounded duration
+(`--duration-secs`) and evaluates three interactive responsiveness probes:
+
+- **Input-to-echo latency** (timed marker + DSR round-trip on `/dev/tty`, or OS
+  loopback echo in `--mode headless`; default budget `p99 <= 5 ms`).
+- **Event-loop / scheduler wakeup jitter** (sleep overshoot at
+  `--wakeup-interval-ms`; default budget `p99 <= 10 ms`).
+- **Frame delivery latency** (paced corpus replay with `bmux-replay` markers;
+  reads end-to-end host presentation latencies when `--replay-log` points to an
+  attach client's `BMUX_REPLAY_LOG`; default budget `p99 <= 16 ms`).
+
+Load options:
+
+- `--cpu-workers N`: host CPU saturation worker threads (defaults to available
+  parallelism; pass `0` for an unloaded baseline).
+- `--bg-pane-flood`: continuous background pane output flood (local OS stream by
+  default, or pair with `--bg-pane-tty PATH` to flood another pane's tty device
+  or `--bg-pane-cmd CMD` to run a custom background flood command).
+- `--json`: emit a single `StressReport` JSON document on stdout.
+
+All worker threads, child processes, and terminal modes are owned by RAII drop
+guards and are cleanly terminated on normal exit, errors, and Ctrl-C (exit 0
+when all budgets pass, 1 when any budget fails, 130 when cancelled).
 
 ## Library embedding
 

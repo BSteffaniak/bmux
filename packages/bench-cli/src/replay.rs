@@ -4,6 +4,7 @@
 
 use crate::args::ReplayArgs;
 use bmux_bench::corpus::{self, Frame};
+use bmux_bench::stress::{parse_replay_log_latencies, percentile};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -59,52 +60,11 @@ fn play(frames: &[Frame], fps: u32) -> Result<BTreeMap<u64, u128>, String> {
     Ok(written)
 }
 
-fn percentile(sorted: &[f64], percent: usize) -> f64 {
-    sorted
-        .get((sorted.len() * percent).div_ceil(100).saturating_sub(1))
-        .copied()
-        .unwrap_or(0.0)
-}
-
 /// Latencies in milliseconds for this run's frames found in the log, and how many host frames
 /// they arrived in.
 fn latencies(log: &str, written: &BTreeMap<u64, u128>) -> (Vec<f64>, usize) {
-    let mut found = Vec::new();
-    let mut presentations = std::collections::BTreeSet::new();
-    for line in log.lines() {
-        // `C frame written applied started presented [host bytes, rows scrolled]`.
-        let Some(client) = line.strip_prefix("C ") else {
-            continue;
-        };
-        let mut fields = client.split(' ').map(str::parse::<u128>);
-        let (
-            Some(Ok(frame)),
-            Some(Ok(at)),
-            Some(Ok(_applied)),
-            Some(Ok(_started)),
-            Some(Ok(shown)),
-        ) = (
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-        )
-        else {
-            continue;
-        };
-        let Ok(frame) = u64::try_from(frame) else {
-            continue;
-        };
-        // Only this run's frames: same number and write time.
-        if written.get(&frame) == Some(&at) {
-            presentations.insert(shown);
-            let nanos = u64::try_from(shown.saturating_sub(at)).unwrap_or(u64::MAX);
-            found.push(Duration::from_nanos(nanos).as_secs_f64() * 1_000.0);
-        }
-    }
-    found.sort_by(f64::total_cmp);
-    (found, presentations.len())
+    let parsed = parse_replay_log_latencies(log, written);
+    (parsed.latencies_ms, parsed.presentations)
 }
 
 pub(crate) fn run(args: &ReplayArgs) -> Result<String, String> {

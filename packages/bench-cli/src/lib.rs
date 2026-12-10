@@ -2,6 +2,7 @@
 mod args;
 mod replay;
 mod signals;
+mod stress;
 mod ui;
 
 use args::{Cli, Command, ReportFormat, RunArgs};
@@ -136,6 +137,10 @@ where
             let report = replay::run(&args)?;
             emit(&report).map(|()| 0)
         }
+        Command::Stress(args) => match cancelled {
+            Some(cancelled) => stress::execute_stress_with_cancel(&args, cancelled, false),
+            None => stress::execute_stress(&args),
+        },
         Command::Report { run, format } => {
             let record = artifact::read_bundle(&run)?;
             match format {
