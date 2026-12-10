@@ -3,14 +3,25 @@
 //! State stays with the caller. Painting and event dispatch share one layout and
 //! horizontal transform. Producers publish the returned cells through their existing
 //! owner-scoped surface, and retain the viewport only after publication succeeds.
+//!
+//! A paint is recorded into a [`Picture`] over the raster: the cells and metadata returned are
+//! the picture's, lowered with the viewport transform.
 
 use bmux_tui::{
     buffer::Buffer,
     component::{Component, EventCx, LayoutNode},
     event::{Event, EventOutcome},
-    frame::{Cursor, Frame},
+    frame::Cursor,
     geometry::{Point, Rect},
-    paint::PaintCx,
+    picture::{Picture, PictureBudget, PictureRecording},
+};
+
+/// What one viewport paint may record: the raster is at most 65,536 cells; the operations and
+/// bytes allow far more paint than such a raster shows.
+const PAINT_BUDGET: PictureBudget = PictureBudget {
+    max_cells: 65_536,
+    max_operations: 1 << 22,
+    max_bytes: 256 << 20,
 };
 
 #[derive(Debug, Clone)]
@@ -83,26 +94,45 @@ impl ComponentViewport {
         Some(result)
     }
 
+    /// Paint `component` into the viewport's raster, as a picture of it.
+    ///
+    /// A paint that does not fit [`PAINT_BUDGET`] yields blank cells and no metadata.
     #[must_use]
     pub fn paint(&self, component: &dyn Component) -> ComponentViewportPaint {
-        let mut buffer = Buffer::empty(self.raster);
-        let mut frame = Frame::new(&mut buffer);
-        if let Some((x, y)) = self.logical_offset {
-            PaintCx::new(&mut frame).with_child_size(
-                i32::from(self.viewport.x) - x,
-                i64::from(self.viewport.y) - y,
-                self.layout.size,
-                |cx| component.paint(&self.layout, cx),
-            );
+        let recording = PictureRecording::new(self.raster).budget(PAINT_BUDGET);
+        let picture = if let Some((x, y)) = self.logical_offset {
+            recording.record(|cx| {
+                cx.with_child_size(
+                    i32::from(self.viewport.x) - x,
+                    i64::from(self.viewport.y) - y,
+                    self.layout.size,
+                    |cx| component.paint(&self.layout, cx),
+                );
+            })
         } else {
-            component.paint(&self.layout, &mut PaintCx::new(&mut frame));
-        }
+            recording.record(|cx| component.paint(&self.layout, cx))
+        };
+        picture.map_or_else(
+            |_| ComponentViewportPaint {
+                buffer: Buffer::empty(Rect::new(0, 0, self.viewport.width, self.viewport.height)),
+                semantics: bmux_tui::semantic::SemanticScene::default(),
+                selection: bmux_tui::selection::SelectionScene::default(),
+                images: Vec::new(),
+                hits: Vec::new(),
+                cursor: None,
+            },
+            |picture| self.lower(&picture),
+        )
+    }
+
+    /// The paint `picture` recorded, lowered with the viewport transform.
+    fn lower(&self, picture: &Picture) -> ComponentViewportPaint {
         let raster_origin = if self.logical_offset.is_some() {
             Point::new(self.viewport.x, self.viewport.y)
         } else {
             self.offset
         };
-        let hits = frame
+        let hits = picture
             .hits()
             .regions()
             .iter()
@@ -133,10 +163,10 @@ impl ComponentViewport {
                 Some(crate::surface::PluginSurfaceRegion::from_tui(&region))
             })
             .collect();
-        let semantics = frame.semantics().clone();
-        let selection = frame.selection().clone();
-        let images = frame.images().to_vec();
-        let cursor = frame.cursor().and_then(|mut cursor| {
+        let semantics = picture.semantics().clone();
+        let selection = picture.selection().clone();
+        let images = picture.images().to_vec();
+        let cursor = picture.cursor().and_then(|mut cursor| {
             if self.logical_offset.is_none() {
                 cursor.position = self.project(cursor.position)?;
             }
@@ -144,7 +174,7 @@ impl ComponentViewport {
         });
         let mut visible = Buffer::empty(Rect::new(0, 0, self.viewport.width, self.viewport.height));
         visible.copy_cells_from(
-            &buffer,
+            picture.buffer(),
             Rect::new(
                 raster_origin.x,
                 raster_origin.y,
@@ -226,6 +256,7 @@ impl ComponentViewport {
 mod tests {
     use super::*;
     use bmux_tui::component::{LayoutId, LogicalSize};
+    use bmux_tui::paint::PaintCx;
 
     #[test]
     fn viewport_preserves_clipped_pointer_metadata_and_disabled_occlusion() {
@@ -414,5 +445,144 @@ mod tests {
         let view = viewport(256, 256).expect("bounded raster");
         assert_eq!(view.raster, Rect::new(0, 0, 256, 256));
         assert!(viewport(65_535, 1).is_some());
+    }
+
+    /// The paint before viewports were recorded into pictures, kept verbatim as the reference.
+    fn legacy_paint(view: &ComponentViewport, component: &dyn Component) -> ComponentViewportPaint {
+        use bmux_tui::frame::Frame;
+        let mut buffer = Buffer::empty(view.raster);
+        let mut frame = Frame::new(&mut buffer);
+        if let Some((x, y)) = view.logical_offset {
+            PaintCx::new(&mut frame).with_child_size(
+                i32::from(view.viewport.x) - x,
+                i64::from(view.viewport.y) - y,
+                view.layout.size,
+                |cx| component.paint(&view.layout, cx),
+            );
+        } else {
+            component.paint(&view.layout, &mut PaintCx::new(&mut frame));
+        }
+        let raster_origin = if view.logical_offset.is_some() {
+            Point::new(view.viewport.x, view.viewport.y)
+        } else {
+            view.offset
+        };
+        let hits = frame
+            .hits()
+            .regions()
+            .iter()
+            .filter_map(|region| {
+                if !region.visible {
+                    return None;
+                }
+                let visible = region.area.intersection(Rect::new(
+                    raster_origin.x,
+                    raster_origin.y,
+                    view.viewport.width,
+                    view.viewport.height,
+                ));
+                if visible.is_empty() {
+                    return None;
+                }
+                let mut region = region.clone();
+                region.area = Rect::new(
+                    view.viewport
+                        .x
+                        .saturating_add(visible.x.saturating_sub(raster_origin.x)),
+                    view.viewport
+                        .y
+                        .saturating_add(visible.y.saturating_sub(raster_origin.y)),
+                    visible.width,
+                    visible.height,
+                );
+                Some(crate::surface::PluginSurfaceRegion::from_tui(&region))
+            })
+            .collect();
+        let semantics = frame.semantics().clone();
+        let selection = frame.selection().clone();
+        let images = frame.images().to_vec();
+        let cursor = frame.cursor().and_then(|mut cursor| {
+            if view.logical_offset.is_none() {
+                cursor.position = view.project(cursor.position)?;
+            }
+            Some(cursor)
+        });
+        let mut visible = Buffer::empty(Rect::new(0, 0, view.viewport.width, view.viewport.height));
+        visible.copy_cells_from(
+            &buffer,
+            Rect::new(
+                raster_origin.x,
+                raster_origin.y,
+                view.viewport.width,
+                view.viewport.height,
+            ),
+            Point::new(0, 0),
+        );
+        ComponentViewportPaint {
+            semantics,
+            selection,
+            images,
+            hits,
+            buffer: visible,
+            cursor,
+        }
+    }
+
+    #[test]
+    fn paints_from_the_picture_exactly_as_before() {
+        use bmux_tui::component::{Constraints, LayoutCx};
+        use bmux_tui::hit::HitRegion;
+        use bmux_tui::selection::{SelectionFragment, SelectionScope};
+        use bmux_tui::style::{Color, Style};
+
+        struct Rich;
+        impl Component for Rich {
+            fn layout(&self, _: Constraints, _: &mut LayoutCx) -> LayoutNode {
+                LayoutNode::leaf("rich".into(), LogicalSize::new(40, 6))
+            }
+            fn paint(&self, _: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+                cx.fill(
+                    bmux_tui::paint::LocalRect::new(0, 0, 40, 6),
+                    "·",
+                    Style::new().bg(Color::Blue),
+                );
+                cx.write_line(
+                    bmux_tui::paint::LocalRect::new(2, 1, 30, 1),
+                    &bmux_tui::text::Line::raw("orders 界 silver/sales/orders"),
+                );
+                cx.push_hit(HitRegion::new("row", Rect::new(0, 1, 40, 1)).focusable(true));
+                cx.push_selection_scope(SelectionScope::new("doc", Rect::new(0, 0, 40, 6)));
+                cx.push_selection_fragment(SelectionFragment::new(
+                    "doc",
+                    "row",
+                    Rect::new(2, 1, 6, 1),
+                    0,
+                    0..6,
+                ));
+                cx.set_cursor_local(9, 1, true);
+            }
+        }
+        let text = bmux_tui::composition::TextBlock::new("zero\none\ntwo\nthree\nfour");
+        let components: [&dyn Component; 2] = [&Rich, &text];
+        for component in components {
+            let layout = component.layout(Constraints::for_width(40), &mut LayoutCx::new());
+            let views = [
+                ComponentViewport::new(layout.clone(), Rect::new(3, 4, 12, 2), Point::new(5, 1)),
+                ComponentViewport::new(layout.clone(), Rect::new(0, 0, 40, 6), Point::new(0, 0)),
+                ComponentViewport::with_logical_offset(layout.clone(), Rect::new(3, 4, 8, 3), 4, 2),
+            ];
+            for view in views.into_iter().flatten() {
+                let (new, old) = (view.paint(component), legacy_paint(&view, component));
+                assert_eq!(new.buffer, old.buffer);
+                assert_eq!(new.hits, old.hits);
+                assert_eq!(new.semantics, old.semantics);
+                assert_eq!(
+                    format!("{:?}", new.selection),
+                    format!("{:?}", old.selection)
+                );
+                assert_eq!(new.images, old.images);
+                assert_eq!(new.cursor, old.cursor);
+            }
+        }
     }
 }
