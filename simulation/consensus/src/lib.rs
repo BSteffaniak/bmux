@@ -42,26 +42,31 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    /// Small enough for exhaustive search, large enough for elections, failover,
-    /// a crash with lost unsynced state, and message loss.
+    /// A crash that loses unsynced state, and a lost message, over two terms of
+    /// a two-voter cluster (where every election and commit needs both voters):
+    /// 1.6 million states, searched completely. Three voters with a crash have
+    /// tens of millions within these bounds, more than a routine search should
+    /// visit; the random walks crash three voters.
     #[must_use]
     pub const fn exhaustive() -> Self {
         Self {
-            voters: 3,
+            voters: 2,
             learners: 0,
             max_term: 2,
             proposals: 1,
             crashes: 1,
             drops: 1,
             duplicates: 0,
-            heartbeats: 2,
-            max_messages: 4,
+            heartbeats: 1,
+            max_messages: 2,
             membership_change: false,
             removal: false,
         }
     }
 
-    /// Fault-free elections and replication, small enough to finish quickly.
+    /// Fault-free elections, split votes, failover and replication among three
+    /// voters over two terms, with at most two messages in flight: 390 thousand
+    /// states, searched completely.
     #[must_use]
     pub const fn exhaustive_fault_free() -> Self {
         Self {
@@ -72,8 +77,8 @@ impl Bounds {
             crashes: 0,
             drops: 0,
             duplicates: 0,
-            heartbeats: 1,
-            max_messages: 3,
+            heartbeats: 0,
+            max_messages: 2,
             membership_change: false,
             removal: false,
         }

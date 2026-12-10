@@ -1,6 +1,6 @@
 //! Model checks the owned consensus engine; see the library documentation.
 //!
-//! `cargo sim consensus` runs an exhaustive breadth-first search over small bounds,
+//! `cargo sim consensus` runs an exhaustive depth-first search over small bounds,
 //! then seeded random walks over deeper ones (with learners, membership change,
 //! duplication and more crashes). `SIMULATOR_SEED` reproduces the walks and
 //! `SIMULATOR_EXPLORE_*` adjusts the checker. `--walks-only` skips the search.
@@ -10,6 +10,18 @@
 
 use consensus::{Bounds, Raft};
 use simvar::explore::Checker;
+
+/// The most distinct states an exhaustive search may visit before it fails.
+///
+/// The search is depth-first: it keeps a fingerprint per visited state (tens of
+/// bytes) and the states on the current path, so this bounds its memory to a few
+/// hundred megabytes. A breadth-first search would keep every state of a level,
+/// and a model state (three engines, their logs and durable stores, and the
+/// messages in flight) is kilobytes: bounds of a million states took tens of
+/// gigabytes that way. Bounds whose state space outgrows this limit fail the
+/// check rather than exhaust the machine's memory, or pass without being
+/// exhaustive.
+const EXHAUSTIVE_STATE_LIMIT: u64 = 5_000_000;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let flags: Vec<String> = std::env::args().skip(1).collect();
@@ -22,9 +34,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ("fault-free", Bounds::exhaustive_fault_free()),
             ("crash and loss", Bounds::exhaustive()),
         ] {
-            let report = Checker::from_env().bfs_parallel(&Raft { bounds });
+            let report = Checker::new()
+                .max_states(EXHAUSTIVE_STATE_LIMIT)
+                .env_overrides()
+                .dfs(&Raft { bounds });
             println!("exhaustive search ({name}):\n{report}");
             failed |= !report.is_success();
+            if !report.complete {
+                println!(
+                    "exhaustive search ({name}) did not exhaust its bounds within {} states",
+                    report.stats.unique
+                );
+                failed = true;
+            }
         }
     }
     let report = Checker::new()
