@@ -355,7 +355,9 @@ child;
 modify one concern. A component that measures a rectangle is responsible for
 painting that complete rectangle. Application-side background extension,
 wrapped-row caches, and parallel hit geometry are not supported integration
-patterns.
+patterns. Repeated paints are the framework's to reuse: components that report
+honest, declared revisions (`ComponentRevision::new`) are drawn from complete
+pictures of their last paint by the picture cache (`bmux_tui::picture::cache`).
 
 For arbitrary scrolling, use the `scroll-view` feature and caller-owned
 `ScrollViewState`. It provides logical offsets, nested wheel routing,

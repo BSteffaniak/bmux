@@ -686,6 +686,11 @@ jobs:
         shell: bash
         run: ./scripts/check-tui-component-features.sh
 
+      - name: Verify the TUI keeps no paint caches but the framework picture cache
+        if: matrix.package.os == 'ubuntu-latest' && matrix.package.name == 'bmux_tui'
+        shell: bash
+        run: ./scripts/check-tui-paint-caches.sh
+
       - name: Upload failure data for workflow summary
         if: always() && steps.test-suite.outputs.failure-artifact-path != ''
         uses: actions/upload-artifact@v4

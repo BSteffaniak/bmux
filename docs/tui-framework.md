@@ -1885,11 +1885,44 @@ not component layout.
 Performance is demonstrated structurally as well as with elapsed time:
 
 - retained layout cache hits and misses;
+- picture cache hits, misses, recordings, declines, evictions and bytes;
 - measured nodes and items;
 - painted nodes and items;
 - interaction registrations;
 - damaged cells or regions;
 - allocations and emitted frame bytes.
+
+### Picture cache
+
+Frames a `PresentationState` (and so a `Terminal`) prepares are painted with a
+picture cache lent to the frame, on by default; `set_picture_cache(None)` opts
+out and `picture_cache_stats()` reports its counters (hits, misses, recordings,
+declined recordings, replay declines, confirmations, revision mismatches,
+evictions, entries and bytes). Components painted through
+`PaintCx::paint_retained` (every composition child, and `paint_component`) are
+drawn from a recording of their last paint while all of these are unchanged:
+
+- the `LayoutId` and the component's `ComponentRevision`, which must be
+  declared (made with `ComponentRevision::new`; the default revision, and any
+  container combining one, is never cached);
+- a fingerprint of the resolved `LayoutNode` (identity, size, metadata and child
+  placements, recursively);
+- the size, and the inherited style.
+
+Frame state a paint reads is checked when it records: a paint that read the
+cursor, selection or focus scope other paints staged, or a presentation clock
+the frame has, keeps no picture; one that read its clip (`area`, `clip`,
+`project_raster_rect`) is drawn only where it is wholly visible. Pictures are
+recorded while the component paints into the frame (no scratch frame: the
+covered cells are copied out afterwards, with the cells under them for the cells
+it only drew over, which must have been blank) and only once a key repeats; a
+recording must be reproduced exactly by a second one before it is drawn, and a
+difference marks the identity's revisions incomplete. Debug builds verify every
+reuse instead of drawing. Pictures are bounded by bytes (32 MiB by default);
+idle entries are dropped and the rest evicted least recently painted first, in
+identity order on ties. Pictures draw only through the exact cells path; a frame
+painting over its committed cells, or any other place the cells path would not
+be exact, paints instead. No behaviour depends on a hit.
 
 Steady repaint reuses valid measurement. Virtual-list visible-range lookup is
 sublinear, and steady scrolling paints/registers only visible content.
@@ -1921,6 +1954,18 @@ paint. The phased plan
 these support, and the approved picture-cache decision, are in
 `docs/development/plane-foundation-plan.md`.
 
+Every scene is also recorded while it paints into a real frame, as the picture
+cache records (`snapshot::check_picture_replay_counts`): the frame must equal the
+plain paint, the picture must equal the scratch recording, and each of its draws
+through the cells path must snapshot exactly as the paint.
+
 Architecture checks must continue to prove that core TUI and runtime layers are
-domain-neutral and that deleted area-assigned rendering APIs, rendered-row
-caches, and unrestricted component buffer access are not reintroduced.
+domain-neutral and that deleted area-assigned rendering APIs and unrestricted
+component buffer access are not reintroduced. Retained paint output is allowed
+only as the framework picture cache (`bmux_tui::picture::cache`), whose
+pictures are complete (cells with every metadata channel and the write tracking),
+local, keyed and droppable; `scripts/check-tui-paint-caches.sh` rejects
+rendered-row, wrapped-row and line caches in the TUI layers and any use of
+picture cache entries outside `bmux_tui`. Application-side caches of rendered
+rows, caches of cells without their metadata, and caches that substitute for
+layout or that applications consult as state remain forbidden.
