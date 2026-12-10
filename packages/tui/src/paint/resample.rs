@@ -162,7 +162,7 @@ struct SourceCell<'picture> {
     class: Class,
 }
 
-/// Every printable ASCII character as a string, so a one-byte cell's symbol needs no decoding.
+/// Every ASCII character as a string, so a one-byte cell's symbol needs no decoding.
 static ASCII: [&str; 128] = {
     const ALL: &str = "\0\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\t\n\u{b}\u{c}\r\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7f}";
     let mut table = [""; 128];
