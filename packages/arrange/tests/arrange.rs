@@ -644,3 +644,139 @@ fn arrangement_scale_timing() {
     );
     assert_eq!(a.len(), n);
 }
+
+/// The zone path of each item in one layer, top to bottom, for any item
+/// type.
+fn column_of<K>(
+    i: &Input<String, String, K>,
+    a: &Arrangement<String, String>,
+    layer: usize,
+) -> Vec<Vec<String>> {
+    let zones: BTreeMap<String, Vec<String>> = i
+        .items
+        .iter()
+        .map(|it| (it.id.clone(), it.zones.clone()))
+        .collect();
+    let mut column: Vec<(f64, Vec<String>)> = a
+        .items
+        .iter()
+        .filter(|p| p.layer == layer)
+        .map(|p| (p.y, zones[&p.id].clone()))
+        .collect();
+    column.sort_by(|x, y| x.0.total_cmp(&y.0));
+    column.into_iter().map(|(_, z)| z).collect()
+}
+
+/// Regions at the same depth never overlap within a layer.
+fn assert_regions_apart<Z: std::fmt::Debug>(a: &Arrangement<String, Z>) {
+    for (i, r) in a.regions.iter().enumerate() {
+        for q in &a.regions[i + 1..] {
+            if r.depth != q.depth {
+                continue;
+            }
+            for s in &r.spans {
+                for t in &q.spans {
+                    assert!(
+                        !overlaps(*s, *t),
+                        "{:?} {s:?} overlaps {:?} {t:?}",
+                        r.zone,
+                        q.zone
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn zoned(id: &str, zone: &str) -> Item<String, String> {
+    Item::new(id.to_owned(), 30.0, 4.0).in_zones(vec![zone.to_owned()])
+}
+
+#[test]
+fn zones_stay_contiguous_when_the_sort_key_disagrees() {
+    // The sort key interleaves the zones, and that order already has no
+    // crossings, so no sweep would ever regroup it.
+    let mut i: Input<String, String, u32> = Input::default();
+    for (key, (id, zone)) in [("src", "A"), ("a1", "A"), ("b1", "B"), ("a2", "A")]
+        .into_iter()
+        .enumerate()
+    {
+        i.items
+            .push(zoned(id, zone).sorted_by(u32::try_from(key).unwrap()));
+    }
+    for id in ["a1", "b1", "a2"] {
+        i.links.push(("src".to_owned(), id.to_owned()));
+    }
+    let a = arrange(&i);
+    let col = column_of(&i, &a, 1);
+    let switches = col.windows(2).filter(|w| w[0] != w[1]).count();
+    assert_eq!(switches, 1, "{col:?}");
+    assert_regions_apart(&a);
+    assert_no_overlaps(&a);
+}
+
+#[test]
+fn zones_stay_contiguous_with_the_default_sort_key() {
+    // With no sort key, ids decide: a, b, c interleaves A, B, A.
+    let mut i: Input<String, String> = Input::default();
+    for (id, zone) in [("a", "A"), ("b", "B"), ("c", "A"), ("s", "A")] {
+        i.items.push(zoned(id, zone));
+    }
+    for id in ["a", "b", "c"] {
+        i.links.push(("s".to_owned(), id.to_owned()));
+    }
+    let a = arrange(&i);
+    let col = column_of(&i, &a, 1);
+    let switches = col.windows(2).filter(|w| w[0] != w[1]).count();
+    assert_eq!(switches, 1, "{col:?}");
+    assert_regions_apart(&a);
+}
+
+#[test]
+fn nested_zones_stay_contiguous_when_the_sort_key_disagrees() {
+    // Two levels, keyed in reverse id order so the key splits every zone.
+    let specs: [(&str, &[&str]); 7] = [
+        ("s", &["x", "p"]),
+        ("t1", &["x", "p"]),
+        ("t2", &["y", "q"]),
+        ("t3", &["x", "r"]),
+        ("t4", &["y", "q"]),
+        ("t5", &["x", "p"]),
+        ("t6", &["x", "r"]),
+    ];
+    let mut i: Input<String, String, std::cmp::Reverse<String>> = Input::default();
+    for (id, zones) in specs {
+        i.items.push(
+            Item::new(id.to_owned(), 30.0, 4.0)
+                .in_zones(zones.iter().map(|z| (*z).to_owned()).collect())
+                .sorted_by(std::cmp::Reverse(id.to_owned())),
+        );
+        if id != "s" {
+            i.links.push(("s".to_owned(), id.to_owned()));
+        }
+    }
+    let a = arrange(&i);
+    let col = column_of(&i, &a, 1);
+    let col: Vec<&[String]> = col.iter().map(Vec::as_slice).collect();
+    assert_contiguous(&col);
+    assert_regions_apart(&a);
+}
+
+#[test]
+fn unlinked_items_group_by_zone_before_the_sort_key() {
+    let mut i: Input<String, String, u32> = Input::default();
+    for (key, (id, zone)) in [("a1", "A"), ("b1", "B"), ("a2", "A"), ("b2", "B")]
+        .into_iter()
+        .enumerate()
+    {
+        i.items
+            .push(zoned(id, zone).sorted_by(u32::try_from(key).unwrap()));
+    }
+    let a = arrange(&i);
+    // Row-major grid order.
+    let mut order: Vec<(f64, f64, &str)> =
+        a.items.iter().map(|p| (p.y, p.x, p.id.as_str())).collect();
+    order.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)));
+    let ids: Vec<&str> = order.iter().map(|o| o.2).collect();
+    assert_eq!(ids, ["a1", "a2", "b1", "b2"]);
+}

@@ -200,9 +200,17 @@ pub fn layout_component<K: Ord>(
     // 4. Order layers.
     let layers_n = verts.iter().map(|v| v.layer).max().unwrap_or(0) + 1;
     let mut layers: Vec<Vec<usize>> = vec![Vec::new(); layers_n];
-    // Initial order: real items by sort key; dummies follow their source.
+    // Initial order: real items by zone (so every zone starts contiguous,
+    // whatever the sort key says), then by sort key; dummies follow their
+    // source, which keeps them inside its zone. Zone keys are all zero
+    // when zones need not stay contiguous.
     let mut initial: Vec<usize> = (0..m).collect();
-    initial.sort_by(|a, b| ctx.key(members[*a]).cmp(ctx.key(members[*b])));
+    initial.sort_by(|a, b| {
+        let (a, b) = (members[*a], members[*b]);
+        ctx.zone_keys[a]
+            .cmp(&ctx.zone_keys[b])
+            .then_with(|| ctx.key(a).cmp(ctx.key(b)))
+    });
     let mut rank_of = vec![0.0_f64; verts.len()];
     for (r, v) in initial.iter().enumerate() {
         #[allow(clippy::cast_precision_loss)] // rank of an item count

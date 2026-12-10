@@ -77,7 +77,8 @@ pub struct Item<Id, Z, K = ()> {
     pub zones: Vec<Z>,
     /// Orders items where nothing else decides: the initial order of each
     /// layer, the cycle-breaking walk, and the grid of unlinked items. Ties
-    /// fall back to id order.
+    /// fall back to id order. With [`Options::contiguous_zones`] set, zones
+    /// come first and the key orders items within a zone.
     pub sort_key: K,
 }
 

@@ -164,9 +164,13 @@ where
         blocks.push(layout_component(component, &comp_edges, &ctx));
     }
 
-    // Unlinked items form one grid block, in sort-key order.
+    // Unlinked items form one grid block, by zone, then in sort-key order.
     if !singletons.is_empty() {
-        singletons.sort_by(|a, b| sort_keys[*a].cmp(sort_keys[*b]));
+        singletons.sort_by(|a, b| {
+            zone_keys[*a]
+                .cmp(&zone_keys[*b])
+                .then_with(|| sort_keys[*a].cmp(sort_keys[*b]))
+        });
         blocks.push(grid_block(
             &singletons,
             &sizes,

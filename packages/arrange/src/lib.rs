@@ -25,10 +25,11 @@
 //! 2. Assign layers by longest path, then pull each source right next to
 //!    its first dependent so it does not dangle at the start.
 //! 3. Split links spanning several layers into chains of *dummy* points.
-//! 4. Order each layer to reduce crossings: start in sort-key order, then
-//!    alternate median sweeps (keeping every zone, at every depth,
-//!    contiguous in each layer), keeping the ordering with the fewest
-//!    crossings seen.
+//! 4. Order each layer to reduce crossings: start grouped by zone (when
+//!    [`Options::contiguous_zones`] is set) and in sort-key order within a
+//!    zone, then alternate median sweeps (keeping every zone, at every
+//!    depth, contiguous in each layer), keeping the ordering with the
+//!    fewest crossings seen.
 //! 5. Place items across the flow: repeated sweeps pull each item toward
 //!    the mean position of its neighbors, and a weighted isotonic
 //!    regression keeps the layer order and minimum gaps while moving items
