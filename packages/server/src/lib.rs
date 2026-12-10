@@ -68,6 +68,10 @@ struct RetainedRecipient {
     ready: Arc<switchy_async::sync::Notify>,
     /// A pull source asked to be read for this recipient.
     woken: bool,
+    /// Pull sources (by kind) holding data back for this recipient.
+    held_back: std::collections::BTreeSet<String>,
+    /// Told whether any source holds back (the recipient's transport).
+    hold_back: Option<bmux_ipc::transport::HoldBackReporter>,
 }
 
 fn retained_error(message: &str) -> WireEventSinkError {
@@ -75,7 +79,11 @@ fn retained_error(message: &str) -> WireEventSinkError {
 }
 
 impl RetainedWireEvents {
-    fn register(self: &Arc<Self>, recipient: Uuid) -> Result<RetainedRegistration> {
+    fn register(
+        self: &Arc<Self>,
+        recipient: Uuid,
+        hold_back: Option<bmux_ipc::transport::HoldBackReporter>,
+    ) -> Result<RetainedRegistration> {
         let mut recipients = self
             .recipients
             .lock()
@@ -88,7 +96,10 @@ impl RetainedWireEvents {
             !recipients.contains_key(&recipient),
             "recipient already registered"
         );
-        let entry = RetainedRecipient::default();
+        let entry = RetainedRecipient {
+            hold_back,
+            ..RetainedRecipient::default()
+        };
         let ready = Arc::clone(&entry.ready);
         recipients.insert(recipient, entry);
         drop(recipients);
@@ -160,6 +171,43 @@ impl RetainedWireEvents {
         entry.woken = true;
         entry.ready.notify_one();
         drop(recipients);
+        Ok(())
+    }
+
+    /// The pull source of `kind` holds data back for `recipient` (or no
+    /// longer does): tell the recipient's transport when that changes
+    /// whether any source holds back.
+    fn hold_back(
+        &self,
+        recipient: Uuid,
+        kind: &str,
+        held: bool,
+    ) -> std::result::Result<(), WireEventSinkError> {
+        let mut recipients = self
+            .recipients
+            .lock()
+            .map_err(|_| retained_error("poisoned retention lock"))?;
+        let entry = recipients
+            .get_mut(&recipient)
+            .ok_or_else(|| retained_error("recipient disconnected"))?;
+        let before = !entry.held_back.is_empty();
+        if held {
+            if !entry.held_back.contains(kind) {
+                if kind.len() > RETAINED_KIND_BYTES || entry.held_back.len() >= RETAINED_KIND_LIMIT
+                {
+                    return Err(retained_error("hold-back kind limit exceeded"));
+                }
+                entry.held_back.insert(kind.to_owned());
+            }
+        } else {
+            entry.held_back.remove(kind);
+        }
+        let after = !entry.held_back.is_empty();
+        let reporter = entry.hold_back.clone().filter(|_| before != after);
+        drop(recipients);
+        if let Some(reporter) = reporter {
+            reporter(after);
+        }
         Ok(())
     }
 
@@ -3333,7 +3381,10 @@ async fn handle_connection(
         .await;
 
     // Register only after the handshake has authenticated this connection.
-    let retained_registration = state.retained_wire_events.register(client_id.0)?;
+    // Its transport is told while a pull source holds data back for it.
+    let retained_registration = state
+        .retained_wire_events
+        .register(client_id.0, stream.hold_back())?;
 
     // ── Split stream for concurrent read/write ───────────────────────────
 
@@ -4189,6 +4240,17 @@ impl WireEventSink for ServerWireEventSink {
 
     fn wake(&self, recipient: Uuid) -> std::result::Result<(), WireEventSinkError> {
         self.state.retained_wire_events.wake(recipient)
+    }
+
+    fn hold_back(
+        &self,
+        recipient: Uuid,
+        kind: &str,
+        held: bool,
+    ) -> std::result::Result<(), WireEventSinkError> {
+        self.state
+            .retained_wire_events
+            .hold_back(recipient, kind, held)
     }
 }
 
@@ -5269,13 +5331,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_transport_is_told_while_any_source_holds_back() {
+        let retention = Arc::new(RetainedWireEvents::default());
+        let recipient = Uuid::new_v4();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let reporter: bmux_ipc::transport::HoldBackReporter = {
+            let told = Arc::clone(&told);
+            Arc::new(move |held| told.lock().unwrap().push(held))
+        };
+        let _registration = retention.register(recipient, Some(reporter)).unwrap();
+        retention.hold_back(recipient, "a", true).unwrap();
+        retention.hold_back(recipient, "a", true).unwrap();
+        retention.hold_back(recipient, "b", true).unwrap();
+        retention.hold_back(recipient, "a", false).unwrap();
+        retention.hold_back(recipient, "b", false).unwrap();
+        retention.hold_back(recipient, "b", false).unwrap();
+        // Only changes of whether any source holds back reach it.
+        assert_eq!(*told.lock().unwrap(), vec![true, false]);
+        assert!(retention.hold_back(Uuid::new_v4(), "a", true).is_err());
+    }
+
     #[switchy_async::test]
     async fn a_wake_reaches_only_its_recipient_once_and_needs_a_connection() {
         let retention = Arc::new(RetainedWireEvents::default());
         let woken = Uuid::new_v4();
         let other = Uuid::new_v4();
-        let woken_registration = retention.register(woken).unwrap();
-        let _other_registration = retention.register(other).unwrap();
+        let woken_registration = retention.register(woken, None).unwrap();
+        let _other_registration = retention.register(other, None).unwrap();
         retention.wake(woken).unwrap();
         retention.wake(woken).unwrap();
         woken_registration.ready.notified().await;
@@ -5292,8 +5375,8 @@ mod tests {
         let retention = Arc::new(RetainedWireEvents::default());
         let owner = Uuid::new_v4();
         let other = Uuid::new_v4();
-        let owner_registration = retention.register(owner).unwrap();
-        let other_registration = retention.register(other).unwrap();
+        let owner_registration = retention.register(owner, None).unwrap();
+        let other_registration = retention.register(other, None).unwrap();
         retention.publish(owner, "opaque".into(), vec![1]).unwrap();
         retention.publish(owner, "opaque".into(), vec![2]).unwrap();
         assert!(retention.take_pending(other).is_none());
@@ -5868,7 +5951,7 @@ mod tests {
         let registration = server
             .state
             .retained_wire_events
-            .register(recipient)
+            .register(recipient, None)
             .unwrap();
         assert_eq!(sink.is_connected(recipient), Some(true));
         drop(registration);
@@ -5886,7 +5969,7 @@ mod tests {
     fn retained_transport_retirement_rejects_resurrection() {
         let retention = Arc::new(RetainedWireEvents::default());
         let owner = Uuid::new_v4();
-        let registration = retention.register(owner).unwrap();
+        let registration = retention.register(owner, None).unwrap();
         retention.publish(owner, "opaque".into(), vec![1]).unwrap();
         drop(registration);
         assert!(retention.recipients.lock().unwrap().is_empty());
@@ -5898,7 +5981,7 @@ mod tests {
     fn retained_transport_enforces_limits_and_allows_replacement() {
         let retention = Arc::new(RetainedWireEvents::default());
         let owner = Uuid::new_v4();
-        let _registration = retention.register(owner).unwrap();
+        let _registration = retention.register(owner, None).unwrap();
         retention.publish(owner, "opaque".into(), vec![1]).unwrap();
         assert!(
             retention

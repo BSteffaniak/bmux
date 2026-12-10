@@ -110,6 +110,26 @@ pub trait WireEventSink: Send + Sync {
             "recipient-scoped pull delivery is unsupported".into(),
         ))
     }
+
+    /// Report whether the pull source of `kind` holds data back for `recipient`.
+    ///
+    /// The source has more to send, but sends no more until the recipient
+    /// acknowledges what it was sent (it paces itself by the recipient). The
+    /// host tells the transport carrying the recipient's
+    /// connection while any source holds back, so a transport that measures
+    /// its routes by demand sees it ([`bmux_ipc::transport::HoldBackReporter`]).
+    /// A hint: a host that cannot pass it on ignores it.
+    ///
+    /// # Errors
+    /// Returns an error when the recipient is disconnected.
+    fn hold_back(
+        &self,
+        _recipient: switchy_uuid::Uuid,
+        _kind: &str,
+        _held: bool,
+    ) -> Result<(), WireEventSinkError> {
+        Ok(())
+    }
 }
 
 /// A per-recipient source of wire payloads that the host pulls from when it can send to that

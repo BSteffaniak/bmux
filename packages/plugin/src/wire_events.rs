@@ -80,6 +80,12 @@ enum Request {
         recipient: Uuid,
         staged: Vec<(String, Vec<u8>)>,
     },
+    /// Whether the pull source of `kind` holds data back for `recipient`.
+    HoldBack {
+        recipient: Uuid,
+        kind: String,
+        held: bool,
+    },
 }
 
 type Reply = Result<Option<bool>, String>;
@@ -306,6 +312,19 @@ impl WireEventSink for WireEventPort {
             }
         }
     }
+
+    fn hold_back(&self, recipient: Uuid, kind: &str, held: bool) -> Result<(), WireEventSinkError> {
+        match &self.0 {
+            Inner::Local(sink) => sink.hold_back(recipient, kind, held),
+            Inner::Remote { .. } => self
+                .remote(&Request::HoldBack {
+                    recipient,
+                    kind: kind.to_owned(),
+                    held,
+                })
+                .map(|_| ()),
+        }
+    }
 }
 
 /// Payloads a remote port's sources returned, waiting for the host to
@@ -350,6 +369,15 @@ impl HostWireEvents {
                 .map(|()| None)
                 .map_err(failed),
             Request::RegisterPull(kind) => self.register_pull(kind, events),
+            Request::HoldBack {
+                recipient,
+                kind,
+                held,
+            } => self
+                .sink
+                .hold_back(recipient, &kind, held)
+                .map(|()| None)
+                .map_err(failed),
             Request::TakePulled(kind) => {
                 let taken: Result<Vec<Uuid>, String> = Ok(self
                     .pulls()?

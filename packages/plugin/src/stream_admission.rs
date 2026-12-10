@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use bmux_ipc::transport::ErasedIpcStream;
+use bmux_ipc::transport::{ErasedIpcStream, HoldBackReporter};
 use switchy_async::sync::Notify;
 use switchy_uuid::Uuid;
 
@@ -351,8 +351,27 @@ enum AdmissionRequest {
         connection_id: Uuid,
     },
     /// Serve the stream made of the calling scope's host IO objects `read`
-    /// and `write` under binding `binding`.
-    Admit { binding: u64, read: u64, write: u64 },
+    /// and `write` under binding `binding`. With `hold_back`, the call's
+    /// later frames are [`HoldBackFrame`]s for the stream's transport.
+    Admit {
+        binding: u64,
+        read: u64,
+        write: u64,
+        #[serde(default)]
+        hold_back: bool,
+    },
+}
+
+/// Frames a reporting admit call may hold unread: its answer and the hold-back frames after it.
+/// The server reports only changes, which the plugin reads at once, so a few suffice; a report
+/// that finds no room is dropped (the transport then sees the earlier state until the next).
+const HOLD_BACK_WINDOW: u32 = 16;
+
+/// A frame after an admit call's answer: whether the server holds data back
+/// for the stream's peer ([`HoldBackReporter`]).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HoldBackFrame {
+    held: bool,
 }
 
 /// The first frame of a bind call.
@@ -554,20 +573,40 @@ impl AdmissionBinding {
         stream: bmux_plugin_runtime::rt::io::HandOff,
         hold: H,
     ) -> Result<(), StreamIngressError> {
+        self.admit_reporting(stream, hold, None).await
+    }
+
+    /// [`Self::admit`], telling `hold_back` (the stream's transport) whenever
+    /// the server starts or stops holding data back for the stream's peer.
+    ///
+    /// # Errors
+    /// As [`Self::admit`].
+    pub async fn admit_reporting<H: Send + Unpin + 'static>(
+        &self,
+        stream: bmux_plugin_runtime::rt::io::HandOff,
+        hold: H,
+        hold_back: Option<HoldBackReporter>,
+    ) -> Result<(), StreamIngressError> {
         use bmux_plugin_runtime::rt::io::HandOff;
         if self.is_revoked() {
             return Err(StreamIngressError::Revoked);
         }
         match (&self.route, stream) {
-            (BindingRoute::Local(ingress), HandOff::Local(stream)) => ingress.accept(
-                ErasedIpcStream::new(Box::new(Holding {
+            (BindingRoute::Local(ingress), HandOff::Local(stream)) => {
+                let stream = ErasedIpcStream::new(Box::new(Holding {
                     inner: stream,
                     _hold: hold,
-                })),
-                Arc::clone(&self.binding),
-            ),
+                }));
+                ingress.accept(
+                    match hold_back {
+                        Some(reporter) => stream.with_hold_back(reporter),
+                        None => stream,
+                    },
+                    Arc::clone(&self.binding),
+                )
+            }
             (BindingRoute::Remote(remote), HandOff::Remote(objects)) => {
-                remote_admit(remote, objects, hold).await
+                remote_admit(remote, objects, hold, hold_back).await
             }
             // A stream of the other packaging mode cannot be served here.
             _ => Err(StreamIngressError::Unavailable),
@@ -621,6 +660,7 @@ async fn remote_admit<H: Send + 'static>(
     remote: &RemoteBinding,
     objects: bmux_plugin_runtime::rt::io::HostObjects,
     hold: H,
+    hold_back: Option<HoldBackReporter>,
 ) -> Result<(), StreamIngressError> {
     use bmux_plugin_runtime::rt::{self, services::StreamItem};
     let (read, write) = objects.release();
@@ -628,10 +668,17 @@ async fn remote_admit<H: Send + 'static>(
         binding: remote.id,
         read,
         write,
+        hold_back: hold_back.is_some(),
     })
     .map_err(|_| StreamIngressError::Unavailable)?;
+    // Room for the answer and hold-back frames the hold task has not read yet.
+    let window = if hold_back.is_some() {
+        HOLD_BACK_WINDOW
+    } else {
+        1
+    };
     let mut call =
-        rt::services::open_scope_service(remote.scope, STREAM_ADMISSION_SERVICE, &request, 1)
+        rt::services::open_scope_service(remote.scope, STREAM_ADMISSION_SERVICE, &request, window)
             .ok_or(StreamIngressError::Unavailable)?;
     let decode = |bytes: &[u8]| {
         serde_json::from_slice::<Result<(), AdmitRefusal>>(bytes)
@@ -644,7 +691,14 @@ async fn remote_admit<H: Send + 'static>(
             decode(&frame)?;
             let _scope = rt::enter_instance(remote.scope);
             drop(rt::spawn_named("bmux-stream-admission-hold", async move {
-                let _ = call.next().await;
+                // Hold-back frames until the server releases the stream.
+                while let Ok(StreamItem::Event(frame)) = call.next().await {
+                    if let (Some(reporter), Ok(frame)) =
+                        (&hold_back, serde_json::from_slice::<HoldBackFrame>(&frame))
+                    {
+                        reporter(frame.held);
+                    }
+                }
                 drop(hold);
             }));
             Ok(())
@@ -744,8 +798,8 @@ impl HostAdmission {
     fn admit(
         &self,
         binding: u64,
-        read: u64,
-        write: u64,
+        (read, write): (u64, u64),
+        hold_back: Option<HoldBackReporter>,
     ) -> Result<switchy_async::sync::oneshot::Receiver<()>, AdmitRefusal> {
         // Only objects of this activation's own scope: anything else is
         // refused before the server sees it.
@@ -761,12 +815,16 @@ impl HostAdmission {
             .cloned()
             .ok_or(AdmitRefusal::Revoked)?;
         let (released, on_release) = switchy_async::sync::oneshot::channel();
+        let stream = ErasedIpcStream::new(Box::new(Holding {
+            inner: stream,
+            _hold: released,
+        }));
         self.ingress
             .accept(
-                ErasedIpcStream::new(Box::new(Holding {
-                    inner: stream,
-                    _hold: released,
-                })),
+                match hold_back {
+                    Some(reporter) => stream.with_hold_back(reporter),
+                    None => stream,
+                },
                 binding,
             )
             .map_err(AdmitRefusal::from)?;
@@ -797,21 +855,79 @@ impl bmux_plugin_runtime::rt::services::ScopeServices for HostAdmission {
                 binding,
                 read,
                 write,
-            } => match self.admit(binding, read, write) {
-                Ok(on_release) => {
-                    events
-                        .push(serde_json::to_vec(&Ok::<(), AdmitRefusal>(())).ok()?)
-                        .ok()?;
-                    Some(Box::pin(async move {
-                        let _ = on_release.await;
-                        Vec::new()
-                    }))
+                hold_back,
+            } => {
+                let frames = hold_back.then(|| HoldBackFrames::new(events.clone()));
+                match self.admit(
+                    binding,
+                    (read, write),
+                    frames.as_ref().map(HoldBackFrames::reporter),
+                ) {
+                    Ok(on_release) => {
+                        events
+                            .push(serde_json::to_vec(&Ok::<(), AdmitRefusal>(())).ok()?)
+                            .ok()?;
+                        if let Some(frames) = &frames {
+                            frames.answered();
+                        }
+                        Some(Box::pin(async move {
+                            let _ = on_release.await;
+                            Vec::new()
+                        }))
+                    }
+                    Err(refusal) => {
+                        let outcome = serde_json::to_vec(&Err::<(), _>(refusal)).ok()?;
+                        Some(Box::pin(async move { outcome }))
+                    }
                 }
-                Err(refusal) => {
-                    let outcome = serde_json::to_vec(&Err::<(), _>(refusal)).ok()?;
-                    Some(Box::pin(async move { outcome }))
-                }
-            },
+            }
+        }
+    }
+}
+
+/// An admit call's hold-back frames: they follow the call's answer, so a
+/// report made before it (there should be none: the server reports only
+/// once the connection runs) waits for it.
+struct HoldBackFrames {
+    events: bmux_plugin_runtime::rt::services::StreamEvents,
+    /// Whether the answer went out, and the latest report made before it.
+    state: Arc<Mutex<(bool, Option<bool>)>>,
+}
+
+impl HoldBackFrames {
+    fn new(events: bmux_plugin_runtime::rt::services::StreamEvents) -> Self {
+        Self {
+            events,
+            state: Arc::default(),
+        }
+    }
+
+    fn push(events: &bmux_plugin_runtime::rt::services::StreamEvents, held: bool) {
+        if let Ok(frame) = serde_json::to_vec(&HoldBackFrame { held }) {
+            let _ = events.push(frame);
+        }
+    }
+
+    fn reporter(&self) -> HoldBackReporter {
+        let (events, state) = (self.events.clone(), Arc::clone(&self.state));
+        Arc::new(move |held| {
+            let Ok(mut state) = state.lock() else { return };
+            if state.0 {
+                Self::push(&events, held);
+            } else {
+                state.1 = Some(held);
+            }
+        })
+    }
+
+    /// The answer went out: send what was reported before it.
+    fn answered(&self) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        state.0 = true;
+        if let Some(held) = state.1.take() {
+            Self::push(&self.events, held);
         }
     }
 }
@@ -956,6 +1072,7 @@ mod admission_tests {
                 binding,
                 read: foreign_read,
                 write: foreign_write,
+                hold_back: false,
             }),
             1,
         );
@@ -977,8 +1094,9 @@ mod admission_tests {
                 binding,
                 read,
                 write,
+                hold_back: true,
             }),
-            1,
+            HOLD_BACK_WINDOW,
         );
         let StreamItem::Event(frame) = next(&mut admit).await else {
             panic!("an admitted stream is acknowledged");
@@ -992,6 +1110,21 @@ mod admission_tests {
         assert_eq!(served.connection_id(), connection_id);
         // A binding id is only good for this scope's own calls.
         assert!(host.take_duplex(21, read, write).is_err(), "taken once");
+        // The server's hold-back reports follow the answer on the call.
+        let reporter = stream.hold_back().expect("a reporting admission");
+        reporter(true);
+        reporter(false);
+        for held in [true, false] {
+            let StreamItem::Event(frame) = next(&mut admit).await else {
+                panic!("a hold-back frame");
+            };
+            assert_eq!(
+                serde_json::from_slice::<HoldBackFrame>(&frame)
+                    .unwrap()
+                    .held,
+                held
+            );
+        }
 
         // Releasing the stream ends the admit call; closing the bind call
         // revokes the binding.

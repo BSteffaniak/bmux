@@ -67,9 +67,19 @@ pub trait AsyncReadWrite: AsyncRead + AsyncWrite + Unpin + Send {}
 
 impl<T> AsyncReadWrite for T where T: AsyncRead + AsyncWrite + Unpin + Send {}
 
+/// Told by the side writing a stream whether it holds data back for its peer.
+///
+/// The writer has more to send, but sends no more until the peer acknowledges
+/// what it has (it paces itself by the peer), so the transport carrying the
+/// stream never sees the writes wait. A transport that measures its routes by
+/// whether they keep up with demand counts this as demand too.
+pub type HoldBackReporter = Arc<dyn Fn(bool) + Send + Sync>;
+
 /// Framed IPC stream backed by an erased async duplex transport.
 pub struct ErasedIpcStream {
     inner: Box<dyn AsyncReadWrite>,
+    /// The transport's [`HoldBackReporter`], when it takes reports.
+    hold_back: Option<HoldBackReporter>,
     /// Optional frame compression codec (Layer 2).
     frame_codec: Option<Arc<dyn crate::compression::CompressionCodec>>,
     /// Whether to expect the compressed frame format on reads.
@@ -597,9 +607,23 @@ impl ErasedIpcStream {
     pub fn new(inner: Box<dyn AsyncReadWrite>) -> Self {
         Self {
             inner,
+            hold_back: None,
             frame_codec: None,
             compressed_frames: false,
         }
+    }
+
+    /// Give the stream its transport's [`HoldBackReporter`].
+    #[must_use]
+    pub fn with_hold_back(mut self, reporter: HoldBackReporter) -> Self {
+        self.hold_back = Some(reporter);
+        self
+    }
+
+    /// The transport's [`HoldBackReporter`], when it takes reports.
+    #[must_use]
+    pub fn hold_back(&self) -> Option<HoldBackReporter> {
+        self.hold_back.clone()
     }
 
     /// Send a single framed envelope over the erased transport.
