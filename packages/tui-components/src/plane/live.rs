@@ -352,6 +352,9 @@ impl LiveRouting {
 ///
 /// Applications bind their own key to leave a focused item (bdag-like plane navigation resumes
 /// once [`Self::blur`] clears it); keys the component ignores come back as not consumed.
+/// Components that style or gate input on having the keyboard keep that in their own state
+/// (a table's `TableState::set_focused`, a scroll view's `interaction.focused`): set it when
+/// [`LiveRouting::focus_changed`] reports a change, as the `plane_showcase` example does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LiveInput {
     focused: Option<ItemId>,
