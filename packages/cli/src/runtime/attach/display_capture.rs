@@ -277,6 +277,7 @@ impl DisplayCaptureWriter {
         let worker = thread::Builder::new()
             .name(format!("bmux-display-capture-{recording_id}"))
             .spawn(move || {
+                super::super::priority::lower_current_thread_background();
                 display_capture_writer_loop(
                     &mut writer,
                     receiver,

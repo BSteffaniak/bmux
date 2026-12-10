@@ -29,12 +29,13 @@ const IOPRIO_CLASS_SHIFT: u32 = 13;
 #[cfg(target_os = "linux")]
 const IOPRIO_INTERACTIVE_BE: libc::c_int = IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT;
 #[cfg(target_os = "linux")]
-#[allow(dead_code)] // Used by `lower_current_thread_background` (wired into background workers during integration).
 const IOPRIO_BACKGROUND_BE: libc::c_int = (IOPRIO_CLASS_BE << IOPRIO_CLASS_SHIFT) | 7;
 /// Background worker thread Unix nice offset (`+5`, always permitted unprivileged).
 #[cfg(target_os = "linux")]
-#[allow(dead_code)] // Used by `lower_current_thread_background` (wired into background workers during integration).
 const BACKGROUND_THREAD_NICE: libc::c_int = 5;
+/// Thread-name prefix for primary async runtime worker threads (`bmux-rt`).
+#[cfg(target_os = "linux")]
+const PRIMARY_RUNTIME_THREAD_PREFIX: &str = "bmux-rt";
 
 /// Apply interactive OS scheduling priority to the current bmux process
 /// (server or attach client) according to `config`.
@@ -62,7 +63,6 @@ pub fn apply_process_interactive_priority(config: &SchedulingConfig) {
 ///
 /// Intended for latency-sensitive threads (input, compositor, IPC dispatch).
 /// Best-effort: never fails and respects `SchedulingMode::OsDefault`.
-#[allow(dead_code)] // Exported `runtime::priority` API for interactive worker threads.
 pub fn elevate_current_thread_interactive() {
     if !INTERACTIVE_SCHEDULING_ENABLED.load(Ordering::Relaxed) {
         return;
@@ -77,7 +77,6 @@ pub fn elevate_current_thread_interactive() {
 /// flushes, snapshot writes). Raising nice to `+5` and setting low best-effort
 /// I/O priority always succeeds unprivileged on Linux.
 /// Best-effort: never fails and respects `SchedulingMode::OsDefault`.
-#[allow(dead_code)] // Exported `runtime::priority` API for background worker threads.
 pub fn lower_current_thread_background() {
     if !INTERACTIVE_SCHEDULING_ENABLED.load(Ordering::Relaxed) {
         return;
@@ -267,7 +266,7 @@ fn clamp_nice_for_rlimit(
 mod platform {
     use super::{
         BACKGROUND_THREAD_NICE, IOPRIO_BACKGROUND_BE, IOPRIO_INTERACTIVE_BE, IOPRIO_WHO_PROCESS,
-        clamp_nice_for_rlimit,
+        PRIMARY_RUNTIME_THREAD_PREFIX, clamp_nice_for_rlimit,
     };
 
     fn query_rlimit_nice() -> Option<(u64, u64)> {
@@ -293,45 +292,80 @@ mod platform {
         unsafe { libc::geteuid() == 0 }
     }
 
-    fn try_set_thread_nice(target: libc::c_int) -> bool {
-        // SAFETY: `setpriority` on `PRIO_PROCESS` with `who = 0` adjusts the
-        // calling thread's nice value on Linux and has no pointer arguments.
-        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, target) == 0 }
+    fn try_set_tid_nice(tid: libc::id_t, target: libc::c_int) -> bool {
+        // SAFETY: `setpriority` on `PRIO_PROCESS` with a thread id (or `0` for
+        // the calling thread) adjusts that thread's nice value on Linux and
+        // takes only scalar integer arguments.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, tid, target) == 0 }
     }
 
-    fn try_set_thread_ioprio(ioprio: libc::c_int) -> bool {
+    fn try_set_tid_ioprio(tid: libc::c_int, ioprio: libc::c_int) -> bool {
         // SAFETY: `SYS_ioprio_set` takes only scalar integer arguments.
-        unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, ioprio) == 0 }
+        unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, tid, ioprio) == 0 }
     }
 
-    fn apply_interactive_linux(scope: &'static str, desired_nice: i8) {
+    fn elevate_primary_runtime_workers(target_nice: Option<libc::c_int>) -> usize {
+        let Ok(entries) = std::fs::read_dir("/proc/self/task") else {
+            return 0;
+        };
+        let mut updated = 0usize;
+        for entry in entries.flatten() {
+            let Some(tid_str) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Ok(tid_i32) = tid_str.parse::<libc::c_int>() else {
+                continue;
+            };
+            let Ok(tid_id) = libc::id_t::try_from(tid_i32) else {
+                continue;
+            };
+            let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) else {
+                continue;
+            };
+            if !comm.trim().starts_with(PRIMARY_RUNTIME_THREAD_PREFIX) {
+                continue;
+            }
+            let nice_ok = target_nice.is_some_and(|nice| try_set_tid_nice(tid_id, nice));
+            let ioprio_ok = try_set_tid_ioprio(tid_i32, IOPRIO_INTERACTIVE_BE);
+            if nice_ok || ioprio_ok {
+                updated += 1;
+            }
+        }
+        updated
+    }
+
+    fn apply_interactive_linux(scope: &'static str, desired_nice: i8, include_runtime_workers: bool) {
         let target_nice = query_rlimit_nice().and_then(|(cur, inf)| {
             clamp_nice_for_rlimit(desired_nice, cur, inf, is_effective_root())
         });
-        let applied_nice = target_nice.filter(|&nice| try_set_thread_nice(nice));
-        let applied_ioprio = try_set_thread_ioprio(IOPRIO_INTERACTIVE_BE);
+        let applied_nice = target_nice.filter(|&nice| try_set_tid_nice(0, nice));
+        let applied_ioprio = try_set_tid_ioprio(0, IOPRIO_INTERACTIVE_BE);
+        let runtime_workers_elevated = if include_runtime_workers {
+            elevate_primary_runtime_workers(target_nice)
+        } else {
+            0
+        };
         switchy_log::debug!(
             scope,
             desired_nice,
             applied_nice = ?applied_nice,
             ioprio_be0_applied = applied_ioprio,
+            runtime_workers_elevated,
             "priority.interactive_applied"
         );
     }
 
     pub(super) fn apply_process_interactive_priority(desired_nice: i8) {
-        apply_interactive_linux("process", desired_nice);
+        apply_interactive_linux("process", desired_nice, true);
     }
 
-    #[allow(dead_code)] // Called by `super::elevate_current_thread_interactive`.
     pub(super) fn elevate_current_thread_interactive(desired_nice: i8) {
-        apply_interactive_linux("thread", desired_nice);
+        apply_interactive_linux("thread", desired_nice, false);
     }
 
-    #[allow(dead_code)] // Called by `super::lower_current_thread_background`.
     pub(super) fn lower_current_thread_background() {
-        let nice_applied = try_set_thread_nice(BACKGROUND_THREAD_NICE);
-        let ioprio_applied = try_set_thread_ioprio(IOPRIO_BACKGROUND_BE);
+        let nice_applied = try_set_tid_nice(0, BACKGROUND_THREAD_NICE);
+        let ioprio_applied = try_set_tid_ioprio(0, IOPRIO_BACKGROUND_BE);
         switchy_log::debug!(
             target_nice = BACKGROUND_THREAD_NICE,
             nice_applied,
@@ -358,7 +392,6 @@ mod platform {
         );
     }
 
-    #[allow(dead_code)] // Called by `super::elevate_current_thread_interactive`.
     pub(super) fn elevate_current_thread_interactive(_desired_nice: i8) {
         apply_qos(
             "thread",
@@ -367,7 +400,6 @@ mod platform {
         );
     }
 
-    #[allow(dead_code)] // Called by `super::lower_current_thread_background`.
     pub(super) fn lower_current_thread_background() {
         apply_qos("thread", libc::qos_class_t::QOS_CLASS_UTILITY, "utility");
     }
@@ -397,7 +429,6 @@ mod platform {
         );
     }
 
-    #[allow(dead_code)] // Called by `super::elevate_current_thread_interactive`.
     pub(super) fn elevate_current_thread_interactive(_desired_nice: i8) {
         // SAFETY: `GetCurrentThread` returns a valid pseudo-handle.
         let thread_applied =
@@ -409,7 +440,6 @@ mod platform {
         );
     }
 
-    #[allow(dead_code)] // Called by `super::lower_current_thread_background`.
     pub(super) fn lower_current_thread_background() {
         // SAFETY: `GetCurrentThread` returns a valid pseudo-handle.
         let thread_applied =
@@ -431,7 +461,6 @@ mod platform {
         );
     }
 
-    #[allow(dead_code)] // Called by `super::elevate_current_thread_interactive`.
     pub(super) fn elevate_current_thread_interactive(_desired_nice: i8) {
         switchy_log::debug!(
             scope = "thread",
@@ -439,7 +468,6 @@ mod platform {
         );
     }
 
-    #[allow(dead_code)] // Called by `super::lower_current_thread_background`.
     pub(super) fn lower_current_thread_background() {
         switchy_log::debug!(
             scope = "thread_background",
@@ -634,9 +662,12 @@ mod tests {
         }
     }
 
+    static TEST_PRIORITY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_thread_priority_helpers_adjust_nice_and_ioprio_unprivileged() {
+        let _guard = TEST_PRIORITY_LOCK.lock().expect("priority test lock");
         // Run in isolated worker threads so the test runner thread's own nice
         // and ioprio are never altered.
         let background_handle = std::thread::spawn(|| {
@@ -681,6 +712,7 @@ mod tests {
 
     #[test]
     fn apply_process_interactive_priority_never_panics_for_either_mode() {
+        let _guard = TEST_PRIORITY_LOCK.lock().expect("priority test lock");
         let handle = std::thread::spawn(|| {
             apply_process_interactive_priority(&SchedulingConfig {
                 mode: SchedulingMode::OsDefault,

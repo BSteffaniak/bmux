@@ -1558,7 +1558,11 @@ impl RealAttachTerminal {
     /// # Errors
     /// Returns an error when the writer thread cannot be started.
     pub fn new() -> Result<Self> {
-        let output = HostWriter::spawn(io::stdout()).context("failed starting terminal writer")?;
+        let output = HostWriter::spawn_with_thread_init(
+            io::stdout(),
+            super::super::priority::elevate_current_thread_interactive,
+        )
+        .context("failed starting terminal writer")?;
         Ok(Self {
             terminal: bmux_attach_pipeline::terminal::TerminalIo::new_with_pointer_tmux_passthrough(
                 output,
@@ -1568,7 +1572,8 @@ impl RealAttachTerminal {
                         .ok()
                         .as_deref(),
                 ),
-            ),
+            )
+            .with_input_thread_init(super::super::priority::elevate_current_thread_interactive),
             startup_probe: None,
             embedder_frontend: None,
         })

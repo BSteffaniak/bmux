@@ -760,6 +760,7 @@ async fn run_server_start_inner(
         &loaded_plugins,
         runtime_owner.as_ref(),
     )?;
+    register_express_interactive_service_routes(&server)?;
     Box::pin(activate_loaded_plugins(&loaded_plugins, &config, &paths)).await?;
     for plugin in loaded_plugins.iter() {
         plugin
@@ -1154,6 +1155,33 @@ fn startup_recording_from_env() -> Result<Option<ManualRecordingStartOptions>> {
     serde_json::from_str(&value)
         .map(Some)
         .context("failed to decode startup recording config")
+}
+
+/// Register latency-critical interactive service routes on the server's
+/// dedicated per-connection express lane so keystrokes, focus changes, and
+/// paced-frame acknowledgements do not queue behind slower ordered commands.
+fn register_express_interactive_service_routes(server: &BmuxServer) -> Result<()> {
+    for (interface_id, operation) in [
+        (
+            bmux_pane_runtime_plugin_api::attach_runtime_commands::INTERFACE_ID.as_str(),
+            "attach-input",
+        ),
+        (
+            bmux_pane_runtime_plugin_api::attach_paced_frames_v1::INTERFACE_ID.as_str(),
+            "applied",
+        ),
+        (
+            bmux_pane_runtime_plugin_api::pane_runtime_commands::INTERFACE_ID.as_str(),
+            "focus-pane",
+        ),
+        (
+            bmux_pane_runtime_plugin_api::pane_runtime_commands::INTERFACE_ID.as_str(),
+            "focus-floating-pane",
+        ),
+    ] {
+        server.mark_service_route_express(interface_id, operation)?;
+    }
+    Ok(())
 }
 
 /// `config` with the pane runtime's `terminal` activation settings this
