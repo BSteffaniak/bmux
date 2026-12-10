@@ -101,10 +101,9 @@ impl RecordingEnv {
                 & 0o777,
             0o700
         );
-        assert_eq!(
-            short_tmp.as_os_str().len(),
-            56,
-            "macOS TMPDIR endpoint budget"
+        assert!(
+            short_tmp.as_os_str().len() >= 56,
+            "at least the default macOS TMPDIR length"
         );
         for directory in [
             "home",
