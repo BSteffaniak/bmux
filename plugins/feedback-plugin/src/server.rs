@@ -524,6 +524,12 @@ mod tests {
                     overrides: TriageOverrides::default(),
                     answers: Vec::new(),
                     history: Vec::new(),
+                    reporter: None,
+                    fingerprint: None,
+                    occurrence_summary: None,
+                    merged_into: None,
+                    suspected_regression: false,
+                    occurrences: Vec::new(),
                 },
                 intake: intake.then(|| FeedbackIntake {
                     session_id: "s".into(),

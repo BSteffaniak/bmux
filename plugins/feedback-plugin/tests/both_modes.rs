@@ -111,6 +111,12 @@ fn item(opened_epoch_ms: u64) -> FeedbackItem {
         overrides: TriageOverrides::default(),
         answers: Vec::new(),
         history: Vec::new(),
+        reporter: None,
+        fingerprint: None,
+        occurrence_summary: None,
+        merged_into: None,
+        suspected_regression: false,
+        occurrences: Vec::new(),
     }
 }
 

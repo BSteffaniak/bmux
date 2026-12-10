@@ -641,6 +641,10 @@ bmux_cell_geometry         = { path = "packages/cell-geometry" }
 bmux_codec                 = { path = "packages/codec" }
 bmux_color                 = { path = "packages/color" }
 bmux_config_composition    = { path = "packages/config-composition" }
+bmux_html                  = { path = "packages/html" }
+bmux_html_models           = { path = "packages/html/models" }
+bmux_html_view             = { path = "packages/html-view" }
+bmux_image                 = { path = "packages/image" }
 bmux_ipc                   = { path = "packages/ipc" }
 bmux_keyboard              = { path = "packages/keyboard" }
 bmux_markdown              = { path = "packages/markdown" }
