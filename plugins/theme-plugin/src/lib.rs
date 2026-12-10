@@ -881,7 +881,7 @@ enum ThemeSettingsFormFieldType {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct ThemeSettingsProviderSpec {
     modal_id: Option<String>,
     storage_key: Option<String>,
@@ -6527,6 +6527,23 @@ mod tests {
             prompt_on_select: Some(true),
             external: true,
         }
+    }
+
+    #[test]
+    fn a_provider_naming_the_retired_endpoint_tables_is_rejected() {
+        let retired = serde_json::json!({
+            "storage_key": "theme_settings.performance",
+            "form": { "capability": "bmux.theme.settings" },
+        });
+        let error = serde_json::from_value::<ThemeSettingsProviderSpec>(retired)
+            .expect_err("retired endpoint tables must not be silently ignored");
+        assert!(error.to_string().contains("form"), "{error}");
+        let external = serde_json::json!({ "external": true });
+        assert!(
+            serde_json::from_value::<ThemeSettingsProviderSpec>(external)
+                .expect("external provider parses")
+                .external
+        );
     }
 
     #[allow(clippy::result_large_err)] // Test router signature is fixed by bmux_plugin test support.
