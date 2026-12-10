@@ -10,6 +10,7 @@ pub mod internal;
 pub mod metrics;
 pub mod model;
 pub mod runner;
+pub mod stress;
 pub mod terminal;
 pub mod work;
 pub mod workload;
