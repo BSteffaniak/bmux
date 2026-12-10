@@ -474,6 +474,17 @@ impl std::fmt::Debug for FactSource {
     }
 }
 
+/// Safety-net lifetime for an unconfirmed optimistic tab highlight if the
+/// server invocation is dropped at the transport layer without a response or
+/// `TabSelection` update.
+const OPTIMISTIC_SELECTION_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OptimisticSelection {
+    context_id: Uuid,
+    requested_at: std::time::Instant,
+}
+
 /// The sidebar's state: what it lists and how, and how the user is engaged
 /// with it. It is the sidebar's [`bmux_plugin_ui::PluginUi`] (see `ui.rs`).
 #[derive(Debug)]
@@ -487,6 +498,9 @@ struct CompanionState {
     catalog: tabs_list::TabListSnapshot,
     /// This attachment's own selection (`tabs-local-view`), when known.
     selected_context_id: Option<Uuid>,
+    /// Optimistically highlighted tab while an `activate-tab` click is in
+    /// flight; reconciled when authoritative selection or an error arrives.
+    optimistic_selected: Option<OptimisticSelection>,
     /// This attachment's projection of its personal tab view, when it has
     /// one; it decides which tabs are listed and in what order.
     personal: Option<personal_view::PersonalViewProjection>,
@@ -758,6 +772,7 @@ impl CompanionState {
                 revision: 0,
             },
             selected_context_id: None,
+            optimistic_selected: None,
             personal: None,
             snapshot: tabs_list::TabListSnapshot {
                 tabs: Vec::new(),
@@ -1627,14 +1642,70 @@ impl CompanionState {
             .map_err(|error| format!("remembering sidebar groups in {}: {error}", file.display()))
     }
 
-    /// Apply a catalog snapshot, arranged by this attachment's personal view
-    /// when it has one ([`personal_tabs::arrange`]). The shared catalog cannot
-    /// know which tab is this attachment's, so a known client-local selection
-    /// decides `active`, exactly as the tab bar does.
+    fn effective_selected_context_id(&self) -> Option<Uuid> {
+        self.optimistic_selected
+            .map(|selection| selection.context_id)
+            .or(self.selected_context_id)
+    }
+
+    /// Optimistically mark `target` active immediately on click/Enter so the
+    /// sidebar repaints on the very next local frame before the server
+    /// `activate-tab` round-trip completes. Returns whether the highlight
+    /// actually moved.
+    fn optimistic_select(&mut self, target: Uuid) -> bool {
+        if self.active_item() == Some(SidebarHit::Tab(target)) {
+            return false;
+        }
+        let known = self.snapshot.tabs.iter().any(|tab| tab.id == target)
+            || self.catalog.tabs.iter().any(|tab| tab.id == target);
+        if !known {
+            return false;
+        }
+        self.optimistic_selected = Some(OptimisticSelection {
+            context_id: target,
+            requested_at: std::time::Instant::now(),
+        });
+        self.rebuild_snapshot();
+        true
+    }
+
+    /// Drop any in-flight optimistic selection and reconcile back to the
+    /// authoritative selection. Returns whether the visible snapshot changed.
+    fn clear_optimistic_selection(&mut self) -> bool {
+        if self.optimistic_selected.take().is_none() {
+            return false;
+        }
+        let before = self.active_item();
+        self.rebuild_snapshot();
+        before != self.active_item()
+    }
+
+    /// Apply an external catalog snapshot, arranged by this attachment's
+    /// personal view when it has one ([`personal_tabs::arrange`]). The shared
+    /// catalog cannot know which tab is this attachment's, so a known
+    /// client-local selection decides `active`, exactly as the tab bar does.
     fn replace_tabs(&mut self, catalog: tabs_list::TabListSnapshot) {
-        let snapshot =
-            personal_tabs::arrange(&catalog, self.personal.as_ref(), self.selected_context_id);
+        if let Some(optimistic) = self.optimistic_selected {
+            let disappeared = !catalog
+                .tabs
+                .iter()
+                .any(|tab| tab.id == optimistic.context_id);
+            let marked_authoritative =
+                self.selected_context_id.is_none() && catalog.tabs.iter().any(|tab| tab.active);
+            if disappeared || marked_authoritative {
+                self.optimistic_selected = None;
+            }
+        }
         self.catalog = catalog;
+        self.rebuild_snapshot();
+    }
+
+    fn rebuild_snapshot(&mut self) {
+        let snapshot = personal_tabs::arrange(
+            &self.catalog,
+            self.personal.as_ref(),
+            self.effective_selected_context_id(),
+        );
         if self.snapshot != snapshot {
             let active = |snapshot: &tabs_list::TabListSnapshot| {
                 snapshot
@@ -1691,9 +1762,10 @@ impl CompanionState {
     }
 
     fn select(&mut self, context_id: Option<Uuid>) {
-        if self.selected_context_id != context_id {
+        let had_optimistic = self.optimistic_selected.take().is_some();
+        if self.selected_context_id != context_id || had_optimistic {
             self.selected_context_id = context_id;
-            self.replace_tabs(self.catalog.clone());
+            self.rebuild_snapshot();
         }
     }
 }
@@ -1931,6 +2003,7 @@ impl SidebarPresentation {
         let ui = bmux_plugin_ui::MountedUi::mount(resources, companion, ui_mount(), None);
         register_visibility_commands(&resources.input, &ui.handle());
         register_width_commands(&resources.input, &ui.handle());
+        register_activate_tab_response(&resources.input, &ui.handle());
         Self {
             ui,
             input: resources.input.clone(),
@@ -1967,6 +2040,30 @@ fn ui_mount() -> bmux_plugin_ui::Mount {
         bmux_plugin::surface::PluginSurfaceTarget::Layout(PluginLayoutId::new(OWNER, LAYOUT_ID)),
     )
     .input(input_endpoint())
+}
+
+/// Reconcile an optimistic tab highlight if `workspaces-activation-v1/activate-tab`
+/// returns a command error.
+fn register_activate_tab_response(
+    input: &bmux_plugin::AttachPresentationInputRegistry,
+    ui: &UiHandle,
+) {
+    let ui = ui.clone();
+    input.register_response(
+        input_endpoint(),
+        std::sync::Arc::new(move |payload| {
+            use bmux_workspaces_plugin_api::workspaces_commands::{
+                WorkspaceAck, WorkspaceCommandError,
+            };
+            let decoded = bmux_plugin_sdk::decode_service_message::<
+                Result<WorkspaceAck, WorkspaceCommandError>,
+            >(payload);
+            match decoded {
+                Ok(Ok(_)) => bmux_plugin::AttachInputResult::default(),
+                Ok(Err(_)) | Err(_) => ui.input(ui::Msg::ActivationFailed),
+            }
+        }),
+    );
 }
 
 /// Commands that step the sidebar's width in this runtime.
@@ -2580,7 +2677,16 @@ impl CompanionState {
         if let Some(appearance) = &appearance {
             self.apply_appearance(appearance);
         }
-        if ticked && !self.activity.time_sensitive() {
+        let optimistic_expired = ticked
+            && self.optimistic_selected.is_some_and(|selection| {
+                selection.requested_at.elapsed() >= OPTIMISTIC_SELECTION_TTL
+            });
+        if optimistic_expired {
+            let reverted = self.clear_optimistic_selection();
+            if !self.activity.time_sensitive() {
+                return reverted;
+            }
+        } else if ticked && !self.activity.time_sensitive() {
             return false;
         }
         if animated
@@ -2610,16 +2716,17 @@ impl CompanionState {
         }
         if let Some(tabs) = tabs {
             if let Some(SelectionChange(context_id)) = selection {
+                self.optimistic_selected = None;
                 self.selected_context_id = context_id;
             }
             self.replace_tabs(tabs);
         } else if let Some(SelectionChange(context_id)) = selection {
             self.select(context_id);
             if personal_changed {
-                self.replace_tabs(self.catalog.clone());
+                self.rebuild_snapshot();
             }
         } else if personal_changed {
-            self.replace_tabs(self.catalog.clone());
+            self.rebuild_snapshot();
         } else {
             // Only a fact change brings the active tab back into
             // view; status updates and ticks keep the scroll.
@@ -2882,7 +2989,7 @@ fn activate_tab_invocation(tab: Uuid) -> Option<bmux_plugin::AttachInputServiceI
             interface_id: Endpoint::INTERFACE_ID.to_string(),
             operation: Endpoint::OPERATION.to_string(),
         },
-        response_endpoint: None,
+        response_endpoint: Some(Box::new(input_endpoint())),
         payload,
     })
 }
@@ -6459,6 +6566,138 @@ mod tests {
         assert_eq!(tabs[0].local_id, format!("tab:{id}"));
         assert_eq!(region_tab_id(&tabs[0].local_id), Some(id));
         assert!(surface.accepts_input);
+    }
+
+    fn tab_click_event(target: Uuid) -> AttachInputEvent {
+        AttachInputEvent {
+            click_count: 0,
+            target: Some(bmux_plugin::AttachInputTarget {
+                surface: SURFACE_ID.to_string(),
+                region: tab_region_id(target),
+                revision: 0,
+                key: None,
+            }),
+            hook_id: format!("{OWNER}:{SURFACE_ID}:{}", tab_region_id(target)),
+            event_kind: "pointer".to_string(),
+            phase: "down".to_string(),
+            key: None,
+            button: Some("left".to_string()),
+            col: None,
+            row: None,
+            wheel_delta: 0,
+            modifiers: bmux_plugin::render::AttachInputModifiers::default(),
+            focused_pane: None,
+            hovered_pane: None,
+            screen_col: None,
+            screen_row: None,
+            allocation: None,
+        }
+    }
+
+    #[test]
+    fn clicking_a_tab_optimistically_highlights_it_and_reconciles_on_server_update_or_error() {
+        let resources = bmux_plugin::AttachPresentationResources::isolated(4);
+        let presentation = SidebarPresentation::install(Some(&shown_toml()), &resources).unwrap();
+        let (first, second, third) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let unmarked_tabs = |revision| tabs_list::TabListSnapshot {
+            tabs: [first, second, third]
+                .into_iter()
+                .enumerate()
+                .map(|(index, id)| tabs_list::TabListEntry {
+                    id,
+                    name: format!("tab-{}", index + 1),
+                    active: false,
+                    workspace: "default".to_string(),
+                    workspace_id: Uuid::nil(),
+                })
+                .collect(),
+            revision,
+        };
+        presentation.ui.update(|companion| {
+            companion.selected_context_id = Some(first);
+            companion.replace_tabs(unmarked_tabs(1));
+        });
+        assert_eq!(
+            presentation.ui.read(CompanionState::active_item),
+            Some(Some(SidebarHit::Tab(first)))
+        );
+        let revision_before = resources.surfaces.owner_snapshot(OWNER).unwrap().revision;
+
+        // Clicking `second` optimistically highlights `second` immediately and
+        // republishes the sidebar surface before any server update arrives.
+        let bmux_plugin::AttachPresentationInputDispatch::Handled(result) = resources
+            .input
+            .dispatch(&input_endpoint(), &tab_click_event(second))
+        else {
+            panic!("tab click was not handled");
+        };
+        assert!(result.consumed);
+        assert!(result.dirty);
+        let invocation = result
+            .service_invocation
+            .expect("tab click must emit activate-tab invocation");
+        assert_activates(&invocation, second);
+        let response_endpoint = invocation
+            .response_endpoint
+            .expect("activate-tab invocation should wire error reconciliation response endpoint");
+        assert_eq!(
+            presentation.ui.read(CompanionState::active_item),
+            Some(Some(SidebarHit::Tab(second)))
+        );
+        assert!(
+            resources.surfaces.owner_snapshot(OWNER).unwrap().revision > revision_before,
+            "optimistic highlight must immediately publish a new surface revision"
+        );
+
+        // An intermediate unmarked `tabs-list` broadcast does not flicker back
+        // to `first` while `TabSelection` is still in flight.
+        presentation.publish(unmarked_tabs(2)).unwrap();
+        assert_eq!(
+            presentation.ui.read(CompanionState::active_item),
+            Some(Some(SidebarHit::Tab(second)))
+        );
+
+        // If `activate-tab` fails, the response endpoint immediately reverts
+        // the optimistic highlight back to the authoritative selection (`first`).
+        let error_payload = bmux_plugin_sdk::encode_service_message(&Err::<
+            bmux_workspaces_plugin_api::workspaces_commands::WorkspaceAck,
+            bmux_workspaces_plugin_api::workspaces_commands::WorkspaceCommandError,
+        >(
+            bmux_workspaces_plugin_api::workspaces_commands::WorkspaceCommandError::NotFound,
+        ))
+        .unwrap();
+        let response_result = resources
+            .input
+            .response(&response_endpoint, &error_payload)
+            .expect("response endpoint must be registered");
+        assert!(response_result.dirty);
+        assert_eq!(
+            presentation.ui.read(CompanionState::active_item),
+            Some(Some(SidebarHit::Tab(first)))
+        );
+
+        // Clicking `third` highlights `third` optimistically, and an
+        // authoritative `TabSelection` update reconciles cleanly to `second`.
+        let _ = resources
+            .input
+            .dispatch(&input_endpoint(), &tab_click_event(third));
+        assert_eq!(
+            presentation.ui.read(CompanionState::active_item),
+            Some(Some(SidebarHit::Tab(third)))
+        );
+        presentation.ui.update(|companion| {
+            companion.select(Some(second));
+        });
+        assert_eq!(
+            presentation.ui.read(CompanionState::active_item),
+            Some(Some(SidebarHit::Tab(second)))
+        );
+        assert_eq!(
+            presentation
+                .ui
+                .read(|companion| companion.optimistic_selected),
+            Some(None)
+        );
     }
 }
 

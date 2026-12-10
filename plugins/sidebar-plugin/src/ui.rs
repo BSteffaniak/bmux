@@ -47,6 +47,9 @@ pub enum Msg {
     Width {
         widen: bool,
     },
+    /// The server rejected or failed an optimistic `activate-tab` request:
+    /// revert to the authoritative selection immediately.
+    ActivationFailed,
 }
 
 impl PluginUi for CompanionState {
@@ -115,6 +118,11 @@ impl PluginUi for CompanionState {
             }
             Msg::Visibility(command) => self.apply_visibility(command, fx),
             Msg::Width { widen } => self.step_width(widen, fx),
+            Msg::ActivationFailed => {
+                if !self.clear_optimistic_selection() {
+                    fx.unchanged();
+                }
+            }
         }
     }
 
@@ -236,12 +244,16 @@ impl CompanionState {
         match item {
             // The tab shown takes the keyboard: activating it leaves the
             // sidebar. A handled endpoint never reaches the plugin's
-            // service, so the client runs `activate-tab`.
+            // service, so the client runs `activate-tab`. Optimistically mark
+            // the clicked tab active immediately so the highlight moves on the
+            // very next local frame before the server round-trip completes.
             SidebarHit::Tab(target) => {
                 fx.invoke(activate_tab_invocation(target));
                 fx.preserve_focus();
                 fx.release_capture();
-                fx.unchanged();
+                if !self.optimistic_select(target) {
+                    fx.unchanged();
+                }
             }
             SidebarHit::Group(workspace) => {
                 if let Some(error) = self.toggle_group(workspace) {
