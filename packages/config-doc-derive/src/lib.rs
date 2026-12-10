@@ -265,6 +265,8 @@ fn is_enum_type(ty: &[TokenTree]) -> bool {
             | "u8"
             | "i64"
             | "i32"
+            | "i16"
+            | "i8"
             | "f64"
             | "f32"
             | "PathBuf"

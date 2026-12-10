@@ -1680,7 +1680,68 @@ impl Default for ClientLogConfig {
     }
 }
 
-/// Performance diagnostics capture settings.
+/// OS scheduling priority policy for bmux server and client processes.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq, ConfigDocEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum SchedulingMode {
+    /// Automatically elevate bmux priority and isolate pane child processes so
+    /// interactive input and rendering remain responsive under heavy CPU/IO load.
+    #[default]
+    Interactive,
+    /// Leave process and thread scheduling at operating system defaults.
+    OsDefault,
+}
+
+/// Automatic OS scheduling and child PTY priority isolation settings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
+#[config_doc(section = "performance.scheduling")]
+#[serde(default)]
+pub struct SchedulingConfig {
+    /// Process scheduling policy (`interactive` or `os_default`).
+    pub mode: SchedulingMode,
+    /// Target Unix nice adjustment for bmux processes when `mode = "interactive"`.
+    /// Clamped safely to `-20..=0` and bounded by `RLIMIT_NICE` on Linux.
+    pub nice_adjustment: i8,
+    /// Reset spawned pane child PTY processes back to normal OS scheduling
+    /// priority so workloads inside panes do not inherit elevated priority.
+    pub isolate_pane_children: bool,
+    /// On Linux, attempt to launch the background server daemon inside a
+    /// `systemd-run --user --scope` unit, falling back silently to a direct
+    /// spawn if unavailable.
+    pub systemd_scope: bool,
+}
+
+impl Default for SchedulingConfig {
+    fn default() -> Self {
+        Self {
+            mode: SchedulingMode::Interactive,
+            nice_adjustment: -10,
+            isolate_pane_children: true,
+            systemd_scope: true,
+        }
+    }
+}
+
+impl SchedulingConfig {
+    /// Minimum allowed Unix nice adjustment (`-20`, highest priority).
+    pub const MIN_NICE_ADJUSTMENT: i8 = -20;
+    /// Maximum allowed Unix nice adjustment (`0`, standard priority).
+    pub const MAX_NICE_ADJUSTMENT: i8 = 0;
+
+    /// Returns [`Self::nice_adjustment`] clamped safely to `-20..=0`.
+    #[must_use]
+    pub const fn clamped_nice_adjustment(&self) -> i8 {
+        if self.nice_adjustment < Self::MIN_NICE_ADJUSTMENT {
+            Self::MIN_NICE_ADJUSTMENT
+        } else if self.nice_adjustment > Self::MAX_NICE_ADJUSTMENT {
+            Self::MAX_NICE_ADJUSTMENT
+        } else {
+            self.nice_adjustment
+        }
+    }
+}
+
+/// Performance diagnostics capture and scheduling settings.
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
 #[config_doc(section = "performance")]
 #[serde(default)]
@@ -1693,6 +1754,9 @@ pub struct PerformanceConfig {
     pub max_events_per_sec: u32,
     /// Maximum serialized performance payload bytes emitted per second by a client/runtime.
     pub max_payload_bytes_per_sec: usize,
+    /// Automatic OS scheduling and child PTY priority isolation settings.
+    #[config_doc(nested)]
+    pub scheduling: SchedulingConfig,
 }
 
 impl Default for PerformanceConfig {
@@ -1702,6 +1766,7 @@ impl Default for PerformanceConfig {
             window_ms: 1000,
             max_events_per_sec: 32,
             max_payload_bytes_per_sec: 64 * 1024,
+            scheduling: SchedulingConfig::default(),
         }
     }
 }
@@ -3523,6 +3588,15 @@ impl BmuxConfig {
             });
         }
 
+        if !(SchedulingConfig::MIN_NICE_ADJUSTMENT..=SchedulingConfig::MAX_NICE_ADJUSTMENT)
+            .contains(&self.performance.scheduling.nice_adjustment)
+        {
+            return Err(ConfigError::InvalidValue {
+                field: "performance.scheduling.nice_adjustment".to_string(),
+                value: self.performance.scheduling.nice_adjustment.to_string(),
+            });
+        }
+
         validate_damage_behavior_config(&self.behavior.damage)?;
 
         if self.behavior.event_coalescing.max_events_per_frame == 0 {
@@ -3689,6 +3763,15 @@ impl BmuxConfig {
             repaired_fields.push(format!(
                 "performance.max_payload_bytes_per_sec=0 -> {}",
                 self.performance.max_payload_bytes_per_sec
+            ));
+        }
+
+        let clamped_nice = self.performance.scheduling.clamped_nice_adjustment();
+        if self.performance.scheduling.nice_adjustment != clamped_nice {
+            let original = self.performance.scheduling.nice_adjustment;
+            self.performance.scheduling.nice_adjustment = clamped_nice;
+            repaired_fields.push(format!(
+                "performance.scheduling.nice_adjustment={original} -> {clamped_nice}"
             ));
         }
 
@@ -5446,5 +5529,71 @@ timeout_profile = "missing"
             super::BorderStyle::Single
         ));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn scheduling_config_defaults_and_docs_match_contract() {
+        use crate::ConfigDocSchema as _;
+
+        let config = BmuxConfig::default();
+        assert_eq!(
+            config.performance.scheduling.mode,
+            super::SchedulingMode::Interactive
+        );
+        assert_eq!(config.performance.scheduling.nice_adjustment, -10);
+        assert!(config.performance.scheduling.isolate_pane_children);
+        assert!(config.performance.scheduling.systemd_scope);
+
+        assert!(
+            super::PerformanceConfig::field_docs()
+                .iter()
+                .any(|doc| doc.toml_key == "scheduling")
+        );
+
+        let sched_keys: Vec<&str> = super::SchedulingConfig::field_docs()
+            .iter()
+            .map(|doc| doc.toml_key)
+            .collect();
+        assert!(sched_keys.contains(&"mode"));
+        assert!(sched_keys.contains(&"nice_adjustment"));
+        assert!(sched_keys.contains(&"isolate_pane_children"));
+        assert!(sched_keys.contains(&"systemd_scope"));
+    }
+
+    #[test]
+    fn scheduling_config_parses_overrides_and_clamps_nice_adjustment() {
+        let path = temp_config_path();
+        std::fs::write(
+            &path,
+            "[performance.scheduling]\nmode = 'os_default'\nnice_adjustment = -5\nisolate_pane_children = false\nsystemd_scope = false\n",
+        )
+        .expect("write scheduling config");
+
+        let config = BmuxConfig::load_from_path(&path).expect("load scheduling config");
+        assert_eq!(
+            config.performance.scheduling.mode,
+            super::SchedulingMode::OsDefault
+        );
+        assert_eq!(config.performance.scheduling.nice_adjustment, -5);
+        assert!(!config.performance.scheduling.isolate_pane_children);
+        assert!(!config.performance.scheduling.systemd_scope);
+
+        std::fs::write(
+            &path,
+            "[performance.scheduling]\nnice_adjustment = -99\n",
+        )
+        .expect("write too-low nice config");
+        let low = BmuxConfig::load_from_path(&path).expect("clamp low nice");
+        assert_eq!(low.performance.scheduling.nice_adjustment, -20);
+
+        std::fs::write(
+            &path,
+            "[performance.scheduling]\nnice_adjustment = 15\n",
+        )
+        .expect("write positive nice config");
+        let high = BmuxConfig::load_from_path(&path).expect("clamp positive nice");
+        assert_eq!(high.performance.scheduling.nice_adjustment, 0);
+
+        std::fs::remove_dir_all(path.parent().expect("temp config parent")).ok();
     }
 }
