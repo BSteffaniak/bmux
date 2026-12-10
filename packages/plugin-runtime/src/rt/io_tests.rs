@@ -34,13 +34,11 @@ fn dynamic(shim: bool) -> (&'static PlugRtHost, &'static Client) {
     (host, Box::leak(Box::new(client)))
 }
 
-/// A short socket path (Unix socket paths are bounded).
+/// A socket path for one test, in the temporary directory however long its path is:
+/// `rt::net` reaches a path past the platform's socket address limit through its alias.
 #[cfg(unix)]
 fn socket_path(name: &str) -> std::path::PathBuf {
-    let root = std::env::var_os("BMUX_TEST_TMP_ROOT")
-        .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
-    std::fs::create_dir_all(&root).unwrap();
-    root.join(format!("prt-{}-{name}.sock", std::process::id()))
+    std::env::temp_dir().join(format!("prt-{}-{name}.sock", std::process::id()))
 }
 
 // ---- Bundled ----------------------------------------------------------------
@@ -209,6 +207,9 @@ async fn unix_sockets_round_trip_bundled_and_through_the_boundary() {
         connect: impl std::future::Future<Output = io::Result<super::net::UnixStream>>,
         path: &std::path::Path,
     ) {
+        // The OS reports the address bound: the path, or its alias when it is too long.
+        let address = bmux_socket_path::address(path).unwrap();
+        let path = address.as_path();
         assert_eq!(listener.local_addr().unwrap().as_deref(), Some(path));
         let (client, accepted) = switchy_async::join!(connect, listener.accept());
         let mut client = client.unwrap();

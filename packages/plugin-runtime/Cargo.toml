@@ -12,6 +12,7 @@ version     = { workspace = true }
 
 [dependencies]
 async-trait = { workspace = true, optional = true }
+bmux_socket_path = { workspace = true }
 iroh-base   = { workspace = true, optional = true, features = ["key", "relay"] }
 serde       = { workspace = true, features = ["derive"] }
 serde_json  = { workspace = true }

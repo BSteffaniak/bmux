@@ -622,7 +622,8 @@ mod unix {
     stream_io!(UnixStream);
 
     impl UnixStream {
-        /// Connect to the socket at `path`. Needs [`crate::rt::io::HostIo::UnixConnect`].
+        /// Connect to the socket at `path`, of any length (see [`bmux_socket_path::address`]).
+        /// Needs [`crate::rt::io::HostIo::UnixConnect`].
         ///
         /// # Errors
         /// Undeclared use or connection failures.
@@ -635,7 +636,10 @@ mod unix {
                 #[cfg(not(bmux_plugin_dylib))]
                 Route::Local => {
                     crate::rt::io::check_local(crate::rt::io::HostIo::UnixConnect)?;
-                    Stream::Unix(switchy_async::net::UnixStream::connect(path).await?)
+                    Stream::Unix(
+                        switchy_async::net::UnixStream::connect(bmux_socket_path::address(path)?)
+                            .await?,
+                    )
                 }
                 Route::Remote { .. } => Stream::Remote(
                     route
@@ -648,7 +652,8 @@ mod unix {
             Ok(Self { inner })
         }
 
-        /// The bound path, `None` for an unnamed socket.
+        /// The bound address, `None` for an unnamed socket. For a path past the platform's
+        /// socket address limit this is its alias (see [`bmux_socket_path::address`]).
         ///
         /// # Errors
         /// The socket is closed.
@@ -682,7 +687,8 @@ mod unix {
             }
         }
 
-        /// The peer's path, `None` for an unnamed peer.
+        /// The peer's address, `None` for an unnamed peer: its alias when its path is
+        /// past the platform's socket address limit.
         ///
         /// # Errors
         /// The socket is closed.
@@ -710,7 +716,8 @@ mod unix {
     }
 
     impl UnixListener {
-        /// Bind the socket at `path`. Needs [`crate::rt::io::HostIo::UnixListen`].
+        /// Bind the socket at `path`, of any length (see [`bmux_socket_path::address`]).
+        /// Needs [`crate::rt::io::HostIo::UnixListen`].
         ///
         /// # Errors
         /// Undeclared use or bind failures.
@@ -723,7 +730,9 @@ mod unix {
                 #[cfg(not(bmux_plugin_dylib))]
                 Route::Local => {
                     crate::rt::io::check_local(crate::rt::io::HostIo::UnixListen)?;
-                    Listener::Unix(switchy_async::net::UnixListener::bind(path)?)
+                    Listener::Unix(switchy_async::net::UnixListener::bind(
+                        bmux_socket_path::address(path)?,
+                    )?)
                 }
                 Route::Remote { .. } => {
                     Listener::Remote(route.open_now(&OpenRequest::UnixBind {
@@ -775,7 +784,8 @@ mod unix {
             }
         }
 
-        /// The bound path.
+        /// The bound address: the path's alias when it is past the platform's socket
+        /// address limit (see [`bmux_socket_path::address`]).
         ///
         /// # Errors
         /// The listener is closed.

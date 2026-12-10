@@ -431,7 +431,8 @@ impl PlugRtHost {
             #[cfg(unix)]
             OpenRequest::UnixConnect { path } => {
                 let opening: Opening = Box::pin(async move {
-                    switchy_async::net::UnixStream::connect(path)
+                    let address = bmux_socket_path::address(std::path::Path::new(&path))?;
+                    switchy_async::net::UnixStream::connect(address)
                         .await
                         .map(|stream| Object::Stream(Stream::Unix(stream)))
                 });
@@ -439,7 +440,9 @@ impl PlugRtHost {
             }
             #[cfg(unix)]
             OpenRequest::UnixBind { path } => {
-                let listener = switchy_async::net::UnixListener::bind(path).map_err(io_error)?;
+                let listener = bmux_socket_path::address(std::path::Path::new(&path))
+                    .and_then(switchy_async::net::UnixListener::bind)
+                    .map_err(io_error)?;
                 Ok((
                     self.insert_io(scope, State::Open(Box::new(Object::UnixListener(listener)))),
                     true,
