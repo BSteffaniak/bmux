@@ -435,6 +435,30 @@ impl Buffer {
         }
     }
 
+    /// Copy `len` cells of `source` from `from` (along its row) to this buffer at `to`, as narrow
+    /// writes of them would land: a wide grapheme of this buffer that the run's first or last
+    /// cell cuts is cleared first, as [`Self::set_cell`] clears one. The cells themselves are a
+    /// memory copy (see [`Self::copy_cells_from`]). Cells outside either buffer are not copied.
+    pub(crate) fn paste_run(&mut self, source: &Self, from: Point, to: Point, len: u16) {
+        let (Some(start), Some(source_start)) = (self.index(to), source.index(from)) else {
+            return;
+        };
+        let len = len
+            .min(self.area.right() - to.x)
+            .min(source.area.right() - from.x);
+        if len == 0 {
+            return;
+        }
+        self.compact_if_bloated();
+        let last = Point::new(to.x + len - 1, to.y);
+        for edge in [to, last] {
+            if self.raw(edge).is_some_and(|cell| !cell.is_narrow()) {
+                self.clear_span_at(edge);
+            }
+        }
+        self.copy_run(source, start, source_start, usize::from(len));
+    }
+
     /// Reset row `y`, columns `columns`, to default cells.
     pub(crate) fn reset_span(&mut self, y: u16, columns: std::ops::Range<u16>) {
         let Some(start) = self.index(Point::new(columns.start, y)) else {

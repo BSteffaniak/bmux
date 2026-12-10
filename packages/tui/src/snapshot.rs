@@ -122,6 +122,239 @@ pub fn check_snapshot(path: &Path, actual: &str) {
     }
 }
 
+/// Check that recording `paint` into a picture of `size` and drawing it equals painting it
+/// directly, snapshot for snapshot ([`frame_snapshot`], write tracking included).
+///
+/// The picture is recorded once and drawn, through both replay paths
+/// ([`crate::picture::PictureReplay`]), at several offsets in a larger frame: fully inside,
+/// cut by the frame's top left and bottom right edges, and cut by an enclosing clip through its
+/// middle; over a blank frame, over a frame already painted with styled cells and every kind of
+/// metadata, and over one holding wide graphemes; with the written spans tracked, and again
+/// painted over committed cells (paint-over tracking, as an attaching presenter paints). Each
+/// draw is compared with [`crate::paint::PaintCx::with_child`] painting `paint` clipped to the
+/// same rectangle. Returns how many draws took the cells path.
+///
+/// # Panics
+/// Panics when the picture cannot be recorded or any draw differs from the paint, showing both
+/// snapshots.
+pub fn check_picture_replay(
+    name: &str,
+    size: crate::geometry::Size,
+    mut paint: impl FnMut(&mut crate::paint::PaintCx<'_, '_>),
+) -> usize {
+    use crate::paint::LocalRect;
+    use crate::picture::{PictureRecording, PictureReplay, ReplayPath};
+
+    let picture = PictureRecording::new(Rect::new(0, 0, size.width, size.height))
+        .record(&mut paint)
+        .unwrap_or_else(|error| panic!("{name}: recording failed: {error}"));
+    let area = Rect::new(
+        0,
+        0,
+        size.width.saturating_add(7),
+        size.height.saturating_add(4),
+    );
+    let width = i32::from(size.width);
+    let height = i64::from(size.height);
+    // (offset, enclosing clip in the frame's coordinates)
+    let placements = [
+        ((3, 2), area),
+        ((-2, -1), area),
+        ((width / 2 + 5, height / 2 + 3), area),
+        (
+            (2, 1),
+            Rect::new(
+                3 + size.width / 3,
+                1,
+                (size.width / 3).max(1),
+                size.height.div_ceil(2).max(1) + 1,
+            ),
+        ),
+    ];
+    let mut cells = 0;
+    for background in [Background::Blank, Background::Busy, Background::Wide] {
+        for ((x, y), clip) in placements {
+            let enclosing = LocalRect::terminal(clip);
+            for over in [false, true] {
+                for replay in [PictureReplay::Auto, PictureReplay::Operations] {
+                    let scene = ReplayScene {
+                        area,
+                        background,
+                        over,
+                        offset: (x, y),
+                        enclosing,
+                        bounds: picture.bounds(),
+                    };
+                    let painted = scene.frame(&mut paint, &mut |cx, paint| {
+                        cx.with_child(x, y, LocalRect::terminal(picture.bounds()), paint);
+                    });
+                    let mut path = ReplayPath::Clipped;
+                    let replayed = scene.frame(&mut paint, &mut |cx, _| {
+                        path = cx.draw_picture_with(&picture, x, y, replay);
+                    });
+                    if path == ReplayPath::Cells {
+                        cells += 1;
+                    }
+                    assert!(
+                        painted == replayed,
+                        "{name}: replay ({path:?}, {replay:?}) differs from paint at offset \
+                         {x},{y} clip {} over {background:?} (paint-over={over})\n{}\
+                         --- painted\n{painted}\n--- replayed\n{replayed}",
+                        rect(clip),
+                        first_difference(&painted, &replayed),
+                    );
+                }
+            }
+        }
+    }
+    cells
+}
+
+/// One frame of [`check_picture_replay`].
+struct ReplayScene {
+    area: Rect,
+    background: Background,
+    over: bool,
+    offset: (i32, i64),
+    enclosing: crate::paint::LocalRect,
+    bounds: Rect,
+}
+
+/// A scene's paint, as [`check_picture_replay`] takes it.
+type ScenePaint<'a> = dyn FnMut(&mut crate::paint::PaintCx<'_, '_>) + 'a;
+
+impl ReplayScene {
+    /// The snapshot of this frame with `draw` drawing the scene (`paint`) in it.
+    fn frame(
+        &self,
+        paint: &mut ScenePaint<'_>,
+        draw: &mut dyn FnMut(&mut crate::paint::PaintCx<'_, '_>, &mut ScenePaint<'_>),
+    ) -> String {
+        use crate::paint::{LocalRect, PaintCx};
+        let mut buffer = Buffer::empty(self.area);
+        if self.over {
+            // The committed cells: this background with the scene a cell away.
+            let mut frame = Frame::new(&mut buffer);
+            let mut cx = PaintCx::new(&mut frame);
+            self.background.paint(&mut cx);
+            cx.with_child(
+                self.offset.0 + 1,
+                self.offset.1 + 1,
+                LocalRect::terminal(self.bounds),
+                &mut *paint,
+            );
+        }
+        let mut frame = Frame::new(&mut buffer);
+        if self.over {
+            track_paint_over(&mut frame);
+        } else {
+            track_writes(&mut frame);
+        }
+        {
+            let mut cx = PaintCx::new(&mut frame);
+            self.background.paint(&mut cx);
+            cx.with_child(0, 0, self.enclosing, |cx| draw(cx, paint));
+        }
+        frame_snapshot(&frame)
+    }
+}
+
+fn first_difference(expected: &str, actual: &str) -> String {
+    let line = expected
+        .lines()
+        .zip(actual.lines())
+        .position(|(expected, actual)| expected != actual)
+        .unwrap_or_else(|| expected.lines().count().min(actual.lines().count()));
+    format!(
+        "first difference at line {}: painted {:?}, replayed {:?}\n",
+        line + 1,
+        expected.lines().nth(line).unwrap_or("<end>"),
+        actual.lines().nth(line).unwrap_or("<end>"),
+    )
+}
+
+/// What a frame holds before a picture is drawn into it ([`check_picture_replay`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Background {
+    Blank,
+    /// Styled cells, a link, and every kind of metadata, including a focus scope.
+    Busy,
+    /// [`Self::Busy`] with wide graphemes across it.
+    Wide,
+}
+
+impl Background {
+    fn paint(self, cx: &mut crate::paint::PaintCx<'_, '_>) {
+        use crate::hit::HitRegion;
+        use crate::image::{ImageContribution, ImageFit, ImageKey, ImageLifecycle, ImagePayload};
+        use crate::paint::LocalRect;
+        use crate::selection::{SelectionFragment, SelectionScope};
+        if self == Self::Blank {
+            return;
+        }
+        let area = cx.area();
+        let (width, height) = (area.width, area.height);
+        cx.fill(
+            area,
+            "·",
+            Style::new()
+                .fg(Color::Indexed(8))
+                .bg(Color::Rgb(10, 20, 30))
+                .add_modifier(Modifier::ITALIC),
+        );
+        let link = cx.link("https://example.com/background", None);
+        let mut linked = Style::new()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::UNDERLINE);
+        linked.link = link;
+        cx.write_line(
+            LocalRect::new(1, 0, width, 1),
+            &crate::text::Line::from_spans([crate::text::Span::styled("under", linked)]),
+        );
+        if self == Self::Wide {
+            for y in 0..height {
+                for x in (i32::from(y % 3)..i32::from(width)).step_by(4) {
+                    cx.set_cell(x, i64::from(y), "界", Style::new().fg(Color::Red));
+                }
+            }
+        }
+        cx.push_hit(HitRegion::new("background", Rect::new(0, 0, width, height)).focusable(true));
+        cx.push_selection_scope(SelectionScope::new(
+            "background",
+            Rect::new(0, 0, width, height),
+        ));
+        cx.push_selection_fragment(SelectionFragment::new(
+            "background",
+            "under",
+            Rect::new(1, 0, 5, 1),
+            0,
+            0..5,
+        ));
+        cx.push_semantic(crate::semantic::SemanticRegion::new(
+            "background",
+            Rect::new(0, 0, width, height),
+            "canvas",
+        ));
+        cx.push_image(ImageContribution::Present(crate::image::ImagePlacement {
+            key: ImageKey::new("background"),
+            payload: ImagePayload::Png {
+                bytes: vec![1, 2, 3].into(),
+                width: 4,
+                height: 2,
+            },
+            destination: Rect::new(0, 1, width, 2),
+            fit: ImageFit::Stretch,
+            allocation: None,
+            clip: Rect::new(0, 1, width, 2),
+            lifecycle: ImageLifecycle::Frame,
+            z: -1,
+        }));
+        cx.declare_metadata_availability(LocalRect::new(0, 0, width, height), true, true);
+        cx.set_cursor(Point::new(width / 2, height / 2), true);
+        cx.set_focus_scope(Some("background".into()));
+    }
+}
+
 fn rect(area: Rect) -> String {
     format!("{},{} {}x{}", area.x, area.y, area.width, area.height)
 }

@@ -45,6 +45,7 @@ pub mod link;
 pub mod linux_input;
 pub mod measured_list;
 pub mod paint;
+pub mod picture;
 pub mod pointer;
 pub mod presentation;
 pub mod projection;

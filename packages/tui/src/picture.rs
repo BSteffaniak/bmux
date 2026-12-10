@@ -1,0 +1,512 @@
+//! Pictures: retained recordings of a paint, replayed exactly.
+//!
+//! A [`Picture`] is everything one paint produced, recorded in the painter's local coordinates:
+//! its cells (compact, with their own tables), which of them it wrote and how, the write
+//! tracking its writes reported, and every metadata channel — cursor, focus scope, hit regions,
+//! semantics, selection scopes, fragments and text runs, images and their occlusions, links,
+//! damage, scroll hints, moves and metadata availability. It is immutable and cheap to clone
+//! (one `Arc`).
+//!
+//! # Recording
+//!
+//! [`PictureRecording::record`] (or [`crate::paint::PaintCx::record_picture`] and
+//! [`crate::paint::PaintCx::record_component`], which carry the painting context's clock and
+//! inherited style) paints a closure or a component into a scratch frame covering the picture's
+//! bounds, exactly as [`crate::paint::PaintCx::with_child`] would paint it clipped to those
+//! bounds. Every operation the paint issues through its [`crate::paint::PaintCx`] is recorded
+//! with its arguments and the context it ran in (origin, clip and inherited style, relative to
+//! the picture), so nothing is reconstructed from cells. Recording is bounded by a
+//! [`PictureBudget`]; a paint that exceeds it records no picture.
+//!
+//! # Replay
+//!
+//! [`crate::paint::PaintCx::draw_picture`] draws a picture at an integer offset, clipped by the
+//! context's clip: the result (cells, metadata and write tracking) is the frame a direct paint
+//! of the same subtree there would have produced, snapshot for snapshot. There are two paths,
+//! and both are exact:
+//!
+//! - **Cells** (memory-copy class): the picture's cells are copied into the frame in runs, as
+//!   memory copies that let a frame without tables of its own adopt the picture's (see
+//!   [`crate::buffer`]); cells the paint only drew over (text over an unpainted background,
+//!   restyled cells) are layered over the frame's cells exactly as the paint layered them; the
+//!   written spans are reported as the paint reported them; and the metadata operations are
+//!   replayed in order through the context (they are few and need its transform and clip). A
+//!   picture takes this path when its cells do not depend on what is under them in ways a copy
+//!   cannot reproduce: it wrote no wide grapheme (whose clipping and repair depend on the clip
+//!   and the frame), did not blend unpainted cells, move or copy frame cells, paint terminal-space
+//!   selection highlights, or draw other pictures; and only when the frame does not paint over
+//!   its committed cells (which reports per write the cells that change), no cell it layers over
+//!   holds a wide grapheme, and its links register as they did when it was recorded.
+//! - **Operations**: otherwise every recorded operation is issued again, in order, through a
+//!   context with the recorded origin, clip and inherited style translated by the offset. This is
+//!   the paint itself without layout, text shaping or component code, so it reproduces every
+//!   interaction with the frame (drawing over, wide-grapheme repair, occlusion of earlier
+//!   metadata, focus-scope inheritance, changed-cell reporting) by construction.
+//!
+//! # Channels
+//!
+//! | Channel | Recorded as | Replayed as |
+//! | --- | --- | --- |
+//! | Cells | final cells (raster), per-cell coverage, and the operations | copied/layered (cells path) or repainted (operations path) |
+//! | Written and painted spans | the columns each write reported | reported again, clipped |
+//! | Paint-over changes | the operations | repainted (operations path only) |
+//! | Cursor, focus scope, hits, semantics, selection scopes/fragments/text runs (runs stay runs), images, occlusions, availability, damage, scroll hints | ordered operations | issued again in order: translated and clipped by the context like any paint |
+//! | Links | the registrations and their keys | registered again; cells name the same keys, or keys are remapped (operations path) when the frame's table refuses one |
+//! | Moves | the operations | repainted (operations path only) |
+//!
+//! A picture also keeps the channels as its scratch frame staged them (in local coordinates,
+//! clipped to its bounds), for consumers that read a paint rather than replay it.
+//!
+//! Recording observes only what the paint asks of its own context. A paint that reads frame
+//! state it did not produce ([`crate::paint::PaintCx::cursor`],
+//! [`crate::paint::PaintCx::selection`], [`crate::paint::PaintCx::focus_scope`]) reads the
+//! scratch frame's, and one that reads its clip ([`crate::paint::PaintCx::area`]) sees the
+//! picture's bounds: such a paint is recorded as it painted there. A picture keeps the
+//! inherited style it was recorded under (part of its environment); record it where it will be
+//! drawn. Terminal-space highlights ([`crate::paint::PaintCx::paint_selection_highlights`])
+//! keep terminal coordinates, as they do when painted.
+
+mod record;
+
+use std::sync::Arc;
+
+use crate::buffer::Buffer;
+use crate::component::{Component, Constraints, LayoutCx, LayoutId};
+use crate::focus::FocusScopeId;
+use crate::frame::{Cursor, Frame, FrameChannels, SurfaceMetadataAvailability};
+use crate::geometry::{Rect, Size};
+use crate::hit::HitMap;
+use crate::image::ImageContribution;
+use crate::paint::{LocalRect, PaintCx};
+use crate::projection::ProjectionClass;
+use crate::selection::SelectionScene;
+use crate::semantic::SemanticScene;
+use crate::style::Style;
+
+pub(crate) use record::{CoverRun, Coverage, Effect, Op, OpContext, RecordedCell, Recorder};
+
+/// Limits a recording must fit, checked while it records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PictureBudget {
+    /// Most cells the picture's bounds may cover.
+    pub max_cells: usize,
+    /// Most paint operations it may record.
+    pub max_operations: usize,
+    /// Most bytes it may hold (cells, tables, coverage and recorded operations, estimated).
+    pub max_bytes: usize,
+}
+
+impl PictureBudget {
+    /// A million cells, a million operations and 64 MiB.
+    pub const DEFAULT: Self = Self {
+        max_cells: 1 << 20,
+        max_operations: 1 << 20,
+        max_bytes: 64 << 20,
+    };
+}
+
+impl Default for PictureBudget {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Why a paint could not be recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureError {
+    /// The bounds cover more cells than the budget allows.
+    TooManyCells {
+        /// Cells the bounds cover.
+        cells: usize,
+        /// The budget.
+        max: usize,
+    },
+    /// The paint issued more operations than the budget allows.
+    TooManyOperations {
+        /// The budget.
+        max: usize,
+    },
+    /// The recording grew past the byte budget.
+    TooManyBytes {
+        /// The budget.
+        max: usize,
+    },
+}
+
+impl std::fmt::Display for PictureError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooManyCells { cells, max } => {
+                write!(
+                    formatter,
+                    "picture covers {cells} cells, over the budget of {max}"
+                )
+            }
+            Self::TooManyOperations { max } => {
+                write!(formatter, "paint issued more than {max} operations")
+            }
+            Self::TooManyBytes { max } => write!(formatter, "picture grew past {max} bytes"),
+        }
+    }
+}
+
+impl std::error::Error for PictureError {}
+
+/// Why a picture could not be drawn through a projection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureReplayError {
+    /// Only integer translations replay today; scaling, affine and projective projections need
+    /// the cell resampler.
+    UnsupportedProjection(ProjectionClass),
+    /// The translation does not fit the painting context's coordinates.
+    OutOfRange,
+}
+
+impl std::fmt::Display for PictureReplayError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedProjection(class) => write!(
+                formatter,
+                "pictures draw through integer translations only until the resampler ({class:?})"
+            ),
+            Self::OutOfRange => write!(formatter, "translation out of range"),
+        }
+    }
+}
+
+impl std::error::Error for PictureReplayError {}
+
+/// Which replay path [`crate::paint::PaintCx::draw_picture_with`] may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PictureReplay {
+    /// The cells path when it is exact, the operations path otherwise.
+    #[default]
+    Auto,
+    /// Always issue the recorded operations again.
+    Operations,
+}
+
+/// The replay path a draw took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayPath {
+    /// Nothing of the picture was inside the clip: nothing was drawn, as a paint clipped away
+    /// paints nothing.
+    Clipped,
+    /// Cells were copied and layered; metadata operations were replayed.
+    Cells,
+    /// Every recorded operation was issued again.
+    Operations,
+}
+
+/// The identity a picture was recorded for: its component and paint revision, the parts of a
+/// picture cache key the bounds and environment do not give.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PictureIdentity {
+    /// The component's identity.
+    pub id: LayoutId,
+    /// Its paint revision ([`crate::component::ComponentRevision::paint`]).
+    pub paint_revision: u64,
+}
+
+/// Why a picture replays through its operations rather than its cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellReplayBlocker {
+    /// It wrote a wide grapheme: clipping and repairing one depend on the clip and the frame.
+    WideGrapheme,
+    /// It blended cells it had not painted: the result depends on the frame's colors.
+    BlendedUnderlay,
+    /// It moved or copied frame cells, or painted terminal-space selection highlights.
+    FrameDependent,
+    /// It drew other pictures.
+    NestedPicture,
+}
+
+/// A recording of one paint; see the [module documentation](self).
+#[derive(Clone)]
+pub struct Picture(Arc<PictureInner>);
+
+pub(crate) struct PictureInner {
+    pub(crate) bounds: Rect,
+    pub(crate) identity: Option<PictureIdentity>,
+    /// The final cells, over `bounds`.
+    pub(crate) raster: Buffer,
+    /// Per row of `bounds`, the start of its coverage runs in `cover_runs` (one more entry than
+    /// rows).
+    pub(crate) cover_rows: Vec<u32>,
+    pub(crate) cover_runs: Vec<CoverRun>,
+    /// Per row, the start of its reported write runs in `noted_runs`.
+    pub(crate) noted_rows: Vec<u32>,
+    pub(crate) noted_runs: Vec<(u16, u16)>,
+    pub(crate) ops: Vec<record::RecordedOp>,
+    pub(crate) contexts: Vec<OpContext>,
+    pub(crate) text: String,
+    /// The operations the cells path replays: metadata, occlusions and links, in order.
+    pub(crate) metadata_ops: Vec<u32>,
+    pub(crate) blocker: Option<CellReplayBlocker>,
+    pub(crate) has_overlay: bool,
+    pub(crate) has_links: bool,
+    pub(crate) channels: FrameChannels,
+    pub(crate) bytes: usize,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Picture")
+            .field("bounds", &self.0.bounds)
+            .field("identity", &self.0.identity)
+            .field("operations", &self.0.ops.len())
+            .field("bytes", &self.0.bytes)
+            .field("cell_replay_blocker", &self.0.blocker)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Picture {
+    pub(crate) fn from_inner(inner: PictureInner) -> Self {
+        Self(Arc::new(inner))
+    }
+
+    pub(crate) fn inner(&self) -> &PictureInner {
+        &self.0
+    }
+
+    /// The local rectangle the picture covers; nothing it painted lies outside.
+    #[must_use]
+    pub fn bounds(&self) -> Rect {
+        self.0.bounds
+    }
+
+    /// The size of [`Self::bounds`].
+    #[must_use]
+    pub fn size(&self) -> Size {
+        self.0.bounds.size()
+    }
+
+    /// The identity it was recorded for, if any.
+    #[must_use]
+    pub fn identity(&self) -> Option<&PictureIdentity> {
+        self.0.identity.as_ref()
+    }
+
+    /// Whether `self` and `other` are the same recording (clones of one picture).
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// The final cells over [`Self::bounds`], as the paint left them over blank cells. Cells it
+    /// never wrote are blank here and transparent when it is drawn.
+    #[must_use]
+    pub fn buffer(&self) -> &Buffer {
+        &self.0.raster
+    }
+
+    /// How many paint operations it recorded.
+    #[must_use]
+    pub fn operations(&self) -> usize {
+        self.0.ops.len()
+    }
+
+    /// The bytes it holds (estimated), as charged against its [`PictureBudget`].
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.0.bytes
+    }
+
+    /// Why it replays through its operations, or `None` when its cells can be copied.
+    #[must_use]
+    pub fn cell_replay_blocker(&self) -> Option<CellReplayBlocker> {
+        self.0.blocker
+    }
+
+    /// The cursor the paint requested, in local coordinates.
+    #[must_use]
+    pub fn cursor(&self) -> Option<Cursor> {
+        self.0.channels.cursor
+    }
+
+    /// The hit regions it registered, clipped to its bounds.
+    #[must_use]
+    pub fn hits(&self) -> &HitMap {
+        &self.0.channels.hits
+    }
+
+    /// The focus scope it selected last.
+    #[must_use]
+    pub fn focus_scope(&self) -> Option<&FocusScopeId> {
+        self.0.channels.focus_scope.as_ref()
+    }
+
+    /// Its semantic regions.
+    #[must_use]
+    pub fn semantics(&self) -> &SemanticScene {
+        &self.0.channels.semantics
+    }
+
+    /// Its selection scopes and content (text runs kept as runs).
+    #[must_use]
+    pub fn selection(&self) -> &SelectionScene {
+        &self.0.channels.selection
+    }
+
+    /// Its image contributions, in paint order.
+    #[must_use]
+    pub fn images(&self) -> &[ImageContribution] {
+        &self.0.channels.images
+    }
+
+    /// Its opaque rectangles, each with the number of images painted before it.
+    #[must_use]
+    pub fn occlusions(&self) -> &[(usize, Rect)] {
+        &self.0.channels.occlusions
+    }
+
+    /// Whether it declared its images the complete image set.
+    #[must_use]
+    pub fn images_declared(&self) -> bool {
+        self.0.channels.images_declared
+    }
+
+    /// The hyperlinks its cells name.
+    #[must_use]
+    pub fn links(&self) -> &crate::link::LinkTable {
+        &self.0.channels.links
+    }
+
+    /// The damage it reported, in paint order.
+    #[must_use]
+    pub fn damage(&self) -> &[Rect] {
+        &self.0.channels.damage
+    }
+
+    /// The scroll hints it reported, largest first.
+    #[must_use]
+    pub fn scroll_hints(&self) -> &[(Rect, i64)] {
+        &self.0.channels.scroll_hints
+    }
+
+    /// The cell moves it painted.
+    #[must_use]
+    pub fn moves(&self) -> &[(Rect, i64)] {
+        &self.0.channels.moves
+    }
+
+    /// Its metadata-availability declarations.
+    #[must_use]
+    pub fn metadata_availability(&self) -> &[SurfaceMetadataAvailability] {
+        &self.0.channels.metadata_availability
+    }
+}
+
+/// How to record a picture: its bounds, budget, identity and environment.
+#[derive(Debug, Clone)]
+pub struct PictureRecording {
+    bounds: Rect,
+    budget: PictureBudget,
+    identity: Option<PictureIdentity>,
+    clock: Option<crate::clock::PresentationClock>,
+    inherited_style: Style,
+}
+
+impl PictureRecording {
+    /// Record a paint clipped to the local rectangle `bounds`, with the default budget, no
+    /// identity, no presentation clock and no inherited style.
+    #[must_use]
+    pub const fn new(bounds: Rect) -> Self {
+        Self {
+            bounds,
+            budget: PictureBudget::DEFAULT,
+            identity: None,
+            clock: None,
+            inherited_style: Style::new(),
+        }
+    }
+
+    /// Record within `budget`.
+    #[must_use]
+    pub const fn budget(mut self, budget: PictureBudget) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    /// Record the picture for `identity`.
+    #[must_use]
+    pub fn identity(mut self, identity: PictureIdentity) -> Self {
+        self.identity = Some(identity);
+        self
+    }
+
+    /// Paint with this presentation clock.
+    #[must_use]
+    pub const fn clock(mut self, clock: Option<crate::clock::PresentationClock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Paint with `style` inherited.
+    #[must_use]
+    pub const fn inherited_style(mut self, style: Style) -> Self {
+        self.inherited_style = style;
+        self
+    }
+
+    /// Record `paint`, which paints in the picture's local coordinates.
+    ///
+    /// # Errors
+    /// Returns a [`PictureError`] when the recording does not fit its budget.
+    pub fn record(self, paint: impl FnOnce(&mut PaintCx<'_, '_>)) -> Result<Picture, PictureError> {
+        let cells = usize::from(self.bounds.width) * usize::from(self.bounds.height);
+        if cells > self.budget.max_cells {
+            return Err(PictureError::TooManyCells {
+                cells,
+                max: self.budget.max_cells,
+            });
+        }
+        let mut buffer = Buffer::empty(self.bounds);
+        let (recorder, channels) = {
+            let mut frame = Frame::new(&mut buffer);
+            frame.set_clock(self.clock);
+            frame.start_recording(Recorder::new(self.bounds, self.budget));
+            if !self.bounds.is_empty() {
+                PaintCx::new(&mut frame).with_inherited_style(self.inherited_style, paint);
+            }
+            frame.finish_recording()
+        };
+        let Some(recorder) = recorder else {
+            unreachable!("the scratch frame records until finished");
+        };
+        recorder.finish(buffer, channels, self.identity)
+    }
+
+    /// Lay `component` out to fill the bounds exactly and record its paint there, for its layout
+    /// identity and paint revision unless an identity was given.
+    ///
+    /// # Errors
+    /// Returns a [`PictureError`] when the recording does not fit its budget.
+    pub fn record_component(
+        mut self,
+        component: &(impl Component + ?Sized),
+    ) -> Result<Picture, PictureError> {
+        let mut layout_cx = self.clock.map_or_else(LayoutCx::new, LayoutCx::with_clock);
+        let bounds = self.bounds;
+        let layout = component.layout(Constraints::tight(bounds.size()), &mut layout_cx);
+        if self.identity.is_none() {
+            self.identity = Some(PictureIdentity {
+                id: layout.id.clone(),
+                paint_revision: component.revision().paint,
+            });
+        }
+        self.record(|cx| {
+            cx.with_child(
+                i32::from(bounds.x),
+                i64::from(bounds.y),
+                LocalRect::new(0, 0, bounds.width, bounds.height),
+                |cx| component.paint(&layout, cx),
+            );
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

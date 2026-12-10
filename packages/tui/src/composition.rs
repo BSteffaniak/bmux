@@ -2230,12 +2230,7 @@ impl<C: ?Sized + ElementObject> Component for Overlay<'_, C> {
         ));
         if let Some(scope) = &self.scope {
             cx.set_focus_scope(Some(scope.clone()));
-            let area = cx.area();
-            cx.set_cursor_logical(
-                u64::try_from(area.x).unwrap_or(0),
-                u64::try_from(area.y).unwrap_or(0),
-                false,
-            );
+            cx.hide_cursor();
         }
         cx.with_child_size(
             i32::try_from(foreground.x).unwrap_or(i32::MAX),

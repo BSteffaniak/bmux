@@ -1,0 +1,490 @@
+//! Recording pictures from a painting context and drawing them into one.
+
+use std::collections::BTreeMap;
+
+use super::{LocalRect, PaintCx, SizedCell, translate_and_clip};
+use crate::component::Component;
+use crate::geometry::{Point, Rect, Size};
+use crate::link::LinkKey;
+use crate::picture::{
+    Coverage, Effect, Op, OpContext, Picture, PictureError, PictureRecording, PictureReplay,
+    PictureReplayError, ReplayPath,
+};
+use crate::projection::{Projection, ProjectionClass};
+use crate::style::Style;
+use crate::text::Line;
+
+/// Link keys a frame's table refused, mapped to what it gave instead (nothing).
+type LinkRemap = BTreeMap<LinkKey, Option<LinkKey>>;
+
+impl<'buffer> PaintCx<'_, 'buffer> {
+    /// A recording of a paint clipped to the local rectangle `bounds`, carrying this context's
+    /// presentation clock and inherited style, so the picture paints as it would here.
+    #[must_use]
+    pub const fn picture_recording(&self, bounds: Rect) -> PictureRecording {
+        PictureRecording::new(bounds)
+            .clock(self.clock())
+            .inherited_style(self.inherited_style)
+    }
+
+    /// Record `paint` (in local coordinates, clipped to `bounds`) into a picture, with this
+    /// context's clock and inherited style and the default budget. Nothing is painted here; draw
+    /// the picture with [`Self::draw_picture`].
+    ///
+    /// # Errors
+    /// Returns a [`PictureError`] when the recording does not fit the default budget.
+    pub fn record_picture(
+        &self,
+        bounds: Rect,
+        paint: impl FnOnce(&mut PaintCx<'_, '_>),
+    ) -> Result<Picture, PictureError> {
+        self.picture_recording(bounds).record(paint)
+    }
+
+    /// Record `component`, laid out to exactly `size`, into a picture, as
+    /// [`Self::paint_component`] would paint it at the origin.
+    ///
+    /// # Errors
+    /// Returns a [`PictureError`] when the recording does not fit the default budget.
+    pub fn record_component(
+        &self,
+        component: &(impl Component + ?Sized),
+        size: Size,
+    ) -> Result<Picture, PictureError> {
+        self.picture_recording(Rect::new(0, 0, size.width, size.height))
+            .record_component(component)
+    }
+
+    /// Draw `picture` with its local origin at local `(x, y)`, clipped by this context's clip:
+    /// exactly what painting it there with [`Self::with_child`] (clipped to its bounds) would
+    /// have produced. See [`crate::picture`] for the two replay paths.
+    pub fn draw_picture(&mut self, picture: &Picture, x: i32, y: i64) -> ReplayPath {
+        self.draw_picture_with(picture, x, y, PictureReplay::Auto)
+    }
+
+    /// Draw `picture` through `projection`, which maps its local coordinates to this context's.
+    ///
+    /// # Errors
+    /// Only integer translations draw until the cell resampler exists: any other class returns
+    /// [`PictureReplayError::UnsupportedProjection`], and a translation outside this context's
+    /// coordinates [`PictureReplayError::OutOfRange`].
+    pub fn draw_picture_projected(
+        &mut self,
+        picture: &Picture,
+        projection: &Projection,
+    ) -> Result<ReplayPath, PictureReplayError> {
+        let class = projection.class();
+        if class != ProjectionClass::IntegerTranslate {
+            return Err(PictureReplayError::UnsupportedProjection(class));
+        }
+        let [dx, dy] = projection.apply([0.0, 0.0]);
+        let (Some(x), Some(y)) = (whole(dx), whole(dy)) else {
+            return Err(PictureReplayError::OutOfRange);
+        };
+        let x = i32::try_from(x).map_err(|_| PictureReplayError::OutOfRange)?;
+        Ok(self.draw_picture(picture, x, y))
+    }
+
+    /// [`Self::draw_picture`], choosing the replay path with `replay`.
+    pub fn draw_picture_with(
+        &mut self,
+        picture: &Picture,
+        x: i32,
+        y: i64,
+        replay: PictureReplay,
+    ) -> ReplayPath {
+        let origin_x = self.origin_x.saturating_add(x);
+        let origin_y = self.origin_y.saturating_add(y);
+        let requested = translate_and_clip(
+            origin_x,
+            origin_y,
+            LocalRect::terminal(picture.bounds()),
+            self.frame.area(),
+        );
+        let clip = self.clip.intersection(requested);
+        if clip.is_empty() {
+            return ReplayPath::Clipped;
+        }
+        // Recorded as itself: what the replay paints is part of this one operation.
+        let recording = self.frame.is_recording();
+        let context = self.op_context();
+        if recording && let Some(recorder) = self.frame.recorder_mut() {
+            recorder.begin();
+            recorder.suppress();
+        }
+        let mut cx = PaintCx {
+            frame: self.frame,
+            origin_x,
+            origin_y,
+            clip,
+            inherited_style: self.inherited_style,
+        };
+        let path = if replay == PictureReplay::Auto && cx.cells_replayable(picture) {
+            cx.replay_cells(picture);
+            ReplayPath::Cells
+        } else {
+            cx.replay_operations(picture, false);
+            ReplayPath::Operations
+        };
+        if recording && let Some(recorder) = self.frame.recorder_mut() {
+            recorder.resume();
+            recorder.end();
+            recorder.cover_picture(picture, (i64::from(origin_x), origin_y), clip);
+            recorder.push(
+                context,
+                Op::DrawPicture {
+                    picture: picture.clone(),
+                    x,
+                    y,
+                },
+                Effect::None,
+            );
+        }
+        path
+    }
+
+    /// The context `context` (an operation's, relative to the picture) is in a picture drawn by
+    /// this one, or `None` when it is clipped away (its operations never ran there).
+    fn operation_cx(&mut self, context: &OpContext) -> Option<PaintCx<'_, 'buffer>> {
+        let requested = translate_and_clip(
+            self.origin_x,
+            self.origin_y,
+            LocalRect::terminal(context.clip),
+            self.frame.area(),
+        );
+        let clip = self.clip.intersection(requested);
+        if clip.is_empty() {
+            return None;
+        }
+        Some(PaintCx {
+            frame: self.frame,
+            origin_x: self.origin_x.saturating_add(context.origin_x),
+            origin_y: self.origin_y.saturating_add(context.origin_y),
+            clip,
+            inherited_style: context.inherited,
+        })
+    }
+
+    /// Whether copying `picture`'s cells into this context (its origin and clip are the
+    /// picture's) is exactly what its operations would paint. Registers its links when it is.
+    fn cells_replayable(&mut self, picture: &Picture) -> bool {
+        let inner = picture.inner();
+        if inner.blocker.is_some() || self.frame.reports_changes_only() {
+            return false;
+        }
+        if inner.has_overlay {
+            // Cells drawn over take the style under them: a wide grapheme there would be
+            // repaired in an order only the operations know.
+            let buffer = self.frame.buffer();
+            for (y, run) in self.visible_runs(picture) {
+                if matches!(run.coverage, Coverage::Overlay | Coverage::Restyle)
+                    && (run.start..run.end).any(|x| {
+                        buffer
+                            .raw(Point::new(x, y))
+                            .is_some_and(|cell| !cell.is_narrow())
+                    })
+                {
+                    return false;
+                }
+            }
+        }
+        if inner.has_links {
+            // The cells name the keys the recording frame gave; this frame must give the same.
+            let mut same = true;
+            for &index in &inner.metadata_ops {
+                let recorded = &inner.ops[index as usize];
+                let Op::Link { uri, id, key } = &recorded.op else {
+                    continue;
+                };
+                let context = &inner.contexts[recorded.context as usize];
+                if let Some(cx) = self.operation_cx(context) {
+                    let given = cx
+                        .frame
+                        .link(uri.get(&inner.text), id.map(|id| id.get(&inner.text)));
+                    same &= given == *key;
+                }
+            }
+            if !same {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The coverage runs of `picture` inside this context's clip, in this frame's columns.
+    fn visible_runs<'picture>(
+        &self,
+        picture: &'picture Picture,
+    ) -> impl Iterator<Item = (u16, crate::picture::CoverRun)> + 'picture {
+        let inner = picture.inner();
+        let clip = self.clip;
+        let (origin_x, origin_y) = (i64::from(self.origin_x), self.origin_y);
+        (clip.y..clip.bottom()).flat_map(move |y| {
+            // The clip lies inside the picture's bounds, so each of its rows is a picture row.
+            let row =
+                usize::try_from(i64::from(y) - origin_y - i64::from(inner.bounds.y)).unwrap_or(0);
+            let runs = inner
+                .cover_rows
+                .get(row)
+                .zip(inner.cover_rows.get(row + 1))
+                .map_or(&[][..], |(start, end)| {
+                    &inner.cover_runs[*start as usize..*end as usize]
+                });
+            runs.iter().filter_map(move |run| {
+                let start = (origin_x + i64::from(run.start)).max(i64::from(clip.x));
+                let end = (origin_x + i64::from(run.end)).min(i64::from(clip.right()));
+                (start < end).then(|| {
+                    (
+                        y,
+                        crate::picture::CoverRun {
+                            start: u16::try_from(start).unwrap_or(0),
+                            end: u16::try_from(end).unwrap_or(0),
+                            coverage: run.coverage,
+                        },
+                    )
+                })
+            })
+        })
+    }
+
+    /// Copy `picture`'s cells in (see [`Self::cells_replayable`]), report its writes, and replay
+    /// its metadata operations.
+    fn replay_cells(&mut self, picture: &Picture) {
+        let inner = picture.inner();
+        let clip = self.clip;
+        let (origin_x, origin_y) = (i64::from(self.origin_x), self.origin_y);
+        let local = |x: u16, y: u16| {
+            Point::new(
+                u16::try_from(i64::from(x) - origin_x).unwrap_or(0),
+                u16::try_from(i64::from(y) - origin_y).unwrap_or(0),
+            )
+        };
+        let runs: Vec<_> = self.visible_runs(picture).collect();
+        let buffer = self.frame.buffer_for_write();
+        for (y, run) in runs {
+            let from = local(run.start, y);
+            match run.coverage {
+                Coverage::Opaque => {
+                    buffer.paste_run(
+                        &inner.raster,
+                        from,
+                        Point::new(run.start, y),
+                        run.end - run.start,
+                    );
+                }
+                Coverage::Overlay => {
+                    for x in run.start..run.end {
+                        if let Some(cell) = inner.raster.get(local(x, y)) {
+                            buffer.overlay_cell(Point::new(x, y), cell.symbol.as_str(), cell.style);
+                        }
+                    }
+                }
+                Coverage::Restyle => {
+                    for x in run.start..run.end {
+                        if let Some(cell) = inner.raster.get(local(x, y)) {
+                            let patch = cell.style;
+                            buffer.restyle(Rect::new(x, y, 1, 1), |style| style.patch(patch));
+                        }
+                    }
+                }
+                Coverage::Transparent | Coverage::Dependent => {}
+            }
+        }
+        // The writes, as the operations reported them.
+        for y in clip.y..clip.bottom() {
+            let row = usize::try_from(i64::from(y) - origin_y - i64::from(inner.bounds.y))
+                .unwrap_or(usize::MAX);
+            let Some(range) = inner.noted_rows.get(row).zip(inner.noted_rows.get(row + 1)) else {
+                continue;
+            };
+            for &(start, end) in &inner.noted_runs[*range.0 as usize..*range.1 as usize] {
+                let start = (origin_x + i64::from(start)).max(i64::from(clip.x));
+                let end = (origin_x + i64::from(end)).min(i64::from(clip.right()));
+                if start < end {
+                    let start = u16::try_from(start).unwrap_or(0);
+                    let end = u16::try_from(end).unwrap_or(0);
+                    self.frame.wrote(Rect::new(start, y, end - start, 1));
+                }
+            }
+        }
+        self.replay_operations(picture, true);
+    }
+
+    /// Issue `picture`'s operations again, in order, each in its context; with `metadata_only`,
+    /// only those the cells path does not cover (its links are registered already).
+    fn replay_operations(&mut self, picture: &Picture, metadata_only: bool) {
+        let inner = picture.inner();
+        let mut remap = LinkRemap::new();
+        let mut issue = |cx: &mut Self, index: usize| {
+            let recorded = &inner.ops[index];
+            if metadata_only && matches!(recorded.op, Op::Link { .. }) {
+                return;
+            }
+            let context = &inner.contexts[recorded.context as usize];
+            if let Some(mut cx) = cx.operation_cx(context) {
+                cx.issue(&recorded.op, &inner.text, &mut remap, metadata_only);
+            }
+        };
+        if metadata_only {
+            for &index in &inner.metadata_ops {
+                issue(self, index as usize);
+            }
+        } else {
+            for index in 0..inner.ops.len() {
+                issue(self, index);
+            }
+        }
+    }
+
+    /// Issue one recorded operation in this context.
+    #[allow(clippy::too_many_lines)] // One arm per recorded operation, each a call.
+    fn issue(&mut self, op: &Op, text: &str, remap: &mut LinkRemap, metadata_only: bool) {
+        let style = |style: &Style| remap_link(*style, remap);
+        match op {
+            Op::SetCell {
+                x,
+                y,
+                symbol,
+                style: cell,
+            } => self.set_cell(*x, *y, symbol.get(text), style(cell)),
+            Op::ReplaceCell {
+                x,
+                y,
+                symbol,
+                style: cell,
+            } => self.replace_cell(*x, *y, symbol.get(text), style(cell)),
+            Op::ReplaceCells { x, y, cells } => self.replace_cells(
+                *x,
+                *y,
+                cells.iter().map(|cell| SizedCell {
+                    symbol: cell.symbol.get(text),
+                    width: cell.width,
+                    style: style(&cell.style),
+                }),
+            ),
+            Op::ReplaceAsciiRun {
+                x,
+                y,
+                bytes,
+                style: run,
+            } => self.replace_ascii_run(*x, *y, bytes.get(text).as_bytes(), style(run)),
+            Op::ReplaceBlanks {
+                x,
+                y,
+                width,
+                style: blanks,
+            } => self.replace_blanks(*x, *y, *width, style(blanks)),
+            Op::Restyle { area, style: patch } => self.restyle(*area, style(patch)),
+            Op::Blend { area, blend } => self.blend(*area, *blend),
+            Op::WriteSymbols {
+                x,
+                y,
+                text: symbols,
+            } => {
+                self.write_symbols(*x, *y, symbols.get(text));
+            }
+            Op::Fill {
+                area,
+                symbol,
+                style: fill,
+            } => self.fill(*area, symbol.get(text), style(fill)),
+            Op::WriteLine { area, line } => {
+                if remap.is_empty() {
+                    self.write_line(*area, line);
+                } else {
+                    self.write_line(*area, &remap_line(line, remap));
+                }
+            }
+            Op::WriteLineWithFallback {
+                area,
+                line,
+                style: fallback,
+            } => {
+                if remap.is_empty() {
+                    self.write_line_with_fallback_style(*area, line, style(fallback));
+                } else {
+                    self.write_line_with_fallback_style(
+                        *area,
+                        &remap_line(line, remap),
+                        style(fallback),
+                    );
+                }
+            }
+            Op::SetCursor { position, visible } => self.set_cursor(*position, *visible),
+            Op::SetCursorLogical { x, y, visible } => self.set_cursor_logical(*x, *y, *visible),
+            Op::HideCursor => self.hide_cursor(),
+            Op::SetFocusScope(scope) => self.set_focus_scope(scope.clone()),
+            Op::DeclareMetadataAvailability {
+                area,
+                selection,
+                semantics,
+            } => self.declare_metadata_availability(*area, *selection, *semantics),
+            Op::Occlude(area) => {
+                if metadata_only {
+                    if let Some(area) = self.project_rect(*area) {
+                        self.frame.occlude_metadata(area);
+                    }
+                } else {
+                    self.occlude(*area);
+                }
+            }
+            Op::OccludeImages(area) => self.occlude_images(*area),
+            Op::DeclareImages => self.declare_images(),
+            Op::PushDamage(area) => self.push_damage(*area),
+            Op::HintScroll { area, rows } => self.hint_scroll(*area, *rows),
+            Op::MoveCells { area, rows } => self.move_cells(*area, *rows),
+            Op::CopyCells { source, y, columns } => self.copy_cells(source, *y, columns.clone()),
+            Op::PaintSelectionHighlights {
+                highlights,
+                style: highlight,
+            } => self.paint_selection_highlights(highlights, style(highlight)),
+            Op::PushHit(region) => self.push_hit(region.as_ref().clone()),
+            Op::PushFocus { id, area } => self.push_focus(id.clone(), *area),
+            Op::Link { uri, id, key } => {
+                let given = self.link(uri.get(text), id.map(|id| id.get(text)));
+                if let Some(key) = key
+                    && given != Some(*key)
+                {
+                    remap.insert(*key, given);
+                }
+            }
+            Op::PushSemanticIn { area, region } => {
+                self.push_semantic_in(*area, region.as_ref().clone());
+            }
+            Op::PushSelectionScope(scope) => self.push_selection_scope(scope.as_ref().clone()),
+            Op::PushSelectionFragment(fragment) => {
+                self.push_selection_fragment(fragment.as_ref().clone());
+            }
+            Op::PushSelectionTextRun(run) => self.push_selection_text_run(run.as_ref().clone()),
+            Op::PushImage(image) => self.push_image(image.as_ref().clone()),
+            Op::DrawPicture { picture, x, y } => {
+                self.draw_picture(picture, *x, *y);
+            }
+        }
+    }
+}
+
+/// `style` naming the link the frame gave for the key it names.
+fn remap_link(mut style: Style, remap: &LinkRemap) -> Style {
+    if let Some(key) = style.link
+        && let Some(given) = remap.get(&key)
+    {
+        style.link = *given;
+    }
+    style
+}
+
+fn remap_line(line: &Line, remap: &LinkRemap) -> Line {
+    let mut line = line.clone();
+    for span in &mut line.spans {
+        span.style = remap_link(span.style, remap);
+    }
+    line
+}
+
+/// `value` as a whole number of cells, when it is one that fits.
+fn whole(value: f64) -> Option<i64> {
+    // Range-checked first: the cast is exact for whole numbers inside it.
+    #[allow(clippy::cast_possible_truncation)]
+    (value.is_finite() && value.fract() == 0.0 && value.abs() < 9.0e15).then_some(value as i64)
+}

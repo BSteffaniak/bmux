@@ -19,6 +19,7 @@ use crate::frame::{Cursor, Frame};
 use crate::geometry::{Point, Rect};
 use crate::hit::HitRegion;
 use crate::image::ImageContribution;
+use crate::picture::{CellReplayBlocker, Effect, Op, OpContext};
 use crate::selection::{SelectionFragment, SelectionScope, SelectionSnapshot, SelectionTextRun};
 use crate::semantic::SemanticRegion;
 use crate::style::Style;
@@ -192,6 +193,19 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// than a [`SelectionSnapshot`], for example logical selections spanning
     /// virtualized items whose endpoints are not in the scene.
     pub fn paint_selection_highlights(&mut self, highlights: &[Rect], style: Style) {
+        if self.frame.is_recording() {
+            let op = Op::PaintSelectionHighlights {
+                highlights: highlights.into(),
+                style,
+            };
+            self.record_op(
+                Effect::None,
+                Some(CellReplayBlocker::FrameDependent),
+                |_| op,
+                |cx| cx.paint_selection_highlights(highlights, style),
+            );
+            return;
+        }
         for highlight in highlights {
             let clipped = highlight.intersection(self.clip);
             if !clipped.is_empty() {
@@ -335,6 +349,20 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// [`Color::Default`](crate::style::Color), to change the background, or
     /// [`Self::replace_cell`] to replace the whole style.
     pub fn set_cell(&mut self, x: i32, y: i64, symbol: &str, style: Style) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::Overlay,
+                wide_symbol(symbol),
+                |recorder| Op::SetCell {
+                    x,
+                    y,
+                    symbol: recorder.intern(symbol),
+                    style,
+                },
+                |cx| cx.set_cell(x, y, symbol, style),
+            );
+            return;
+        }
         let Some(area) = self.project_rect(LocalRect::new(x, y, 1, 1)) else {
             return;
         };
@@ -348,6 +376,20 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// Paint one symbol at a local coordinate, replacing the cell's whole
     /// style (unset colors become the terminal default).
     pub fn replace_cell(&mut self, x: i32, y: i64, symbol: &str, style: Style) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::Replace,
+                wide_symbol(symbol),
+                |recorder| Op::ReplaceCell {
+                    x,
+                    y,
+                    symbol: recorder.intern(symbol),
+                    style,
+                },
+                |cx| cx.replace_cell(x, y, symbol, style),
+            );
+            return;
+        }
         let Some(area) = self.project_rect(LocalRect::new(x, y, 1, 1)) else {
             return;
         };
@@ -374,6 +416,31 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         y: i64,
         cells: impl IntoIterator<Item = SizedCell<'symbol>>,
     ) {
+        if self.frame.is_recording() {
+            let cells: Vec<SizedCell<'symbol>> = cells.into_iter().collect();
+            let wide = cells
+                .iter()
+                .any(|cell| cell.width == 2)
+                .then_some(CellReplayBlocker::WideGrapheme);
+            self.record_op(
+                Effect::Replace,
+                wide,
+                |recorder| Op::ReplaceCells {
+                    x,
+                    y,
+                    cells: cells
+                        .iter()
+                        .map(|cell| crate::picture::RecordedCell {
+                            symbol: recorder.intern(cell.symbol),
+                            width: cell.width,
+                            style: cell.style,
+                        })
+                        .collect(),
+                },
+                |cx| cx.replace_cells(x, y, cells.iter().copied()),
+            );
+            return;
+        }
         let Some(row) = self.project_rect(LocalRect::new(x, y, u16::MAX, 1)) else {
             return;
         };
@@ -458,6 +525,20 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// cells that change reported when painting over the last frame), without building cells
     /// one at a time: the bulk of a terminal row is runs of this kind.
     pub fn replace_ascii_run(&mut self, x: i32, y: i64, bytes: &[u8], style: Style) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::Replace,
+                None,
+                |recorder| Op::ReplaceAsciiRun {
+                    x,
+                    y,
+                    bytes: recorder.intern(std::str::from_utf8(bytes).unwrap_or_default()),
+                    style,
+                },
+                |cx| cx.replace_ascii_run(x, y, bytes, style),
+            );
+            return;
+        }
         debug_assert!(bytes.iter().all(|byte| matches!(byte, 0x20..=0x7e)));
         let width = u16::try_from(bytes.len()).unwrap_or(u16::MAX);
         let Some(row) = self.project_rect(LocalRect::new(x, y, width, 1)) else {
@@ -511,6 +592,15 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// reported when painting over the last frame), without building them one at a time: the
     /// blank tail of a terminal row is most of it.
     pub fn replace_blanks(&mut self, x: i32, y: i64, width: u16, style: Style) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::Replace,
+                None,
+                |_| Op::ReplaceBlanks { x, y, width, style },
+                |cx| cx.replace_blanks(x, y, width, style),
+            );
+            return;
+        }
         let Some(row) = self.project_rect(LocalRect::new(x, y, width, 1)) else {
             return;
         };
@@ -537,6 +627,15 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// keep each cell's own, so already painted chrome (a border, a title) can be
     /// highlighted in place without knowing what was drawn there.
     pub fn restyle(&mut self, area: LocalRect, style: Style) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::Restyle,
+                None,
+                |_| Op::Restyle { area, style },
+                |cx| cx.restyle(area, style),
+            );
+            return;
+        }
         let Some(area) = self.project_rect(area) else {
             return;
         };
@@ -550,6 +649,15 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// foregrounds toward them (see [`CellBlend`](crate::blend::CellBlend)).
     pub fn blend(&mut self, area: LocalRect, blend: crate::blend::CellBlend) {
         if blend.is_identity() {
+            return;
+        }
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::Blend,
+                None,
+                |_| Op::Blend { area, blend },
+                |cx| cx.blend(area, blend),
+            );
             return;
         }
         let Some(area) = self.project_rect(area) else {
@@ -566,6 +674,22 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// colours this way, whatever style is inherited. Graphemes are placed by
     /// their painted width; a wide one that does not fit the clip is skipped.
     pub fn write_symbols(&mut self, x: i32, y: i64, text: &str) {
+        if self.frame.is_recording() {
+            let wide = bmux_unicode_segmentation::graphemes(text)
+                .any(|grapheme| crate::text_width::painted_grapheme_width(grapheme) > 1)
+                .then_some(CellReplayBlocker::WideGrapheme);
+            self.record_op(
+                Effect::Overlay,
+                wide,
+                |recorder| Op::WriteSymbols {
+                    x,
+                    y,
+                    text: recorder.intern(text),
+                },
+                |cx| cx.write_symbols(x, y, text),
+            );
+            return;
+        }
         let mut column = x;
         for grapheme in bmux_unicode_segmentation::graphemes(text) {
             let width = crate::text_width::painted_grapheme_width(grapheme);
@@ -588,6 +712,19 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// Fill a local rectangle after translation and clipping, replacing each
     /// cell's style. Filling is how a background is set or cleared.
     pub fn fill(&mut self, area: LocalRect, symbol: &str, style: Style) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::Replace,
+                wide_symbol(symbol),
+                |recorder| Op::Fill {
+                    area,
+                    symbol: recorder.intern(symbol),
+                    style,
+                },
+                |cx| cx.fill(area, symbol, style),
+            );
+            return;
+        }
         let Some(area) = self.project_rect(area) else {
             return;
         };
@@ -602,6 +739,38 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// [`Self::write_line_with_fallback_style`] (which fills `area`) or
     /// [`Self::fill`].
     pub fn write_line(&mut self, area: LocalRect, line: &Line) {
+        if self.frame.is_recording() {
+            // The text covers the columns of its graphemes from the left of the visible area.
+            let columns = self.project_rect(area).map_or_else(
+                || Rect::new(0, 0, 0, 0),
+                |projected| {
+                    let left_clip = usize::try_from(
+                        i64::from(projected.x)
+                            .saturating_sub(projected_unclipped_x(self.origin_x, area.x))
+                            .max(0),
+                    )
+                    .unwrap_or(usize::MAX);
+                    let visible = visible_line(line, left_clip, usize::from(projected.width));
+                    let width = painted_columns(&visible).min(usize::from(projected.width));
+                    Rect::new(
+                        projected.x,
+                        projected.y,
+                        u16::try_from(width).unwrap_or(projected.width),
+                        1,
+                    )
+                },
+            );
+            self.record_op(
+                Effect::Text { columns },
+                wide_line(line),
+                |_| Op::WriteLine {
+                    area,
+                    line: Box::new(line.clone()),
+                },
+                |cx| cx.write_line(area, line),
+            );
+            return;
+        }
         let Some(projected) = self.project_rect(area) else {
             return;
         };
@@ -622,6 +791,19 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// Fill `area` with the supplied style (replacing what was there), then
     /// write a line whose spans inherit it.
     pub fn write_line_with_fallback_style(&mut self, area: LocalRect, line: &Line, style: Style) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::Replace,
+                wide_line(line),
+                |_| Op::WriteLineWithFallback {
+                    area,
+                    line: Box::new(line.clone()),
+                    style,
+                },
+                |cx| cx.write_line_with_fallback_style(area, line, style),
+            );
+            return;
+        }
         let Some(projected) = self.project_rect(area) else {
             return;
         };
@@ -641,6 +823,15 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
 
     /// Request a cursor at a local point when it lies inside the effective clip.
     pub fn set_cursor(&mut self, position: Point, visible: bool) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::None,
+                None,
+                |_| Op::SetCursor { position, visible },
+                |cx| cx.set_cursor(position, visible),
+            );
+            return;
+        }
         let Some(position) = self.project_point(position) else {
             return;
         };
@@ -649,6 +840,22 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         } else {
             Cursor::hidden(position)
         });
+    }
+
+    /// Request a hidden cursor at the top left of this context's visible area, wherever its clip
+    /// puts that: a modal hides the cursor behind it this way. Recorded in a picture as itself,
+    /// so a replay hides the cursor at the corner of the area it is drawn in.
+    pub fn hide_cursor(&mut self) {
+        if self.frame.is_recording() {
+            self.record_op(Effect::None, None, |_| Op::HideCursor, Self::hide_cursor);
+            return;
+        }
+        let area = self.area();
+        self.set_cursor_logical(
+            u64::try_from(area.x).unwrap_or(0),
+            u64::try_from(area.y).unwrap_or(0),
+            false,
+        );
     }
 
     /// Request a cursor at a local coordinate. A cursor at the right edge is
@@ -660,6 +867,15 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
 
     /// Request a logical cursor, clipping before conversion to terminal coordinates.
     pub fn set_cursor_logical(&mut self, x: u64, y: u64, visible: bool) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::None,
+                None,
+                |_| Op::SetCursorLogical { x, y, visible },
+                |cx| cx.set_cursor_logical(x, y, visible),
+            );
+            return;
+        }
         let Ok(x) = i64::try_from(x) else { return };
         let Ok(y) = i64::try_from(y) else { return };
         let x = i64::from(self.origin_x).saturating_add(x);
@@ -687,6 +903,11 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// Focusable hit regions registered afterwards without an explicit scope
     /// inherit it, so a modal paints its scope before painting its controls.
     pub fn set_focus_scope(&mut self, scope: Option<FocusScopeId>) {
+        if self.frame.is_recording() {
+            let op = Op::SetFocusScope(scope.clone());
+            self.record_op(Effect::None, None, |_| op, |cx| cx.set_focus_scope(scope));
+            return;
+        }
         self.frame.set_focus_scope(scope);
     }
 
@@ -704,6 +925,19 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         selection: bool,
         semantics: bool,
     ) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::None,
+                None,
+                |_| Op::DeclareMetadataAvailability {
+                    area,
+                    selection,
+                    semantics,
+                },
+                |cx| cx.declare_metadata_availability(area, selection, semantics),
+            );
+            return;
+        }
         if let Some(area) = self.project_rect(area) {
             self.frame
                 .declare_metadata_availability(crate::frame::SurfaceMetadataAvailability {
@@ -717,6 +951,15 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// Occlude earlier staged output using this context's translation and clip.
     /// Source image lifetime remains owned by the retained scene and caller.
     pub fn occlude(&mut self, area: LocalRect) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::Replace,
+                None,
+                |_| Op::Occlude(area),
+                |cx| cx.occlude(area),
+            );
+            return;
+        }
         if let Some(area) = self.project_rect(area) {
             self.frame.occlude(area);
         }
@@ -726,6 +969,15 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// clipping), as an opaque surface painted over them does, without touching cells: their
     /// visible parts are what the image scene keeps.
     pub fn occlude_images(&mut self, area: LocalRect) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::None,
+                None,
+                |_| Op::OccludeImages(area),
+                |cx| cx.occlude_images(area),
+            );
+            return;
+        }
         if let Some(area) = self.project_rect(area) {
             self.frame.occlude_images(area);
         }
@@ -734,12 +986,30 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// Declare this frame's image contributions its complete image set: a frame painted over the
     /// last one replaces the image scene with them (images it no longer contributes are removed).
     /// A frame painted over the last one that does not declare its images keeps the scene.
-    pub const fn declare_images(&mut self) {
+    pub fn declare_images(&mut self) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::None,
+                None,
+                |_| Op::DeclareImages,
+                Self::declare_images,
+            );
+            return;
+        }
         self.frame.declare_images();
     }
 
     /// Register local damage after translation and clipping.
     pub fn push_damage(&mut self, area: LocalRect) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::None,
+                None,
+                |_| Op::PushDamage(area),
+                |cx| cx.push_damage(area),
+            );
+            return;
+        }
         if let Some(area) = self.project_rect(area) {
             self.frame.push_damage(area);
         }
@@ -757,6 +1027,15 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// own area (one per pane, for example); of hints that overlap, the one
     /// covering the most cells is kept.
     pub fn hint_scroll(&mut self, area: LocalRect, rows: i64) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::None,
+                None,
+                |_| Op::HintScroll { area, rows },
+                |cx| cx.hint_scroll(area, rows),
+            );
+            return;
+        }
         if let Some(area) = self.project_rect(area) {
             self.frame.hint_scroll(area, rows);
         }
@@ -771,6 +1050,15 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// changes to what was shown (a terminal's own scroll, for example), so a presenter can move
     /// the terminal's rows as well.
     pub fn move_cells(&mut self, area: LocalRect, rows: i64) {
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::None,
+                Some(CellReplayBlocker::FrameDependent),
+                |_| Op::MoveCells { area, rows },
+                |cx| cx.move_cells(area, rows),
+            );
+            return;
+        }
         if let Some(area) = self.project_rect(area) {
             self.frame.move_cells(area, rows);
         }
@@ -783,6 +1071,20 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// The row and columns are local to this context and are copied at the cells it paints;
     /// cells outside `source` or the clip are left as they are.
     pub fn copy_cells(&mut self, source: &Buffer, y: u16, columns: std::ops::Range<u16>) {
+        if self.frame.is_recording() {
+            let op = Op::CopyCells {
+                source: std::sync::Arc::new(source.clone()),
+                y,
+                columns: columns.clone(),
+            };
+            self.record_op(
+                Effect::None,
+                Some(CellReplayBlocker::FrameDependent),
+                |_| op,
+                |cx| cx.copy_cells(source, y, columns),
+            );
+            return;
+        }
         let Some(area) = self.project_rect(LocalRect::new(
             i32::from(columns.start),
             i64::from(y),
@@ -817,6 +1119,11 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
 
     /// Register a local interaction region after translation and clipping.
     pub fn push_hit(&mut self, mut region: HitRegion) {
+        if self.frame.is_recording() {
+            let op = Op::PushHit(Box::new(region.clone()));
+            self.record_op(Effect::None, None, |_| op, |cx| cx.push_hit(region));
+            return;
+        }
         let Some(area) = self.project_rect(LocalRect::terminal(region.area)) else {
             return;
         };
@@ -826,6 +1133,15 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
 
     /// Register local focus geometry without enabling pointer handling.
     pub fn push_focus(&mut self, id: impl Into<crate::hit::HitId>, area: LocalRect) {
+        let id = id.into();
+        if self.frame.is_recording() {
+            let op = Op::PushFocus {
+                id: id.clone(),
+                area,
+            };
+            self.record_op(Effect::None, None, |_| op, |cx| cx.push_focus(id, area));
+            return;
+        }
         let Some(area) = self.project_rect(area) else {
             return;
         };
@@ -840,7 +1156,20 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// returning the key their style names it by ([`crate::style::Style::link`]), or `None`
     /// when it cannot be linked (see [`crate::link::LinkTable::insert`]).
     pub fn link(&mut self, uri: &str, id: Option<&str>) -> Option<crate::link::LinkKey> {
-        self.frame.link(uri, id)
+        let key = self.frame.link(uri, id);
+        if self.frame.is_recording() {
+            self.record_op(
+                Effect::None,
+                None,
+                |recorder| Op::Link {
+                    uri: recorder.intern(uri),
+                    id: id.map(|id| recorder.intern(id)),
+                    key,
+                },
+                |_| {},
+            );
+        }
+        key
     }
 
     /// Register a local semantic region after translation and clipping.
@@ -851,6 +1180,19 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
 
     /// Register semantic metadata for a local rectangle with a logical row offset.
     pub fn push_semantic_in(&mut self, area: LocalRect, mut region: SemanticRegion) {
+        if self.frame.is_recording() {
+            let op = Op::PushSemanticIn {
+                area,
+                region: Box::new(region.clone()),
+            };
+            self.record_op(
+                Effect::None,
+                None,
+                |_| op,
+                |cx| cx.push_semantic_in(area, region),
+            );
+            return;
+        }
         let Some(area) = self.project_rect(area) else {
             return;
         };
@@ -860,6 +1202,16 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
 
     /// Register a local selection scope after translating and clipping both areas.
     pub fn push_selection_scope(&mut self, mut scope: SelectionScope) {
+        if self.frame.is_recording() {
+            let op = Op::PushSelectionScope(Box::new(scope.clone()));
+            self.record_op(
+                Effect::None,
+                None,
+                |_| op,
+                |cx| cx.push_selection_scope(scope),
+            );
+            return;
+        }
         let Some(area) = self.project_rect(LocalRect::terminal(scope.area)) else {
             return;
         };
@@ -875,6 +1227,16 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// Partially clipped fragments are omitted so their complete logical unit is
     /// never mapped to incomplete terminal geometry.
     pub fn push_selection_fragment(&mut self, mut fragment: SelectionFragment) {
+        if self.frame.is_recording() {
+            let op = Op::PushSelectionFragment(Box::new(fragment.clone()));
+            self.record_op(
+                Effect::None,
+                None,
+                |_| op,
+                |cx| cx.push_selection_fragment(fragment),
+            );
+            return;
+        }
         let local = LocalRect::terminal(fragment.area);
         let translated = translate_and_clip(self.origin_x, self.origin_y, local, self.frame.area());
         if translated.width != local.width || translated.height != local.height {
@@ -896,6 +1258,16 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// outside this context's clip are omitted. A run whose row is clipped
     /// away registers nothing.
     pub fn push_selection_text_run(&mut self, run: SelectionTextRun) {
+        if self.frame.is_recording() {
+            let op = Op::PushSelectionTextRun(Box::new(run.clone()));
+            self.record_op(
+                Effect::None,
+                None,
+                |_| op,
+                |cx| cx.push_selection_text_run(run),
+            );
+            return;
+        }
         if let Some(run) = run.translate_and_clip(self.origin_x, self.origin_y, self.clip) {
             self.frame.push_selection_text_run(run);
         }
@@ -904,6 +1276,11 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// Register an image contribution, translating its destination and
     /// intersecting its explicit clip with the effective component clip.
     pub fn push_image(&mut self, contribution: ImageContribution) {
+        if self.frame.is_recording() {
+            let op = Op::PushImage(Box::new(contribution.clone()));
+            self.record_op(Effect::None, None, |_| op, |cx| cx.push_image(contribution));
+            return;
+        }
         let contribution = match contribution {
             ImageContribution::Present(mut placement) => {
                 let destination = translate_and_clip(
@@ -987,6 +1364,42 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         }
     }
 
+    /// This context relative to the picture being recorded (the recording frame's root context
+    /// is the picture's origin).
+    const fn op_context(&self) -> OpContext {
+        OpContext {
+            origin_x: self.origin_x,
+            origin_y: self.origin_y,
+            clip: self.clip,
+            inherited: self.inherited_style,
+        }
+    }
+
+    /// Record one operation in the picture the frame records: run `paint` (the operation itself,
+    /// which this makes unrecorded), then keep the operation `op` builds, with the cells the
+    /// paint reported writing covered as `effect` says.
+    fn record_op(
+        &mut self,
+        effect: Effect,
+        blocker: Option<CellReplayBlocker>,
+        op: impl FnOnce(&mut crate::picture::Recorder) -> Op,
+        paint: impl FnOnce(&mut Self),
+    ) {
+        if let Some(recorder) = self.frame.recorder_mut() {
+            recorder.begin();
+        }
+        paint(self);
+        let context = self.op_context();
+        if let Some(recorder) = self.frame.recorder_mut() {
+            recorder.end();
+            if let Some(blocker) = blocker {
+                recorder.block(blocker);
+            }
+            let op = op(recorder);
+            recorder.push(context, op, effect);
+        }
+    }
+
     fn project_rect(&self, area: LocalRect) -> Option<Rect> {
         let projected = translate_and_clip(self.origin_x, self.origin_y, area, self.clip);
         (!projected.is_empty()).then_some(projected)
@@ -1010,6 +1423,43 @@ fn visible_line(line: &Line, left_clip: usize, width: usize) -> std::borrow::Cow
     } else {
         std::borrow::Cow::Owned(line.viewport(left_clip, width))
     }
+}
+
+/// Whether painting `symbol` places a wide grapheme.
+fn wide_symbol(symbol: &str) -> Option<CellReplayBlocker> {
+    (crate::buffer::grapheme_width(crate::buffer::safe_symbol(symbol)) > 1)
+        .then_some(CellReplayBlocker::WideGrapheme)
+}
+
+/// Whether writing `line` places a wide grapheme.
+fn wide_line(line: &Line) -> Option<CellReplayBlocker> {
+    line.spans
+        .iter()
+        .filter(|span| !span.content.is_ascii())
+        .flat_map(|span| bmux_unicode_segmentation::graphemes(&span.content))
+        .any(|grapheme| crate::buffer::grapheme_width(grapheme) > 1)
+        .then_some(CellReplayBlocker::WideGrapheme)
+}
+
+/// The columns a buffer write of `line` covers: one per printable ASCII byte, otherwise each
+/// grapheme's width (zero-width graphemes are skipped), as [`Buffer`] writes lines.
+fn painted_columns(line: &Line) -> usize {
+    line.spans
+        .iter()
+        .map(|span| {
+            let content = span.content.as_str();
+            if content
+                .bytes()
+                .all(|byte| byte.is_ascii() && !byte.is_ascii_control())
+            {
+                content.len()
+            } else {
+                bmux_unicode_segmentation::graphemes(content)
+                    .map(|grapheme| usize::from(crate::buffer::grapheme_width(grapheme)))
+                    .sum()
+            }
+        })
+        .sum()
 }
 
 fn projected_unclipped_x(origin_x: i32, local_x: i32) -> i64 {
@@ -1039,6 +1489,8 @@ fn translate_and_clip(origin_x: i32, origin_y: i64, area: LocalRect, clip: Rect)
         u16::try_from(bottom.saturating_sub(top)).unwrap_or(u16::MAX),
     )
 }
+
+mod replay;
 
 #[cfg(test)]
 mod tests {

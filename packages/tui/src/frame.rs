@@ -91,6 +91,26 @@ pub struct Frame<'buffer> {
     over_committed: bool,
     /// Storage for the changed columns of the row being painted, shared by every row.
     changed_columns: crate::buffer::ChangedColumns,
+    /// While this frame records a picture ([`crate::picture`]), what painting it produced.
+    recorder: Option<Box<crate::picture::Recorder>>,
+}
+
+/// Every metadata channel a frame staged, taken out of it (for a recorded picture).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FrameChannels {
+    pub(crate) cursor: Option<Cursor>,
+    pub(crate) hits: HitMap,
+    pub(crate) focus_scope: Option<FocusScopeId>,
+    pub(crate) images: Vec<ImageContribution>,
+    pub(crate) occlusions: Vec<(usize, Rect)>,
+    pub(crate) images_declared: bool,
+    pub(crate) selection: SelectionScene,
+    pub(crate) semantics: SemanticScene,
+    pub(crate) links: crate::link::LinkTable,
+    pub(crate) damage: Vec<Rect>,
+    pub(crate) scroll_hints: Vec<(Rect, i64)>,
+    pub(crate) moves: Vec<(Rect, i64)>,
+    pub(crate) metadata_availability: Vec<SurfaceMetadataAvailability>,
 }
 
 /// What a frame painted in place over the last one changed: the cells painted, carried along by
@@ -403,7 +423,48 @@ impl<'buffer> Frame<'buffer> {
             over: None,
             over_committed: false,
             changed_columns: crate::buffer::ChangedColumns::new(),
+            recorder: None,
         }
+    }
+
+    /// Record everything painting this frame produces into a picture.
+    pub(crate) fn start_recording(&mut self, recorder: crate::picture::Recorder) {
+        self.recorder = Some(Box::new(recorder));
+    }
+
+    /// The recorder, while this frame records a picture.
+    pub(crate) fn recorder_mut(&mut self) -> Option<&mut crate::picture::Recorder> {
+        self.recorder.as_deref_mut()
+    }
+
+    /// Whether paint operations are being recorded now: the frame records a picture and is not
+    /// replaying one into it (a replayed picture is recorded as itself).
+    pub(crate) fn is_recording(&self) -> bool {
+        self.recorder
+            .as_ref()
+            .is_some_and(|recorder| recorder.is_active())
+    }
+
+    /// Take the recorder and every staged metadata channel, ending the recording.
+    pub(crate) fn finish_recording(
+        &mut self,
+    ) -> (Option<Box<crate::picture::Recorder>>, FrameChannels) {
+        let channels = FrameChannels {
+            cursor: self.cursor.take(),
+            hits: std::mem::take(&mut self.hits),
+            focus_scope: self.focus_scope.take(),
+            images: std::mem::take(&mut self.images),
+            occlusions: std::mem::take(&mut self.occlusions),
+            images_declared: std::mem::take(&mut self.images_declared),
+            selection: std::mem::take(&mut self.selection),
+            semantics: std::mem::take(&mut self.semantics),
+            links: std::mem::take(&mut self.links),
+            damage: std::mem::take(&mut self.damage),
+            scroll_hints: std::mem::take(&mut self.scroll_hints),
+            moves: std::mem::take(&mut self.moves),
+            metadata_availability: std::mem::take(&mut self.metadata_availability),
+        };
+        (self.recorder.take(), channels)
     }
 
     /// Record which cells painting writes, for [`Self::take_written`].
@@ -463,6 +524,9 @@ impl<'buffer> Frame<'buffer> {
     }
 
     fn note_written(&mut self, area: Rect) {
+        if let Some(recorder) = self.recorder.as_deref_mut() {
+            recorder.noted(area);
+        }
         if let Some(over) = self.over.as_mut() {
             over.mark(area);
         }
@@ -646,6 +710,25 @@ impl<'buffer> Frame<'buffer> {
         self.occlusions.push((self.images.len(), area));
         self.note_written(area);
         self.buffer.fill(area, " ", Style::new());
+        occlude_metadata(
+            area,
+            &mut self.cursor,
+            &mut self.hits,
+            &mut self.selection,
+            &mut self.semantics,
+            &mut self.metadata_availability,
+        );
+    }
+
+    /// The metadata half of [`Self::occlude`]: earlier metadata loses `area` and later images
+    /// are ordered after it, but the cells are left alone (a replayed picture brings the cells
+    /// the occlusion left, with the writes after it).
+    pub(crate) fn occlude_metadata(&mut self, area: Rect) {
+        let area = area.intersection(self.area());
+        if area.is_empty() {
+            return;
+        }
+        self.occlusions.push((self.images.len(), area));
         occlude_metadata(
             area,
             &mut self.cursor,
