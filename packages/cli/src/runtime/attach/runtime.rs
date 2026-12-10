@@ -22477,7 +22477,12 @@ mod tests {
         render_observed_test_frame(&mut state, &layout);
         let row = |observer: &super::super::observer::AttachObserver, y: usize| {
             let frame = observer.latest().unwrap();
-            frame.prepared.buffer().cells()[y * 80 + 60..y * 80 + 80]
+            frame
+                .prepared
+                .buffer()
+                .cells()
+                .slice(y * 80 + 60..y * 80 + 80)
+                .unwrap()
                 .iter()
                 .map(|cell| cell.symbol.to_string())
                 .collect::<String>()
@@ -22596,7 +22601,12 @@ mod tests {
         state.dirty.mark_full_frame(AttachDirtySource::SceneChanged);
         render_observed_test_frame(&mut state, &layout);
         let frame = observer.latest().unwrap();
-        let row = frame.prepared.buffer().cells()[2 * 80 + 60..2 * 80 + 80]
+        let row = frame
+            .prepared
+            .buffer()
+            .cells()
+            .slice(2 * 80 + 60..2 * 80 + 80)
+            .unwrap()
             .iter()
             .map(|cell| cell.symbol.to_string())
             .collect::<String>();
@@ -23242,7 +23252,7 @@ mod tests {
             .mark_pane_dirty(pane_id, AttachDirtySource::ManualRedraw);
         render_observed_test_frame(&mut state, &layout);
         let second = observer.latest().unwrap();
-        assert_eq!(second.prepared.buffer().cells()[a].symbol, "A");
+        assert_eq!(second.prepared.buffer().cells().at(a).symbol, "A");
         assert!(
             second
                 .prepared

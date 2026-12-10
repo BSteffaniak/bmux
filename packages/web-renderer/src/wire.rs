@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use bmux_codec::{DecodeLimits, from_positional_bytes_bounded, to_positional_vec};
 use bmux_tui::{
-    buffer::{Buffer, Cell},
+    buffer::{Buffer, CellRef},
     geometry::{Point, Rect},
     image::{ImageContribution, ImageKey, ImageLifecycle, ImagePayload, ImagePlacement},
     image_scene::ImageScene,
@@ -121,16 +121,6 @@ struct Placement {
     clip: Rect,
     lifecycle: ImageLifecycle,
 }
-// Mirrors primitive positional shapes, allowing exact private topology without
-// changing the shared Cell/Buffer runtime or using a second text parser.
-#[derive(Serialize)]
-struct CellShape<'a> {
-    symbol: &'a str,
-    style: Style,
-    width: u8,
-    wide_continuation: bool,
-}
-
 fn codec_error(_: bmux_codec::Error) -> DecodeError {
     DecodeError::Invalid("binary encoding")
 }
@@ -390,15 +380,20 @@ fn encode(
     let width = usize::from(message.area.width);
     for row in 0..message.area.height {
         let start = usize::from(row) * width;
-        let cells = &frame.buffer().cells()[start..start + width];
-        if base.is_some_and(|base| &base.buffer().cells()[start..start + width] == cells) {
+        let Some(cells) = frame.buffer().cells().slice(start..start + width) else {
+            continue;
+        };
+        if base.is_some_and(|base| base.buffer().cells().slice(start..start + width) == Some(cells))
+        {
             continue;
         }
         let mut spans = Vec::new();
         let mut x = 0;
         while x < cells.len() {
             let unchanged = |index: usize| {
-                base.is_some_and(|base| base.buffer().cells()[start + index] == cells[index])
+                base.is_some_and(|base| {
+                    base.buffer().cells().get(start + index) == cells.get(index)
+                })
             };
             if unchanged(x) {
                 let mut end = x + 1;
@@ -411,7 +406,7 @@ fn encode(
                 x = end;
                 continue;
             }
-            let cell = &cells[x];
+            let cell = cells.at(x);
             let key = pack(&cell.style)?;
             let style = *styles.entry(key).or_insert_with(|| {
                 let index = message.styles.len() as u32;
@@ -419,7 +414,7 @@ fn encode(
                 index
             });
             let mut end = x + 1;
-            while end < cells.len() && !unchanged(end) && cells[end] == *cell {
+            while end < cells.len() && !unchanged(end) && cells.at(end) == cell {
                 end += 1;
             }
             let mut glyph_index = |symbol: &str| {
@@ -432,7 +427,7 @@ fn encode(
             if end - x >= 3 {
                 spans.push(Span::Fill {
                     style,
-                    glyph: glyph_index(&cell.symbol),
+                    glyph: glyph_index(cell.symbol.as_str()),
                     width: cell.width(),
                     continuation: cell.is_wide_continuation(),
                     count: (end - x) as u16,
@@ -441,30 +436,32 @@ fn encode(
                 end = x + 1;
                 while end < cells.len()
                     && !unchanged(end)
-                    && cells[end].style == cell.style
-                    && ascii(&cells[end])
+                    && cells.at(end).style == cell.style
+                    && ascii(cells.at(end))
                 {
                     end += 1;
                 }
                 spans.push(Span::Ascii {
                     style,
-                    bytes: cells[x..end]
-                        .iter()
-                        .map(|cell| cell.symbol.as_bytes()[0])
+                    bytes: (x..end)
+                        .map(|index| cells.at(index).symbol.as_bytes()[0])
                         .collect(),
                 });
             } else {
                 end = x + 1;
-                while end < cells.len() && cells[end].style == cell.style && !ascii(&cells[end]) {
+                while end < cells.len()
+                    && cells.at(end).style == cell.style
+                    && !ascii(cells.at(end))
+                {
                     end += 1;
                 }
                 spans.push(Span::Glyphs {
                     style,
-                    cells: cells[x..end]
-                        .iter()
+                    cells: (x..end)
+                        .map(|index| cells.at(index))
                         .map(|cell| {
                             (
-                                glyph_index(&cell.symbol),
+                                glyph_index(cell.symbol.as_str()),
                                 cell.width(),
                                 cell.is_wide_continuation(),
                             )
@@ -488,7 +485,7 @@ fn existing_bytes(payload: &ImagePayload) -> &[u8] {
         ImagePayload::Png { bytes, .. } | ImagePayload::Pixels { bytes, .. } => bytes,
     }
 }
-fn ascii(cell: &Cell) -> bool {
+fn ascii(cell: CellRef<'_>) -> bool {
     cell.width() == 1
         && !cell.is_wide_continuation()
         && cell.symbol.len() == 1
@@ -587,15 +584,12 @@ pub fn decode_binary_with_resources(
                     .styles
                     .get(style as usize)
                     .ok_or(DecodeError::Invalid("style index"))?;
-                let cell: Cell = unpack(&pack(&CellShape {
-                    symbol,
-                    style,
-                    width,
-                    wide_continuation: continuation,
-                })?)?;
-                *buffer
-                    .get_mut(Point::new(area.x + x, area.y + row.index))
-                    .ok_or(DecodeError::Invalid("cell"))? = cell;
+                let point = Point::new(area.x + x, area.y + row.index);
+                if buffer.get(point).is_none() {
+                    return Err(DecodeError::Invalid("cell"));
+                }
+                // The exact topology the wire states; the frame is validated as a whole after.
+                buffer.set_cell_verbatim(point, symbol, style, width, continuation);
                 x += 1;
                 Ok(())
             };

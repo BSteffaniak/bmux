@@ -1,136 +1,24 @@
 //! Render buffer primitives.
 //!
+//! A buffer stores compact `Copy` cells ([`Cell`], 16 bytes) and the tables their long
+//! graphemes and rich styles live in ([`cell`] explains the encoding). Read cells through
+//! [`CellRef`] ([`Buffer::get`], [`Buffer::cells`]), which resolves them; write them through the
+//! buffer's setters, which keep every wide grapheme whole.
+//!
 //! Optional serde decoding is for output transport only. Decoders must bound
 //! allocations and validate grid length, geometry, symbols, widths, and complete
 //! wide-cell topology (including continuation styles) before consuming a buffer.
-//! Private width/continuation fields are untrusted after decoding. A decoded
+//! Width/continuation flags are untrusted after decoding. A decoded
 //! buffer cannot be installed into authoritative `PresentationState`.
+
+mod cell;
+
+pub use cell::{Cell, CellIter, CellRef, CellSymbol, Cells};
+pub(crate) use cell::{SharedTables, Tables, same_cell};
 
 use crate::geometry::{Point, Rect, Size};
 use crate::style::Style;
-use crate::symbol::Symbol;
 use crate::text::Line;
-
-/// One render-buffer cell.
-///
-/// Its symbol is stored inline unless it is unusually long, so comparing, copying and
-/// repainting cells allocates nothing and follows no pointers.
-#[derive(Debug, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Cell {
-    /// Cell symbol.
-    pub symbol: Symbol,
-    /// Cell style.
-    pub style: Style,
-    width: u8,
-    wide_continuation: bool,
-}
-
-// Frame diffs compare every cell: check the cheap fields first, and compare
-// single-byte symbols without a `memcmp` call.
-impl PartialEq for Cell {
-    fn eq(&self, other: &Self) -> bool {
-        self.style == other.style
-            && self.width == other.width
-            && self.wide_continuation == other.wide_continuation
-            && self.symbol == other.symbol
-    }
-}
-
-impl Clone for Cell {
-    fn clone(&self) -> Self {
-        Self {
-            symbol: self.symbol.clone(),
-            style: self.style,
-            width: self.width,
-            wide_continuation: self.wide_continuation,
-        }
-    }
-
-    fn clone_from(&mut self, source: &Self) {
-        self.symbol.clone_from(&source.symbol);
-        self.style = source.style;
-        self.width = source.width;
-        self.wide_continuation = source.wide_continuation;
-    }
-}
-
-impl Default for Cell {
-    fn default() -> Self {
-        Self {
-            symbol: Symbol::SPACE,
-            style: Style::new(),
-            width: 1,
-            wide_continuation: false,
-        }
-    }
-}
-
-impl Cell {
-    /// Create a cell from a single-cell symbol and style.
-    ///
-    /// Control-containing symbols become a visible replacement character. Parse ANSI
-    /// into styled text before constructing cells when terminal styling is intended.
-    #[must_use]
-    pub fn new(symbol: impl AsRef<str>, style: Style) -> Self {
-        let symbol = safe_symbol(symbol.as_ref());
-        Self {
-            width: u8::try_from(grapheme_width(symbol).max(1)).unwrap_or(2),
-            symbol: Symbol::new(symbol),
-            style,
-            wide_continuation: false,
-        }
-    }
-
-    /// Set this cell's symbol and style as a standalone logical cell.
-    pub fn set(&mut self, symbol: impl AsRef<str>, style: Style) {
-        let symbol = safe_symbol(symbol.as_ref());
-        self.assign(
-            symbol,
-            u8::try_from(grapheme_width(symbol).max(1)).unwrap_or(2),
-            style,
-        );
-    }
-
-    /// Install an already sanitized symbol of known width.
-    fn assign(&mut self, symbol: &str, width: u8, style: Style) {
-        if !self.symbol.is(symbol) {
-            self.symbol.set(symbol);
-        }
-        self.style = style;
-        self.width = width;
-        self.wide_continuation = false;
-    }
-
-    fn reset(&mut self) {
-        self.assign(" ", 1, Style::new());
-    }
-
-    /// Return this logical cell's terminal width.
-    #[must_use]
-    pub const fn width(&self) -> u8 {
-        self.width
-    }
-
-    /// Return whether this physical cell continues the wide leader to its left.
-    #[must_use]
-    pub const fn is_wide_continuation(&self) -> bool {
-        self.wide_continuation
-    }
-
-    /// Return whether this cell leads a width-two grapheme.
-    #[must_use]
-    pub const fn is_wide_leader(&self) -> bool {
-        self.width == 2 && !self.wide_continuation
-    }
-
-    fn set_continuation(&mut self, style: Style) {
-        self.symbol = Symbol::EMPTY;
-        self.style = style;
-        self.width = 0;
-        self.wide_continuation = true;
-    }
-}
 
 /// The columns of one row a write changed, as runs, left to right.
 #[derive(Debug, Default)]
@@ -160,20 +48,30 @@ impl ChangedColumns {
 }
 
 /// A two-dimensional terminal render buffer.
-#[derive(Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Buffer {
     area: Rect,
     cells: Vec<Cell>,
+    /// What cells name by index. Shared with clones until one adds to it; compacted as it grows
+    /// (see [`SharedTables::compact`]), emptied by [`Self::reset`].
+    tables: SharedTables,
     /// While logging, the cells written outside the cells a write asked for: both halves of
     /// a wide grapheme it cut, and a wide grapheme's continuation.
-    #[cfg_attr(feature = "serde", serde(skip))]
     spill: Option<Vec<Point>>,
+}
+
+impl std::fmt::Debug for Buffer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Buffer")
+            .field("area", &self.area)
+            .field("cells", &self.cells())
+            .finish_non_exhaustive()
+    }
 }
 
 impl PartialEq for Buffer {
     fn eq(&self, other: &Self) -> bool {
-        self.area == other.area && self.cells == other.cells
+        self.area == other.area && self.cells() == other.cells()
     }
 }
 
@@ -184,6 +82,7 @@ impl Clone for Buffer {
         Self {
             area: self.area,
             cells: self.cells.clone(),
+            tables: self.tables.clone(),
             spill: None,
         }
     }
@@ -192,6 +91,7 @@ impl Clone for Buffer {
     fn clone_from(&mut self, source: &Self) {
         self.area = source.area;
         self.cells.clone_from(&source.cells);
+        self.tables.clone_from(&source.tables);
     }
 }
 
@@ -202,7 +102,8 @@ impl Buffer {
         let len = usize::from(area.width) * usize::from(area.height);
         Self {
             area,
-            cells: vec![Cell::default(); len],
+            cells: vec![Cell::BLANK; len],
+            tables: SharedTables::default(),
             spill: None,
         }
     }
@@ -239,11 +140,9 @@ impl Buffer {
     pub fn reset(&mut self, area: Rect) {
         let len = usize::from(area.width) * usize::from(area.height);
         self.area = area;
-        self.cells.truncate(len);
-        for cell in &mut self.cells {
-            cell.reset();
-        }
-        self.cells.resize_with(len, Cell::default);
+        self.cells.clear();
+        self.cells.resize(len, Cell::BLANK);
+        self.tables.clear();
     }
 
     /// Return the buffer area.
@@ -260,20 +159,86 @@ impl Buffer {
 
     /// Return all cells in row-major order.
     #[must_use]
-    pub fn cells(&self) -> &[Cell] {
+    pub fn cells(&self) -> Cells<'_> {
+        Cells::new(&self.cells, self.tables.get())
+    }
+
+    /// Return the cell at an absolute terminal point.
+    #[must_use]
+    pub fn get(&self, point: Point) -> Option<CellRef<'_>> {
+        self.index(point)
+            .and_then(|index| self.cells.get(index))
+            .map(|cell| CellRef::new(cell, self.tables.get()))
+    }
+
+    /// The bytes of every cell's symbol, summed (saturating).
+    #[must_use]
+    pub fn symbol_bytes(&self) -> usize {
+        let tables = self.tables.get();
+        self.cells.iter().fold(0_usize, |total, cell| {
+            total.saturating_add(cell.inline_len().unwrap_or_else(|| tables.text(cell).len()))
+        })
+    }
+
+    /// The links cells name, once per cell naming one.
+    pub(crate) fn links(&self) -> impl Iterator<Item = crate::link::LinkKey> + '_ {
+        let tables = self.tables.get();
+        self.cells
+            .iter()
+            .filter(|cell| cell.style_id().is_some())
+            .filter_map(|cell| tables.style(*cell).link)
+    }
+
+    /// Whether the cell at `point` shows the same in this buffer and in `other`.
+    pub(crate) fn same_cell_at(&self, other: &Self, point: Point) -> bool {
+        match (self.raw(point), other.raw(point)) {
+            (Some(this), Some(that)) => {
+                same_cell(this, self.tables.get(), that, other.tables.get())
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// The first and last offsets in `range` (cell indexes, valid in both buffers) whose cells
+    /// differ between this buffer and `other`, if any do.
+    pub(crate) fn changed_run(
+        &self,
+        other: &Self,
+        range: std::ops::Range<usize>,
+    ) -> Option<(usize, usize)> {
+        let old = self.cells.get(range.clone())?;
+        let new = other.cells.get(range)?;
+        let (old_tables, new_tables) = (self.tables.get(), other.tables.get());
+        let same = |(a, b): (&Cell, &Cell)| same_cell(*a, old_tables, *b, new_tables);
+        let first = old.iter().zip(new).position(|pair| !same(pair))?;
+        let last = old.iter().zip(new).rposition(|pair| !same(pair))?;
+        Some((first, last))
+    }
+
+    /// The compact cells, in row-major order (crate-internal fast paths).
+    pub(crate) fn raw_cells(&self) -> &[Cell] {
         &self.cells
     }
 
-    /// Return an immutable cell at an absolute terminal point.
-    #[must_use]
-    pub fn get(&self, point: Point) -> Option<&Cell> {
-        self.index(point).and_then(|index| self.cells.get(index))
+    /// The tables this buffer's cells name.
+    pub(crate) fn tables(&self) -> &Tables {
+        self.tables.get()
     }
 
-    /// Return a mutable cell at an absolute terminal point.
-    pub fn get_mut(&mut self, point: Point) -> Option<&mut Cell> {
-        self.index(point)
-            .and_then(|index| self.cells.get_mut(index))
+    /// The style word `style` has in this buffer, if it can be told without adding to its
+    /// tables (it cannot be the style of any cell otherwise).
+    pub(crate) fn known_style_bits(&self, style: &Style) -> Option<u64> {
+        self.tables.known_style_bits(style)
+    }
+
+    /// Compact the tables when they have grown well past what the cells name. Called at the
+    /// start of each write that may add to them, never between packing a value and storing it.
+    #[inline]
+    fn compact_if_bloated(&mut self) {
+        if self.tables.bloated() {
+            self.tables.compact(&mut self.cells);
+        }
     }
 
     /// Expand rectangles to include every old/new wide span they touch.
@@ -292,7 +257,7 @@ impl Buffer {
                         let left = expanded.x;
                         if [self, other].iter().any(|buffer| {
                             buffer
-                                .get(Point::new(left, y))
+                                .raw(Point::new(left, y))
                                 .is_some_and(Cell::is_wide_continuation)
                         }) {
                             let right = expanded.right();
@@ -302,7 +267,7 @@ impl Buffer {
                         let right = expanded.right().saturating_sub(1);
                         if [self, other].iter().any(|buffer| {
                             buffer
-                                .get(Point::new(right, y))
+                                .raw(Point::new(right, y))
                                 .is_some_and(Cell::is_wide_leader)
                         }) {
                             expanded.width = expanded
@@ -325,20 +290,20 @@ impl Buffer {
         for y in self.area.y..self.area.bottom() {
             for x in self.area.x..self.area.right() {
                 let point = Point::new(x, y);
-                let Some(cell) = self.get(point) else {
+                let Some(cell) = self.raw(point) else {
                     continue;
                 };
                 if cell.is_wide_leader() {
                     debug_assert!(x.saturating_add(1) < self.area.right());
                     debug_assert!(
-                        self.get(Point::new(x.saturating_add(1), y))
+                        self.raw(Point::new(x.saturating_add(1), y))
                             .is_some_and(Cell::is_wide_continuation)
                     );
                 }
                 if cell.is_wide_continuation() {
                     debug_assert!(x > self.area.x);
                     debug_assert!(
-                        self.get(Point::new(x - 1, y))
+                        self.raw(Point::new(x - 1, y))
                             .is_some_and(Cell::is_wide_leader)
                     );
                 }
@@ -351,47 +316,44 @@ impl Buffer {
         if self.area != retained.area {
             return;
         }
+        self.compact_if_bloated();
         for y in self.area.y..self.area.bottom() {
-            for x in self.area.x..self.area.right() {
-                let point = Point::new(x, y);
-                if regions.iter().any(|region| region.contains(point)) {
-                    continue;
-                }
-                if let (Some(source), Some(destination)) =
-                    (retained.get(point), self.get_mut(point))
-                {
-                    destination.clone_from(source);
-                }
-            }
+            self.restore_span_outside_unchecked(
+                retained,
+                y,
+                self.area.x..self.area.right(),
+                regions,
+            );
         }
     }
 
     /// Copy the cells of `regions` from `source`, which must have this buffer's area.
     pub(crate) fn copy_regions_from(&mut self, source: &Self, regions: &[Rect]) {
         debug_assert_eq!(self.area, source.area);
+        self.compact_if_bloated();
         for region in regions {
             let region = region.intersection(self.area);
             for y in region.y..region.bottom() {
-                self.copy_span_from(source, y, region.x..region.right());
+                self.copy_span_from_unchecked(source, y, region.x..region.right());
             }
         }
     }
 
     /// Copy row `y`, columns `columns`, from `source`, which must have this buffer's area.
     pub(crate) fn copy_span_from(&mut self, source: &Self, y: u16, columns: std::ops::Range<u16>) {
+        self.compact_if_bloated();
+        self.copy_span_from_unchecked(source, y, columns);
+    }
+
+    fn copy_span_from_unchecked(&mut self, source: &Self, y: u16, columns: std::ops::Range<u16>) {
         let (Some(start), Some(_)) = (
             self.index(Point::new(columns.start, y)),
             self.index(Point::new(columns.end.saturating_sub(1), y)),
         ) else {
             return;
         };
-        let end = start + usize::from(columns.end - columns.start);
-        for (destination, source) in self.cells[start..end]
-            .iter_mut()
-            .zip(&source.cells[start..end])
-        {
-            destination.clone_from(source);
-        }
+        let len = usize::from(columns.end - columns.start);
+        self.copy_run(source, start, start, len);
     }
 
     /// Copy row `from` of `source` into row `to` of this buffer, columns `columns`; `source`
@@ -415,11 +377,54 @@ impl Buffer {
                 .min(self.area.right())
                 .saturating_sub(columns.start),
         );
-        for (destination, source) in self.cells[start..start + len]
-            .iter_mut()
-            .zip(&source.cells[source_start..source_start + len])
-        {
-            destination.clone_from(source);
+        self.compact_if_bloated();
+        self.copy_run(source, start, source_start, len);
+    }
+
+    /// Copy the cells of `from` (a rectangle of `source`) to this buffer with its top left at
+    /// `to`, exactly as they are (wide graphemes the edges cut are not repaired), clipped to
+    /// both buffers.
+    pub fn copy_cells_from(&mut self, source: &Self, from: Rect, to: Point) {
+        let clipped = from.intersection(source.area);
+        if clipped.is_empty() {
+            return;
+        }
+        self.compact_if_bloated();
+        let to = Point::new(
+            to.x.saturating_add(clipped.x - from.x),
+            to.y.saturating_add(clipped.y - from.y),
+        );
+        let target = Rect::new(to.x, to.y, clipped.width, clipped.height).intersection(self.area);
+        for y in target.y..target.bottom() {
+            let first = Point::new(clipped.x + (target.x - to.x), clipped.y + (y - to.y));
+            let (Some(start), Some(source_start)) =
+                (self.index(Point::new(target.x, y)), source.index(first))
+            else {
+                continue;
+            };
+            self.copy_run(source, start, source_start, usize::from(target.width));
+        }
+    }
+
+    /// Copy `len` cells of `source` from index `source_start` to this buffer at `start`: a
+    /// memory copy, then (only when both buffers have their own tables) the cells naming
+    /// `source`'s tables named in this buffer's.
+    fn copy_run(&mut self, source: &Self, start: usize, source_start: usize, len: usize) {
+        let from = &source.cells[source_start..source_start + len];
+        self.cells[start..start + len].copy_from_slice(from);
+        if source.tables.is_empty() || self.tables.same(&source.tables) {
+            return;
+        }
+        if self.tables.is_empty() {
+            // No cell here names an entry: share the source's tables, and the copy is done.
+            self.tables.clone_from(&source.tables);
+            return;
+        }
+        let source_tables = source.tables.get();
+        for (index, cell) in from.iter().enumerate() {
+            if cell.uses_tables() {
+                self.cells[start + index] = self.tables.import(*cell, source_tables);
+            }
         }
     }
 
@@ -434,14 +439,23 @@ impl Buffer {
                 .min(self.area.right())
                 .saturating_sub(columns.start),
         );
-        self.cells[start..start + len]
-            .iter_mut()
-            .for_each(Cell::reset);
+        self.cells[start..start + len].fill(Cell::BLANK);
     }
 
     /// Restore from `retained` the cells of row `y`, columns `columns`, that lie outside every
     /// one of `regions`.
     pub(crate) fn restore_span_outside(
+        &mut self,
+        retained: &Self,
+        y: u16,
+        columns: std::ops::Range<u16>,
+        regions: &[Rect],
+    ) {
+        self.compact_if_bloated();
+        self.restore_span_outside_unchecked(retained, y, columns, regions);
+    }
+
+    fn restore_span_outside_unchecked(
         &mut self,
         retained: &Self,
         y: u16,
@@ -469,7 +483,7 @@ impl Buffer {
                 .min()
                 .unwrap_or(columns.end)
                 .min(columns.end);
-            self.copy_span_from(retained, y, x..stop);
+            self.copy_span_from_unchecked(retained, y, x..stop);
             x = stop;
         }
     }
@@ -481,6 +495,57 @@ impl Buffer {
     pub fn set_cell(&mut self, point: Point, symbol: impl AsRef<str>, style: Style) {
         let symbol = safe_symbol(symbol.as_ref());
         self.put_symbol(point, symbol, grapheme_width(symbol), style);
+    }
+
+    /// Install one physical cell exactly as given: `symbol` is not sanitized, its width is not
+    /// measured, and neighbouring wide graphemes are not repaired. For decoders that validate
+    /// the topology they install themselves; everything else uses [`Self::set_cell`].
+    /// Widths above 3 are stored as 3.
+    pub fn set_cell_verbatim(
+        &mut self,
+        point: Point,
+        symbol: &str,
+        style: Style,
+        width: u8,
+        wide_continuation: bool,
+    ) {
+        let Some(index) = self.index(point) else {
+            return;
+        };
+        self.compact_if_bloated();
+        let style = self.tables.style_bits(style);
+        self.cells[index] = self.tables.cell(symbol, width, wide_continuation, style);
+    }
+
+    /// Layer every cell of `area` (clipped to this buffer) with `restyle` applied to its style,
+    /// keeping its symbol and width: highlights and tints over cells already painted.
+    pub fn restyle(&mut self, area: Rect, mut restyle: impl FnMut(Style) -> Style) {
+        let clip = self.area.intersection(area);
+        if clip.is_empty() {
+            return;
+        }
+        self.compact_if_bloated();
+        // Neighbouring cells mostly share a style: restyle each distinct run once.
+        let mut last: Option<(u64, u64)> = None;
+        for y in clip.y..clip.bottom() {
+            let Some(start) = self.index(Point::new(clip.x, y)) else {
+                continue;
+            };
+            for index in start..start + usize::from(clip.width) {
+                let cell = self.cells[index];
+                let bits = match last {
+                    Some((from, to)) if from == cell.style_bits() => to,
+                    _ => {
+                        let to = self
+                            .tables
+                            .style_bits(restyle(self.tables.get().style(cell)));
+                        last = Some((cell.style_bits(), to));
+                        to
+                    }
+                };
+                self.cells[index] = cell.with_style_bits(bits);
+            }
+        }
     }
 
     /// Set the narrow cells of row `y`, columns `x..end`, to already sanitized narrow symbols,
@@ -500,22 +565,26 @@ impl Buffer {
         let Some(start) = self.index(Point::new(x, y)) else {
             return 0;
         };
+        self.compact_if_bloated();
         let row_end = start + usize::from(end.min(self.area.right()).saturating_sub(x));
         let mut set = 0;
-        for cell in &mut self.cells[start..row_end] {
+        for index in start..row_end {
             let Some(&(symbol, width, style)) = cells.peek() else {
                 break;
             };
-            if width != 1 || cell.width != 1 || cell.wide_continuation {
+            let cell = self.cells[index];
+            if width != 1 || !cell.is_narrow() {
                 break;
             }
+            let bits = self.tables.style_bits(style);
+            let new = self.tables.cell(symbol, 1, false, bits);
             if let Some(changed) = changed.as_deref_mut()
-                && (cell.style != style || !cell.symbol.is(symbol))
+                && cell != new
             {
                 let column = x + set;
                 changed.note(column, column + 1);
             }
-            cell.assign(symbol, 1, style);
+            self.cells[index] = new;
             cells.next();
             set += 1;
         }
@@ -538,23 +607,25 @@ impl Buffer {
         let Some(start) = self.index(Point::new(x, y)) else {
             return 0;
         };
+        self.compact_if_bloated();
+        let bits = self.tables.style_bits(style);
         let columns = usize::from(end.min(self.area.right()).saturating_sub(x)).min(bytes.len());
         // Changed columns are noted per contiguous span, as noting each would merge them.
         let mut span: Option<u16> = None;
         let mut set = 0_u16;
         for (cell, &byte) in self.cells[start..start + columns].iter_mut().zip(bytes) {
-            if cell.width != 1 || cell.wide_continuation {
+            if !cell.is_narrow() {
                 break;
             }
             let column = x + set;
-            if cell.style == style && cell.symbol.is_byte(byte) {
+            let new = Cell::ascii(byte, bits);
+            if *cell == new {
                 if let (Some(first), Some(changed)) = (span.take(), changed.as_deref_mut()) {
                     changed.note(first, column);
                 }
             } else {
                 span.get_or_insert(column);
-                cell.symbol.set_ascii(byte);
-                cell.style = style;
+                *cell = new;
             }
             set += 1;
         }
@@ -575,28 +646,31 @@ impl Buffer {
         style: Style,
         mut changed: Option<&mut ChangedColumns>,
     ) -> u16 {
+        self.compact_if_bloated();
         let end = end.min(self.area.right());
+        let bits = self.tables.style_bits(style);
+        let blank = Cell::ascii(b' ', bits);
         let mut column = x;
         while column < end {
             let point = Point::new(column, y);
             let Some(index) = self.index(point) else {
                 break;
             };
-            let cell = &mut self.cells[index];
-            if cell.width == 1 && !cell.wide_continuation {
+            let cell = self.cells[index];
+            if cell.is_narrow() {
                 if let Some(changed) = changed.as_deref_mut()
-                    && (cell.style != style || !cell.symbol.is(" "))
+                    && cell != blank
                 {
                     changed.note(column, column + 1);
                 }
-                cell.assign(" ", 1, style);
+                self.cells[index] = blank;
             } else {
                 if let Some(changed) = changed.as_deref_mut()
                     && !self.holds_symbol(point, " ", 1, style)
                 {
                     changed.note(column, column + 1);
                 }
-                self.put_symbol(point, " ", 1, style);
+                self.put_packed(point, " ", 1, bits);
             }
             column += 1;
         }
@@ -612,23 +686,25 @@ impl Buffer {
         width: u16,
         style: Style,
     ) -> bool {
-        let Some(cell) = self.get(point) else {
+        let Some(cell) = self.raw(point) else {
             return true;
         };
         let wide = width == 2 && point.x.saturating_add(1) < self.area.right();
-        if cell.wide_continuation
-            || cell.style != style
-            || u16::from(cell.width) != if wide { 2 } else { 1 }
-            || !cell
-                .symbol
-                .is(if width == 2 && !wide { " " } else { symbol })
+        // A style the tables do not know is no cell's style.
+        let Some(bits) = self.known_style_bits(&style) else {
+            return false;
+        };
+        if cell.is_wide_continuation()
+            || cell.style_bits() != bits
+            || u16::from(cell.width()) != if wide { 2 } else { 1 }
+            || self.tables.get().text(&cell) != if width == 2 && !wide { " " } else { symbol }
         {
             return false;
         }
         !wide
             || self
-                .get(Point::new(point.x + 1, point.y))
-                .is_some_and(|next| next.wide_continuation && next.style == style)
+                .raw(Point::new(point.x + 1, point.y))
+                .is_some_and(|next| next.is_wide_continuation() && next.style_bits() == bits)
     }
 
     /// Set a cell to an already sanitized symbol of known grapheme width.
@@ -636,28 +712,44 @@ impl Buffer {
         let Some(index) = self.index(point) else {
             return;
         };
+        self.compact_if_bloated();
+        let style = self.tables.style_bits(style);
+        self.put_packed_at(index, point, symbol, width, style);
+    }
+
+    /// [`Self::put_symbol`] with the style already packed (in this buffer's tables).
+    fn put_packed(&mut self, point: Point, symbol: &str, width: u16, style: u64) {
+        if let Some(index) = self.index(point) {
+            self.put_packed_at(index, point, symbol, width, style);
+        }
+    }
+
+    /// [`Self::put_packed`] at `point`, whose cell index is `index`.
+    #[inline]
+    fn put_packed_at(&mut self, index: usize, point: Point, symbol: &str, width: u16, style: u64) {
         // Common case: a narrow symbol over a narrow cell touches nothing else.
-        let cell = &mut self.cells[index];
-        if width < 2 && cell.width == 1 && !cell.wide_continuation {
-            cell.assign(symbol, 1, style);
+        if width < 2 && self.cells[index].is_narrow() {
+            self.cells[index] = self.tables.cell(symbol, 1, false, style);
             return;
         }
         self.clear_span_at(point);
         if width == 2 && point.x.saturating_add(1) < self.area.right() {
             let next = Point::new(point.x.saturating_add(1), point.y);
             self.clear_span_at(next);
-            self.cells[index].assign(symbol, 2, style);
-            if let Some(cell) = self.get_mut(next) {
-                cell.set_continuation(style);
+            self.cells[index] = self.tables.cell(symbol, 2, false, style);
+            if let Some(next_index) = self.index(next) {
+                self.cells[next_index] = Cell::continuation(style);
                 self.spilled(next);
             }
         } else {
-            self.cells[index].assign(if width == 2 { " " } else { symbol }, 1, style);
+            self.cells[index] =
+                self.tables
+                    .cell(if width == 2 { " " } else { symbol }, 1, false, style);
         }
     }
 
     fn clear_span_at(&mut self, point: Point) {
-        let Some(cell) = self.get(point) else {
+        let Some(cell) = self.raw(point) else {
             return;
         };
         let (start, width) = if cell.is_wide_continuation() && point.x > self.area.x {
@@ -669,8 +761,8 @@ impl Buffer {
         };
         for offset in 0..width {
             let point = Point::new(start.x.saturating_add(offset), start.y);
-            if let Some(cell) = self.get_mut(point) {
-                cell.reset();
+            if let Some(index) = self.index(point) {
+                self.cells[index] = Cell::BLANK;
                 if width == 2 {
                     self.spilled(point);
                 }
@@ -684,8 +776,10 @@ impl Buffer {
         if clip.is_empty() {
             return;
         }
+        self.compact_if_bloated();
         let symbol = safe_symbol(symbol);
         let symbol_width = grapheme_width(symbol);
+        let style = self.tables.style_bits(style);
         if symbol_width == 1 {
             self.fill_narrow(clip, symbol, style);
             return;
@@ -695,14 +789,14 @@ impl Buffer {
             let mut x = clip.x;
             let clipped_columns = clip.x.saturating_sub(area.x) % width;
             if clipped_columns != 0 {
-                self.put_symbol(Point::new(x, y), " ", 1, style);
+                self.put_packed(Point::new(x, y), " ", 1, style);
                 x = x.saturating_add(width - clipped_columns);
             }
             while x < clip.right() {
                 if width > clip.right().saturating_sub(x) {
-                    self.put_symbol(Point::new(x, y), " ", 1, style);
+                    self.put_packed(Point::new(x, y), " ", 1, style);
                 } else {
-                    self.put_symbol(Point::new(x, y), symbol, symbol_width, style);
+                    self.put_packed(Point::new(x, y), symbol, symbol_width, style);
                 }
                 x = x.saturating_add(width);
             }
@@ -713,8 +807,9 @@ impl Buffer {
     /// symbol. Wide graphemes cut by the clip edges are cleared, as
     /// [`Self::put_symbol`] does cell by cell; every cell inside is replaced
     /// one row slice at a time.
-    fn fill_narrow(&mut self, clip: Rect, symbol: &str, style: Style) {
+    fn fill_narrow(&mut self, clip: Rect, symbol: &str, style: u64) {
         let right = clip.right() - 1;
+        let cell = self.tables.cell(symbol, 1, false, style);
         for y in clip.y..clip.bottom() {
             self.clear_span_at(Point::new(clip.x, y));
             self.clear_span_at(Point::new(right, y));
@@ -722,9 +817,7 @@ impl Buffer {
                 continue;
             };
             let end = start + usize::from(clip.width);
-            for cell in &mut self.cells[start..end] {
-                cell.assign(symbol, 1, style);
-            }
+            self.cells[start..end].fill(cell);
         }
     }
 
@@ -734,6 +827,7 @@ impl Buffer {
     /// explicit color (including [`Color::Default`](crate::style::Color))
     /// still replaces it. [`Self::set_cell`] replaces the whole style.
     pub fn overlay_cell(&mut self, point: Point, symbol: impl AsRef<str>, style: Style) {
+        self.compact_if_bloated();
         let symbol = safe_symbol(symbol.as_ref());
         self.put_cell(point, symbol, grapheme_width(symbol), style, true);
     }
@@ -762,6 +856,7 @@ impl Buffer {
         if clip.is_empty() {
             return;
         }
+        self.compact_if_bloated();
 
         let mut x = area.x;
         for span in &line.spans {
@@ -780,21 +875,7 @@ impl Buffer {
                 x = end;
                 continue;
             }
-            let mut graphemes = bmux_unicode_segmentation::graphemes(content);
-            let mut offset = 0;
-            loop {
-                let grapheme = if ascii {
-                    let Some(grapheme) = content.get(offset..offset + 1) else {
-                        break;
-                    };
-                    offset += 1;
-                    grapheme
-                } else {
-                    let Some(grapheme) = graphemes.next() else {
-                        break;
-                    };
-                    grapheme
-                };
+            for grapheme in bmux_unicode_segmentation::graphemes(content) {
                 let width = grapheme_width(grapheme);
                 if width == 0 {
                     continue;
@@ -822,7 +903,7 @@ impl Buffer {
     /// narrow cell per byte, to the cells inside `clip`. Exactly what
     /// [`Self::put_cell`] does byte by byte, without per-cell segmentation and
     /// bounds work: narrow cells are replaced in place, and cells of wide
-    /// graphemes go through [`Self::put_symbol`], which clears their spans.
+    /// graphemes go through [`Self::put_packed`], which clears their spans.
     fn write_ascii_run(
         &mut self,
         y: u16,
@@ -842,33 +923,45 @@ impl Buffer {
             return;
         };
         let skip = usize::from(first - x);
+        let bytes = content.as_bytes();
+        let plain = (!overlay).then(|| self.tables.style_bits(style));
+        // Overlaid cells mostly share their style with their neighbours: patch each run once.
+        let mut patched: Option<(u64, u64)> = None;
         for offset in 0..usize::from(last - first) {
-            let symbol = &content[skip + offset..=skip + offset];
-            let cell = &mut self.cells[start + offset];
-            let style = if overlay {
-                cell.style.patch(style)
-            } else {
-                style
+            let byte = bytes[skip + offset];
+            let cell = self.cells[start + offset];
+            let bits = match (plain, patched) {
+                (Some(bits), _) => bits,
+                (None, Some((under, bits))) if under == cell.style_bits() => bits,
+                (None, _) => {
+                    let bits = self
+                        .tables
+                        .style_bits(self.tables.get().style(cell).patch(style));
+                    patched = Some((cell.style_bits(), bits));
+                    bits
+                }
             };
-            if cell.width == 1 && !cell.wide_continuation {
-                cell.assign(symbol, 1, style);
+            if cell.is_narrow() {
+                self.cells[start + offset] = Cell::ascii(byte, bits);
             } else {
                 let column = first.saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
-                self.put_symbol(Point::new(column, y), symbol, 1, style);
+                let symbol = &content[skip + offset..=skip + offset];
+                self.put_packed(Point::new(column, y), symbol, 1, bits);
             }
         }
     }
 
     fn put_cell(&mut self, point: Point, symbol: &str, width: u16, style: Style, overlay: bool) {
         let style = if overlay {
-            let Some(existing) = self.get(point) else {
+            let Some(existing) = self.raw(point) else {
                 return;
             };
-            existing.style.patch(style)
+            self.tables.get().style(existing).patch(style)
         } else {
             style
         };
-        self.put_symbol(point, symbol, width, style);
+        let style = self.tables.style_bits(style);
+        self.put_packed(point, symbol, width, style);
     }
 
     /// Fill `area` with `style`, then write `line` with that style applied as
@@ -887,7 +980,7 @@ impl Buffer {
         let mut row = String::new();
         for x in self.area.x..self.area.right() {
             if let Some(cell) = self.get(Point::new(x, y)) {
-                row.push_str(&cell.symbol);
+                row.push_str(cell.symbol.as_str());
             }
         }
         Some(row)
@@ -910,31 +1003,36 @@ impl Buffer {
             .unwrap_or(usize::MAX)
             .min(height);
         let row = |offset: usize| (top + offset) * width + left;
-        // Swapping each target row with its source row, in order, carries every surviving row
-        // into place (the rows the shift exposes end up holding old rows, blanked below); row
-        // swaps move memory in bulk, where rotating the whole band swaps it in small blocks.
-        let mut swap = |target: usize, source: usize| {
-            let (low, high) = (target.min(source), target.max(source));
-            let (head, tail) = self.cells.split_at_mut(high);
-            head[low..low + columns].swap_with_slice(&mut tail[..columns]);
-        };
+        // Rows move as memory: a full-width band is one move, a narrower one a copy per row.
+        if columns == width {
+            let (start, end) = (row(0), row(height));
+            if shift > 0 {
+                self.cells.copy_within(start + moved * width..end, start);
+                self.cells[end - moved * width..end].fill(Cell::BLANK);
+            } else {
+                self.cells
+                    .copy_within(start..end - moved * width, start + moved * width);
+                self.cells[start..start + moved * width].fill(Cell::BLANK);
+            }
+            return;
+        }
         if shift > 0 {
             for offset in 0..height - moved {
-                swap(row(offset), row(offset + moved));
+                let source = row(offset + moved);
+                self.cells
+                    .copy_within(source..source + columns, row(offset));
             }
             for offset in height - moved..height {
-                self.cells[row(offset)..row(offset) + columns]
-                    .iter_mut()
-                    .for_each(Cell::reset);
+                self.cells[row(offset)..row(offset) + columns].fill(Cell::BLANK);
             }
         } else {
             for offset in (moved..height).rev() {
-                swap(row(offset), row(offset - moved));
+                let source = row(offset - moved);
+                self.cells
+                    .copy_within(source..source + columns, row(offset));
             }
             for offset in 0..moved {
-                self.cells[row(offset)..row(offset) + columns]
-                    .iter_mut()
-                    .for_each(Cell::reset);
+                self.cells[row(offset)..row(offset) + columns].fill(Cell::BLANK);
             }
         }
     }
@@ -948,13 +1046,13 @@ impl Buffer {
         }
         for y in band.y..band.bottom() {
             if self
-                .get(Point::new(band.x, y))
+                .raw(Point::new(band.x, y))
                 .is_some_and(Cell::is_wide_continuation)
             {
                 self.clear_span_at(Point::new(band.x, y));
             }
             let last = Point::new(band.right() - 1, y);
-            if self.get(last).is_some_and(Cell::is_wide_leader) {
+            if self.raw(last).is_some_and(Cell::is_wide_leader) {
                 self.clear_span_at(last);
             }
         }
@@ -969,8 +1067,8 @@ impl Buffer {
     /// any of its rows, so moving the band's cells keeps every grapheme whole.
     pub(crate) fn band_has_clean_margins(&self, band: Rect) -> bool {
         (band.y..band.bottom()).all(|y| {
-            let left = self.get(Point::new(band.x, y));
-            let right = self.get(Point::new(band.right().saturating_sub(1), y));
+            let left = self.raw(Point::new(band.x, y));
+            let right = self.raw(Point::new(band.right().saturating_sub(1), y));
             !left.is_some_and(Cell::is_wide_continuation)
                 && !right.is_some_and(Cell::is_wide_leader)
         })
@@ -981,7 +1079,6 @@ impl Buffer {
     /// counts plain differences. Both buffers must share one area.
     pub(crate) fn band_changes(&self, current: &Self, band: Rect, shift: i64) -> usize {
         let band = self.area.intersection(band);
-        let blank = Cell::default();
         let mut changed = 0;
         for y in band.y..band.bottom() {
             let source = u16::try_from(i64::from(y) + shift)
@@ -997,12 +1094,24 @@ impl Buffer {
             match source.and_then(|source| self.index(Point::new(band.x, source))) {
                 Some(old) => {
                     let old = &self.cells[old..old + new.len()];
-                    changed += new.iter().zip(old).filter(|(new, old)| new != old).count();
+                    let (new_tables, old_tables) = (current.tables.get(), self.tables.get());
+                    changed += new
+                        .iter()
+                        .zip(old)
+                        .filter(|(new, old)| !same_cell(**new, new_tables, **old, old_tables))
+                        .count();
                 }
-                None => changed += new.iter().filter(|cell| **cell != blank).count(),
+                None => changed += new.iter().filter(|cell| **cell != Cell::BLANK).count(),
             }
         }
         changed
+    }
+
+    /// The compact cell at `point`.
+    pub(crate) fn raw(&self, point: Point) -> Option<Cell> {
+        self.index(point)
+            .and_then(|index| self.cells.get(index))
+            .copied()
     }
 
     fn index(&self, point: Point) -> Option<usize> {
@@ -1012,6 +1121,95 @@ impl Buffer {
         let x = usize::from(point.x.saturating_sub(self.area.x));
         let y = usize::from(point.y.saturating_sub(self.area.y));
         Some(y * usize::from(self.area.width) + x)
+    }
+}
+
+#[cfg(feature = "serde")]
+mod transport {
+    //! The transport form of a buffer: its area and every cell's symbol, style, width and
+    //! continuation flag, as the cells were before they were compact.
+
+    use super::{Buffer, Cell, CellRef, SharedTables};
+    use crate::geometry::Rect;
+    use crate::style::Style;
+
+    #[derive(serde::Serialize)]
+    #[serde(rename = "Cell")]
+    struct CellOut<'a> {
+        symbol: &'a str,
+        style: Style,
+        width: u8,
+        wide_continuation: bool,
+    }
+
+    struct CellsOut<'a>(&'a Buffer);
+
+    impl serde::Serialize for CellsOut<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(self.0.cells().iter().map(|cell: CellRef<'_>| CellOut {
+                symbol: cell.symbol.as_str(),
+                style: cell.style,
+                width: cell.width(),
+                wide_continuation: cell.is_wide_continuation(),
+            }))
+        }
+    }
+
+    #[derive(serde::Serialize)]
+    #[serde(rename = "Buffer")]
+    struct BufferOut<'a> {
+        area: Rect,
+        cells: CellsOut<'a>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename = "Cell")]
+    struct CellIn {
+        symbol: String,
+        style: Style,
+        width: u8,
+        wide_continuation: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename = "Buffer")]
+    struct BufferIn {
+        area: Rect,
+        cells: Vec<CellIn>,
+    }
+
+    impl serde::Serialize for Buffer {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            BufferOut {
+                area: self.area,
+                cells: CellsOut(self),
+            }
+            .serialize(serializer)
+        }
+    }
+
+    impl<'de> serde::Deserialize<'de> for Buffer {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let decoded = BufferIn::deserialize(deserializer)?;
+            let mut tables = SharedTables::default();
+            let cells = decoded
+                .cells
+                .iter()
+                .map(|cell| {
+                    if cell.width > 3 {
+                        return Err(serde::de::Error::custom("cell width above 3"));
+                    }
+                    let style = tables.style_bits(cell.style);
+                    Ok(tables.cell(&cell.symbol, cell.width, cell.wide_continuation, style))
+                })
+                .collect::<Result<Vec<Cell>, D::Error>>()?;
+            Ok(Self {
+                area: decoded.area,
+                cells,
+                tables,
+                spill: None,
+            })
+        }
     }
 }
 
@@ -1043,9 +1241,10 @@ pub(crate) fn grapheme_width(grapheme: &str) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::Buffer;
+    use super::{Buffer, Cell};
     use crate::geometry::{Point, Rect};
-    use crate::style::{Color, Style};
+    use crate::link::LinkKey;
+    use crate::style::{Color, Modifier, Style};
     use crate::text::{Line, Span};
 
     #[test]
@@ -1097,11 +1296,6 @@ mod tests {
     #[test]
     fn cell_controls_are_replaced_before_width_accounting() {
         for text in ["\x1b", "\r\n", "\t", "\x07", "\u{9b}", "\x1b[2J"] {
-            let mut cell = super::Cell::new(text, Style::new());
-            assert_eq!(cell.symbol, "�");
-            assert_eq!(cell.width(), 1);
-            cell.set(text, Style::new());
-            assert_eq!(cell.symbol, "�");
             let mut buffer = Buffer::empty(Rect::new(0, 0, 8, 1));
             buffer.set_cell(Point::new(0, 0), text, Style::new());
             assert_eq!(buffer.row_symbols(0).unwrap(), "�       ");
@@ -1443,5 +1637,299 @@ mod tests {
                 .map(|cell| cell.symbol.as_str()),
             Some("")
         );
+    }
+
+    /// Graphemes too long to store inline, wide and narrow.
+    const FAMILY: &str = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+    const THUMB: &str = "\u{1f44d}\u{1f3fd}";
+    const STACKED: &str = "a\u{301}\u{302}\u{303}\u{304}";
+
+    fn linked(uri: &str) -> Style {
+        Style::new()
+            .fg(Color::Rgb(1, 2, 3))
+            .add_modifier(Modifier::UNDERLINE)
+            .link(LinkKey::of(uri, None))
+    }
+
+    fn rich() -> Style {
+        Style::new()
+            .bg(Color::Indexed(42))
+            .underline_color(Color::Green)
+    }
+
+    /// Row 0 of a 12x2 buffer: every kind of cell a table holds, written in `order`.
+    fn paint_rich(buffer: &mut Buffer, order: &[usize]) {
+        for &index in order {
+            match index {
+                0 => buffer.set_cell(Point::new(0, 0), FAMILY, linked("https://example.com/a")),
+                1 => buffer.set_cell(Point::new(2, 0), THUMB, rich()),
+                2 => buffer.set_cell(Point::new(4, 0), STACKED, linked("https://example.com/b")),
+                3 => buffer.write_line(
+                    Rect::new(5, 0, 7, 1),
+                    &Line::from_spans([Span::styled("ok\u{754c}", rich())]),
+                ),
+                _ => buffer.fill(Rect::new(0, 1, 12, 1), STACKED, Style::new().fg(Color::Red)),
+            }
+        }
+    }
+
+    #[test]
+    fn long_graphemes_and_rich_styles_read_back_as_written() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 12, 2));
+        paint_rich(&mut buffer, &[0, 1, 2, 3, 4]);
+        buffer.debug_assert_valid_wide_spans();
+        let cell = |x| buffer.get(Point::new(x, 0)).unwrap();
+        assert_eq!(cell(0).symbol.as_str(), FAMILY);
+        assert!(cell(0).is_wide_leader());
+        assert!(cell(1).is_wide_continuation());
+        assert_eq!(cell(1).style, linked("https://example.com/a"));
+        assert_eq!(cell(2).symbol.as_str(), THUMB);
+        assert_eq!(cell(2).style, rich());
+        assert_eq!(cell(4).symbol.as_str(), STACKED);
+        assert_eq!(cell(4).width(), 1);
+        assert_eq!(cell(7).symbol.as_str(), "\u{754c}");
+        assert_eq!(
+            buffer.row_symbols(1).unwrap(),
+            STACKED.repeat(12),
+            "a narrow long grapheme fills every cell"
+        );
+        assert!(buffer.tables().len() <= 6, "each value is held once");
+    }
+
+    #[test]
+    fn buffers_compare_by_content_whatever_order_their_tables_were_built_in() {
+        let mut forward = Buffer::empty(Rect::new(0, 0, 12, 2));
+        let mut backward = Buffer::empty(Rect::new(0, 0, 12, 2));
+        // Unused entries first, so the indexes differ.
+        backward.set_cell(
+            Point::new(0, 0),
+            "an entry no cell keeps",
+            rich().fg(Color::Blue),
+        );
+        paint_rich(&mut forward, &[0, 1, 2, 3, 4]);
+        paint_rich(&mut backward, &[4, 3, 2, 1, 0]);
+        assert_ne!(forward.raw_cells(), backward.raw_cells());
+        assert_eq!(forward, backward);
+        backward.set_cell(Point::new(4, 0), STACKED, rich());
+        assert_ne!(forward, backward);
+    }
+
+    #[test]
+    fn reset_reuses_cell_storage_and_empties_the_tables() {
+        let area = Rect::new(0, 0, 12, 2);
+        let mut buffer = Buffer::empty(area);
+        paint_rich(&mut buffer, &[0, 1, 2, 3, 4]);
+        let storage = buffer.raw_cells().as_ptr();
+        buffer.reset(area);
+        assert_eq!(buffer.raw_cells().as_ptr(), storage);
+        assert!(buffer.tables().is_empty());
+        assert_eq!(buffer, Buffer::empty(area));
+        paint_rich(&mut buffer, &[0, 1, 2, 3, 4]);
+        let mut fresh = Buffer::empty(area);
+        paint_rich(&mut fresh, &[0, 1, 2, 3, 4]);
+        assert_eq!(buffer, fresh);
+        // A shared clone keeps its tables; the reset buffer drops its handle.
+        let clone = buffer.clone();
+        buffer.reset(area);
+        assert_eq!(clone, fresh);
+        assert!(buffer.tables().is_empty());
+    }
+
+    #[test]
+    fn tables_stay_bounded_when_a_buffer_is_painted_over_in_place() {
+        let area = Rect::new(0, 0, 8, 2);
+        let mut buffer = Buffer::empty(area);
+        for frame in 0..5_000_u32 {
+            let x = u16::try_from(frame % 8).unwrap();
+            let blue = u8::try_from(frame % 251).unwrap();
+            buffer.set_cell(
+                Point::new(x, 0),
+                marked(frame),
+                Style::new().underline_color(Color::Rgb(0, 0, blue)),
+            );
+            buffer.set_cell(Point::new(x, 1), marked(frame + 100_000), Style::new());
+            assert!(
+                buffer.tables().len() <= 256 + 3,
+                "frame {frame}: {}",
+                buffer.tables().len()
+            );
+        }
+        // What is left reads back as written.
+        let last = 4_999_u32;
+        assert_eq!(
+            buffer
+                .get(Point::new(u16::try_from(last % 8).unwrap(), 1))
+                .unwrap()
+                .symbol,
+            marked(last + 100_000)
+        );
+    }
+
+    /// A one-cell grapheme too long to store inline, distinct for each `n`: a base letter and
+    /// five combining marks spelling `n`.
+    fn marked(n: u32) -> String {
+        std::iter::once('e')
+            .chain((0..5).map(|digit| char::from_u32(0x300 + ((n >> (4 * digit)) & 0xf)).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn wide_long_graphemes_stay_whole_at_the_edges() {
+        let area = Rect::new(3, 0, 4, 1);
+        for x in 3..7 {
+            let mut buffer = Buffer::empty(area);
+            buffer.fill(area, STACKED, rich());
+            buffer.set_cell(Point::new(x, 0), FAMILY, linked("https://example.com"));
+            buffer.debug_assert_valid_wide_spans();
+            let cell = buffer.get(Point::new(x, 0)).unwrap();
+            if x + 1 < 7 {
+                assert_eq!(cell.symbol, FAMILY);
+                assert!(
+                    buffer
+                        .get(Point::new(x + 1, 0))
+                        .unwrap()
+                        .is_wide_continuation()
+                );
+                // Overwriting the continuation clears the leader.
+                buffer.set_cell(Point::new(x + 1, 0), "z", Style::new());
+                assert_eq!(buffer.get(Point::new(x, 0)).unwrap().symbol, " ");
+            } else {
+                assert_eq!(cell.symbol, " ", "no room for the continuation");
+                assert_eq!(cell.style, linked("https://example.com"));
+            }
+            buffer.debug_assert_valid_wide_spans();
+        }
+    }
+
+    #[test]
+    fn copies_between_buffers_keep_what_cells_show() {
+        let area = Rect::new(0, 0, 12, 2);
+        let mut source = Buffer::empty(area);
+        paint_rich(&mut source, &[0, 1, 2, 3, 4]);
+        // A target with tables of its own, built in another order.
+        let fresh_target = || {
+            let mut target = Buffer::empty(area);
+            target.set_cell(
+                Point::new(11, 1),
+                "a long grapheme of its own",
+                rich().fg(Color::Cyan),
+            );
+            target.set_cell(
+                Point::new(10, 1),
+                STACKED,
+                Style::new().underline_color(Color::Red),
+            );
+            target
+        };
+        let expected = |target: &Buffer, copied: Rect| {
+            for y in 0..2 {
+                for x in 0..12 {
+                    let point = Point::new(x, y);
+                    let shown = target.get(point).unwrap();
+                    if copied.contains(point) {
+                        assert_eq!(shown, source.get(point).unwrap(), "{point:?}");
+                    } else {
+                        assert_eq!(shown, fresh_target().get(point).unwrap(), "{point:?}");
+                    }
+                }
+            }
+        };
+        let regions = [Rect::new(0, 0, 6, 1), Rect::new(0, 1, 9, 1)];
+        let mut target = fresh_target();
+        target.copy_regions_from(&source, &regions);
+        for region in regions {
+            for y in region.y..region.bottom() {
+                for x in region.x..region.right() {
+                    assert_eq!(target.get(Point::new(x, y)), source.get(Point::new(x, y)));
+                }
+            }
+        }
+        let mut target = fresh_target();
+        target.copy_span_from(&source, 0, 0..9);
+        expected(&target, Rect::new(0, 0, 9, 1));
+        let mut target = fresh_target();
+        target.copy_row_span_from(&source, 0, 0, 0..6);
+        expected(&target, Rect::new(0, 0, 6, 1));
+
+        // Into a buffer with no tables: the source's are shared, nothing is re-interned.
+        let mut blank = Buffer::empty(area);
+        blank.copy_span_from(&source, 0, 0..12);
+        assert!(blank.tables.same(&source.tables));
+        assert_eq!(blank.row_symbols(0), source.row_symbols(0));
+
+        // Offset copies, clipped at both buffers' edges.
+        let mut shifted = Buffer::empty(Rect::new(0, 0, 6, 2));
+        shifted.set_cell(Point::new(5, 1), "its own long grapheme", Style::new());
+        shifted.copy_cells_from(&source, Rect::new(2, 0, 10, 2), Point::new(0, 0));
+        for y in 0..2 {
+            for x in 0..6 {
+                assert_eq!(
+                    shifted.get(Point::new(x, y)),
+                    source.get(Point::new(x + 2, y)),
+                    "({x}, {y})"
+                );
+            }
+        }
+        let mut clipped = Buffer::empty(Rect::new(0, 0, 6, 2));
+        clipped.copy_cells_from(&source, Rect::new(0, 0, 4, 2), Point::new(4, 1));
+        assert_eq!(clipped.get(Point::new(4, 1)), source.get(Point::new(0, 0)));
+        assert_eq!(clipped.get(Point::new(5, 1)), source.get(Point::new(1, 0)));
+        assert_eq!(clipped.get(Point::new(3, 1)).unwrap().cell(), Cell::BLANK);
+
+        // Whole-buffer copies share the tables.
+        let mut copy = fresh_target();
+        copy.clone_from(&source);
+        assert_eq!(copy, source);
+        assert!(copy.tables.same(&source.tables));
+    }
+
+    #[test]
+    fn restyling_keeps_symbols_and_patches_each_cell() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 12, 2));
+        paint_rich(&mut buffer, &[0, 1, 2, 3, 4]);
+        let before = buffer.clone();
+        let tint = Style::new().bg(Color::Black);
+        buffer.restyle(Rect::new(1, 0, 20, 1), |style| style.patch(tint));
+        for x in 0..12 {
+            let point = Point::new(x, 0);
+            let (old, new) = (before.get(point).unwrap(), buffer.get(point).unwrap());
+            assert_eq!(new.symbol, old.symbol);
+            assert_eq!(new.width(), old.width());
+            let expected = if x == 0 {
+                old.style
+            } else {
+                old.style.patch(tint)
+            };
+            assert_eq!(new.style, expected, "{x}");
+        }
+        assert_eq!(buffer.row_symbols(1), before.row_symbols(1));
+    }
+
+    #[test]
+    fn verbatim_cells_are_installed_exactly() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1));
+        buffer.set_cell_verbatim(Point::new(0, 0), "\x1b[2J", rich(), 2, false);
+        buffer.set_cell_verbatim(Point::new(1, 0), "", rich(), 0, true);
+        buffer.set_cell_verbatim(Point::new(2, 0), FAMILY, Style::new(), 9, true);
+        let cell = |x| buffer.get(Point::new(x, 0)).unwrap();
+        assert_eq!((cell(0).symbol.as_str(), cell(0).width()), ("\x1b[2J", 2));
+        assert!(cell(1).is_wide_continuation());
+        assert_eq!(cell(1).style, rich());
+        assert_eq!((cell(2).symbol.as_str(), cell(2).width()), (FAMILY, 3));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn transport_round_trips_long_graphemes_and_rich_styles() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 12, 2));
+        paint_rich(&mut buffer, &[0, 1, 2, 3, 4]);
+        let json = serde_json::to_string(&buffer).unwrap();
+        assert!(json.contains(r#""cells":[{"symbol":"#), "{json}");
+        let decoded: Buffer = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, buffer);
+        let too_wide = json.replacen(r#""width":1,"wide"#, r#""width":4,"wide"#, 1);
+        assert_ne!(too_wide, json);
+        let error = serde_json::from_str::<Buffer>(&too_wide).map(|buffer| format!("{buffer:?}"));
+        assert!(error.is_err(), "{error:?}");
     }
 }

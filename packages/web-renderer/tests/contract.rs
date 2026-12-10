@@ -291,9 +291,9 @@ fn first(state: &mut PresentationState) -> BrowserFrame {
 fn shared_wide_cells_partial_damage_images_and_metadata_are_not_recomposed() {
     let mut state = PresentationState::new(Rect::new(0, 0, 8, 3));
     let first = first(&mut state);
-    assert_eq!(first.buffer().cells()[0].symbol, "界");
-    assert!(first.buffer().cells()[1].is_wide_continuation());
-    assert_eq!(first.buffer().cells()[2].symbol, "e\u{301}");
+    assert_eq!(first.buffer().cells().at(0).symbol, "界");
+    assert!(first.buffer().cells().at(1).is_wide_continuation());
+    assert_eq!(first.buffer().cells().at(2).symbol, "e\u{301}");
     let second = state
         .present(
             Damage::Regions(vec![Rect::new(6, 2, 1, 1)]),
@@ -316,7 +316,7 @@ fn shared_wide_cells_partial_damage_images_and_metadata_are_not_recomposed() {
     assert_eq!(second.hits(), first.hits());
     assert_eq!(second.semantics(), first.semantics());
     assert_eq!(second.image_scene(), first.image_scene());
-    assert_eq!(second.buffer().cells()[0], first.buffer().cells()[0]);
+    assert_eq!(second.buffer().cells().at(0), first.buffer().cells().at(0));
     let mut renderer = Renderer::new(Recording::default(), Limits::default());
     renderer.present(first).expect("render");
     renderer.backend_mut().fail = true;

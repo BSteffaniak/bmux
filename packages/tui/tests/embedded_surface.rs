@@ -123,8 +123,8 @@ fn wide_glyph_clipping_and_input_use_the_same_resolved_viewport() {
         .unwrap();
     // Central clipping begins on the wide continuation. The painter must not
     // expose half a wide glyph, but must retain the complete combining grapheme.
-    assert_eq!(prepared.buffer().cells()[0].symbol, " ");
-    assert_eq!(prepared.buffer().cells()[1].symbol, "e\u{301}");
+    assert_eq!(prepared.buffer().cells().at(0).symbol, " ");
+    assert_eq!(prepared.buffer().cells().at(1).symbol, "e\u{301}");
     let point = component.input_point(&committed, 0, 0).unwrap();
     assert_eq!((point.x, point.y), (1, 0));
     assert!(prepared.hits().regions().is_empty());
@@ -235,9 +235,9 @@ fn native_image_validation_bounds_payloads_and_decoded_resources() {
 fn native_cell_ingestion_rejects_mutated_graphemes_and_controls() {
     for symbol in ["ab", "\u{1b}", "\u{301}"] {
         let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
-        // Native cell symbols are public; ingestion still validates them instead
+        // Cells can be installed verbatim; ingestion still validates them instead
         // of assuming every producer used the safe painting setters.
-        buffer.get_mut(Point::new(0, 0)).unwrap().symbol = symbol.into();
+        buffer.set_cell_verbatim(Point::new(0, 0), symbol, Style::new(), 1, false);
         let result = RetainedSurface::new(identity(1), Arc::new(buffer), Arc::default(), limits());
         assert_eq!(result.unwrap_err(), SurfaceError::Invalid);
     }

@@ -356,7 +356,7 @@ mod tests {
         let rows = (0..height)
             .map(|y| {
                 (0..width)
-                    .map(|x| frame.buffer().get(Point::new(x, y)).unwrap().symbol.clone())
+                    .map(|x| frame.buffer().get(Point::new(x, y)).unwrap().symbol)
                     .collect::<String>()
                     .trim_end()
                     .to_owned()

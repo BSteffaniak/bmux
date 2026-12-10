@@ -1,6 +1,6 @@
 //! Frame render context.
 
-use crate::buffer::{Buffer, Cell};
+use crate::buffer::{Buffer, CellRef};
 use crate::damage::{Damage, DamagePolicy};
 use crate::focus::FocusScopeId;
 use crate::geometry::{Point, Rect};
@@ -784,11 +784,11 @@ impl<'buffer> Frame<'buffer> {
                 if self
                     .buffer
                     .get(left)
-                    .is_some_and(Cell::is_wide_continuation)
+                    .is_some_and(CellRef::is_wide_continuation)
                 {
                     over.mark(Rect::new(left.x.saturating_sub(1), y, 2, 1));
                 }
-                if self.buffer.get(right).is_some_and(Cell::is_wide_leader) {
+                if self.buffer.get(right).is_some_and(CellRef::is_wide_leader) {
                     over.mark(Rect::new(right.x, y, 2, 1));
                 }
             }
@@ -816,11 +816,11 @@ impl<'buffer> Frame<'buffer> {
                 if self
                     .buffer
                     .get(left)
-                    .is_some_and(Cell::is_wide_continuation)
+                    .is_some_and(CellRef::is_wide_continuation)
                 {
                     painted.note(Rect::new(left.x, y, 1, 1));
                 }
-                if self.buffer.get(right).is_some_and(Cell::is_wide_leader) {
+                if self.buffer.get(right).is_some_and(CellRef::is_wide_leader) {
                     painted.note(Rect::new(right.x, y, 1, 1));
                 }
             }

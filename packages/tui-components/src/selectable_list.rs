@@ -2303,7 +2303,7 @@ mod tests {
         let row = |y: u16| {
             (0..6)
                 .map(|x| buffer.get(bmux_tui::geometry::Point::new(x, y)).unwrap())
-                .map(|cell| (cell.symbol.clone(), cell.style.bg, cell.style.fg))
+                .map(|cell| (cell.symbol, cell.style.bg, cell.style.fg))
                 .collect::<Vec<_>>()
         };
         // The selected row keeps its foreground on its text but takes the row background everywhere

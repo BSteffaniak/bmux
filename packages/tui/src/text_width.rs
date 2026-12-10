@@ -222,8 +222,7 @@ mod tests {
                 let painted = buffer
                     .get(crate::geometry::Point::new(column, 0))
                     .expect("painted cell")
-                    .symbol
-                    .clone();
+                    .symbol;
                 if grapheme == "\t" {
                     assert_eq!(painted, "\u{fffd}");
                 } else {
@@ -238,8 +237,7 @@ mod tests {
         let after = buffer
             .get(crate::geometry::Point::new(column, 0))
             .expect("trailing cell")
-            .symbol
-            .clone();
+            .symbol;
         assert_eq!(after, " ");
     }
 }

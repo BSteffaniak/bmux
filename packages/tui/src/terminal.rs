@@ -227,14 +227,14 @@ fn write_painted_run(
     let area = buffer.area();
     if start > area.x
         && buffer
-            .get(Point::new(start, y))
+            .raw(Point::new(start, y))
             .is_some_and(crate::buffer::Cell::is_wide_continuation)
     {
         start -= 1;
     }
     if end < area.right()
         && buffer
-            .get(Point::new(end, y))
+            .raw(Point::new(end, y))
             .is_some_and(crate::buffer::Cell::is_wide_continuation)
     {
         end += 1;

@@ -633,18 +633,22 @@ fn emit_sparse_row_span(
     let mut written = 0;
     while x < span.end {
         let gap_start = x;
-        let style = current.get(Point::new(x, y)).map(|cell| cell.style);
+        // Cells of one buffer share a style exactly when their style words are equal.
+        let style = current
+            .raw(Point::new(x, y))
+            .map(crate::buffer::Cell::style_bits);
         while x < span.end {
             let point = Point::new(x, y);
-            let Some(cell) = current.get(point) else {
+            let Some(cell) = current.raw(point) else {
                 break;
             };
-            if previous.get(point) != Some(cell)
-                || Some(cell.style) != style
+            if !previous.same_cell_at(current, point)
+                || Some(cell.style_bits()) != style
                 || cell.width() != 1
                 || cell.is_wide_continuation()
-                || cell.symbol.len() != 1
-                || !cell.symbol.as_bytes()[0].is_ascii_graphic() && cell.symbol != " "
+                || !cell
+                    .single_byte()
+                    .is_some_and(|byte| byte.is_ascii_graphic() || byte == b' ')
             {
                 break;
             }
@@ -654,11 +658,11 @@ fn emit_sparse_row_span(
             && gap_start > start
             && x < span.end
             && current
-                .get(Point::new(gap_start - 1, y))
-                .is_some_and(|cell| Some(cell.style) == style)
-            && current
-                .get(Point::new(x, y))
-                .is_some_and(|cell| Some(cell.style) == style && !cell.is_wide_continuation())
+                .raw(Point::new(gap_start - 1, y))
+                .is_some_and(|cell| Some(cell.style_bits()) == style)
+            && current.raw(Point::new(x, y)).is_some_and(|cell| {
+                Some(cell.style_bits()) == style && !cell.is_wide_continuation()
+            })
         {
             emit_row_span(writer, current, y, start, gap_start, active_style, depth)?;
             written += usize::from(gap_start - start);
@@ -686,10 +690,7 @@ fn changed_row_suffix(
     let row = usize::from(y - area.y) * usize::from(area.width);
     let start = row + usize::from(columns.start - area.x);
     let end = row + usize::from(columns.end - area.x);
-    let old = previous.cells().get(start..end)?;
-    let new = current.cells().get(start..end)?;
-    let first = old.iter().zip(new).position(|(old, new)| old != new)?;
-    let last = old.iter().zip(new).rposition(|(old, new)| old != new)?;
+    let (first, last) = previous.changed_run(current, start..end)?;
     let column = |offset: usize| columns.start + u16::try_from(offset).unwrap_or(u16::MAX);
     let first_changed = column(first);
     let last_changed = column(last);
@@ -698,7 +699,7 @@ fn changed_row_suffix(
     for buffer in [previous, current] {
         let first = Point::new(first_changed, y);
         if buffer
-            .get(first)
+            .raw(first)
             .is_some_and(crate::buffer::Cell::is_wide_continuation)
             && first_changed > area.x
         {
@@ -706,14 +707,14 @@ fn changed_row_suffix(
         }
         if first_changed > area.x
             && buffer
-                .get(Point::new(first_changed - 1, y))
+                .raw(Point::new(first_changed - 1, y))
                 .is_some_and(crate::buffer::Cell::is_wide_leader)
         {
             start = first_changed - 1;
         }
         let last = Point::new(last_changed, y);
         if buffer
-            .get(last)
+            .raw(last)
             .is_some_and(crate::buffer::Cell::is_wide_leader)
         {
             end = last_changed.saturating_add(2).min(area.right());
@@ -800,10 +801,14 @@ fn emit_row_cells(
     }
     let row = usize::from(y - area.y) * usize::from(area.width);
     let end = end.min(area.right());
-    let cells = &buffer.cells()[row..row + usize::from(area.width)];
+    let cells = &buffer.raw_cells()[row..row + usize::from(area.width)];
+    let tables = buffer.tables();
+    // The active style's word in this buffer: cells of one buffer share a style exactly when
+    // their words are equal, and a style the buffer cannot name is no cell's.
+    let mut active_bits = buffer.known_style_bits(active_style);
     let mut x = start.max(area.x);
     while x < end {
-        let cell = &cells[usize::from(x - area.x)];
+        let cell = cells[usize::from(x - area.x)];
         if cell.is_wide_continuation() {
             // A valid span never starts on a continuation. If malformed input reaches here, clear
             // the physical column rather than emitting an empty symbol without cursor progress.
@@ -811,42 +816,44 @@ fn emit_row_cells(
             x = x.saturating_add(1);
             continue;
         }
-        if cell.style != *active_style {
-            write_ansi_style_change(writer, *active_style, cell.style, depth)?;
-            *active_style = cell.style;
+        if active_bits != Some(cell.style_bits()) {
+            let style = tables.style(cell);
+            write_ansi_style_change(writer, *active_style, style, depth)?;
+            *active_style = style;
+            active_bits = Some(cell.style_bits());
         }
-        let symbol = cell.symbol.as_bytes();
-        // `Cell::symbol` is public, so defend even against callers bypassing buffer
-        // setters. Never let cell text inject terminal protocol or shift the cursor.
-        if let [byte] = symbol {
+        // Cells installed verbatim are not sanitized, so defend even against callers bypassing
+        // buffer setters. Never let cell text inject terminal protocol or shift the cursor.
+        if let Some(byte) = cell.single_byte() {
             // Most cells: one ASCII byte, one column, in runs sharing a style. Write the run at
             // once.
             let printable = |byte: u8| if byte.is_ascii_control() { b' ' } else { byte };
             let mut run = [0_u8; 128];
-            run[0] = printable(*byte);
+            run[0] = printable(byte);
             let mut len = 1;
             x = x.saturating_add(1);
             while x < end && len < run.len() {
-                let next = &cells[usize::from(x - area.x)];
-                let [byte] = next.symbol.as_bytes() else {
+                let next = cells[usize::from(x - area.x)];
+                let Some(byte) = next.single_byte() else {
                     break;
                 };
-                if next.is_wide_continuation() || next.style != *active_style {
+                if next.is_wide_continuation() || Some(next.style_bits()) != active_bits {
                     break;
                 }
-                run[len] = printable(*byte);
+                run[len] = printable(byte);
                 len += 1;
                 x = x.saturating_add(1);
             }
             writer.write_all(&run[..len])?;
             continue;
         }
+        let symbol = tables.text(&cell);
         if symbol.is_empty() {
             writer.write_all(b" ")?;
             x = x.saturating_add(1);
             continue;
         }
-        if cell.symbol.chars().any(char::is_control) {
+        if symbol.chars().any(char::is_control) {
             let width = u16::from(cell.width()).max(1).min(end - x);
             for _ in 0..width {
                 writer.write_all(b" ")?;
@@ -854,14 +861,14 @@ fn emit_row_cells(
             x = x.saturating_add(width);
             continue;
         }
-        writer.write_all(symbol)?;
+        writer.write_all(symbol.as_bytes())?;
         let width = u16::from(cell.width()).max(
-            u16::try_from(display_width(&cell.symbol))
+            u16::try_from(display_width(symbol))
                 .unwrap_or(u16::MAX)
                 .min(2),
         );
         x = x.saturating_add(width.max(1));
-        if reanchor_absolute && x < end && needs_cursor_reanchor(&cell.symbol) {
+        if reanchor_absolute && x < end && needs_cursor_reanchor(symbol) {
             write_ansi_move_to(writer, Point::new(x, y))?;
         }
     }
@@ -1713,7 +1720,7 @@ mod tests {
         for payload in ["\x1b[2J", "\x1b]0;injected\x07", "\r\n", "\t", "\u{9b}2J"] {
             let previous = Buffer::empty(Rect::new(0, 0, 8, 1));
             let mut current = previous.clone();
-            current.get_mut(Point::new(0, 0)).unwrap().symbol = payload.into();
+            current.set_cell_verbatim(Point::new(0, 0), payload, Style::new(), 1, false);
             current.set_cell(Point::new(1, 0), "X", Style::new());
             let mut output = Vec::new();
             let mut style = Style::new();

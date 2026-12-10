@@ -420,8 +420,8 @@ impl BrowserFrame {
                 if x == 0
                     || cell.width() != 0
                     || !cell.symbol.is_empty()
-                    || !self.buffer.cells()[index - 1].is_wide_leader()
-                    || self.buffer.cells()[index - 1].style != cell.style
+                    || !self.buffer.cells().at(index - 1).is_wide_leader()
+                    || self.buffer.cells().at(index - 1).style != cell.style
                 {
                     return Err(DecodeError::Invalid("wide continuation"));
                 }
@@ -432,7 +432,7 @@ impl BrowserFrame {
                 }
                 if width == 2
                     && (x + 1 >= usize::from(area.width)
-                        || !self.buffer.cells()[index + 1].is_wide_continuation())
+                        || !self.buffer.cells().at(index + 1).is_wide_continuation())
                 {
                     return Err(DecodeError::Invalid("wide leader"));
                 }

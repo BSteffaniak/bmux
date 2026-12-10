@@ -2806,7 +2806,7 @@ mod tests {
         let mut frame = Frame::new(&mut buffer);
         card.paint(&layout, &mut PaintCx::new(&mut frame));
 
-        let cell = |x, y| frame.buffer().get(Point::new(x, y)).unwrap().clone();
+        let cell = |x, y| frame.buffer().get(Point::new(x, y)).unwrap();
         assert_eq!(cell(0, 0).symbol, "╭");
         assert_eq!(cell(0, 0).style.fg, Some(Color::from(from)));
         assert_eq!(cell(width - 1, height - 1).style.fg, Some(Color::from(to)));
@@ -2891,7 +2891,7 @@ mod tests {
         let mut frame = Frame::new(&mut buffer);
         card.paint(&layout, &mut PaintCx::new(&mut frame));
 
-        let cell = |x, y| frame.buffer().get(Point::new(x, y)).unwrap().clone();
+        let cell = |x, y| frame.buffer().get(Point::new(x, y)).unwrap();
         assert_eq!(cell(0, 0).symbol, "┌");
         assert_eq!(cell(0, 0).style.fg, Some(Color::Green));
         assert_eq!(cell(0, 1).style.fg, Some(Color::Green));
@@ -2983,10 +2983,10 @@ mod tests {
         // Wide graphemes touching an opaque boundary are omitted as complete
         // spans, never represented by half a glyph on either visible side.
         let row = prepared.buffer().cells();
-        assert_eq!(row[8 + 2].symbol, " ");
-        assert_eq!(row[8 + 3].symbol, " ");
-        assert_eq!(row[8 + 4].symbol, " ");
-        assert_eq!(row[8 + 5].symbol, " ");
+        assert_eq!(row.at(8 + 2).symbol, " ");
+        assert_eq!(row.at(8 + 3).symbol, " ");
+        assert_eq!(row.at(8 + 4).symbol, " ");
+        assert_eq!(row.at(8 + 5).symbol, " ");
         state
             .present_prepared(Some(prepared), |_, _| Ok::<_, ()>(()))
             .unwrap();

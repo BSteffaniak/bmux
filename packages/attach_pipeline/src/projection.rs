@@ -372,7 +372,10 @@ mod tests {
         assert!(!spans[0].paint_background());
         assert!(spans[1].paint_background());
         assert!(
-            spans[1].buffer().cells()[0]
+            spans[1]
+                .buffer()
+                .cells()
+                .at(0)
                 .style
                 .modifiers
                 .contains(Modifier::REVERSED)

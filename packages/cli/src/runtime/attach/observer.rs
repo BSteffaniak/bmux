@@ -801,7 +801,7 @@ mod tests {
         );
         assert!(Arc::ptr_eq(&pointer_update, &observer.latest().unwrap()));
         assert!(state.hits().hit_test(Point::new(0, 0)).is_some());
-        assert_eq!(pointer_update.prepared.buffer().cells()[0].symbol, "A");
+        assert_eq!(pointer_update.prepared.buffer().cells().at(0).symbol, "A");
         assert!(Arc::ptr_eq(
             &publisher
                 .prepared_authority

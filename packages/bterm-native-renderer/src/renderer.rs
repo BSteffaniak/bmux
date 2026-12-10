@@ -471,7 +471,7 @@ impl NativeRenderer {
             let area = buffer.area();
             let [cw, ch] = [cw * scale, ch * scale];
             for index in visible_cell_indices(area, origin, [cw, ch], visible_clip) {
-                let cell = &buffer.cells()[index];
+                let cell = &buffer.cells().at(index);
                 let x = f32::from(area.x) + (index % usize::from(area.width)) as f32;
                 let y = f32::from(area.y) + (index / usize::from(area.width)) as f32;
                 if sparse_background == Some(false) {
@@ -489,7 +489,7 @@ impl NativeRenderer {
             measurement.stage(Some(Stage::Text));
             let mut uploaded = HashMap::new();
             for index in visible_cell_indices(area, origin, [cw, ch], visible_clip) {
-                let cell = &buffer.cells()[index];
+                let cell = &buffer.cells().at(index);
                 if cell.is_wide_continuation() || cell.style.modifiers.contains(Modifier::HIDDEN) {
                     continue;
                 }

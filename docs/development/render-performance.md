@@ -154,6 +154,12 @@ work exact. The root plugin surface benchmark had stopped compiling when the pre
 registries gained allocation feedback; it was fixed with that recording, and its units of work
 (`work-surface-macos.json`) are gated from then on.
 
+Compact cells (plane phase F1, see
+[plane-foundation-plan.md](plane-foundation-plan.md#f1-compact-cells)) then took client render
+15% lower for a full repaint (17.5M to 14.8M instructions) and about a third lower for
+streaming, scrolling and scattered edits, with observer preparation 51–76% lower and root plugin
+surfaces 6–45% lower, allocations and output unchanged; the baselines were re-recorded with it.
+
 ## Results
 
 The first revision that measured (`e06ff6ab`: master plus the metrics, nothing
@@ -219,9 +225,12 @@ What changed, each its own commit with its numbers:
 
 ## Known costs left
 
-- **Client render** is still the client's largest cost (14.5M instructions for a full repaint,
-  about 380 a cell): comparing and writing the compositor's 40-byte cells, and encoding the SGR
-  changes a colourful screen needs. Compact cells (phase 5) would shrink both.
+- **Client render** is still the client's largest cost (14.8M instructions for a full repaint,
+  about 390 a cell, down from 17.5M before compact cells): converting the replica's rows into
+  the compositor's cells and encoding the SGR changes a colourful screen needs. The compositor's
+  cells are 16-byte `Copy` values since plane phase F1
+  ([plane-foundation-plan.md](plane-foundation-plan.md#f1-compact-cells)), so comparing,
+  copying and diffing them is memory work; what remains is per-cell conversion and encoding.
 - **The server still runs a separate scanner for shell metadata** (about 0.6% of a read, and only
   where a read holds an OSC), and the raw output fan-out for the readers that remain (playbook,
   recording).

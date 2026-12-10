@@ -75,7 +75,7 @@ use std::time::{Duration, Instant};
 
 use bmux_keyboard::KeyStroke;
 use bmux_terminal_protocol::pointer_output::PointerShapeCapability;
-use bmux_tui::buffer::{Buffer, Cell};
+use bmux_tui::buffer::{Buffer, CellRef};
 use bmux_tui::damage::Damage;
 use bmux_tui::event::{Event, MouseEvent};
 use bmux_tui::focus::{FocusId, FocusTrap};
@@ -886,7 +886,7 @@ impl<'a> FrameView<'a> {
 
     /// Return one committed cell.
     #[must_use]
-    pub fn cell(&self, x: u16, y: u16) -> Option<&'a Cell> {
+    pub fn cell(&self, x: u16, y: u16) -> Option<CellRef<'a>> {
         self.buffer()?.get(Point::new(x, y))
     }
 
@@ -958,7 +958,7 @@ impl<'a> FrameView<'a> {
             for x in area.x..area.right() {
                 if let Some(cell) = buffer.get(Point::new(x, y)) {
                     starts.push((row.len(), x));
-                    row.push_str(&cell.symbol);
+                    row.push_str(cell.symbol.as_str());
                 }
             }
             let mut from = 0;
@@ -991,7 +991,7 @@ impl<'a> FrameView<'a> {
             match runs.last_mut() {
                 Some(run) if run.style == cell.style => {
                     run.width = run.width.saturating_add(1);
-                    run.text.push_str(&cell.symbol);
+                    run.text.push_str(cell.symbol.as_str());
                 }
                 _ => runs.push(StyleRun {
                     start: x,

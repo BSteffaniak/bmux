@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::buffer::{Buffer, Cell};
+use crate::buffer::{Buffer, CellRef};
 use crate::frame::Frame;
 use crate::geometry::{Point, Rect};
 use crate::hit::{HitRegion, HitRole};
@@ -221,8 +221,8 @@ fn shown_symbol(symbol: &str) -> String {
 }
 
 /// Whether a cell is fully described by its character in the text row.
-fn plain_cell(cell: &Cell) -> bool {
-    let mut chars = cell.symbol.as_str().chars();
+fn plain_cell(cell: CellRef<'_>) -> bool {
+    let mut chars = cell.symbol.chars();
     !cell.is_wide_continuation()
         && cell.width() == 1
         && chars.next().is_some()
@@ -253,13 +253,13 @@ fn write_cells(out: &mut String, buffer: &Buffer) {
             }
             if !plain_cell(cell) {
                 row_exceptions.push(if cell.is_wide_continuation() {
-                    if cell.symbol.as_str().is_empty() && cell.width() == 0 {
+                    if cell.symbol.is_empty() && cell.width() == 0 {
                         format!("{x}:cont")
                     } else {
-                        format!("{x}:cont{}{:?}", cell.width(), cell.symbol.as_str())
+                        format!("{x}:cont{}{:?}", cell.width(), cell.symbol)
                     }
                 } else {
-                    format!("{x}:w{}{:?}", cell.width(), cell.symbol.as_str())
+                    format!("{x}:w{}{:?}", cell.width(), cell.symbol)
                 });
             }
             let next = palette.len();

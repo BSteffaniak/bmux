@@ -305,7 +305,11 @@ compositor symbols 16 (from 24), both without `unsafe` or API changes. A 12-byte
 a per-grid grapheme table was measured: dropping the per-write drop check, its
 main saving, takes
 full-repaint apply 3.9% and read 1.5% lower, for about 285 `text()` call sites
-moved; not done.
+moved; not done. The compositor's cells are compact since plane phase F1 (see
+[plane-foundation-plan.md](plane-foundation-plan.md#f1-compact-cells)): 16-byte
+`Copy` cells (inline text or a per-buffer symbol table index, a packed style or a
+style table index), taking full-repaint client render 15% lower and streaming
+33% lower.
 
 One status model: the host-declared `status-item` extension point (never
 declared by the

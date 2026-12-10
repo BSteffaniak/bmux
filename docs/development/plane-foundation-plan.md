@@ -13,7 +13,8 @@ change any invariant yet.
   until pictures (F3) exist and the picture cache (F4) lands with the updates
   listed under [What F4 must change](#what-f4-must-change).
 - **Plan progress:** F0 is complete (frame snapshots and baselines; see
-  [F0 deliverables](#f0-deliverables)). F1 to F8 are not started.
+  [F0 deliverables](#f0-deliverables)). F1 is complete (compact cells; see
+  [F1: compact cells](#f1-compact-cells)). F2 to F8 are not started.
 
 ## Vocabulary
 
@@ -209,3 +210,126 @@ after a change.
 | Region blit: `PaintCx::copy_cells`, 140x90 | 12,600 | 34 µs | (41 µs) |
 
 The render-path baselines in `docs/perf-baselines/render/` are unchanged by F0.
+
+## F1: compact cells
+
+A render-buffer cell is now a 16-byte `Copy` value (`bmux_tui::buffer::Cell`) with no heap
+of its own, where it was 40 bytes with a symbol that could allocate. Every frame snapshot is
+byte-identical before and after.
+
+### Encoding
+
+- **Text:** eight bytes. A grapheme of up to seven UTF-8 bytes (every ASCII character, CJK
+  ideograph, accented letter and most emoji) is stored inline, zero padded; the eighth byte
+  holds its length, the cell's width (two bits) and the wide-continuation flag. A longer
+  grapheme (skin-tone and ZWJ emoji, flags, stacked combining marks) is an index into the
+  buffer's symbol table, with the same width and flag bits.
+- **Style:** eight bytes. A style with no underline colour and no link is packed: foreground
+  and background (25 bits each: none, default, the sixteen ANSI colours, a palette index, or
+  24-bit RGB) and the twelve modifier bits. Any other style (and, defensively, one with
+  undefined modifier bits) is an index into the buffer's style table.
+- **Canonical:** text is inline exactly when it fits, a style is packed exactly when it can be,
+  and each table holds a value once. Two cells of one buffer are therefore equal exactly when
+  their 16 bytes are, so comparing, copying and moving cells is comparing, copying and moving
+  memory, and the encoder compares a cell's style word with the active one instead of a
+  20-byte style.
+
+### Decision: table ownership
+
+The tables are **per buffer**, shared copy-on-write between clones (`Arc`), not a process-wide
+interner.
+
+- **Copies are memory copies.** Copying cells between buffers (`copy_span_from`,
+  `copy_regions_from`, `copy_row_span_from`, `copy_cells_from`, `PaintCx::copy_cells`) copies
+  the cells with `copy_from_slice`. Only when the source names table entries and the target has
+  tables of its own are the copied cells naming entries re-interned in the target; a target
+  with no entries adopts the source's tables (an `Arc` clone), and `clone`/`clone_from` share
+  them, so the common cases, including F3's pictures copied into frames, never look at a cell.
+  `shift_band` moves rows with `copy_within` (one move for full-width bands) and blanks with
+  `fill`.
+- **Determinism.** Indexes depend on the order values were interned in, so nothing may depend
+  on them: cells of different buffers are compared by what they resolve to (`CellRef`,
+  `Cells`, `Buffer == Buffer`, the diff encoder), frame snapshots print resolved symbols and
+  styles, and compaction renumbers entries in cell order. No output changes with interning
+  order (tested by painting the same content in different orders).
+- **Bounded memory.** A process-wide interner would grow without bound under a program printing
+  endless distinct graphemes or hyperlinks. Per-buffer tables live and die with their buffer,
+  `reset` empties them (keeping their storage when unshared), and a buffer painted over in place
+  for ever compacts its tables at the start of a write once they hold more than 256 entries and
+  twice what was live at the last compaction, so they stay within about twice the entries its
+  cells name (at most two per cell).
+- **Thread safety.** A buffer's tables are immutable while shared: one shared with an observer
+  through `Arc<Buffer>` is never written, and a write to a clone copies the tables first. No
+  locks, no global state.
+
+### Public API changes
+
+Cells can no longer be read without their buffer, so reading goes through a view that resolves
+them, keeping the old field syntax:
+
+- `Buffer::get` returns `Option<CellRef<'_>>` (was `Option<&Cell>`). `CellRef` has public
+  fields `symbol: CellSymbol<'_>` and `style: Style`, and `width()`,
+  `is_wide_continuation()`, `is_wide_leader()`. `CellSymbol` dereferences to `str` and has
+  `as_str()`, `is()` and comparisons with `str`, `&str`, `String` and `Symbol`, so
+  `cell.symbol.as_str()`, `&cell.symbol`, `cell.symbol == "x"` and `cell.style.fg` read as
+  before. `CellRef` and `CellSymbol` are `Copy`, so `.clone()` on them is now
+  `clippy::clone_on_copy`.
+- `Buffer::cells` returns `Cells<'_>` (was `&[Cell]`): `len`, `is_empty`, `get`, `at`
+  (panicking, for `cells()[i]`), `first`, `last`, `slice` (for `cells()[a..b]`), `iter`,
+  `chunks_exact`, `IntoIterator`, and equality by content. Indexing with `[]` is gone.
+- Removed: `Buffer::get_mut`, the public `Cell::symbol` and `Cell::style` fields, `Cell::new`,
+  `Cell::set`, and serde on `Cell` (a `Buffer` serializes exactly as before, every cell as
+  `{symbol, style, width, wide_continuation}`; decoding refuses widths above 3).
+- Added for what `get_mut` did: `Buffer::restyle(area, f)` (restyle cells in place, keeping
+  symbols), `Buffer::copy_cells_from(source, from, to)` (copy cells as they are, between buffers
+  of any areas), `Buffer::set_cell_verbatim(point, symbol, style, width, continuation)` (install
+  one cell exactly, for decoders that validate topology themselves), and
+  `Buffer::symbol_bytes()`.
+
+### Measurements
+
+Render path (`scripts/perf-render.py`, instructions per frame at 420×90, against the macOS
+baselines re-recorded on master just before F1; allocation counts and bytes written to the
+terminal are unchanged everywhere, and allocated bytes grow by 8 a frame where a frame's buffer
+is shared through an `Arc`, the buffer's tables handle):
+
+| Scenario | Phase | Before | After | Change |
+| --- | --- | ---: | ---: | ---: |
+| Full repaint | client render | 17,456,653 | 14,821,053 | −15.1% |
+| Full repaint, observed | observe | 3,581,704 | 876,761 | −75.5% |
+| Streaming text | client render | 1,158,883 | 772,695 | −33.3% |
+| Streaming text, observed | observe | 1,340,967 | 662,806 | −50.6% |
+| Scrolling (SU) | client render | 1,078,556 | 732,394 | −32.1% |
+| Scattered edits | client render | 464,763 | 320,248 | −31.1% |
+| Four decorated panes, one streaming | client render | 2,313,304 | 1,898,872 | −17.9% |
+| Kitty image beside streaming text | client render | 4,427,184 | 3,525,102 | −20.4% |
+| Root plugin surfaces, idle | render | 765,876 | 419,636 | −45.2% |
+| Root plugin surfaces, menu | render | 1,193,567 | 800,608 | −32.9% |
+
+The pane reader and the server's frame building do not use these cells and are unchanged.
+The smallest client renders (an idle or animated decoration, an unclosed synchronized update,
+under 100,000 instructions a frame, or 600,000 for an animated title) move by −0.7% to
++1.7%, within run-to-run variation on this machine (−0.6% to +1.4%). Units of work, which count
+function entries and not their cost, rise by up to 7% in some scenarios (packing a style and
+building an inline cell are calls of their own before optimization) while instructions fall;
+the work baselines are re-recorded with the instruction baselines.
+
+Cell primitives (`cell_bench`, Apple M5 Pro shared with other builds, master and F1 run
+alternately seven times each; best and median of the runs):
+
+| Operation | Cells | Master best (median) | F1 best (median) | Change (best) |
+| --- | ---: | ---: | ---: | ---: |
+| Cell write: `Buffer::set_cell`, every cell | 37,800 | 143 µs (145) | 151 µs (153) | +5% |
+| Cell write: `PaintCx::replace_cells`, every row | 37,800 | 209 µs (213) | 192 µs (198) | −8% |
+| Cell clone: `Buffer::clone` | 37,800 | 88 µs (90) | 6.8 µs (7.0) | −92% |
+| Cell copy: `Buffer::clone_from` | 37,800 | 65 µs (66) | 6.6 µs (6.7) | −90% |
+| Cell copy: `copy_regions_from`, three regions | 29,400 | 50 µs (51) | 9.8 µs (10.0) | −81% |
+| Buffer diff: `Buffer == Buffer`, equal | 37,800 | 87 µs (89) | 16 µs (17) | −81% |
+| Buffer diff: `write_ansi_frame_diff`, 10% of rows changed | 37,800 | 128 µs (134) | 67 µs (75) | −47% |
+| Buffer diff: `write_ansi_frame_diff`, equal | 37,800 | 94 µs (106) | 37 µs (44) | −60% |
+| ANSI encode: `write_ansi_frame`, full frame | 37,800 | 261 µs (274) | 215 µs (218) | −18% |
+| Region blit: `PaintCx::copy_cells`, 140x90 | 12,600 | 27 µs (28) | 4.4 µs (4.4) | −84% |
+
+Every figure is below the F0 baselines above. `Buffer::set_cell` writes one cell at a time
+and now packs its style on every call (the old cell copied a 20-byte style); the row writers
+the painting paths use (`replace_cells`, ASCII and blank runs, fills) pack once per run.

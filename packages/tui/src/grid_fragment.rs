@@ -258,10 +258,9 @@ impl PreparedGridFragment {
             n.checked_add(overlay.buffer.cells().len())
                 .filter(|n| *n <= 1_000_000)
         })?;
-        let bytes = overlays
-            .iter()
-            .flat_map(|overlay| overlay.buffer.cells())
-            .try_fold(0_usize, |n, cell| n.checked_add(cell.symbol.len()))?;
+        let bytes = overlays.iter().try_fold(0_usize, |n, overlay| {
+            n.checked_add(overlay.buffer.symbol_bytes())
+        })?;
         if cells > 1_000_000 || bytes > 16 * 1024 * 1024 {
             return None;
         }

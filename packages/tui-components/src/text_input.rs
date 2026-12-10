@@ -2445,7 +2445,10 @@ mod tests {
         });
         assert_eq!(state.borrow().vertical_scroll(), 0);
         assert_eq!(state.borrow().buffer().cursor_byte_index(), 9);
-        let row: String = buffer.cells()[..8]
+        let row: String = buffer
+            .cells()
+            .slice(0..8)
+            .unwrap()
             .iter()
             .map(|cell| cell.symbol.as_str())
             .collect();

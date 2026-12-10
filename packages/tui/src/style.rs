@@ -201,6 +201,11 @@ impl Modifier {
         }
     }
 
+    /// Modifiers from raw bits, as [`Self::bits`] returns them.
+    pub(crate) const fn from_bits(bits: u16) -> Self {
+        Self(bits)
+    }
+
     /// The raw bits.
     #[must_use]
     pub const fn bits(self) -> u16 {

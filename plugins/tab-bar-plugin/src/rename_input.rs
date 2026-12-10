@@ -211,7 +211,7 @@ pub fn paint(
         ops.push(bmux_plugin::RenderOp::text_run(
             x.saturating_add(col),
             y,
-            cell.symbol.clone(),
+            cell.symbol,
             if reversed { style.reverse() } else { style },
         ));
     }

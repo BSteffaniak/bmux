@@ -168,17 +168,17 @@ fn buffer_damage(
         let mut x = 0;
         while x < width {
             let index = row * width + x;
-            if old.cells()[index] == next.cells()[index] {
+            if old.cells().at(index) == next.cells().at(index) {
                 x += 1;
                 continue;
             }
             // Include both old/new wide leaders before clipping the replacement.
             let start = x.saturating_sub(usize::from(
-                old.cells()[index].is_wide_continuation()
-                    || next.cells()[index].is_wide_continuation(),
+                old.cells().at(index).is_wide_continuation()
+                    || next.cells().at(index).is_wide_continuation(),
             ));
             x += 1;
-            while x < width && old.cells()[row * width + x] != next.cells()[row * width + x] {
+            while x < width && old.cells().at(row * width + x) != next.cells().at(row * width + x) {
                 x += 1;
             }
             let end = (x + 1).min(width);

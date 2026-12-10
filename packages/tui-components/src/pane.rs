@@ -1760,7 +1760,7 @@ mod tests {
             .map(|region| region.area);
         drop(frame);
         let column = (0..height)
-            .filter_map(|y| buffer.get(Point::new(9, y)).map(|cell| cell.symbol.clone()))
+            .filter_map(|y| buffer.get(Point::new(9, y)).map(|cell| cell.symbol))
             .collect();
         (column, hit, layout)
     }
@@ -1934,7 +1934,10 @@ mod tests {
                 component.layout(Constraints::tight(Size::new(10, 3)), &mut LayoutCx::new());
             let mut buffer = Buffer::empty(Rect::new(0, 0, 10, 3));
             component.paint(&layout, &mut PaintCx::new(&mut Frame::new(&mut buffer)));
-            let top = buffer.cells()[..10]
+            let top = buffer
+                .cells()
+                .slice(0..10)
+                .unwrap()
                 .iter()
                 .filter(|cell| !cell.is_wide_continuation())
                 .map(|cell| cell.symbol.as_str())

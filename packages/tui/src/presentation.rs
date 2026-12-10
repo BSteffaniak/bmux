@@ -853,9 +853,7 @@ impl Eq for SymbolBytes {}
 
 /// The bytes of every cell's text in `buffer`, saturating.
 fn symbol_bytes(buffer: &Buffer) -> usize {
-    buffer.cells().iter().fold(0_usize, |total, cell| {
-        total.saturating_add(cell.symbol.len())
-    })
+    buffer.symbol_bytes()
 }
 
 /// A spare grid and how it differs from the committed cells.
@@ -951,11 +949,7 @@ impl PresentationState {
         if links.len() <= Self::RETAINED_LINKS {
             return;
         }
-        let named: std::collections::BTreeSet<_> = buffer
-            .cells()
-            .iter()
-            .filter_map(|cell| cell.style.link)
-            .collect();
+        let named: std::collections::BTreeSet<_> = buffer.links().collect();
         Arc::make_mut(links).retain(|key| named.contains(&key));
     }
 
@@ -1990,24 +1984,23 @@ mod tests {
                 .present_prepared(prepared, |_, _| Ok::<(), ()>(()))
                 .unwrap();
             let actual = state.retained_buffer().unwrap();
-            let differences =
-                |other: &Buffer,
-                 skip: &[Rect]|
-                 -> Vec<(u16, u16, crate::buffer::Cell, crate::buffer::Cell)> {
-                    actual
-                        .cells()
-                        .iter()
-                        .zip(other.cells())
-                        .zip((0..5_u16).flat_map(|y| (0..12_u16).map(move |x| (x, y))))
-                        .filter(|((actual, other), (x, y))| {
-                            actual != other
-                                && !skip
-                                    .iter()
-                                    .any(|rect| rect.contains(crate::geometry::Point::new(*x, *y)))
-                        })
-                        .map(|((actual, other), (x, y))| (x, y, actual.clone(), other.clone()))
-                        .collect()
-                };
+            let differences = |other: &Buffer, skip: &[Rect]| -> Vec<(u16, u16, String, String)> {
+                actual
+                    .cells()
+                    .iter()
+                    .zip(other.cells())
+                    .zip((0..5_u16).flat_map(|y| (0..12_u16).map(move |x| (x, y))))
+                    .filter(|((actual, other), (x, y))| {
+                        actual != other
+                            && !skip
+                                .iter()
+                                .any(|rect| rect.contains(crate::geometry::Point::new(*x, *y)))
+                    })
+                    .map(|((actual, other), (x, y))| {
+                        (x, y, format!("{actual:?}"), format!("{other:?}"))
+                    })
+                    .collect()
+            };
             let mismatched = differences(&expected, &[]);
             assert!(
                 mismatched.is_empty(),
@@ -2785,8 +2778,8 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(staged.buffer().cells()[0].symbol, "A");
-        assert_eq!(staged.buffer().cells()[1].symbol, "B");
+        assert_eq!(staged.buffer().cells().at(0).symbol, "A");
+        assert_eq!(staged.buffer().cells().at(1).symbol, "B");
         assert_eq!(staged.hits().regions(), []);
         assert_eq!(
             state.present_prepared(Some(staged), |_, _| Err::<(), _>("host rejected")),
@@ -2990,7 +2983,7 @@ mod tests {
         assert_eq!(state.hits().regions(), []);
         assert!(state.retained_buffer().is_none());
         drop(state);
-        assert_eq!(prepared.buffer().cells()[0].symbol, "A");
+        assert_eq!(prepared.buffer().cells().at(0).symbol, "A");
         assert_eq!(prepared.hits().regions()[0].id.as_str(), "staged");
         assert_eq!(prepared.focus().active().unwrap().as_str(), "staged");
     }
@@ -3009,7 +3002,7 @@ mod tests {
             Damage::Full,
             |cx| paint(cx, "speculative", "B"),
             |prepared, previous| {
-                assert_eq!(prepared.buffer().cells()[0].symbol, "B");
+                assert_eq!(prepared.buffer().cells().at(0).symbol, "B");
                 assert!(previous.is_some());
                 Err::<(), _>("output failed")
             },
@@ -3175,7 +3168,7 @@ mod tests {
             );
             assert!(matches!(result, Err(PresentationError::Limit(error)) if error == expected));
             assert_eq!(state.hits().regions()[0].id.as_str(), "committed");
-            assert_eq!(state.retained_buffer().unwrap().cells()[0].symbol, "A");
+            assert_eq!(state.retained_buffer().unwrap().cells().at(0).symbol, "A");
         }
         let limits = PresentationLimits {
             max_cells: 2,

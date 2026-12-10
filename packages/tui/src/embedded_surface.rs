@@ -123,11 +123,7 @@ impl RetainedSurface {
         }
         validate_cells(&cells, limits)?;
         validate_images(&images, cells.area(), limits)?;
-        let cell_bytes = cells.cells().iter().try_fold(0_usize, |total, cell| {
-            total
-                .checked_add(cell.symbol.len())
-                .ok_or(SurfaceError::Limit)
-        })?;
+        let cell_bytes = cells.symbol_bytes();
         let bytes = images.placements().try_fold(cell_bytes, |total, image| {
             let payload = match &image.payload {
                 ImagePayload::Png { bytes, .. } | ImagePayload::Pixels { bytes, .. } => bytes.len(),
@@ -226,7 +222,12 @@ impl RetainedSurface {
                         let x = u16::try_from(index % usize::from(area.width)).unwrap_or(0);
                         let y = u16::try_from(index / usize::from(area.width)).unwrap_or(0);
                         // PaintCx owns atomic wide-glyph clipping.
-                        child.set_cell(i32::from(x), i64::from(y), &cell.symbol, cell.style);
+                        child.set_cell(
+                            i32::from(x),
+                            i64::from(y),
+                            cell.symbol.as_str(),
+                            cell.style,
+                        );
                     }
                     for image in self.images.placements() {
                         let mut image = image.clone();
@@ -368,13 +369,14 @@ pub fn validate_cells(buffer: &Buffer, limits: SurfaceLimits) -> Result<(), Surf
                 if cell.width() != 0
                     || !cell.symbol.is_empty()
                     || index == 0
-                    || !row[index - 1].is_wide_leader()
-                    || cell.style != row[index - 1].style
+                    || !row.at(index - 1).is_wide_leader()
+                    || cell.style != row.at(index - 1).style
                 {
                     return Err(SurfaceError::Invalid);
                 }
-            } else if bmux_unicode_segmentation::graphemes(&cell.symbol).count() != 1
-                || bmux_cell_geometry::grapheme_width(&cell.symbol) != usize::from(cell.width())
+            } else if bmux_unicode_segmentation::graphemes(cell.symbol.as_str()).count() != 1
+                || bmux_cell_geometry::grapheme_width(cell.symbol.as_str())
+                    != usize::from(cell.width())
                 || !(1..=2).contains(&cell.width())
                 || (cell.width() == 2
                     && row

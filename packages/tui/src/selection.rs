@@ -1814,14 +1814,7 @@ pub fn paint_selection_highlights(
     style: Style,
 ) {
     for highlight in highlights {
-        let clipped = highlight.intersection(buffer.area());
-        for y in clipped.y..clipped.bottom() {
-            for x in clipped.x..clipped.right() {
-                if let Some(cell) = buffer.get_mut(Point::new(x, y)) {
-                    cell.style = cell.style.patch(style);
-                }
-            }
-        }
+        buffer.restyle(*highlight, |cell| cell.patch(style));
     }
 }
 

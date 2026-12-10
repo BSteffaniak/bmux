@@ -17,10 +17,7 @@ fn unchanged_inline_frame_emits_nothing() {
 fn inline_changes_do_not_clear_or_scroll() {
     let previous = Buffer::empty(Rect::new(0, 0, 20, 4));
     let mut current = previous.clone();
-    current
-        .get_mut(Point::new(3, 2))
-        .unwrap()
-        .set("x", Style::new().fg(Color::Green));
+    current.set_cell(Point::new(3, 2), "x", Style::new().fg(Color::Green));
     let mut output = Vec::new();
     write_ansi_inline_frame_diff(&mut output, &previous, &current).unwrap();
     let text = String::from_utf8(output).unwrap();
@@ -36,7 +33,8 @@ fn inline_changes_do_not_clear_or_scroll() {
 #[test]
 fn inline_encoding_preserves_styles_without_absolute_cursor_or_alternate_screen() {
     let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1));
-    buffer.get_mut(Point::new(0, 0)).unwrap().set(
+    buffer.set_cell(
+        Point::new(0, 0),
         "x",
         Style::new()
             .fg(Color::Rgb(12, 34, 56))

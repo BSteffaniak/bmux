@@ -41,7 +41,7 @@ impl Painted {
             .collect()
     }
 
-    fn cell(&self, x: u16, y: u16) -> &bmux_tui::buffer::Cell {
+    fn cell(&self, x: u16, y: u16) -> bmux_tui::buffer::CellRef<'_> {
         self.buffer.get(Point::new(x, y)).unwrap()
     }
 }

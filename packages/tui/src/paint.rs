@@ -540,14 +540,9 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         let Some(area) = self.project_rect(area) else {
             return;
         };
-        let buffer = self.frame.buffer_mut(area);
-        for y in area.y..area.bottom() {
-            for x in area.x..area.right() {
-                if let Some(cell) = buffer.get_mut(Point::new(x, y)) {
-                    cell.style = cell.style.patch(style);
-                }
-            }
-        }
+        self.frame
+            .buffer_mut(area)
+            .restyle(area, |cell| cell.patch(style));
     }
 
     /// Shift the colors of the cells of a local rectangle by `blend` after translation and
@@ -560,14 +555,9 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         let Some(area) = self.project_rect(area) else {
             return;
         };
-        let buffer = self.frame.buffer_mut(area);
-        for y in area.y..area.bottom() {
-            for x in area.x..area.right() {
-                if let Some(cell) = buffer.get_mut(Point::new(x, y)) {
-                    cell.style = blend.apply(cell.style);
-                }
-            }
-        }
+        self.frame
+            .buffer_mut(area)
+            .restyle(area, |cell| blend.apply(cell));
     }
 
     /// Write `text` from a local coordinate after translation and clipping,
@@ -807,7 +797,7 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         }
         let continuation = |buffer: &Buffer, x: u16| {
             buffer
-                .get(Point::new(x, area.y))
+                .raw(Point::new(x, area.y))
                 .is_some_and(crate::buffer::Cell::is_wide_continuation)
         };
         let (mut start, mut end) = (area.x, area.right());
@@ -1756,11 +1746,11 @@ mod tests {
         }
         let cells = buffer.cells();
         assert_eq!(
-            (cells[0].symbol.as_str(), cells[0].width()),
+            (cells.at(0).symbol.as_str(), cells.at(0).width()),
             ("\u{2764}\u{fe0f}", 2)
         );
-        assert!(cells[1].is_wide_continuation());
-        assert_eq!(cells[2].symbol, "x");
+        assert!(cells.at(1).is_wide_continuation());
+        assert_eq!(cells.at(2).symbol, "x");
     }
 
     #[test]
@@ -1784,11 +1774,11 @@ mod tests {
             .collect();
         assert_eq!(symbols, [" ", " ", "a", " ", " ", " "]);
         assert_eq!(
-            buffer.cells()[1].style.fg,
+            buffer.cells().at(1).style.fg,
             Some(crate::style::Color::Indexed(7))
         );
         assert_eq!(
-            buffer.cells()[3].style.fg,
+            buffer.cells().at(3).style.fg,
             Some(crate::style::Color::Indexed(7))
         );
     }

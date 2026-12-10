@@ -143,19 +143,16 @@ impl ComponentViewport {
             Some(cursor)
         });
         let mut visible = Buffer::empty(Rect::new(0, 0, self.viewport.width, self.viewport.height));
-        for y in 0..self.viewport.height {
-            for x in 0..self.viewport.width {
-                let source = Point::new(
-                    x.saturating_add(raster_origin.x),
-                    y.saturating_add(raster_origin.y),
-                );
-                if let Some(cell) = buffer.get(source)
-                    && let Some(target) = visible.get_mut(Point::new(x, y))
-                {
-                    target.clone_from(cell);
-                }
-            }
-        }
+        visible.copy_cells_from(
+            &buffer,
+            Rect::new(
+                raster_origin.x,
+                raster_origin.y,
+                self.viewport.width,
+                self.viewport.height,
+            ),
+            Point::new(0, 0),
+        );
         ComponentViewportPaint {
             semantics,
             selection,
@@ -332,7 +329,7 @@ mod tests {
             .buffer
             .cells()
             .iter()
-            .map(|cell| cell.symbol.as_str())
+            .map(|cell| cell.symbol)
             .collect();
         assert_eq!(row.trim_end(), "two");
     }
@@ -351,7 +348,7 @@ mod tests {
             .buffer
             .cells()
             .iter()
-            .map(|cell| cell.symbol.as_str())
+            .map(|cell| cell.symbol)
             .collect();
         assert_eq!(row.trim_end(), "end");
     }

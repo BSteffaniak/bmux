@@ -1137,9 +1137,15 @@ mod tests {
             .prepare(Damage::Full, |cx| component.paint(&narrow, cx))
             .unwrap();
         let cells = prepared.buffer().cells();
-        assert_eq!(cells[0].symbol, "A");
-        assert_eq!(cells[1].symbol, "u");
-        assert!(cells[75..325].iter().all(|cell| cell.symbol == " "));
+        assert_eq!(cells.at(0).symbol, "A");
+        assert_eq!(cells.at(1).symbol, "u");
+        assert!(
+            cells
+                .slice(75..325)
+                .unwrap()
+                .iter()
+                .all(|cell| cell.symbol == " ")
+        );
         assert_eq!(prepared.metadata_availability().len(), 1);
         assert_eq!(
             prepared.metadata_availability()[0].area,

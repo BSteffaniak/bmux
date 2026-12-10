@@ -277,8 +277,8 @@ fn legacy_wire_adapter_preserves_json_and_native_unicode_styles() {
     assert_eq!(serde_json::to_value(&restored).unwrap(), wire);
     assert_eq!(retained.identity().owner, "surface");
     assert_eq!(retained.identity().generation, 17);
-    assert_eq!(retained.buffer().cells()[0].symbol, "界");
-    assert!(retained.buffer().cells()[1].is_wide_continuation());
+    assert_eq!(retained.buffer().cells().at(0).symbol, "界");
+    assert!(retained.buffer().cells().at(1).is_wide_continuation());
     let component = EmbeddedSurface::new(&retained);
     let committed = component.layout(
         Constraints::tight(Size::new(6, 5)),
