@@ -11,6 +11,20 @@ slow-timeout = { period = "60s", terminate-after = 15, grace-period = "10s" }
 # Keep nextest's default detection window; do not hide leaks with a longer timeout.
 leak-timeout = { period = "100ms", result = "fail" }
 
+# Tests that package plugins as dynamic libraries build them in one shared
+# `<target>/plugin-dylib` under a cross-process lock, so on a cold target each
+# waits behind every other packaging test's builds before its own runs (the
+# last in that queue measured over 14 minutes of waiting under load). Their
+# termination covers that queue; the waits inside them, bounded by
+# `bmux_test_support::wait::HANG_GUARD`, still turn a real hang into a failure.
+[[profile.default.overrides]]
+filter = """
+binary(both_modes) | binary(~dylib)
+| binary(native_plugin_identity_integration)
+| binary(interactive_recording_integration)
+"""
+slow-timeout = { period = "60s", terminate-after = 40, grace-period = "10s" }
+
 # Start the longest tests first so the suite's wall time is not the longest
 # test started late. Tests that compile plugins (dylib packaging, a git-sourced
 # SDK, trybuild) or run multi-node/restart scenarios come first; the remaining
