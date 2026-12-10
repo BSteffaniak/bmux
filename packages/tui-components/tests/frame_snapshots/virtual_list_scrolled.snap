@@ -48,3 +48,27 @@ area 0,0 12x5
  0,0 12x5
 [scroll-hints]
  0,0 12x5 rows=2
+[written]
+ tracked
+  0 0..12
+  1 0..12
+  2 0..12
+  3 0..12
+  4 0..12
+[painted]
+ tracked
+  0 0..12
+  1 0..12
+  2 0..12
+  3 0..12
+  4 0..12
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 12x5 changes-only=true
+ marked=60
+  0 0..12
+  1 0..12
+  2 0..12
+  3 0..12
+  4 0..12

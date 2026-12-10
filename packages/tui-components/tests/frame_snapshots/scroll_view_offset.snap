@@ -14,3 +14,21 @@ area 0,0 8x3
  focus-scope=none
  images-declared=false
  clock=none
+[written]
+ tracked
+  0 0..8
+  1 0..8
+  2 0..8
+[painted]
+ tracked
+  0 0..8
+  1 0..8
+  2 0..8
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 8x3 changes-only=true
+ marked=24
+  0 0..8
+  1 0..8
+  2 0..8

@@ -20,3 +20,9 @@ area 0,0 10x1
  "golden.menu" 0,0 10x1 role="menu"
 [damage]
  0,0 10x1
+[written]
+ tracked
+  0 0..10
+[painted]
+ tracked
+  0 0..10

@@ -30,3 +30,24 @@ area 0,0 16x4
  "table" 0,0 16x4 role="table"
 [damage]
  0,0 16x4
+[written]
+ tracked
+  0 0..16
+  1 0..16
+  2 0..16
+  3 0..16
+[painted]
+ tracked
+  0 0..16
+  1 0..16
+  2 0..16
+  3 0..16
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 16x4 changes-only=true
+ marked=64
+  0 0..16
+  1 0..16
+  2 0..16
+  3 0..16

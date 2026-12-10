@@ -21,3 +21,15 @@ area 0,0 24x1
  "tabs" 0,0 24x1 role="tabs"
 [damage]
  0,0 24x1
+[written]
+ tracked
+  0 0..24
+[painted]
+ tracked
+  0 0..24
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 24x1 changes-only=true
+ marked=24
+  0 0..24

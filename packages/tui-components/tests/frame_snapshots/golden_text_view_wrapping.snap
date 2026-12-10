@@ -16,3 +16,11 @@ area 0,0 4x2
  clock=none
 [damage]
  0,0 4x2
+[written]
+ tracked
+  0 0..4
+  1 0..4
+[painted]
+ tracked
+  0 0..4
+  1 0..4

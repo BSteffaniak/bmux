@@ -65,9 +65,12 @@ all of the following hold.
    every cell (symbol, width, wide continuation, complete style), cursor
    requests, hit regions, focus scopes, semantics, selection scopes, fragments
    and text runs, image contributions and occlusions, hyperlinks, damage, scroll
-   hints and moves. Replaying a picture is indistinguishable from painting the
-   subtree: the frame snapshot of a replay equals the frame snapshot of a paint,
-   byte for byte.
+   hints and moves, and it reports the cells it writes exactly as the paint
+   did, so the runtime's write tracking (written and painted spans, and the
+   changed cells of a frame painted in place) cannot tell them apart. Replaying a
+   picture is indistinguishable from painting the subtree: the frame snapshot of
+   a replay, taken with write tracking on in both modes, equals the frame
+   snapshot of a paint, byte for byte.
 2. **Local.** A picture is recorded in the subtree's local coordinates and is
    drawn only through the painting context's projection and clip, so every
    channel follows the same transform. Offscreen content contributes no visible
@@ -157,11 +160,22 @@ snapshots before it moves on.
   content (eager fragments and text runs in registration order, plus the
   materialized fragment count), image contributions (payloads by size and
   digest), occlusions, the link table, damage, scroll hints, moves, and
-  metadata-availability declarations. `check_snapshot` compares with a
-  committed file, or rewrites it when `BMUX_UPDATE_FRAME_SNAPSHOTS` is set.
+  metadata-availability declarations. Write tracking is paint output too: after
+  `track_writes` the snapshot adds the written and painted spans (and whether a
+  move carried painted cells away), and after `track_paint_over` (a frame whose
+  buffer starts as the last frame's cells) it adds the changed cells, including
+  wide-grapheme spill, and each move with its clean-edges verdict;
+  `tracking_snapshot` serializes those sections alone. `check_snapshot`
+  compares with a committed file, or rewrites it when
+  `BMUX_UPDATE_FRAME_SNAPSHOTS` is set.
 - **Component snapshots:** `packages/tui-components/tests/component_frames.rs`
-  paints a scene per painting component, and `golden.rs` and
-  `theme_surfaces.rs` record their frames too; the snapshots live in
+  paints a scene per painting component with write tracking on, then repaints
+  it over its own committed cells with paint-over tracking and appends that
+  repaint's cells (when they differ) and changed cells; `virtual_list_scrolled_over`
+  paints a scrolled list over the unscrolled one, and `rows_moved_over` moves
+  rows in place as a scrolling presenter does. `golden.rs` and
+  `theme_surfaces.rs` record their frames with write tracking too; the
+  snapshots live in
   `packages/tui-components/tests/frame_snapshots/`. Run
   `cargo test -p bmux_tui_components --features all` to check them, and add
   `BMUX_UPDATE_FRAME_SNAPSHOTS=1` to rewrite them after an intended change.

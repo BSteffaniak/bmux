@@ -1864,8 +1864,9 @@ workspace plugins.
 
 Frame snapshots prove that a change leaves paint output untouched.
 `bmux_tui::snapshot` (enabled for other crates' tests by the `testing` feature)
-serializes a painted frame's cells and every metadata channel deterministically,
-and `check_snapshot` compares the result with a committed file, rewriting it when
+serializes a painted frame's cells, every metadata channel, and, when a test turns
+it on (`track_writes`, `track_paint_over`), the write tracking incremental
+presentation relies on, deterministically, and `check_snapshot` compares the result with a committed file, rewriting it when
 `BMUX_UPDATE_FRAME_SNAPSHOTS` is set. Every painting component has a committed
 scene in `packages/tui-components/tests/frame_snapshots/`; representation
 changes to cells or painting must leave them byte-identical. The phased plan

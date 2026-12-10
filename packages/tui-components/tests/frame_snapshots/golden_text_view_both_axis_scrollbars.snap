@@ -22,3 +22,13 @@ area 0,0 4x3
  "golden.text-view" 0,0 3x2 role="scroll"
 [damage]
  0,0 4x3
+[written]
+ tracked
+  0 0..4
+  1 0..4
+  2 0..4
+[painted]
+ tracked
+  0 0..4
+  1 0..4
+  2 0..4

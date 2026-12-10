@@ -1,0 +1,42 @@
+area 0,0 10x4
+[text]
+  0|row 1 界  |
+  1|row 2 界  |
+  2|row 3 界  |
+  3|row 4 界  |
+[cells]
+  0 6:w2"界" 7:cont
+  1 6:w2"界" 7:cont
+  2 6:w2"界" 7:cont
+  3 6:w2"界" 7:cont
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*10
+  1 s0*10
+  2 s0*10
+  3 s0*10
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[scroll-hints]
+ 0,0 10x4 rows=1
+[moves]
+ 0,0 10x4 rows=1
+[written]
+ tracked
+  0 0..10
+  1 0..10
+  2 0..10
+  3 0..10
+[painted]
+ tracked moved-painted (not reported)
+  0 0..10
+  3 0..10
+[over]
+ area=0,0 10x4 changes-only=true
+ marked=10
+  3 0..10
+ move 0,0 10x4 rows=1 clean-edges=false

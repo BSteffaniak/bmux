@@ -22,3 +22,11 @@ area 0,0 5x2
  "golden.table" 0,0 5x2 role="table"
 [damage]
  0,0 5x2
+[written]
+ tracked
+  0 0..5
+  1 0..5
+[painted]
+ tracked
+  0 0..5
+  1 0..5

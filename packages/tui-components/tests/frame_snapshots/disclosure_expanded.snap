@@ -19,3 +19,18 @@ area 0,0 24x3
  clock=none
 [hits]
  "tool.1" 0,0 24x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+[written]
+ tracked
+  0 0..24
+  1 0..24
+[painted]
+ tracked
+  0 0..24
+  1 0..24
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 24x3 changes-only=true
+ marked=45
+  0 0..1 2..24
+  1 2..24

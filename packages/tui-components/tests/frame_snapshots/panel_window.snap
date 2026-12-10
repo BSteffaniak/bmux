@@ -24,3 +24,27 @@ area 0,0 30x5
  "panel.1.action.minimize" 21,0 1x1 layer=0 role=action pointer=auto flags=vph-e tab=0
  "panel.1.action.maximize" 23,0 1x1 layer=0 role=action pointer=auto flags=vph-e tab=0
  "panel.1.action.close" 25,0 1x1 layer=0 role=action pointer=auto flags=vph-e tab=0
+[written]
+ tracked
+  0 0..30
+  1 0..30
+  2 0..30
+  3 0..30
+  4 0..30
+[painted]
+ tracked
+  0 0..30
+  1 0..30
+  2 0..30
+  3 0..30
+  4 0..30
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 30x5 changes-only=true
+ marked=95
+  0 0..9 10..30
+  1 0..9 10..30
+  2 0..1 8..9 10..11 29..30
+  3 0..1 8..9 10..11 29..30
+  4 0..9 10..30

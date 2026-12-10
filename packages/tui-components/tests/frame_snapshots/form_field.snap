@@ -20,3 +20,21 @@ area 0,0 20x4
  "name" 0,0 20x4 role="form-field"
 [damage]
  0,0 20x4
+[written]
+ tracked
+  0 0..20
+  1 0..20
+  2 0..20
+[painted]
+ tracked
+  0 0..20
+  1 0..20
+  2 0..20
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 20x4 changes-only=true
+ marked=60
+  0 0..20
+  1 0..20
+  2 0..20

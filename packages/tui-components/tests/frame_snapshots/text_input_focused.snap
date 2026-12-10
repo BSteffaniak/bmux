@@ -18,3 +18,15 @@ area 0,0 16x1
  "editor" 0,0 16x1 role="text-input"
 [damage]
  0,0 16x1
+[written]
+ tracked
+  0 0..16
+[painted]
+ tracked
+  0 0..16
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 16x1 changes-only=true
+ marked=16
+  0 0..16

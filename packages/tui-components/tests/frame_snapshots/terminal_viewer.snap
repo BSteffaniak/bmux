@@ -47,3 +47,21 @@ area 0,0 30x6
  frag "terminal.grid:1:17:18" scope="terminal" content="terminal.grid" 16,2 1x1 order=1 src=17..18 rev=0
  frag "terminal.grid:1:18:19" scope="terminal" content="terminal.grid" 17,2 1x1 order=1 src=18..19 rev=0
  frag "terminal.grid:1:19:20" scope="terminal" content="terminal.grid" 18,2 1x1 order=1 src=19..20 rev=0
+[written]
+ tracked
+  0 0..30
+  1 0..30
+  2 0..30
+[painted]
+ tracked
+  0 0..30
+  1 0..30
+  2 0..30
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 30x6 changes-only=true
+ marked=90
+  0 0..30
+  1 0..30
+  2 0..30

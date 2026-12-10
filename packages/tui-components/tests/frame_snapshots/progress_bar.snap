@@ -18,3 +18,18 @@ area 0,0 12x2
 [damage]
  0,0 12x1
  0,1 12x1
+[written]
+ tracked
+  0 0..12
+  1 0..12
+[painted]
+ tracked
+  0 0..12
+  1 0..12
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 12x2 changes-only=true
+ marked=24
+  0 0..12
+  1 0..12

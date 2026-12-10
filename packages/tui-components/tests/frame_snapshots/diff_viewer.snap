@@ -80,3 +80,42 @@ area 0,0 40x10
  frag "diff.diff.new.line.2:5000:20:21" scope="diff" content="diff.diff.new.line.2" 22,8 1x1 order=5000 src=20..21 rev=0
  frag "diff.diff.new.line.2:5000:21:22" scope="diff" content="diff.diff.new.line.2" 23,8 1x1 order=5000 src=21..22 rev=0
  frag "diff.diff.new.line.3:6000:23:24" scope="diff" content="diff.diff.new.line.3" 14,9 1x1 order=6000 src=23..24 rev=0
+[written]
+ tracked
+  0 0..40
+  1 0..40
+  2 0..40
+  3 0..40
+  4 0..40
+  5 0..40
+  6 0..40
+  7 0..40
+  8 0..40
+  9 0..40
+[painted]
+ tracked
+  0 0..40
+  1 0..40
+  2 0..40
+  3 0..40
+  4 0..40
+  5 0..40
+  6 0..40
+  7 0..40
+  8 0..40
+  9 0..40
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 40x10 changes-only=true
+ marked=400
+  0 0..40
+  1 0..40
+  2 0..40
+  3 0..40
+  4 0..40
+  5 0..40
+  6 0..40
+  7 0..40
+  8 0..40
+  9 0..40

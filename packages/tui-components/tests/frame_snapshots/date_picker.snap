@@ -129,3 +129,44 @@ area 0,0 30x12
  "picker" 0,0 30x12 role="date-picker"
 [damage]
  0,0 30x12
+[written]
+ tracked
+  0 0..30
+  1 0..30
+  2 0..30
+  3 0..30
+  4 0..30
+  5 0..30
+  6 0..30
+  7 0..30
+  8 0..30
+  9 0..30
+ 10 0..30
+ 11 0..30
+[painted]
+ tracked
+  0 0..30
+  1 0..30
+  2 0..30
+  3 0..30
+  4 0..30
+  5 0..30
+  6 0..30
+  7 0..30
+  8 0..30
+  9 0..30
+ 10 0..30
+ 11 0..30
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 30x12 changes-only=true
+ marked=160
+  0 0..20
+  1 0..20
+  2 0..20
+  3 0..20
+  4 0..20
+  5 0..20
+  6 0..20
+  7 0..20

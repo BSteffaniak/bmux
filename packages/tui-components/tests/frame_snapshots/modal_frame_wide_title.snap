@@ -31,3 +31,33 @@ area 0,0 20x9
  focus-scope=none
  images-declared=false
  clock=none
+[written]
+ tracked
+  1 0..20
+  2 0..20
+  3 0..20
+  4 0..20
+  5 0..20
+  6 0..20
+  7 0..20
+[painted]
+ tracked
+  1 0..20
+  2 0..20
+  3 0..20
+  4 0..20
+  5 0..20
+  6 0..20
+  7 0..20
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 20x9 changes-only=true
+ marked=58
+  1 1..19
+  2 1..2 18..19
+  3 1..2 4..16 18..19
+  4 1..2 18..19
+  5 1..2 18..19
+  6 1..2 18..19
+  7 1..19

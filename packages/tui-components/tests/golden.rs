@@ -36,6 +36,7 @@ fn buffer_rows(buffer: &Buffer) -> Vec<String> {
 fn golden_styled_truncation_components() {
     let mut buffer = Buffer::empty(Rect::new(0, 0, 12, 6));
     let mut frame = Frame::new(&mut buffer);
+    bmux_tui::snapshot::track_writes(&mut frame);
 
     let badge = BadgeComponent::new("golden.badge", "very-long");
     let badge_layout = badge.layout(
@@ -126,6 +127,7 @@ fn golden_text_view_both_axis_scrollbars() {
 
     let mut text_buffer = Buffer::empty(Rect::new(0, 0, 4, 3));
     let mut text_frame = Frame::new(&mut text_buffer);
+    bmux_tui::snapshot::track_writes(&mut text_frame);
     let mut text_state = ScrollViewState::new();
     text_state.set_vertical_offset(1);
     text_state.set_horizontal_offset(1);
@@ -159,6 +161,7 @@ fn golden_table_rich_truncation_and_text_view_wrapping() {
     ])])];
     let mut table_buffer = Buffer::empty(Rect::new(0, 0, 5, 2));
     let mut table_frame = Frame::new(&mut table_buffer);
+    bmux_tui::snapshot::track_writes(&mut table_frame);
     let table_state = std::cell::RefCell::new(TableState::new(Some(0)));
     let table = TableComponent::new("golden.table", &columns, &rows, &table_state);
     let table_layout = table.layout(
@@ -177,6 +180,7 @@ fn golden_table_rich_truncation_and_text_view_wrapping() {
     ])];
     let mut text_buffer = Buffer::empty(Rect::new(0, 0, 4, 2));
     let mut text_frame = Frame::new(&mut text_buffer);
+    bmux_tui::snapshot::track_writes(&mut text_frame);
     let text_state = std::cell::Cell::new(ScrollViewState::new());
     let view =
         TextViewComponent::new("golden.wrapped", &text_lines, &text_state).policy(TextViewPolicy {
@@ -206,6 +210,7 @@ fn golden_recent_list_menu_and_chart_polish() {
     let list_state = std::cell::Cell::new(list_state);
     let mut list_buffer = Buffer::empty(Rect::new(0, 0, 6, 2));
     let mut list_frame = Frame::new(&mut list_buffer);
+    bmux_tui::snapshot::track_writes(&mut list_frame);
     let list = SelectableListComponent::new("golden.list", &list_items, &list_state)
         .policy(SelectableListPolicy::interactive().scrollbar(ScrollbarAxisLayoutMode::Gutter));
     let list_layout = list.layout(
@@ -226,6 +231,7 @@ fn golden_recent_list_menu_and_chart_polish() {
     let menu_state = std::cell::Cell::new(bmux_tui_components::menu::MenuState::new(Some(0)));
     let mut menu_buffer = Buffer::empty(Rect::new(0, 0, 10, 1));
     let mut menu_frame = Frame::new(&mut menu_buffer);
+    bmux_tui::snapshot::track_writes(&mut menu_frame);
     let menu = MenuComponent::new("golden.menu", &menu_items, &menu_state).policy(MenuPolicy {
         submenu_indicator: ">",
         ..MenuPolicy::default()
@@ -248,6 +254,7 @@ fn golden_recent_list_menu_and_chart_polish() {
     ];
     let mut chart_buffer = Buffer::empty(Rect::new(0, 0, 8, 2));
     let mut chart_frame = Frame::new(&mut chart_buffer);
+    bmux_tui::snapshot::track_writes(&mut chart_frame);
     let chart = Chart::new(&datasets, ChartBounds::new(0.0, 1.0, 0.0, 1.0))
         .policy(ChartPolicy::compact().legend(ChartLegendPlacement::TopRight));
     let chart_layout = chart.layout(

@@ -22,15 +22,40 @@ use bmux_tui::composition::TextBlock;
 use bmux_tui::frame::Frame;
 use bmux_tui::geometry::{Insets, Rect, Size};
 use bmux_tui::paint::{LocalRect, PaintCx};
+use bmux_tui::snapshot::{
+    buffer_snapshot, frame_snapshot, track_paint_over, track_writes, tracking_snapshot,
+};
 use bmux_tui::style::{Color, Modifier, Style};
 use bmux_tui::text::{Line, Span};
 
-/// Paint a `width`x`height` scene with `paint` and check its snapshot.
-fn scene(name: &str, width: u16, height: u16, paint: impl FnOnce(&mut PaintCx<'_, '_>)) {
+/// The header of the section a scene's repaint over its own committed cells adds.
+const REPAINT_OVER: &str = "--- repaint over the committed cells";
+
+/// Paint a `width`x`height` scene with `paint`, tracking the spans it writes, then paint it
+/// again over the cells it committed, tracking the cells that change, as the runtime presents
+/// a frame painted in place; check the first paint's snapshot followed by the repaint's cells
+/// (when they differ) and tracking.
+fn scene(name: &str, width: u16, height: u16, mut paint: impl FnMut(&mut PaintCx<'_, '_>)) {
     let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
+    let mut snapshot = {
+        let mut frame = Frame::new(&mut buffer);
+        track_writes(&mut frame);
+        paint(&mut PaintCx::new(&mut frame));
+        frame_snapshot(&frame)
+    };
+    let first = buffer.clone();
     let mut frame = Frame::new(&mut buffer);
+    track_paint_over(&mut frame);
     paint(&mut PaintCx::new(&mut frame));
-    frame_snapshot_support::check(name, &frame);
+    snapshot.push_str(REPAINT_OVER);
+    snapshot.push('\n');
+    if *frame.buffer() == first {
+        snapshot.push_str("cells unchanged\n");
+    } else {
+        snapshot.push_str(&buffer_snapshot(frame.buffer()));
+    }
+    snapshot.push_str(&tracking_snapshot(&frame));
+    frame_snapshot_support::check_text(name, &snapshot);
 }
 
 /// Lay `component` out tightly in `area` and paint it there.
@@ -841,6 +866,64 @@ fn virtual_list_scrolled() {
     );
     state.borrow_mut().scroll_by(2, u64::from(area.height));
     component_scene("virtual_list_scrolled", area.width, area.height, &component);
+}
+
+#[test]
+fn virtual_list_scrolled_over() {
+    use bmux_tui_components::virtual_list::{VirtualList, VirtualListComponent, VirtualListState};
+    let list = (0_u64..12).fold(VirtualList::new("log"), |list, key| {
+        list.component(key, TextBlock::new(format!("line {key}")))
+    });
+    let state = RefCell::new(VirtualListState::new(0));
+    let component = VirtualListComponent::new("log", &list, &state);
+    let area = Rect::new(0, 0, 12, 5);
+    // The scrolled paint lands on the first paint's committed cells, as the runtime paints a
+    // frame in place. The list hints the scroll rather than moving cells, so every row it
+    // repaints is reported changed.
+    let mut buffer = Buffer::empty(area);
+    place(
+        &mut PaintCx::new(&mut Frame::new(&mut buffer)),
+        &component,
+        area,
+    );
+    state.borrow_mut().scroll_by(2, u64::from(area.height));
+    let mut frame = Frame::new(&mut buffer);
+    track_paint_over(&mut frame);
+    place(&mut PaintCx::new(&mut frame), &component, area);
+    assert!(frame_snapshot(&frame).contains("[scroll-hints]\n 0,0 12x5 rows=2\n"));
+    frame_snapshot_support::check("virtual_list_scrolled_over", &frame);
+}
+
+#[test]
+fn rows_moved_over() {
+    // A scrolling presenter painting in place moves the rows it keeps and paints the ones the
+    // move exposes: both tracking modes record the move, the painted cells it carries away, and
+    // the cells that changed.
+    let area = Rect::new(0, 0, 10, 4);
+    let line = |row: u16| Line::raw(format!("row {row} 界"));
+    let mut buffer = Buffer::empty(area);
+    write_rows(
+        &mut PaintCx::new(&mut Frame::new(&mut buffer)),
+        area,
+        &(0..4).map(line).collect::<Vec<_>>(),
+    );
+    let mut frame = Frame::new(&mut buffer);
+    track_writes(&mut frame);
+    track_paint_over(&mut frame);
+    {
+        let mut cx = PaintCx::new(&mut frame);
+        cx.write_line(LocalRect::new(0, 0, 10, 1), &line(0));
+        cx.move_cells(LocalRect::new(0, 0, 10, 4), 1);
+        cx.write_line(LocalRect::new(0, 3, 10, 1), &line(4));
+        cx.replace_ascii_run(0, 0, b"row 1", Style::new());
+    }
+    let snapshot = frame_snapshot(&frame);
+    assert!(
+        snapshot.contains(" move 0,0 10x4 rows=1 clean-edges="),
+        "{snapshot}"
+    );
+    assert!(snapshot.contains("moved-painted"), "{snapshot}");
+    frame_snapshot_support::check("rows_moved_over", &frame);
 }
 
 #[test]

@@ -24,3 +24,11 @@ area 0,0 6x2
  "golden.list" 0,0 6x2 role="list"
 [damage]
  0,0 6x2
+[written]
+ tracked
+  0 0..6
+  1 0..6
+[painted]
+ tracked
+  0 0..6
+  1 0..6

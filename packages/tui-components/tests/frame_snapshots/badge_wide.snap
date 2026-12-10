@@ -16,3 +16,15 @@ area 0,0 10x1
  "badge" 0,0 10x1 role="status"
 [damage]
  0,0 10x1
+[written]
+ tracked
+  0 0..10
+[painted]
+ tracked
+  0 0..10
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 10x1 changes-only=true
+ marked=10
+  0 0..10

@@ -31,3 +31,30 @@ area 0,0 24x6
 [damage]
  2,2 20x2
  0,0 24x6
+[written]
+ tracked
+  0 0..24
+  1 0..24
+  2 0..24
+  3 0..24
+  4 0..24
+  5 0..24
+[painted]
+ tracked
+  0 0..24
+  1 0..24
+  2 0..24
+  3 0..24
+  4 0..24
+  5 0..24
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 24x6 changes-only=true
+ marked=120
+  0 0..24
+  1 0..24
+  2 0..1 2..22 23..24
+  3 0..1 23..24
+  4 0..24
+  5 0..24

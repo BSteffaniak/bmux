@@ -26,3 +26,18 @@ area 0,0 20x4
  "tree" 0,0 20x4 role="tree"
 [damage]
  0,0 20x4
+[written]
+ tracked
+  0 0..20
+  1 0..20
+[painted]
+ tracked
+  0 0..20
+  1 0..20
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 20x4 changes-only=true
+ marked=40
+  0 0..20
+  1 0..20

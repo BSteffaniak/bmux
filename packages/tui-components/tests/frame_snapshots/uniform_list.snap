@@ -26,3 +26,24 @@ area 0,0 10x4
  "list.row.3" 0,3 9x1 layer=0 role=list-item pointer=auto flags=vp--e tab=0
 [semantics]
  "list" 0,0 10x4 role="list"
+[written]
+ tracked
+  0 0..10
+  1 0..10
+  2 0..10
+  3 0..10
+[painted]
+ tracked
+  0 0..10
+  1 0..10
+  2 0..10
+  3 0..10
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 10x4 changes-only=true
+ marked=40
+  0 0..10
+  1 0..10
+  2 0..10
+  3 0..10

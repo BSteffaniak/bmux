@@ -12,3 +12,11 @@ area 0,0 8x2
  focus-scope=none
  images-declared=false
  clock=none
+[written]
+ tracked
+  0 0..8
+  1 0..3
+[painted]
+ tracked
+  0 0..8
+  1 0..3

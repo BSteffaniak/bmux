@@ -14,3 +14,19 @@ area 0,0 20x3
  focus-scope=none
  images-declared=false
  clock=none
+[written]
+ tracked
+  0 0..20
+  1 5..9
+  2 5..9
+[painted]
+ tracked
+  0 0..20
+  1 5..9
+  2 5..9
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 20x3 changes-only=true
+ marked=19
+  0 0..6 7..20

@@ -16,3 +16,15 @@ area 0,0 14x1
  "status" 0,0 14x1 role="select"
 [damage]
  0,0 14x1
+[written]
+ tracked
+  0 0..14
+[painted]
+ tracked
+  0 0..14
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 14x1 changes-only=true
+ marked=14
+  0 0..14

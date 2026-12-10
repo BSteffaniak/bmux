@@ -22,3 +22,18 @@ area 0,0 20x3
  30d125ba "https://example.com/docs"
 [damage]
  0,0 20x3
+[written]
+ tracked
+  0 0..20
+  1 0..20
+[painted]
+ tracked
+  0 0..20
+  1 0..20
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 20x3 changes-only=true
+ marked=40
+  0 0..20
+  1 0..20

@@ -14,3 +14,15 @@ area 0,0 8x1
  "load" 0,0 8x1 role="chart"
 [damage]
  0,0 8x1
+[written]
+ tracked
+  0 0..8
+[painted]
+ tracked
+  0 0..8
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 8x1 changes-only=true
+ marked=8
+  0 0..8

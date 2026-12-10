@@ -17,3 +17,15 @@ area 0,0 20x1
  "actions" 0,0 20x1 role="actions"
 [damage]
  0,0 20x1
+[written]
+ tracked
+  0 0..19
+[painted]
+ tracked
+  0 0..19
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 20x1 changes-only=true
+ marked=16
+  0 0..10 11..17

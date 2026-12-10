@@ -28,3 +28,27 @@ area 0,0 24x6
  "copy.menu.items" 1,2 14x2 layer=0 role=list-item pointer=auto flags=vp--e tab=0
 [occlusions]
  before-image=0 0,1 16x4
+[written]
+ tracked
+  0 1..14
+  1 0..18
+  2 0..18
+  3 0..18
+  4 0..18
+[painted]
+ tracked
+  0 1..14
+  1 0..18
+  2 0..18
+  3 0..18
+  4 0..18
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 24x6 changes-only=true
+ marked=74
+  0 2..12
+  1 0..16
+  2 0..16
+  3 0..16
+  4 0..16

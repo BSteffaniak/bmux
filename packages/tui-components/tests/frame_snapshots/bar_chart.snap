@@ -18,3 +18,21 @@ area 0,0 16x3
  "usage" 0,0 16x3 role="chart"
 [damage]
  0,0 16x3
+[written]
+ tracked
+  0 0..16
+  1 0..16
+  2 0..16
+[painted]
+ tracked
+  0 0..16
+  1 0..16
+  2 0..16
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 16x3 changes-only=true
+ marked=48
+  0 0..16
+  1 0..16
+  2 0..16

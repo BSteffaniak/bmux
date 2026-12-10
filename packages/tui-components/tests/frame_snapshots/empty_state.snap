@@ -20,3 +20,15 @@ area 0,0 20x4
  "empty" 0,0 20x4 role="status"
 [damage]
  0,0 20x4
+[written]
+ tracked
+  1 3..20
+[painted]
+ tracked
+  1 3..20
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 20x4 changes-only=true
+ marked=16
+  1 4..20

@@ -14,3 +14,15 @@ area 0,0 20x1
  "message" 0,0 20x1 role="status"
 [damage]
  0,0 20x1
+[written]
+ tracked
+  0 0..15
+[painted]
+ tracked
+  0 0..15
+--- repaint over the committed cells
+cells unchanged
+[over]
+ area=0,0 20x1 changes-only=true
+ marked=13
+  0 0..13
