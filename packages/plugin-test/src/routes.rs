@@ -109,6 +109,9 @@ pub struct Routes {
     providers: Mutex<BTreeMap<String, Provider>>,
     /// The storage primitive's values, keyed by `(plugin, key)`.
     storage: Mutex<BTreeMap<(String, String), Vec<u8>>>,
+    /// The capabilities each loaded plugin was granted, for the host
+    /// dispatch of calls it serves on behalf of a client.
+    grants: Mutex<BTreeMap<String, BTreeSet<String>>>,
     data_dir: PathBuf,
 }
 
@@ -118,6 +121,7 @@ impl Routes {
         Self {
             providers: Mutex::default(),
             storage: Mutex::default(),
+            grants: Mutex::default(),
             data_dir,
         }
     }
@@ -175,7 +179,12 @@ impl Routes {
         id: &str,
         execution: &Arc<LoadedExecution>,
         services: &[bmux_plugin_sdk::PluginService],
+        granted: BTreeSet<String>,
     ) -> bmux_plugin_sdk::Result<()> {
+        self.grants
+            .lock()
+            .map_err(|_| failure("routes poisoned"))?
+            .insert(id.to_owned(), granted);
         let mut providers = self
             .providers
             .lock()
@@ -301,14 +310,33 @@ impl Routes {
                         .upgrade()
                         .ok_or_else(|| failure(format!("provider '{id}' was unloaded")))?;
                     let connection = routes.connection();
+                    // A call made on behalf of a client gives the provider
+                    // host services attributed to that client too, as a
+                    // server's call-scoped services are: its onward calls
+                    // act for the same client.
+                    let dispatch = match client {
+                        Some(client) => Some(Arc::new(Dispatch {
+                            caller: id.clone(),
+                            granted: routes
+                                .grants
+                                .lock()
+                                .map_err(|_| failure("routes poisoned"))?
+                                .get(&id)
+                                .cloned()
+                                .unwrap_or_default(),
+                            routes: Arc::clone(&routes),
+                            client: Some(client),
+                        })),
+                        None => None,
+                    };
                     invoke(
                         &execution,
                         &id,
                         (&caller, client),
-                        &capability,
-                        kind,
+                        (&capability, kind),
                         request,
                         connection,
+                        dispatch,
                     )
                     .await
                 }
@@ -446,16 +474,26 @@ async fn invoke(
     execution: &LoadedExecution,
     provider: &str,
     caller: (&str, Option<switchy_uuid::Uuid>),
-    capability: &str,
-    kind: ServiceKind,
+    (capability, kind): (&str, ServiceKind),
     request: HostServiceOwnedRequest,
     connection: HostConnectionInfo,
+    dispatch: Option<Arc<Dispatch>>,
 ) -> bmux_plugin_sdk::Result<Vec<u8>> {
     let context = service_context(provider, caller, capability, kind, request, connection)?;
-    let id = execution.begin(NativeOperation::Invoke {
+    let operation = NativeOperation::Invoke {
         invocation_id: PluginInvocationId::new(),
         context,
-    })?;
+    };
+    let id = match dispatch {
+        Some(dispatch) => execution.begin_with_dispatch(
+            operation,
+            bmux_plugin_sdk::ServiceCancellation::new(),
+            execution.begin_invocation_scope()?,
+            Some(dispatch),
+            None,
+        )?,
+        None => execution.begin(operation)?,
+    };
     response(settle(execution, id).await?)
 }
 
@@ -465,6 +503,8 @@ pub struct Dispatch {
     pub caller: String,
     pub granted: BTreeSet<String>,
     pub routes: Arc<Routes>,
+    /// The client the dispatching invocation acts for, if any.
+    pub client: Option<switchy_uuid::Uuid>,
 }
 
 impl HostServiceDispatch for Dispatch {
@@ -527,7 +567,8 @@ impl HostServiceDispatch for Dispatch {
         _: &bmux_plugin_runtime::InvocationScope,
         request: HostServiceOwnedRequest,
     ) -> PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
-        self.routes.call(&self.caller, Some(&self.granted), request)
+        self.routes
+            .call_from(&self.caller, self.client, Some(&self.granted), request)
     }
 
     fn invoke_stream_async(

@@ -178,6 +178,23 @@ fn lifecycle(
     Ok(context)
 }
 
+/// The optional capabilities a plugin's embedded manifest declares.
+fn optional_capabilities(manifest: Option<&str>) -> Result<Vec<String>> {
+    let Some(manifest) = manifest else {
+        return Ok(Vec::new());
+    };
+    let manifest: bmux_toml::Value =
+        bmux_toml::from_str(manifest).map_err(|error| fail(error.to_string()))?;
+    Ok(manifest
+        .get("optional_capabilities")
+        .and_then(bmux_toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(bmux_toml::Value::as_str)
+        .map(str::to_owned)
+        .collect())
+}
+
 impl TestHost {
     /// An empty host in `mode`, declaring the host lifecycle and
     /// connections points.
@@ -391,24 +408,32 @@ impl TestHost {
             &metadata.required_capabilities,
         )?;
         execution.bind_event_bus(&self.bus)?;
+        // What it requires (optional requirements included, as a server
+        // grants them), plus what it provides itself.
+        let granted: std::collections::BTreeSet<String> = metadata
+            .required_capabilities
+            .iter()
+            .cloned()
+            .chain(optional_capabilities(metadata.manifest_toml.as_deref())?)
+            .chain(
+                declarations
+                    .services
+                    .iter()
+                    .map(|service| service.capability.as_str().to_owned()),
+            )
+            .collect();
         execution.bind_host_dispatch(Arc::new(Dispatch {
             caller: metadata.plugin_id.clone(),
-            // What it requires, plus what it provides itself.
-            granted: metadata
-                .required_capabilities
-                .iter()
-                .cloned()
-                .chain(
-                    declarations
-                        .services
-                        .iter()
-                        .map(|service| service.capability.as_str().to_owned()),
-                )
-                .collect(),
+            granted: granted.clone(),
             routes: Arc::clone(&self.routes),
+            client: None,
         }))?;
-        self.routes
-            .add_plugin(&metadata.plugin_id, &execution, &declarations.services)?;
+        self.routes.add_plugin(
+            &metadata.plugin_id,
+            &execution,
+            &declarations.services,
+            granted,
+        )?;
         for (plugin, ports) in &self.ports {
             if plugin
                 .as_deref()
