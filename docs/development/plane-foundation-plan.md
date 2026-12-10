@@ -14,7 +14,8 @@ change any invariant yet.
   listed under [What F4 must change](#what-f4-must-change).
 - **Plan progress:** F0 is complete (frame snapshots and baselines; see
   [F0 deliverables](#f0-deliverables)). F1 is complete (compact cells; see
-  [F1: compact cells](#f1-compact-cells)). F2 to F8 are not started.
+  [F1: compact cells](#f1-compact-cells)). F3 is complete (pictures; see
+  [F3: pictures](#f3-pictures)). F2 and F4 to F8 are not started.
 
 ## Vocabulary
 
@@ -376,3 +377,175 @@ writes took about 2.7 times master's time. Copies into a buffer without tables o
 (F3's pictures into a frame cleared for them), clones, comparisons and the encoder are faster
 for rich content as for plain. The row writers pack a packable style per cell (a few shifts),
 `put_ascii_run`, `put_blank_run` and fills once per run.
+
+## F3: pictures
+
+A paint can be recorded into a `bmux_tui::picture::Picture` and drawn again at any integer
+offset and clip with exactly the result painting there would have: every frame snapshot of a
+replay, write tracking included, equals the paint's. Nothing existing changed behaviour; no
+committed snapshot changed.
+
+### Design
+
+A picture is an immutable `Arc` holding, in the painter's local coordinates:
+
+- **Cells:** the scratch frame's final buffer over the picture's bounds, compact cells with their
+  own tables (F1), and per cell its *coverage*: transparent (never written: the cell under it
+  shows), opaque (replaced outright), drawn over (the picture's symbol in the style under it
+  patched by the picture's style), restyled (the symbol under it, patched), or dependent (a blend
+  of the colours under it). Coverage is kept as runs per row. Because `Style::patch` is
+  associative, a cell drawn over several times is one patch, and its style in the scratch buffer
+  (which started blank) *is* that patch, so set-cell's "draws over" semantics survive replay over
+  any background: unset fields keep what is under the cell at replay time.
+- **Write tracking:** the columns each write reported (the union per row, as runs). Replay reports
+  them again clipped, so the frame widens them for wide-grapheme repair exactly as it widened the
+  paint's.
+- **Operations:** every `PaintCx` call the paint made (set and replace cells, rows, ASCII runs,
+  blanks, fills, lines, restyles, blends, symbols, moves, copies, selection highlights, cursor,
+  focus scope, hits, focus geometry, semantics, selection scopes, fragments and text runs, images,
+  occlusions, damage, scroll hints, availability, image declarations, links, and nested pictures),
+  with its arguments as given and the context it ran in (origin, clip and inherited style relative
+  to the picture; consecutive operations share one). Text lives in one string per picture.
+- **Channels:** what the scratch frame staged (cursor, hits, focus scope, semantics, selection,
+  images, occlusions, images-declared, links, damage, scroll hints, moves, availability), clipped
+  to the bounds, for consumers that read a paint rather than replay it (`ComponentViewport`).
+- **Identity:** an optional `PictureIdentity` (component `LayoutId` and paint revision; filled in by
+  `record_component`), the bounds, the byte size charged against its budget, and `Picture::same`
+  for recording identity. These are the parts of the F4 key that the picture can carry.
+
+Recording runs the paint against a scratch frame of the bounds with a recorder attached. Each
+recording `PaintCx` method runs itself unrecorded, then records its operation and folds the cells
+it reported writing into the coverage as its kind says (replace, draw over, restyle, blend; text
+covers only the columns of its graphemes, since `write_line` leaves the rest of its area
+untouched). When nothing records, each method pays one predictable branch. Nested pictures are
+recorded as one operation, and their coverage folded in.
+
+### Replay
+
+`PaintCx::draw_picture(picture, x, y)` is `with_child(x, y, bounds)` painting the recording. When
+the clip leaves nothing visible, nothing happens (as a clipped-away child paints nothing). Two
+paths, both exact:
+
+- **Cells** (memory-copy class). Opaque runs are pasted with `Buffer::paste_run`: a wide grapheme
+  of the frame cut by a run's first or last cell is cleared first, as a narrow write there clears
+  it, then the run is a `copy_from_slice`, and a frame with no tables of its own adopts the
+  picture's (an `Arc` clone), so plain and rich cells copy alike. Drawn-over cells go through
+  `Buffer::overlay_cell` with the recorded patch, restyled cells through a patch of the cell
+  under them. The write runs are reported, clipped. Then the metadata operations are reissued in
+  order through the context (an occlusion reissues only its metadata half: its cells are in the
+  copy). Taken when the picture wrote no wide grapheme (clipping and repairing one depend on the
+  clip and the frame, and on the history of the cells, not just their final state), blended no
+  cell it had not painted, moved or copied frame cells or painted terminal-space highlights, and
+  drew no nested picture (`Picture::cell_replay_blocker` says which); and when the frame does not
+  paint over its committed cells (which reports, per write, only the cells it changes), no cell it
+  draws over holds a wide grapheme, and its links register with the keys they had.
+- **Operations.** Every operation is issued again, in order, through a context whose origin, clip
+  and inherited style are the recorded ones translated by the offset (operations whose context is
+  clipped away are skipped, as a clipped-away child never ran them). This is the paint without its
+  layout, shaping or component code, so it reproduces every interaction with the frame by
+  construction: drawing over, wide-grapheme clipping and repair (and the spill they report),
+  occlusion of earlier metadata, focus-scope inheritance (later focusable hits take the frame's
+  scope; selecting a scope disables the frame's earlier selection scopes), changed-cell reporting
+  over committed cells, and moves. A link key the frame's table refuses (it names another link) is
+  remapped to none in the operations' styles, as the paint would have received none.
+
+`draw_picture_projected` takes any `Projection`: integer translations draw; every other class
+returns `PictureReplayError::UnsupportedProjection(class)`, where the F5 resampler will plug in.
+
+| Channel | Replayed as |
+| --- | --- |
+| Cells | copied and layered (cells path) or repainted (operations path) |
+| Written and painted spans | the recorded write runs, clipped, reported again (the frame widens them) |
+| Paint-over changes and spill | repainted (operations path only) |
+| Cursor (including `hide_cursor`) | reissued: translated and clipped as painted |
+| Focus scope | reissued in order: it scopes later hits and disables earlier selection scopes, the frame's included |
+| Hits, focus geometry, semantics | reissued: translated and clipped |
+| Selection scopes, fragments, text runs | reissued: partly clipped fragments and units drop as painted; runs stay runs |
+| Images, occlusions, image declarations | reissued in order: occlusions count the frame's images; `Contain` allocations follow the offset |
+| Links | registered again; same keys, or remapped to none when refused |
+| Damage, scroll hints, availability | reissued: translated and clipped |
+| Moves | repainted (operations path only) |
+
+**Limits of recording.** A paint that reads frame state it did not produce (`PaintCx::cursor`,
+`selection`, `focus_scope`) reads the scratch frame's, and one that decides output from its clip
+(`PaintCx::area`) decides it at the picture's bounds. The differential suite found one such paint:
+`Overlay` parked a hidden cursor at the corner of its visible area, read from its clip. It now
+calls `PaintCx::hide_cursor`, which does exactly that as one recorded operation, so a replay parks
+it at the corner of the area it is drawn in. A picture also keeps the inherited style it was
+recorded under: it is part of its environment (F4's key).
+
+**Budgets.** `PictureBudget` bounds the cells of the bounds, the operations recorded and the bytes
+held (cells, tables, coverage, operations and their text, lines, image payloads and copied
+buffers, estimated); a recording over budget returns `PictureError` and keeps nothing. Defaults:
+a million cells, a million operations, 64 MiB.
+
+### Differential harness
+
+`bmux_tui::snapshot::check_picture_replay(name, size, paint)` records `paint` once, then draws it
+through both paths at four placements (inside the frame; cut by its top left; cut by its bottom
+right; cut by an enclosing clip through its middle), over three backgrounds (blank; styled cells
+with a link, hits, selection scope and fragment, semantics, an image, availability, a cursor and a
+focus scope; the same with wide graphemes across it), with written-span tracking and again painted
+over committed cells (paint-over tracking, as an attaching presenter paints): 48 draws, each
+compared with `with_child` painting `paint` there, snapshot for snapshot.
+
+Every scene of the frame snapshot suite runs through it: the 49 tests of `component_frames.rs`
+(through their `scene` helper, plus `virtual_list_scrolled_over` and `rows_moved_over`), the six
+frames of `golden.rs` and the three of `theme_surfaces.rs` (59 scenes), and in `bmux_tui` the
+snapshot module's every-channel scene and scenes for each kind of operation (drawn-over and
+restyled cells, blends, moves, highlights, occlusions over their own and the frame's metadata,
+nested clips and negative origins, nested pictures, links, offset bounds, `Contain` images). 46 of
+the 59 suite scenes replay through cells wherever the conditions allow; the other 13 write wide
+graphemes on purpose and replay through operations. Mutating the replay (dropping the write
+reports, or treating text as opaque) fails the suite.
+
+### Existing partial implementations
+
+- **`embedded_surface::RetainedSurface`** records its paint once, at ingestion, into a picture of
+  the raster (`RetainedSurface::picture`), and every viewport paint draws it. The recording
+  refills the surface's extent with the blank the viewport was just filled with (no cell changes,
+  no reported span grows), which makes every cell opaque, so a surface without wide graphemes
+  replays as a copy of its cells instead of a `set_cell` per cell. Under an inherited style other
+  than the empty one it was recorded with, the viewport paints the surface itself, through the
+  same function. A unit test compares it with the previous implementation, kept verbatim, over
+  placements, clips, inherited styles, wide content, images and both tracking modes.
+- **Plugin `ComponentViewport`** paints by recording the component into a picture over its raster
+  and lowers the picture's cells, hits, semantics, selection, images and cursor with its transform,
+  as it lowered its scratch frame's. Its budget (65,536 cells, 4M operations, 256 MiB) admits far
+  more paint than such a raster shows; a paint over it yields blank cells and no metadata. A unit
+  test compares it with the previous implementation, kept verbatim.
+- **Attach compositor** (`bmux_attach_pipeline::RetainedSurfacePayload`,
+  `grid_fragment::PreparedGridFragment`): not adopted. Their payloads are transport, not paint
+  recordings: plugin render operations and content ids that cross a process boundary (a picture
+  holds in-process values, shared image payloads and link registrations, and is not serialized),
+  and pane grids written by a terminal emulator that, by their own contract, no repaint may
+  reconstruct. Where the host lowers a plugin's render operations into cells each frame, a
+  picture of that lowering keyed by surface and revision is the natural F4 cache entry.
+
+### API changes
+
+- Added: `bmux_tui::picture` (`Picture`, `PictureRecording`, `PictureBudget`, `PictureError`,
+  `PictureIdentity`, `PictureReplay`, `ReplayPath`, `PictureReplayError`, `CellReplayBlocker`);
+  `PaintCx::{picture_recording, record_picture, record_component, draw_picture,
+  draw_picture_with, draw_picture_projected, hide_cursor}`; `RetainedSurface::picture`;
+  `snapshot::check_picture_replay` (testing).
+- Changed: `PaintCx::declare_images` is no longer `const` (it records).
+
+### Measurements
+
+`cell_bench` (`cargo test -p bmux_tui --release cell_bench -- --ignored --nocapture`), Apple M5
+Pro shared with parallel builds (absolute times are about twice the F1 table's; compare within a
+run). Median of nine batches, one run:
+
+| Operation (420x90 unless noted) | Plain | Rich |
+| --- | ---: | ---: |
+| Direct paint: `replace_cells` rows into a reset frame | 544 µs | 1,484 µs |
+| Record into a picture | 979 µs | 1,658 µs |
+| Replay through cells into a reset frame (tables adopted) | 39.5 µs | 42.8 µs |
+| Replay through cells over a painted frame (own tables) | 22.9 µs | 425 µs |
+| Replay through operations into a reset frame | 599 µs | 1,459 µs |
+| 300 cards of 20x6: direct paint | 1,059 µs | |
+| 300 cards of 20x6: replay | 239 µs | |
+
+Replay through cells is about 14x (plain) and 35x (rich) faster than painting; recording costs
+about 1.8x a paint. Rich cells copied into a frame with tables of its own are re-interned (F1).

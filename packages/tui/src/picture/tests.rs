@@ -635,3 +635,9 @@ fn image_allocations_follow_the_picture() {
     };
     check_picture_replay("image allocation", Size::new(8, 3), paint);
 }
+
+#[test]
+fn pictures_are_shared_across_threads() {
+    const fn shared<T: Send + Sync + Clone>() {}
+    shared::<super::Picture>();
+}

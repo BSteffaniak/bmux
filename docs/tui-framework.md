@@ -119,6 +119,40 @@ zoom.
 on `Projection` (`GridTransform::projection`); its results are bit-identical to
 its earlier dedicated implementation.
 
+## Pictures
+
+`bmux_tui::picture::Picture` is a recording of one paint, in local coordinates:
+its cells (compact, with their own tables), how each depends on the cell under
+it, the writes it reported, every metadata channel, and the ordered paint
+operations with the origin, clip and inherited style each ran in. It is
+immutable and cloned by `Arc`.
+
+- `PaintCx::record_picture(bounds, paint)` and
+  `PaintCx::record_component(component, size)` record through a scratch frame,
+  with the context's clock and inherited style; `PictureRecording` sets the
+  bounds, a `PictureBudget` (cells, operations, bytes) and a
+  `PictureIdentity` (component identity and paint revision) explicitly. A
+  recording that exceeds its budget returns a `PictureError`.
+- `PaintCx::draw_picture(picture, x, y)` draws it at an integer offset,
+  clipped by the context: the cells, metadata and write tracking equal those of
+  painting the subtree there with `with_child`, clipped to the picture's bounds.
+  Pictures whose cells do not depend on the frame beyond what a patch expresses
+  replay as memory copies of cell runs (a cleared frame adopts the picture's
+  tables) with their metadata operations reissued; the rest reissue every
+  operation. `draw_picture_with` forces the operations; `ReplayPath` reports
+  the path taken. `draw_picture_projected` takes any `Projection` and returns
+  `PictureReplayError::UnsupportedProjection` for classes other than integer
+  translation until the cell resampler exists.
+- A picture keeps the inherited style it was recorded under. A paint that reads
+  frame state it did not produce (`cursor`, `selection`, `focus_scope`) or
+  decides output from its clip (`area`) is recorded as it painted at the
+  picture's bounds; `PaintCx::hide_cursor` is the clip-relative way to park a
+  hidden cursor.
+
+The design, the replay of each channel and the measurements are in
+`docs/development/plane-foundation-plan.md` (F3). Pictures are not yet cached
+between frames; the picture cache and its invariant arrive with F4.
+
 ## Composition primitives
 
 `composition` contains orthogonal containers and wrappers rather than
@@ -1873,7 +1907,10 @@ it on (`track_writes`, `track_paint_over`), the write tracking incremental
 presentation relies on, deterministically, and `check_snapshot` compares the result with a committed file, rewriting it when
 `BMUX_UPDATE_FRAME_SNAPSHOTS` is set. Every painting component has a committed
 scene in `packages/tui-components/tests/frame_snapshots/`; representation
-changes to cells or painting must leave them byte-identical. The phased plan
+changes to cells or painting must leave them byte-identical. Every scene is also
+recorded into a picture and replayed at several offsets, clips and backgrounds
+(`snapshot::check_picture_replay`), and each replay must snapshot exactly as the
+paint. The phased plan
 these support, and the approved picture-cache decision, are in
 `docs/development/plane-foundation-plan.md`.
 

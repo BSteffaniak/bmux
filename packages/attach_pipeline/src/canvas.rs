@@ -130,7 +130,7 @@ impl<'canvas, 'frame, 'buffer> Canvas<'canvas, 'frame, 'buffer> {
 
     /// Declare this frame's images its complete image set (see
     /// [`bmux_tui::paint::PaintCx::declare_images`]).
-    pub const fn declare_images(&mut self) {
+    pub fn declare_images(&mut self) {
         self.cx.declare_images();
     }
 
