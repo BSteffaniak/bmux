@@ -8,13 +8,13 @@ use bmux_tui::frame::Frame;
 use bmux_tui::geometry::Rect;
 use bmux_tui::hit::HitRole;
 use bmux_tui::paint::PaintCx;
-use bmux_tui::style::Color;
+use bmux_tui::style::{Color, Modifier, Style};
 use bmux_tui::text::{Line, Span};
 
 use super::{
     CardInterior, Claim, ConnectorFlow, ItemEmphasis, ItemId, ItemRole, Occupancy, Plane,
-    PlaneCamera, PlaneIndex, PlaneItem, PlaneItems, PlaneOptions, PlaneState, PlaneStyles,
-    WorldBounds, WorldRect, Zone, blend,
+    PlaneCamera, PlaneCues, PlaneIndex, PlaneItem, PlaneItems, PlaneOptions, PlaneState,
+    PlaneStyles, WorldBounds, WorldRect, Zone, blend, tint,
 };
 use crate::theme::ComponentTheme;
 
@@ -302,4 +302,254 @@ fn styles_from_a_theme_fill_the_palette() {
     assert_eq!(palette.zone_hue(0), palette.zone_hue(6));
     assert_eq!(palette.fade(Color::Cyan, false), Color::Cyan);
     assert!(matches!(palette.fade(Color::Cyan, true), Color::Rgb(..)));
+}
+
+#[test]
+fn tints_report_blends_that_cannot_happen() {
+    assert_eq!(tint(Color::Default, Color::Cyan, 0.5), None);
+    assert_eq!(tint(Color::Cyan, Color::Default, 0.5), None);
+    assert_eq!(tint(Color::Default, Color::Cyan, 0.0), Some(Color::Default));
+    assert_eq!(
+        tint(Color::Rgb(0, 0, 0), Color::Rgb(255, 100, 10), 0.5),
+        Some(Color::Rgb(128, 50, 5))
+    );
+}
+
+#[test]
+fn styles_from_a_terminal_default_theme_keep_its_modifiers_as_cues() {
+    let palette = PlaneStyles::from(ComponentTheme::terminal_default()).palette;
+    assert_eq!(palette.canvas, Color::Default);
+    assert_eq!(palette.cues.muted, Modifier::DIM);
+    assert_eq!(palette.cues.border, Modifier::DIM);
+    assert_eq!(palette.cues.faded, PlaneCues::DEFAULT.faded);
+    // Fading cannot blend toward a default canvas: the faded cue shows it instead.
+    let style = Style::new().fg(Color::Cyan).bg(Color::Default);
+    assert_eq!(palette.fade_style(style, false), style);
+    assert_eq!(
+        palette.fade_style(style, true),
+        style.add_modifier(Modifier::DIM)
+    );
+    // An opaque theme blends and adds nothing, and has no muted or border cues.
+    let opaque = PlaneStyles::from(ComponentTheme::opaque_dark()).palette;
+    assert_eq!(opaque.cues.muted, Modifier::EMPTY);
+    assert_eq!(opaque.cues.border, Modifier::EMPTY);
+    let faded = opaque.fade_style(Style::new().fg(Color::Cyan).bg(Color::Black), true);
+    assert_eq!(faded.modifiers, Modifier::EMPTY);
+    assert_eq!(faded.fg, Some(opaque.fade(Color::Cyan, true)));
+    assert_eq!(faded.bg, Some(opaque.fade(Color::Black, true)));
+}
+
+/// The style of the cell at screen `(x, y)`.
+fn style_at(buffer: &Buffer, x: f64, y: f64) -> Style {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // Test coordinates are small and on the buffer.
+    let point = bmux_tui::geometry::Point::new(x.floor() as u16, y.floor() as u16);
+    buffer.get(point).map(|cell| cell.style).unwrap_or_default()
+}
+
+/// Items 0..4 in a row: other, selected, faded other, hovered.
+fn emphasised_row() -> BTreeMap<ItemId, PlaneItem<'static>> {
+    let mut items = grid(8);
+    let set = |items: &mut BTreeMap<ItemId, PlaneItem<'static>>, id: u64, e: ItemEmphasis| {
+        if let Some(item) = items.get_mut(&ItemId(id)) {
+            item.emphasis = e;
+            item.tone = Color::Green;
+        }
+    };
+    set(&mut items, 0, ItemEmphasis::new(ItemRole::Other));
+    set(&mut items, 1, ItemEmphasis::new(ItemRole::Selected));
+    set(
+        &mut items,
+        2,
+        ItemEmphasis {
+            faded: true,
+            ..ItemEmphasis::new(ItemRole::Other)
+        },
+    );
+    set(&mut items, 3, ItemEmphasis::new(ItemRole::Hovered));
+    set(&mut items, 4, ItemEmphasis::new(ItemRole::Marked));
+    set(&mut items, 5, ItemEmphasis::new(ItemRole::Upstream));
+    set(&mut items, 6, ItemEmphasis::new(ItemRole::Downstream));
+    items
+}
+
+/// Paint `items` at `zoom` centred on the grid under `theme`, without controls.
+fn paint_themed(
+    items: &BTreeMap<ItemId, PlaneItem<'static>>,
+    theme: &ComponentTheme,
+    zoom: f64,
+) -> (Buffer, PlaneState) {
+    let index = index_of(items);
+    let area = Rect::new(0, 0, 200, 20);
+    let mut state = PlaneState::default();
+    state.set_viewport(area);
+    state.set_camera(PlaneCamera::new(80.0, 5.0, zoom));
+    let options = PlaneOptions {
+        overview: None,
+        zoom_control: None,
+        ..PlaneOptions::DEFAULT
+    };
+    let plane = Plane::new(items, &index, PlaneStyles::from(*theme)).options(options);
+    let (buffer, _) = paint(&plane, &mut state, area);
+    (buffer, state)
+}
+
+#[test]
+fn cards_keep_their_cues_on_a_terminal_default_canvas() {
+    let items = emphasised_row();
+    let (buffer, state) = paint_themed(&items, &ComponentTheme::terminal_default(), 1.0);
+    // The top-left corner and the stripe of item `i`'s card.
+    let corner = |i: u64| {
+        let r = items[&ItemId(i)].rect;
+        let (x, y) = state.to_screen(r.x, r.y);
+        style_at(&buffer, x + 0.5, y + 0.5)
+    };
+    let stripe = |i: u64| {
+        let r = items[&ItemId(i)].rect;
+        let (x, y) = state.to_screen(r.x, r.y);
+        style_at(&buffer, x + 1.5, y + 1.5)
+    };
+    // An ordinary border is dim, like the theme's border.
+    assert_eq!(corner(0).modifiers, Modifier::DIM);
+    assert!(stripe(0).modifiers.is_empty());
+    // The selection's background cannot be tinted: its border is bold.
+    assert!(corner(1).modifiers.contains(Modifier::BOLD));
+    // Hovered emphasis is bold too.
+    assert!(corner(3).modifiers.contains(Modifier::BOLD));
+    // A faded card's stripe is dim, unlike an ordinary one.
+    assert_eq!(stripe(2).fg, Some(Color::Green));
+    assert!(stripe(2).modifiers.contains(Modifier::DIM));
+    // Under an opaque theme the same scene uses colours alone.
+    let (opaque, state) = paint_themed(&items, &ComponentTheme::opaque_dark(), 1.0);
+    for i in 0..4 {
+        let r = items[&ItemId(i)].rect;
+        let (x, y) = state.to_screen(r.x, r.y);
+        assert!(
+            style_at(&opaque, x + 0.5, y + 0.5).modifiers.is_empty(),
+            "item {i}"
+        );
+        assert!(
+            style_at(&opaque, x + 1.5, y + 1.5).modifiers.is_empty(),
+            "item {i}"
+        );
+    }
+}
+
+#[test]
+fn pills_keep_their_cues_on_a_terminal_default_canvas() {
+    let items = emphasised_row();
+    let palette = PlaneStyles::from(ComponentTheme::terminal_default()).palette;
+    let (buffer, state) = paint_themed(&items, &ComponentTheme::terminal_default(), 0.4);
+    // The first cell of item `i`'s name.
+    let name = |i: u64| {
+        let r = items[&ItemId(i)].rect;
+        let (x, y) = state.to_screen(r.x, r.y + r.height / 2.0);
+        style_at(&buffer, x + 0.5 + 1.0, y)
+    };
+    assert!(name(0).modifiers.is_empty());
+    assert_eq!(name(0).fg, Some(palette.text));
+    // A faded name is dim.
+    assert!(name(2).modifiers.contains(Modifier::DIM));
+    // Untinted emphasis: bold names, upstream and downstream in their colours.
+    assert!(name(3).modifiers.contains(Modifier::BOLD));
+    assert!(name(4).modifiers.contains(Modifier::BOLD));
+    assert_eq!(name(5).fg, Some(palette.upstream));
+    assert_eq!(name(6).fg, Some(palette.downstream));
+    assert_ne!(palette.upstream, palette.downstream);
+    // The selected pill is drawn on the selection colour.
+    assert_eq!(name(1).bg, Some(palette.selected));
+}
+
+#[test]
+fn ordinary_point_labels_are_muted_with_the_themes_modifier() {
+    let mut items = grid(4);
+    for item in items.values_mut() {
+        item.label = format!("p{}", item.id.0).into();
+    }
+    let (buffer, _) = paint_themed(&items, &ComponentTheme::terminal_default(), 0.1);
+    let (x, y) = (0..20)
+        .find_map(|y| {
+            let text = row(&buffer, y);
+            let at = text
+                .chars()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .position(|w| w == ['p', '3'])?;
+            Some((u16::try_from(at).ok()?, y))
+        })
+        .expect("the last item has room for its label");
+    let label = style_at(&buffer, f64::from(x), f64::from(y));
+    assert!(label.modifiers.contains(Modifier::DIM), "{label:?}");
+    // Under an opaque theme the muted colour alone marks it.
+    let (opaque, _) = paint_themed(&items, &ComponentTheme::opaque_dark(), 0.1);
+    assert!(
+        style_at(&opaque, f64::from(x), f64::from(y))
+            .modifiers
+            .is_empty()
+    );
+}
+
+#[test]
+fn zone_bands_are_a_stipple_where_the_canvas_cannot_be_tinted() {
+    let items = BTreeMap::new();
+    let index = PlaneIndex::default();
+    let area = Rect::new(0, 0, 40, 30);
+    let zones = [
+        Zone::new(0, 0, "a", vec![WorldBounds::new(2.0, 2.0, 18.0, 28.0)], 2),
+        Zone::new(0, 1, "b", vec![WorldBounds::new(22.0, 2.0, 38.0, 28.0)], 2),
+        Zone::new(1, 0, "c", vec![WorldBounds::new(4.0, 4.0, 16.0, 12.0)], 1),
+    ];
+    let options = PlaneOptions {
+        overview: None,
+        zoom_control: None,
+        ..PlaneOptions::DEFAULT
+    };
+    let dots = |theme: ComponentTheme| {
+        let styles = PlaneStyles::from(theme);
+        let mut state = PlaneState::default();
+        state.set_viewport(area);
+        state.set_camera(PlaneCamera::new(20.0, 15.0, 1.0));
+        let plane = Plane::new(&items, &index, styles)
+            .zones(&zones)
+            .options(options);
+        let (buffer, _) = paint(&plane, &mut state, area);
+        let mut found: Vec<(u16, u16, Style)> = Vec::new();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                if let Some(cell) = buffer.get(bmux_tui::geometry::Point::new(x, y))
+                    && cell.symbol.as_str() == "·"
+                {
+                    found.push((x, y, cell.style));
+                }
+            }
+        }
+        (found, styles.palette)
+    };
+    let (found, palette) = dots(ComponentTheme::terminal_default());
+    // Both outer zones show, in their hues, with only a foreground (nothing drawn over a dot
+    // inherits a modifier).
+    for (outer, side) in [(0, 0..20), (1, 20..40)] {
+        assert!(
+            found
+                .iter()
+                .any(|(x, _, s)| side.contains(x) && s.fg == Some(palette.zone_hue(outer))),
+            "outer zone {outer}"
+        );
+    }
+    assert!(
+        found
+            .iter()
+            .all(|(_, _, s)| s.modifiers.is_empty() && s.bg.is_none())
+    );
+    // The inner zone is denser than its outer zone.
+    let density = |x: std::ops::Range<u16>, y: std::ops::Range<u16>| {
+        found
+            .iter()
+            .filter(|(fx, fy, _)| x.contains(fx) && y.contains(fy))
+            .count()
+    };
+    assert!(density(8..14, 8..14) > density(8..14, 20..26));
+    // A tinted canvas fills bands with colour and draws no dots.
+    let (found, _) = dots(ComponentTheme::opaque_dark());
+    assert_eq!(found, []);
 }

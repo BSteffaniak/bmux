@@ -22,6 +22,15 @@
 //!
 //! The hue is [`PlanePalette::zone_hue`] of the zone's outermost index.
 //!
+//! Where the band colour cannot be blended (a [`Color::Default`] canvas, as under a
+//! terminal-default theme), a band is a stipple of `·` in the hue over blank cells instead:
+//! outermost bands on every fourth column of every other row; inner bands, which lie over
+//! them, on every other column of every other row (twice as dense), offset by a column on odd
+//! inner indices so neighbouring inner zones still read apart. The stipple is anchored to the
+//! screen cells, and sets only a foreground, so nothing drawn over it inherits a modifier.
+//!
+//! [`Color::Default`]: bmux_tui::style::Color::Default
+//!
 //! # Labels
 //!
 //! Zone labels claim cells of the frame's [`Occupancy`] before point labels, outermost zones
@@ -34,9 +43,10 @@
 //!   bold, over items but never over labels ([`Claim::OverItems`]).
 //! - Inner zones are labelled from `inner_zoom` just above their first span (`1 + 0.7 × zoom`
 //!   rows above its top), left-aligned with it, trying the name cut to 40, 20 and 12 columns
-//!   in turn, in `mix(hue, muted, .35)`, italic, in free cells only.
+//!   in turn, in `mix(hue, muted, .35)`, italic, with [`PlaneCues::muted`], in free cells only.
 //!
 //! [`Occupancy`]: super::labels::Occupancy
+//! [`PlaneCues::muted`]: super::PlaneCues::muted
 
 use std::borrow::Cow;
 
@@ -49,7 +59,7 @@ use super::connectors::{ConnectorFlow, WorldToScreen};
 use super::geometry::WorldBounds;
 use super::items::{cell, ellipsize, floor_cell, screen_i32};
 use super::labels::{Claim, Occupancy, put_str};
-use super::styles::{PlanePalette, blend};
+use super::styles::{PlanePalette, blend, tint};
 
 /// A zone of a plane. See the [module docs](self).
 #[derive(Debug, Clone, PartialEq)]
@@ -140,6 +150,35 @@ const INNER_FADE_FLOOR: f64 = 0.35;
 /// Widths an inner zone's label is cut to, tried in order.
 const INNER_LABEL_WIDTHS: [usize; 3] = [40, 20, 12];
 
+/// How a band's cells are drawn.
+#[derive(Debug, Clone, Copy)]
+enum Band {
+    /// Blank cells with the band's background.
+    Tint(Style),
+    /// `·` in `style` on the cells `pattern` dots, blank cells elsewhere (when the band colour
+    /// cannot be blended).
+    Stipple { style: Style, pattern: Stipple },
+}
+
+/// Which cells a stipple band dots. See the [module docs](self#bands).
+#[derive(Debug, Clone, Copy)]
+enum Stipple {
+    Outer,
+    InnerEven,
+    InnerOdd,
+}
+
+impl Stipple {
+    /// Whether screen cell `(x, y)` carries a dot.
+    const fn dots(self, x: i64, y: i64) -> bool {
+        match self {
+            Self::Outer => x.rem_euclid(4) == 0 && y.rem_euclid(2) == 0,
+            Self::InnerEven => x.rem_euclid(2) == 0 && y.rem_euclid(2) == 0,
+            Self::InnerOdd => x.rem_euclid(2) == 1 && y.rem_euclid(2) == 0,
+        }
+    }
+}
+
 /// Draws zones through a projection over a viewport.
 pub(crate) struct ZonePainter<'a, P: WorldToScreen + ?Sized> {
     pub projection: &'a P,
@@ -180,11 +219,23 @@ impl<P: WorldToScreen + ?Sized> ZonePainter<'_, P> {
                 (alpha * fade, INNER_BANDS.2)
             };
             let hue = self.palette.zone_hue(zone.outer);
-            let style = Style::new().bg(blend(self.palette.canvas, hue, alpha));
+            let stipple = || Band::Stipple {
+                // Only a foreground: what is drawn over a dot patches its style.
+                style: Style::new().fg(hue),
+                pattern: if zone.depth == 0 {
+                    Stipple::Outer
+                } else if inner_index.is_multiple_of(2) {
+                    Stipple::InnerEven
+                } else {
+                    Stipple::InnerOdd
+                },
+            };
+            let band = tint(self.palette.canvas, hue, alpha)
+                .map_or_else(stipple, |band| Band::Tint(Style::new().bg(band)));
             for (k, span) in zone.spans.iter().enumerate() {
                 self.fill(
                     cx,
-                    style,
+                    band,
                     (span.min_x - pad, span.min_y - pad),
                     (span.max_x + pad, span.max_y + pad),
                 );
@@ -199,7 +250,7 @@ impl<P: WorldToScreen + ?Sized> ZonePainter<'_, P> {
                         if adjacent && top < bottom {
                             self.fill(
                                 cx,
-                                style,
+                                band,
                                 (span.max_x + pad, top),
                                 (next.min_x - pad, bottom),
                             );
@@ -212,7 +263,7 @@ impl<P: WorldToScreen + ?Sized> ZonePainter<'_, P> {
                         if adjacent && left < right {
                             self.fill(
                                 cx,
-                                style,
+                                band,
                                 (left, span.max_y + pad),
                                 (right, next.min_y - pad),
                             );
@@ -225,7 +276,7 @@ impl<P: WorldToScreen + ?Sized> ZonePainter<'_, P> {
 
     /// Fill the cells between world points `a` and `b` (rounded to the nearest cell
     /// boundaries), clipped to the viewport.
-    fn fill(&self, cx: &mut PaintCx<'_, '_>, style: Style, a: (f64, f64), b: (f64, f64)) {
+    fn fill(&self, cx: &mut PaintCx<'_, '_>, band: Band, a: (f64, f64), b: (f64, f64)) {
         let v = self.viewport;
         let (sx0, sy0) = self.projection.to_screen(a.0, a.1);
         let (sx1, sy1) = self.projection.to_screen(b.0, b.1);
@@ -237,7 +288,12 @@ impl<P: WorldToScreen + ?Sized> ZonePainter<'_, P> {
         );
         for y in y0..y1 {
             for x in x0..x1 {
-                cx.set_cell(screen_i32(x), y, " ", style);
+                let (symbol, style) = match band {
+                    Band::Tint(style) => (" ", style),
+                    Band::Stipple { style, pattern } if pattern.dots(x, y) => ("·", style),
+                    Band::Stipple { .. } => (" ", Style::new()),
+                };
+                cx.set_cell(screen_i32(x), y, symbol, style);
             }
         }
     }
@@ -296,7 +352,8 @@ impl<P: WorldToScreen + ?Sized> ZonePainter<'_, P> {
                         .collect(),
                     Style::new()
                         .fg(blend(hue, p.muted, 0.35))
-                        .add_modifier(Modifier::ITALIC),
+                        .add_modifier(Modifier::ITALIC)
+                        .add_modifier(p.cues.muted),
                     sx0,
                     sy0 - zoom.mul_add(0.7, 1.0),
                     Claim::Free,

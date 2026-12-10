@@ -764,7 +764,12 @@ the zoom control. Only items the `PlaneIndex` reports as visible are looked up
   labels (outer zones when zoomed out and several exist, inner zones above
   their first span).
 * Colours come from `plane::PlanePalette` in `PlaneStyles`
-  (`From<ComponentTheme>`); blends are exact for RGB colours.
+  (`From<ComponentTheme>`); blends are exact for RGB colours. What colours
+  cannot show comes from `plane::PlaneCues`: the theme's muted and border
+  modifiers, and, where a blend cannot happen (a `Color::Default` canvas, as
+  under `ComponentTheme::terminal_default()`), a modifier for faded items
+  (`PlanePalette::fade_style`) and for emphasis whose background cannot be
+  tinted, with zone bands drawn as a stipple of `·` in the zone's hue.
 * The paint registers a grab/grabbing canvas hit region and an action (hand
   pointer) region per card and pill (not while dragging), records the viewport
   in the `PlaneState` (write-back), can frame the first frame

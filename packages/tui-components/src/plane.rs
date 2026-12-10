@@ -78,7 +78,9 @@ pub use items::{CardInterior, ItemEmphasis, ItemRole, PlaneItem, PlaneItems};
 pub use labels::{Claim, LabelPolicy, Occupancy};
 pub use overview::{OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout};
 pub use paint::{InitialFraming, Plane, PlaneOptions, PlanePaint};
-pub use styles::{OverviewStyles, PlanePalette, PlaneStyles, ZoomControlStyles, blend};
+pub use styles::{
+    OverviewStyles, PlaneCues, PlanePalette, PlaneStyles, ZoomControlStyles, blend, tint,
+};
 pub use zones::{Zone, ZoneConfig};
 pub use zoom_control::{ZoomControl, ZoomControlHit, ZoomControlLayout};
 

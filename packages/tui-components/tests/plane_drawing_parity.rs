@@ -37,9 +37,9 @@ use bmux_tui::text::{Line, Span};
 use bmux_tui::text_width::display_width;
 use bmux_tui_components::plane::connectors::{Connector, ConnectorInk, ItemBounds};
 use bmux_tui_components::plane::{
-    CardInterior, ItemEmphasis, ItemId, ItemRole, OverviewStyles, Plane, PlaneCamera, PlaneIndex,
-    PlaneItem, PlaneItems, PlaneOptions, PlanePalette, PlaneState, PlaneStyles, WorldBounds,
-    WorldRect, Zone, ZoneConfig, ZoomControlStyles, blend,
+    CardInterior, ItemEmphasis, ItemId, ItemRole, OverviewStyles, Plane, PlaneCamera, PlaneCues,
+    PlaneIndex, PlaneItem, PlaneItems, PlaneOptions, PlanePalette, PlaneState, PlaneStyles,
+    WorldBounds, WorldRect, Zone, ZoneConfig, ZoomControlStyles, blend,
 };
 use serde_json::Value;
 
@@ -121,6 +121,7 @@ impl Theme<'_> {
                     t("warning"),
                 ],
                 fade: 0.7,
+                cues: PlaneCues::DEFAULT,
             },
             overview: OverviewStyles {
                 background: Style::new().bg(bg),

@@ -25,7 +25,9 @@
 //! | Hovered | `text` on `surface` |
 //! | Marked | `marked`, bold |
 //! | Upstream, Downstream | `text` |
-//! | Other | `muted` (faded when the item is) |
+//! | Other | `muted` with [`PlaneCues::muted`], faded when the item is ([`PlanePalette::fade_style`]) |
+//!
+//! [`PlaneCues::muted`]: super::PlaneCues::muted
 
 use bmux_tui::geometry::Rect;
 use bmux_tui::paint::{LocalRect, PaintCx};
@@ -241,9 +243,12 @@ impl LabelPolicy {
                 ItemRole::Hovered => Style::new().fg(palette.text).bg(palette.surface),
                 ItemRole::Marked => Style::new().fg(palette.marked).add_modifier(Modifier::BOLD),
                 ItemRole::Upstream | ItemRole::Downstream => Style::new().fg(palette.text),
-                ItemRole::Other => {
-                    Style::new().fg(palette.fade(palette.muted, item.emphasis.faded))
-                }
+                ItemRole::Other => palette.fade_style(
+                    Style::new()
+                        .fg(palette.muted)
+                        .add_modifier(palette.cues.muted),
+                    item.emphasis.faded,
+                ),
             };
             // Claimed, so on the area.
             let x = i64::from(area.x) + lx;

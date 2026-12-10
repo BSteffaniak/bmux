@@ -500,6 +500,24 @@ fn plane_overview_and_zoom_control() {
 
 #[test]
 fn plane_composed_paint() {
+    plane_composed_scene(
+        "plane_composed_paint",
+        bmux_tui_components::theme::ComponentTheme::opaque_dark(),
+    );
+}
+
+/// The composed plane under the terminal-default theme, whose canvas and surface are the
+/// terminal's default colours: fading, muted labels, borders, emphasis and zone bands fall
+/// back to modifiers and a stipple.
+#[test]
+fn plane_composed_paint_terminal_default() {
+    plane_composed_scene(
+        "plane_composed_paint_terminal_default",
+        bmux_tui_components::theme::ComponentTheme::terminal_default(),
+    );
+}
+
+fn plane_composed_scene(name: &str, theme: bmux_tui_components::theme::ComponentTheme) {
     use std::collections::BTreeMap;
 
     use bmux_tui_components::plane::connectors::{Connector, ConnectorInk, ItemBounds};
@@ -507,11 +525,10 @@ fn plane_composed_paint() {
         ItemEmphasis, ItemId, ItemRole, Plane, PlaneCamera, PlaneIndex, PlaneItem, PlaneState,
         PlaneStyles, WorldBounds, WorldRect, Zone,
     };
-    use bmux_tui_components::theme::ComponentTheme;
     // Two outer zones of three columns; cards, a pill-sized zoom-out and points, painted as one
     // frame each, stacked: zoom 1 (cards, hover expansion), 0.4 (pills) and 0.19 (points with
     // labels, the overview and outer zone labels).
-    let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+    let styles = PlaneStyles::from(theme);
     let roles = [
         ItemRole::Other,
         ItemRole::Upstream,
@@ -598,7 +615,7 @@ fn plane_composed_paint() {
             2,
         ),
     ];
-    scene("plane_composed_paint", 70, 54, |cx| {
+    scene(name, 70, 54, |cx| {
         for (k, (zoom, x, y)) in [(1.0, 66.0, 9.0), (0.4, 60.0, 12.0), (0.19, 60.0, 12.0)]
             .into_iter()
             .enumerate()

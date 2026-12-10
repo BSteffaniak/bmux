@@ -46,8 +46,23 @@
 //!
 //! The selected pill's stripe is `on_selected`; every other stripe is the pill's mark colour
 //! (a card's stripe is the tone). Faded items ([`ItemEmphasis::faded`]) blend every colour
-//! toward the canvas ([`PlanePalette::fade`]). Points are drawn at sub-cell priority 20
+//! toward the canvas ([`PlanePalette::fade_style`]). Points are drawn at sub-cell priority 20
 //! (selected), 19 (hovered), 18 (marked) and 12 (the rest), above every connector.
+//!
+//! Ordinary card borders (role other, without `tone_border`) take [`PlaneCues::border`].
+//!
+//! ## Without blends
+//!
+//! Where these blends cannot happen (a [`Color::Default`] surface or canvas, as under a
+//! terminal-default theme; see [`PlanePalette`]), the cues stay without colour: faded items take
+//! [`PlaneCues::faded`]; a selected, hovered or marked card whose background cannot be tinted
+//! takes [`PlaneCues::untinted`] on its border; and a hovered, marked, upstream or downstream
+//! pill whose background cannot be tinted takes it on its name, which upstream and downstream
+//! pills also draw in `upstream` and `downstream`.
+//!
+//! [`PlaneCues::border`]: super::PlaneCues::border
+//! [`PlaneCues::faded`]: super::PlaneCues::faded
+//! [`PlaneCues::untinted`]: super::PlaneCues::untinted
 //!
 //! Cards and pills are painted in layer order, and within a layer by role, least important
 //! first (other, downstream, upstream, marked, hovered, selected), so the selection is on top.
@@ -67,7 +82,7 @@ use super::camera::DetailLevel;
 use super::connectors::WorldToScreen;
 use super::geometry::{ItemId, WorldRect};
 use super::overview::OverviewEmphasis;
-use super::styles::{PlanePalette, blend};
+use super::styles::{PlanePalette, blend, tint};
 
 /// How an item relates to the selection. Ordered from the most to the least important.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -194,7 +209,8 @@ pub struct CardInterior {
     pub rows: u16,
     /// The card's background: give spans this background so the card stays one colour.
     pub background: Color,
-    /// The item's emphasis (fade content colours with [`PlanePalette::fade`] when faded).
+    /// The item's emphasis: fade content styles with [`PlanePalette::fade_style`] when faded,
+    /// so they fade on a canvas whose colours do not blend too.
     pub emphasis: ItemEmphasis,
 }
 
@@ -230,8 +246,8 @@ pub(crate) struct ItemPainter<'a, P: WorldToScreen + ?Sized> {
 }
 
 impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
-    fn fade(&self, color: Color, emphasis: ItemEmphasis) -> Color {
-        self.palette.fade(color, emphasis.faded)
+    fn fade(&self, style: Style, emphasis: ItemEmphasis) -> Style {
+        self.palette.fade_style(style, emphasis.faded)
     }
 
     /// An item's columns `x0..x0 + w`, widened to `needed` when it is hovered, kept inside the
@@ -302,31 +318,37 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
             (i64::from(x0i), i64::from(x0i + wi), i64::from(wi))
         };
         self.pointer(cx, item.id, (x0, y0), (x1, y1));
-        let bg = match e.role {
-            ItemRole::Selected => blend(p.surface, p.selected, 0.10),
-            ItemRole::Hovered => blend(p.surface, p.text, 0.05),
-            ItemRole::Marked => blend(p.surface, p.marked, 0.14),
-            _ => p.surface,
+        let tinted = match e.role {
+            ItemRole::Selected => tint(p.surface, p.selected, 0.10),
+            ItemRole::Hovered => tint(p.surface, p.text, 0.05),
+            ItemRole::Marked => tint(p.surface, p.marked, 0.14),
+            _ => Some(p.surface),
         };
-        let bg = self.fade(bg, e);
-        let border = match e.role {
-            ItemRole::Selected => p.selected,
-            ItemRole::Hovered => p.text,
-            ItemRole::Marked => p.marked,
-            ItemRole::Upstream => blend(p.upstream, p.border, 0.45),
-            ItemRole::Downstream => blend(p.downstream, p.border, 0.45),
-            ItemRole::Other if e.tone_border => item.tone,
-            ItemRole::Other => p.border,
+        let bg = tinted.unwrap_or(p.surface);
+        let (border, mut border_cue) = match e.role {
+            ItemRole::Selected => (p.selected, Modifier::EMPTY),
+            ItemRole::Hovered => (p.text, Modifier::EMPTY),
+            ItemRole::Marked => (p.marked, Modifier::EMPTY),
+            ItemRole::Upstream => (blend(p.upstream, p.border, 0.45), Modifier::EMPTY),
+            ItemRole::Downstream => (blend(p.downstream, p.border, 0.45), Modifier::EMPTY),
+            ItemRole::Other if e.tone_border => (item.tone, Modifier::EMPTY),
+            ItemRole::Other => (p.border, p.cues.border),
         };
-        let border = self.fade(border, e);
+        if tinted.is_none() {
+            border_cue = border_cue.union(p.cues.untinted);
+        }
         let (x0i, x1i) = (screen_i32(x0), screen_i32(x1));
-        let style_bg = Style::new().bg(bg);
+        let style_bg = self.fade(Style::new().bg(bg), e);
+        let bg = style_bg.bg.unwrap_or(bg);
         for y in y0..y1 {
             for x in x0i..x1i {
                 cx.replace_cell(x, y, " ", style_bg);
             }
         }
-        let line = Style::new().fg(border).bg(bg);
+        let line = self
+            .fade(Style::new().fg(border), e)
+            .bg(bg)
+            .add_modifier(border_cue);
         let (h_, v_, tl, tr, bl, br) = if e.role == ItemRole::Selected {
             ("━", "┃", "┏", "┓", "┗", "┛")
         } else if e.folded {
@@ -348,7 +370,7 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         cx.set_cell(x0i, y1 - 1, bl, line);
         cx.set_cell(x1i - 1, y1 - 1, br, line);
         // A status stripe down the left edge inside the border.
-        let stripe = Style::new().fg(self.fade(item.tone, e)).bg(bg);
+        let stripe = self.fade(Style::new().fg(item.tone), e).bg(bg);
         for y in (y0 + 1)..(y1 - 1) {
             cx.set_cell(x0i + 1, y, "▎", stripe);
         }
@@ -379,21 +401,30 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         let w = (x1 - x0).max(1);
         self.pointer(cx, item.id, (i64::from(x0), y), (i64::from(x0 + w), y + 1));
         let tone = item.tone;
-        let (bg, fg, name_fg) = match e.role {
-            ItemRole::Selected => (p.selected, p.on_selected, p.on_selected),
-            ItemRole::Hovered => (blend(p.surface, p.text, 0.18), tone, p.text),
-            ItemRole::Marked => (blend(p.surface, p.marked, 0.42), p.marked, p.text),
-            ItemRole::Upstream => (blend(p.surface, p.upstream, 0.18), tone, p.text),
-            ItemRole::Downstream => (blend(p.surface, p.downstream, 0.18), tone, p.text),
-            ItemRole::Other => (p.surface, tone, p.text),
+        let (tinted, fg, name_fg) = match e.role {
+            ItemRole::Selected => (Some(p.selected), p.on_selected, p.on_selected),
+            ItemRole::Hovered => (tint(p.surface, p.text, 0.18), tone, p.text),
+            ItemRole::Marked => (tint(p.surface, p.marked, 0.42), p.marked, p.text),
+            ItemRole::Upstream => (tint(p.surface, p.upstream, 0.18), tone, p.text),
+            ItemRole::Downstream => (tint(p.surface, p.downstream, 0.18), tone, p.text),
+            ItemRole::Other => (Some(p.surface), tone, p.text),
         };
-        let (bg, fg, name_fg) = (self.fade(bg, e), self.fade(fg, e), self.fade(name_fg, e));
+        // Without a tint, the name carries the role: in its colour when it has one.
+        let (bg, name_fg, name_cue) = match (tinted, e.role) {
+            (Some(bg), _) => (bg, name_fg, Modifier::EMPTY),
+            (None, ItemRole::Upstream) => (p.surface, p.upstream, p.cues.untinted),
+            (None, ItemRole::Downstream) => (p.surface, p.downstream, p.cues.untinted),
+            (None, _) => (p.surface, name_fg, p.cues.untinted),
+        };
+        let fg_style = self.fade(Style::new().fg(fg), e);
         if w < 4 {
             for x in x0..x0 + w {
-                cx.set_cell(x, y, "▬", Style::new().fg(fg));
+                cx.set_cell(x, y, "▬", fg_style);
             }
             return;
         }
+        let bg_style = self.fade(Style::new().bg(bg), e);
+        let faded_bg = bg_style.bg.unwrap_or(bg);
         let name = item.name();
         let (x0, w) = self.span(
             item,
@@ -403,14 +434,18 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         );
         // A status stripe on the left, the name, and a soft cap on the right.
         let stripe = if e.role == ItemRole::Selected {
-            p.on_selected
+            self.fade(Style::new().fg(p.on_selected), e)
         } else {
-            fg
+            fg_style
         };
-        cx.replace_cell(x0, y, "▎", Style::new().fg(stripe).bg(bg));
-        cx.set_cell(x0 + w - 1, y, "▌", Style::new().fg(bg));
+        cx.replace_cell(x0, y, "▎", stripe.bg(faded_bg));
+        cx.set_cell(x0 + w - 1, y, "▌", self.fade(Style::new().fg(bg), e));
         let text_w = usize::try_from(w - 2).unwrap_or(0);
-        let mut name_style = Style::new().fg(name_fg).bg(bg);
+        let mut name_style = self
+            .fade(Style::new().fg(name_fg), e)
+            .bg(faded_bg)
+            .add_modifier(bg_style.modifiers)
+            .add_modifier(name_cue);
         if e.role == ItemRole::Selected {
             name_style = name_style.add_modifier(Modifier::BOLD);
         }
@@ -439,13 +474,13 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
             floor_cell((ex - ox) * across),
             floor_cell((ey - oy) * down),
         );
-        let (priority, color) = match e.role {
-            ItemRole::Selected => (20, p.selected),
-            ItemRole::Hovered => (19, p.text),
-            ItemRole::Marked => (18, p.marked),
-            _ => (12, self.fade(item.tone, e)),
+        let (priority, style) = match e.role {
+            ItemRole::Selected => (20, Style::new().fg(p.selected)),
+            ItemRole::Hovered => (19, Style::new().fg(p.text)),
+            ItemRole::Marked => (18, Style::new().fg(p.marked)),
+            _ => (12, self.fade(Style::new().fg(item.tone), e)),
         };
-        let ink = SubcellInk::new(Style::new().fg(color)).priority(priority);
+        let ink = SubcellInk::new(style).priority(priority);
         let (px1, py1) = (px1.max(px0 + 1), py1.max(py0 + 1));
         raster.fill_rect(px0, py0, px1, py1, ink);
         if e.role == ItemRole::Selected {

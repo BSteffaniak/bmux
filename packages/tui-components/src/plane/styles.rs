@@ -3,7 +3,7 @@
 
 use bmux_color::Rgb;
 use bmux_tui::chrome::BorderSet;
-use bmux_tui::style::{Color, Style};
+use bmux_tui::style::{Color, Modifier, Style};
 
 use crate::theme::ComponentTheme;
 
@@ -48,6 +48,45 @@ pub struct ZoomControlStyles {
     pub label: Style,
 }
 
+/// Modifiers that carry what a palette's colours cannot: the cues a plane keeps on a canvas
+/// whose colours do not blend (a terminal-default theme, whose canvas and surface are
+/// [`Color::Default`]).
+///
+/// With an RGB (or terminal palette) canvas and surface, only [`Self::muted`] and
+/// [`Self::border`] apply, and [`Self::DEFAULT`] leaves those empty, so the colours alone
+/// decide what is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PlaneCues {
+    /// Added to muted text: labels of ordinary points and inner zone labels (a theme's muted
+    /// modifiers, such as `DIM`).
+    pub muted: Modifier,
+    /// Added to ordinary card borders (a theme's border modifiers, such as `DIM`).
+    pub border: Modifier,
+    /// Added to a faded item's style when one of its colours cannot blend toward the canvas
+    /// (see [`PlanePalette::fade_style`]).
+    pub faded: Modifier,
+    /// Added to an emphasised item whose background cannot be tinted toward its role's
+    /// colour: to a card's border, and to a pill's name.
+    pub untinted: Modifier,
+}
+
+impl PlaneCues {
+    /// No muted or border modifiers; faded items are `DIM` and untinted emphasis is `BOLD`
+    /// where colours cannot blend.
+    pub const DEFAULT: Self = Self {
+        muted: Modifier::EMPTY,
+        border: Modifier::EMPTY,
+        faded: Modifier::DIM,
+        untinted: Modifier::BOLD,
+    };
+}
+
+impl Default for PlaneCues {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// The colours a plane draws its items, labels and zones with.
 ///
 /// Items, labels and zones tint these colours by fixed amounts (a selected card's background
@@ -55,6 +94,12 @@ pub struct ZoomControlStyles {
 /// docs list every blend). Blends are exact for [`Color::Rgb`] colours; terminal palette
 /// colours blend through their approximate xterm values (so the result is RGB), and a blend
 /// involving [`Color::Default`] keeps its first colour, as does a blend of amount 0.
+///
+/// Where a blend cannot happen (a [`Color::Default`] canvas or surface), the plane keeps its
+/// cues without colour, through [`Self::cues`]: faded items are drawn with
+/// [`PlaneCues::faded`], emphasised items whose background cannot be tinted with
+/// [`PlaneCues::untinted`] (the item docs list where), and zone bands as a stipple of `·` in
+/// the zone's hue (see the zone docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlanePalette {
     /// The plane's background: what faded items and zone bands blend toward.
@@ -81,11 +126,15 @@ pub struct PlanePalette {
     pub zone_hues: [Color; 6],
     /// How far faded items blend toward `canvas` (bdag uses 0.7).
     pub fade: f64,
+    /// Modifiers for what the colours cannot show.
+    pub cues: PlaneCues,
 }
 
 impl PlanePalette {
     /// `color` faded toward the canvas when `faded`: what faded items (outside a traced
-    /// lineage, say) are drawn with. Card content painted by the caller should fade the same way.
+    /// lineage, say) are drawn with. A colour that cannot blend (see the [type docs](Self)) is
+    /// returned unchanged; [`Self::fade_style`] adds [`PlaneCues::faded`] then, so card content
+    /// painted by the caller should fade its styles with that.
     #[must_use]
     pub fn fade(&self, color: Color, faded: bool) -> Color {
         if faded {
@@ -93,6 +142,30 @@ impl PlanePalette {
         } else {
             color
         }
+    }
+
+    /// `style` faded toward the canvas when `faded`: its foreground and background faded as
+    /// [`Self::fade`] does, plus [`PlaneCues::faded`] when either cannot blend (so trace fading
+    /// still shows on a terminal-default canvas). Unchanged when not `faded`.
+    #[must_use]
+    pub fn fade_style(&self, style: Style, faded: bool) -> Style {
+        if !faded {
+            return style;
+        }
+        let mut out = style;
+        let mut lost = false;
+        for slot in [&mut out.fg, &mut out.bg] {
+            if let Some(color) = *slot {
+                match tint(color, self.canvas, self.fade) {
+                    Some(faded) => *slot = Some(faded),
+                    None => lost = true,
+                }
+            }
+        }
+        if lost {
+            out = out.add_modifier(self.cues.faded);
+        }
+        out
     }
 
     /// The hue of outermost zone `outer` (cycling through [`Self::zone_hues`]).
@@ -106,16 +179,19 @@ impl PlanePalette {
 /// for colours that are not RGB.
 #[must_use]
 pub fn blend(a: Color, b: Color, t: f64) -> Color {
+    tint(a, b, t).unwrap_or(a)
+}
+
+/// [`blend`] `a` toward `b` by `t`, or `None` when the blend cannot happen (either colour is
+/// [`Color::Default`] and `t` is not 0), so the caller can fall back to a cue without colour.
+#[must_use]
+pub fn tint(a: Color, b: Color, t: f64) -> Option<Color> {
     if t == 0.0 {
-        return a;
+        return Some(a);
     }
-    match (a.approximate_rgb(), b.approximate_rgb()) {
-        (Some(from), Some(to)) => {
-            let blended = mix(from, to, t);
-            Color::Rgb(blended.r, blended.g, blended.b)
-        }
-        _ => a,
-    }
+    let (from, to) = (a.approximate_rgb()?, b.approximate_rgb()?);
+    let blended = mix(from, to, t);
+    Some(Color::Rgb(blended.r, blended.g, blended.b))
 }
 
 /// Blend `a` toward `b` by `t`, per channel, rounded (bdag's `mix`).
@@ -189,6 +265,11 @@ impl From<ComponentTheme> for PlaneStyles {
                     fg(theme.link, accent),
                 ],
                 fade: 0.7,
+                cues: PlaneCues {
+                    muted: theme.muted.modifiers,
+                    border: theme.border.modifiers,
+                    ..PlaneCues::DEFAULT
+                },
             },
             overview: OverviewStyles {
                 background,
