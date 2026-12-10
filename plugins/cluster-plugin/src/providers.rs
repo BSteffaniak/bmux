@@ -423,7 +423,9 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
             // A peer asks over its remote stream.
             reconcile_consensus_members(ctx, &req, nodes, activation_caller)
                 .await
-                .map_err(|error| ServiceResponse::error("consensus_reconcile_failed", error))
+                .map_err(|failure| {
+                    ServiceResponse::error(failure.service_error(), failure.to_string())
+                })
         })
         .await
     }
@@ -536,7 +538,10 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
                 .map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error))?;
             }
             if result.member.capabilities.consensus_role == ClusterConsensusRole::Voter {
-                let committed = authoritative_members(ctx, nodes)
+                // The joiner asks over its remote stream, and this issuer may
+                // not lead (an election moved leadership): forward the read as
+                // this plugin, which may dial the leader.
+                let committed = authoritative_members_via(ctx, nodes, activation_caller)
                     .await
                     .map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error))?;
                 let epoch = committed.membership_epoch.as_deref().ok_or_else(|| {

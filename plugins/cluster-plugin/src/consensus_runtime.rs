@@ -95,6 +95,12 @@ pub enum VoterTransitionApplied {
 pub enum VoterTransitionError {
     /// This node does not lead; nothing was proposed.
     NotLeader(NotLeader),
+    /// The leadership term changed while this leader applied the transition:
+    /// it stopped, possibly after admitting the target as a learner (which
+    /// moves the membership epoch the authorization was signed for). The
+    /// authorization was not refused; the next leader can apply the same
+    /// change under a fresh authorization.
+    LeadershipChanged(String),
     Failed(String),
 }
 
@@ -102,7 +108,7 @@ impl std::fmt::Display for VoterTransitionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotLeader(not_leader) => not_leader.fmt(formatter),
-            Self::Failed(reason) => formatter.write_str(reason),
+            Self::LeadershipChanged(reason) | Self::Failed(reason) => formatter.write_str(reason),
         }
     }
 }
@@ -182,6 +188,9 @@ pub enum ConsensusWriteError {
     QuorumUnavailable(String),
     Fatal(String),
     Membership(String),
+    /// A membership transition stopped because the term it was admitted in
+    /// ended (see [`VoterTransitionError::LeadershipChanged`]).
+    LeadershipChanged(String),
 }
 
 impl std::fmt::Display for ConsensusWriteError {
@@ -192,7 +201,7 @@ impl std::fmt::Display for ConsensusWriteError {
                 write!(formatter, "control-plane quorum is unavailable: {reason}")
             }
             Self::Fatal(error) => write!(formatter, "consensus runtime failed: {error}"),
-            Self::Membership(error) => formatter.write_str(error),
+            Self::Membership(error) | Self::LeadershipChanged(error) => formatter.write_str(error),
         }
     }
 }
@@ -585,7 +594,7 @@ pub struct ConsensusNode {
 
 fn validate_admission_term(expected: u64, current: u64) -> Result<(), ConsensusWriteError> {
     if expected != current {
-        return Err(ConsensusWriteError::Membership(
+        return Err(ConsensusWriteError::LeadershipChanged(
             "leadership term changed during admission; retry compatibility checks".into(),
         ));
     }
@@ -1361,6 +1370,9 @@ impl ConsensusNode {
                 ConsensusWriteError::NotLeader(not_leader) => {
                     VoterTransitionError::NotLeader(not_leader)
                 }
+                ConsensusWriteError::LeadershipChanged(reason) => {
+                    VoterTransitionError::LeadershipChanged(reason)
+                }
                 error => failed(error.to_string()),
             })?;
         if removes_self {
@@ -1381,7 +1393,15 @@ impl ConsensusNode {
             proposed,
         )
         .await
-        .map_err(failed)?;
+        .map_err(|failure| match failure {
+            // Another node was elected after the voter change committed and
+            // this one may no longer publish: the next leader publishes the
+            // records under a fresh authorization.
+            crate::consensus_membership::PublishFailure::NotLeader(reason) => {
+                VoterTransitionError::LeadershipChanged(reason)
+            }
+            crate::consensus_membership::PublishFailure::Failed(reason) => failed(reason),
+        })?;
         Ok(VoterTransitionApplied::Applied)
     }
 
@@ -1614,9 +1634,10 @@ impl ConsensusNode {
                     command_id.value
                 ),
             }),
-            Err(ConsensusWriteError::Membership(reason)) => {
-                Err(ControlServiceError::RuntimeUnavailable { reason })
-            }
+            Err(
+                ConsensusWriteError::Membership(reason)
+                | ConsensusWriteError::LeadershipChanged(reason),
+            ) => Err(ControlServiceError::RuntimeUnavailable { reason }),
         }
     }
 

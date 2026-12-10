@@ -974,13 +974,47 @@ async fn reconcile_consensus_members(
     req: &bmux_cluster_plugin_api::cluster_command::client::ConsensusReconcileMembersRequest,
     nodes: &consensus_network::ConsensusNodeRegistry,
     forwarder: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
-) -> Result<ClusterMemberList, String> {
+) -> Result<ClusterMemberList, VoterChangeFailure> {
     if req.authorization.action
         != bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAction::Add
     {
-        return Err("membership reconciliation requires an add authorization".into());
+        return Err(VoterChangeFailure::Refused(
+            "membership reconciliation requires an add authorization".into(),
+        ));
     }
     apply_signed_voter_transition(ctx, &req.authorization, &req.members, nodes, forwarder).await
+}
+
+/// The service error code of a voter change a leadership change interrupted:
+/// the joiner redeems its enrollment again (a fresh authorization for the
+/// current membership epoch) and asks once more.
+pub(crate) const VOTER_CHANGE_LEADERSHIP_CHANGED: &str = "consensus_leadership_changed";
+
+/// Why a signed voter transition was not applied.
+#[derive(Debug)]
+enum VoterChangeFailure {
+    /// The leader's term ended while it applied the transition (see
+    /// [`consensus_runtime::VoterTransitionError::LeadershipChanged`]). The
+    /// authorization was not refused, but it may be stale now.
+    LeadershipChanged(String),
+    Refused(String),
+}
+
+impl std::fmt::Display for VoterChangeFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LeadershipChanged(reason) | Self::Refused(reason) => formatter.write_str(reason),
+        }
+    }
+}
+
+impl VoterChangeFailure {
+    const fn service_error(&self) -> &'static str {
+        match self {
+            Self::LeadershipChanged(_) => VOTER_CHANGE_LEADERSHIP_CHANGED,
+            Self::Refused(_) => "consensus_reconcile_failed",
+        }
+    }
 }
 
 /// Applies a signed voter transition where Raft requires it: at the leader.
@@ -990,19 +1024,23 @@ async fn reconcile_consensus_members(
 /// again) as `forwarder`; when it knows none, or the leader it forwarded to no
 /// longer leads, it waits for the next leader and tries again. A transition
 /// refused for want of a leader was not proposed, so trying again is safe.
+/// One a leadership change interrupted after it started is reported as
+/// [`VoterChangeFailure::LeadershipChanged`]: it may have moved the epoch its
+/// authorization was signed for, so only a fresh authorization may finish it.
 async fn apply_signed_voter_transition(
     ctx: &NativeServiceContext,
     authorization: &bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
     proposed: &[ClusterMember],
     nodes: &consensus_network::ConsensusNodeRegistry,
     forwarder: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
-) -> Result<ClusterMemberList, String> {
+) -> Result<ClusterMemberList, VoterChangeFailure> {
     use bmux_cluster_plugin_api::cluster_types::ControlServiceError;
-    let identity = load_or_create_node_identity(ctx)?;
-    let node = nodes
-        .clone()
-        .active(*identity.node_id())
-        .map_err(|error| format!("consensus transition unavailable: {error:?}"))?;
+    let identity = load_or_create_node_identity(ctx).map_err(VoterChangeFailure::Refused)?;
+    let node = nodes.clone().active(*identity.node_id()).map_err(|error| {
+        VoterChangeFailure::Refused(format!("consensus transition unavailable: {error:?}"))
+    })?;
+    let applied =
+        |members: Result<ClusterMemberList, String>| members.map_err(VoterChangeFailure::Refused);
     let deadline = bmux_plugin_sdk::rt::time::Instant::now() + consensus_runtime::QUORUM_WAIT;
     loop {
         let seen = node.status();
@@ -1010,8 +1048,13 @@ async fn apply_signed_voter_transition(
             .apply_voter_transition(authorization, proposed.to_vec())
             .await
         {
-            Ok(_) => return authoritative_members_via(ctx, nodes, forwarder).await,
-            Err(consensus_runtime::VoterTransitionError::Failed(reason)) => return Err(reason),
+            Ok(_) => return applied(authoritative_members_via(ctx, nodes, forwarder).await),
+            Err(consensus_runtime::VoterTransitionError::Failed(reason)) => {
+                return Err(VoterChangeFailure::Refused(reason));
+            }
+            Err(consensus_runtime::VoterTransitionError::LeadershipChanged(reason)) => {
+                return Err(VoterChangeFailure::LeadershipChanged(reason));
+            }
             Err(consensus_runtime::VoterTransitionError::NotLeader(not_leader)) => not_leader,
         };
         if let (Some(endpoint), Some(forwarder)) = (refused.leader_endpoint.as_deref(), forwarder) {
@@ -1026,21 +1069,33 @@ async fn apply_signed_voter_transition(
             )
             .await
             .map_err(|error| {
-                format!("forwarding the voter change to the leader failed: {error}")
+                VoterChangeFailure::Refused(format!(
+                    "forwarding the voter change to the leader failed: {error}"
+                ))
             })?;
             match leader_answer {
                 // Membership is read here: a leader that removed itself no
                 // longer hears who leads next.
-                Ok(_) => return authoritative_members_via(ctx, nodes, Some(forwarder)).await,
+                Ok(_) => {
+                    return applied(authoritative_members_via(ctx, nodes, Some(forwarder)).await);
+                }
                 // That node stopped leading before it applied the change.
                 Err(ControlServiceError::NotLeader { .. }) => {}
+                // Its term ended while it applied the change.
+                Err(ControlServiceError::QuorumUnavailable { reason }) => {
+                    return Err(VoterChangeFailure::LeadershipChanged(format!(
+                        "the leader's term ended during the voter change: {reason}"
+                    )));
+                }
                 Err(error) => {
-                    return Err(format!("the leader refused the voter change: {error:?}"));
+                    return Err(VoterChangeFailure::Refused(format!(
+                        "the leader refused the voter change: {error:?}"
+                    )));
                 }
             }
         }
         if !node.await_new_leader(&seen, deadline).await {
-            return Err(refused.to_string());
+            return Err(VoterChangeFailure::Refused(refused.to_string()));
         }
     }
 }
@@ -1077,6 +1132,11 @@ async fn apply_forwarded_voter_transition(
                 leader_endpoint: not_leader.leader_endpoint,
             })
         }
+        // The forwarding member reports this as a leadership change, so the
+        // joiner asks again under a fresh authorization.
+        Err(consensus_runtime::VoterTransitionError::LeadershipChanged(reason)) => {
+            Err(ControlServiceError::QuorumUnavailable { reason })
+        }
         Err(consensus_runtime::VoterTransitionError::Failed(reason)) => Err(internal(reason)),
     }
 }
@@ -1098,6 +1158,7 @@ async fn remove_consensus_voter(
         consensus_membership::removal_plan(&membership.members, &req.authorization.target_node_id)?;
     apply_signed_voter_transition(ctx, &req.authorization, &proposed, nodes, activation_caller)
         .await
+        .map_err(|failure| failure.to_string())
 }
 
 /// Definition for a one-command instance.

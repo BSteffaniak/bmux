@@ -76,27 +76,18 @@ fn transient(text: &str) -> bool {
 }
 
 fn join(issuer: &Host, joiner: &Host, token: &str, issuer_name: &str, endpoint: &str) {
+    // A join waits out the elections it meets itself, as a user's would. It is
+    // also retry-safe with the same token: the second acknowledges the first.
     for attempt in ["join", "retry the join after an assumed lost response"] {
-        // A join is retry-safe with the same token; it waits out an election.
-        let deadline = std::time::Instant::now() + crate::support::HANG_GUARD;
-        let output = loop {
-            let output = joiner.run(&[
-                "cluster",
-                "join",
-                token,
-                "--issuer",
-                issuer_name,
-                "--endpoint",
-                endpoint,
-            ]);
-            if output.status.success()
-                || !transient(&combined_output(&output))
-                || std::time::Instant::now() >= deadline
-            {
-                break output;
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        };
+        let output = joiner.run(&[
+            "cluster",
+            "join",
+            token,
+            "--issuer",
+            issuer_name,
+            "--endpoint",
+            endpoint,
+        ]);
         assert_success_with_server_logs(&output, attempt, &[&issuer.env, &joiner.env]);
         assert!(combined_output(&output).contains("joined cluster:"));
     }

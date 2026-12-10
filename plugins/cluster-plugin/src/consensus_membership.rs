@@ -349,14 +349,32 @@ pub async fn publish_members(
     principal_id: &str,
     members: impl IntoIterator<Item = ClusterMember>,
 ) -> Result<(), String> {
-    publish_members_impl(node, principal_id, members.into_iter().collect(), false).await
+    publish_members_impl(node, principal_id, members.into_iter().collect(), false)
+        .await
+        .map_err(PublishFailure::into_reason)
+}
+
+/// Why membership records were not published.
+#[derive(Debug)]
+pub(crate) enum PublishFailure {
+    /// Another node leads now, and member records are never forwarded.
+    NotLeader(String),
+    Failed(String),
+}
+
+impl PublishFailure {
+    pub(crate) fn into_reason(self) -> String {
+        match self {
+            Self::NotLeader(reason) | Self::Failed(reason) => reason,
+        }
+    }
 }
 
 pub(crate) async fn publish_members_locked(
     node: ConsensusNode,
     principal_id: &str,
     members: Vec<ClusterMember>,
-) -> Result<(), String> {
+) -> Result<(), PublishFailure> {
     publish_members_impl(node, principal_id, members, true).await
 }
 
@@ -365,13 +383,21 @@ async fn publish_members_impl(
     principal_id: &str,
     mut members: Vec<ClusterMember>,
     locked: bool,
-) -> Result<(), String> {
+) -> Result<(), PublishFailure> {
     members.sort_by(|left, right| left.node_id.cmp(&right.node_id));
     for member in members {
-        let command = membership_command(member, principal_id)?;
+        let command = membership_command(member, principal_id).map_err(PublishFailure::Failed)?;
         publish_command(&node, command, locked)
             .await
-            .map_err(|error| format!("replicated membership mutation failed: {error:?}"))?;
+            .map_err(|error| {
+                let reason = format!("replicated membership mutation failed: {error:?}");
+                match error {
+                    bmux_cluster_plugin_api::cluster_types::ControlServiceError::NotLeader {
+                        ..
+                    } => PublishFailure::NotLeader(reason),
+                    _ => PublishFailure::Failed(reason),
+                }
+            })?;
     }
     Ok(())
 }

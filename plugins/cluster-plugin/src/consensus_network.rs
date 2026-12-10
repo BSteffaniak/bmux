@@ -1390,35 +1390,51 @@ where
         node.activate_feature(command).await
     }
 
+    /// Forward a linearizable read to the leader at `endpoint`.
+    ///
+    /// `leader_node_id` is the leader the consensus engine names, with the
+    /// endpoint its committed consensus membership records: a voter promoted
+    /// moments ago leads before its member record is published, so the
+    /// control state alone may not know it yet. Without an id, the endpoint
+    /// must belong to a committed active member.
     async fn forward_linearizable_read(
         &self,
+        leader_node_id: Option<&str>,
         endpoint: &str,
     ) -> Result<ControlStateView, ControlServiceError> {
         let fail = |reason: String| ControlServiceError::RuntimeUnavailable { reason };
         let identity = crate::membership::load_node_identity(self.caller.as_ref())
             .map_err(fail)?
             .ok_or_else(|| fail("local node identity unavailable".into()))?;
-        let local = self.active()?.read_stale_view()?;
-        let leader = local
-            .members
-            .iter()
-            .find(|member| {
-                member.endpoint.as_deref() == Some(endpoint)
-                    && member.state
-                        == bmux_cluster_plugin_api::cluster_types::ClusterMemberState::Active
-            })
-            .ok_or_else(|| fail("read leader endpoint is not a committed active member".into()))?;
+        let leader_node_id = match leader_node_id {
+            Some(leader_node_id) => leader_node_id.to_string(),
+            None => {
+                self.active()?
+                    .read_stale_view()?
+                    .members
+                    .into_iter()
+                    .find(|member| {
+                        member.endpoint.as_deref() == Some(endpoint)
+                        && member.state
+                            == bmux_cluster_plugin_api::cluster_types::ClusterMemberState::Active
+                    })
+                    .ok_or_else(|| {
+                        fail("read leader endpoint is not a committed active member".into())
+                    })?
+                    .node_id
+            }
+        };
         let proof = crate::endpoint::peer_authentication_proof(
             self.caller.as_ref(),
             endpoint,
             &self.local_node_id.to_string(),
-            &leader.node_id,
+            &leader_node_id,
         )
         .await
         .map_err(|error| fail(error.to_string()))?;
         let request = authenticated_request(
             PEER_READ_OPERATION,
-            leader.node_id.parse().map_err(fail)?,
+            leader_node_id.parse().map_err(fail)?,
             &identity,
             proof,
             encode_service_message(&()).map_err(|error| fail(error.to_string()))?,
@@ -1447,9 +1463,12 @@ where
             let seen = node.status();
             let unserved = match node.read_linearizable_view().await {
                 Err(ControlServiceError::NotLeader {
+                    leader_node_id,
                     leader_endpoint: Some(endpoint),
-                    ..
-                }) => match self.forward_linearizable_read(&endpoint).await {
+                }) => match self
+                    .forward_linearizable_read(leader_node_id.as_deref(), &endpoint)
+                    .await
+                {
                     Err(error @ ControlServiceError::NotLeader { .. }) => error,
                     result => return result,
                 },

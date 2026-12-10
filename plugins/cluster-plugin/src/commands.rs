@@ -121,7 +121,13 @@ pub async fn run_cluster_join(context: &NativeCommandContext) -> Result<i32, Str
 /// Join through issuer `issuer` (a saved host) with enrollment token
 /// `token_text`, advertising `endpoint` and `transport`: redeem on the
 /// issuer, commit locally, and for a voter, authenticate and be promoted.
-#[allow(clippy::too_many_lines)]
+///
+/// A leadership change can interrupt a voter's promotion after it started
+/// (an election under load or a leader failure): the authorization the issuer
+/// signed may then name a membership epoch that no longer exists. A join is
+/// retry-safe with the same token, so it starts again from redemption, which
+/// signs a fresh authorization against the current membership, up to
+/// [`JOIN_ATTEMPTS`] times.
 pub async fn join_with_token(
     context: &NativeCommandContext,
     token_text: &str,
@@ -129,17 +135,73 @@ pub async fn join_with_token(
     endpoint: Option<String>,
     transport: Option<MemberTransport>,
 ) -> Result<ClusterJoinResult, String> {
+    let mut attempt = 1;
+    loop {
+        match join_once(
+            context,
+            token_text,
+            issuer,
+            endpoint.clone(),
+            transport.clone(),
+        )
+        .await
+        {
+            Err(JoinFailure::LeadershipChanged(reason)) if attempt < JOIN_ATTEMPTS => {
+                switchy_log::info!(%reason, attempt, "a leadership change interrupted the voter promotion; joining again");
+                attempt += 1;
+            }
+            Err(JoinFailure::LeadershipChanged(reason) | JoinFailure::Failed(reason)) => {
+                return Err(reason);
+            }
+            Ok(result) => return Ok(result),
+        }
+    }
+}
+
+/// How many times a join starts over after a leadership change interrupted the
+/// promotion. Each interruption is a new election (the waits inside an attempt
+/// already outlast one), so a cluster that changes leaders this often while one
+/// voter joins is not making progress, and the join reports why.
+const JOIN_ATTEMPTS: u32 = 3;
+
+/// Why one join attempt failed.
+enum JoinFailure {
+    /// The promotion met a leadership change; a fresh attempt may finish it.
+    LeadershipChanged(String),
+    Failed(String),
+}
+
+impl From<String> for JoinFailure {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
+}
+
+impl From<&str> for JoinFailure {
+    fn from(reason: &str) -> Self {
+        Self::Failed(reason.to_string())
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn join_once(
+    context: &NativeCommandContext,
+    token_text: &str,
+    issuer: &str,
+    endpoint: Option<String>,
+    transport: Option<MemberTransport>,
+) -> Result<ClusterJoinResult, JoinFailure> {
     let token = decode_and_verify_enrollment_token(token_text, now_unix_ms())?;
     let issuer = issuer.trim();
     if issuer.is_empty() {
-        return Err("cluster join requires a non-empty issuer endpoint".to_string());
+        return Err("cluster join requires a non-empty issuer endpoint".into());
     }
     if token.claims.capabilities.consensus_role == ClusterConsensusRole::Voter
         && endpoint.as_deref().map(str::trim).is_none_or(str::is_empty)
     {
         return Err(
             "voter join requires --endpoint or plugins.settings.\"bmux.cluster\".consensus_endpoint"
-                .to_string(),
+                .into(),
         );
     }
     let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
@@ -206,7 +268,15 @@ pub async fn join_with_token(
             add_authorization.expect("voter authorization is present"),
         )
         .await
-        .map_err(|error| format!("joining voter promotion failed: {error}"))?;
+        .map_err(|error| {
+            let reason = format!("joining voter promotion failed: {error}");
+            // The issuer reports the interruption by its service error code.
+            if reason.contains(crate::VOTER_CHANGE_LEADERSHIP_CHANGED) {
+                JoinFailure::LeadershipChanged(reason)
+            } else {
+                JoinFailure::Failed(reason)
+            }
+        })?;
     }
     let authenticated = endpoint::mutually_authenticate_endpoint(
         context,
@@ -217,7 +287,7 @@ pub async fn join_with_token(
     .await
     .map_err(|error| format!("post-join mutual peer authentication failed: {error}"))?;
     if authenticated.node_id != result.member.node_id {
-        return Err("post-join peer authentication returned the wrong claimant".to_string());
+        return Err("post-join peer authentication returned the wrong claimant".into());
     }
     clear_pending_join(context)?;
     Ok(result)
