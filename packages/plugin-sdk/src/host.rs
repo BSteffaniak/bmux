@@ -119,6 +119,30 @@ pub struct HostServiceRequest<'a> {
     pub payload: &'a [u8],
 }
 
+impl<'a> HostServiceRequest<'a> {
+    /// A request for `operation` of `interface`, served under `capability`.
+    ///
+    /// Build requests with this (and the `with_*` builders for optional
+    /// parts) rather than a struct literal, so the request can gain fields
+    /// without breaking callers.
+    #[must_use]
+    pub const fn new(
+        capability: &'a str,
+        kind: ServiceKind,
+        interface: &'a str,
+        operation: &'a str,
+        payload: &'a [u8],
+    ) -> Self {
+        Self {
+            capability,
+            kind,
+            interface,
+            operation,
+            payload,
+        }
+    }
+}
+
 /// Invocation-bound host capability.
 ///
 /// Supplied by trusted host wiring. It cannot

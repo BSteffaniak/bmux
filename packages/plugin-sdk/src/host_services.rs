@@ -18,6 +18,28 @@ pub struct HostServiceOwnedRequest {
 }
 
 impl HostServiceOwnedRequest {
+    /// A request for `operation` of `interface`, served under `capability`.
+    ///
+    /// Build requests with this (and the `with_*` builders for optional
+    /// parts) rather than a struct literal, so the request can gain fields
+    /// without breaking callers.
+    #[must_use]
+    pub fn new(
+        capability: impl Into<String>,
+        kind: crate::ServiceKind,
+        interface: impl Into<String>,
+        operation: impl Into<String>,
+        payload: Vec<u8>,
+    ) -> Self {
+        Self {
+            capability: capability.into(),
+            kind,
+            interface: interface.into(),
+            operation: operation.into(),
+            payload,
+        }
+    }
+
     /// Borrow for synchronous execution inside a trusted host worker.
     #[must_use]
     pub fn as_request(&self) -> crate::HostServiceRequest<'_> {
@@ -540,13 +562,31 @@ mod async_host_tests {
     };
 
     fn request() -> HostServiceOwnedRequest {
-        HostServiceOwnedRequest {
-            capability: "example".into(),
-            kind: ServiceKind::Query,
-            interface: "example/v1".into(),
-            operation: "get".into(),
-            payload: vec![1],
-        }
+        HostServiceOwnedRequest::new("example", ServiceKind::Query, "example/v1", "get", vec![1])
+    }
+
+    #[test]
+    fn constructed_requests_carry_their_fields_and_borrow_back() {
+        let owned = request();
+        assert_eq!(owned.capability, "example");
+        assert_eq!(owned.kind, ServiceKind::Query);
+        assert_eq!(owned.interface, "example/v1");
+        assert_eq!(owned.operation, "get");
+        assert_eq!(owned.payload, vec![1]);
+        let borrowed = crate::HostServiceRequest::new(
+            "example",
+            ServiceKind::Query,
+            "example/v1",
+            "get",
+            &[1],
+        );
+        let round_trip = HostServiceOwnedRequest::from(borrowed);
+        let reborrowed = round_trip.as_request();
+        assert_eq!(reborrowed.capability, owned.capability);
+        assert_eq!(reborrowed.interface, owned.interface);
+        assert_eq!(reborrowed.operation, owned.operation);
+        assert_eq!(reborrowed.payload, owned.payload.as_slice());
+        assert_eq!(reborrowed.kind, owned.kind);
     }
 
     #[switchy_async::test]
