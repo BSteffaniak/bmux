@@ -1,0 +1,517 @@
+//! Items: what a plane draws at each detail level, and how emphasis colours them.
+//!
+//! A [`PlaneItem`] is a caller-described item: its stable [`ItemId`], its world rectangle, a
+//! layer, its labels, a tone (the colour of its status stripe and point) and an
+//! [`ItemEmphasis`] (its [`ItemRole`] relative to the selection, and whether it is hovered,
+//! faded or folded). The caller supplies items through [`PlaneItems`], looked up by id, so a
+//! frame only examines the items its [`PlaneIndex`](super::PlaneIndex) reports as visible.
+//!
+//! # Detail levels
+//!
+//! The item's on-screen size picks its [`DetailLevel`] through the plane's
+//! [`DetailThresholds`](super::DetailThresholds):
+//!
+//! - **Card** (`Live`, `Reflowed`, and `Thumbnail` until pictures exist): a framed box at least
+//!   4 × 3 cells, filled with its background, with a rounded border (heavy when selected,
+//!   double when folded), a status stripe `▎` in its tone down the left edge inside the
+//!   border, and the caller's interior lines ([`PlaneItems::card_lines`]) from the fourth
+//!   column, one per row, as many as fit.
+//! - **Pill** (`Label`): one row on the item's middle text row (its port line, where
+//!   connectors' arrowheads point): a stripe `▎`, the name padded to the width, and a soft cap
+//!   `▌`. Pills narrower than 4 cells are a bar of `▬` in the tone.
+//! - **Point** (`Point`): the item's rectangle as filled sub-cell dots (at least one dot), on
+//!   the raster connectors are drawn on, so the plane becomes a density map. The selected
+//!   item gets a ring two dots out. Points get labels beside them
+//!   ([`labels`](super::labels)).
+//!
+//! # Hover expansion
+//!
+//! The hovered item shows its whole name ([`PlaneItem::expanded_label`]): a card or pill too
+//! narrow for it widens to fit (a card to the name plus 11 columns, a pill to the name plus 2),
+//! never wider than the viewport, shifted left to stay inside the viewport's right edge and
+//! never past its left edge.
+//!
+//! # Emphasis colours
+//!
+//! With palette `p` (see [`PlanePalette`]) and `mix(a, b, t)` blending `a` toward `b`:
+//!
+//! | Role | Card background | Card border | Pill background | Pill mark / name | Point |
+//! | --- | --- | --- | --- | --- | --- |
+//! | Selected | `mix(surface, selected, .10)` | `selected`, heavy | `selected` | `on_selected` / `on_selected`, bold | `selected` |
+//! | Hovered | `mix(surface, text, .05)` | `text` | `mix(surface, text, .18)` | tone / `text` | `text` |
+//! | Marked | `mix(surface, marked, .14)` | `marked` | `mix(surface, marked, .42)` | `marked` / `text` | `marked` |
+//! | Upstream | `surface` | `mix(upstream, border, .45)` | `mix(surface, upstream, .18)` | tone / `text` | tone |
+//! | Downstream | `surface` | `mix(downstream, border, .45)` | `mix(surface, downstream, .18)` | tone / `text` | tone |
+//! | Other | `surface` | `border`, or the tone with [`ItemEmphasis::tone_border`] | `surface` | tone / `text` | tone |
+//!
+//! The selected pill's stripe is `on_selected`; every other stripe is the pill's mark colour
+//! (a card's stripe is the tone). Faded items ([`ItemEmphasis::faded`]) blend every colour
+//! toward the canvas ([`PlanePalette::fade`]). Points are drawn at sub-cell priority 20
+//! (selected), 19 (hovered), 18 (marked) and 12 (the rest), above every connector.
+//!
+//! Cards and pills are painted in layer order, and within a layer by role, least important
+//! first (other, downstream, upstream, marked, hovered, selected), so the selection is on top.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+use bmux_tui::geometry::Rect;
+use bmux_tui::hit::{HitRegion, HitRole};
+use bmux_tui::paint::{LocalRect, PaintCx};
+use bmux_tui::style::{Color, Modifier, Style};
+use bmux_tui::subcell::{SubcellInk, SubcellRaster};
+use bmux_tui::text::{Line, Span};
+use bmux_tui::text_width::display_width;
+
+use super::camera::DetailLevel;
+use super::connectors::WorldToScreen;
+use super::geometry::{ItemId, WorldRect};
+use super::overview::OverviewEmphasis;
+use super::styles::{PlanePalette, blend};
+
+/// How an item relates to the selection. Ordered from the most to the least important.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum ItemRole {
+    /// The selected item.
+    Selected,
+    /// The item under the pointer (when not selected).
+    Hovered,
+    /// A marked item (part of a multi-selection).
+    Marked,
+    /// Upstream of the selection.
+    Upstream,
+    /// Downstream of the selection.
+    Downstream,
+    /// Anything else.
+    #[default]
+    Other,
+}
+
+impl ItemRole {
+    /// The overview emphasis of an item with this role.
+    #[must_use]
+    pub const fn overview_emphasis(self) -> OverviewEmphasis {
+        match self {
+            Self::Selected => OverviewEmphasis::Selected,
+            Self::Marked => OverviewEmphasis::Marked,
+            Self::Upstream | Self::Downstream => OverviewEmphasis::Related,
+            Self::Hovered | Self::Other => OverviewEmphasis::Normal,
+        }
+    }
+}
+
+/// How an item stands out: its role and its flags.
+// The flags are independent facts the caller sets, not states of one machine.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ItemEmphasis {
+    /// Its relation to the selection.
+    pub role: ItemRole,
+    /// Under the pointer: it shows its whole name (see the [module docs](self#hover-expansion)).
+    /// A selected item can be hovered too.
+    pub hovered: bool,
+    /// Drawn faded toward the canvas (for example outside a traced lineage).
+    pub faded: bool,
+    /// Stands for several items (a folded zone): its card has a double border.
+    pub folded: bool,
+    /// An ordinary card's border takes the item's tone instead of the border colour (an item
+    /// whose state should show at a glance, such as a running one).
+    pub tone_border: bool,
+}
+
+impl ItemEmphasis {
+    /// Emphasis with `role` and no flags.
+    #[must_use]
+    pub const fn new(role: ItemRole) -> Self {
+        Self {
+            role,
+            hovered: false,
+            faded: false,
+            folded: false,
+            tone_border: false,
+        }
+    }
+}
+
+/// An item as the plane draws it. See the [module docs](self).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaneItem<'a> {
+    /// Its identity.
+    pub id: ItemId,
+    /// Its rectangle in world coordinates (as indexed).
+    pub rect: WorldRect,
+    /// Cards and pills of lower layers are painted first.
+    pub layer: i32,
+    /// The name shown on cards and pills.
+    pub label: Cow<'a, str>,
+    /// The whole name shown while hovered; `None` shows [`Self::label`].
+    pub expanded_label: Option<Cow<'a, str>>,
+    /// The label beside the item's point; `None` shows [`Self::label`].
+    pub point_label: Option<Cow<'a, str>>,
+    /// The colour of its status stripe, pill mark and point.
+    pub tone: Color,
+    /// How it stands out.
+    pub emphasis: ItemEmphasis,
+    /// How connected it is (connectors in and out): better connected points are labelled
+    /// first.
+    pub degree: usize,
+}
+
+impl<'a> PlaneItem<'a> {
+    /// An item `id` at `rect` named `label`, in the default tone, without emphasis.
+    #[must_use]
+    pub fn new(id: ItemId, rect: WorldRect, label: impl Into<Cow<'a, str>>) -> Self {
+        Self {
+            id,
+            rect,
+            layer: 0,
+            label: label.into(),
+            expanded_label: None,
+            point_label: None,
+            tone: Color::Default,
+            emphasis: ItemEmphasis::default(),
+            degree: 0,
+        }
+    }
+
+    /// The name cards and pills show: the expanded label while hovered, else the label.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        if self.emphasis.hovered {
+            self.expanded_label.as_deref().unwrap_or(&self.label)
+        } else {
+            &self.label
+        }
+    }
+}
+
+/// The interior of a card, as [`PlaneItems::card_lines`] receives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardInterior {
+    /// Columns available to each line.
+    pub width: u16,
+    /// Rows available (lines past these are not drawn).
+    pub rows: u16,
+    /// The card's background: give spans this background so the card stays one colour.
+    pub background: Color,
+    /// The item's emphasis (fade content colours with [`PlanePalette::fade`] when faded).
+    pub emphasis: ItemEmphasis,
+}
+
+/// The caller's items, looked up by id.
+pub trait PlaneItems {
+    /// The item `id`, or `None` when the caller does not know it (then it is not drawn).
+    fn item(&self, id: ItemId) -> Option<PlaneItem<'_>>;
+
+    /// The lines inside `id`'s card, most important first (rows past [`CardInterior::rows`]
+    /// are dropped). The default has none: a card is its frame and stripe.
+    fn card_lines(&self, id: ItemId, interior: &CardInterior) -> Vec<Line> {
+        let _ = (id, interior);
+        Vec::new()
+    }
+}
+
+impl PlaneItems for BTreeMap<ItemId, PlaneItem<'_>> {
+    fn item(&self, id: ItemId) -> Option<PlaneItem<'_>> {
+        self.get(&id).cloned()
+    }
+}
+
+/// What the item painters share in one frame.
+pub(crate) struct ItemPainter<'a, P: WorldToScreen + ?Sized> {
+    pub projection: &'a P,
+    pub palette: &'a PlanePalette,
+    /// The viewport: hover expansion keeps items inside it, and hit regions are clipped to it.
+    pub viewport: Rect,
+    /// Whether items register hit regions (not while the plane is dragged).
+    pub hits: bool,
+    /// Prefix of the items' hit ids.
+    pub hit_prefix: &'a str,
+}
+
+impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
+    fn fade(&self, color: Color, emphasis: ItemEmphasis) -> Color {
+        self.palette.fade(color, emphasis.faded)
+    }
+
+    /// An item's columns `x0..x0 + w`, widened to `needed` when it is hovered, kept inside the
+    /// viewport.
+    fn span(&self, item: &PlaneItem<'_>, x0: i32, w: i32, needed: i32) -> (i32, i32) {
+        if !item.emphasis.hovered || needed <= w {
+            return (x0, w);
+        }
+        let v = self.viewport;
+        let (left, right) = (i32::from(v.x), i32::from(v.right()));
+        let w = needed.min(right - left);
+        (x0.min(right - w).max(left), w)
+    }
+
+    /// A drawn item takes a hand pointer (a click selects it), clipped to the viewport.
+    fn pointer(&self, cx: &mut PaintCx<'_, '_>, id: ItemId, from: (i64, i64), to: (i64, i64)) {
+        if !self.hits {
+            return;
+        }
+        let v = self.viewport;
+        let (left, top) = (from.0.max(i64::from(v.x)), from.1.max(i64::from(v.y)));
+        let (right, bottom) = (
+            to.0.min(i64::from(v.right())),
+            to.1.min(i64::from(v.bottom())),
+        );
+        if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+            u16::try_from(left),
+            u16::try_from(top),
+            u16::try_from(right - left),
+            u16::try_from(bottom - top),
+        ) && w > 0
+            && h > 0
+        {
+            cx.push_hit(
+                HitRegion::new(
+                    format!("{}.item.{}", self.hit_prefix, id.0),
+                    Rect::new(x, y, w, h),
+                )
+                .role(HitRole::Action),
+            );
+        }
+    }
+
+    /// Paint `item` as a card; `lines` produces its interior.
+    // Geometry reads best with short names: x0/y0/x1/y1, w/h.
+    #[allow(clippy::many_single_char_names)]
+    pub fn card(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        item: &PlaneItem<'_>,
+        lines: impl FnOnce(&CardInterior) -> Vec<Line>,
+    ) {
+        let n = item.rect;
+        let p = self.palette;
+        let e = item.emphasis;
+        let (sx, sy) = self.projection.to_screen(n.x, n.y);
+        let (ex, ey) = self.projection.to_screen(n.x + n.width, n.y + n.height);
+        let (x0, y0, x1, y1) = (cell(sx), cell(sy), cell(ex), cell(ey));
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w < 4 || h < 3 {
+            return;
+        }
+        // A hovered card grows to fit its whole name (with its marks).
+        let (x0, x1, w) = {
+            let (x0i, wi) = (screen_i32(x0), screen_i32(w));
+            let needed = i32::try_from(display_width(item.name())).unwrap_or(i32::MAX - 12) + 11;
+            let (x0i, wi) = self.span(item, x0i, wi, needed);
+            (i64::from(x0i), i64::from(x0i + wi), i64::from(wi))
+        };
+        self.pointer(cx, item.id, (x0, y0), (x1, y1));
+        let bg = match e.role {
+            ItemRole::Selected => blend(p.surface, p.selected, 0.10),
+            ItemRole::Hovered => blend(p.surface, p.text, 0.05),
+            ItemRole::Marked => blend(p.surface, p.marked, 0.14),
+            _ => p.surface,
+        };
+        let bg = self.fade(bg, e);
+        let border = match e.role {
+            ItemRole::Selected => p.selected,
+            ItemRole::Hovered => p.text,
+            ItemRole::Marked => p.marked,
+            ItemRole::Upstream => blend(p.upstream, p.border, 0.45),
+            ItemRole::Downstream => blend(p.downstream, p.border, 0.45),
+            ItemRole::Other if e.tone_border => item.tone,
+            ItemRole::Other => p.border,
+        };
+        let border = self.fade(border, e);
+        let (x0i, x1i) = (screen_i32(x0), screen_i32(x1));
+        let style_bg = Style::new().bg(bg);
+        for y in y0..y1 {
+            for x in x0i..x1i {
+                cx.replace_cell(x, y, " ", style_bg);
+            }
+        }
+        let line = Style::new().fg(border).bg(bg);
+        let (h_, v_, tl, tr, bl, br) = if e.role == ItemRole::Selected {
+            ("━", "┃", "┏", "┓", "┗", "┛")
+        } else if e.folded {
+            // Folded items read as "more inside".
+            ("═", "║", "╔", "╗", "╚", "╝")
+        } else {
+            ("─", "│", "╭", "╮", "╰", "╯")
+        };
+        for x in (x0i + 1)..(x1i - 1) {
+            cx.set_cell(x, y0, h_, line);
+            cx.set_cell(x, y1 - 1, h_, line);
+        }
+        for y in (y0 + 1)..(y1 - 1) {
+            cx.set_cell(x0i, y, v_, line);
+            cx.set_cell(x1i - 1, y, v_, line);
+        }
+        cx.set_cell(x0i, y0, tl, line);
+        cx.set_cell(x1i - 1, y0, tr, line);
+        cx.set_cell(x0i, y1 - 1, bl, line);
+        cx.set_cell(x1i - 1, y1 - 1, br, line);
+        // A status stripe down the left edge inside the border.
+        let stripe = Style::new().fg(self.fade(item.tone, e)).bg(bg);
+        for y in (y0 + 1)..(y1 - 1) {
+            cx.set_cell(x0i + 1, y, "▎", stripe);
+        }
+        let inner_w = u16::try_from((w - 5).max(1)).unwrap_or(u16::MAX);
+        let rows = u16::try_from(h - 2).unwrap_or(u16::MAX);
+        let interior = CardInterior {
+            width: inner_w,
+            rows,
+            background: bg,
+            emphasis: e,
+        };
+        for (r, l) in lines(&interior).iter().take(usize::from(rows)).enumerate() {
+            let y = y0 + 1 + i64::try_from(r).unwrap_or(0);
+            cx.write_line(LocalRect::new(x0i + 3, y, inner_w, 1), l);
+        }
+    }
+
+    /// Paint `item` as a one-row pill on its middle text row.
+    // Geometry reads best with short names: x0/x1/y, w.
+    #[allow(clippy::many_single_char_names)]
+    pub fn pill(&self, cx: &mut PaintCx<'_, '_>, item: &PlaneItem<'_>) {
+        let n = item.rect;
+        let p = self.palette;
+        let e = item.emphasis;
+        let (sx, sy) = self.projection.to_screen(n.x, n.y + n.height / 2.0);
+        let (ex, _) = self.projection.to_screen(n.x + n.width, n.y);
+        let (x0, x1, y) = (screen_i32(cell(sx)), screen_i32(cell(ex)), floor_cell(sy));
+        let w = (x1 - x0).max(1);
+        self.pointer(cx, item.id, (i64::from(x0), y), (i64::from(x0 + w), y + 1));
+        let tone = item.tone;
+        let (bg, fg, name_fg) = match e.role {
+            ItemRole::Selected => (p.selected, p.on_selected, p.on_selected),
+            ItemRole::Hovered => (blend(p.surface, p.text, 0.18), tone, p.text),
+            ItemRole::Marked => (blend(p.surface, p.marked, 0.42), p.marked, p.text),
+            ItemRole::Upstream => (blend(p.surface, p.upstream, 0.18), tone, p.text),
+            ItemRole::Downstream => (blend(p.surface, p.downstream, 0.18), tone, p.text),
+            ItemRole::Other => (p.surface, tone, p.text),
+        };
+        let (bg, fg, name_fg) = (self.fade(bg, e), self.fade(fg, e), self.fade(name_fg, e));
+        if w < 4 {
+            for x in x0..x0 + w {
+                cx.set_cell(x, y, "▬", Style::new().fg(fg));
+            }
+            return;
+        }
+        let name = item.name();
+        let (x0, w) = self.span(
+            item,
+            x0,
+            w,
+            i32::try_from(display_width(name)).unwrap_or(i32::MAX - 2) + 2,
+        );
+        // A status stripe on the left, the name, and a soft cap on the right.
+        let stripe = if e.role == ItemRole::Selected {
+            p.on_selected
+        } else {
+            fg
+        };
+        cx.replace_cell(x0, y, "▎", Style::new().fg(stripe).bg(bg));
+        cx.set_cell(x0 + w - 1, y, "▌", Style::new().fg(bg));
+        let text_w = usize::try_from(w - 2).unwrap_or(0);
+        let mut name_style = Style::new().fg(name_fg).bg(bg);
+        if e.role == ItemRole::Selected {
+            name_style = name_style.add_modifier(Modifier::BOLD);
+        }
+        cx.write_line(
+            LocalRect::new(x0 + 1, y, u16::try_from(text_w).unwrap_or(0), 1),
+            &Line::from_spans(vec![Span::styled(
+                pad(&ellipsize(name, text_w), text_w),
+                name_style,
+            )]),
+        );
+    }
+
+    /// Draw `item` as a point on `raster`, whose top-left cell is at screen `origin`.
+    pub fn point(&self, raster: &mut SubcellRaster, origin: (u16, u16), item: &PlaneItem<'_>) {
+        let n = item.rect;
+        let p = self.palette;
+        let e = item.emphasis;
+        let (across, down) = raster.mode().dots_per_cell();
+        let (across, down) = (f64::from(across), f64::from(down));
+        let (sx, sy) = self.projection.to_screen(n.x, n.y);
+        let (ex, ey) = self.projection.to_screen(n.x + n.width, n.y + n.height);
+        let (ox, oy) = (f64::from(origin.0), f64::from(origin.1));
+        let (px0, py0, px1, py1) = (
+            floor_cell((sx - ox) * across),
+            floor_cell((sy - oy) * down),
+            floor_cell((ex - ox) * across),
+            floor_cell((ey - oy) * down),
+        );
+        let (priority, color) = match e.role {
+            ItemRole::Selected => (20, p.selected),
+            ItemRole::Hovered => (19, p.text),
+            ItemRole::Marked => (18, p.marked),
+            _ => (12, self.fade(item.tone, e)),
+        };
+        let ink = SubcellInk::new(Style::new().fg(color)).priority(priority);
+        let (px1, py1) = (px1.max(px0 + 1), py1.max(py0 + 1));
+        raster.fill_rect(px0, py0, px1, py1, ink);
+        if e.role == ItemRole::Selected {
+            // A ring so the selection stands out in a dense map.
+            for d in [-2, -1, px1 - px0, px1 - px0 + 1] {
+                raster.fill_rect(px0 + d, py0 - 1, px0 + d + 1, py1 + 1, ink);
+            }
+            raster.fill_rect(px0 - 2, py0 - 2, px1 + 2, py0 - 1, ink);
+            raster.fill_rect(px0 - 2, py1 + 1, px1 + 2, py1 + 2, ink);
+        }
+    }
+}
+
+/// Whether `level` is drawn as a card (thumbnails are cards until pictures exist).
+pub(crate) const fn is_card(level: DetailLevel) -> bool {
+    matches!(
+        level,
+        DetailLevel::Live | DetailLevel::Reflowed | DetailLevel::Thumbnail
+    )
+}
+
+/// Round to the nearest cell boundary (half up).
+pub(crate) const fn cell(v: f64) -> i64 {
+    floor_cell(v + 0.5)
+}
+
+/// The cell holding screen coordinate `v`.
+pub(crate) const fn floor_cell(v: f64) -> i64 {
+    // `as` saturates far-off coordinates, which painting then clips.
+    #[allow(clippy::cast_possible_truncation)]
+    let cell = v.floor() as i64;
+    cell
+}
+
+/// A screen coordinate as the paint context's column type, saturating.
+pub(crate) fn screen_i32(v: i64) -> i32 {
+    i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
+}
+
+/// Truncate `text` to `width` columns, ending in `…` when cut (character by character).
+#[must_use]
+pub(crate) fn ellipsize(text: &str, width: usize) -> String {
+    if display_width(text) <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let w = display_width(c.encode_utf8(&mut [0u8; 4]));
+        if used + w > width - 1 {
+            break;
+        }
+        used += w;
+        out.push(c);
+    }
+    out.push('…');
+    out
+}
+
+/// [`ellipsize`] `text` to `width` and pad it with spaces to exactly `width` columns.
+#[must_use]
+pub(crate) fn pad(text: &str, width: usize) -> String {
+    let cut = ellipsize(text, width);
+    let fill = width.saturating_sub(display_width(&cut));
+    format!("{cut}{}", " ".repeat(fill))
+}

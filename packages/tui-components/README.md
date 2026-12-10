@@ -738,6 +738,43 @@ Left-to-right and top-to-bottom flows are supported. Paint the layer before the
 items: connectors go under them. The layer reproduces bdag's asset-graph edges
 cell for cell; the module docs give the camera formula that parity needs.
 
+## Plane drawing
+
+`plane::Plane` paints a whole plane frame in one pass: zone bands, then one
+Braille raster with the connectors, the items drawn as points and the
+arrowheads, then cards and pills (by layer, the selection on top), then zone
+labels and point labels sharing one `plane::Occupancy`, then the overview and
+the zoom control. Only items the `PlaneIndex` reports as visible are looked up
+(through the caller's `plane::PlaneItems`) and drawn.
+
+* `plane::PlaneItem` describes an item: its `ItemId`, world rectangle, layer,
+  label (plus the whole name shown while hovered and the label beside its
+  point), tone and `ItemEmphasis` (an `ItemRole` — selected, hovered, marked,
+  upstream, downstream, other — and hovered, faded, folded and tone-border
+  flags). Its `DetailLevel` picks a card (rounded, heavy when selected, double
+  when folded, with a status stripe and the caller's interior lines from
+  `PlaneItems::card_lines`), a one-row pill, or a sub-cell point (ringed when
+  selected). The hovered item widens to its whole name, kept on the viewport.
+* `plane::LabelPolicy` places point labels by role, then degree, never over
+  items or other labels (the hovered item's label is forced and flips left at
+  the right edge); `plane::Occupancy` and `plane::Claim` are reusable.
+* `plane::Zone` is a nested zone as per-layer spans (`bmux_arrange`'s regions):
+  bands tinted toward a hue per outermost zone, bridged between neighbouring
+  layers, inner zones fading in from `ZoneConfig::inner_zoom`, with map-like
+  labels (outer zones when zoomed out and several exist, inner zones above
+  their first span).
+* Colours come from `plane::PlanePalette` in `PlaneStyles`
+  (`From<ComponentTheme>`); blends are exact for RGB colours.
+* The paint registers a grab/grabbing canvas hit region and an action (hand
+  pointer) region per card and pill (not while dragging), records the viewport
+  in the `PlaneState` (write-back), can frame the first frame
+  (`PlaneState::frame_initial`) and keep an item in view across resizes, and
+  returns the overview and zoom-control layouts.
+
+With bdag's palette the paint reproduces bdag's asset graph canvas cell for
+cell; `tests/plane_drawing_parity.rs` replays scenes recorded from bdag's own
+drawing code.
+
 ## Component conventions
 
 Interactive components should follow the same shape as the existing text input

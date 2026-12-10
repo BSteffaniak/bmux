@@ -1,9 +1,8 @@
-//! Plane foundations: the camera, the spatial index and the overview of a zoomable, pannable
-//! surface (feature `plane`).
+//! A zoomable, pannable surface (feature `plane`): its camera, spatial index, overview,
+//! connectors, items, labels, zones and the composed paint.
 //!
 //! A plane places *items* (identified by stable, caller-owned [`ItemId`]s) at rectangles in
-//! *world* coordinates. One world unit is one terminal cell at zoom 1. This module holds the
-//! pieces that do not depend on how items are drawn:
+//! *world* coordinates. One world unit is one terminal cell at zoom 1. Its parts:
 //!
 //! - [`PlaneState`]: caller-owned camera state ([`PlaneCamera`], serializable like
 //!   `ScrollViewState`). It maps world to screen and back, animates toward a target camera with
@@ -20,6 +19,13 @@
 //!   [`PlaneStyles`], with their hit regions and pointer mapping.
 //! - [`connectors`]: the lines between items ([`ConnectorLayer`]), drawn under them on a
 //!   sub-cell raster through a [`WorldToScreen`] projection such as [`PlaneState`].
+//! - [`items`]: what an item looks like at each detail level (card, pill, point) and how its
+//!   [`ItemRole`] and flags colour it, with hover expansion; the caller supplies items through
+//!   [`PlaneItems`] and paints card interiors.
+//! - [`labels`]: collision-free label placement ([`Occupancy`], [`Claim`], [`LabelPolicy`]).
+//! - [`zones`]: nested [`Zone`]s drawn as tinted, bridged bands with map-like labels.
+//! - [`paint`]: [`Plane`], the composed paint (zones under connectors under items, labels,
+//!   then the overview and the zoom control), with hit regions and write-back.
 //! - [`PlaneConfig`]: zoom limits, fitting and reveal margins, motion constants, navigation
 //!   scoring and the [`DetailThresholds`] that choose an item's [`DetailLevel`] (`live`,
 //!   `reflowed`, `thumbnail`, `label`, `point`) from its on-screen size.
@@ -43,14 +49,20 @@
 //!
 //! The defaults reproduce the asset graph canvas of bdag (a Dagster TUI) exactly: the
 //! `plane_parity` integration test replays scenarios recorded from bdag's own camera, overview
-//! and zoom-slider code and compares every camera value bit for bit and every painted cell.
+//! and zoom-slider code and compares every camera value bit for bit and every painted cell, and
+//! `plane_drawing_parity` replays whole canvas frames recorded from bdag's drawing code and
+//! compares every cell, hit region and the overview's placement.
 
 mod camera;
 pub mod connectors;
 mod geometry;
 mod index;
+pub mod items;
+pub mod labels;
 mod overview;
+pub mod paint;
 mod styles;
+pub mod zones;
 mod zoom_control;
 
 pub use camera::{
@@ -62,8 +74,12 @@ pub use connectors::{
 };
 pub use geometry::{Heading, ItemId, WorldBounds, WorldRect};
 pub use index::{PlaneIndex, PlaneQueryStats};
+pub use items::{CardInterior, ItemEmphasis, ItemRole, PlaneItem, PlaneItems};
+pub use labels::{Claim, LabelPolicy, Occupancy};
 pub use overview::{OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout};
-pub use styles::{OverviewStyles, PlaneStyles, ZoomControlStyles};
+pub use paint::{InitialFraming, Plane, PlaneOptions, PlanePaint};
+pub use styles::{OverviewStyles, PlanePalette, PlaneStyles, ZoomControlStyles, blend};
+pub use zones::{Zone, ZoneConfig};
 pub use zoom_control::{ZoomControl, ZoomControlHit, ZoomControlLayout};
 
 /// The plane's camera projects connectors: its drawn camera maps world to screen.
@@ -75,3 +91,6 @@ impl WorldToScreen for PlaneState {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod drawing_tests;

@@ -1,0 +1,305 @@
+//! Unit tests of the plane's drawing: blends, label occupancy, zones, framing, write-back and
+//! hit regions. Parity with bdag is checked by `tests/plane_drawing_parity.rs`.
+
+use std::collections::BTreeMap;
+
+use bmux_tui::buffer::Buffer;
+use bmux_tui::frame::Frame;
+use bmux_tui::geometry::Rect;
+use bmux_tui::hit::HitRole;
+use bmux_tui::paint::PaintCx;
+use bmux_tui::style::Color;
+use bmux_tui::text::{Line, Span};
+
+use super::{
+    CardInterior, Claim, ConnectorFlow, ItemEmphasis, ItemId, ItemRole, Occupancy, Plane,
+    PlaneCamera, PlaneIndex, PlaneItem, PlaneItems, PlaneOptions, PlaneState, PlaneStyles,
+    WorldBounds, WorldRect, Zone, blend,
+};
+use crate::theme::ComponentTheme;
+
+fn grid(n: u32) -> BTreeMap<ItemId, PlaneItem<'static>> {
+    (0..n)
+        .map(|i| {
+            let id = ItemId(u64::from(i));
+            let rect = WorldRect::new(f64::from(i % 4) * 44.0, f64::from(i / 4) * 7.0, 30.0, 4.0);
+            (id, PlaneItem::new(id, rect, format!("item_{i}")))
+        })
+        .collect()
+}
+
+fn index_of(items: &BTreeMap<ItemId, PlaneItem<'_>>) -> PlaneIndex {
+    PlaneIndex::from_items(items.values().map(|item| (item.id, item.rect)))
+}
+
+/// Paint `plane` into a fresh buffer of `area`; returns the buffer and the hit regions.
+fn paint<S: PlaneItems + ?Sized>(
+    plane: &Plane<'_, S>,
+    state: &mut PlaneState,
+    area: Rect,
+) -> (Buffer, Vec<(String, Rect, HitRole)>) {
+    let mut buffer = Buffer::empty(area);
+    let hits = {
+        let mut frame = Frame::new(&mut buffer);
+        plane.paint(&mut PaintCx::new(&mut frame), state, area);
+        frame
+            .hits()
+            .regions()
+            .iter()
+            .map(|r| (r.id.as_str().to_owned(), r.area, r.role))
+            .collect()
+    };
+    (buffer, hits)
+}
+
+fn row(buffer: &Buffer, y: u16) -> String {
+    let area = buffer.area();
+    (area.x..area.right())
+        .filter_map(|x| buffer.get(bmux_tui::geometry::Point::new(x, y)))
+        .map(|cell| cell.symbol.as_str().to_owned())
+        .collect()
+}
+
+#[test]
+fn blends_are_exact_for_rgb_and_keep_the_first_colour_otherwise() {
+    assert_eq!(
+        blend(Color::Rgb(0, 0, 0), Color::Rgb(255, 100, 10), 0.5),
+        Color::Rgb(128, 50, 5)
+    );
+    assert_eq!(blend(Color::Cyan, Color::Rgb(0, 0, 0), 0.0), Color::Cyan);
+    assert_eq!(
+        blend(Color::Default, Color::Rgb(9, 9, 9), 0.5),
+        Color::Default
+    );
+    assert_eq!(
+        blend(Color::Rgb(9, 9, 9), Color::Default, 0.5),
+        Color::Rgb(9, 9, 9)
+    );
+    // Palette colours blend through their approximate values.
+    assert!(matches!(
+        blend(Color::Black, Color::White, 0.5),
+        Color::Rgb(..)
+    ));
+}
+
+#[test]
+fn occupancy_claims_respect_what_they_may_cover_and_keep_a_margin() {
+    let mut grid = Occupancy::new(Rect::new(10, 5, 20, 3));
+    grid.block(12.5, 5.0, 14.2, 6.0);
+    // Cells 2..5 of row 0 hold an item.
+    assert!(!grid.is_free(2, 0) || !grid.is_free(4, 0));
+    assert!(!grid.claim(0, 0, 3, Claim::Free));
+    assert!(grid.claim(0, 0, 3, Claim::OverItems));
+    // The label and its margin are taken; another label may not overlap them.
+    assert!(!grid.claim(3, 0, 2, Claim::OverItems));
+    assert!(grid.claim(3, 0, 2, Claim::Force));
+    // Off the area.
+    assert!(!grid.claim(18, 1, 3, Claim::Force));
+    assert!(!grid.claim(-1, 1, 1, Claim::Force));
+    assert!(!grid.claim(0, 3, 1, Claim::Force));
+    assert!(grid.claim(17, 1, 3, Claim::Free));
+}
+
+#[test]
+fn a_zones_main_span_is_the_last_longest_across_the_flow() {
+    let zone = Zone::new(
+        0,
+        0,
+        "z",
+        vec![
+            WorldBounds::new(0.0, 0.0, 10.0, 8.0),
+            WorldBounds::new(20.0, 0.0, 40.0, 8.0),
+            WorldBounds::new(50.0, 0.0, 55.0, 3.0),
+        ],
+        3,
+    );
+    assert_eq!(zone.main_span(ConnectorFlow::LeftToRight).min_x, 20.0);
+    assert_eq!(zone.main_span(ConnectorFlow::TopToBottom).min_x, 20.0);
+    assert_eq!(
+        Zone::new(0, 0, "", Vec::new(), 0).main_span(ConnectorFlow::LeftToRight),
+        WorldBounds::default()
+    );
+}
+
+#[test]
+fn zone_bands_bridge_neighbouring_spans_along_either_flow() {
+    let items = BTreeMap::new();
+    let index = PlaneIndex::default();
+    let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+    let area = Rect::new(0, 0, 30, 30);
+    for flow in [ConnectorFlow::LeftToRight, ConnectorFlow::TopToBottom] {
+        let (a, b) = match flow {
+            ConnectorFlow::LeftToRight => (
+                WorldBounds::new(2.0, 10.0, 8.0, 20.0),
+                WorldBounds::new(20.0, 12.0, 26.0, 18.0),
+            ),
+            ConnectorFlow::TopToBottom => (
+                WorldBounds::new(10.0, 2.0, 20.0, 8.0),
+                WorldBounds::new(12.0, 20.0, 18.0, 26.0),
+            ),
+        };
+        let zones = [
+            Zone::new(0, 0, "a", vec![a, b], 2),
+            Zone::new(0, 1, "b", vec![WorldBounds::new(0.0, 0.0, 1.0, 1.0)], 1),
+        ];
+        let mut state = PlaneState::default();
+        state.set_viewport(area);
+        state.set_camera(PlaneCamera::new(15.0, 15.0, 1.0));
+        let options = PlaneOptions {
+            flow,
+            overview: None,
+            zoom_control: None,
+            ..PlaneOptions::DEFAULT
+        };
+        let plane = Plane::new(&items, &index, styles)
+            .zones(&zones)
+            .options(options);
+        let (buffer, _) = paint(&plane, &mut state, area);
+        // The gap between the spans is filled at the middle of their common extent.
+        let at = |x: u16, y: u16| {
+            buffer
+                .get(bmux_tui::geometry::Point::new(x, y))
+                .and_then(|cell| cell.style.bg)
+        };
+        assert!(at(14, 15).is_some(), "{flow:?}: the bridge is drawn");
+        assert_eq!(at(28, 28), None, "{flow:?}: outside every band");
+    }
+}
+
+#[test]
+fn frame_initial_frames_the_bounds_then_glides_to_a_focus_when_far_out() {
+    let bounds = WorldBounds::new(0.0, 0.0, 4000.0, 400.0);
+    let focus = WorldRect::new(1000.0, 100.0, 30.0, 4.0);
+    let mut state = PlaneState::default();
+    state.set_viewport(Rect::new(0, 0, 100, 40));
+    state.frame_initial(bounds, Some(&focus), &super::InitialFraming::DEFAULT);
+    let mut expected = PlaneState::default();
+    expected.set_viewport(Rect::new(0, 0, 100, 40));
+    expected.frame(bounds);
+    expected.settle();
+    assert_eq!(state.camera(), expected.camera());
+    expected.focus(&focus, Some(0.9));
+    assert_eq!(state.target(), expected.target());
+    // A plane that reads at its fitting zoom stays framed.
+    let mut near = PlaneState::default();
+    near.set_viewport(Rect::new(0, 0, 100, 40));
+    near.frame_initial(
+        WorldBounds::new(0.0, 0.0, 60.0, 20.0),
+        Some(&focus),
+        &super::InitialFraming::DEFAULT,
+    );
+    assert_eq!(near.camera(), near.target());
+}
+
+#[test]
+fn paint_writes_back_the_viewport_and_frames_or_keeps_items_in_view() {
+    let items = grid(40);
+    let index = index_of(&items);
+    let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+    let mut state = PlaneState::default();
+    let area = Rect::new(2, 1, 60, 20);
+    let first = Plane::new(&items, &index, styles).frame_initially(None);
+    let (_, _) = paint(&first, &mut state, Rect::new(0, 0, 62, 21));
+    assert_eq!(state.viewport(), Rect::new(0, 0, 62, 21));
+    // Keep item 0 in view when the viewport shrinks: it was visible, so the camera reveals it.
+    state.set_camera(PlaneCamera::new(15.0, 2.0, 1.0));
+    let plane = Plane::new(&items, &index, styles).keep_in_view(Some(ItemId(0)));
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 62, 21));
+    let painted = {
+        let mut frame = Frame::new(&mut buffer);
+        plane.paint(&mut PaintCx::new(&mut frame), &mut state, area)
+    };
+    assert!(!painted.framed);
+    assert_eq!(state.viewport(), area);
+    assert!(state.visible(&index).contains(&ItemId(0)));
+}
+
+#[test]
+fn items_register_action_hits_except_while_dragging() {
+    let mut items = grid(4);
+    if let Some(item) = items.get_mut(&ItemId(1)) {
+        item.emphasis = ItemEmphasis::new(ItemRole::Selected);
+    }
+    let index = index_of(&items);
+    let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+    let area = Rect::new(0, 0, 200, 12);
+    let mut state = PlaneState::default();
+    state.set_viewport(area);
+    state.set_camera(PlaneCamera::new(80.0, 2.0, 1.0));
+    let plane = Plane::new(&items, &index, styles).hit_prefix("p");
+    let (_, hits) = paint(&plane, &mut state, area);
+    assert_eq!(hits[0].0, "p.canvas");
+    assert_eq!(hits[0].2, HitRole::DragHandle);
+    let actions: Vec<&str> = hits
+        .iter()
+        .filter(|h| h.2 == HitRole::Action)
+        .map(|h| h.0.as_str())
+        .collect();
+    // Painted least important first: the selection last.
+    assert_eq!(actions, ["p.item.0", "p.item.2", "p.item.3", "p.item.1"]);
+    let dragged = Plane::new(&items, &index, styles)
+        .dragging(true)
+        .grabbing(true);
+    let (_, hits) = paint(&dragged, &mut state, area);
+    assert_eq!(hits.len(), 1);
+}
+
+/// Items with card interiors, one of them unknown to the caller.
+struct Cards(BTreeMap<ItemId, PlaneItem<'static>>);
+
+impl PlaneItems for Cards {
+    fn item(&self, id: ItemId) -> Option<PlaneItem<'_>> {
+        (id != ItemId(3))
+            .then(|| self.0.get(&id).cloned())
+            .flatten()
+    }
+
+    fn card_lines(&self, id: ItemId, interior: &CardInterior) -> Vec<Line> {
+        (0..10)
+            .map(|r| {
+                Line::from_spans(vec![Span::raw(format!(
+                    "{}:{r} w{} rows{}",
+                    id.0, interior.width, interior.rows
+                ))])
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn cards_draw_as_many_interior_lines_as_fit_and_unknown_items_are_skipped() {
+    let cards = Cards(grid(4));
+    let index = index_of(&cards.0);
+    let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+    let area = Rect::new(0, 0, 200, 8);
+    let mut state = PlaneState::default();
+    state.set_viewport(area);
+    state.set_camera(PlaneCamera::new(80.0, 2.0, 1.0));
+    let options = PlaneOptions {
+        overview: None,
+        zoom_control: None,
+        ..PlaneOptions::DEFAULT
+    };
+    let plane = Plane::new(&cards, &index, styles).options(options);
+    let (buffer, hits) = paint(&plane, &mut state, area);
+    // A 30 × 4 card: two interior rows of 25 columns.
+    // The card's top border is on row 2.
+    let top = row(&buffer, 3);
+    assert!(top.contains("0:0 w25 rows2"), "{top}");
+    assert!(row(&buffer, 4).contains("0:1 w25"));
+    assert!(!row(&buffer, 5).contains("0:2"));
+    // Item 3 is indexed but unknown: not drawn, no hit region.
+    assert!(!hits.iter().any(|h| h.0 == "plane.item.3"));
+    assert!(!top.contains("3:0"));
+}
+
+#[test]
+fn styles_from_a_theme_fill_the_palette() {
+    let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+    let palette = styles.palette;
+    assert_eq!(palette.canvas, Color::Black);
+    assert_eq!(palette.surface, Color::Rgb(24, 24, 27));
+    assert_eq!(palette.zone_hue(0), palette.zone_hue(6));
+    assert_eq!(palette.fade(Color::Cyan, false), Color::Cyan);
+    assert!(matches!(palette.fade(Color::Cyan, true), Color::Rgb(..)));
+}

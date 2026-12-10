@@ -499,6 +499,124 @@ fn plane_overview_and_zoom_control() {
 }
 
 #[test]
+fn plane_composed_paint() {
+    use std::collections::BTreeMap;
+
+    use bmux_tui_components::plane::connectors::{Connector, ConnectorInk, ItemBounds};
+    use bmux_tui_components::plane::{
+        ItemEmphasis, ItemId, ItemRole, Plane, PlaneCamera, PlaneIndex, PlaneItem, PlaneState,
+        PlaneStyles, WorldBounds, WorldRect, Zone,
+    };
+    use bmux_tui_components::theme::ComponentTheme;
+    // Two outer zones of three columns; cards, a pill-sized zoom-out and points, painted as one
+    // frame each, stacked: zoom 1 (cards, hover expansion), 0.4 (pills) and 0.19 (points with
+    // labels, the overview and outer zone labels).
+    let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+    let roles = [
+        ItemRole::Other,
+        ItemRole::Upstream,
+        ItemRole::Selected,
+        ItemRole::Downstream,
+        ItemRole::Marked,
+        ItemRole::Other,
+    ];
+    let mut items = BTreeMap::new();
+    for i in 0..12_u32 {
+        let (column, row) = (i % 3, i / 3);
+        let rect = WorldRect::new(f64::from(column) * 44.0, f64::from(row) * 7.0, 30.0, 4.0);
+        let id = ItemId(u64::from(i));
+        let mut item = PlaneItem::new(id, rect, format!("item_{i}"));
+        item.expanded_label = Some(format!("zone/item_{i}/with_a_long_name").into());
+        item.tone = bmux_tui::style::Color::Green;
+        item.degree = usize::try_from(i % 3).expect("small");
+        item.emphasis = ItemEmphasis {
+            role: roles[usize::try_from(i).expect("small") % roles.len()],
+            hovered: i == 5,
+            faded: i == 11,
+            folded: i == 9,
+            tone_border: i == 6,
+        };
+        items.insert(id, item);
+    }
+    let index = PlaneIndex::from_items(items.values().map(|item| (item.id, item.rect)));
+    // (from, to, route)
+    type Route = (u32, u32, Vec<(f64, f64)>);
+    let routes: Vec<Route> = (0..12_u32)
+        .filter(|i| i % 3 != 2)
+        .map(|i| {
+            let (a, b) = (
+                index.rect(ItemId(u64::from(i))).expect("indexed"),
+                index.rect(ItemId(u64::from(i + 1))).expect("indexed"),
+            );
+            (i, i + 1, vec![(a.right(), a.y + 2.0), (b.x, b.y + 2.0)])
+        })
+        .collect();
+    let bounds = |id: u32| {
+        let r = index.rect(ItemId(u64::from(id))).expect("indexed");
+        ItemBounds::new(r.x, r.y, r.width, r.height)
+    };
+    let connectors: Vec<Connector<'_>> = routes
+        .iter()
+        .map(|(a, b, points)| {
+            Connector::new(
+                points,
+                bounds(*a),
+                bounds(*b),
+                ConnectorInk::new(1, bmux_color::Rgb::new(90, 90, 110)),
+            )
+        })
+        .collect();
+    let span = |x: f64, y0: f64, y1: f64| WorldBounds::new(x, y0, x + 30.0, y1);
+    let zones = vec![
+        Zone::new(
+            0,
+            0,
+            "north",
+            vec![
+                span(0.0, 0.0, 11.0),
+                span(44.0, 0.0, 11.0),
+                span(88.0, 0.0, 11.0),
+            ],
+            6,
+        ),
+        Zone::new(
+            0,
+            1,
+            "south",
+            vec![
+                span(0.0, 14.0, 25.0),
+                span(44.0, 14.0, 25.0),
+                span(88.0, 14.0, 25.0),
+            ],
+            6,
+        ),
+        Zone::new(
+            1,
+            0,
+            "inner",
+            vec![span(0.0, 0.0, 4.0), span(44.0, 0.0, 4.0)],
+            2,
+        ),
+    ];
+    scene("plane_composed_paint", 70, 54, |cx| {
+        for (k, (zoom, x, y)) in [(1.0, 66.0, 9.0), (0.4, 60.0, 12.0), (0.19, 60.0, 12.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut state = PlaneState::default();
+            let viewport = Rect::new(0, u16::try_from(k).expect("small") * 18, 70, 18);
+            state.set_viewport(viewport);
+            state.set_camera(PlaneCamera::new(x, y, zoom));
+            Plane::new(&items, &index, styles)
+                .connectors(&connectors)
+                .zones(&zones)
+                .hit_prefix(["cards", "pills", "points"][k])
+                .paint(cx, &mut state, viewport);
+        }
+    });
+}
+
+#[test]
 fn progress_bar() {
     use bmux_tui_components::progress_bar::{ProgressBarComponent, ProgressBarValue};
     scene("progress_bar", 12, 2, |cx| {
