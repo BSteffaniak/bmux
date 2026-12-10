@@ -1,0 +1,36 @@
+area 0,0 10x3
+[text]
+  0|⠿⠷⠶⠶⠶⠸⠿ ⠿⠇|
+  1|⣛⣛⣛⣛⡛⢘⣛ ⣛⡃|
+  2|⣭⣭⣭⣭⠍⢨⣭ ⣭⡅|
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*10
+  1 s0*10
+  2 s0*10
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "assets" 0,0 10x3 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "assets.row.0" 5,0 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "assets.row.1" 0,0 10x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "assets.row.2" 5,0 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "assets.row.3" 5,1 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "assets.row.4" 5,1 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "assets.row.5" 0,1 10x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "assets.row.6" 5,1 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "assets.row.7" 5,2 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "assets.row.8" 5,2 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "assets.row.9" 0,2 10x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "assets.row.10" 5,2 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+[semantics]
+ "assets.row.1" 0,0 10x1 role="row"
+ "assets.row.5" 0,1 10x1 role="row"
+ "assets.row.9" 0,2 10x1 role="row"
+ "assets" 0,0 10x3 role="table"
+[damage]
+ 0,0 10x3

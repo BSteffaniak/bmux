@@ -1,0 +1,25 @@
+area 0,0 20x6
+[text]
+  0|██▓▓███▓█▒▓▓██▒▒░░▒▒|
+  1|                    |
+  2|▓▓██▒█▒██▒█▒██▓▒░▒▒▒|
+  3|                    |
+  4|▒▒▒▒░▒▒▒░▒▒▒▒░▒░▒▒░ |
+  5|                    |
+[styles]
+ s0 fg=white
+ s1 plain
+[style-runs]
+  0 s0*20
+  1 s1*20
+  2 s0*20
+  3 s1*20
+  4 s0*19 s1*1
+  5 s1*20
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[damage]
+ 0,0 20x6
