@@ -2816,3 +2816,81 @@ fn a_late_line_clear_never_erases_the_next_views_keys() {
     resume.join().expect("resume the owner's attach");
     owner.wait_text(&line, STEP);
 }
+
+/// The highest `flow N` line of the flood on `screen`.
+fn highest_flow(screen: &str) -> u64 {
+    screen
+        .split("flow ")
+        .skip(1)
+        .filter_map(|rest| {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// A pane floods output to a viewer behind a slow route (one relay, behind a proxy adding 150 ms
+/// each way to both sides' connections; only the relay joins IPv4 host and IPv6 client): what the
+/// viewer types beside it still reaches the host in about a round trip. Frames are pushed paced, at
+/// most two the viewer has not applied, and pushes do not set off an output event for every client
+/// each, so neither the route nor the viewer holds a backlog its input and replies wait behind
+/// (unpaced, input took minutes here), and the flooding pane keeps updating on the viewer.
+#[test]
+fn typing_beside_a_flooding_pane_over_a_slow_route_arrives_promptly() {
+    /// Far above what pacing allows (a few round trips), far below the unpaced backlog.
+    const WITHIN: Duration = Duration::from_secs(15);
+    const ROUNDS: usize = 3;
+    let relays = [LocalRelay::start()];
+    let proxies = [TcpProxy::start(relays[0].url())];
+    let homed = |base: RemoteSettings| RemoteSettings {
+        relay_urls: Some(vec![proxies[0].url()]),
+        ..base
+    };
+    let host = Host::start(
+        "flood-h",
+        homed(RemoteSettings::loopback_host(reserve_udp_port())),
+    );
+    host.new_session("work");
+    let mut owner = host.attach("work");
+    let client = Client::new(
+        "flood-c",
+        &homed(RemoteSettings {
+            bind_addr: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))),
+            ..RemoteSettings::default()
+        }),
+    );
+    client.configure(PREFIX_KEYMAP);
+    pair_only(&host, &client, ALIAS, DEVICE, Role::Full);
+    let mut viewer = client.connect(ALIAS, "work");
+    proxies[0].delay(Duration::from_millis(150));
+    let idle = marker("idle");
+    viewer.type_marker(&idle);
+    owner.wait_text(&idle, STEP);
+
+    viewer.send(
+        b"i=0; while :; do i=$((i+1)); echo \"flow $i abcdefghijklmnopqrstuvwxyz0123456789\"; done\r",
+    );
+    viewer.wait_text("flow ", STEP);
+    prefixed(&mut viewer, b"%");
+    // A layout change costs the viewer several round trips; typing is measured after it.
+    viewer.wait_screen("a vertical split", STEP, two_pane_border);
+    owner.wait_screen("the viewer's split", STEP, two_pane_border);
+    for round in 0..ROUNDS {
+        let typed = marker(&format!("flood{round}"));
+        let forwarded = proxies[0].forwarded();
+        let started = Instant::now();
+        viewer.type_marker(&typed);
+        owner.wait_text(&typed, WITHIN);
+        eprintln!(
+            "typed beside the flood (round {round}) reached the host in {:?} ({} bytes through \
+             the relay meanwhile)",
+            started.elapsed(),
+            proxies[0].forwarded() - forwarded
+        );
+    }
+    let seen = highest_flow(&viewer.text());
+    viewer.wait_screen("the flooding pane to keep updating", STEP, |screen| {
+        highest_flow(screen) > seen
+    });
+}
