@@ -2,6 +2,7 @@
 //! or a saved host, within one deadline. Calls are never replayed after
 //! dispatch; only connection failures are retried.
 use crate::connector::SavedHostConnector;
+use crate::known_hosts::KnownHost;
 use bmux_client::BmuxClient;
 use bmux_connections_plugin_api::connection_types::{
     ConnectionError, InvocationOptions, ServiceInvocation, ServiceInvokeKind,
@@ -56,6 +57,11 @@ pub fn is_this_machine(
     let Ok(Some(known)) = connector.saved(alias) else {
         return false;
     };
+    pins_this_machine(paths, &known)
+}
+
+/// Whether saved host record `known` pins this machine's own host key.
+fn pins_this_machine(paths: &bmux_config::ConfigPaths, known: &KnownHost) -> bool {
     matches!(
         crate::identity::HostKey::existing_public(&paths.state_dir),
         Ok(Some(own)) if own.to_string() == known.host_key
@@ -70,18 +76,21 @@ async fn open(
         return open_local(paths, target).await;
     }
     let connector = SavedHostConnector::new(paths.clone());
-    if !bmux_client::TransportConnector::supports(&connector, target) {
-        return Err(ConnectionError::TargetNotFound {
+    // One read of the saved host's record serves every check below (see
+    // `SavedHostConnector::open_known`).
+    let known = crate::storage::valid_component(target)
+        .then(|| connector.saved(target).ok().flatten())
+        .flatten()
+        .ok_or_else(|| ConnectionError::TargetNotFound {
             target: target.to_owned(),
-        });
-    }
+        })?;
     // A saved host that is this machine is its own runtime: reach it over
     // the local socket instead of dialing itself.
-    if is_this_machine(&connector, paths, target) {
+    if pins_this_machine(paths, &known) {
         return open_local(paths, target).await;
     }
     connector
-        .open(target, "bmux-connections-invoke")
+        .open_known(target, known, "bmux-connections-invoke")
         .await
         .map_err(|error| ConnectionError::ConnectionFailed {
             target: target.to_owned(),

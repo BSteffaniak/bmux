@@ -67,6 +67,25 @@ impl SavedHostConnector {
         let known = self
             .saved(alias)?
             .with_context(|| format!("no saved host named '{alias}'"))?;
+        self.open_known(alias, known, client_name).await
+    }
+
+    /// Open a client for saved host `alias`, whose record the caller has
+    /// already read as `known`.
+    ///
+    /// Every read of the known-hosts store syncs it (and its directory) to
+    /// disk, and recording the route takes the store's exclusive lock. A
+    /// caller that opens a client per request (`invoke-service`, which carries
+    /// every consensus RPC) reads the record once and passes it here; the
+    /// route is written only when it changed, so a steady link costs no lock
+    /// and no sync. Under I/O pressure those syncs serialized behind the lock
+    /// took whole seconds out of a request's budget.
+    pub async fn open_known(
+        &self,
+        alias: &str,
+        known: KnownHost,
+        client_name: &str,
+    ) -> Result<BmuxClient> {
         let host_key: bmux_plugin_sdk::rt::quic::PublicKey = known
             .host_key
             .parse()
@@ -107,7 +126,9 @@ impl SavedHostConnector {
                 );
             }
         };
-        if let Ok(hosts) = KnownHosts::open(&self.paths.state_dir, CLIENT_PROFILE) {
+        if known.last_path.as_deref() != Some(path)
+            && let Ok(hosts) = KnownHosts::open(&self.paths.state_dir, CLIENT_PROFILE)
+        {
             let _ = hosts.record_connection(alias, &known.host_key, path);
         }
         Ok(client)
