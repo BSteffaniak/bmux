@@ -134,13 +134,13 @@ fn event(event: crate::pairing::Event) -> api::PairingEvent {
 
 /// The invocation's stream origin, from the host (never from request data).
 async fn origin(cx: &Call) -> Option<bmux_ipc::StreamProvenance> {
-    let request = bmux_plugin_sdk::HostServiceOwnedRequest {
-        capability: bmux_plugin_sdk::CORE_INVOCATION_CAPABILITY.to_owned(),
-        kind: bmux_plugin_sdk::ServiceKind::Query,
-        interface: bmux_plugin_sdk::CORE_INVOCATION_INTERFACE_V1.to_owned(),
-        operation: bmux_plugin_sdk::CORE_INVOCATION_STREAM_ORIGIN_OPERATION_V1.to_owned(),
-        payload: Vec::new(),
-    };
+    let request = bmux_plugin_sdk::HostServiceOwnedRequest::new(
+        bmux_plugin_sdk::CORE_INVOCATION_CAPABILITY,
+        bmux_plugin_sdk::ServiceKind::Query,
+        bmux_plugin_sdk::CORE_INVOCATION_INTERFACE_V1,
+        bmux_plugin_sdk::CORE_INVOCATION_STREAM_ORIGIN_OPERATION_V1,
+        Vec::new(),
+    );
     let payload = cx.host()?.call_service_async(request).await.ok()?;
     bmux_plugin_sdk::decode_service_message(&payload).ok()
 }

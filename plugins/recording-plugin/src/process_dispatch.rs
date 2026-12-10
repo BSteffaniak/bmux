@@ -36,16 +36,16 @@ impl TypedDispatchClient for ProcessDispatchClient {
         payload: Vec<u8>,
     ) -> impl std::future::Future<Output = Result<Vec<u8>, TypedDispatchClientError>> + Send {
         let caller = self.caller.clone();
-        let request = HostServiceOwnedRequest {
-            capability: capability.to_owned(),
-            kind: match kind {
+        let request = HostServiceOwnedRequest::new(
+            capability,
+            match kind {
                 bmux_ipc::InvokeServiceKind::Query => ServiceKind::Query,
                 bmux_ipc::InvokeServiceKind::Command => ServiceKind::Command,
             },
-            interface: interface_id.to_owned(),
-            operation: operation.to_owned(),
+            interface_id,
+            operation,
             payload,
-        };
+        );
         async move {
             let interface = request.interface.clone();
             let operation = request.operation.clone();

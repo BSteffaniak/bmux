@@ -111,12 +111,19 @@ pub trait HostServiceDispatch: Send + Sync {
 
 /// Operation metadata is not caller authority. Generated BPDL clients own the
 /// typed request/response encoding; this port does not invent a second envelope.
+///
+/// Non-exhaustive: build it with [`HostServiceRequest::new`] and the `with_*`
+/// builders, so it can gain optional fields without breaking callers.
+#[non_exhaustive]
 pub struct HostServiceRequest<'a> {
     pub capability: &'a str,
     pub kind: ServiceKind,
     pub interface: &'a str,
     pub operation: &'a str,
     pub payload: &'a [u8],
+    /// How long the caller waits for this call, from when it is issued (see
+    /// [`crate::HostServiceOwnedRequest::timeout`]).
+    pub timeout: Option<std::time::Duration>,
 }
 
 impl<'a> HostServiceRequest<'a> {
@@ -139,7 +146,16 @@ impl<'a> HostServiceRequest<'a> {
             interface,
             operation,
             payload,
+            timeout: None,
         }
+    }
+
+    /// This request with `timeout` as the call's deadline (see
+    /// [`crate::HostServiceOwnedRequest::timeout`]).
+    #[must_use]
+    pub const fn with_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.timeout = timeout;
+        self
     }
 }
 
@@ -378,6 +394,7 @@ impl crate::TypedDispatchClient for BoundHostServicePort {
             interface: interface_id.into(),
             operation: operation.into(),
             payload,
+            timeout: None,
         });
         let interface = interface_id.to_owned();
         let operation = operation.to_owned();
@@ -414,6 +431,7 @@ mod host_service_port_tests {
             interface: "example-query/v1".into(),
             operation: "read".into(),
             payload: Vec::new(),
+            timeout: None,
         };
         let services = crate::definition::PluginHostServices::from_bound(port.clone());
         assert!(matches!(
@@ -653,6 +671,7 @@ mod host_service_port_tests {
             interface: "example/v1",
             operation: "get",
             payload: b"hello",
+            timeout: None,
         };
         assert_eq!(port.invoke(request()).unwrap(), b"hello");
         invocation.close().unwrap();

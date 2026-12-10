@@ -176,13 +176,13 @@ fn call(services: &PluginHostServices) -> Result<Vec<u8>> {
     let services = services.clone();
     // Background work: a thread that outlives the activate call.
     std::thread::spawn(move || {
-        services.invoke(HostServiceRequest {
-            capability: "test.read",
-            kind: bmux_plugin_sdk::ServiceKind::Query,
-            interface: "test/v1",
-            operation: "read",
-            payload: b"ping",
-        })
+        services.invoke(HostServiceRequest::new(
+            "test.read",
+            bmux_plugin_sdk::ServiceKind::Query,
+            "test/v1",
+            "read",
+            b"ping",
+        ))
     })
     .join()
     .unwrap()

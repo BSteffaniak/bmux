@@ -370,13 +370,8 @@ unsafe fn begin_or_lookup(
             return Ok(abi::INVALID_ARGUMENT);
         }
         let call = enter(handle)?;
-        let facts = bmux_plugin_sdk::HostServiceRequest {
-            capability,
-            kind,
-            interface: interface_id,
-            operation: name,
-            payload,
-        };
+        let facts =
+            bmux_plugin_sdk::HostServiceRequest::new(capability, kind, interface_id, name, payload);
         let id = if recovery {
             match call.0.dispatch.lookup(request_id, &facts, reservation) {
                 Ok(Some(id)) => id,

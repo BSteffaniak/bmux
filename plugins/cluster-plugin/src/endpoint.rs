@@ -89,12 +89,20 @@ where
             payload,
         );
         let caller = self.caller;
+        // The invocation's own budget is the host call's deadline, so the host
+        // waits for the connections plugin as long as the plugin waits for the
+        // endpoint (a voter change takes up to two minutes).
+        let timeout = self
+            .options
+            .as_ref()
+            .map(|options| std::time::Duration::from_millis(options.timeout_ms));
         async move {
-            invoke_at_endpoint(
-                &mut ServiceCallerDispatchClient::new_async(caller),
-                invocation,
-            )
-            .await
+            let client = ServiceCallerDispatchClient::new_async(caller);
+            let mut client = match timeout {
+                Some(timeout) => client.with_timeout(timeout),
+                None => client,
+            };
+            invoke_at_endpoint(&mut client, invocation).await
         }
     }
 }

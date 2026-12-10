@@ -942,13 +942,13 @@ impl ServiceCaller for NativeCommandContext {
             .ok_or_else(|| PluginError::ServiceProtocol {
                 details: "invocation-bound command host service port not selected".into(),
             })?;
-        port.invoke(bmux_plugin_sdk::HostServiceRequest {
+        port.invoke(bmux_plugin_sdk::HostServiceRequest::new(
             capability,
             kind,
-            interface: interface_id,
+            interface_id,
             operation,
-            payload: &payload,
-        })
+            &payload,
+        ))
     }
 
     fn execute_kernel_request(
@@ -1008,13 +1008,13 @@ impl ServiceCaller for NativeLifecycleContext {
         payload: Vec<u8>,
     ) -> Result<Vec<u8>> {
         if let Some(port) = &self.host_service_port {
-            return port.invoke(bmux_plugin_sdk::HostServiceRequest {
+            return port.invoke(bmux_plugin_sdk::HostServiceRequest::new(
                 capability,
                 kind,
-                interface: interface_id,
+                interface_id,
                 operation,
-                payload: &payload,
-            });
+                &payload,
+            ));
         }
         call_service_raw(
             &self.plugin_id,
@@ -1104,13 +1104,13 @@ impl ServiceCaller for NativeServiceContext {
             .ok_or_else(|| PluginError::ServiceProtocol {
                 details: "invocation-bound host service port not selected".into(),
             })?;
-        port.invoke(bmux_plugin_sdk::HostServiceRequest {
+        port.invoke(bmux_plugin_sdk::HostServiceRequest::new(
             capability,
             kind,
-            interface: interface_id,
+            interface_id,
             operation,
-            payload: &payload,
-        })
+            &payload,
+        ))
     }
 
     fn execute_kernel_request(

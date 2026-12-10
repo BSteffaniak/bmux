@@ -82,6 +82,10 @@ async fn observe_changes(cx: &Activation, observed: Arc<AtomicU64>) -> author::R
     })
 }
 
+/// The deadline of the watcher's activation read of the counter, longer than
+/// a host's default wait for a nested call.
+pub const PATIENT_READ: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The watcher plugin.
 #[derive(Default)]
 pub struct Watcher {
@@ -186,6 +190,13 @@ impl Plugin for Watcher {
                 }
                 Err(error) => eprintln!("watcher: activation call failed: {}", error.message),
             }
+        }
+        // A call can carry its own deadline: the host holds it (and the calls
+        // it makes) that long, in either packaging mode.
+        let patient = counter_state::v1::Client::remote(cx.host()?.with_call_timeout(PATIENT_READ));
+        match patient.get().await {
+            Ok(value) => eprintln!("watcher: activation read {value} with a deadline"),
+            Err(error) => eprintln!("watcher: deadline read failed: {}", error.message),
         }
         // Then stream from it: the counter's `count` sends every new value
         // as an event frame of the call before the final one.

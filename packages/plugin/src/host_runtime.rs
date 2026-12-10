@@ -262,13 +262,13 @@ impl ServiceCaller for bmux_plugin_sdk::BoundHostServicePort {
         operation: &str,
         payload: Vec<u8>,
     ) -> Result<Vec<u8>> {
-        self.invoke(bmux_plugin_sdk::HostServiceRequest {
+        self.invoke(bmux_plugin_sdk::HostServiceRequest::new(
             capability,
             kind,
-            interface: interface_id,
+            interface_id,
             operation,
-            payload: &payload,
-        })
+            &payload,
+        ))
     }
 
     fn execute_kernel_request(
@@ -318,13 +318,13 @@ impl ServiceCaller for bmux_plugin_sdk::PluginHostServices {
         operation: &str,
         payload: Vec<u8>,
     ) -> Result<Vec<u8>> {
-        self.invoke(bmux_plugin_sdk::HostServiceRequest {
+        self.invoke(bmux_plugin_sdk::HostServiceRequest::new(
             capability,
             kind,
-            interface: interface_id,
+            interface_id,
             operation,
-            payload: &payload,
-        })
+            &payload,
+        ))
     }
 
     fn execute_kernel_request(

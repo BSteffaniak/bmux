@@ -948,13 +948,13 @@ async fn log_warn(cx: &Call, message: String) {
         return;
     };
     let _ = host
-        .call_service_async(bmux_plugin_sdk::HostServiceOwnedRequest {
-            capability: "bmux.logs.write".to_string(),
-            kind: ServiceKind::Command,
-            interface: "logging-command/v1".to_string(),
-            operation: "write".to_string(),
+        .call_service_async(bmux_plugin_sdk::HostServiceOwnedRequest::new(
+            "bmux.logs.write",
+            ServiceKind::Command,
+            "logging-command/v1",
+            "write",
             payload,
-        })
+        ))
         .await;
 }
 

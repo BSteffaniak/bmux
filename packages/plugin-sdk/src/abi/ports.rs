@@ -75,6 +75,10 @@ pub struct NativeHostRequest {
     pub interface: NativeSlice,
     pub operation: NativeSlice,
     pub payload: NativeSlice,
+    /// The call's timeout in milliseconds, or
+    /// [`super::async_host::NO_TIMEOUT`] for none (see
+    /// [`crate::HostServiceOwnedRequest::timeout`]).
+    pub timeout_ms: u64,
 }
 
 /// Copied fixed-layout table; the memory holding the table is borrowed only
@@ -825,6 +829,7 @@ impl InvocationPorts {
             interface: NativeSlice::new(request.interface.as_bytes()),
             operation: NativeSlice::new(request.operation.as_bytes()),
             payload: NativeSlice::new(request.payload),
+            timeout_ms: super::async_host::encode_timeout(request.timeout),
         };
         let mut child = 0;
         let status = unsafe {

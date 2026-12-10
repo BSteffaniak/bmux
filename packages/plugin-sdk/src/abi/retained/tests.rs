@@ -166,6 +166,7 @@ fn request() -> HostServiceRequest<'static> {
         interface: "example/v1",
         operation: "read",
         payload: &[],
+        timeout: None,
     }
 }
 #[test]

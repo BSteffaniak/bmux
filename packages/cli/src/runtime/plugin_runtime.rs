@@ -4305,13 +4305,13 @@ enabled_by_default = false
                 context: NativeCommandContext,
             ) -> PluginFuture<'_, CommandOutcome> {
                 let probe = |port: &bmux_plugin_sdk::definition::PluginHostServices| {
-                    port.invoke(bmux_plugin_sdk::HostServiceRequest {
-                        capability: "example.undeclared",
-                        kind: bmux_plugin_sdk::ServiceKind::Query,
-                        interface: "example.undeclared/v1",
-                        operation: "probe",
-                        payload: &[],
-                    })
+                    port.invoke(bmux_plugin_sdk::HostServiceRequest::new(
+                        "example.undeclared",
+                        bmux_plugin_sdk::ServiceKind::Query,
+                        "example.undeclared/v1",
+                        "probe",
+                        &[],
+                    ))
                     .unwrap_err()
                     .to_string()
                 };

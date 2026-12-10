@@ -406,6 +406,7 @@ impl KernelServices {
             return match authority
                 .clone()
                 .with_plugin_caller(&self.declaration.id)
+                .with_call_timeout(request.timeout)
                 .execute_response_scoped(invocation, &bytes)?
             {
                 bmux_ipc::ResponsePayload::ServiceInvoked { payload } => Ok(payload),
@@ -575,6 +576,7 @@ impl bmux_plugin_sdk::HostServiceDispatch for KernelServices {
             return match authority
                 .clone()
                 .with_plugin_caller(&self.declaration.id)
+                .with_call_timeout(request.timeout)
                 .execute_response_scoped(invocation, &bytes)?
             {
                 bmux_ipc::ResponsePayload::ServiceInvoked { payload } => Ok(payload),

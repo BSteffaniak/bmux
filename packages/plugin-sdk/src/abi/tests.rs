@@ -57,6 +57,7 @@ impl PluginInstance for Echo {
                         interface: "example/v1",
                         operation: "query",
                         payload: b"request",
+                        timeout: None,
                     })
                     .unwrap_err();
                 assert!(matches!(error, crate::PluginError::InvocationCancelled));

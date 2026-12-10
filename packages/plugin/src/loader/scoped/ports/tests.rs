@@ -542,6 +542,7 @@ fn retained_lifecycle_port_outlives_setup_but_not_activation_and_holds_child_adm
         interface: slice(b"test/v1"),
         operation: slice(b"read"),
         payload: slice(b""),
+        timeout_ms: bmux_plugin_sdk::abi::async_host::NO_TIMEOUT,
     };
     let mut child = 0;
     assert_eq!(
@@ -614,6 +615,7 @@ fn typed_pre_dispatch_rejection_with_reason_is_explicit_not_a_transport_failure(
             pointer: b"".as_ptr(),
             length: 0,
         },
+        timeout_ms: bmux_plugin_sdk::abi::async_host::NO_TIMEOUT,
     };
     let mut child = 99;
     assert_eq!(
@@ -895,6 +897,7 @@ fn cancelled_v3_host_start_is_typed_and_dispatch_is_not_replayed() {
         interface: slice,
         operation: slice,
         payload: slice,
+        timeout_ms: bmux_plugin_sdk::abi::async_host::NO_TIMEOUT,
     };
     let mut child = 99;
     assert_eq!(
@@ -1041,6 +1044,7 @@ fn host_test_request() -> NativeHostRequest {
             pointer: std::ptr::null(),
             length: 0,
         },
+        timeout_ms: bmux_plugin_sdk::abi::async_host::NO_TIMEOUT,
     }
 }
 
@@ -1208,6 +1212,7 @@ async fn activation_port_call_in_the_settlement_window_never_holds_setup_open() 
                 pointer: b"".as_ptr(),
                 length: 0,
             },
+            timeout_ms: bmux_plugin_sdk::abi::async_host::NO_TIMEOUT,
         };
         let mut child = 0;
         let status = unsafe { host_begin(handle, &raw const request, &raw mut child) };

@@ -843,6 +843,22 @@ fn wait_for_slot(
 /// while a call that hangs releases its thread soon after the deadline.
 const NESTED_REPLY_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// The deadline of a host-service call made at `now` with `timeout`, inside a client request
+/// with `request` as its deadline: the request's deadline still bounds the call, so a call can
+/// only tighten it; outside any request (an activation's own call) the call's timeout is its
+/// deadline; with neither there is none, and waits use the host's defaults.
+fn call_deadline(
+    request: Option<Instant>,
+    timeout: Option<std::time::Duration>,
+    now: Instant,
+) -> Option<Instant> {
+    let call = timeout.map(|timeout| now + timeout);
+    match (request, call) {
+        (Some(request), Some(call)) => Some(request.min(call)),
+        (request, call) => request.or(call),
+    }
+}
+
 /// How long a nested host call waits for its reply when the client request it serves set no
 /// deadline.
 const DEFAULT_NESTED_REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -1493,6 +1509,20 @@ impl AuthenticatedServiceInvocation {
         self
     }
 
+    /// This invocation carrying one host-service call that set `timeout` as
+    /// its deadline (see [`call_deadline`]): the call, and the nested calls
+    /// it makes, are held to it.
+    pub(in crate::runtime) fn with_call_timeout(
+        mut self,
+        timeout: Option<std::time::Duration>,
+    ) -> Self {
+        if timeout.is_some() {
+            let deadline = call_deadline(self.context.request_deadline(), timeout, Instant::now());
+            self.context = self.context.with_request_deadline(deadline);
+        }
+        self
+    }
+
     pub(in crate::runtime) fn new(context: bmux_server::ServiceInvokeContext) -> Self {
         Self {
             caller_plugin: None,
@@ -1615,6 +1645,14 @@ impl AuthenticatedServiceInvocation {
             || self.context.clone(),
             |caller| self.context.with_caller_plugin_id(caller),
         );
+        let context = match request.timeout {
+            Some(_) => {
+                let deadline =
+                    call_deadline(context.request_deadline(), request.timeout, Instant::now());
+                context.with_request_deadline(deadline)
+            }
+            None => context,
+        };
         context
             .invoke_service_stream(
                 bmux_server::ServiceRoute {
@@ -2884,13 +2922,13 @@ mod tests {
             dispatch.invoke(
                 &scope,
                 None,
-                &bmux_plugin_sdk::HostServiceRequest {
-                    capability: "example.write",
-                    kind: ServiceKind::Command,
-                    interface: "example/v1",
-                    operation: "mutate",
-                    payload: b"once",
-                },
+                &bmux_plugin_sdk::HostServiceRequest::new(
+                    "example.write",
+                    ServiceKind::Command,
+                    "example/v1",
+                    "mutate",
+                    b"once",
+                ),
             )
         });
         {
@@ -2921,13 +2959,13 @@ mod tests {
             dispatch.invoke(
                 &scope,
                 None,
-                &bmux_plugin_sdk::HostServiceRequest {
-                    capability: "example.write",
-                    kind: ServiceKind::Command,
-                    interface: "example/v1",
-                    operation: "denied",
-                    payload: &[],
-                },
+                &bmux_plugin_sdk::HostServiceRequest::new(
+                    "example.write",
+                    ServiceKind::Command,
+                    "example/v1",
+                    "denied",
+                    &[],
+                ),
             )
         });
         {
@@ -2948,13 +2986,13 @@ mod tests {
             dispatch.invoke(
                 &scope,
                 None,
-                &bmux_plugin_sdk::HostServiceRequest {
-                    capability: "example.write",
-                    kind: ServiceKind::Command,
-                    interface: "example/v1",
-                    operation: "mutate",
-                    payload: &[],
-                },
+                &bmux_plugin_sdk::HostServiceRequest::new(
+                    "example.write",
+                    ServiceKind::Command,
+                    "example/v1",
+                    "mutate",
+                    &[],
+                ),
             )
         });
         requests
@@ -3531,6 +3569,32 @@ mod tests {
             "{response:?}"
         );
         drop(release);
+    }
+
+    #[test]
+    fn a_call_inherits_its_requests_deadline_unless_it_sets_a_tighter_one() {
+        let now = Instant::now();
+        let request = now + std::time::Duration::from_secs(10);
+        // Inside a request: inherited, and only tightened.
+        assert_eq!(call_deadline(Some(request), None, now), Some(request));
+        assert_eq!(
+            call_deadline(Some(request), Some(std::time::Duration::from_secs(2)), now),
+            Some(now + std::time::Duration::from_secs(2))
+        );
+        assert_eq!(
+            call_deadline(Some(request), Some(std::time::Duration::from_secs(60)), now),
+            Some(request)
+        );
+        // An activation's own call: its timeout, else none (the host default).
+        let long = std::time::Duration::from_secs(60);
+        assert_eq!(call_deadline(None, Some(long), now), Some(now + long));
+        assert_eq!(call_deadline(None, None, now), None);
+        // A 60 s activation call is waited for 60 s, past the 30 s default.
+        assert_eq!(
+            nested_reply_wait(call_deadline(None, Some(long), now), now),
+            long
+        );
+        assert!(long > DEFAULT_NESTED_REPLY_WAIT);
     }
 
     #[test]
@@ -4318,13 +4382,13 @@ mod tests {
     }
 
     fn whoami_request() -> bmux_plugin_sdk::HostServiceRequest<'static> {
-        bmux_plugin_sdk::HostServiceRequest {
-            capability: "test.whoami",
-            kind: ServiceKind::Query,
-            interface: "whoami/v1",
-            operation: "read",
-            payload: b"payload",
-        }
+        bmux_plugin_sdk::HostServiceRequest::new(
+            "test.whoami",
+            ServiceKind::Query,
+            "whoami/v1",
+            "read",
+            b"payload",
+        )
     }
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]

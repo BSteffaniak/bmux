@@ -136,6 +136,10 @@ pub struct PluginHostServices {
     kernel: Option<Arc<KernelInvocation>>,
     subscriptions: Option<Arc<crate::EventSubscriptionInvocation>>,
     publisher: Option<Arc<crate::host_services::EventPublisher>>,
+    /// The deadline every call these services make as a typed client carries
+    /// (see [`crate::HostServiceOwnedRequest::timeout`]). Not part of the
+    /// capability's identity.
+    call_timeout: Option<std::time::Duration>,
 }
 // Capability equality is identity equality, never equality of payload metadata.
 impl PartialEq for PluginHostServices {
@@ -212,7 +216,17 @@ impl PluginHostServices {
             kernel: None,
             subscriptions: None,
             publisher: None,
+            call_timeout: None,
         }
+    }
+
+    /// These services with `timeout` as the deadline of every call they make
+    /// as a [`crate::TypedDispatchClient`] (generated clients over them), so
+    /// the host holds each call, and the nested calls it makes, that long.
+    #[must_use]
+    pub const fn with_call_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.call_timeout = Some(timeout);
+        self
     }
 
     /// Bind the host's event subscription route for this activation.
@@ -582,6 +596,7 @@ fn owned_request(
     interface: &str,
     operation: &str,
     payload: Vec<u8>,
+    timeout: Option<std::time::Duration>,
 ) -> crate::HostServiceOwnedRequest {
     crate::HostServiceOwnedRequest {
         capability: capability.into(),
@@ -592,6 +607,7 @@ fn owned_request(
         interface: interface.into(),
         operation: operation.into(),
         payload,
+        timeout,
     }
 }
 
@@ -613,7 +629,14 @@ impl crate::TypedDispatchClient for PluginHostServices {
     ) -> impl Future<Output = std::result::Result<Vec<u8>, crate::TypedDispatchClientError>> + Send
     {
         let future = self.call_service_stream_async(
-            owned_request(capability, kind, interface, operation, payload),
+            owned_request(
+                capability,
+                kind,
+                interface,
+                operation,
+                payload,
+                self.call_timeout,
+            ),
             context,
         );
         let interface = interface.to_owned();
@@ -633,16 +656,14 @@ impl crate::TypedDispatchClient for PluginHostServices {
         payload: Vec<u8>,
     ) -> impl Future<Output = std::result::Result<Vec<u8>, crate::TypedDispatchClientError>> + Send
     {
-        let future = self.call_service_async(crate::HostServiceOwnedRequest {
-            capability: capability.into(),
-            kind: match kind {
-                bmux_ipc::InvokeServiceKind::Query => crate::ServiceKind::Query,
-                bmux_ipc::InvokeServiceKind::Command => crate::ServiceKind::Command,
-            },
-            interface: interface.into(),
-            operation: operation.into(),
+        let future = self.call_service_async(owned_request(
+            capability,
+            kind,
+            interface,
+            operation,
             payload,
-        });
+            self.call_timeout,
+        ));
         let interface = interface.to_owned();
         let operation = operation.to_owned();
         async move {

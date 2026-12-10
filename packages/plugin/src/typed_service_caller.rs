@@ -276,13 +276,13 @@ impl ServiceCaller for TypedServiceCaller {
     ) -> Result<Vec<u8>> {
         self.check_cancellation()?;
         if let Some(port) = &self.host_service_port {
-            return port.invoke(bmux_plugin_sdk::HostServiceRequest {
+            return port.invoke(bmux_plugin_sdk::HostServiceRequest::new(
                 capability,
                 kind,
-                interface: interface_id,
+                interface_id,
                 operation,
-                payload: &payload,
-            });
+                &payload,
+            ));
         }
         call_service_raw(
             &self.plugin_id,

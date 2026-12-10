@@ -64,6 +64,7 @@ use bmux_plugin_sdk::definition::{ComponentRole, PluginHostServices};
 use bmux_plugin_sdk::{
     NativeCommandContext, NativeLifecycleContext, PluginInvocationId, TypedServiceRegistry,
 };
+pub use routes::HostCallDeadline;
 use routes::{Dispatch, Routes, settle};
 
 /// Result of test-host operations: the author error type, so test bodies
@@ -375,6 +376,14 @@ impl TestHost {
     #[must_use]
     pub const fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// The deadline every host-service call reached this host with, in
+    /// arrival order: what a plugin's calls carry across the packaging
+    /// boundary (in-process when bundled, the native ABI as a dylib).
+    #[must_use]
+    pub fn host_call_deadlines(&self) -> Vec<HostCallDeadline> {
+        self.routes.deadlines()
     }
 
     /// Serve the interface `I` from `provider` in the test (a fake provider

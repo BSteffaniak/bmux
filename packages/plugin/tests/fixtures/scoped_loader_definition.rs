@@ -34,13 +34,13 @@ struct Events {
 pub const ECHO_INTERFACE: &str = "acceptance.echo/v1";
 
 fn echo_request(operation: &str, payload: &[u8]) -> bmux_plugin_sdk::HostServiceOwnedRequest {
-    bmux_plugin_sdk::HostServiceOwnedRequest {
-        capability: "acceptance.allowed".into(),
-        kind: bmux_plugin_sdk::ServiceKind::Query,
-        interface: ECHO_INTERFACE.into(),
-        operation: operation.into(),
-        payload: payload.to_vec(),
-    }
+    bmux_plugin_sdk::HostServiceOwnedRequest::new(
+        "acceptance.allowed",
+        bmux_plugin_sdk::ServiceKind::Query,
+        ECHO_INTERFACE,
+        operation,
+        payload.to_vec(),
+    )
 }
 
 fn unavailable(error: impl std::fmt::Display) -> bmux_plugin_sdk::PluginCommandError {

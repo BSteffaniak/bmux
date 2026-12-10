@@ -1042,13 +1042,13 @@ mod activation_registration_tests {
                 &invocation,
                 scope.id(),
                 &key,
-                bmux_plugin_sdk::HostServiceRequest {
-                    capability: "example",
-                    kind: bmux_plugin_sdk::ServiceKind::Query,
-                    interface: "example/v1",
-                    operation: "get",
-                    payload: &[],
-                },
+                bmux_plugin_sdk::HostServiceRequest::new(
+                    "example",
+                    bmux_plugin_sdk::ServiceKind::Query,
+                    "example/v1",
+                    "get",
+                    &[],
+                ),
                 None,
                 |_, _, _| {
                     Err(bmux_plugin_sdk::PluginError::ServiceProtocol {

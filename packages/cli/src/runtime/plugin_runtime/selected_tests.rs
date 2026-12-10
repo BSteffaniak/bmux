@@ -145,13 +145,13 @@ mod tests {
             };
             port.invoke_owned(
                 invocation.clone(),
-                bmux_plugin_sdk::HostServiceOwnedRequest {
-                    capability: "example.query".into(),
-                    kind: bmux_plugin_sdk::ServiceKind::Query,
-                    interface: "example.interface/v1".into(),
-                    operation: "read".into(),
-                    payload: Vec::new(),
-                },
+                bmux_plugin_sdk::HostServiceOwnedRequest::new(
+                    "example.query",
+                    bmux_plugin_sdk::ServiceKind::Query,
+                    "example.interface/v1",
+                    "read",
+                    Vec::new(),
+                ),
             )
             .await
             .unwrap_err()
@@ -195,13 +195,13 @@ mod tests {
         let error = port
             .invoke(
                 &invocation,
-                bmux_plugin_sdk::HostServiceRequest {
-                    capability: "example.query",
-                    kind: bmux_plugin_sdk::ServiceKind::Query,
-                    interface: "example.interface/v1",
-                    operation: "read",
-                    payload: &[],
-                },
+                bmux_plugin_sdk::HostServiceRequest::new(
+                    "example.query",
+                    bmux_plugin_sdk::ServiceKind::Query,
+                    "example.interface/v1",
+                    "read",
+                    &[],
+                ),
             )
             .unwrap_err();
         drop(port);
@@ -338,13 +338,13 @@ mod tests {
         .unwrap();
         port.invoke(
             &invocation,
-            bmux_plugin_sdk::HostServiceRequest {
-                capability: "bmux.storage",
-                kind: bmux_plugin_sdk::ServiceKind::Command,
-                interface: "storage-command/v1",
-                operation: "set",
-                payload: &set,
-            },
+            bmux_plugin_sdk::HostServiceRequest::new(
+                "bmux.storage",
+                bmux_plugin_sdk::ServiceKind::Command,
+                "storage-command/v1",
+                "set",
+                &set,
+            ),
         )
         .unwrap();
         let get =
@@ -353,13 +353,13 @@ mod tests {
         let bytes = port
             .invoke(
                 &invocation,
-                bmux_plugin_sdk::HostServiceRequest {
-                    capability: "bmux.storage",
-                    kind: bmux_plugin_sdk::ServiceKind::Query,
-                    interface: "storage-query/v1",
-                    operation: "get",
-                    payload: &get,
-                },
+                bmux_plugin_sdk::HostServiceRequest::new(
+                    "bmux.storage",
+                    bmux_plugin_sdk::ServiceKind::Query,
+                    "storage-query/v1",
+                    "get",
+                    &get,
+                ),
             )
             .unwrap();
         drop(port);
@@ -396,13 +396,13 @@ mod tests {
         };
         let result = port.invoke(
             &invocation,
-            bmux_plugin_sdk::HostServiceRequest {
-                capability: bmux_plugin_sdk::CORE_CLI_COMMAND_CAPABILITY,
-                kind: bmux_plugin_sdk::ServiceKind::Command,
-                interface: bmux_plugin_sdk::CORE_CLI_COMMAND_INTERFACE_V1,
-                operation: bmux_plugin_sdk::CORE_CLI_COMMAND_RUN_PLUGIN_OPERATION_V1,
-                payload: &[],
-            },
+            bmux_plugin_sdk::HostServiceRequest::new(
+                bmux_plugin_sdk::CORE_CLI_COMMAND_CAPABILITY,
+                bmux_plugin_sdk::ServiceKind::Command,
+                bmux_plugin_sdk::CORE_CLI_COMMAND_INTERFACE_V1,
+                bmux_plugin_sdk::CORE_CLI_COMMAND_RUN_PLUGIN_OPERATION_V1,
+                &[],
+            ),
         );
         drop(port);
         assert!(
@@ -450,13 +450,13 @@ mod tests {
         let worker = switchy_async::task::spawn_blocking(move || {
             port.invoke(
                 &scope,
-                bmux_plugin_sdk::HostServiceRequest {
-                    capability: "example.status.write",
-                    kind: bmux_plugin_sdk::ServiceKind::Command,
-                    interface: "example.status/v1",
-                    operation: "set",
-                    payload: b"item",
-                },
+                bmux_plugin_sdk::HostServiceRequest::new(
+                    "example.status.write",
+                    bmux_plugin_sdk::ServiceKind::Command,
+                    "example.status/v1",
+                    "set",
+                    b"item",
+                ),
             )
         });
         let negotiated = bmux_ipc::NegotiatedProtocol {
@@ -512,13 +512,13 @@ mod tests {
         let error = port
             .invoke(
                 &invocation,
-                bmux_plugin_sdk::HostServiceRequest {
-                    capability: "example.query",
-                    kind: bmux_plugin_sdk::ServiceKind::Query,
-                    interface: "example.interface/v1",
-                    operation: "read",
-                    payload: &[],
-                },
+                bmux_plugin_sdk::HostServiceRequest::new(
+                    "example.query",
+                    bmux_plugin_sdk::ServiceKind::Query,
+                    "example.interface/v1",
+                    "read",
+                    &[],
+                ),
             )
             .unwrap_err();
         drop(port);
@@ -556,13 +556,13 @@ mod tests {
         let error = port
             .invoke(
                 &invocation,
-                bmux_plugin_sdk::HostServiceRequest {
-                    capability: "example.read",
-                    kind: bmux_plugin_sdk::ServiceKind::Query,
-                    interface: "example.interface/v1",
-                    operation: "read",
-                    payload: &[],
-                },
+                bmux_plugin_sdk::HostServiceRequest::new(
+                    "example.read",
+                    bmux_plugin_sdk::ServiceKind::Query,
+                    "example.interface/v1",
+                    "read",
+                    &[],
+                ),
             )
             .unwrap_err();
         drop(port);

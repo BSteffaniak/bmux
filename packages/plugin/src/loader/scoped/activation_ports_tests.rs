@@ -171,13 +171,13 @@ async fn activation_callbacks_preserve_async_and_retained_routes_after_setup_ret
     setup.close().unwrap();
     setup.finish().unwrap();
     activation.mark_active().unwrap();
-    let request = bmux_plugin_sdk::HostServiceOwnedRequest {
-        capability: "example.read".into(),
-        kind: bmux_plugin_sdk::ServiceKind::Query,
-        interface: "example/v1".into(),
-        operation: "read".into(),
-        payload: vec![42],
-    };
+    let request = bmux_plugin_sdk::HostServiceOwnedRequest::new(
+        "example.read",
+        bmux_plugin_sdk::ServiceKind::Query,
+        "example/v1",
+        "read",
+        vec![42],
+    );
     assert_eq!(
         port.call_service_async(request.clone()).await.unwrap(),
         vec![42]
@@ -245,26 +245,26 @@ async fn activation_call_drains_settling_callee_work_before_retiring_its_caller(
         .unwrap();
     activation.mark_active().unwrap();
     let port = services(activation.clone(), Arc::new(Lingering));
-    let request = bmux_plugin_sdk::HostServiceOwnedRequest {
-        capability: "example.read".into(),
-        kind: bmux_plugin_sdk::ServiceKind::Query,
-        interface: "example/v1".into(),
-        operation: "read".into(),
-        payload: vec![7],
-    };
+    let request = bmux_plugin_sdk::HostServiceOwnedRequest::new(
+        "example.read",
+        bmux_plugin_sdk::ServiceKind::Query,
+        "example/v1",
+        "read",
+        vec![7],
+    );
     assert_eq!(
         port.call_service_async(request.clone()).await.unwrap(),
         vec![7]
     );
     let synchronous = port.clone();
     let blocking = switchy_async::task::spawn_blocking(move || {
-        synchronous.invoke(HostServiceRequest {
-            capability: "example.read",
-            kind: bmux_plugin_sdk::ServiceKind::Query,
-            interface: "example/v1",
-            operation: "read",
-            payload: &[8],
-        })
+        synchronous.invoke(HostServiceRequest::new(
+            "example.read",
+            bmux_plugin_sdk::ServiceKind::Query,
+            "example/v1",
+            "read",
+            &[8],
+        ))
     });
     assert_eq!(blocking.await.unwrap().unwrap(), vec![8]);
     // Every fresh caller finished: the activation drains and finishes.
@@ -544,13 +544,13 @@ async fn a_background_call_survives_activate_returning_mid_call() {
             calls: calls.clone(),
         }),
     );
-    let answer = port.invoke(HostServiceRequest {
-        capability: "example.read",
-        kind: bmux_plugin_sdk::ServiceKind::Query,
-        interface: "example/v1",
-        operation: "read",
-        payload: &[42],
-    });
+    let answer = port.invoke(HostServiceRequest::new(
+        "example.read",
+        bmux_plugin_sdk::ServiceKind::Query,
+        "example/v1",
+        "read",
+        &[42],
+    ));
     assert_eq!(answer.unwrap(), vec![42]);
     assert!(
         calls

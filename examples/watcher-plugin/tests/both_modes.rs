@@ -46,6 +46,20 @@ async fn contract(mode: Mode) -> author::Result<()> {
     // streamed the counter up to 7.
     let state = host.client::<counter_state::v1::Client>();
     assert_eq!(state.get().await?, 7);
+    // The activation's deadline read reached the host with its deadline, and
+    // its other calls with none: deadlines cross the packaging boundary
+    // intact (in process bundled, the native ABI as a dylib).
+    let deadlines: Vec<_> = host
+        .host_call_deadlines()
+        .into_iter()
+        .filter(|call| call.caller == "example.watcher" && call.interface.contains("counter-state"))
+        .map(|call| call.timeout)
+        .collect();
+    assert!(
+        deadlines.contains(&Some(bmux_example_watcher_plugin::PATIENT_READ)),
+        "{mode:?}: {deadlines:?}"
+    );
+    assert!(deadlines.contains(&None), "{mode:?}: {deadlines:?}");
     observed(&host, 7).await?;
     let latest = loop {
         let change = changes.next().await.expect("counter channel stays open")?;

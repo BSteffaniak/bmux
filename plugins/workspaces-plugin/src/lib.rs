@@ -582,13 +582,13 @@ async fn storage_get(host: &impl Host, key: StorageKey) -> Result<Option<Vec<u8>
     let payload = bmux_plugin_sdk::encode_service_message(&StorageGetRequest::new(key))
         .map_err(|error| error.to_string())?;
     let response = host
-        .call_host(HostServiceOwnedRequest {
-            capability: STORAGE_CAPABILITY.to_string(),
-            kind: ServiceKind::Query,
-            interface: "storage-query/v1".to_string(),
-            operation: "get".to_string(),
+        .call_host(HostServiceOwnedRequest::new(
+            STORAGE_CAPABILITY,
+            ServiceKind::Query,
+            "storage-query/v1",
+            "get",
             payload,
-        })
+        ))
         .await
         .map_err(|error| error.to_string())?;
     bmux_plugin_sdk::decode_service_message::<StorageGetResponse>(&response)
@@ -600,13 +600,13 @@ async fn storage_set(host: &impl Host, key: StorageKey, value: Vec<u8>) -> Resul
     let payload = bmux_plugin_sdk::encode_service_message(&StorageSetRequest::new(key, value))
         .map_err(|error| error.to_string())?;
     let response = host
-        .call_host(HostServiceOwnedRequest {
-            capability: STORAGE_CAPABILITY.to_string(),
-            kind: ServiceKind::Command,
-            interface: "storage-command/v1".to_string(),
-            operation: "set".to_string(),
+        .call_host(HostServiceOwnedRequest::new(
+            STORAGE_CAPABILITY,
+            ServiceKind::Command,
+            "storage-command/v1",
+            "set",
             payload,
-        })
+        ))
         .await
         .map_err(|error| error.to_string())?;
     bmux_plugin_sdk::decode_service_message::<()>(&response).map_err(|error| error.to_string())

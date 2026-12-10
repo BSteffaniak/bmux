@@ -6,10 +6,34 @@
 //! request and outcome cross as these bytes; the invocation port the call is
 //! made through supplies its authority on the host.
 //!
-//! Request: `kind u8`, then `capability`, `interface` and `operation` each as
-//! a little-endian `u32` length plus UTF-8 bytes, then the payload to the
-//! end. Outcome: a tag byte, then the success payload or a UTF-8 reason.
+//! Request: `kind u8`, the call's timeout in milliseconds as a little-endian
+//! `u64` ([`NO_TIMEOUT`] for none), then `capability`, `interface` and
+//! `operation` each as a little-endian `u32` length plus UTF-8 bytes, then
+//! the payload to the end. Outcome: a tag byte, then the success payload or a UTF-8 reason.
 use crate::{HostServiceOwnedRequest, PluginError, ServiceKind};
+
+/// The encoded timeout of a call that sets none.
+pub const NO_TIMEOUT: u64 = u64::MAX;
+
+/// A call's timeout as it crosses the ABI: whole milliseconds, never
+/// [`NO_TIMEOUT`] for a timeout that is set.
+#[must_use]
+pub fn encode_timeout(timeout: Option<std::time::Duration>) -> u64 {
+    timeout.map_or(NO_TIMEOUT, |timeout| {
+        u64::try_from(timeout.as_millis())
+            .map_or(NO_TIMEOUT - 1, |millis| millis.min(NO_TIMEOUT - 1))
+    })
+}
+
+/// The timeout [`encode_timeout`] encoded.
+#[must_use]
+pub const fn decode_timeout(millis: u64) -> Option<std::time::Duration> {
+    if millis == NO_TIMEOUT {
+        None
+    } else {
+        Some(std::time::Duration::from_millis(millis))
+    }
+}
 
 const OUTCOME_OK: u8 = 0;
 const OUTCOME_CANCELLED: u8 = 1;
@@ -47,7 +71,7 @@ fn take<'a>(bytes: &mut &'a [u8]) -> crate::Result<&'a str> {
 /// A field exceeds the length prefix.
 pub fn encode_request(request: &HostServiceOwnedRequest) -> crate::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(
-        13 + request.capability.len()
+        21 + request.capability.len()
             + request.interface.len()
             + request.operation.len()
             + request.payload.len(),
@@ -57,6 +81,7 @@ pub fn encode_request(request: &HostServiceOwnedRequest) -> crate::Result<Vec<u8
         ServiceKind::Command => 1,
         ServiceKind::Event => 2,
     });
+    out.extend_from_slice(&encode_timeout(request.timeout).to_le_bytes());
     put(&mut out, &request.capability)?;
     put(&mut out, &request.interface)?;
     put(&mut out, &request.operation)?;
@@ -74,6 +99,14 @@ pub fn decode_request(bytes: &[u8]) -> crate::Result<HostServiceOwnedRequest> {
         2 => ServiceKind::Event,
         _ => return Err(malformed("request kind")),
     };
+    if rest.len() < 8 {
+        return Err(malformed("request"));
+    }
+    let (timeout, after) = rest.split_at(8);
+    let timeout = decode_timeout(u64::from_le_bytes(
+        timeout.try_into().map_err(|_| malformed("request"))?,
+    ));
+    rest = after;
     let capability = take(&mut rest)?.to_owned();
     let interface = take(&mut rest)?.to_owned();
     let operation = take(&mut rest)?.to_owned();
@@ -83,6 +116,7 @@ pub fn decode_request(bytes: &[u8]) -> crate::Result<HostServiceOwnedRequest> {
         interface,
         operation,
         payload: rest.to_vec(),
+        timeout,
     })
 }
 
@@ -130,8 +164,20 @@ mod tests {
             interface: "counter-commands/v1".into(),
             operation: "incr".into(),
             payload: vec![1, 2, 3],
+            timeout: Some(std::time::Duration::from_secs(120)),
         };
         let decoded = decode_request(&encode_request(&request).unwrap()).unwrap();
+        assert_eq!(decoded.timeout, request.timeout);
+        let untimed = HostServiceOwnedRequest {
+            timeout: None,
+            ..request.clone()
+        };
+        assert_eq!(
+            decode_request(&encode_request(&untimed).unwrap())
+                .unwrap()
+                .timeout,
+            None
+        );
         assert_eq!(decoded.capability, request.capability);
         assert_eq!(decoded.interface, request.interface);
         assert_eq!(decoded.operation, request.operation);

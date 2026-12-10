@@ -3218,13 +3218,13 @@ fn only_view_and_follow_plugins_may_select_for_other_clients() {
         .expect("builtins");
         builtins.try_invoke(
             &invocation,
-            &bmux_plugin_sdk::HostServiceRequest {
+            &bmux_plugin_sdk::HostServiceRequest::new(
                 capability,
-                kind: bmux_plugin_sdk::ServiceKind::Command,
-                interface: contexts_client_selection_v1::INTERFACE_ID.as_str(),
-                operation: "clear-for-client",
-                payload: &[],
-            },
+                bmux_plugin_sdk::ServiceKind::Command,
+                contexts_client_selection_v1::INTERFACE_ID.as_str(),
+                "clear-for-client",
+                &[],
+            ),
         )
     };
     // Workspaces and sessions hold contexts write access but not this one.

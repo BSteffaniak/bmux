@@ -597,13 +597,14 @@ unsafe fn decode_host_request(request: &NativeHostRequest) -> Result<HostService
         2 => ServiceKind::Event,
         _ => return Err(failure("unsupported native host request kind")),
     };
-    Ok(HostServiceRequest {
-        capability: unsafe { text(request.capability) }?,
+    Ok(HostServiceRequest::new(
+        unsafe { text(request.capability) }?,
         kind,
-        interface: unsafe { text(request.interface) }?,
-        operation: unsafe { text(request.operation) }?,
-        payload: unsafe { borrowed(request.payload.pointer, request.payload.length) }?,
-    })
+        unsafe { text(request.interface) }?,
+        unsafe { text(request.operation) }?,
+        unsafe { borrowed(request.payload.pointer, request.payload.length) }?,
+    )
+    .with_timeout(abi::async_host::decode_timeout(request.timeout_ms)))
 }
 
 /// Withdraw a reserved child that never published an outcome, releasing its

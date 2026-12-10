@@ -212,6 +212,7 @@ fn settled_activation_port_reaches_host_and_late_rejection_never_poisons_cleanup
         interface: "example/v1",
         operation: "query",
         payload: b"request",
+        timeout: None,
     };
     assert_eq!(services.invoke(request()).unwrap(), b"response");
     assert_eq!(
@@ -254,6 +255,7 @@ fn scoped_ports_close_drain_retain_and_never_replay_mutation_on_growth() {
             interface: "example/v1",
             operation: "query",
             payload: b"request",
+            timeout: None,
         })
         .unwrap();
     assert_eq!(result, b"response");
@@ -301,7 +303,8 @@ fn scoped_ports_close_drain_retain_and_never_replay_mutation_on_growth() {
             kind: crate::ServiceKind::Query,
             interface: "example/v1",
             operation: "query",
-            payload: b"late"
+            payload: b"late",
+            timeout: None,
         })
         .is_err()
     );
@@ -482,6 +485,7 @@ mod child_cancellation_tests {
             interface: "example/v1",
             operation: "query",
             payload: b"request",
+            timeout: None,
         }
     }
     #[test]

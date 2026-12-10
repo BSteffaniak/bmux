@@ -8,13 +8,23 @@ pub type HostServiceFuture = crate::definition::PluginFuture<'static, crate::Res
 
 /// Owned operation data for an explicitly asynchronous host callback.
 /// Identity fields name an operation, never caller authority or a worker grant.
+///
+/// Non-exhaustive: build it with [`HostServiceOwnedRequest::new`] and the
+/// `with_*` builders, so it can gain optional fields without breaking callers.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct HostServiceOwnedRequest {
     pub capability: String,
     pub kind: crate::ServiceKind,
     pub interface: String,
     pub operation: String,
     pub payload: Vec<u8>,
+    /// How long the caller waits for this call, from when it is issued: its
+    /// deadline. The host holds the call (and the nested calls it makes) to
+    /// it. Inside a client request the request's own deadline still bounds
+    /// it, so a call can only tighten that; without either, the host's
+    /// default applies. `None` sets no deadline of its own.
+    pub timeout: Option<std::time::Duration>,
 }
 
 impl HostServiceOwnedRequest {
@@ -37,7 +47,16 @@ impl HostServiceOwnedRequest {
             interface: interface.into(),
             operation: operation.into(),
             payload,
+            timeout: None,
         }
+    }
+
+    /// This request with `timeout` as the call's deadline (see
+    /// [`HostServiceOwnedRequest::timeout`]).
+    #[must_use]
+    pub const fn with_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     /// Borrow for synchronous execution inside a trusted host worker.
@@ -49,6 +68,7 @@ impl HostServiceOwnedRequest {
             interface: &self.interface,
             operation: &self.operation,
             payload: &self.payload,
+            timeout: self.timeout,
         }
     }
 
@@ -80,6 +100,7 @@ impl From<crate::HostServiceRequest<'_>> for HostServiceOwnedRequest {
             interface: request.interface.into(),
             operation: request.operation.into(),
             payload: request.payload.into(),
+            timeout: request.timeout,
         }
     }
 }

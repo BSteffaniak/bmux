@@ -156,13 +156,16 @@ impl InvocationHostBuiltins {
                 .ok_or(PluginError::UnsupportedHostOperation {
                     operation: "builtin_cli",
                 })?
-                .invoke(HostServiceRequest {
-                    capability: request.capability,
-                    kind: request.kind,
-                    interface: request.interface,
-                    operation,
-                    payload,
-                })
+                .invoke(
+                    HostServiceRequest::new(
+                        request.capability,
+                        request.kind,
+                        request.interface,
+                        operation,
+                        payload,
+                    )
+                    .with_timeout(request.timeout),
+                )
         };
         let response = handle_core_service_call(&BuiltinCall {
             owner: self.owner.as_str(),
@@ -621,13 +624,13 @@ mod tests {
         let bytes = host
             .try_invoke(
                 invocation,
-                &HostServiceRequest {
-                    capability: "bmux.storage",
-                    kind: ServiceKind::Query,
-                    interface: "storage-query/v1",
-                    operation: "get",
-                    payload: &payload,
-                },
+                &HostServiceRequest::new(
+                    "bmux.storage",
+                    ServiceKind::Query,
+                    "storage-query/v1",
+                    "get",
+                    &payload,
+                ),
             )?
             .unwrap();
         decode_service_message(&bytes)
@@ -646,13 +649,13 @@ mod tests {
         .unwrap();
         a.try_invoke(
             &invocation,
-            &HostServiceRequest {
-                capability: "bmux.storage",
-                kind: ServiceKind::Command,
-                interface: "storage-command/v1",
-                operation: "set",
-                payload: &payload,
-            },
+            &HostServiceRequest::new(
+                "bmux.storage",
+                ServiceKind::Command,
+                "storage-command/v1",
+                "set",
+                &payload,
+            ),
         )
         .unwrap();
         let path = root.path().join("plugin-storage/example.a/value.bin");
@@ -678,13 +681,13 @@ mod tests {
         assert!(
             host.try_invoke(
                 &invocation,
-                &HostServiceRequest {
-                    capability: "bmux.storage",
-                    kind: ServiceKind::Query,
-                    interface: "unknown/v1",
-                    operation: "get",
-                    payload: &[]
-                }
+                &HostServiceRequest::new(
+                    "bmux.storage",
+                    ServiceKind::Query,
+                    "unknown/v1",
+                    "get",
+                    &[]
+                )
             )
             .is_err()
         );
@@ -705,12 +708,14 @@ mod tests {
         let payload =
             encode_service_message(&StorageGetRequest::new(StorageKey::new("value").unwrap()))
                 .unwrap();
-        let request = || HostServiceRequest {
-            capability: "bmux.storage",
-            kind: ServiceKind::Query,
-            interface: "storage-query/v1",
-            operation: "get",
-            payload: &payload,
+        let request = || {
+            HostServiceRequest::new(
+                "bmux.storage",
+                ServiceKind::Query,
+                "storage-query/v1",
+                "get",
+                &payload,
+            )
         };
         assert_eq!(host.try_invoke(&invocation, &request()).unwrap(), None);
         host.granted.clear();
@@ -735,12 +740,14 @@ mod tests {
         host.granted = vec![cap];
         host.services[0].interface_id = CORE_CLI_COMMAND_INTERFACE_V1.into();
         host.services[0].kind = ServiceKind::Command;
-        let request = || HostServiceRequest {
-            capability: bmux_plugin_sdk::CORE_CLI_COMMAND_CAPABILITY,
-            kind: ServiceKind::Command,
-            interface: CORE_CLI_COMMAND_INTERFACE_V1,
-            operation: CORE_CLI_COMMAND_RUN_PATH_OPERATION_V1,
-            payload: b"opaque-cli-request",
+        let request = || {
+            HostServiceRequest::new(
+                bmux_plugin_sdk::CORE_CLI_COMMAND_CAPABILITY,
+                ServiceKind::Command,
+                CORE_CLI_COMMAND_INTERFACE_V1,
+                CORE_CLI_COMMAND_RUN_PATH_OPERATION_V1,
+                b"opaque-cli-request",
+            )
         };
         assert!(host.try_invoke(&invocation, &request()).is_err());
         let calls = Arc::new(AtomicUsize::new(0));
@@ -773,12 +780,14 @@ mod tests {
                 .unwrap();
         let payload =
             bmux_plugin_sdk::service_contract::encode("storage-query/v1", &[1; 32], &raw).unwrap();
-        let request = || HostServiceRequest {
-            capability: "bmux.storage",
-            kind: ServiceKind::Query,
-            interface: "storage-query/v1",
-            operation: "get",
-            payload: &payload,
+        let request = || {
+            HostServiceRequest::new(
+                "bmux.storage",
+                ServiceKind::Query,
+                "storage-query/v1",
+                "get",
+                &payload,
+            )
         };
         assert!(host.try_invoke(&invocation, &request()).is_err());
         let host = host

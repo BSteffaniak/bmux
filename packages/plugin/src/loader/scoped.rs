@@ -4502,13 +4502,13 @@ mod tests {
             Arc::new(Capture(calls.clone())),
         );
         let invoke = || {
-            port.invoke(bmux_plugin_sdk::HostServiceRequest {
-                capability: "test",
-                kind: bmux_plugin_sdk::ServiceKind::Query,
-                interface: "test/v1",
-                operation: "read",
-                payload: &[],
-            })
+            port.invoke(bmux_plugin_sdk::HostServiceRequest::new(
+                "test",
+                bmux_plugin_sdk::ServiceKind::Query,
+                "test/v1",
+                "read",
+                &[],
+            ))
         };
         // During `activate`.
         invoke().unwrap();
@@ -4555,13 +4555,13 @@ mod tests {
         );
         for _ in 0..2 {
             assert_eq!(
-                port.invoke(bmux_plugin_sdk::HostServiceRequest {
-                    capability: "test",
-                    kind: bmux_plugin_sdk::ServiceKind::Query,
-                    interface: "test/v1",
-                    operation: "read",
-                    payload: &[],
-                })
+                port.invoke(bmux_plugin_sdk::HostServiceRequest::new(
+                    "test",
+                    bmux_plugin_sdk::ServiceKind::Query,
+                    "test/v1",
+                    "read",
+                    &[]
+                ))
                 .unwrap(),
                 vec![42]
             );
@@ -4572,13 +4572,13 @@ mod tests {
         }
         activation.close().unwrap();
         assert!(
-            port.invoke(bmux_plugin_sdk::HostServiceRequest {
-                capability: "test",
-                kind: bmux_plugin_sdk::ServiceKind::Query,
-                interface: "test/v1",
-                operation: "read",
-                payload: &[],
-            })
+            port.invoke(bmux_plugin_sdk::HostServiceRequest::new(
+                "test",
+                bmux_plugin_sdk::ServiceKind::Query,
+                "test/v1",
+                "read",
+                &[]
+            ))
             .is_err()
         );
         assert_eq!(calls.lock().unwrap().len(), 2);
@@ -4616,13 +4616,13 @@ mod tests {
                         return Ok(vec![]);
                     };
                     let mut response = services
-                        .invoke(bmux_plugin_sdk::HostServiceRequest {
-                            capability: "test",
-                            kind: bmux_plugin_sdk::ServiceKind::Query,
-                            interface: "test",
-                            operation: "test",
-                            payload: &[],
-                        })
+                        .invoke(bmux_plugin_sdk::HostServiceRequest::new(
+                            "test",
+                            bmux_plugin_sdk::ServiceKind::Query,
+                            "test",
+                            "test",
+                            &[],
+                        ))
                         .map_err(|error| {
                             bmux_plugin_sdk::PluginCommandError::failed(error.to_string())
                         })?;
@@ -4835,12 +4835,14 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        let request = || bmux_plugin_sdk::HostServiceOwnedRequest {
-            capability: "test.host".into(),
-            kind: bmux_plugin_sdk::ServiceKind::Query,
-            interface: "test/v1".into(),
-            operation: "get".into(),
-            payload: vec![7],
+        let request = || {
+            bmux_plugin_sdk::HostServiceOwnedRequest::new(
+                "test.host",
+                bmux_plugin_sdk::ServiceKind::Query,
+                "test/v1",
+                "get",
+                vec![7],
+            )
         };
         assert_eq!(
             services.call_service_async(request()).await.unwrap(),

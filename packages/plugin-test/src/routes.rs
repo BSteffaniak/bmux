@@ -112,7 +112,21 @@ pub struct Routes {
     /// The capabilities each loaded plugin was granted, for the host
     /// dispatch of calls it serves on behalf of a client.
     grants: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    /// The deadline each host-service call arrived with, by `(caller,
+    /// interface)`, in arrival order.
+    deadlines: Mutex<Vec<HostCallDeadline>>,
     data_dir: PathBuf,
+}
+
+/// The deadline one host-service call arrived at the host with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostCallDeadline {
+    /// The plugin (or test) that made the call.
+    pub caller: String,
+    pub interface: String,
+    pub operation: String,
+    /// The call's timeout as the host received it.
+    pub timeout: Option<std::time::Duration>,
 }
 
 impl Routes {
@@ -122,7 +136,27 @@ impl Routes {
             providers: Mutex::default(),
             storage: Mutex::default(),
             grants: Mutex::default(),
+            deadlines: Mutex::default(),
             data_dir,
+        }
+    }
+
+    /// The deadlines host-service calls have arrived with so far.
+    pub fn deadlines(&self) -> Vec<HostCallDeadline> {
+        self.deadlines
+            .lock()
+            .map(|deadlines| deadlines.clone())
+            .unwrap_or_default()
+    }
+
+    fn record_deadline(&self, caller: &str, request: &HostServiceOwnedRequest) {
+        if let Ok(mut deadlines) = self.deadlines.lock() {
+            deadlines.push(HostCallDeadline {
+                caller: caller.to_owned(),
+                interface: request.interface.clone(),
+                operation: request.operation.clone(),
+                timeout: request.timeout,
+            });
         }
     }
 
@@ -268,6 +302,7 @@ impl Routes {
     ) -> PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
         let routes = Arc::clone(self);
         let caller = caller.to_owned();
+        routes.record_deadline(&caller, &request);
         let denied = granted.is_some_and(|granted| !granted.contains(&request.capability));
         if let Some(origin) = stream_origin(&request) {
             return Box::pin(async move { origin });

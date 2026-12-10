@@ -3675,13 +3675,13 @@ mod tests {
                 .host_service_port
                 .as_ref()
                 .unwrap()
-                .invoke(HostServiceRequest {
-                    capability: "bmux.theme.write",
-                    kind: ServiceKind::Command,
-                    interface: "theme-control-v1",
-                    operation: "current",
-                    payload: &wrong,
-                })
+                .invoke(HostServiceRequest::new(
+                    "bmux.theme.write",
+                    ServiceKind::Command,
+                    "theme-control-v1",
+                    "current",
+                    &wrong
+                ))
                 .is_err()
         );
         assert_eq!(effects.load(Ordering::SeqCst), 0);

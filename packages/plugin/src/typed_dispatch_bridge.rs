@@ -20,6 +20,7 @@ use crate::ServiceCaller;
 pub struct ServiceCallerDispatchClient<'a, C: ServiceCaller + ?Sized> {
     caller: &'a C,
     asynchronous: bool,
+    timeout: Option<std::time::Duration>,
 }
 
 impl<'a, C: ServiceCaller + ?Sized> ServiceCallerDispatchClient<'a, C> {
@@ -29,6 +30,7 @@ impl<'a, C: ServiceCaller + ?Sized> ServiceCallerDispatchClient<'a, C> {
         Self {
             caller,
             asynchronous: false,
+            timeout: None,
         }
     }
     /// Select the bound asynchronous host executor, never synchronous fallback.
@@ -37,7 +39,17 @@ impl<'a, C: ServiceCaller + ?Sized> ServiceCallerDispatchClient<'a, C> {
         Self {
             caller,
             asynchronous: true,
+            timeout: None,
         }
+    }
+
+    /// Give every asynchronous call through this client `timeout` as its
+    /// deadline (see [`bmux_plugin_sdk::HostServiceOwnedRequest::timeout`]),
+    /// so the host holds it, and the nested calls it makes, that long.
+    #[must_use]
+    pub const fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
     }
 }
 
@@ -58,6 +70,7 @@ where
         payload: Vec<u8>,
     ) -> impl Future<Output = Result<Vec<u8>, TypedDispatchClientError>> + Send {
         let asynchronous = self.asynchronous;
+        let timeout = self.timeout;
         async move {
             let kind = match kind {
                 InvokeServiceKind::Query => ServiceKind::Query,
@@ -65,13 +78,16 @@ where
             };
             let result = if asynchronous {
                 self.caller
-                    .call_service_async(bmux_plugin_sdk::HostServiceOwnedRequest {
-                        capability: capability.into(),
-                        kind,
-                        interface: interface_id.into(),
-                        operation: operation.into(),
-                        payload,
-                    })
+                    .call_service_async(
+                        bmux_plugin_sdk::HostServiceOwnedRequest::new(
+                            capability,
+                            kind,
+                            interface_id,
+                            operation,
+                            payload,
+                        )
+                        .with_timeout(timeout),
+                    )
                     .await
             } else {
                 self.caller
