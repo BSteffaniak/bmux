@@ -431,6 +431,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             hits: !self.dragging,
             hit_prefix: self.hit_prefix,
             expanded: core::cell::Cell::new(None),
+            painted: core::cell::RefCell::new(Vec::new()),
         };
         // Visible items in index order, with their detail levels.
         let mut supported: Vec<(ProjectionClass, bool)> = Vec::new();
@@ -540,10 +541,16 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             .filter(|v| v.level != DetailLevel::Point)
             .collect();
         order.sort_by_key(|v| (v.item.layer, std::cmp::Reverse(v.item.emphasis.role)));
+        // Each live item with how many items had been drawn when its content was.
+        let mut marks: Vec<(usize, usize)> = Vec::new();
         for v in order {
             let item = &v.item;
             if let Some(content) = &v.content {
+                let live = out.live.len();
                 self.paint_content(cx, painter, item, v.level, content, out);
+                if out.live.len() > live {
+                    marks.push((live, painter.painted.borrow().len()));
+                }
             } else if is_card(v.level) {
                 painter.card(cx, item, |interior| {
                     self.items.card_lines(item.id, interior)
@@ -551,6 +558,17 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             } else {
                 painter.pill(cx, item);
             }
+        }
+        // What was drawn after a live item's content covers it: those cells show the later
+        // item (whose hit region is on top), so input there is not the content's.
+        let drawn = painter.painted.borrow();
+        for (live, mark) in marks {
+            let live = &mut out.live[live];
+            live.covered = drawn[mark..]
+                .iter()
+                .map(|rect| rect.intersection(live.clip))
+                .filter(|rect| !rect.is_empty())
+                .collect();
         }
     }
 
@@ -629,6 +647,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
                         size,
                         clip,
                         interactive: content.interactive,
+                        covered: Vec::new(),
                         layout,
                     });
                 }

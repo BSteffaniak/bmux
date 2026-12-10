@@ -259,6 +259,9 @@ pub(crate) struct ItemPainter<'a, P: WorldToScreen + ?Sized> {
     pub hit_prefix: &'a str,
     /// The item this frame drew wider than its world rectangle (the hovered one), if any.
     pub expanded: core::cell::Cell<Option<ExpandedItem>>,
+    /// The visible cells of every item drawn so far, in paint order (an item's whole extent,
+    /// widened when hovered), so the plane can tell which live content a later item covers.
+    pub painted: core::cell::RefCell<Vec<Rect>>,
 }
 
 impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
@@ -278,51 +281,43 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         (x0.min(right - w).max(left), w)
     }
 
+    /// The cells `from..to` (corners in screen cells) inside the viewport, or `None` when none
+    /// are.
+    fn visible_cells(&self, from: (i64, i64), to: (i64, i64)) -> Option<Rect> {
+        let rect = ScreenRect {
+            x: from.0,
+            y: from.1,
+            width: to.0 - from.0,
+            height: to.1 - from.1,
+        }
+        .visible(self.viewport);
+        (!rect.is_empty()).then_some(rect)
+    }
+
+    /// Note that an item was drawn over `rect` (already clipped to the viewport).
+    fn note_painted(&self, rect: Rect) {
+        self.painted.borrow_mut().push(rect);
+    }
+
     /// Note that `id` was drawn widened over `x0..x0 + w`, rows `y0..y1`.
     fn note_expanded(&self, id: ItemId, (x0, w): (i64, i64), (y0, y1): (i64, i64)) {
-        let v = self.viewport;
-        let left = x0.max(i64::from(v.x));
-        let right = (x0 + w).min(i64::from(v.right()));
-        let top = y0.max(i64::from(v.y));
-        let bottom = y1.min(i64::from(v.bottom()));
-        if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
-            u16::try_from(left),
-            u16::try_from(top),
-            u16::try_from(right - left),
-            u16::try_from(bottom - top),
-        ) && w > 0
-            && h > 0
-        {
-            self.expanded
-                .set(Some(ExpandedItem::new(id, Rect::new(x, y, w, h))));
+        if let Some(rect) = self.visible_cells((x0, y0), (x0 + w, y1)) {
+            self.note_painted(rect);
+            self.expanded.set(Some(ExpandedItem::new(id, rect)));
         }
     }
 
-    /// A drawn item takes a hand pointer (a click selects it), clipped to the viewport.
+    /// A drawn item takes a hand pointer (a click selects it), clipped to the viewport; it
+    /// covers whatever was drawn there before it.
     fn pointer(&self, cx: &mut PaintCx<'_, '_>, id: ItemId, from: (i64, i64), to: (i64, i64)) {
-        if !self.hits {
+        let Some(rect) = self.visible_cells(from, to) else {
             return;
-        }
-        let v = self.viewport;
-        let (left, top) = (from.0.max(i64::from(v.x)), from.1.max(i64::from(v.y)));
-        let (right, bottom) = (
-            to.0.min(i64::from(v.right())),
-            to.1.min(i64::from(v.bottom())),
-        );
-        if let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
-            u16::try_from(left),
-            u16::try_from(top),
-            u16::try_from(right - left),
-            u16::try_from(bottom - top),
-        ) && w > 0
-            && h > 0
-        {
+        };
+        self.note_painted(rect);
+        if self.hits {
             cx.push_hit(
-                HitRegion::new(
-                    format!("{}.item.{}", self.hit_prefix, id.0),
-                    Rect::new(x, y, w, h),
-                )
-                .role(HitRole::Action),
+                HitRegion::new(format!("{}.item.{}", self.hit_prefix, id.0), rect)
+                    .role(HitRole::Action),
             );
         }
     }

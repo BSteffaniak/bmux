@@ -20,9 +20,9 @@ use bmux_tui::style::Style;
 use bmux_tui::text::Line;
 
 use super::{
-    ContentThresholds, DetailLevel, DetailThresholds, ItemContent, ItemId, LiveInput, Plane,
-    PlaneCamera, PlaneIndex, PlaneItem, PlaneItems, PlanePaint, PlaneState, PlaneStyles,
-    ProjectedPictures, ScreenSize, ThumbnailRenderer, WorldRect,
+    ContentThresholds, DetailLevel, DetailThresholds, ItemContent, ItemEmphasis, ItemId, ItemRole,
+    LiveInput, Plane, PlaneCamera, PlaneIndex, PlaneItem, PlaneItems, PlanePaint, PlaneState,
+    PlaneStyles, ProjectedPictures, ScreenSize, ThumbnailRenderer, WorldRect,
 };
 use crate::theme::ComponentTheme;
 
@@ -569,4 +569,120 @@ fn ignored_presses_focus_but_fall_through_and_stale_focus_is_dropped() {
             )
             .consumed()
     );
+}
+
+#[test]
+fn a_selected_card_over_live_content_takes_its_cells() {
+    let mut items = Items::new();
+    // A plain card overlapping item 1's content, selected so it is painted last.
+    let id = ItemId(3);
+    let mut card = PlaneItem::new(id, WorldRect::new(10.0, 2.0, 12.0, 4.0), "selected");
+    card.emphasis = ItemEmphasis::new(ItemRole::Selected);
+    items.described.insert(id, card);
+    let mut state = state_at(15.0, 5.0, 1.0);
+    let painted = paint(&items, &mut state);
+    let live = &painted.paint.live[0];
+    assert_eq!(live.id, ItemId(1));
+    assert_eq!(live.covered, [Rect::new(15, 4, 12, 4)]);
+    assert!(!live.contains(Point::new(16, 5)) && live.contains(Point::new(8, 4)));
+    // The card's hit region is the topmost one there: the plane selects it.
+    let topmost = painted
+        .hits
+        .iter()
+        .rev()
+        .find(|(_, area)| area.contains(Point::new(16, 5)))
+        .map(|(hit, _)| hit.as_str());
+    assert_eq!(topmost, Some("plane.item.3"));
+    // A press on the card is the plane's, not the hidden component's.
+    let mut input = LiveInput::default();
+    let routed = input.route(
+        &mouse(MouseEventKind::Down(MouseButton::Left), 16, 5),
+        &items,
+        &painted.paint,
+    );
+    assert_eq!(routed.item, None);
+    assert!(!routed.consumed() && !routed.focus_changed);
+    assert_eq!(input.focused(), None);
+    assert_eq!(*items.log.borrow(), Vec::<String>::new());
+    // Beside the card the content still takes the press.
+    let routed = input.route(
+        &mouse(MouseEventKind::Down(MouseButton::Left), 8, 4),
+        &items,
+        &painted.paint,
+    );
+    assert_eq!(routed.item, Some(ItemId(1)));
+    assert!(routed.consumed());
+}
+
+#[test]
+fn a_hovered_pill_widened_over_live_content_takes_its_cells() {
+    let mut items = Items::new();
+    // A pill right of item 1, hovered with a long name: widened leftwards over its content.
+    let id = ItemId(4);
+    let mut pill = PlaneItem::new(id, WorldRect::new(31.0, 4.0, 4.0, 1.0), "pill");
+    pill.expanded_label = Some("a_very_long_pill_name".into());
+    pill.emphasis = ItemEmphasis {
+        hovered: true,
+        ..ItemEmphasis::new(ItemRole::Hovered)
+    };
+    items.described.insert(id, pill);
+    let mut state = state_at(15.0, 5.0, 1.0);
+    let painted = paint(&items, &mut state);
+    let widened = Rect::new(17, 6, 23, 1);
+    assert_eq!(
+        painted.paint.expanded.map(|e| (e.id, e.rect)),
+        Some((id, widened))
+    );
+    assert!(row(&painted.buffer, 6).contains("a_very_long_pill_name"));
+    let live = &painted.paint.live[0];
+    assert_eq!(live.covered, [Rect::new(17, 6, 17, 1)]);
+    // A press on the widened part is the plane's (its controller hits the expanded pill).
+    let mut input = LiveInput::default();
+    for x in [17, 20, 33] {
+        let routed = input.route(
+            &mouse(MouseEventKind::Down(MouseButton::Left), x, 6),
+            &items,
+            &painted.paint,
+        );
+        assert!(routed.item.is_none() && !routed.consumed(), "column {x}");
+    }
+    assert_eq!(*items.log.borrow(), Vec::<String>::new());
+    // The row below shows the content again.
+    let routed = input.route(
+        &mouse(MouseEventKind::Down(MouseButton::Left), 20, 7),
+        &items,
+        &painted.paint,
+    );
+    assert_eq!(routed.item, Some(ItemId(1)));
+    assert_eq!(*items.log.borrow(), ["Down(Left) 14,4"]);
+}
+
+#[test]
+fn a_live_item_painted_over_another_takes_its_cells() {
+    let mut items = Items::new();
+    // Item 2 moved over item 1's right half, on a higher layer.
+    if let Some(item) = items.described.get_mut(&ItemId(2)) {
+        item.rect = WorldRect::new(20.0, 3.0, 30.0, 10.0);
+        item.layer = 1;
+    }
+    let mut state = state_at(15.0, 5.0, 1.0);
+    let painted = paint(&items, &mut state);
+    let ids: Vec<ItemId> = painted.paint.live.iter().map(|l| l.id).collect();
+    assert_eq!(ids, [ItemId(1), ItemId(2)]);
+    assert_eq!(painted.paint.live[0].covered, [Rect::new(25, 5, 9, 6)]);
+    assert_eq!(painted.paint.live[1].covered, Vec::<Rect>::new());
+    let mut input = LiveInput::default();
+    // On item 2's frame (over item 1's content): nobody's content.
+    let routed = input.route(
+        &mouse(MouseEventKind::Down(MouseButton::Left), 25, 6),
+        &items,
+        &painted.paint,
+    );
+    assert!(routed.item.is_none());
+    let routed = input.route(
+        &mouse(MouseEventKind::Down(MouseButton::Left), 27, 7),
+        &items,
+        &painted.paint,
+    );
+    assert_eq!(routed.item, Some(ItemId(2)));
 }

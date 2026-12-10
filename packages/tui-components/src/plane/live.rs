@@ -47,7 +47,10 @@
 //! that layout, transform and clip, so painting and input use one layout. Items off screen are
 //! not painted, are not reported and receive nothing. Before the component paints, the item
 //! registers its `{prefix}.item.{id}` hit region over its whole rectangle, so the component's
-//! own hit regions lie above it.
+//! own hit regions lie above it. Items painted after it (the selection, a hovered card or pill
+//! widened over its neighbours, any overlapping item) cover it: their hit regions lie above the
+//! component's, and the plane reports the covered cells ([`LiveItem::covered`]) so
+//! [`LiveInput`] routes nothing there; those cells belong to the item on top.
 //!
 //! Application state stays caller-owned: the component borrows it (a table's
 //! `RefCell<TableState>`, a text view's scroll state), and [`LiveInput`] holds only the focused
@@ -282,15 +285,20 @@ pub struct LiveItem {
     pub clip: Rect,
     /// Whether the content takes input ([`ItemContent::interactive`]).
     pub interactive: bool,
+    /// The parts of [`Self::clip`] that items painted after this one cover (the selection,
+    /// a hovered card or pill widened over it, any overlapping item): those cells show the
+    /// other item, so they are not this content's and route nothing to it.
+    pub covered: Vec<Rect>,
     /// The component's layout, as painted.
     pub layout: LayoutNode,
 }
 
 impl LiveItem {
-    /// Whether screen cell `point` shows this item's content.
+    /// Whether screen cell `point` shows this item's content: it is visible and no item
+    /// painted later covers it.
     #[must_use]
-    pub const fn contains(&self, point: Point) -> bool {
-        self.clip.contains(point)
+    pub fn contains(&self, point: Point) -> bool {
+        self.clip.contains(point) && !self.covered.iter().any(|rect| rect.contains(point))
     }
 
     /// An event context for this item: its layout, translated to its content rectangle and
@@ -343,7 +351,7 @@ impl LiveRouting {
 ///
 /// | Event | Goes to |
 /// | --- | --- |
-/// | Left, middle or right press | the topmost live, interactive item whose visible content contains it (not on the overview or the zoom control): it becomes the focused item, and holds the pointer capture when its component consumes the press. A press elsewhere clears the focus. |
+/// | Left, middle or right press | the live, interactive item whose content shows at the pointer: visible, not covered by an item painted after it (the selection, a widened hovered card or pill: [`LiveItem::covered`]), and not under the overview or the zoom control: it becomes the focused item, and holds the pointer capture when its component consumes the press. A press elsewhere clears the focus. |
 /// | Drag, release | the capturing item wherever the pointer is (a release ends the capture), else the item under the pointer |
 /// | Pointer move | the item under the pointer |
 /// | Wheel | the item under the pointer when it is the focused item (otherwise the plane zooms and pans) |
