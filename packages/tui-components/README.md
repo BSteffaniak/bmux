@@ -780,6 +780,38 @@ With bdag's palette the paint reproduces bdag's asset graph canvas cell for
 cell; `tests/plane_drawing_parity.rs` replays scenes recorded from bdag's own
 drawing code.
 
+## Plane interaction
+
+`plane::PlaneController` (feature `plane`) is the plane's caller-owned pointer
+and keyboard controller. `handle_mouse(event, &mut PlaneState, context, now)`
+moves the camera and returns a `PlaneResponse`: a `PlaneOutcome` and, when a
+motion started, when its first animation frame is due. It never touches
+application state; the outcome says what happened and the application applies
+its own policy:
+
+* wheel notches zoom around the pointer (shifted or horizontal ones pan);
+* a left or middle press starts a gesture the controller captures until the
+  release, even outside the viewport; travel of a cell or more pans the camera
+  with the pointer, or with ctrl draws a box (`BoxSelecting`, painted by
+  `paint_box`) whose release reports the items it touches (`BoxSelect`);
+* a release without travel is a `Click { item, modifiers }` (bdag: ctrl
+  toggles, alt adds a range, otherwise select), an `Activate` on the selected
+  item, or an `EmptyClick`;
+* presses and drags on the overview jump the camera (`OverviewJump`);
+* pointer moves report `Hover` only when the hovered item changes;
+* a right press reports `ContextAt { item, point }` for a context menu.
+
+`PlaneInputContext` carries the `PlaneIndex`, the overview as drawn, the
+selection and the items drawn beyond their world rectangles
+(`ExpandedItem`s, recorded while painting), which are hit where they are
+drawn. Keys are bound by the application: `pan`, `zoom_in`, `zoom_out`, `fit`,
+`focus` (reading zoom, then detail), `frame_items` and `move_selection` are
+methods. `kick` and `frame` replace a frame timer loop: schedule the instant
+they return with a keyed runtime timer. With the default `PlaneInputConfig`
+the controller reproduces bdag's graph canvas input event for event;
+`tests/plane_interaction_parity.rs` replays sessions recorded from bdag's own
+code.
+
 ## Component conventions
 
 Interactive components should follow the same shape as the existing text input

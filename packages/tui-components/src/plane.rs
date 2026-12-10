@@ -17,6 +17,11 @@
 //!   the visible region outlined) and the zoom slider, painted on a
 //!   [`SubcellRaster`](bmux_tui::subcell::SubcellRaster) with caller-supplied
 //!   [`PlaneStyles`], with their hit regions and pointer mapping.
+//! - [`PlaneController`]: caller-owned pointer and keyboard interaction. It turns mouse events
+//!   into camera motion and [`PlaneOutcome`]s (click, activate, box-select, context menu, hover
+//!   changes) without touching application state, owns drag capture, reports when animation
+//!   frames are due, and offers the keyboard actions (pan, zoom, fit, focus, framing, moving the
+//!   selection) as methods for the application's own keymap.
 //! - [`connectors`]: the lines between items ([`ConnectorLayer`]), drawn under them on a
 //!   sub-cell raster through a [`WorldToScreen`] projection such as [`PlaneState`].
 //! - [`items`]: what an item looks like at each detail level (card, pill, point) and how its
@@ -59,6 +64,7 @@ mod geometry;
 mod index;
 pub mod items;
 pub mod labels;
+mod input;
 mod overview;
 pub mod paint;
 mod styles;
@@ -76,6 +82,10 @@ pub use geometry::{Heading, ItemId, WorldBounds, WorldRect};
 pub use index::{PlaneIndex, PlaneQueryStats};
 pub use items::{CardInterior, ItemEmphasis, ItemRole, PlaneItem, PlaneItems};
 pub use labels::{Claim, LabelPolicy, Occupancy};
+pub use input::{
+    ExpandedItem, PlaneController, PlaneGesture, PlaneInputConfig, PlaneInputContext, PlaneOutcome,
+    PlaneResponse,
+};
 pub use overview::{OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout};
 pub use paint::{InitialFraming, Plane, PlaneOptions, PlanePaint};
 pub use styles::{

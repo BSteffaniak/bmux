@@ -634,6 +634,43 @@ fn plane_composed_scene(name: &str, theme: bmux_tui_components::theme::Component
 }
 
 #[test]
+fn plane_box_select() {
+    use bmux_tui::event::{MouseButton, MouseEvent, MouseEventKind, MouseModifiers};
+    use bmux_tui::geometry::Point;
+    use bmux_tui_components::plane::{
+        ItemId, PlaneCamera, PlaneController, PlaneIndex, PlaneInputContext, PlaneState,
+        PlaneStyles, WorldRect,
+    };
+    use bmux_tui_components::theme::ComponentTheme;
+    let index = PlaneIndex::from_items([(ItemId(1), WorldRect::new(0.0, 0.0, 30.0, 4.0))]);
+    let viewport = Rect::new(2, 1, 36, 10);
+    let mut state = PlaneState::default();
+    state.set_viewport(viewport);
+    state.set_camera(PlaneCamera::new(15.0, 2.0, 1.0));
+    let mut controller = PlaneController::default();
+    let context = PlaneInputContext::new(&index);
+    let now = std::time::Instant::now();
+    let ctrl = MouseModifiers {
+        ctrl: true,
+        ..MouseModifiers::NONE
+    };
+    // A ctrl-drag box from inside the viewport to past its bottom-right corner (clamped).
+    for (kind, x, y) in [
+        (MouseEventKind::Down(MouseButton::Left), 8, 3),
+        (MouseEventKind::Drag(MouseButton::Left), 50, 20),
+    ] {
+        let mouse = MouseEvent::new(kind, Point::new(x, y)).with_modifiers(ctrl);
+        let _ = controller.handle_mouse(&mouse, &mut state, &context, now);
+    }
+    let style = PlaneStyles::from(ComponentTheme::opaque_dark())
+        .overview
+        .marked;
+    scene("plane_box_select", 40, 12, |cx| {
+        controller.paint_box(cx, viewport, style);
+    });
+}
+
+#[test]
 fn progress_bar() {
     use bmux_tui_components::progress_bar::{ProgressBarComponent, ProgressBarValue};
     scene("progress_bar", 12, 2, |cx| {
