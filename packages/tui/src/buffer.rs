@@ -411,6 +411,27 @@ impl Buffer {
         }
     }
 
+    /// A buffer over `area` holding the cells of `from` (a rectangle of `source` of `area`'s
+    /// size, inside it) exactly as they are, sharing `source`'s tables: one memory copy per row,
+    /// with no blank fill first.
+    pub(crate) fn region_of(source: &Self, from: Rect, area: Rect) -> Self {
+        debug_assert_eq!(from.size(), area.size());
+        debug_assert_eq!(from.intersection(source.area), from);
+        let mut cells = Vec::with_capacity(usize::from(area.width) * usize::from(area.height));
+        for y in from.y..from.bottom() {
+            if let Some(start) = source.index(Point::new(from.x, y)) {
+                cells.extend_from_slice(&source.cells[start..start + usize::from(from.width)]);
+            }
+        }
+        cells.resize(usize::from(area.width) * usize::from(area.height), Cell::BLANK);
+        Self {
+            area,
+            cells,
+            tables: source.tables.clone(),
+            spill: None,
+        }
+    }
+
     /// Copy `len` cells of `source` from index `source_start` to this buffer at `start`: a
     /// memory copy, then (only when both buffers have their own tables) the cells naming
     /// `source`'s tables named in this buffer's.

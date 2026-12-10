@@ -55,8 +55,9 @@
 //!
 //! # Warm-up and confirmation
 //!
-//! Content that changes every frame never pays for a recording: a key must be seen on
-//! [`PictureCacheConfig::warmup_frames`] consecutive frames before it is recorded, and the
+//! Content that changes every frame never pays for a recording: a key must be painted on
+//! [`PictureCacheConfig::warmup_frames`] consecutive frames after the one it first appears in
+//! before it is recorded, and the
 //! recording must then be reproduced exactly by [`PictureCacheConfig::confirm_frames`] further
 //! recordings before it is drawn. A recording that differs for an unchanged key proves the
 //! component's revisions incomplete: the identity is then never cached again while its entry
@@ -85,7 +86,9 @@ use crate::style::Style;
 pub struct PictureCacheConfig {
     /// Most bytes the cached pictures may hold together.
     pub max_bytes: usize,
-    /// Consecutive frames a key must be painted with before it is recorded (at least 1).
+    /// Consecutive frames a key must be painted with, after the frame it first appears in,
+    /// before it is recorded (at least 1). Its layout is fingerprinted from the second frame
+    /// on, so content that changes every frame never pays for that either.
     pub warmup_frames: u32,
     /// Recordings that must reproduce the first exactly before it is drawn.
     pub confirm_frames: u32,
@@ -99,11 +102,12 @@ pub struct PictureCacheConfig {
 }
 
 impl PictureCacheConfig {
-    /// 32 MiB of pictures, recorded after two frames, confirmed once, dropped after 120 idle
-    /// frames, verifying in debug builds, and recordings of at most 256 Ki cells.
+    /// 32 MiB of pictures, recorded on a key's second consecutive frame, confirmed once (drawn
+    /// from the fourth), dropped after 120 idle frames, verifying in debug builds, and
+    /// recordings of at most 256 Ki cells.
     pub const DEFAULT: Self = Self {
         max_bytes: 32 << 20,
-        warmup_frames: 2,
+        warmup_frames: 1,
         confirm_frames: 1,
         max_idle_frames: 120,
         verify: cfg!(debug_assertions),
@@ -148,34 +152,18 @@ pub struct PictureCacheStats {
     pub bytes: usize,
 }
 
-/// What a component's paint is keyed by; see the [module documentation](self).
+/// What a component's paint is keyed by, besides its layout's fingerprint (computed only when
+/// these match); see the [module documentation](self).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PictureKey {
     pub(crate) revision: ComponentRevision,
-    pub(crate) layout: u64,
     pub(crate) size: Size,
     pub(crate) inherited: Style,
 }
 
-impl PictureKey {
-    pub(crate) fn new(
-        revision: ComponentRevision,
-        layout: &LayoutNode,
-        size: Size,
-        inherited: Style,
-    ) -> Self {
-        Self {
-            revision,
-            layout: layout_fingerprint(layout),
-            size,
-            inherited,
-        }
-    }
-}
-
 /// A deterministic fingerprint of everything in a resolved layout.
 fn layout_fingerprint(layout: &LayoutNode) -> u64 {
-    fn walk(node: &LayoutNode, state: &mut impl Hasher) {
+    fn walk(node: &LayoutNode, state: &mut Fingerprint) {
         node.id.hash(state);
         node.size.hash(state);
         node.metadata.semantics.hash(state);
@@ -196,10 +184,49 @@ fn layout_fingerprint(layout: &LayoutNode) -> u64 {
             walk(&child.node, state);
         }
     }
-    // A fixed-key hasher: the same layout fingerprints the same in every process.
-    let mut state = std::collections::hash_map::DefaultHasher::new();
+    let mut state = Fingerprint(0);
     walk(layout, &mut state);
     state.finish()
+}
+
+/// A fast fixed-key hasher (multiply-rotate over 8-byte words): the same layout fingerprints
+/// the same in every process.
+struct Fingerprint(u64);
+
+impl Fingerprint {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+
+    const fn mix(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for Fingerprint {
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.mix(u64::from_le_bytes(*chunk));
+        }
+        let mut word = [0; 8];
+        word[..rest.len()].copy_from_slice(rest);
+        self.mix(u64::from_le_bytes(word) ^ (rest.len() as u64) << 56);
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.mix(u64::from(value));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.mix(value);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.mix(value as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 /// What [`crate::paint::PaintCx::paint_retained`] does for one component.
@@ -218,6 +245,9 @@ pub(crate) enum CacheAction {
 #[derive(Debug)]
 struct Entry {
     key: PictureKey,
+    /// The fingerprint of the layout painted with `key`, once it has been painted twice with
+    /// it (computed only then: content that changes every frame never pays for it).
+    layout: Option<u64>,
     /// Consecutive frames painted with `key`.
     streak: u32,
     last_frame: u64,
@@ -348,14 +378,23 @@ impl PictureCache {
         }
     }
 
-    /// What to do for the component `id` painted with `key`, wholly visible or not.
-    pub(crate) fn begin(&mut self, id: &LayoutId, key: PictureKey, whole: bool) -> CacheAction {
+    /// What to do for the component `id` painted from `layout` with `key`, wholly visible or
+    /// not, inside another component's recording or not, and the fingerprint of `layout` to pass back with the outcome (0 when not computed).
+    pub(crate) fn begin(
+        &mut self,
+        id: &LayoutId,
+        key: PictureKey,
+        layout: &LayoutNode,
+        whole: bool,
+        nested: bool,
+    ) -> (CacheAction, u64) {
         let frame = self.frame;
         let Some(entry) = self.entries.get_mut(id) else {
             self.entries.insert(
                 id.clone(),
                 Entry {
                     key,
+                    layout: None,
                     streak: 1,
                     last_frame: frame,
                     picture: None,
@@ -365,10 +404,18 @@ impl PictureCache {
                 },
             );
             self.stats.misses += 1;
-            return self.first_sight_action(whole);
+            return (CacheAction::Paint, 0);
         };
-        if entry.key != key {
+        let mut fingerprint = 0;
+        let changed = if entry.key == key {
+            fingerprint = layout_fingerprint(layout);
+            entry.layout != Some(fingerprint)
+        } else {
+            true
+        };
+        if changed {
             entry.key = key;
+            entry.layout = (fingerprint != 0).then_some(fingerprint);
             entry.streak = 1;
             entry.confirmations = 0;
             entry.declined = false;
@@ -379,10 +426,9 @@ impl PictureCache {
             entry.streak = entry.streak.saturating_add(1);
         }
         entry.last_frame = frame;
-        if entry.untrusted {
-            return CacheAction::Paint;
-        }
-        if let Some(picture) = &entry.picture {
+        let action = if entry.untrusted {
+            CacheAction::Paint
+        } else if let Some(picture) = &entry.picture {
             if whole && (self.config.verify || entry.confirmations < self.config.confirm_frames) {
                 CacheAction::Confirm(picture.clone())
             } else if entry.confirmations >= self.config.confirm_frames
@@ -396,20 +442,22 @@ impl PictureCache {
             }
         } else {
             self.stats.misses += 1;
-            if whole && !entry.declined && entry.streak >= self.config.warmup_frames.max(1) {
+            if whole
+                && !entry.declined
+                && entry.layout.is_some()
+                && entry.streak >= self.config.warmup_frames.max(1)
+            {
                 CacheAction::Record
             } else {
                 CacheAction::Paint
             }
-        }
-    }
-
-    const fn first_sight_action(&self, whole: bool) -> CacheAction {
-        if whole && self.config.warmup_frames <= 1 {
-            CacheAction::Record
-        } else {
-            CacheAction::Paint
-        }
+        };
+        // Inside another component's recording only a draw is possible: one recording at a time.
+        let action = match action {
+            CacheAction::Record | CacheAction::Confirm(_) if nested => CacheAction::Paint,
+            action => action,
+        };
+        (action, fingerprint)
     }
 
     /// The picture drawn for `id` was drawn.
@@ -428,10 +476,15 @@ impl PictureCache {
         &mut self,
         id: &LayoutId,
         key: PictureKey,
+        layout: u64,
         outcome: Option<Result<Picture, ThroughDecline>>,
     ) {
         let max_bytes = self.config.max_bytes;
-        let Some(entry) = self.entries.get_mut(id).filter(|entry| entry.key == key) else {
+        let Some(entry) = self
+            .entries
+            .get_mut(id)
+            .filter(|entry| entry.key == key && entry.layout == Some(layout))
+        else {
             return;
         };
         match outcome {
@@ -457,10 +510,15 @@ impl PictureCache {
         &mut self,
         id: &LayoutId,
         key: PictureKey,
+        layout: u64,
         cached: &Picture,
         outcome: Option<Result<Picture, ThroughDecline>>,
     ) {
-        let Some(entry) = self.entries.get_mut(id).filter(|entry| entry.key == key) else {
+        let Some(entry) = self
+            .entries
+            .get_mut(id)
+            .filter(|entry| entry.key == key && entry.layout == Some(layout))
+        else {
             return;
         };
         match outcome {

@@ -124,9 +124,48 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         y: i64,
     ) -> Option<ReplayPath> {
         if self.frame.is_recording() {
-            return None;
+            if !self.records_cells_only() {
+                return None;
+            }
+            return self.draw_picture_flattened(picture, x, y);
         }
         self.draw_picture_in(picture, x, y, Mode::CellsOnly)
+    }
+
+    /// [`Self::draw_picture_cells`] inside a cells-only recording (a picture cache recording a
+    /// component through the frame, one of whose children is drawn from its own picture): the
+    /// child's cells and coverage become the recording's, and its metadata operations (with its
+    /// link registrations and occlusions) are recorded as the recording's own as they are
+    /// replayed, so the recording holds no nested picture and stays replayable through its
+    /// cells.
+    fn draw_picture_flattened(&mut self, picture: &Picture, x: i32, y: i64) -> Option<ReplayPath> {
+        let origin_x = self.origin_x.saturating_add(x);
+        let origin_y = self.origin_y.saturating_add(y);
+        let requested = translate_and_clip(
+            origin_x,
+            origin_y,
+            LocalRect::terminal(picture.bounds()),
+            self.frame.area(),
+        );
+        let clip = self.clip.intersection(requested);
+        if clip.is_empty() {
+            return Some(ReplayPath::Clipped);
+        }
+        let mut cx = PaintCx {
+            frame: self.frame,
+            origin_x,
+            origin_y,
+            clip,
+            inherited_style: self.inherited_style,
+        };
+        if !cx.cells_replayable(picture) {
+            return None;
+        }
+        cx.replay_cells(picture);
+        if let Some(recorder) = self.frame.recorder_mut() {
+            recorder.cover_flattened(picture, (i64::from(origin_x), origin_y), clip);
+        }
+        Some(ReplayPath::Cells)
     }
 
     fn draw_picture_in(
@@ -257,11 +296,23 @@ impl<'buffer> PaintCx<'_, 'buffer> {
                     continue;
                 };
                 let context = &inner.contexts[recorded.context as usize];
-                if let Some(cx) = self.operation_cx(context) {
-                    let given = cx
-                        .frame
-                        .link(uri.get(&inner.text), id.map(|id| id.get(&inner.text)));
+                if let Some(mut cx) = self.operation_cx(context) {
+                    let (uri, id) = (uri.get(&inner.text), id.map(|id| id.get(&inner.text)));
+                    let given = cx.frame.link(uri, id);
                     same &= given == *key;
+                    if cx.frame.is_recording() {
+                        // Drawn into a recording: the registration is the recording's own.
+                        cx.record_op(
+                            Effect::None,
+                            None,
+                            |recorder| Op::Link {
+                                uri: recorder.intern(uri),
+                                id: id.map(|id| recorder.intern(id)),
+                                key: given,
+                            },
+                            |_| {},
+                        );
+                    }
                 }
             }
             if !same {
@@ -444,8 +495,16 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             } => self.declare_metadata_availability(*area, *selection, *semantics),
             Op::Occlude(area) => {
                 if metadata_only {
-                    if let Some(area) = self.project_rect(*area) {
-                        self.frame.occlude_metadata(area);
+                    let occlude = |cx: &mut Self| {
+                        if let Some(projected) = cx.project_rect(*area) {
+                            cx.frame.occlude_metadata(projected);
+                        }
+                    };
+                    if self.frame.is_recording() {
+                        // Its cells are in the copy; the recording keeps its metadata half.
+                        self.record_op(Effect::None, None, |_| Op::Occlude(*area), occlude);
+                    } else {
+                        occlude(self);
                     }
                 } else {
                     self.occlude(*area);

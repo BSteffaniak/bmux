@@ -5,7 +5,7 @@ use super::{LocalRect, PaintCx, translate_and_clip};
 use crate::buffer::Buffer;
 use crate::component::{ChildLayout, Component};
 use crate::frame::{READ_CLIP, READ_CLOCK, READ_STATE};
-use crate::geometry::{Point, Rect, Size};
+use crate::geometry::{Rect, Size};
 use crate::picture::cache::{CacheAction, PictureKey};
 use crate::picture::{Picture, PictureBudget, Recorder, ThroughDecline};
 
@@ -62,9 +62,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             self.with_child(x, y, LocalRect::terminal(bounds), paint);
             return Err(NotRecorded::Unsuited);
         }
-        let local = Point::new(bounds.x, bounds.y);
-        let mut base = Buffer::empty(bounds);
-        base.copy_cells_from(self.frame.buffer(), clip, local);
+        let base = Buffer::region_of(self.frame.buffer(), clip, bounds);
         let outer_reads = self.frame.take_reads();
         let mut recorder = Recorder::new_through(clip, (origin_x, origin_y), budget);
         recorder.cells_only();
@@ -88,8 +86,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         if reads & READ_STATE != 0 || (reads & READ_CLOCK != 0 && self.frame.clock().is_some()) {
             return Ok(Err(ThroughDecline::ReadsFrameState));
         }
-        let mut raster = Buffer::empty(bounds);
-        raster.copy_cells_from(self.frame.buffer(), clip, local);
+        let raster = Buffer::region_of(self.frame.buffer(), clip, bounds);
         Ok(recorder.finish_through(raster, &base, reads & READ_CLIP != 0))
     }
 
@@ -111,7 +108,10 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             self.with_child_size(x, y, node.size, paint);
             return;
         };
-        if self.frame.picture_cache.is_none() || self.frame.recorder.is_some() {
+        // Inside a recording only a cells-only one (the cache's own) may draw children from
+        // their pictures, flattened into it; nothing else records there.
+        let nested = self.frame.recorder.is_some();
+        if self.frame.picture_cache.is_none() || (nested && !self.records_cells_only()) {
             self.with_child_size(x, y, node.size, paint);
             return;
         }
@@ -132,11 +132,15 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             return;
         }
         let whole = clip.width == width && clip.height == height;
-        let key = PictureKey::new(revision, node, Size::new(width, height), self.inherited_style);
+        let key = PictureKey {
+            revision,
+            size: Size::new(width, height),
+            inherited: self.inherited_style,
+        };
         let Some(cache) = self.frame.picture_cache.as_deref_mut() else {
             return;
         };
-        let action = cache.begin(&node.id, key, whole);
+        let (action, layout) = cache.begin(&node.id, key, node, whole, nested);
         let budget = cache.config().budget;
         match action {
             CacheAction::Paint => self.with_child_size(x, y, node.size, paint),
@@ -156,13 +160,13 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             CacheAction::Record => {
                 let outcome = self.paint_through(x, y, bounds, budget, paint).ok();
                 if let Some(cache) = self.frame.picture_cache.as_deref_mut() {
-                    cache.recorded(&node.id, key, outcome);
+                    cache.recorded(&node.id, key, layout, outcome);
                 }
             }
             CacheAction::Confirm(cached) => {
                 let outcome = self.paint_through(x, y, bounds, budget, paint).ok();
                 if let Some(cache) = self.frame.picture_cache.as_deref_mut() {
-                    cache.confirmed(&node.id, key, &cached, outcome);
+                    cache.confirmed(&node.id, key, layout, &cached, outcome);
                 }
             }
         }

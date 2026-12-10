@@ -359,6 +359,8 @@ pub struct Recorder {
     /// Keep the operations that only write cells; without them the picture replays through its
     /// cells only ([`Self::cells_only`]).
     keep_cell_ops: bool,
+    /// The last symbol found narrow (its bytes, at most 16), so repeats skip the width lookup.
+    narrow: ([u8; 16], u8),
 }
 
 impl Recorder {
@@ -380,7 +382,24 @@ impl Recorder {
             bytes: Self::base_bytes(cells),
             overflow: None,
             keep_cell_ops: true,
+            narrow: ([0; 16], u8::MAX),
         }
+    }
+
+    /// Whether painting `symbol` places a wide grapheme ([`crate::paint::wide_symbol`]),
+    /// remembering the last symbol found narrow.
+    pub fn wide_symbol(&mut self, symbol: &str) -> Option<CellReplayBlocker> {
+        let bytes = symbol.as_bytes();
+        let (last, len) = &self.narrow;
+        if usize::from(*len) == bytes.len() && last.get(..bytes.len()) == Some(bytes) {
+            return None;
+        }
+        let wide = crate::paint::wide_symbol(symbol);
+        if wide.is_none() && bytes.len() <= 16 {
+            self.narrow.0[..bytes.len()].copy_from_slice(bytes);
+            self.narrow.1 = u8::try_from(bytes.len()).unwrap_or(u8::MAX);
+        }
+        wide
     }
 
     /// Record a paint into a real frame whose cells over `bounds` (in its coordinates) are the
@@ -567,15 +586,29 @@ impl Recorder {
         self.suppressed -= 1;
     }
 
+    /// Fold a picture drawn into the frame through its cells, flattened into this cells-only
+    /// recording ([`crate::paint::PaintCx::draw_picture_cells`]), into the coverage: its cells
+    /// are this recording's, with no nested picture.
+    pub fn cover_flattened(&mut self, picture: &Picture, origin: (i64, i64), clip: Rect) {
+        self.cover_runs_of(picture, origin, clip);
+        self.pending.clear();
+    }
+
     /// Fold a picture drawn into the frame (already recorded as itself) into the coverage: its
     /// cells, at `origin` (scratch coordinates of its local origin) and inside `clip`, cover the
     /// frame's as its own coverage says.
     pub fn cover_picture(&mut self, picture: &Picture, origin: (i64, i64), clip: Rect) {
-        let inner = picture.inner();
         self.block(CellReplayBlocker::NestedPicture);
-        if let Some(blocker) = inner.blocker {
+        if let Some(blocker) = picture.inner().blocker {
             self.block(blocker);
         }
+        self.cover_runs_of(picture, origin, clip);
+    }
+
+    /// Cover the frame's cells as `picture`'s coverage says, drawn with its local origin at
+    /// `origin` inside `clip`.
+    fn cover_runs_of(&mut self, picture: &Picture, origin: (i64, i64), clip: Rect) {
+        let inner = picture.inner();
         let clip = clip.intersection(self.bounds);
         for (row, y) in (inner.bounds.y..inner.bounds.bottom()).enumerate() {
             let Ok(target_y) = u16::try_from(origin.1 + i64::from(y)) else {
@@ -633,19 +666,29 @@ impl Recorder {
         if let Some(blocker) = self.blocker {
             return Err(ThroughDecline::Blocked(blocker));
         }
-        let base_cells = base.raw_cells();
-        let blank = crate::buffer::Cell::BLANK;
-        let layered = self.coverage.iter().zip(base_cells).any(|(coverage, cell)| {
-            matches!(
-                Coverage::from_u8(*coverage),
-                Coverage::Overlay | Coverage::Restyle
-            ) && *cell != blank
-        });
-        if layered {
-            return Err(ThroughDecline::DrawsOverUnderlay);
+        let picture = self
+            .finish_with(raster, FrameChannels::default(), None, reads_clip)
+            .map_err(ThroughDecline::Budget)?;
+        let inner = picture.inner();
+        if inner.has_overlay {
+            // Only the runs it drew over or restyled depend on what was under them.
+            let blank = crate::buffer::Cell::BLANK;
+            let bounds = inner.bounds;
+            for row in 0..usize::from(bounds.height) {
+                let y = bounds.y + u16::try_from(row).unwrap_or(u16::MAX);
+                let runs =
+                    &inner.cover_runs[inner.cover_rows[row] as usize..inner.cover_rows[row + 1] as usize];
+                for run in runs {
+                    if matches!(run.coverage, Coverage::Overlay | Coverage::Restyle)
+                        && (run.start..run.end)
+                            .any(|x| base.raw(Point::new(x, y)).is_some_and(|cell| cell != blank))
+                    {
+                        return Err(ThroughDecline::DrawsOverUnderlay);
+                    }
+                }
+            }
         }
-        self.finish_with(raster, FrameChannels::default(), None, reads_clip)
-            .map_err(ThroughDecline::Budget)
+        Ok(picture)
     }
 
     fn finish_with(

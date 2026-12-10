@@ -379,9 +379,14 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// [`Self::replace_cell`] to replace the whole style.
     pub fn set_cell(&mut self, x: i32, y: i64, symbol: &str, style: Style) {
         if recording!(self) {
+            let wide = self.wide_symbol(symbol);
+            if self.records_cells_only() {
+                self.cells_only_cell(x, y, symbol, style, Effect::Overlay, wide);
+                return;
+            }
             self.record_cells_op(
                 Effect::Overlay,
-                wide_symbol(symbol),
+                wide,
                 |recorder| Op::SetCell {
                     x,
                     y,
@@ -406,9 +411,14 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// style (unset colors become the terminal default).
     pub fn replace_cell(&mut self, x: i32, y: i64, symbol: &str, style: Style) {
         if recording!(self) {
+            let wide = self.wide_symbol(symbol);
+            if self.records_cells_only() {
+                self.cells_only_cell(x, y, symbol, style, Effect::Replace, wide);
+                return;
+            }
             self.record_cells_op(
                 Effect::Replace,
-                wide_symbol(symbol),
+                wide,
                 |recorder| Op::ReplaceCell {
                     x,
                     y,
@@ -770,9 +780,10 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// cell's style. Filling is how a background is set or cleared.
     pub fn fill(&mut self, area: LocalRect, symbol: &str, style: Style) {
         if recording!(self) {
+            let wide = self.wide_symbol(symbol);
             self.record_cells_op(
                 Effect::Replace,
-                wide_symbol(symbol),
+                wide,
                 |recorder| Op::Fill {
                     area,
                     symbol: recorder.intern(symbol),
@@ -1503,6 +1514,45 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         self.record_op(effect, blocker, op, paint);
     }
 
+    /// [`Self::set_cell`] (`Effect::Overlay`) or [`Self::replace_cell`] (`Effect::Replace`) in a
+    /// cells-only recording: the write itself, then its cell folded into the coverage, without
+    /// the general recording path (a border is drawn a cell at a time).
+    fn cells_only_cell(
+        &mut self,
+        x: i32,
+        y: i64,
+        symbol: &str,
+        style: Style,
+        effect: Effect,
+        wide: Option<CellReplayBlocker>,
+    ) {
+        if let Some(area) = self.project_rect(LocalRect::new(x, y, 1, 1)) {
+            let style = self.inherited_style.patch(style);
+            let buffer = self.frame.buffer_mut(area);
+            let point = Point::new(area.x, area.y);
+            if effect == Effect::Replace {
+                buffer.set_cell(point, symbol, style);
+            } else {
+                buffer.overlay_cell(point, symbol, style);
+            }
+        }
+        if let Some(recorder) = self.frame.recorder_mut() {
+            if let Some(blocker) = wide {
+                recorder.block(blocker);
+            }
+            recorder.push_cells(effect);
+        }
+    }
+
+    /// Whether painting `symbol` places a wide grapheme, remembering the last symbol found
+    /// narrow (a border drawn cell by cell asks about one symbol many times).
+    fn wide_symbol(&mut self, symbol: &str) -> Option<CellReplayBlocker> {
+        self.frame.recorder.as_deref_mut().map_or_else(
+            || wide_symbol(symbol),
+            |recorder| recorder.wide_symbol(symbol),
+        )
+    }
+
     /// Whether the frame records a cells-only picture (operations that only write cells are not
     /// kept, so they need not be built).
     fn records_cells_only(&self) -> bool {
@@ -1538,7 +1588,7 @@ fn visible_line(line: &Line, left_clip: usize, width: usize) -> std::borrow::Cow
 }
 
 /// Whether painting `symbol` places a wide grapheme.
-fn wide_symbol(symbol: &str) -> Option<CellReplayBlocker> {
+pub(crate) fn wide_symbol(symbol: &str) -> Option<CellReplayBlocker> {
     (crate::buffer::grapheme_width(crate::buffer::safe_symbol(symbol)) > 1)
         .then_some(CellReplayBlocker::WideGrapheme)
 }

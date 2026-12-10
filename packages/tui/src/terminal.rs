@@ -1684,6 +1684,47 @@ mod tests {
             .unwrap();
         assert!(!terminal.writer().is_empty(), "a moved cursor is presented");
     }
+    /// Frames painted with the picture cache drawing (verification off) write exactly what
+    /// frames painted without it write, and leave the same hit regions, while most of their
+    /// components are drawn from pictures.
+    #[test]
+    fn frames_drawn_from_the_picture_cache_present_as_painted() {
+        use crate::composition::{Column, TextBlock};
+        use crate::picture::cache::PictureCacheConfig;
+        let area = crate::geometry::Rect::new(0, 0, 24, 4);
+        let mut cached = Terminal::new(Vec::new(), area);
+        cached.set_picture_cache(Some(PictureCacheConfig {
+            verify: false,
+            ..PictureCacheConfig::DEFAULT
+        }));
+        let mut plain = Terminal::new(Vec::new(), area);
+        plain.set_picture_cache(None);
+        assert!(plain.picture_cache_stats().is_none());
+        for frame in 0..8_u32 {
+            let column = Column::new()
+                .id("root")
+                .child(TextBlock::new("a line that stays").id("still"))
+                .child(TextBlock::new(format!("frame {frame}")).id("ticker"));
+            let render = |cx: &mut PaintCx<'_, '_>| {
+                cx.paint_component(&column, area);
+            };
+            cached.writer_mut().clear();
+            plain.writer_mut().clear();
+            cached.draw(render).unwrap();
+            plain.draw(render).unwrap();
+            assert_eq!(
+                cached.writer(),
+                plain.writer(),
+                "frame {frame}: {:?}",
+                String::from_utf8_lossy(cached.writer())
+            );
+            assert_eq!(cached.state.hits(), plain.state.hits(), "frame {frame}");
+        }
+        let stats = cached.picture_cache_stats().expect("frames are painted with a cache");
+        assert!(stats.hits >= 4, "{stats:?}");
+        assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+    }
+
     fn sized(text: &str) -> Vec<crate::paint::SizedCell<'_>> {
         text.char_indices()
             .map(|(start, ch)| crate::paint::SizedCell {

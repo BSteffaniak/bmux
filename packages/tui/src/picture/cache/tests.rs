@@ -391,3 +391,53 @@ fn composition_children_are_drawn_from_the_cache() {
     assert!(stats.hits >= 2, "{stats:?}");
     assert_eq!(stats.revision_mismatches, 0);
 }
+
+/// A label that also registers a link and occludes a cell, for the metadata a flattened child
+/// brings into its parent's recording.
+struct Linked(Label);
+
+impl Component for Linked {
+    fn layout(&self, constraints: Constraints, cx: &mut LayoutCx) -> LayoutNode {
+        self.0.layout(constraints, cx)
+    }
+
+    fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        self.0.paint(layout, cx);
+        let mut style = Style::new().fg(Color::Yellow);
+        style.link = cx.link("https://example.com/a", None);
+        cx.set_cell(1, 1, "L", style);
+        cx.occlude(LocalRect::new(3, 1, 1, 1));
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        self.0.revision()
+    }
+}
+
+#[test]
+fn a_parent_records_its_cached_children_flattened() {
+    use crate::composition::Column;
+    let mut cache = Box::new(PictureCache::with_config(config()));
+    for frame_number in 0..10_u64 {
+        // The ticker changes on the first five frames, then the whole column is stable.
+        let ticker = frame_number.min(4);
+        let column = Column::new()
+            .id("column")
+            .child(Linked(Label::new("still", "still", Some(1))))
+            .child(Label::new(
+                "ticker",
+                &format!("tick {ticker}"),
+                Some(ticker),
+            ));
+        run(&mut cache, 1, &|cx: &mut PaintCx<'_, '_>| {
+            cx.push_hit(HitRegion::new("under", AREA));
+            cx.paint_component(&column, Rect::new(1, 0, 8, 4));
+        });
+    }
+    let stats = cache.stats();
+    // "still" is drawn on frames 3 and 4 and inside the column's recording and confirmation
+    // (5 and 6); the column is drawn from frame 7.
+    assert!(stats.hits >= 7, "{stats:?}");
+    assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+    assert_eq!(stats.declined, 0, "{stats:?}");
+}

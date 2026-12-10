@@ -418,10 +418,216 @@ fn pictures(kind: &str, content: &[Vec<(String, Style)>], target: &mut Buffer) {
             ));
         },
     );
+    paint_through(kind, content, target);
     if kind.is_empty() {
         picture_cards(target);
     }
     surfaces(kind, content, target);
+}
+
+/// Recording while painting into the real frame, as the picture cache records, against a plain
+/// paint and against recording into a scratch frame (cells only).
+fn paint_through(kind: &str, content: &[Vec<(String, Style)>], target: &mut Buffer) {
+    use crate::picture::{PictureBudget, PictureRecording};
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    let budget = PictureBudget::DEFAULT;
+    measure(
+        &format!("{kind}picture: record through the frame (paint + cells-only picture), 420x90"),
+        20,
+        CELLS,
+        || {
+            target.reset(area);
+            let mut frame = Frame::new(target);
+            frame.track_writes();
+            let mut cx = PaintCx::new(&mut frame);
+            black_box(
+                cx.paint_through(0, 0, area, budget, |cx| paint_rows(cx, content))
+                    .is_ok(),
+            );
+            black_box(&frame);
+        },
+    );
+    measure(
+        &format!("{kind}picture: record cells only into a scratch frame, 420x90"),
+        20,
+        CELLS,
+        || {
+            black_box(
+                PictureRecording::new(area)
+                    .cells_only()
+                    .record(|cx| paint_rows(cx, content))
+                    .ok(),
+            );
+        },
+    );
+    if !kind.is_empty() {
+        return;
+    }
+    let titles: Vec<String> = (0..300).map(|n| format!("silver/sales/{n}")).collect();
+    let mut cards = |name: &str, record: bool| {
+        measure(
+            &format!("picture: 300 cards 20x6, {name}"),
+            20,
+            300 * 120,
+            || {
+                target.reset(area);
+                let mut frame = Frame::new(target);
+                frame.track_writes();
+                let mut cx = PaintCx::new(&mut frame);
+                for (index, title) in (0_i32..).zip(&titles) {
+                    let (x, y) = (index % 20 * 21, i64::from(index / 20) * 6);
+                    let bounds = Rect::new(0, 0, 20, 6);
+                    if record {
+                        black_box(
+                            cx.paint_through(x, y, bounds, budget, |cx| paint_card(cx, title))
+                                .is_ok(),
+                        );
+                    } else {
+                        cx.with_child(x, y, crate::paint::LocalRect::terminal(bounds), |cx| {
+                            paint_card(cx, title);
+                        });
+                    }
+                }
+                black_box(&frame);
+            },
+        );
+    };
+    cards("painted again (as the recording run)", false);
+    cards("each recorded through the frame", true);
+}
+
+/// A card as a component with a stable identity and a revision the scenario controls.
+struct BenchCard<'a> {
+    id: crate::component::LayoutId,
+    title: &'a str,
+    revision: u64,
+}
+
+impl crate::component::Component for BenchCard<'_> {
+    fn layout(
+        &self,
+        constraints: crate::component::Constraints,
+        _cx: &mut crate::component::LayoutCx,
+    ) -> crate::component::LayoutNode {
+        crate::component::LayoutNode::leaf(
+            self.id.clone(),
+            constraints.constrain(crate::component::LogicalSize::new(20, 6)),
+        )
+    }
+
+    fn paint(&self, _layout: &crate::component::LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        paint_card(cx, self.title);
+    }
+
+    fn revision(&self) -> crate::component::ComponentRevision {
+        crate::component::ComponentRevision::new(0, self.revision)
+    }
+}
+
+/// What changes between the frames of a [`picture_cache`] scenario.
+#[derive(Clone, Copy)]
+enum Scenario {
+    /// One card's revision changes each frame; the other 299 repeat.
+    OneChanges,
+    /// Every card's revision changes each frame.
+    AllChange,
+    /// The cards repeat, and the whole plane pans one column and row each frame (cards cut by
+    /// the frame's edges included).
+    Pan,
+}
+
+/// Steady frames of 300 card components painted through `paint_component`, with the picture
+/// cache (as the runtime paints, verification off) and without it.
+fn picture_cache(target: &mut Buffer) {
+    use crate::picture::cache::{PictureCache, PictureCacheConfig};
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    let titles: Vec<String> = (0..300).map(|n| format!("silver/sales/{n}")).collect();
+    let ids: Vec<crate::component::LayoutId> = (0..300)
+        .map(|n| crate::component::LayoutId::new(format!("card/{n}")))
+        .collect();
+    for (scenario, label) in [
+        (Scenario::OneChanges, "one card of 300 changes"),
+        (Scenario::AllChange, "all 300 cards change"),
+        (Scenario::Pan, "300 cards pan (plane-like)"),
+    ] {
+        for cached in [false, true] {
+            let mut cache = cached.then(|| {
+                Box::new(PictureCache::with_config(PictureCacheConfig {
+                    verify: false,
+                    ..PictureCacheConfig::DEFAULT
+                }))
+            });
+            let mut frame_number = 0_u64;
+            measure(
+                &format!(
+                    "picture cache: {label}, {}",
+                    if cached { "cached" } else { "no cache" }
+                ),
+                50,
+                CELLS,
+                || {
+                    frame_number += 1;
+                    target.reset(area);
+                    let mut frame = Frame::new(target);
+                    frame.track_writes();
+                    if let Some(lent) = cache.take() {
+                        frame.lend_picture_cache(lent);
+                    }
+                    {
+                        let mut cx = PaintCx::new(&mut frame);
+                        let pan = match scenario {
+                            Scenario::Pan => i32::try_from(frame_number % 40).unwrap_or(0) - 20,
+                            Scenario::OneChanges | Scenario::AllChange => 0,
+                        };
+                        for (index, (title, id)) in (0_i32..).zip(titles.iter().zip(&ids)) {
+                            let revision = match scenario {
+                                Scenario::OneChanges if index == 7 => frame_number,
+                                Scenario::AllChange => frame_number,
+                                Scenario::OneChanges | Scenario::Pan => 0,
+                            };
+                            let card = BenchCard {
+                                id: id.clone(),
+                                title,
+                                revision,
+                            };
+                            let x = index % 20 * 21 + pan;
+                            let y = index / 20 * 6 + pan / 4;
+                            let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y)) else {
+                                // Cut by the left or top edge: painted at a negative offset.
+                                cx.with_child(
+                                    x,
+                                    i64::from(y),
+                                    crate::paint::LocalRect::new(0, 0, 20, 6),
+                                    |cx| crate::component::Component::paint(
+                                        &card,
+                                        &crate::component::LayoutNode::leaf(
+                                            card.id.clone(),
+                                            crate::component::LogicalSize::new(20, 6),
+                                        ),
+                                        cx,
+                                    ),
+                                );
+                                continue;
+                            };
+                            cx.paint_component(&card, Rect::new(x, y, 20, 6));
+                        }
+                    }
+                    cache = frame.take_picture_cache();
+                    black_box(&frame);
+                },
+            );
+            if let Some(cache) = &cache {
+                println!("  {:?}", cache.stats());
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "benchmark; run with --release -- --ignored --nocapture"]
+fn picture_cache_bench() {
+    let mut target = Buffer::empty(Rect::new(0, 0, WIDTH, HEIGHT));
+    picture_cache(&mut target);
 }
 
 /// A retained surface's viewport paint: from its cells-only picture, against painting it (a
