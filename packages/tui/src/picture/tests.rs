@@ -353,7 +353,11 @@ fn replay_takes_the_cells_path_where_it_is_exact() {
     // Recorded through a frame over blank cells, each keeps a picture that draws wherever the
     // cells path is exact (the harness compares every draw with the paint).
     for (name, size, counts) in [
-        ("card", Size::new(12, 4), check_picture_replay_counts("card", Size::new(12, 4), card)),
+        (
+            "card",
+            Size::new(12, 4),
+            check_picture_replay_counts("card", Size::new(12, 4), card),
+        ),
         (
             "text",
             Size::new(9, 4),

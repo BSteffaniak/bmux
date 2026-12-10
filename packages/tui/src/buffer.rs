@@ -423,7 +423,10 @@ impl Buffer {
                 cells.extend_from_slice(&source.cells[start..start + usize::from(from.width)]);
             }
         }
-        cells.resize(usize::from(area.width) * usize::from(area.height), Cell::BLANK);
+        cells.resize(
+            usize::from(area.width) * usize::from(area.height),
+            Cell::BLANK,
+        );
         Self {
             area,
             cells,

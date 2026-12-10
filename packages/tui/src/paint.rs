@@ -331,11 +331,8 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
             return;
         }
         let layout = component.layout(Constraints::tight(area.size()), &mut self.frame_layout_cx());
-        let placement = crate::component::ChildLayout::new(
-            u64::from(area.x),
-            u64::from(area.y),
-            layout,
-        );
+        let placement =
+            crate::component::ChildLayout::new(u64::from(area.x), u64::from(area.y), layout);
         self.paint_retained(component, &placement);
     }
 

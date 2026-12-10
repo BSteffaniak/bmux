@@ -841,7 +841,9 @@ impl PictureCacheSlot {
         Self {
             config,
             cache: std::sync::Mutex::new(
-                config.map(|config| Box::new(crate::picture::cache::PictureCache::with_config(config))),
+                config.map(|config| {
+                    Box::new(crate::picture::cache::PictureCache::with_config(config))
+                }),
             ),
         }
     }

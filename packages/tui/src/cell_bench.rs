@@ -598,14 +598,16 @@ fn picture_cache(target: &mut Buffer) {
                                     x,
                                     i64::from(y),
                                     crate::paint::LocalRect::new(0, 0, 20, 6),
-                                    |cx| crate::component::Component::paint(
-                                        &card,
-                                        &crate::component::LayoutNode::leaf(
-                                            card.id.clone(),
-                                            crate::component::LogicalSize::new(20, 6),
-                                        ),
-                                        cx,
-                                    ),
+                                    |cx| {
+                                        crate::component::Component::paint(
+                                            &card,
+                                            &crate::component::LayoutNode::leaf(
+                                                card.id.clone(),
+                                                crate::component::LogicalSize::new(20, 6),
+                                            ),
+                                            cx,
+                                        )
+                                    },
                                 );
                                 continue;
                             };

@@ -41,12 +41,12 @@ pub mod chart;
 #[cfg(feature = "checkbox")]
 pub mod checkbox;
 pub mod common;
-#[cfg(all(test, feature = "all"))]
-mod component_bench;
 #[cfg(feature = "compact")]
 pub mod compact;
 #[cfg(feature = "completion")]
 pub mod completion;
+#[cfg(all(test, feature = "all"))]
+mod component_bench;
 #[cfg(feature = "date-picker")]
 pub mod date_picker;
 #[cfg(feature = "dialog")]

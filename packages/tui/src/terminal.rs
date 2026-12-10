@@ -1720,7 +1720,9 @@ mod tests {
             );
             assert_eq!(cached.state.hits(), plain.state.hits(), "frame {frame}");
         }
-        let stats = cached.picture_cache_stats().expect("frames are painted with a cache");
+        let stats = cached
+            .picture_cache_stats()
+            .expect("frames are painted with a cache");
         assert!(stats.hits >= 4, "{stats:?}");
         assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
     }

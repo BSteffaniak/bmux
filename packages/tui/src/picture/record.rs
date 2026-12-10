@@ -676,8 +676,8 @@ impl Recorder {
             let bounds = inner.bounds;
             for row in 0..usize::from(bounds.height) {
                 let y = bounds.y + u16::try_from(row).unwrap_or(u16::MAX);
-                let runs =
-                    &inner.cover_runs[inner.cover_rows[row] as usize..inner.cover_rows[row + 1] as usize];
+                let runs = &inner.cover_runs
+                    [inner.cover_rows[row] as usize..inner.cover_rows[row + 1] as usize];
                 for run in runs {
                     if matches!(run.coverage, Coverage::Overlay | Coverage::Restyle)
                         && (run.start..run.end)

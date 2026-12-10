@@ -320,12 +320,16 @@ impl Picture {
         {
             return false;
         }
-        let same_ops = a.metadata_ops.iter().zip(&b.metadata_ops).all(|(mine, theirs)| {
-            let (mine, theirs) = (&a.ops[*mine as usize], &b.ops[*theirs as usize]);
-            let my_context = &a.contexts[mine.context as usize];
-            let their_context = &b.contexts[theirs.context as usize];
-            my_context == their_context && mine.op == theirs.op
-        });
+        let same_ops = a
+            .metadata_ops
+            .iter()
+            .zip(&b.metadata_ops)
+            .all(|(mine, theirs)| {
+                let (mine, theirs) = (&a.ops[*mine as usize], &b.ops[*theirs as usize]);
+                let my_context = &a.contexts[mine.context as usize];
+                let their_context = &b.contexts[theirs.context as usize];
+                my_context == their_context && mine.op == theirs.op
+            });
         if !same_ops {
             return false;
         }

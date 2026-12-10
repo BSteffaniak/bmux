@@ -97,7 +97,10 @@ impl Component for Card {
             )]),
         );
         cx.replace_ascii_run(2, 3, b"materialized", Style::new().fg(Color::Green));
-        cx.push_hit(HitRegion::new(self.id.as_str().to_owned(), Rect::new(0, 0, width, height)));
+        cx.push_hit(HitRegion::new(
+            self.id.as_str().to_owned(),
+            Rect::new(0, 0, width, height),
+        ));
     }
 
     fn revision(&self) -> ComponentRevision {
@@ -112,8 +115,16 @@ impl Component for Card {
 
 /// Row `row` of the text, styled like highlighted code, varied by `seed`.
 fn text_row(row: usize, seed: usize) -> Text {
-    let words = ["fn", "paint", "layout", "cx", "frame", "style", "let", "match", "picture"];
-    let colors = [Color::Cyan, Color::Yellow, Color::Green, Color::Magenta, Color::White];
+    let words = [
+        "fn", "paint", "layout", "cx", "frame", "style", "let", "match", "picture",
+    ];
+    let colors = [
+        Color::Cyan,
+        Color::Yellow,
+        Color::Green,
+        Color::Magenta,
+        Color::White,
+    ];
     let spans: Vec<Span> = (0..18)
         .map(|word| {
             let index = (row * 7 + word * 3 + seed) % words.len();
@@ -153,7 +164,11 @@ impl Bench {
             Change::Ticker | Change::All => {
                 let mut rows = Column::new().id("rows");
                 for row in 0..usize::from(ROWS) - 2 {
-                    let seed = if matches!(change, Change::All) { frame } else { 0 };
+                    let seed = if matches!(change, Change::All) {
+                        frame
+                    } else {
+                        0
+                    };
                     rows = rows.child(TextBlock::new(text_row(row, seed)).id(format!("row/{row}")));
                 }
                 rows = rows.child(
@@ -172,10 +187,9 @@ impl Bench {
                     let column = i32::try_from(index % 12).unwrap_or(0) * 21 + pan;
                     let row = u16::try_from(index / 12).unwrap_or(0) * 6;
                     match u16::try_from(column) {
-                        Ok(x) if x < COLS => cx.paint_component(
-                            &card,
-                            Rect::new(x, row, 20.min(COLS - x), 5),
-                        ),
+                        Ok(x) if x < COLS => {
+                            cx.paint_component(&card, Rect::new(x, row, 20.min(COLS - x), 5))
+                        }
                         _ => {}
                     }
                 }

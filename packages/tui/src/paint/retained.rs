@@ -96,7 +96,11 @@ impl<'buffer> PaintCx<'_, 'buffer> {
     /// the frame, with an [undeclared](crate::component::ComponentRevision::is_declared)
     /// revision, or inside a recording other than the cache's own (where it may only draw, the
     /// picture flattened into that recording), it simply paints. See [`crate::picture::cache`].
-    pub fn paint_retained(&mut self, component: &(impl Component + ?Sized), placement: &ChildLayout) {
+    pub fn paint_retained(
+        &mut self,
+        component: &(impl Component + ?Sized),
+        placement: &ChildLayout,
+    ) {
         let x = i32::try_from(placement.x).unwrap_or(i32::MAX);
         let y = i64::try_from(placement.y).unwrap_or(i64::MAX);
         let node = &placement.node;
