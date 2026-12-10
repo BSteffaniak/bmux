@@ -34,6 +34,10 @@ required-features = ["plane"]
 name              = "plane_interaction"
 required-features = ["plane"]
 
+[[test]]
+name              = "plane_interaction_parity"
+required-features = ["plane"]
+
 [dependencies]
 bmux_cell_geometry = { workspace = true, optional = true }
 bmux_color = { workspace = true }
