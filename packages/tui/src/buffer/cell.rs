@@ -14,7 +14,6 @@
 //! entries are compared by what they resolve to ([`CellRef`]), never by index, so nothing
 //! anyone sees depends on the order values were interned in.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -197,6 +196,25 @@ impl Cell {
     }
 }
 
+/// The run of cells the ANSI encoder writes at once from the start of `cells`: each exactly one
+/// byte of inline text, not continuing a wide grapheme, in style word `style`. Their bytes go
+/// into `run` (control bytes, which cells installed verbatim may hold, as spaces) up to its
+/// length; returns how many. One call per run, so the work gate counts no call per cell.
+pub fn ascii_run(cells: &[Cell], style: u64, run: &mut [u8]) -> usize {
+    let mut len = 0;
+    for (cell, slot) in cells.iter().zip(run.iter_mut()) {
+        // Both tests as one integer test: one branch per cell.
+        let meta = u64::from(cell.text[META] & (LEN_MASK | TABLE | CONTINUATION));
+        if (meta ^ 1) | (cell.style ^ style) != 0 {
+            break;
+        }
+        let byte = cell.text[0];
+        *slot = if byte.is_ascii_control() { b' ' } else { byte };
+        len += 1;
+    }
+    len
+}
+
 const fn meta_flags(width: u8, continuation: bool) -> u8 {
     let width = if width > 3 { 3 } else { width };
     (width << WIDTH_SHIFT) | if continuation { CONTINUATION } else { 0 }
@@ -257,15 +275,27 @@ fn code_color(code: u64) -> Option<Color> {
     if code & RGB != 0 {
         return Some(Color::Rgb(red, green, blue));
     }
-    match code {
-        0 => None,
-        1 => Some(Color::Default),
-        2..=17 => usize::try_from(code - 2)
-            .ok()
-            .and_then(|index| Color::ANSI_16.get(index).copied()),
-        _ => Some(Color::Indexed(blue)),
+    if code & INDEXED != 0 {
+        return Some(Color::Indexed(blue));
     }
+    // Codes `0..=17`: an index, not a match, as the work gate counts each arm taken.
+    NAMED_COLORS
+        .get(usize::from(blue))
+        .copied()
+        .unwrap_or_default()
 }
+
+/// The colours of codes `0..=17`: none, the default colour, then the sixteen ANSI colours.
+const NAMED_COLORS: [Option<Color>; 18] = {
+    let mut colors = [None; 18];
+    colors[1] = Some(Color::Default);
+    let mut index = 0;
+    while index < 16 {
+        colors[index + 2] = Some(Color::ANSI_16[index]);
+        index += 1;
+    }
+    colors
+};
 
 /// `style` packed into a style word, when it has no underline colour, no link and only defined
 /// modifiers; otherwise it is a style table entry.
@@ -305,7 +335,7 @@ pub const fn extended_style(id: u32) -> u64 {
     EXTENDED | id as u64
 }
 
-/// The total order the style table indexes styles by.
+/// Every field of a style, in three words (what the style table hashes).
 type StyleKey = (u64, u64, u32);
 
 const fn style_key(style: &Style) -> StyleKey {
@@ -319,6 +349,102 @@ const fn style_key(style: &Style) -> StyleKey {
     )
 }
 
+/// A style's words folded into one; [`EntryIndex`] spreads the bits.
+const fn style_hash(key: StyleKey) -> u64 {
+    key.0 ^ key.1.rotate_left(21) ^ (key.2 as u64).rotate_left(42)
+}
+
+/// FNV-1a over the bytes.
+fn symbol_hash(symbol: &str) -> u64 {
+    symbol
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+}
+
+/// The index of a table's entries by hash: an open-addressed slot array of entry indexes,
+/// probed linearly and kept at most half full. Entries are only ever appended (ids `0..len`)
+/// or all cleared, so it needs no removal. It only answers whether a value is present and
+/// where, so nothing depends on the hash beyond lookup speed.
+#[derive(Debug, Clone)]
+struct EntryIndex {
+    /// A power of two in length (or empty); [`Self::FREE`] marks an unused slot.
+    slots: Vec<u32>,
+    /// `64 - log2(slots.len())`: a hash's top bits, after multiplying, pick its first slot.
+    shift: u32,
+}
+
+impl EntryIndex {
+    const FREE: u32 = u32::MAX;
+    const MIN_SLOTS: usize = 64;
+
+    const fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            shift: 64,
+        }
+    }
+
+    /// Forget every entry, keeping the slot storage.
+    fn clear(&mut self) {
+        self.slots.clear();
+    }
+
+    // Fibonacci hashing: the product's top `64 - shift` bits (fewer than 32) pick the slot, so
+    // the cast never truncates.
+    #[allow(clippy::cast_possible_truncation)]
+    const fn slot(&self, hash: u64) -> usize {
+        (hash.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> self.shift) as usize
+    }
+
+    /// The entry with `hash` that `is` accepts, if any.
+    #[inline]
+    fn find(&self, hash: u64, mut is: impl FnMut(usize) -> bool) -> Option<u32> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mut slot = self.slot(hash);
+        loop {
+            let id = self.slots[slot];
+            if id == Self::FREE {
+                return None;
+            }
+            if usize::try_from(id).is_ok_and(&mut is) {
+                return Some(id);
+            }
+            slot = (slot + 1) & (self.slots.len() - 1);
+        }
+    }
+
+    /// Index entry `id` (the newest, so entries `0..id` are already indexed) with `hash`;
+    /// `hash_of` gives the hash of an older entry, for when the slots grow.
+    fn insert(&mut self, id: u32, hash: u64, hash_of: impl Fn(usize) -> u64) {
+        let len = usize::try_from(id).unwrap_or(usize::MAX).saturating_add(1);
+        if len.saturating_mul(2) > self.slots.len() {
+            let slots = len
+                .saturating_mul(2)
+                .next_power_of_two()
+                .max(Self::MIN_SLOTS);
+            self.slots.clear();
+            self.slots.resize(slots, Self::FREE);
+            self.shift = 64 - slots.trailing_zeros();
+            for (older, entry) in (0..id).enumerate() {
+                self.place(entry, hash_of(older));
+            }
+        }
+        self.place(id, hash);
+    }
+
+    fn place(&mut self, id: u32, hash: u64) {
+        let mut slot = self.slot(hash);
+        while self.slots[slot] != Self::FREE {
+            slot = (slot + 1) & (self.slots.len() - 1);
+        }
+        self.slots[slot] = id;
+    }
+}
+
 /// Tables are compacted once they hold more than this many entries and twice what was live at
 /// the last compaction.
 const COMPACT_FLOOR: usize = 256;
@@ -327,10 +453,12 @@ const COMPACT_FLOOR: usize = 256;
 /// rich to pack. Each value is held once.
 #[derive(Debug, Clone)]
 pub struct Tables {
-    symbols: Vec<Arc<str>>,
-    symbol_ids: BTreeMap<Arc<str>, u32>,
+    symbols: Vec<Box<str>>,
+    symbol_index: EntryIndex,
     styles: Vec<Style>,
-    style_ids: BTreeMap<StyleKey, u32>,
+    /// `style_key` of each of `styles`, which lookups compare.
+    style_keys: Vec<StyleKey>,
+    style_index: EntryIndex,
     /// Entries beyond which the next write compacts the tables.
     compact_at: usize,
 }
@@ -348,9 +476,10 @@ impl Tables {
     const fn new() -> Self {
         Self {
             symbols: Vec::new(),
-            symbol_ids: BTreeMap::new(),
+            symbol_index: EntryIndex::new(),
             styles: Vec::new(),
-            style_ids: BTreeMap::new(),
+            style_keys: Vec::new(),
+            style_index: EntryIndex::new(),
             compact_at: COMPACT_FLOOR,
         }
     }
@@ -366,32 +495,53 @@ impl Tables {
 
     fn clear(&mut self) {
         self.symbols.clear();
-        self.symbol_ids.clear();
+        self.symbol_index.clear();
         self.styles.clear();
-        self.style_ids.clear();
+        self.style_keys.clear();
+        self.style_index.clear();
         self.compact_at = COMPACT_FLOOR;
     }
 
+    /// The index of `symbol` in the symbol table, if it is there.
+    fn symbol_id(&self, symbol: &str, hash: u64) -> Option<u32> {
+        self.symbol_index.find(hash, |id| {
+            self.symbols.get(id).is_some_and(|entry| **entry == *symbol)
+        })
+    }
+
+    /// The index of the style with `key` in the style table, if it is there.
+    #[inline]
+    fn style_id(&self, key: StyleKey) -> Option<u32> {
+        self.style_index
+            .find(style_hash(key), |id| self.style_keys.get(id) == Some(&key))
+    }
+
     fn intern_symbol(&mut self, symbol: &str) -> u32 {
-        if let Some(&id) = self.symbol_ids.get(symbol) {
+        let hash = symbol_hash(symbol);
+        if let Some(id) = self.symbol_id(symbol, hash) {
             return id;
         }
         // Tables hold at most about two entries per cell, and a buffer has under 2^32 cells.
         let id = u32::try_from(self.symbols.len()).unwrap_or(u32::MAX);
-        let symbol: Arc<str> = symbol.into();
-        self.symbols.push(Arc::clone(&symbol));
-        self.symbol_ids.insert(symbol, id);
+        self.symbols.push(symbol.into());
+        let symbols = &self.symbols;
+        self.symbol_index.insert(id, hash, |older| {
+            symbol_hash(symbols.get(older).map_or("", |symbol| symbol))
+        });
         id
     }
 
-    fn intern_style(&mut self, style: Style) -> u32 {
-        let key = style_key(&style);
-        if let Some(&id) = self.style_ids.get(&key) {
+    fn intern_style(&mut self, style: Style, key: StyleKey) -> u32 {
+        if let Some(id) = self.style_id(key) {
             return id;
         }
         let id = u32::try_from(self.styles.len()).unwrap_or(u32::MAX);
         self.styles.push(style);
-        self.style_ids.insert(key, id);
+        self.style_keys.push(key);
+        let keys = &self.style_keys;
+        self.style_index.insert(id, style_hash(key), |older| {
+            keys.get(older).copied().map_or(0, style_hash)
+        });
         id
     }
 
@@ -426,17 +576,13 @@ impl Tables {
 
     /// The style word `style` has in these tables, if it can be told without adding to them.
     fn known_style_bits(&self, style: &Style) -> Option<u64> {
-        pack_style(*style).or_else(|| {
-            self.style_ids
-                .get(&style_key(style))
-                .map(|&id| extended_style(id))
-        })
+        pack_style(*style).or_else(|| self.style_id(style_key(style)).map(extended_style))
     }
 }
 
 /// A buffer's tables, shared between clones until one of them adds a value.
 #[derive(Debug, Clone, Default)]
-pub struct SharedTables(Option<Arc<Tables>>);
+pub struct SharedTables(Option<Arc<Tables>>, Option<(StyleKey, u64)>);
 
 impl SharedTables {
     pub(crate) fn get(&self) -> &Tables {
@@ -468,22 +614,38 @@ impl SharedTables {
                 None => self.0 = None,
             }
         }
+        self.1 = None;
     }
 
     /// The style word for `style`, adding it to the tables when it cannot be packed.
     #[inline]
     pub(crate) fn style_bits(&mut self, style: Style) -> u64 {
-        pack_style(style).unwrap_or_else(|| self.extended_style_bits(style))
-    }
-
-    /// [`Self::style_bits`] for a style that cannot be packed.
-    #[cold]
-    #[inline(never)]
-    fn extended_style_bits(&mut self, style: Style) -> u64 {
-        if let Some(bits) = self.get().known_style_bits(&style) {
+        if let Some(bits) = pack_style(style) {
             return bits;
         }
-        extended_style(self.make_mut().intern_style(style))
+        // Rich styles come in runs (a line of links or of underline-coloured diagnostics), so
+        // the last one answers most lookups without searching the tables. Ids only ever grow,
+        // and `clear` and `compact` (the only renumberings) forget it.
+        let key = style_key(&style);
+        if let Some((last, bits)) = self.1
+            && last == key
+        {
+            return bits;
+        }
+        self.extended_style_bits(style, key)
+    }
+
+    /// [`Self::style_bits`] for a style that cannot be packed and is not the last one.
+    #[cold]
+    #[inline(never)]
+    fn extended_style_bits(&mut self, style: Style, key: StyleKey) -> u64 {
+        let id = self
+            .get()
+            .style_id(key)
+            .unwrap_or_else(|| self.make_mut().intern_style(style, key));
+        let bits = extended_style(id);
+        self.1 = Some((key, bits));
+        bits
     }
 
     /// The style word `style` has, if it can be told without adding to the tables.
@@ -503,16 +665,36 @@ impl SharedTables {
     #[cold]
     #[inline(never)]
     fn table_cell(&mut self, symbol: &str, width: u8, continuation: bool, style: u64) -> Cell {
-        let known = self.get().symbol_ids.get(symbol).copied();
+        let known = self.get().symbol_id(symbol, symbol_hash(symbol));
         let id = known.unwrap_or_else(|| self.make_mut().intern_symbol(symbol));
         Cell::in_table(id, width, continuation, style)
     }
 
-    /// `cell` of `from`, as a cell of these tables.
-    pub(crate) fn import(&mut self, cell: Cell, from: &Tables) -> Cell {
-        let style = match cell.style_id() {
-            Some(_) => self.style_bits(from.style(cell)),
-            None => cell.style,
+    /// `cell` of `from`, as a cell of these tables. For runs of cells: `last` remembers the last style word imported and
+    /// what it became, as neighbouring cells mostly share a style. Start each run with `None`.
+    #[inline]
+    pub(crate) fn import_with(
+        &mut self,
+        cell: Cell,
+        from: &Tables,
+        last: &mut Option<(u64, u64)>,
+    ) -> Cell {
+        let style = match (cell.style_id(), *last) {
+            (None, _) => cell.style,
+            (Some(_), Some((source, into))) if source == cell.style => into,
+            (Some(id), _) => {
+                // The source's entry carries its key: no resolving or re-keying.
+                let entry = usize::try_from(id).ok();
+                let into = match entry.and_then(|id| from.style_keys.get(id)) {
+                    Some(&key) if self.1.is_some_and(|(last, _)| last == key) => {
+                        self.1.map_or(0, |(_, bits)| bits)
+                    }
+                    Some(&key) => self.extended_style_bits(from.style(cell), key),
+                    None => self.style_bits(Style::default()),
+                };
+                *last = Some((cell.style, into));
+                into
+            }
         };
         if cell.text_id().is_none() {
             return cell.with_style_bits(style);
@@ -536,6 +718,7 @@ impl SharedTables {
     /// Rebuild the tables from the entries `cells` name, rewriting the cells' indexes.
     #[cold]
     pub(crate) fn compact(&mut self, cells: &mut [Cell]) {
+        self.1 = None;
         let Some(old) = self.0.take() else {
             return;
         };
@@ -547,7 +730,8 @@ impl SharedTables {
                 && let Some(slot) = styles.get_mut(id)
             {
                 if *slot == u32::MAX {
-                    *slot = tables.intern_style(old.styles.get(id).copied().unwrap_or_default());
+                    let style = old.styles.get(id).copied().unwrap_or_default();
+                    *slot = tables.intern_style(style, style_key(&style));
                 }
                 cell.style = extended_style(*slot);
             }
@@ -570,27 +754,71 @@ impl SharedTables {
 
 /// Whether cell `a` of tables `a_tables` shows what cell `b` of `b_tables` does.
 pub fn same_cell(a: Cell, a_tables: &Tables, b: Cell, b_tables: &Tables) -> bool {
-    if a == b && (!a.uses_tables() || std::ptr::eq(a_tables, b_tables)) {
-        return true;
-    }
-    if !a.uses_tables() && !b.uses_tables() {
-        return false;
-    }
-    // Width and flags, then text, then style.
-    if a.text[META] & !LEN_MASK != b.text[META] & !LEN_MASK {
-        return false;
-    }
-    let same_text = match (a.text_id(), b.text_id()) {
-        (None, None) => a.text == b.text,
-        (Some(_), Some(_)) => a_tables.text(&a) == b_tables.text(&b),
-        _ => false,
-    };
-    same_text
-        && match (a.style_id(), b.style_id()) {
-            (None, None) => a.style == b.style,
-            (Some(_), Some(_)) => a_tables.style(a) == b_tables.style(b),
-            _ => false,
+    CellMatcher::new(a_tables, b_tables).same(a, b)
+}
+
+/// Compares cells of one set of tables with cells of another, as [`same_cell`] does, for runs
+/// of cells: neighbouring cells mostly share a style, so the last pair of style entries found
+/// equal is remembered and not resolved again.
+pub struct CellMatcher<'tables> {
+    a_tables: &'tables Tables,
+    b_tables: &'tables Tables,
+    shared: bool,
+    styles: Option<(u64, u64)>,
+}
+
+impl<'tables> CellMatcher<'tables> {
+    /// A matcher of cells of `a_tables` (left) against cells of `b_tables` (right).
+    pub fn new(a_tables: &'tables Tables, b_tables: &'tables Tables) -> Self {
+        Self {
+            a_tables,
+            b_tables,
+            shared: std::ptr::eq(a_tables, b_tables),
+            styles: None,
         }
+    }
+
+    /// Whether cell `a` (of the left tables) shows what `b` (of the right) does.
+    #[inline]
+    pub fn same(&mut self, a: Cell, b: Cell) -> bool {
+        if a == b && (!a.uses_tables() || self.shared) {
+            return true;
+        }
+        if !a.uses_tables() && !b.uses_tables() {
+            return false;
+        }
+        self.same_resolved(a, b)
+    }
+
+    /// [`Self::same`] for cells at least one of which names a table entry.
+    fn same_resolved(&mut self, a: Cell, b: Cell) -> bool {
+        // Width and flags, then text, then style.
+        if a.text[META] & !LEN_MASK != b.text[META] & !LEN_MASK {
+            return false;
+        }
+        let same_text = match (a.text_id(), b.text_id()) {
+            (None, None) => a.text == b.text,
+            (Some(_), Some(_)) => self.a_tables.text(&a) == self.b_tables.text(&b),
+            _ => false,
+        };
+        same_text
+            && match (a.style_id(), b.style_id()) {
+                (None, None) => a.style == b.style,
+                (Some(_), Some(_)) => self.same_styles(a.style, b.style),
+                _ => false,
+            }
+    }
+
+    fn same_styles(&mut self, a: u64, b: u64) -> bool {
+        if self.styles == Some((a, b)) {
+            return true;
+        }
+        let same = self.a_tables.style_of_bits(a) == self.b_tables.style_of_bits(b);
+        if same {
+            self.styles = Some((a, b));
+        }
+        same
+    }
 }
 
 /// The grapheme a cell shows, borrowed from its buffer.
@@ -902,10 +1130,11 @@ impl PartialEq for Cells<'_> {
         {
             return self.cells == other.cells;
         }
+        let mut matcher = CellMatcher::new(self.tables, other.tables);
         self.cells
             .iter()
             .zip(other.cells)
-            .all(|(a, b)| same_cell(*a, self.tables, *b, other.tables))
+            .all(|(a, b)| matcher.same(*a, *b))
     }
 }
 
@@ -1024,6 +1253,58 @@ mod tests {
     }
 
     #[test]
+    fn the_last_rich_style_is_remembered_only_while_its_index_holds() {
+        let red = Style::new().underline_color(Color::Red);
+        let blue = Style::new().underline_color(Color::Blue);
+        let mut tables = SharedTables::default();
+        let red_bits = tables.style_bits(red);
+        let blue_bits = tables.style_bits(blue);
+        assert_ne!(red_bits, blue_bits);
+        // Alternating between remembered and looked-up styles gives the same words.
+        for _ in 0..3 {
+            assert_eq!(tables.style_bits(red), red_bits);
+            assert_eq!(tables.style_bits(red), red_bits);
+            assert_eq!(tables.style_bits(blue), blue_bits);
+        }
+        // A clone shares the words until it adds; adding to it keeps both consistent.
+        let mut clone = tables.clone();
+        let green = Style::new().underline_color(Color::Green);
+        let green_bits = clone.style_bits(green);
+        assert_eq!(clone.style_bits(blue), blue_bits);
+        assert_eq!(clone.get().style_of_bits(green_bits), green);
+        assert_eq!(tables.get().style_of_bits(blue_bits), blue);
+        assert_eq!(tables.known_style_bits(&green), None);
+
+        // Clearing renumbers: blue, remembered last, is now the first entry.
+        tables.clear();
+        let after_clear = tables.style_bits(blue);
+        assert_eq!(tables.get().style_of_bits(after_clear), blue);
+        assert_eq!(
+            after_clear, red_bits,
+            "blue takes the first index, not its old one"
+        );
+        assert_eq!(tables.style_bits(red), blue_bits);
+        assert_eq!(tables.get().style_of_bits(blue_bits), red);
+
+        // Compacting renumbers: only the style a cell names survives, at index 0.
+        let mut tables = SharedTables::default();
+        for index in 0..300 {
+            tables.style_bits(
+                Style::new().link(LinkKey::of(&format!("https://example.com/{index}"), None)),
+            );
+        }
+        let red_bits = tables.style_bits(red);
+        let mut cells = [tables.cell(" ", 1, false, red_bits)];
+        assert!(tables.bloated());
+        tables.compact(&mut cells);
+        assert_eq!(tables.get().style(cells[0]), red);
+        assert_eq!(tables.style_bits(red), cells[0].style_bits());
+        assert_ne!(cells[0].style_bits(), red_bits, "compaction moved red");
+        let blue_bits = tables.style_bits(blue);
+        assert_eq!(tables.get().style_of_bits(blue_bits), blue);
+    }
+
+    #[test]
     fn text_is_inline_exactly_when_it_fits() {
         let mut tables = SharedTables::default();
         for (text, inline) in [
@@ -1084,7 +1365,7 @@ mod tests {
         let style = from.style_bits(Style::new().underline_color(Color::Green));
         for (width, continuation) in [(1, false), (2, false), (0, true)] {
             let cell = from.cell(long, width, continuation, style);
-            let imported = into.import(cell, from.get());
+            let imported = into.import_with(cell, from.get(), &mut None);
             assert!(same_cell(cell, from.get(), imported, into.get()));
             assert_eq!(imported.width(), width);
             assert_eq!(imported.is_wide_continuation(), continuation);

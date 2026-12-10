@@ -806,6 +806,7 @@ fn emit_row_cells(
     // The active style's word in this buffer: cells of one buffer share a style exactly when
     // their words are equal, and a style the buffer cannot name is no cell's.
     let mut active_bits = buffer.known_style_bits(active_style);
+    let mut run = [0_u8; 128];
     let mut x = start.max(area.x);
     while x < end {
         let cell = cells[usize::from(x - area.x)];
@@ -816,35 +817,24 @@ fn emit_row_cells(
             x = x.saturating_add(1);
             continue;
         }
-        if active_bits != Some(cell.style_bits()) {
-            let style = tables.style(cell);
+        let bits = cell.style_bits();
+        if active_bits != Some(bits) {
+            let style = tables.style_of_bits(bits);
             write_ansi_style_change(writer, *active_style, style, depth)?;
             *active_style = style;
-            active_bits = Some(cell.style_bits());
+            active_bits = Some(bits);
         }
+        // Most cells: one ASCII byte, one column, in runs sharing a style. Write the run at once.
         // Cells installed verbatim are not sanitized, so defend even against callers bypassing
         // buffer setters. Never let cell text inject terminal protocol or shift the cursor.
-        if let Some(byte) = cell.single_byte() {
-            // Most cells: one ASCII byte, one column, in runs sharing a style. Write the run at
-            // once.
-            let printable = |byte: u8| if byte.is_ascii_control() { b' ' } else { byte };
-            let mut run = [0_u8; 128];
-            run[0] = printable(byte);
-            let mut len = 1;
-            x = x.saturating_add(1);
-            while x < end && len < run.len() {
-                let next = cells[usize::from(x - area.x)];
-                let Some(byte) = next.single_byte() else {
-                    break;
-                };
-                if next.is_wide_continuation() || Some(next.style_bits()) != active_bits {
-                    break;
-                }
-                run[len] = printable(byte);
-                len += 1;
-                x = x.saturating_add(1);
-            }
+        let len = crate::buffer::ascii_run(
+            &cells[usize::from(x - area.x)..usize::from(end - area.x)],
+            bits,
+            &mut run,
+        );
+        if len > 0 {
             writer.write_all(&run[..len])?;
+            x = x.saturating_add(u16::try_from(len).unwrap_or(u16::MAX));
             continue;
         }
         let symbol = tables.text(&cell);

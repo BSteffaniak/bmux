@@ -53,6 +53,44 @@ fn content(seed: u64) -> Vec<Vec<(String, Style)>> {
     (0..HEIGHT).map(|y| row(y, seed)).collect()
 }
 
+/// [`content`] with styles too rich to pack (an underline colour on every word, a hyperlink on
+/// every third) and, every 16th cell, a narrow grapheme too long to store inline: the content
+/// that goes through the buffer's tables (diagnostics with coloured undercurls, OSC 8 links,
+/// stacked combining marks).
+fn rich_content(seed: u64) -> Vec<Vec<(String, Style)>> {
+    let links = [
+        crate::link::LinkKey::of("https://example.com/a", None),
+        crate::link::LinkKey::of("https://example.com/b", None),
+    ];
+    content(seed)
+        .into_iter()
+        .map(|cells| {
+            (0_u16..)
+                .zip(cells)
+                .map(|(column, (symbol, style))| {
+                    let word = column / 6;
+                    let mut style = style
+                        .add_modifier(Modifier::UNDERLINE | Modifier::UNDERLINE_CURLY)
+                        .underline_color(Color::Rgb(
+                            200,
+                            40,
+                            u8::try_from(word % 7 * 30).unwrap_or(0),
+                        ));
+                    if word % 3 == 0 {
+                        style = style.link(links[usize::from(word % 2)]);
+                    }
+                    let symbol = if column % 16 == 0 {
+                        format!("{symbol}\u{301}\u{302}\u{303}\u{304}")
+                    } else {
+                        symbol
+                    };
+                    (symbol, style)
+                })
+                .collect()
+        })
+        .collect()
+}
+
 fn painted(content: &[Vec<(String, Style)>]) -> Buffer {
     let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH, HEIGHT));
     for (y, cells) in (0..).zip(content) {
@@ -89,24 +127,38 @@ fn cell_bench() {
     let second = content(2);
     let base = painted(&first);
     let mut target = Buffer::empty(Rect::new(0, 0, WIDTH, HEIGHT));
-    writes(&first, &mut target);
-    copies(&base, &second);
-    diffs_and_encoding(&base, &second);
-    blit(&second, &mut target);
+    writes("", &first, &mut target);
+    copies("", &base, &second);
+    diffs_and_encoding("", &first, &base, &second);
+    blit("", &second, &mut target);
+
+    let first = rich_content(1);
+    let second = rich_content(2);
+    let base = painted(&first);
+    let mut target = Buffer::empty(Rect::new(0, 0, WIDTH, HEIGHT));
+    writes("rich ", &first, &mut target);
+    copies("rich ", &base, &second);
+    diffs_and_encoding("rich ", &first, &base, &second);
+    blit("rich ", &second, &mut target);
 }
 
 /// Cell write: every cell through the buffer's checked write, then through a paint context.
-fn writes(first: &[Vec<(String, Style)>], target: &mut Buffer) {
-    measure("cell write: Buffer::set_cell, 420x90", 20, CELLS, || {
-        for (y, cells) in (0..).zip(first) {
-            for (x, (symbol, style)) in (0..).zip(cells) {
-                target.set_cell(Point::new(x, y), symbol, *style);
-            }
-        }
-        black_box(&target);
-    });
+fn writes(kind: &str, first: &[Vec<(String, Style)>], target: &mut Buffer) {
     measure(
-        "cell write: PaintCx::replace_cells, 420x90",
+        &format!("{kind}cell write: Buffer::set_cell, 420x90"),
+        20,
+        CELLS,
+        || {
+            for (y, cells) in (0..).zip(first) {
+                for (x, (symbol, style)) in (0..).zip(cells) {
+                    target.set_cell(Point::new(x, y), symbol, *style);
+                }
+            }
+            black_box(&target);
+        },
+    );
+    measure(
+        &format!("{kind}cell write: PaintCx::replace_cells, 420x90"),
         20,
         CELLS,
         || {
@@ -129,16 +181,26 @@ fn writes(first: &[Vec<(String, Style)>], target: &mut Buffer) {
 }
 
 /// Cell clone and copy of whole buffers and of regions.
-fn copies(base: &Buffer, second: &[Vec<(String, Style)>]) {
+fn copies(kind: &str, base: &Buffer, second: &[Vec<(String, Style)>]) {
     let area = base.area();
-    measure("cell clone: Buffer::clone, 420x90", 50, CELLS, || {
-        black_box(base.clone());
-    });
+    measure(
+        &format!("{kind}cell clone: Buffer::clone, 420x90"),
+        50,
+        CELLS,
+        || {
+            black_box(base.clone());
+        },
+    );
     let mut copy = Buffer::empty(area);
-    measure("cell copy: Buffer::clone_from, 420x90", 50, CELLS, || {
-        copy.clone_from(base);
-        black_box(&copy);
-    });
+    measure(
+        &format!("{kind}cell copy: Buffer::clone_from, 420x90"),
+        50,
+        CELLS,
+        || {
+            copy.clone_from(base);
+            black_box(&copy);
+        },
+    );
     let regions = [
         Rect::new(0, 0, 140, HEIGHT),
         Rect::new(280, 0, 140, HEIGHT),
@@ -150,7 +212,7 @@ fn copies(base: &Buffer, second: &[Vec<(String, Style)>]) {
         .sum();
     let mut regional = painted(second);
     measure(
-        "cell copy: copy_regions_from, 3 regions (29400 cells)",
+        &format!("{kind}cell copy: copy_regions_from, 3 regions (29400 cells)"),
         50,
         region_cells,
         || {
@@ -162,10 +224,25 @@ fn copies(base: &Buffer, second: &[Vec<(String, Style)>]) {
 
 /// Buffer diff (cell comparison alone, then the encoder's diff of a frame with 10% of its rows
 /// changed), and the ANSI encoding of a full frame.
-fn diffs_and_encoding(base: &Buffer, second: &[Vec<(String, Style)>]) {
+fn diffs_and_encoding(
+    kind: &str,
+    first: &[Vec<(String, Style)>],
+    base: &Buffer,
+    second: &[Vec<(String, Style)>],
+) {
+    // Painted again, so equal cells may name entries of different tables.
+    let repainted = painted(first);
+    measure(
+        &format!("{kind}buffer diff: Buffer == Buffer (equal, repainted), 420x90"),
+        200,
+        CELLS,
+        || {
+            black_box(black_box(base) == black_box(&repainted));
+        },
+    );
     let equal = base.clone();
     measure(
-        "buffer diff: Buffer == Buffer (equal), 420x90",
+        &format!("{kind}buffer diff: Buffer == Buffer (equal), 420x90"),
         200,
         CELLS,
         || {
@@ -180,7 +257,7 @@ fn diffs_and_encoding(base: &Buffer, second: &[Vec<(String, Style)>]) {
     }
     let mut out = Vec::with_capacity(1 << 20);
     measure(
-        "buffer diff: write_ansi_frame_diff, 10% rows changed",
+        &format!("{kind}buffer diff: write_ansi_frame_diff, 10% rows changed"),
         50,
         CELLS,
         || {
@@ -189,7 +266,7 @@ fn diffs_and_encoding(base: &Buffer, second: &[Vec<(String, Style)>]) {
         },
     );
     measure(
-        "buffer diff: write_ansi_frame_diff, equal",
+        &format!("{kind}buffer diff: write_ansi_frame_diff, equal"),
         50,
         CELLS,
         || {
@@ -199,20 +276,25 @@ fn diffs_and_encoding(base: &Buffer, second: &[Vec<(String, Style)>]) {
     );
 
     // ANSI encode of a full frame.
-    measure("ansi encode: write_ansi_frame, 420x90", 50, CELLS, || {
-        out.clear();
-        let _ = black_box(write_ansi_frame(&mut out, base, None));
-    });
+    measure(
+        &format!("{kind}ansi encode: write_ansi_frame, 420x90"),
+        50,
+        CELLS,
+        || {
+            out.clear();
+            let _ = black_box(write_ansi_frame(&mut out, base, None));
+        },
+    );
     out.clear();
     let _ = write_ansi_frame(&mut out, base, None);
-    println!("ansi encode: {} bytes/frame", out.len());
+    println!("{kind}ansi encode: {} bytes/frame", out.len());
 }
 
 /// Region blit: one 140x90 pane's spans copied through a paint context.
-fn blit(second: &[Vec<(String, Style)>], target: &mut Buffer) {
+fn blit(kind: &str, second: &[Vec<(String, Style)>], target: &mut Buffer) {
     let source = painted(second);
     measure(
-        "region blit: PaintCx::copy_cells, 140x90 (12600 cells)",
+        &format!("{kind}region blit: PaintCx::copy_cells, 140x90 (12600 cells)"),
         100,
         140 * u32::from(HEIGHT),
         || {

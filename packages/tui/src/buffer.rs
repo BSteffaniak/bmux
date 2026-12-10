@@ -14,7 +14,7 @@
 mod cell;
 
 pub use cell::{Cell, CellIter, CellRef, CellSymbol, Cells};
-pub(crate) use cell::{SharedTables, Tables, same_cell};
+pub(crate) use cell::{CellMatcher, SharedTables, Tables, ascii_run, same_cell};
 
 use crate::geometry::{Point, Rect, Size};
 use crate::style::Style;
@@ -209,10 +209,15 @@ impl Buffer {
     ) -> Option<(usize, usize)> {
         let old = self.cells.get(range.clone())?;
         let new = other.cells.get(range)?;
-        let (old_tables, new_tables) = (self.tables.get(), other.tables.get());
-        let same = |(a, b): (&Cell, &Cell)| same_cell(*a, old_tables, *b, new_tables);
-        let first = old.iter().zip(new).position(|pair| !same(pair))?;
-        let last = old.iter().zip(new).rposition(|pair| !same(pair))?;
+        let mut matcher = CellMatcher::new(self.tables.get(), other.tables.get());
+        let first = old
+            .iter()
+            .zip(new)
+            .position(|(a, b)| !matcher.same(*a, *b))?;
+        let last = old
+            .iter()
+            .zip(new)
+            .rposition(|(a, b)| !matcher.same(*a, *b))?;
         Some((first, last))
     }
 
@@ -421,9 +426,11 @@ impl Buffer {
             return;
         }
         let source_tables = source.tables.get();
+        let mut last = None;
         for (index, cell) in from.iter().enumerate() {
             if cell.uses_tables() {
-                self.cells[start + index] = self.tables.import(*cell, source_tables);
+                self.cells[start + index] =
+                    self.tables.import_with(*cell, source_tables, &mut last);
             }
         }
     }
@@ -576,6 +583,7 @@ impl Buffer {
             if width != 1 || !cell.is_narrow() {
                 break;
             }
+            // A style that cannot be packed is looked up once per run (see `style_bits`).
             let bits = self.tables.style_bits(style);
             let new = self.tables.cell(symbol, 1, false, bits);
             if let Some(changed) = changed.as_deref_mut()
@@ -1094,11 +1102,11 @@ impl Buffer {
             match source.and_then(|source| self.index(Point::new(band.x, source))) {
                 Some(old) => {
                     let old = &self.cells[old..old + new.len()];
-                    let (new_tables, old_tables) = (current.tables.get(), self.tables.get());
+                    let mut matcher = CellMatcher::new(current.tables.get(), self.tables.get());
                     changed += new
                         .iter()
                         .zip(old)
-                        .filter(|(new, old)| !same_cell(**new, new_tables, **old, old_tables))
+                        .filter(|(new, old)| !matcher.same(**new, **old))
                         .count();
                 }
                 None => changed += new.iter().filter(|cell| **cell != Cell::BLANK).count(),
