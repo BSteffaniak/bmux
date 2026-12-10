@@ -29,6 +29,8 @@ pub struct ThemePlugin {
     default: Arc<Mutex<Option<Snapshot>>>,
     detach_task: Mutex<Option<DetachTask>>,
     preview_sequence: Arc<std::sync::atomic::AtomicU64>,
+    /// The external settings providers every view shares (`providers`).
+    providers: Arc<super::providers::ExternalProviders>,
     events: std::sync::RwLock<Option<Arc<bmux_plugin::EventBus>>>,
     sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
     /// The wire sink the activation's host offered, used when no explicit
@@ -144,6 +146,7 @@ impl ThemePlugin {
                 operation: Arc::default(),
                 state: ThemeView {
                     preview_sequence: Arc::clone(&self.preview_sequence),
+                    providers: Arc::clone(&self.providers),
                     ..ThemeView::default()
                 },
                 owner: client,
@@ -239,6 +242,7 @@ impl ThemePlugin {
             .ok()
             .and_then(|host| host.clone());
         let sink = self.selected_sink();
+        let providers = Arc::clone(&self.providers);
         let mut events = bus
             .subscribe::<bmux_clients_plugin_api::clients_events::ClientEvent>(
                 &bmux_clients_plugin_api::clients_events::EVENT_KIND,
@@ -275,6 +279,11 @@ impl ThemePlugin {
                     // Sink work never runs under the registry lock.
                     for view in retired {
                         view.close();
+                        // After any operation still running on the view, so
+                        // nothing it displays is claimed again once released.
+                        let _operation = view.operation.lock().await;
+                        release_view_providers(&providers, activation_host.as_ref(), view.owner)
+                            .await;
                     }
                     // A preview whose owner stopped renewing it (its
                     // attachment is stuck) reverts here, without a call from
@@ -341,8 +350,19 @@ impl Plugin for ThemePlugin {
             .close(cx.lifecycle())
             .and_then(|()| self.frontend.drained(cx.lifecycle()));
         let pending = self.pending_restores.clone();
+        let providers = Arc::clone(&self.providers);
+        let activation_host = self
+            .activation_host
+            .read()
+            .ok()
+            .and_then(|host| host.clone());
         async move {
             pending.restore_all().await;
+            // No view displays anything once the plugin is gone: return the
+            // external settings providers to their defaults.
+            if let Err(error) = providers.release_all(activation_host.as_ref()).await {
+                switchy_log::warn!(%error, "external settings providers were not reset");
+            }
             released
         }
     }
@@ -423,8 +443,11 @@ impl ThemeControlV1 for ThemePlugin {
         provider: String,
         json: Vec<u8>,
     ) -> author::Result<Result<Snapshot, String>> {
-        let (view, _host, _operation) = self.enter_control(cx).await?;
-        let result = ThemeView::apply_external_form(expected_revision, &provider, &json);
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let result = view
+            .state
+            .apply_external_form(&host, expected_revision, &provider, &json)
+            .await;
         view.publish().await;
         Ok(result)
     }
@@ -843,13 +866,9 @@ impl View {
                 Ok::<_, String>((selection, resolved))
             })
             .await??;
-        super::try_apply_theme_extensions(
-            host,
-            &resolved,
-            &["bmux.decoration".into()],
-            &host.connection.config_dir_candidates,
-        )
-        .await?;
+        self.state
+            .apply_theme(host, &resolved, &["bmux.decoration".into()])
+            .await?;
         // Store scoped settings in the view so later mutations use the same baseline.
         *self
             .state
@@ -888,8 +907,19 @@ impl View {
                 host.clone(),
             )
             .restore_view_script_state_for(self.owner)
-            .await;
-        if matches!(restored, Ok(Ok(()))) {
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|restored| restored);
+        let restored = match (restored, preview.as_ref()) {
+            (Ok(()), Some(expired)) => {
+                self.state
+                    .providers
+                    .sync(host, Some(self.owner), &expired.original.resolved)
+                    .await
+            }
+            (restored, _) => restored,
+        };
+        if restored.is_ok() {
             *preview = None;
             drop(preview);
             self.publish().await;
@@ -1000,6 +1030,18 @@ fn resolve_baseline_appearance(
     let selection = baseline_selection(host, &settings, &catalog)?;
     resolve_live_selection(host, &catalog, &selection, &settings)
         .map(|theme| Appearance::from(theme.appearance))
+}
+
+/// Release the external settings providers a detached view displayed,
+/// through the activation's own services (the view's attachment is gone).
+async fn release_view_providers(
+    providers: &super::providers::ExternalProviders,
+    activation_host: Option<&bmux_plugin_sdk::PluginHostServices>,
+    owner: switchy_uuid::Uuid,
+) {
+    if let Err(error) = providers.release(activation_host, owner).await {
+        switchy_log::warn!(%error, %owner, "detached view's settings providers were not reset");
+    }
 }
 
 impl Drop for ThemePlugin {

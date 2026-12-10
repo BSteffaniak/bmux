@@ -24,6 +24,7 @@ use std::path::Path;
 use switchy_log::{info, warn};
 
 mod appearance_wire;
+mod providers;
 mod views;
 pub use views::ThemePlugin;
 
@@ -243,6 +244,24 @@ async fn restore_preview_checkpoint(host: &ThemeHost) -> Result<(), String> {
         .map_err(|error| error.to_string())?
 }
 
+/// The submitted form values an `apply-external-form` request carries: the
+/// picker's `PromptFormValue`s, JSON encoded.
+fn decode_external_form(
+    json: &[u8],
+) -> Result<BTreeMap<String, bmux_theme_plugin_api::FormValue>, String> {
+    if json.len() > 65_536 {
+        return Err("settings form exceeds 64 KiB".into());
+    }
+    serde_json::from_slice::<BTreeMap<String, bmux_plugin_sdk::PromptFormValue>>(json)
+        .map(|values| {
+            values
+                .into_iter()
+                .map(|(key, value)| (key, value.into()))
+                .collect()
+        })
+        .map_err(|error| format!("invalid settings form: {error}"))
+}
+
 struct DetachTask(bmux_plugin_sdk::rt::JoinHandle<()>);
 
 impl Drop for DetachTask {
@@ -260,15 +279,74 @@ struct ThemeView {
     preview_sequence: std::sync::Arc<std::sync::atomic::AtomicU64>,
     recovery_required: std::sync::Arc<std::sync::atomic::AtomicBool>,
     refreshed_settings: std::sync::Mutex<Option<bmux_toml::Value>>,
+    /// The plugin's external settings providers, shared by every view
+    /// (`providers` documents their global semantics).
+    providers: std::sync::Arc<providers::ExternalProviders>,
 }
 
 impl ThemeView {
-    fn apply_external_form(
-        _revision: u64,
-        _provider_id: &str,
-        _json: &[u8],
+    /// Apply a settings form submitted for the external provider
+    /// `provider_id` of the theme this view displays. The provider's
+    /// settings are global: what it answers is stored once for every view
+    /// and applies at once to every view displaying it.
+    async fn apply_external_form(
+        &self,
+        host: &ThemeHost,
+        revision: u64,
+        provider_id: &str,
+        json: &[u8],
     ) -> Result<control_contract::theme_control_v1::Snapshot, String> {
-        Err("provider has no caller-scoped settings contract".into())
+        let values = decode_external_form(json)?;
+        let preview = self.preview.lock().await;
+        if preview.is_some() {
+            return Err("theme preview is active".into());
+        }
+        let mut state = self.selection.lock().await;
+        let live = state.as_mut().ok_or("read current theme first")?;
+        if live.snapshot.revision != revision {
+            return Err("stale theme revision".into());
+        }
+        let next_revision = revision.checked_add(1).ok_or("theme revision exhausted")?;
+        let view = host
+            .caller_client_id
+            .ok_or("settings forms require an attachment")?;
+        self.providers
+            .apply_form(&host.services, view, &live.resolved, provider_id, values)
+            .await?;
+        live.snapshot.revision = next_revision;
+        let snapshot = live.snapshot.clone();
+        drop(state);
+        drop(preview);
+        Ok(snapshot)
+    }
+
+    /// Display `theme` in this view: the theme extensions of `owners`, then
+    /// the external settings providers it declares.
+    async fn apply_theme(
+        &self,
+        host: &ThemeHost,
+        theme: &ResolvedTheme,
+        owners: &[String],
+    ) -> Result<(), String> {
+        try_apply_theme_extensions(host, theme, owners, &host.connection.config_dir_candidates)
+            .await?;
+        self.providers
+            .sync(&host.services, host.caller_client_id, theme)
+            .await
+    }
+
+    /// Return the view to `original` after a preview: the decoration
+    /// checkpoint taken when the preview began, and the external settings
+    /// providers `original` declares.
+    async fn restore_preview(
+        &self,
+        host: &ThemeHost,
+        original: &ResolvedTheme,
+    ) -> Result<(), String> {
+        restore_preview_checkpoint(host).await?;
+        self.providers
+            .sync(&host.services, host.caller_client_id, original)
+            .await
     }
 
     /// Refuse every operation once a rollback failed.
@@ -468,26 +546,11 @@ impl ThemeView {
         }
         let settings = self.current_settings(host)?;
         let (_, theme) = host.resolve(value.clone(), settings).await?;
-        validate_provider_transition(&active.displayed, &theme)?;
-        validate_provider_transition(&theme, &active.original.resolved)?;
         active.owners.extend(theme.plugins.keys().cloned());
         let owners = active.owners.iter().cloned().collect::<Vec<_>>();
-        let reset = reset_removed_providers(host, &active.displayed, &theme);
         active.displayed = theme.clone();
-        let applied = match reset {
-            Ok(()) => {
-                try_apply_theme_extensions(
-                    host,
-                    &theme,
-                    &owners,
-                    &host.connection.config_dir_candidates,
-                )
-                .await
-            }
-            Err(error) => Err(error),
-        };
-        if let Err(error) = applied {
-            if let Err(restore) = restore_preview_checkpoint(host).await {
+        if let Err(error) = self.apply_theme(host, &theme, &owners).await {
+            if let Err(restore) = self.restore_preview(host, &active.original.resolved).await {
                 self.recovery_required
                     .store(true, std::sync::atomic::Ordering::Release);
                 return Err(format!("{error}; preview recovery failed: {restore}"));
@@ -554,7 +617,7 @@ impl ThemeView {
                     "selection committed, but checkpoint disposal requires recovery: {error}"
                 ));
             }
-        } else if let Err(error) = restore_preview_checkpoint(host).await {
+        } else if let Err(error) = self.restore_preview(host, &active.original.resolved).await {
             self.recovery_required
                 .store(true, std::sync::atomic::Ordering::Release);
             return Err(format!(
@@ -576,10 +639,12 @@ impl ThemeView {
         if active.token != token || active.owner != owner {
             return Err("stale or foreign preview".into());
         }
-        restore_preview_checkpoint(host).await.inspect_err(|_| {
-            self.recovery_required
-                .store(true, std::sync::atomic::Ordering::Release);
-        })?;
+        self.restore_preview(host, &active.original.resolved)
+            .await
+            .inspect_err(|_| {
+                self.recovery_required
+                    .store(true, std::sync::atomic::Ordering::Release);
+            })?;
         *preview = None;
         drop(preview);
         Ok(())
@@ -648,8 +713,6 @@ impl ThemeView {
                 Ok::<_, String>((settings_value, theme))
             })
             .await??;
-        validate_provider_transition(&current.resolved, &theme)?;
-        validate_provider_transition(&theme, &current.resolved)?;
         let owners: Vec<String> = current
             .resolved
             .plugins
@@ -659,18 +722,8 @@ impl ThemeView {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let config_dirs = &host.connection.config_dir_candidates;
-        let applied = match reset_removed_providers(host, &current.resolved, &theme) {
-            Ok(()) => try_apply_theme_extensions(host, &theme, &owners, config_dirs).await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = applied {
-            let restored = match reset_removed_providers(host, &theme, &current.resolved) {
-                Ok(()) => {
-                    try_apply_theme_extensions(host, &current.resolved, &owners, config_dirs).await
-                }
-                Err(error) => Err(error),
-            };
+        if let Err(error) = self.apply_theme(host, &theme, &owners).await {
+            let restored = self.apply_theme(host, &current.resolved, &owners).await;
             restored.map_err(|restore| {
                 self.recovery_required
                     .store(true, std::sync::atomic::Ordering::Release);
@@ -731,27 +784,14 @@ impl ThemeView {
             .ok_or("theme revision exhausted")?;
         let settings = self.current_settings(host)?;
         let (catalog, theme) = host.resolve(value.clone(), settings).await?;
-        validate_provider_transition(&current.resolved, &theme)?;
-        validate_provider_transition(&theme, &current.resolved)?;
         let owners: Vec<String> = theme_catalog_plugin_ids(&catalog)
             .into_iter()
             .chain(current.resolved.plugins.keys().cloned())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let config_dirs = &host.connection.config_dir_candidates;
-        let apply = match reset_removed_providers(host, &current.resolved, &theme) {
-            Ok(()) => try_apply_theme_extensions(host, &theme, &owners, config_dirs).await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = apply {
-            let restored = match reset_removed_providers(host, &theme, &current.resolved) {
-                Ok(()) => {
-                    try_apply_theme_extensions(host, &current.resolved, &owners, config_dirs).await
-                }
-                Err(error) => Err(error),
-            };
-            if let Err(restore_error) = restored {
+        if let Err(error) = self.apply_theme(host, &theme, &owners).await {
+            if let Err(restore_error) = self.apply_theme(host, &current.resolved, &owners).await {
                 self.recovery_required
                     .store(true, std::sync::atomic::Ordering::Release);
                 return Err(format!("{error}; theme recovery failed: {restore_error}"));
@@ -1011,7 +1051,10 @@ struct ThemeCatalogEntry {
 
 #[derive(Debug, Clone)]
 struct ResolvedTheme {
-    external_payloads: BTreeMap<String, ThemeSettingsPayload>,
+    /// The settings configured (`theme_settings.<id>`) for the external
+    /// settings providers this theme declares, which apply while none are
+    /// stored (see `providers`).
+    configured_provider_settings: BTreeMap<String, ThemeSettingsPayload>,
     appearance: RuntimeAppearance,
     plugins: BTreeMap<String, bmux_toml::Value>,
     settings: ThemeSettingsConfig,
@@ -1709,14 +1752,21 @@ async fn configure_theme_settings_providers(
     }
 }
 
+/// Hand a submitted form to the external provider `provider_id` through
+/// theme control, which stores and applies what the provider answers.
 async fn submit_external_settings(
+    prompt: &PromptPort,
     control: &mut PickerControl,
     revision: u64,
     provider_id: &str,
     values: &BTreeMap<String, bmux_plugin_sdk::PromptFormValue>,
 ) {
-    let Ok(json) = serde_json::to_vec(values) else {
-        return;
+    let json = match serde_json::to_vec(values) {
+        Ok(json) => json,
+        Err(error) => {
+            report_picker_error(prompt, format!("Settings could not be encoded: {error}"));
+            return;
+        }
     };
     let result = control_contract::theme_control_v1::client::apply_external_form(
         control,
@@ -1726,7 +1776,7 @@ async fn submit_external_settings(
     )
     .await;
     if !matches!(result, Ok(Ok(_))) {
-        warn!(?result, provider_id, "external settings update failed");
+        report_picker_error(prompt, format!("Settings were not applied: {result:?}"));
     }
 }
 
@@ -1745,27 +1795,30 @@ async fn configure_theme_settings_provider(
     else {
         return;
     };
-    let form_revision = snapshot.revision;
-    let revision = theme
-        .settings
-        .component_settings
-        .contains_key(provider_id)
-        .then_some(form_revision);
+    let revision = snapshot.revision;
+    let external = providers::is_external(theme, provider_id, provider);
     let defaults = effective_theme_settings_payload(
         inputs.persisted_for(provider_id, provider),
         theme,
         provider_id,
         settings,
     );
-    let request = if provider.external {
+    // A theme form edits component settings; a provider with neither has
+    // nothing its settings could apply to.
+    let component_form = theme
+        .settings
+        .forms
+        .get(provider_id)
+        .filter(|_| theme.settings.component_settings.contains_key(provider_id));
+    let request = if external {
         match build_external_settings_form(control, &defaults).await {
             Ok(request) => request,
             Err(error) => {
-                warn!(%error, provider_id, "failed building theme settings form");
+                report_picker_error(prompt, format!("Settings form unavailable: {error}"));
                 return;
             }
         }
-    } else if let Some(form) = theme.settings.forms.get(provider_id) {
+    } else if let Some(form) = component_form {
         build_builtin_theme_settings_form(provider_id, form, &defaults)
     } else {
         return;
@@ -1789,31 +1842,23 @@ async fn configure_theme_settings_provider(
     let PromptResponse::Submitted(PromptValue::Form(values)) = response else {
         return;
     };
-    if revision.is_none() && provider.external {
-        submit_external_settings(control, form_revision, provider_id, &values).await;
+    if external {
+        submit_external_settings(prompt, control, revision, provider_id, &values).await;
         return;
     }
-    let settings_payload = if let Some(form) = theme.settings.forms.get(provider_id) {
-        builtin_theme_settings_payload_from_form(form, &values)
-    } else {
+    let Some(form) = component_form else {
         return;
     };
-    if let Some(revision) = revision {
-        let result = control_contract::theme_control_v1::client::set_component_settings(
-            control,
-            revision,
-            provider_id.to_string(),
-            settings_payload.json,
-        )
-        .await;
-        if !matches!(result, Ok(Ok(_))) {
-            warn!(?result, provider_id, "component settings update failed");
-        }
-    } else {
-        warn!(
-            provider_id,
-            "provider has no caller-scoped settings contract"
-        );
+    let settings_payload = builtin_theme_settings_payload_from_form(form, &values);
+    let result = control_contract::theme_control_v1::client::set_component_settings(
+        control,
+        revision,
+        provider_id.to_string(),
+        settings_payload.json,
+    )
+    .await;
+    if !matches!(result, Ok(Ok(_))) {
+        report_picker_error(prompt, format!("Settings were not applied: {result:?}"));
     }
 }
 
@@ -1829,28 +1874,6 @@ async fn build_external_settings_form(
     .await
     .map_err(|error| error.to_string())?;
     bmux_plugin_sdk::PromptRequest::try_from(form).map_err(|error| error.to_string())
-}
-
-/// Apply a stored settings payload through the external provider serving
-/// the settings-provider protocol.
-async fn apply_theme_settings_provider_payload(
-    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
-    provider_id: &str,
-    provider: &ThemeSettingsProviderSpec,
-    payload: &ThemeSettingsPayload,
-) -> Result<(), String> {
-    if !provider.external {
-        return Err(format!(
-            "settings provider {provider_id} is not an external settings provider"
-        ));
-    }
-    bmux_theme_plugin_api::theme_settings_commands::client::set_settings(
-        client,
-        payload.json.clone(),
-    )
-    .await
-    .map(|_| ())
-    .map_err(|error| format!("settings provider {provider_id}: {error}"))
 }
 
 fn effective_theme_settings_payload(
@@ -2123,25 +2146,6 @@ fn json_settings_to_toml(value: &serde_json::Value) -> bmux_toml::Value {
     }
 }
 
-#[cfg(test)]
-fn persist_theme_settings(
-    context: &impl ServiceCaller,
-    provider_id: &str,
-    provider: &ThemeSettingsProviderSpec,
-    settings: &ThemeSettingsPayload,
-) {
-    let key = provider_storage_key(provider_id, provider);
-    let request = bmux_plugin_sdk::StorageSetRequest::new(
-        storage_key_from_string(&key),
-        settings.json.clone(),
-    );
-    if let Err(error) = context.storage_set(&request) {
-        warn!(%error, key, provider_id, "failed persisting theme settings");
-    } else {
-        info!(key, provider_id, "persisted theme settings");
-    }
-}
-
 fn provider_storage_key(provider_id: &str, provider: &ThemeSettingsProviderSpec) -> String {
     provider
         .storage_key
@@ -2303,7 +2307,7 @@ fn resolve_theme_stack(catalog: &[ThemeCatalogEntry], stack: &[String]) -> Optio
         apply_theme_layer(&mut appearance, &mut plugins, &mut theme_settings, theme);
     }
     Some(ResolvedTheme {
-        external_payloads: BTreeMap::new(),
+        configured_provider_settings: BTreeMap::new(),
         appearance,
         plugins,
         settings: theme_settings,
@@ -2327,39 +2331,11 @@ fn resolve_theme_stack_with_settings(
     Some(theme)
 }
 
-fn validate_provider_transition(
-    previous: &ResolvedTheme,
-    next: &ResolvedTheme,
-) -> Result<(), String> {
-    for id in previous.external_payloads.keys() {
-        if !next.external_payloads.contains_key(id)
-            && previous
-                .settings
-                .providers
-                .get(id)
-                .is_none_or(|provider| !provider.external)
-        {
-            return Err(format!(
-                "settings provider {id} requires an explicit reset contract before removing its active payload"
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn reset_removed_providers(
-    context: &impl ServiceCaller,
-    previous: &ResolvedTheme,
-    next: &ResolvedTheme,
-) -> Result<(), String> {
-    let _ = context;
-    validate_provider_transition(previous, next)?;
-    if !previous.external_payloads.is_empty() || !next.external_payloads.is_empty() {
-        return Err("theme provider has no caller-scoped extension contract".into());
-    }
-    Ok(())
-}
-
+/// Resolve `selection` for a view: the theme, with the settings of its
+/// component settings providers applied (stored for a preset, else
+/// configured) and the configured settings of its external providers
+/// recorded. External providers' stored settings are global and read when a
+/// provider comes into use (`providers`), not per resolution.
 fn resolve_live_selection(
     context: &(impl ServiceCaller + ?Sized),
     catalog: &[ThemeCatalogEntry],
@@ -2369,8 +2345,14 @@ fn resolve_live_selection(
     let mut theme = resolve_picker_value(catalog, &selection.picker_value(), settings)
         .ok_or("theme not found")?;
     let mut overrides = BTreeMap::new();
+    let mut configured_provider_settings = BTreeMap::new();
     for (id, provider) in &theme.settings.providers {
-        let stored = if matches!(selection, ThemeSelection::Preset { .. }) {
+        let external = providers::is_external(&theme, id, provider);
+        if !external && !theme.settings.component_settings.contains_key(id) {
+            // Nothing in this theme applies such a provider's settings.
+            continue;
+        }
+        let stored = if !external && matches!(selection, ThemeSelection::Preset { .. }) {
             let key = StorageKey::new(provider_storage_key(id, provider))
                 .map_err(|error| error.to_string())?;
             context
@@ -2394,14 +2376,15 @@ fn resolve_live_selection(
         if !value.is_object() {
             return Err(format!("settings for {id} must be an object"));
         }
-        if theme.settings.component_settings.contains_key(id) {
-            overrides.insert(id.clone(), json_settings_to_toml(&value));
-        } else {
+        if external {
             let payload =
                 ThemeSettingsPayload::from_value(&value).ok_or("invalid provider payload")?;
-            theme.external_payloads.insert(id.clone(), payload);
+            configured_provider_settings.insert(id.clone(), payload);
+        } else {
+            overrides.insert(id.clone(), json_settings_to_toml(&value));
         }
     }
+    theme.configured_provider_settings = configured_provider_settings;
     apply_theme_settings_component_overrides(&mut theme, &overrides);
     Ok(theme)
 }
@@ -2463,7 +2446,7 @@ fn resolve_split_theme_stack(
         apply_theme_component_layer(&mut plugins, &mut theme_settings, theme);
     }
     Some(ResolvedTheme {
-        external_payloads: BTreeMap::new(),
+        configured_provider_settings: BTreeMap::new(),
         appearance,
         plugins,
         settings: theme_settings,
@@ -2987,15 +2970,14 @@ async fn try_apply_theme_extensions(
     plugin_ids: &[String],
     config_dir_candidates: &[String],
 ) -> Result<(), String> {
-    if plugin_ids.iter().any(|id| id != "bmux.decoration") || !theme.external_payloads.is_empty() {
-        return Err("theme provider has no caller-scoped extension contract".into());
+    // Only the decoration plugin keeps theme extensions per view; refuse the
+    // others before applying any.
+    if let Some(plugin_id) = plugin_ids.iter().find(|id| *id != "bmux.decoration") {
+        return Err(format!(
+            "{plugin_id}: caller-scoped theme extensions are unsupported"
+        ));
     }
     for plugin_id in plugin_ids {
-        if plugin_id != "bmux.decoration" {
-            return Err(format!(
-                "{plugin_id}: caller-scoped theme extensions are unsupported"
-            ));
-        }
         let toml = match theme.plugins.get(plugin_id) {
             Some(extension) => {
                 bmux_toml::to_string(extension).map_err(|error| format!("{plugin_id}: {error}"))?
@@ -3033,16 +3015,6 @@ async fn try_apply_theme_extensions(
             has_extension,
             "theme extension apply completed",
         );
-    }
-    for (id, payload) in &theme.external_payloads {
-        let provider = theme
-            .settings
-            .providers
-            .get(id)
-            .ok_or_else(|| format!("missing settings provider {id}"))?
-            .clone();
-        apply_theme_settings_provider_payload(&mut host.services.clone(), id, &provider, payload)
-            .await?;
     }
     Ok(())
 }
@@ -3508,11 +3480,9 @@ mod tests {
                 }
                 ("theme-control-v1", "apply-external-form") => {
                     let req = request!(control::ApplyExternalFormRequest);
-                    respond(Ok(Self::apply_external_form(
-                        req.expected_revision,
-                        &req.provider,
-                        &req.json,
-                    )))
+                    respond(Ok(self
+                        .apply_external_form(&host, req.expected_revision, &req.provider, &req.json)
+                        .await))
                 }
                 ("theme-control-v1", "current") => respond(self.current(&host).await),
                 ("theme-control-v1", "begin-preview") => {
@@ -5193,31 +5163,51 @@ mod tests {
         );
     }
 
+    /// A view displaying `theme` at `revision` (its snapshot names a preset;
+    /// these tests read only the revision).
+    fn view_displaying(theme: ResolvedTheme, revision: u64) -> ThemePlugin {
+        ThemePlugin {
+            selection: switchy_async::sync::Mutex::new(Some(LiveTheme {
+                snapshot: control_contract::theme_control_v1::Snapshot {
+                    revision,
+                    selection: ThemeSelection::Preset {
+                        name: "performance".into(),
+                    },
+                },
+                resolved: theme,
+            })),
+            ..ThemePlugin::default()
+        }
+    }
+
+    fn attached_context() -> NativeServiceContext {
+        let mut context = service_context(None);
+        context.caller_client_id = Some(switchy_uuid::Uuid::from_u128(0xA));
+        context
+    }
+
+    fn bundled_performance_theme() -> ResolvedTheme {
+        resolve_theme_picker_selection(
+            &load_theme_catalog(&[]),
+            "performance",
+            &ThemePluginSettings::default(),
+        )
+        .expect("theme")
+    }
+
     #[test]
     #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
     fn stale_external_form_has_no_provider_or_storage_effects() {
-        let original = resolve_picker_value(
-            &load_theme_catalog(&[]),
-            CONFIGURED_SELECTION,
-            &ThemePluginSettings::default(),
-        )
-        .expect("theme");
-        let plugin = ThemePlugin {
-            selection: switchy_async::sync::Mutex::new(Some(LiveTheme {
-                snapshot: control_contract::theme_control_v1::Snapshot {
-                    revision: 8,
-                    selection: ThemeSelection::Configured,
-                },
-                resolved: original,
-            })),
-            ..ThemePlugin::default()
-        };
+        let plugin = view_displaying(bundled_performance_theme(), 8);
         let router: TestServiceRouter =
             Arc::new(|_, _, _, _, _, _, _| panic!("stale form must not invoke services"));
         let _router = install_test_service_router(checked_test_router(router));
         assert_eq!(
-            ThemePlugin::apply_external_form(7, "performance", b"{}").expect_err("stale form"),
-            "provider has no caller-scoped settings contract"
+            plugin
+                .apply_external_form(&host(&attached_context()), 7, "performance", b"{}")
+                .now()
+                .expect_err("stale form"),
+            "stale theme revision"
         );
         assert_eq!(
             plugin
@@ -5238,40 +5228,250 @@ mod tests {
     }
 
     #[test]
-    fn payload_for_a_provider_that_is_not_external_is_rejected() {
-        let mut provider = performance_settings_provider();
-        provider.external = false;
-        let context = service_context(None);
-        let error = apply_theme_settings_provider_payload(
-            &mut bmux_plugin::ServiceCallerDispatchClient::new(&context),
-            "performance",
-            &provider,
-            &ThemeSettingsPayload {
-                json: b"{}".to_vec(),
-            },
-        )
-        .now()
-        .expect_err("not external");
-        assert!(error.contains("not an external settings provider"));
+    #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
+    fn form_for_a_provider_that_is_not_external_is_rejected() {
+        let mut theme = bundled_performance_theme();
+        theme
+            .settings
+            .providers
+            .get_mut("performance")
+            .expect("provider")
+            .external = false;
+        let plugin = view_displaying(theme, 0);
+        let router: TestServiceRouter =
+            Arc::new(|_, _, _, _, _, _, _| panic!("a rejected form must not invoke services"));
+        let _router = install_test_service_router(checked_test_router(router));
+        let error = plugin
+            .apply_external_form(&host(&attached_context()), 0, "performance", b"{}")
+            .now()
+            .expect_err("not external");
+        assert!(
+            error.contains("not an external settings provider"),
+            "{error}"
+        );
+    }
+
+    /// The settings-provider protocol and storage, served in the test: what
+    /// was called (storage keys and settings included), and the one stored
+    /// value.
+    #[derive(Clone, Default)]
+    struct ProviderFixture {
+        calls: Arc<Mutex<Vec<String>>>,
+        stored: Arc<Mutex<Option<Vec<u8>>>>,
+    }
+
+    impl ProviderFixture {
+        fn record(&self, call: impl Into<String>) {
+            self.calls.lock().expect("calls").push(call.into());
+        }
+
+        fn take_calls(&self) -> Vec<String> {
+            std::mem::take(&mut *self.calls.lock().expect("calls"))
+        }
+
+        #[allow(clippy::result_large_err)] // Test router signature is fixed by bmux_plugin test support.
+        fn install(&self) -> bmux_plugin::test_support::TestServiceRouterGuard {
+            use bmux_theme_plugin_api::theme_settings_commands::client::{
+                ApplyFormRequest, SetSettingsRequest,
+            };
+            let fixture = self.clone();
+            let router: TestServiceRouter =
+                Arc::new(move |_, _, capability, _, interface, operation, payload| {
+                    match (capability, interface, operation) {
+                        ("bmux.storage", "storage-query/v1", "get") => {
+                            let request: StorageGetRequest =
+                                decode_service_message(&payload).expect("get");
+                            fixture.record(format!("get {}", request.key.as_str()));
+                            encode_service_message(&StorageGetResponse {
+                                value: fixture.stored.lock().expect("stored").clone(),
+                            })
+                        }
+                        ("bmux.storage", "storage-command/v1", "set") => {
+                            let request: StorageSetRequest =
+                                decode_service_message(&payload).expect("set");
+                            fixture.record(format!(
+                                "store {} {}",
+                                request.key.as_str(),
+                                String::from_utf8_lossy(&request.value)
+                            ));
+                            *fixture.stored.lock().expect("stored") = Some(request.value);
+                            encode_service_message(&())
+                        }
+                        ("bmux.theme.settings", "theme-settings-commands", "set-settings") => {
+                            let request: SetSettingsRequest =
+                                decode_service_message(&payload).expect("settings");
+                            fixture.record(format!(
+                                "set-settings {}",
+                                String::from_utf8_lossy(&request.settings)
+                            ));
+                            encode_service_message(&request.settings)
+                        }
+                        ("bmux.theme.settings", "theme-settings-commands", "apply-form") => {
+                            let request: ApplyFormRequest =
+                                decode_service_message(&payload).expect("form");
+                            fixture.record(format!("apply-form {:?}", request.values));
+                            encode_service_message(&br#"{"sample_interval_ms":3000}"#.to_vec())
+                        }
+                        ("bmux.theme.settings", "theme-settings-commands", "reset-settings") => {
+                            fixture.record("reset-settings");
+                            encode_service_message(&())
+                        }
+                        ("bmux.decoration.write", _, "apply-view-theme-extension") => {
+                            encode_service_message(&Ok::<
+                                (),
+                                bmux_decoration_plugin_api::decoration_state::ValidationResult,
+                            >(()))
+                        }
+                        other => panic!("unexpected service call: {other:?}"),
+                    }
+                });
+            install_test_service_router(checked_test_router(router))
+        }
     }
 
     #[test]
-    fn removing_external_payload_requires_reset_contract() {
-        let next = resolve_picker_value(
+    fn global_provider_settings_apply_with_the_first_view_and_reset_after_the_last() {
+        let fixture = ProviderFixture::default();
+        *fixture.stored.lock().expect("stored") = Some(br#"{"sample_interval_ms":2500}"#.to_vec());
+        let _router = fixture.install();
+        let services = routed_services(bmux_plugin::test_support::test_service_router());
+        let providers = providers::ExternalProviders::default();
+        let performance = bundled_performance_theme();
+        let plain = resolve_theme_picker_selection(
             &load_theme_catalog(&[]),
-            CONFIGURED_SELECTION,
+            "minimal",
             &ThemePluginSettings::default(),
         )
         .expect("theme");
-        let mut previous = next.clone();
-        previous.external_payloads.insert(
-            "provider".into(),
-            ThemeSettingsPayload {
-                json: b"{}".to_vec(),
-            },
+        let (first, second) = (
+            switchy_uuid::Uuid::from_u128(1),
+            switchy_uuid::Uuid::from_u128(2),
         );
-        assert!(validate_provider_transition(&previous, &next).is_err());
-        assert!(validate_provider_transition(&previous, &previous).is_ok());
+
+        // The first view displaying the provider applies the stored settings.
+        block(providers.sync(&services, Some(first), &performance)).expect("first");
+        assert_eq!(
+            fixture.take_calls(),
+            [
+                "get theme_settings.performance",
+                r#"set-settings {"sample_interval_ms":2500}"#
+            ]
+        );
+        // A second view finds them in effect.
+        block(providers.sync(&services, Some(second), &performance)).expect("second");
+        assert_eq!(fixture.take_calls(), Vec::<String>::new());
+
+        // Either view's form edits the one stored value.
+        let values = BTreeMap::from([(
+            "sample_interval_ms".to_string(),
+            bmux_theme_plugin_api::FormValue::Integer { value: 3_000 },
+        )]);
+        block(providers.apply_form(
+            &services,
+            second,
+            &performance,
+            "performance",
+            values.clone(),
+        ))
+        .expect("form");
+        let calls = fixture.take_calls();
+        assert_eq!(calls[0], "get theme_settings.performance");
+        assert!(calls[1].starts_with("apply-form"), "{calls:?}");
+        assert_eq!(
+            calls[2],
+            r#"store theme_settings.performance {"sample_interval_ms":3000}"#
+        );
+
+        // The provider stays in effect while any view displays it ...
+        block(providers.sync(&services, Some(first), &plain)).expect("first leaves");
+        assert_eq!(fixture.take_calls(), Vec::<String>::new());
+        // ... and a view not displaying it may not edit it.
+        let refused =
+            block(providers.apply_form(&services, first, &performance, "performance", values))
+                .expect_err("not displayed");
+        assert!(refused.contains("not in use by this view"), "{refused}");
+        assert_eq!(fixture.take_calls(), Vec::<String>::new());
+
+        // The last view leaving resets it; the stored settings apply again
+        // when a view next displays it.
+        block(providers.sync(&services, Some(second), &plain)).expect("second leaves");
+        assert_eq!(fixture.take_calls(), ["reset-settings"]);
+        block(providers.sync(&services, Some(first), &performance)).expect("first returns");
+        assert_eq!(
+            fixture.take_calls(),
+            [
+                "get theme_settings.performance",
+                r#"set-settings {"sample_interval_ms":3000}"#
+            ]
+        );
+
+        // A detached view releases what it displayed.
+        block(providers.release(Some(&services), first)).expect("release");
+        assert_eq!(fixture.take_calls(), ["reset-settings"]);
+        block(providers.release(None, first)).expect("nothing left to release");
+    }
+
+    #[test]
+    fn a_view_selecting_away_resets_its_provider_and_selecting_back_reapplies_its_form() {
+        let fixture = ProviderFixture::default();
+        let _router = fixture.install();
+        let context = attached_context();
+        let plugin = view_displaying(
+            resolve_theme_picker_selection(
+                &load_theme_catalog(&[]),
+                "minimal",
+                &ThemePluginSettings::default(),
+            )
+            .expect("theme"),
+            0,
+        );
+        let performance = ThemeSelection::Preset {
+            name: "performance".into(),
+        };
+        let minimal = ThemeSelection::Preset {
+            name: "minimal".into(),
+        };
+
+        // Nothing stored: the provider keeps its defaults.
+        plugin
+            .select_live_theme(&host(&context), 0, performance.clone())
+            .now()
+            .expect("select performance");
+        assert_eq!(fixture.take_calls(), ["get theme_settings.performance"]);
+
+        let form = serde_json::to_vec(&BTreeMap::from([(
+            "sample_interval_ms",
+            bmux_plugin_sdk::PromptFormValue::Integer(3_000),
+        )]))
+        .expect("form");
+        let snapshot = plugin
+            .apply_external_form(&host(&context), 1, "performance", &form)
+            .now()
+            .expect("submit");
+        assert_eq!(snapshot.revision, 2);
+        let calls = fixture.take_calls();
+        assert!(calls[1].starts_with("apply-form"), "{calls:?}");
+        assert!(
+            calls[2].starts_with("store theme_settings.performance"),
+            "{calls:?}"
+        );
+
+        plugin
+            .select_live_theme(&host(&context), 2, minimal)
+            .now()
+            .expect("select minimal");
+        assert_eq!(fixture.take_calls(), ["reset-settings"]);
+        plugin
+            .select_live_theme(&host(&context), 3, performance)
+            .now()
+            .expect("select performance again");
+        assert_eq!(
+            fixture.take_calls(),
+            [
+                "get theme_settings.performance",
+                r#"set-settings {"sample_interval_ms":3000}"#
+            ]
+        );
     }
 
     #[test]
@@ -5577,50 +5777,6 @@ mod tests {
                 .and_then(bmux_toml::Value::as_str),
             Some("thick"),
         );
-    }
-
-    #[test]
-    fn theme_settings_provider_uses_storage_safe_key_for_persist_and_restore() {
-        let settings = serde_json::json!({ "sample_interval_ms": 2_500 });
-        let settings_bytes = serde_json::to_vec(&settings).expect("settings should encode");
-        let stored_keys = Arc::new(Mutex::new(Vec::new()));
-        let applied_settings = Arc::new(Mutex::new(Vec::new()));
-        let provider = performance_settings_provider();
-        let _router = install_theme_settings_router(
-            settings_bytes,
-            Arc::clone(&stored_keys),
-            Arc::clone(&applied_settings),
-        );
-        let context = lifecycle_context(None);
-
-        let payload = ThemeSettingsPayload::from_value(&settings).expect("settings encode");
-        persist_theme_settings(&context, "performance-header", &provider, &payload);
-        let persisted = read_persisted_theme_settings(&context, "performance-header", &provider)
-            .expect("persisted settings should read");
-        apply_theme_settings_provider_payload(
-            &mut bmux_plugin::ServiceCallerDispatchClient::new(&context),
-            "performance-header",
-            &provider,
-            &persisted,
-        )
-        .now()
-        .expect("apply provider settings");
-
-        let stored_keys_snapshot = {
-            let stored_keys = stored_keys.lock().expect("stored key lock should hold");
-            stored_keys.clone()
-        };
-        assert_eq!(
-            stored_keys_snapshot.as_slice(),
-            ["theme_settings.performance"]
-        );
-        let applied_settings_snapshot = {
-            let applied_settings = applied_settings
-                .lock()
-                .expect("applied settings lock should hold");
-            applied_settings.clone()
-        };
-        assert_eq!(applied_settings_snapshot.as_slice(), [settings]);
     }
 
     #[test]
@@ -6544,66 +6700,6 @@ mod tests {
                 .expect("external provider parses")
                 .external
         );
-    }
-
-    #[allow(clippy::result_large_err)] // Test router signature is fixed by bmux_plugin test support.
-    fn install_theme_settings_router(
-        settings_bytes: Vec<u8>,
-        stored_keys: Arc<Mutex<Vec<String>>>,
-        applied_settings: Arc<Mutex<Vec<serde_json::Value>>>,
-    ) -> bmux_plugin::test_support::TestServiceRouterGuard {
-        let router: TestServiceRouter = Arc::new(
-            move |_caller_plugin_id,
-                  _caller_client_id,
-                  capability,
-                  kind,
-                  interface,
-                  operation,
-                  payload| {
-                match (capability, kind, interface, operation) {
-                    ("bmux.storage", ServiceKind::Command, "storage-command/v1", "set") => {
-                        let request: StorageSetRequest = decode_service_message(&payload)
-                            .expect("storage set payload should decode");
-                        stored_keys
-                            .lock()
-                            .expect("stored key lock should hold")
-                            .push(request.key.into_string());
-                        let stored_settings: serde_json::Value =
-                            serde_json::from_slice(&request.value)
-                                .expect("stored theme settings should decode");
-                        assert_eq!(stored_settings["sample_interval_ms"], 2_500);
-                        encode_service_message(&())
-                    }
-                    ("bmux.storage", ServiceKind::Query, "storage-query/v1", "get") => {
-                        let request: StorageGetRequest = decode_service_message(&payload)
-                            .expect("storage get payload should decode");
-                        assert_eq!(request.key.as_str(), "theme_settings.performance");
-                        encode_service_message(&StorageGetResponse {
-                            value: Some(settings_bytes.clone()),
-                        })
-                    }
-                    (
-                        "bmux.theme.settings",
-                        ServiceKind::Command,
-                        "theme-settings-commands",
-                        "set-settings",
-                    ) => {
-                        use bmux_theme_plugin_api::theme_settings_commands::client::SetSettingsRequest;
-                        let request: SetSettingsRequest = decode_service_message(&payload)
-                            .expect("theme settings payload should decode");
-                        let settings_value: serde_json::Value =
-                            serde_json::from_slice(&request.settings).expect("json decodes");
-                        applied_settings
-                            .lock()
-                            .expect("applied settings lock should hold")
-                            .push(settings_value);
-                        encode_service_message(&request.settings)
-                    }
-                    other => panic!("unexpected service call: {other:?}"),
-                }
-            },
-        );
-        install_test_service_router(checked_test_router(router))
     }
 
     #[allow(clippy::result_large_err)] // Test router signature is fixed by bmux_plugin test support.

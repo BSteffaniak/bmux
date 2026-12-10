@@ -45,6 +45,8 @@ bmux_decoration_plugin = { workspace = true, features = [
     "bundled-decoration-scripts",
     "scripting-luau",
 ] }
+bmux_performance_plugin = { workspace = true }
+bmux_performance_plugin_api = { workspace = true }
 bmux_plugin_runtime = { workspace = true }
 bmux_plugin_test = { workspace = true }
 bmux_test_support = { workspace = true }

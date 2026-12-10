@@ -7095,6 +7095,8 @@ dependencies = [
  "bmux_decoration_plugin",
  "bmux_decoration_plugin_api",
  "bmux_ipc",
+ "bmux_performance_plugin",
+ "bmux_performance_plugin_api",
  "bmux_plugin",
  "bmux_plugin_runtime",
  "bmux_plugin_schema_macros",

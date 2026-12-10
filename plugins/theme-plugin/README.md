@@ -44,8 +44,14 @@ nullable `preset` representation and applies independently of the legacy
 `persistence` setting. Legacy `selected_theme` records remain readable under
 `persist_between_connects`, are not rewritten, and are superseded only when an
 explicit default exists. A configured default preserves the complete declared
-stack. Unsupported external providers without caller-scoped mutation contracts
-are rejected rather than invoked globally.
+stack.
+
+External settings providers (`external = true`, served through
+`bmux_theme_plugin_api`'s settings-provider protocol) hold global settings, not
+per-view ones: the theme plugin stores the one value the provider answers a
+submitted form with, applies it when the first view displays a theme declaring
+the provider, and resets the provider when the last such view stops displaying
+it. The `providers` module documents these semantics.
 
 Appearance snapshots retain the existing wire shape and are delivered only
 through recipient-scoped retained transport. Unchanged appearances are not
