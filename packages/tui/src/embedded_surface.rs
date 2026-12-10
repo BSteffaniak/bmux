@@ -271,7 +271,11 @@ fn paint_surface(
     images: &ImageScene,
 ) {
     let area = cells.area();
-    child.fill(LocalRect::new(0, 0, area.width, area.height), " ", Style::new());
+    child.fill(
+        LocalRect::new(0, 0, area.width, area.height),
+        " ",
+        Style::new(),
+    );
     for (index, cell) in cells.cells().iter().enumerate() {
         if cell.is_wide_continuation() {
             continue;
@@ -279,12 +283,7 @@ fn paint_surface(
         let x = u16::try_from(index % usize::from(area.width)).unwrap_or(0);
         let y = u16::try_from(index / usize::from(area.width)).unwrap_or(0);
         // PaintCx owns atomic wide-glyph clipping.
-        child.set_cell(
-            i32::from(x),
-            i64::from(y),
-            cell.symbol.as_str(),
-            cell.style,
-        );
+        child.set_cell(i32::from(x), i64::from(y), cell.symbol.as_str(), cell.style);
     }
     for image in images.placements() {
         let mut image = image.clone();
