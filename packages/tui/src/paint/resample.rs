@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::mem::discriminant;
 
 use super::{LocalRect, PaintCx, SizedCell};
-use crate::buffer::CellRef;
+use crate::buffer::{Cell as CompactCell, Tables};
 use crate::geometry::{Point, Rect};
 use crate::link::LinkKey;
 use crate::picture::{Coverage, Picture, PictureReplayError, ReplayPath};
@@ -86,7 +86,8 @@ struct Source<'picture> {
     x: u16,
     y: u16,
     width: u8,
-    cell: CellRef<'picture>,
+    symbol: &'picture str,
+    style: Style,
     coverage: Coverage,
     class: Class,
     /// The sample's position inside the glyph (`0..1` across all its columns).
@@ -130,7 +131,53 @@ struct Resampler<'picture, 'mapping> {
     samples: Vec<Option<[f64; 2]>>,
     /// The picture's link keys, mapped to the keys this frame gave them.
     links: BTreeMap<LinkKey, Option<LinkKey>>,
+    /// On an axis-aligned grid, per visible column and row: whether it is the one that draws the
+    /// narrow glyph its samples land in ([`PictureMapping::anchor_column`], `anchor_row`).
+    anchor_columns: Vec<bool>,
+    anchor_rows: Vec<bool>,
+    /// The last source cells looked up, by the local cell a sample landed in (replaced in turn):
+    /// neighbouring samples mostly land in the same few.
+    recent: std::cell::RefCell<Recent<'picture>>,
+    /// A minified cell's tally, kept between cells so its storage is not refilled for each.
+    summary: std::cell::RefCell<Summary<'picture>>,
+    /// The picture's compact cells and their tables, read without resolving whole cells.
+    cells: &'picture [CompactCell],
+    tables: &'picture Tables,
+    /// The picture's bounds as `[left, top, right, bottom]`.
+    edges: [f64; 4],
 }
+
+/// Recently looked-up source cells by the local cell a sample landed in, and the slot to replace
+/// next.
+type Recent<'picture> = ([Option<(Point, SourceCell<'picture>)>; 4], usize);
+
+/// What [`Source`] holds apart from where the sample is inside the glyph.
+#[derive(Clone, Copy)]
+struct SourceCell<'picture> {
+    x: u16,
+    width: u8,
+    symbol: &'picture str,
+    style: Style,
+    coverage: Coverage,
+    class: Class,
+}
+
+/// Every printable ASCII character as a string, so a one-byte cell's symbol needs no decoding.
+static ASCII: [&str; 128] = {
+    const ALL: &str = "\0\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\t\n\u{b}\u{c}\r\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7f}";
+    let mut table = [""; 128];
+    let mut index = 0;
+    while index < 128 {
+        let (_, rest) = ALL.as_bytes().split_at(index);
+        let (byte, _) = rest.split_at(1);
+        table[index] = match std::str::from_utf8(byte) {
+            Ok(text) => text,
+            Err(_) => "",
+        };
+        index += 1;
+    }
+    table
+};
 
 impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
     fn new(
@@ -146,15 +193,77 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
                 samples.push(mapping.sample(i64::from(x), i64::from(y)));
             }
         }
+        let axis_aligned = axis_aligned(mapping.projection());
+        let (mut anchor_columns, mut anchor_rows) = (Vec::new(), Vec::new());
+        if axis_aligned {
+            let width = usize::from(visible.width);
+            anchor_columns = (visible.x..visible.right())
+                .zip(&samples)
+                .map(|(x, sample)| {
+                    sample
+                        .and_then(|sample| floor(sample[0]))
+                        .is_some_and(|column| {
+                            mapping.anchor_column(column, 1) == Some(i64::from(x))
+                        })
+                })
+                .collect();
+            anchor_rows = (visible.y..visible.bottom())
+                .zip(samples.iter().step_by(width.max(1)))
+                .map(|(y, sample)| {
+                    sample
+                        .and_then(|sample| floor(sample[1]))
+                        .is_some_and(|row| mapping.anchor_row(row) == Some(i64::from(y)))
+                })
+                .collect();
+        }
         Self {
             picture,
             mapping,
             options,
-            axis_aligned: axis_aligned(mapping.projection()),
+            axis_aligned,
             visible,
             samples,
             links: BTreeMap::new(),
+            anchor_columns,
+            anchor_rows,
+            recent: std::cell::RefCell::new(([None; 4], 0)),
+            summary: std::cell::RefCell::new(Summary::default()),
+            cells: picture.inner().raster.raw_cells(),
+            tables: picture.inner().raster.tables(),
+            edges: {
+                let bounds = picture.bounds();
+                [
+                    f64::from(bounds.x),
+                    f64::from(bounds.y),
+                    f64::from(bounds.right()),
+                    f64::from(bounds.bottom()),
+                ]
+            },
         }
+    }
+
+    /// The centre sample of terminal cell `(x, y)`, visible or not (from the visible cells'
+    /// samples where it can).
+    fn any_sample(&self, x: i64, y: i64) -> Option<[f64; 2]> {
+        match (u16::try_from(x), u16::try_from(y)) {
+            (Ok(column), Ok(row)) if self.visible.contains(Point::new(column, row)) => {
+                self.sample(column, row)
+            }
+            _ => self.mapping.sample(x, y),
+        }
+    }
+
+    /// Whether terminal cell `(x, y)` draws the glyph of `width` columns its sample lands in,
+    /// whose first column is `leader`.
+    fn draws_glyph(&self, x: u16, y: u16, leader: [i64; 2], width: u8) -> bool {
+        if self.axis_aligned && width == 1 {
+            let column = usize::from(x - self.visible.x);
+            let row = usize::from(y - self.visible.y);
+            return self.anchor_columns[column] && self.anchor_rows[row];
+        }
+        self.mapping
+            .anchor_cell_with(leader, width, |x, y| self.any_sample(x, y))
+            == Some((i64::from(x), i64::from(y)))
     }
 
     /// The centre sample of visible cell `(x, y)`.
@@ -532,28 +641,98 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
 
     /// The source cell under the local point `point`: the first column of the glyph it lands in.
     fn source(&self, point: [f64; 2]) -> Option<Source<'picture>> {
-        let landed = self.mapping.local_cell(point)?;
-        let inner = self.picture.inner();
-        let raster = &inner.raster;
+        let landed = self.landed(point)?;
+        let mut recent = self.recent.borrow_mut();
+        let (entries, next) = &mut *recent;
+        let found =
+            if let Some((_, found)) = entries.iter().flatten().find(|(cell, _)| *cell == landed) {
+                *found
+            } else {
+                let found = self.source_cell(landed)?;
+                entries[*next] = Some((landed, found));
+                *next = (*next + 1) % entries.len();
+                found
+            };
+        drop(recent);
+        Some(Source {
+            x: found.x,
+            y: landed.y,
+            width: found.width,
+            symbol: found.symbol,
+            style: found.style,
+            coverage: found.coverage,
+            class: found.class,
+            fx: {
+                let fx = point[0] - f64::from(found.x);
+                if found.width == 2 { fx * 0.5 } else { fx }
+            },
+            fy: point[1] - f64::from(landed.y),
+        })
+    }
+
+    /// The index in `summary` of the distinct cell the local point `point` lands in, looked up
+    /// and added when it is new; `None` outside the picture.
+    fn sampled_cell(&self, summary: &mut Summary<'picture>, point: [f64; 2]) -> Option<usize> {
+        let landed = self.landed(point)?;
+        let distinct = summary.distinct;
+        if let Some(index) = summary.cells[..distinct]
+            .iter()
+            .position(|sampled| sampled.is_some_and(|sampled| sampled.at == landed))
+        {
+            return Some(index);
+        }
+        let cell = self.source_cell(landed)?;
+        *summary.cells.get_mut(distinct)? = Some(Sampled {
+            at: landed,
+            cell,
+            samples: 0,
+            inked: 0,
+        });
+        summary.distinct += 1;
+        Some(distinct)
+    }
+
+    /// The local cell holding the local point `point`, inside the bounds
+    /// ([`PictureMapping::local_cell`]): compared as floats, so the cast truncates a non-negative
+    /// value inside the bounds, which is its floor.
+    fn landed(&self, point: [f64; 2]) -> Option<Point> {
+        let [left, top, right, bottom] = self.edges;
+        if !(point[0] >= left && point[0] < right && point[1] >= top && point[1] < bottom) {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Some(Point::new(point[0] as u16, point[1] as u16))
+    }
+
+    /// The glyph local cell `landed` (inside the bounds) belongs to.
+    fn source_cell(&self, landed: Point) -> Option<SourceCell<'picture>> {
+        let bounds = self.picture.bounds();
+        let row = usize::from(landed.y - bounds.y) * usize::from(bounds.width);
         let mut x = landed.x;
-        let mut cell = raster.get(landed)?;
+        let mut cell = *self.cells.get(row + usize::from(x - bounds.x))?;
         while cell.is_wide_continuation() {
-            if x <= inner.bounds.x || landed.x - x >= 3 {
+            if x <= bounds.x || landed.x - x >= 3 {
                 return None;
             }
             x -= 1;
-            cell = raster.get(Point::new(x, landed.y))?;
+            cell = *self.cells.get(row + usize::from(x - bounds.x))?;
         }
-        let width = cell.width().max(1);
-        Some(Source {
+        let (symbol, class) = match cell.single_byte() {
+            Some(b' ') => (" ", Class::Blank),
+            Some(byte) if byte.is_ascii() => (ASCII[usize::from(byte)], Class::Text),
+            _ => {
+                let index = row + usize::from(x - bounds.x);
+                let symbol = self.tables.text(&self.cells[index]);
+                (symbol, crate::resample::classify(symbol))
+            }
+        };
+        Some(SourceCell {
             x,
-            y: landed.y,
-            width,
-            cell,
+            width: cell.width().max(1),
+            symbol,
+            style: self.tables.style(cell),
             coverage: coverage_at(self.picture, x, landed.y),
-            class: crate::resample::classify(cell.symbol.as_str()),
-            fx: (point[0] - f64::from(x)) / f64::from(width),
-            fy: point[1] - f64::from(landed.y),
+            class,
         })
     }
 
@@ -602,7 +781,7 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
             Coverage::Dependent => Coverage::Opaque,
             coverage => coverage,
         };
-        let style = self.relink(source.cell.style);
+        let style = self.relink(source.style);
         let cell = |glyph, width| Out::Cell {
             glyph,
             width,
@@ -614,15 +793,13 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
         }
         let glyph = match source.class {
             Class::Blank => Glyph::Char(' '),
-            Class::Shade(_) => Glyph::Source(source.cell.symbol.as_str()),
+            Class::Shade(_) => Glyph::Source(source.symbol),
             Class::Text => {
-                let anchor = self
-                    .mapping
-                    .anchor_cell([i64::from(source.x), i64::from(source.y)], source.width);
-                if anchor != Some((i64::from(x), i64::from(y))) {
+                let leader = [i64::from(source.x), i64::from(source.y)];
+                if !self.draws_glyph(x, y, leader, source.width) {
                     Glyph::Char(' ')
                 } else if source.width == 1 {
-                    Glyph::Source(source.cell.symbol.as_str())
+                    Glyph::Source(source.symbol)
                 } else if source.width == 2
                     && x < u16::MAX
                     && self
@@ -631,7 +808,7 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
                         .and_then(|next| self.source(next))
                         .is_some_and(|next| next.x == source.x && next.y == source.y)
                 {
-                    return cell(Glyph::Source(source.cell.symbol.as_str()), 2);
+                    return cell(Glyph::Source(source.symbol), 2);
                 } else {
                     Glyph::Char(' ')
                 }
@@ -801,7 +978,9 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
                 1
             };
         let (columns, rows) = (dots_across * per_dot, dots_down * per_dot);
-        let mut summary = Summary::default();
+        let mut summary = self.summary.borrow_mut();
+        summary.clear();
+        // Each distinct cell under the samples is looked up once; a sample only tests its ink.
         for row in 0..rows {
             for column in 0..columns {
                 let point = bilinear(
@@ -809,18 +988,30 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
                     (f64::from(column) + 0.5) / f64::from(columns),
                     (f64::from(row) + 0.5) / f64::from(rows),
                 );
-                let Some(source) = self.source(point) else {
+                let Some(index) = self.sampled_cell(&mut summary, point) else {
                     summary.transparent += 1;
                     continue;
                 };
-                let inked = source.class.summary_inked_at(source.fx, source.fy);
-                let dot = match glyphs {
-                    GlyphSummary::Subcell(set) => dot_bit(set, column / per_dot, row / per_dot),
-                    _ => 0,
+                let Some(sampled) = summary.cells[index].as_mut() else {
+                    continue;
                 };
-                summary.add(source, inked, dot);
+                sampled.samples += 1;
+                let cell = sampled.cell;
+                if cell.coverage == Coverage::Transparent {
+                    continue;
+                }
+                let fx = point[0] - f64::from(cell.x);
+                let fx = if cell.width == 2 { fx * 0.5 } else { fx };
+                let fy = point[1] - f64::from(sampled.at.y);
+                if cell.class.summary_inked_at(fx, fy) {
+                    sampled.inked += 1;
+                    if let GlyphSummary::Subcell(set) = glyphs {
+                        summary.mask |= dot_bit(set, column / per_dot, row / per_dot);
+                    }
+                }
             }
         }
+        summary.tally();
         let total = u32::from(columns) * u32::from(rows);
         if summary.transparent * 2 > total {
             return Out::Skip;
@@ -852,12 +1043,8 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
                 }
                 GlyphSummary::Representative | GlyphSummary::Auto => summary
                     .symbols
-                    .iter()
-                    .fold(None::<(&str, u32)>, |best, &(symbol, count)| match best {
-                        Some((_, most)) if most >= count => best,
-                        _ => Some((symbol, count)),
-                    })
-                    .map_or(Glyph::Char(' '), |(symbol, _)| Glyph::Source(symbol)),
+                    .most_common()
+                    .map_or(Glyph::Char(' '), Glyph::Source),
             }
         };
         Out::Cell {
@@ -869,64 +1056,146 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
     }
 }
 
+/// The most samples a minified cell takes: two per dot each way of a 2x4 grid.
+const MAX_SAMPLES: usize = 32;
+
+/// A distinct cell under a minified cell's samples: where a sample landed, its glyph, and how many
+/// samples landed there and on its ink.
+#[derive(Clone, Copy)]
+struct Sampled<'picture> {
+    at: Point,
+    cell: SourceCell<'picture>,
+    samples: u32,
+    inked: u32,
+}
+
 /// What a minified cell's samples hold.
-#[derive(Default)]
 struct Summary<'picture> {
+    cells: [Option<Sampled<'picture>>; MAX_SAMPLES],
+    distinct: usize,
     transparent: u32,
     opaque: u32,
     overlay: u32,
     inked: u32,
     mask: u8,
-    bg: Tally,
-    fg: Tally,
-    other_fg: Tally,
-    symbols: Vec<(&'picture str, u32)>,
+    bg: Tally<Option<Color>>,
+    fg: Tally<Option<Color>>,
+    other_fg: Tally<Option<Color>>,
+    symbols: Tally<&'picture str>,
 }
 
-impl<'picture> Summary<'picture> {
-    fn add(&mut self, source: Source<'picture>, inked: bool, dot: u8) {
-        match source.coverage {
-            Coverage::Transparent => {
-                self.transparent += 1;
-                return;
-            }
-            Coverage::Opaque | Coverage::Dependent => self.opaque += 1,
-            Coverage::Overlay => self.overlay += 1,
-            Coverage::Restyle => {}
+impl Default for Summary<'_> {
+    fn default() -> Self {
+        Self {
+            cells: [None; MAX_SAMPLES],
+            distinct: 0,
+            transparent: 0,
+            opaque: 0,
+            overlay: 0,
+            inked: 0,
+            mask: 0,
+            bg: Tally::default(),
+            fg: Tally::default(),
+            other_fg: Tally::default(),
+            symbols: Tally::default(),
         }
-        let style = source.cell.style;
-        self.bg.add(style.bg);
-        if inked {
-            self.inked += 1;
-            self.mask |= dot;
-            self.fg.add(style.fg);
-            if source.width == 1 && !matches!(source.class, Class::Blank) {
-                let symbol = source.cell.symbol.as_str();
-                if let Some(entry) = self.symbols.iter_mut().find(|(seen, _)| *seen == symbol) {
-                    entry.1 += 1;
-                } else {
-                    self.symbols.push((symbol, 1));
+    }
+}
+
+impl Summary<'_> {
+    /// Empty it for the next cell, keeping its storage.
+    const fn clear(&mut self) {
+        self.distinct = 0;
+        self.transparent = 0;
+        self.opaque = 0;
+        self.overlay = 0;
+        self.inked = 0;
+        self.mask = 0;
+        self.bg.len = 0;
+        self.fg.len = 0;
+        self.other_fg.len = 0;
+        self.symbols.len = 0;
+    }
+
+    /// Count the distinct cells' samples, in the order they were first sampled: coverage, the
+    /// background of every sample, and the foreground (and glyph) of the inked ones.
+    fn tally(&mut self) {
+        for index in 0..self.distinct {
+            let Some(sampled) = self.cells[index] else {
+                continue;
+            };
+            let cell = sampled.cell;
+            match cell.coverage {
+                Coverage::Transparent => {
+                    self.transparent += sampled.samples;
+                    continue;
+                }
+                Coverage::Opaque | Coverage::Dependent => self.opaque += sampled.samples,
+                Coverage::Overlay => self.overlay += sampled.samples,
+                Coverage::Restyle => {}
+            }
+            self.bg.add(cell.style.bg, sampled.samples);
+            if sampled.inked > 0 {
+                self.inked += sampled.inked;
+                self.fg.add(cell.style.fg, sampled.inked);
+                if cell.width == 1 && !matches!(cell.class, Class::Blank) {
+                    self.symbols.add(cell.symbol, sampled.inked);
                 }
             }
-        } else {
-            self.other_fg.add(style.fg);
+            if sampled.samples > sampled.inked {
+                self.other_fg
+                    .add(cell.style.fg, sampled.samples - sampled.inked);
+            }
         }
     }
 }
 
-/// Colours counted in sample order.
-#[derive(Default)]
-struct Tally(Vec<(Option<Color>, u32)>);
+/// Values counted in sample order, without allocating (a cell takes at most [`MAX_SAMPLES`]).
+struct Tally<T> {
+    entries: [Option<(T, u32)>; MAX_SAMPLES],
+    len: usize,
+}
 
-impl Tally {
-    fn add(&mut self, color: Option<Color>) {
-        if let Some(entry) = self.0.iter_mut().find(|(seen, _)| *seen == color) {
-            entry.1 += 1;
-        } else {
-            self.0.push((color, 1));
+impl<T> Default for Tally<T> {
+    fn default() -> Self {
+        Self {
+            entries: [const { None }; MAX_SAMPLES],
+            len: 0,
+        }
+    }
+}
+
+impl<T: Copy + PartialEq> Tally<T> {
+    /// Count `value` `times` more.
+    fn add(&mut self, value: T, times: u32) {
+        for (seen, count) in self.entries[..self.len].iter_mut().flatten() {
+            if *seen == value {
+                *count += times;
+                return;
+            }
+        }
+        if let Some(slot) = self.entries.get_mut(self.len) {
+            *slot = Some((value, times));
+            self.len += 1;
         }
     }
 
+    fn counted(&self) -> impl Iterator<Item = (T, u32)> + '_ {
+        self.entries[..self.len].iter().flatten().copied()
+    }
+
+    /// The most common value; earlier values win ties.
+    fn most_common(&self) -> Option<T> {
+        self.counted()
+            .fold(None::<(T, u32)>, |best, (value, count)| match best {
+                Some((_, most)) if most >= count => best,
+                _ => Some((value, count)),
+            })
+            .map(|(value, _)| value)
+    }
+}
+
+impl Tally<Option<Color>> {
     /// The colour chosen: `None` when it is unset or nothing was counted.
     fn pick(&self, summary: ColorSummary) -> Option<Color> {
         if summary == ColorSummary::Average
@@ -934,23 +1203,14 @@ impl Tally {
         {
             return Some(mean);
         }
-        self.0
-            .iter()
-            .fold(
-                None::<(Option<Color>, u32)>,
-                |best, &(color, count)| match best {
-                    Some((_, most)) if most >= count => best,
-                    _ => Some((color, count)),
-                },
-            )
-            .and_then(|(color, _)| color)
+        self.most_common().flatten()
     }
 
     /// The mean of the counted colours when every one is 24-bit.
     fn mean(&self) -> Option<Color> {
         let mut sums = [0_u32; 3];
         let mut total = 0_u32;
-        for &(color, count) in &self.0 {
+        for (color, count) in self.counted() {
             let Some(Color::Rgb(r, g, b)) = color else {
                 return None;
             };
@@ -1044,4 +1304,14 @@ fn axis_span(
     let first = (low..=low + 4).find(|position| inside(*position))?;
     let last = (high - 4..=high).rev().find(|position| inside(*position))?;
     Some((first, last + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ascii_symbols_are_their_bytes() {
+        for byte in 0..128_u8 {
+            assert_eq!(super::ASCII[usize::from(byte)].as_bytes(), [byte]);
+        }
+    }
 }

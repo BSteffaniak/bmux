@@ -422,6 +422,7 @@ fn pictures(kind: &str, content: &[Vec<(String, Style)>], target: &mut Buffer) {
     if kind.is_empty() {
         picture_cards(target);
     }
+    resampling(kind, content, target);
     surfaces(kind, content, target);
 }
 
@@ -736,4 +737,106 @@ fn picture_cards(target: &mut Buffer) {
         }
         black_box(&frame);
     });
+}
+
+/// Pictures drawn through projections other than integer translations: a full screen minified,
+/// rotated, magnified and offset by half a cell, and thumbnails of it.
+fn resampling(kind: &str, content: &[Vec<(String, Style)>], target: &mut Buffer) {
+    use crate::picture::PictureRecording;
+    use crate::projection::Projection;
+    use crate::resample::{GlyphSummary, ResampleOptions};
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    // Twice the screen each way, for a minified draw that fills it.
+    let large = Rect::new(0, 0, WIDTH * 2, HEIGHT * 2);
+    let Ok(large) = PictureRecording::new(large).record(|cx| {
+        for (x, y) in [(0, 0), (i32::from(WIDTH), 0), (0, i64::from(HEIGHT))] {
+            cx.with_child(
+                x,
+                y,
+                crate::paint::LocalRect::new(0, 0, WIDTH, HEIGHT),
+                |cx| {
+                    paint_rows(cx, content);
+                },
+            );
+        }
+        cx.with_child(
+            i32::from(WIDTH),
+            i64::from(HEIGHT),
+            crate::paint::LocalRect::new(0, 0, WIDTH, HEIGHT),
+            |cx| paint_rows(cx, content),
+        );
+    }) else {
+        return;
+    };
+    let Ok(screen) = PictureRecording::new(area).record(|cx| paint_rows(cx, content)) else {
+        return;
+    };
+    let centre = [f64::from(WIDTH) / 2.0, f64::from(HEIGHT) / 2.0];
+    let rotation = Projection::translate(-centre[0], -centre[1])
+        .and_then(|p| p.then(&Projection::rotate(0.2)?))
+        .and_then(|p| p.then(&Projection::translate(centre[0], centre[1])?));
+    let cases = [
+        (
+            "downscale 0.5 (Braille)",
+            &large,
+            Projection::scale(0.5),
+            ResampleOptions::DEFAULT,
+        ),
+        (
+            "downscale 0.5 (representative)",
+            &large,
+            Projection::scale(0.5),
+            ResampleOptions::new().glyphs(GlyphSummary::Representative),
+        ),
+        (
+            "rotate 0.2 rad at scale 1",
+            &screen,
+            rotation,
+            ResampleOptions::DEFAULT,
+        ),
+        (
+            "upscale 2x",
+            &screen,
+            Projection::scale(2.0),
+            ResampleOptions::DEFAULT,
+        ),
+        (
+            "half-cell offset at scale 1",
+            &screen,
+            Projection::translate(0.5, 0.5),
+            ResampleOptions::DEFAULT,
+        ),
+    ];
+    for (name, picture, projection, options) in cases {
+        let Ok(projection) = projection else {
+            continue;
+        };
+        measure(
+            &format!("{kind}resample: {name}, 420x90 frame"),
+            10,
+            CELLS,
+            || {
+                target.reset(area);
+                let mut frame = Frame::new(target);
+                frame.track_writes();
+                black_box(
+                    PaintCx::new(&mut frame)
+                        .draw_picture_resampled(picture, &projection, options)
+                        .ok(),
+                );
+            },
+        );
+    }
+    measure(
+        &format!("{kind}resample: thumbnail 840x180 to 84x18"),
+        10,
+        84 * 18,
+        || {
+            black_box(
+                large
+                    .thumbnail(crate::geometry::Size::new(84, 18), ResampleOptions::DEFAULT)
+                    .ok(),
+            );
+        },
+    );
 }

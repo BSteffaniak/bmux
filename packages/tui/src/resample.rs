@@ -293,6 +293,24 @@ impl PictureMapping {
     /// whose sample lands in the glyph closest to that centre (ties to the upper left). `None`
     /// when none of them samples it.
     pub(crate) fn anchor_cell(&self, leader: [i64; 2], width: u8) -> Option<(i64, i64)> {
+        self.anchor_cell_with(leader, width, |x, y| self.sample(x, y))
+    }
+
+    /// [`Self::anchor_cell`], with `sample` giving [`Self::sample`] (a painter's cache of it).
+    /// On an axis-aligned grid the two axes are independent, so the column and the row are chosen
+    /// separately: the same cell, from six samples instead of nine.
+    pub(crate) fn anchor_cell_with(
+        &self,
+        leader: [i64; 2],
+        width: u8,
+        sample: impl Fn(i64, i64) -> Option<[f64; 2]>,
+    ) -> Option<(i64, i64)> {
+        if axis_aligned(&self.projection) {
+            return Some((
+                self.anchor_column(leader[0], width)?,
+                self.anchor_row(leader[1])?,
+            ));
+        }
         #[allow(clippy::cast_precision_loss)] // Cell coordinates are far inside 2^52.
         let anchor = [leader[0] as f64 + 0.5, leader[1] as f64 + 0.5];
         let [px, py] = self.projection.project(anchor)?;
@@ -304,7 +322,7 @@ impl PictureMapping {
         let mut best: Option<((i64, i64), f64)> = None;
         for y in cy - 1..=cy + 1 {
             for x in cx - 1..=cx + 1 {
-                let Some(sample) = self.sample(x, y) else {
+                let Some(sample) = sample(x, y) else {
                     continue;
                 };
                 let (Some(sx), Some(sy)) = (floor(sample[0]), floor(sample[1])) else {
@@ -321,6 +339,63 @@ impl PictureMapping {
             }
         }
         best.map(|(cell, _)| cell)
+    }
+
+    /// On an axis-aligned grid: the terminal column drawing a glyph of `width` columns starting
+    /// at local column `column` (see [`Self::anchor_cell`]).
+    pub(crate) fn anchor_column(&self, column: i64, width: u8) -> Option<i64> {
+        #[allow(clippy::cast_precision_loss)] // Cell coordinates are far inside 2^52.
+        let anchor = column as f64 + 0.5;
+        self.anchor_axis(
+            anchor,
+            |terminal| {
+                let sample = self.sample(terminal, 0)?[0];
+                let cell = floor(sample)?;
+                (cell >= column && cell < column + i64::from(width)).then_some(sample)
+            },
+            0,
+        )
+    }
+
+    /// On an axis-aligned grid: the terminal row drawing local row `row`.
+    pub(crate) fn anchor_row(&self, row: i64) -> Option<i64> {
+        #[allow(clippy::cast_precision_loss)] // Cell coordinates are far inside 2^52.
+        let anchor = row as f64 + 0.5;
+        self.anchor_axis(
+            anchor,
+            |terminal| {
+                let sample = self.sample(0, terminal)?[1];
+                (floor(sample)? == row).then_some(sample)
+            },
+            1,
+        )
+    }
+
+    /// Among the three terminal positions around the projection of `anchor` on `axis`, the one
+    /// whose sample (`sample`, `None` when it lands outside the glyph) is closest to it; ties to
+    /// the lower position.
+    fn anchor_axis(
+        &self,
+        anchor: f64,
+        sample: impl Fn(i64) -> Option<f64>,
+        axis: usize,
+    ) -> Option<i64> {
+        let mut point = [0.0; 2];
+        point[axis] = anchor;
+        let projected = self.projection.project(point)?[axis];
+        #[allow(clippy::cast_precision_loss)] // Terminal coordinates are far inside 2^52.
+        let centre = floor(projected + self.origin[axis] as f64)?;
+        let mut best: Option<(i64, f64)> = None;
+        for terminal in centre - 1..=centre + 1 {
+            let Some(sample) = sample(terminal) else {
+                continue;
+            };
+            let distance = (sample - anchor) * (sample - anchor);
+            if best.is_none_or(|(_, closest)| distance < closest) {
+                best = Some((terminal, distance));
+            }
+        }
+        best.map(|(terminal, _)| terminal)
     }
 
     /// The topmost of `picture`'s hit regions under terminal cell `terminal` (as
