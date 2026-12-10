@@ -145,6 +145,15 @@ Samples vary from run to run; use them to find what to change, and the gated
 numbers to prove the
 change. To find where allocations come from, use [dhat](https://docs.rs/dhat).
 
+The macOS baselines were last re-recorded at `22826461c` (Apple M5 Pro, `update --work`). The
+recording before it was about 340 commits old: client render instructions had grown 15–35% past
+it (a full repaint 14.5M to 17.5M) without the gate noticing on CI, which counts no instructions
+there. Two further `check --work` runs of the same tree, on a machine loaded by other builds,
+stayed within −0.6% and +1.4% of the recorded instructions, with allocations, bytes and units of
+work exact. The root plugin surface benchmark had stopped compiling when the presentation
+registries gained allocation feedback; it was fixed with that recording, and its units of work
+(`work-surface-macos.json`) are gated from then on.
+
 ## Results
 
 The first revision that measured (`e06ff6ab`: master plus the metrics, nothing

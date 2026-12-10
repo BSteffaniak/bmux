@@ -619,6 +619,8 @@ fn run_once(change: Change) -> Run {
         layouts: std::sync::Arc::new(bmux_plugin::layout::PluginLayoutRegistry::new(64)),
         surfaces: std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(64)),
         input: std::sync::Arc::new(bmux_plugin::AttachPresentationInputRegistry::default()),
+        allocations: std::sync::Arc::default(),
+        feedback: std::sync::Arc::default(),
     };
     // The first frame paints everything.
     bench.render();
