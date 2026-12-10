@@ -721,7 +721,7 @@ fn gate13_a_throttled_route_is_left_for_the_other_without_dropping_the_session()
 
     // The standby relay is far away, so the link settles on the custom route and stays:
     // the standby can never score enough better to take it back unless it is throttled.
-    proxies[1].delay(Duration::from_millis(25));
+    proxies[1].delay(Duration::from_millis(150));
     wait_link(&host, "the link to settle on the near relay", |link| {
         link["routes"]
             .as_array()
