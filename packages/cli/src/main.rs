@@ -4,13 +4,22 @@
 
 use std::process::ExitCode;
 
+/// Configure the primary multi-thread async runtime with identifiable worker
+/// thread names (`bmux-rt`).
+///
+/// This function is the single runtime-construction hook point for process-wide
+/// executor tuning (such as worker thread priority elevation or thread pool
+/// sizing).
+fn build_primary_runtime() -> Result<switchy_async::runtime::Runtime, switchy_async::Error> {
+    let mut builder = switchy_async::runtime::Builder::new_multi_thread();
+    builder.thread_name("bmux-rt").enable_all();
+    builder.build()
+}
+
 fn main() -> ExitCode {
     // Match #[switchy_async::main]'s default multi-thread runtime configuration, but own
     // its actual lifetime explicitly rather than just retaining borrowed Handles.
-    let runtime = match switchy_async::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
+    let runtime = match build_primary_runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("bmux runtime error: {error}");
