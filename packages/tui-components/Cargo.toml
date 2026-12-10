@@ -39,6 +39,7 @@ name              = "plane_interaction_parity"
 required-features = ["plane"]
 
 [dependencies]
+bmux_arrange = { workspace = true, optional = true }
 bmux_cell_geometry = { workspace = true, optional = true }
 bmux_color = { workspace = true }
 bmux_keyboard = { workspace = true, optional = true }
@@ -82,6 +83,7 @@ web-time = { workspace = true }
 [features]
 default = []
 fail-on-warnings = [
+    "bmux_arrange?/fail-on-warnings",
     "bmux_color/fail-on-warnings",
     "bmux_keyboard?/fail-on-warnings",
     "bmux_terminal_grid?/fail-on-warnings",
@@ -121,6 +123,8 @@ panel-group = []
 panel-window = ["pane", "panel-group", "dep:bmux_unicode_segmentation"]
 picker-frame = []
 plane = ["dep:libm"]
+# Planes built from `bmux_arrange` arrangements in one call.
+plane-arrange = ["plane", "dep:bmux_arrange"]
 progress-bar = []
 radio-group = ["keyboard-input"]
 resident-window = []
@@ -183,6 +187,7 @@ all = [
     "panel-window",
     "picker-frame",
     "plane",
+    "plane-arrange",
     "progress-bar",
     "radio-group",
     "resident-window",

@@ -31,6 +31,8 @@
 //! - [`live`]: items that embed any bmux component ([`ItemContent`]), painted live at full
 //!   detail with input routed into them ([`LiveInput`]), and a smart detail ladder (live,
 //!   reflowed, thumbnail, label, point) so components need no custom renderer.
+//! - `arrange` (feature `plane-arrange`): `ArrangedPlane`, the items, connectors and zones of a
+//!   `bmux_arrange` arrangement in one call, with its direction and layer gap as plane options.
 //! - [`zones`]: nested [`Zone`]s drawn as tinted, bridged bands with map-like labels.
 //! - [`paint`]: [`Plane`], the composed paint (zones under connectors under items, labels,
 //!   then the overview and the zoom control), with hit regions and write-back.
@@ -61,6 +63,8 @@
 //! `plane_drawing_parity` replays whole canvas frames recorded from bdag's drawing code and
 //! compares every cell, hit region and the overview's placement.
 
+#[cfg(feature = "plane-arrange")]
+pub mod arrange;
 mod camera;
 pub mod connectors;
 mod geometry;
@@ -75,6 +79,8 @@ mod styles;
 pub mod zones;
 mod zoom_control;
 
+#[cfg(feature = "plane-arrange")]
+pub use arrange::{ArrangedConnector, ArrangedItem, ArrangedPlane, ArrangedZone};
 pub use camera::{
     ContentThresholds, DetailLevel, DetailThresholds, FitMargin, NavigationScoring, PlaneCamera,
     PlaneConfig, PlaneMotion, PlaneState, ScreenSize, ZoomLimits, visual_distance_squared,
