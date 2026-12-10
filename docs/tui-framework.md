@@ -1747,6 +1747,15 @@ Rows may carry styled labels and right-aligned trailing decorations laid out
 by display width with an explicit narrow-row policy
 (`TreeViewTrailingLayout`); see the `bmux_tui_components` README.
 
+## Sub-cell drawing
+
+`bmux_tui::subcell::SubcellRaster` is the shared rasterizer for strokes and
+fills finer than a cell (Braille, quadrant or half-block dots). It is sized to
+the viewport, clips every primitive to it, resolves shared cells by ink
+priority, and paints through `PaintCx::rasterize`. Components that draw
+connectors or plots (such as `bmux_tui_components::canvas::Canvas`) build on it
+rather than keeping private rasterizers.
+
 ## Images and damage
 
 Images are scene contributions with stable keys, logical placement, payload,

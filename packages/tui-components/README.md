@@ -670,6 +670,21 @@ absent no row is selected and the id is kept. `set_selected_visible` selects a
 row position and clears the id. `TreeViewComponent::selected_visible` resolves
 the keyed row against the current items.
 
+## Canvas
+
+`canvas::Canvas` (feature `canvas`) plots caller-owned points, lines,
+rectangles and circles in data coordinates (`CanvasBounds`). It draws into a
+`bmux_tui::subcell::SubcellRaster` at Braille resolution and composes each
+cell by `CanvasGlyphPreference` (an exact half block or quadrant where one fits,
+otherwise Braille). Point markers stay text overlays unless
+`CanvasPolicy::rasterized_points` puts them in the dot grid.
+
+By default a line or rectangle with a corner outside the bounds is skipped
+(`CanvasClipping::Drop`). `CanvasPolicy::clip_to_bounds` draws its visible part
+instead; shapes inside the bounds look the same either way. For strokes,
+Béziers, arrowheads and priority inks in screen coordinates, use
+`SubcellRaster` directly.
+
 ## Component conventions
 
 Interactive components should follow the same shape as the existing text input

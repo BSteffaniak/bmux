@@ -8,11 +8,22 @@
 //! [`CanvasExplicitMarkers::Preserve`] policy, point markers are terminal-cell
 //! overlays written after rasterized geometry, so the point marker and style win
 //! for that cell.
+//!
+//! Shapes are drawn into a [`SubcellRaster`] at Braille resolution (2 × 4 dots per
+//! cell) and composed per cell by [`CanvasGlyphPreference`]. Lines and rectangle
+//! outlines join their mapped corner dots with Bresenham's algorithm
+//! ([`SubcellRaster::dot_line`]). By default ([`CanvasClipping::Drop`]) a line or
+//! rectangle with a corner outside [`CanvasBounds`] is not drawn at all;
+//! [`CanvasClipping::Clip`] draws its visible part instead, leaving shapes inside the
+//! bounds exactly as they are.
+
+use std::collections::BTreeMap;
 
 use bmux_tui::component::{Component, Constraints, LayoutCx, LayoutId, LayoutNode, LogicalSize};
 use bmux_tui::geometry::Rect;
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::style::Style;
+use bmux_tui::subcell::{BlockSubstitution, SubcellInk, SubcellMode, SubcellRaster};
 
 /// Canvas coordinate bounds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,6 +73,18 @@ pub enum CanvasGlyphPreference {
     PreferBraille,
 }
 
+/// How lines and rectangles reaching outside the canvas bounds are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CanvasClipping {
+    /// Skip a line or rectangle with a corner outside the bounds (the original behavior).
+    #[default]
+    Drop,
+    /// Draw the part inside the bounds: the shape is mapped onto the canvas's dot grid as if
+    /// the grid went on forever and clipped there. Shapes wholly inside the bounds draw
+    /// exactly as with [`Self::Drop`].
+    Clip,
+}
+
 /// Canvas rendering policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CanvasPolicy {
@@ -69,6 +92,8 @@ pub struct CanvasPolicy {
     pub explicit_markers: CanvasExplicitMarkers,
     /// Final glyph selection preference.
     pub glyph_preference: CanvasGlyphPreference,
+    /// Handling of lines and rectangles reaching outside the bounds.
+    pub clipping: CanvasClipping,
 }
 
 impl CanvasPolicy {
@@ -78,7 +103,16 @@ impl CanvasPolicy {
         Self {
             explicit_markers: CanvasExplicitMarkers::Preserve,
             glyph_preference: CanvasGlyphPreference::Auto,
+            clipping: CanvasClipping::Drop,
         }
+    }
+
+    /// Draw the visible part of lines and rectangles reaching outside the bounds instead of
+    /// skipping them ([`CanvasClipping::Clip`]).
+    #[must_use]
+    pub const fn clip_to_bounds(mut self) -> Self {
+        self.clipping = CanvasClipping::Clip;
+        self
     }
 
     /// Rasterize point markers into coverage instead of preserving marker strings.
@@ -354,12 +388,7 @@ impl<'a> Canvas<'a> {
     fn raster(&self, area: Rect) -> Option<CanvasRaster<'a>> {
         let mut raster = CanvasRaster::new(area, self.bounds, self.policy)?;
         for line in self.lines {
-            if let (Some(start), Some(end)) = (
-                raster.map_point(line.x0, line.y0),
-                raster.map_point(line.x1, line.y1),
-            ) {
-                raster.draw_line(start, end, style_or(line.style, self.style));
-            }
+            raster.draw_line(*line, style_or(line.style, self.style));
         }
         for rect in self.rects {
             raster.draw_rect(*rect, style_or(rect.style, self.style));
@@ -419,21 +448,17 @@ impl Component for Canvas<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct RasterCell<'a> {
-    mask: u8,
-    style: Style,
-    symbol: Option<(&'a str, Style)>,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 struct CanvasRaster<'a> {
     area: Rect,
     bounds: CanvasBounds,
-    policy: CanvasPolicy,
+    clipping: CanvasClipping,
+    /// Dot counts as the canvas maps them (saturating, like the cell area).
     dot_width: u16,
     dot_height: u16,
-    cells: Vec<RasterCell<'a>>,
+    raster: SubcellRaster,
+    /// Point markers written over rasterized geometry, by cell.
+    markers: BTreeMap<(u16, u16), (&'a str, Style)>,
 }
 
 impl<'a> CanvasRaster<'a> {
@@ -441,21 +466,22 @@ impl<'a> CanvasRaster<'a> {
         if area.is_empty() || bounds.x_min >= bounds.x_max || bounds.y_min >= bounds.y_max {
             return None;
         }
-        let cell_count = usize::from(area.width).checked_mul(usize::from(area.height))?;
+        let substitution = match policy.glyph_preference {
+            CanvasGlyphPreference::Auto | CanvasGlyphPreference::PreferHalfBlock => {
+                BlockSubstitution::HalfBlockFirst
+            }
+            CanvasGlyphPreference::PreferQuadrant => BlockSubstitution::QuadrantFirst,
+            CanvasGlyphPreference::PreferBraille => BlockSubstitution::None,
+        };
         Some(Self {
             area,
             bounds,
-            policy,
+            clipping: policy.clipping,
             dot_width: area.width.saturating_mul(2),
             dot_height: area.height.saturating_mul(4),
-            cells: vec![
-                RasterCell {
-                    mask: 0,
-                    style: Style::new(),
-                    symbol: None,
-                };
-                cell_count
-            ],
+            raster: SubcellRaster::new(area.width, area.height, SubcellMode::Braille)
+                .substitution(substitution),
+            markers: BTreeMap::new(),
         })
     }
 
@@ -467,126 +493,103 @@ impl<'a> CanvasRaster<'a> {
         {
             return None;
         }
-        let x_span = self.bounds.x_max - self.bounds.x_min;
-        let y_span = self.bounds.y_max - self.bounds.y_min;
-        let x_scaled =
-            (x - self.bounds.x_min) / x_span * f64::from(self.dot_width.saturating_sub(1));
-        let y_scaled =
-            (self.bounds.y_max - y) / y_span * f64::from(self.dot_height.saturating_sub(1));
+        let (x_scaled, y_scaled) = self.scaled(x, y);
         Some((
             rounded_u16(x_scaled).min(self.dot_width.saturating_sub(1)),
             rounded_u16(y_scaled).min(self.dot_height.saturating_sub(1)),
         ))
     }
 
-    fn dot_center(&self, x: u16, y: u16) -> (f64, f64) {
-        let x_ratio = if self.dot_width <= 1 {
-            0.5
-        } else {
-            f64::from(x) / f64::from(self.dot_width.saturating_sub(1))
-        };
-        let y_ratio = if self.dot_height <= 1 {
-            0.5
-        } else {
-            f64::from(y) / f64::from(self.dot_height.saturating_sub(1))
-        };
-        (
-            x_ratio.mul_add(self.bounds.x_max - self.bounds.x_min, self.bounds.x_min),
-            y_ratio.mul_add(-(self.bounds.y_max - self.bounds.y_min), self.bounds.y_max),
-        )
+    /// The dot nearest `(x, y)` on the canvas's dot scale, even outside its bounds.
+    fn map_point_unbounded(&self, x: f64, y: f64) -> Option<(i64, i64)> {
+        if let Some((dot_x, dot_y)) = self.map_point(x, y) {
+            return Some((i64::from(dot_x), i64::from(dot_y)));
+        }
+        let (x_scaled, y_scaled) = self.scaled(x, y);
+        Some((rounded_i64(x_scaled)?, rounded_i64(y_scaled)?))
     }
 
-    fn cell_index(&self, cell_x: u16, cell_y: u16) -> Option<usize> {
-        if cell_x >= self.area.width || cell_y >= self.area.height {
-            return None;
-        }
-        Some(
-            usize::from(cell_y)
-                .saturating_mul(usize::from(self.area.width))
-                .saturating_add(usize::from(cell_x)),
+    fn scaled(&self, x: f64, y: f64) -> (f64, f64) {
+        let x_span = self.bounds.x_max - self.bounds.x_min;
+        let y_span = self.bounds.y_max - self.bounds.y_min;
+        (
+            (x - self.bounds.x_min) / x_span * f64::from(self.dot_width.saturating_sub(1)),
+            (self.bounds.y_max - y) / y_span * f64::from(self.dot_height.saturating_sub(1)),
         )
     }
 
     fn set_symbol(&mut self, cell_x: u16, cell_y: u16, symbol: &'a str, style: Style) {
-        let Some(index) = self.cell_index(cell_x, cell_y) else {
-            return;
-        };
-        if let Some(cell) = self.cells.get_mut(index) {
-            cell.symbol = Some((symbol, style));
+        if cell_x < self.area.width && cell_y < self.area.height {
+            self.markers.insert((cell_x, cell_y), (symbol, style));
         }
     }
 
     fn set_dot(&mut self, x: u16, y: u16, style: Style) {
-        if x >= self.dot_width || y >= self.dot_height {
-            return;
-        }
-        let cell_x = x / 2;
-        let cell_y = y / 4;
-        let Some(index) = self.cell_index(cell_x, cell_y) else {
-            return;
-        };
-        if let Some(cell) = self.cells.get_mut(index) {
-            cell.mask |= braille_dot_mask(x % 2, y % 4);
-            cell.style = style;
-        }
+        self.raster
+            .dot(i64::from(x), i64::from(y), SubcellInk::new(style));
     }
 
-    fn draw_line(&mut self, start: (u16, u16), end: (u16, u16), style: Style) {
-        let x0 = i32::from(start.0);
-        let y0 = i32::from(start.1);
-        let x1 = i32::from(end.0);
-        let y1 = i32::from(end.1);
-        let dx = (x1 - x0).abs();
-        let dy = -(y1 - y0).abs();
-        let sx = if x0 < x1 { 1 } else { -1 };
-        let sy = if y0 < y1 { 1 } else { -1 };
-        let mut error = dx + dy;
-        let mut x = x0;
-        let mut y = y0;
-        loop {
-            if let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y)) {
-                self.set_dot(x, y, style);
-            }
-            if x == x1 && y == y1 {
-                break;
-            }
-            let double_error = error.saturating_mul(2);
-            if double_error >= dy {
-                error += dy;
-                x += sx;
-            }
-            if double_error <= dx {
-                error += dx;
-                y += sy;
-            }
+    fn draw_line(&mut self, line: CanvasLine, style: Style) {
+        let ink = SubcellInk::new(style);
+        if let (Some(start), Some(end)) = (
+            self.map_point(line.x0, line.y0),
+            self.map_point(line.x1, line.y1),
+        ) {
+            self.raster.dot_line(
+                (i64::from(start.0), i64::from(start.1)),
+                (i64::from(end.0), i64::from(end.1)),
+                ink,
+            );
+        } else if self.clipping == CanvasClipping::Clip
+            && let (Some(start), Some(end)) = (
+                self.map_point_unbounded(line.x0, line.y0),
+                self.map_point_unbounded(line.x1, line.y1),
+            )
+        {
+            self.raster.dot_line(start, end, ink);
         }
     }
 
     fn draw_rect(&mut self, rect: CanvasRect, style: Style) {
-        let (Some(a), Some(b)) = (
+        let corners = if let (Some(a), Some(b)) = (
             self.map_point(rect.x0, rect.y0),
             self.map_point(rect.x1, rect.y1),
-        ) else {
+        ) {
+            (
+                (i64::from(a.0), i64::from(a.1)),
+                (i64::from(b.0), i64::from(b.1)),
+            )
+        } else if self.clipping == CanvasClipping::Clip
+            && let (Some(a), Some(b)) = (
+                self.map_point_unbounded(rect.x0, rect.y0),
+                self.map_point_unbounded(rect.x1, rect.y1),
+            )
+        {
+            (a, b)
+        } else {
             return;
         };
-        let x_min = a.0.min(b.0);
-        let x_max = a.0.max(b.0);
-        let y_min = a.1.min(b.1);
-        let y_max = a.1.max(b.1);
+        let ((ax, ay), (bx, by)) = corners;
+        let (x_min, x_max, y_min, y_max) = (ax.min(bx), ax.max(bx), ay.min(by), ay.max(by));
+        let ink = SubcellInk::new(style);
         if matches!(rect.mode, CanvasRectMode::Fill) {
-            for y in y_min..=y_max {
-                for x in x_min..=x_max {
-                    self.set_dot(x, y, style);
-                }
-            }
+            self.raster.fill_rect(
+                x_min,
+                y_min,
+                x_max.saturating_add(1),
+                y_max.saturating_add(1),
+                ink,
+            );
         } else {
-            self.draw_line((x_min, y_min), (x_max, y_min), style);
-            self.draw_line((x_max, y_min), (x_max, y_max), style);
-            self.draw_line((x_max, y_max), (x_min, y_max), style);
-            self.draw_line((x_min, y_max), (x_min, y_min), style);
+            self.raster.dot_line((x_min, y_min), (x_max, y_min), ink);
+            self.raster.dot_line((x_max, y_min), (x_max, y_max), ink);
+            self.raster.dot_line((x_max, y_max), (x_min, y_max), ink);
+            self.raster.dot_line((x_min, y_max), (x_min, y_min), ink);
         }
     }
 
+    /// Circles are tested in canvas coordinates (which may scale x and y differently), so
+    /// they keep their own coverage test rather than the raster's dot-space circle.
     fn draw_circle(&mut self, circle: CanvasCircle, style: Style) {
         if circle.radius <= 0.0 {
             return;
@@ -594,35 +597,50 @@ impl<'a> CanvasRaster<'a> {
         let x_step = (self.bounds.x_max - self.bounds.x_min) / f64::from(self.dot_width.max(1));
         let y_step = (self.bounds.y_max - self.bounds.y_min) / f64::from(self.dot_height.max(1));
         let tolerance = x_step.max(y_step).max(f64::EPSILON);
-        for y in 0..self.dot_height {
-            for x in 0..self.dot_width {
-                let (canvas_x, canvas_y) = self.dot_center(x, y);
-                let distance = (canvas_x - circle.x).hypot(canvas_y - circle.y);
-                let should_draw = if circle.filled {
-                    distance <= circle.radius
-                } else {
-                    (distance - circle.radius).abs() <= tolerance
-                };
-                if should_draw {
-                    self.set_dot(x, y, style);
-                }
+        let (bounds, dot_width, dot_height) = (self.bounds, self.dot_width, self.dot_height);
+        self.raster.fill_where(SubcellInk::new(style), |x, y| {
+            let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y)) else {
+                return false;
+            };
+            if x >= dot_width || y >= dot_height {
+                return false;
             }
-        }
+            let (canvas_x, canvas_y) = dot_center(bounds, dot_width, dot_height, x, y);
+            let distance = (canvas_x - circle.x).hypot(canvas_y - circle.y);
+            if circle.filled {
+                distance <= circle.radius
+            } else {
+                (distance - circle.radius).abs() <= tolerance
+            }
+        });
     }
 
     fn output_cell(&self, cell_x: u16, cell_y: u16) -> Option<(String, Style)> {
-        let cell = self.cells.get(self.cell_index(cell_x, cell_y)?)?;
-        if let Some((symbol, style)) = cell.symbol {
-            Some((symbol.to_owned(), style))
-        } else if cell.mask == 0 {
-            None
-        } else {
-            Some((
-                compose_mask(cell.mask, self.policy.glyph_preference).to_string(),
-                cell.style,
-            ))
+        if let Some((symbol, style)) = self.markers.get(&(cell_x, cell_y)) {
+            return Some(((*symbol).to_owned(), *style));
         }
+        self.raster
+            .glyph(cell_x, cell_y)
+            .map(|(glyph, style)| (glyph.to_string(), style))
     }
+}
+
+/// The canvas coordinates of dot `(x, y)` on a `dot_width × dot_height` grid spanning `bounds`.
+fn dot_center(bounds: CanvasBounds, dot_width: u16, dot_height: u16, x: u16, y: u16) -> (f64, f64) {
+    let x_ratio = if dot_width <= 1 {
+        0.5
+    } else {
+        f64::from(x) / f64::from(dot_width.saturating_sub(1))
+    };
+    let y_ratio = if dot_height <= 1 {
+        0.5
+    } else {
+        f64::from(y) / f64::from(dot_height.saturating_sub(1))
+    };
+    (
+        x_ratio.mul_add(bounds.x_max - bounds.x_min, bounds.x_min),
+        y_ratio.mul_add(-(bounds.y_max - bounds.y_min), bounds.y_max),
+    )
 }
 
 fn style_or(style: Style, fallback: Style) -> Style {
@@ -650,6 +668,7 @@ fn map_point(area: Rect, bounds: CanvasBounds, x: f64, y: f64) -> Option<(u16, u
     ))
 }
 
+// Clamped to 0..=u16::MAX before the cast.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn rounded_u16(value: f64) -> u16 {
     if !value.is_finite() || value <= 0.0 {
@@ -661,94 +680,16 @@ fn rounded_u16(value: f64) -> u16 {
     }
 }
 
-fn compose_mask(mask: u8, preference: CanvasGlyphPreference) -> char {
-    let half = half_block_from_braille(mask);
-    let quadrant = quadrant_from_braille(mask);
-    match preference {
-        CanvasGlyphPreference::PreferBraille => braille_char(mask),
-        CanvasGlyphPreference::PreferHalfBlock | CanvasGlyphPreference::Auto => {
-            half.or(quadrant).unwrap_or_else(|| braille_char(mask))
-        }
-        CanvasGlyphPreference::PreferQuadrant => {
-            quadrant.or(half).unwrap_or_else(|| braille_char(mask))
-        }
-    }
+/// The nearest integer to a finite `value`; `as` saturates far-off values, which the raster
+/// clips.
+fn rounded_i64(value: f64) -> Option<i64> {
+    // Saturating on purpose: the raster clips the stroke to its own extent.
+    #[allow(clippy::cast_possible_truncation)]
+    value.is_finite().then(|| value.round() as i64)
 }
 
-const fn half_block_from_braille(mask: u8) -> Option<char> {
-    let top = mask & 0x3f;
-    let bottom = mask & 0xc0;
-    match (top, bottom) {
-        (0x3f, 0x00) => Some('▀'),
-        (0x00, 0xc0) => Some('▄'),
-        (0x3f, 0xc0) => Some('█'),
-        _ => None,
-    }
-}
-
-const fn quadrant_from_braille(mask: u8) -> Option<char> {
-    let tl = mask & 0x07;
-    let tr = mask & 0x38;
-    let bl = mask & 0x40;
-    let br = mask & 0x80;
-    let mut q = 0u8;
-    if tl == 0x07 {
-        q |= 0x01;
-    } else if tl != 0 {
-        return None;
-    }
-    if tr == 0x38 {
-        q |= 0x02;
-    } else if tr != 0 {
-        return None;
-    }
-    if bl == 0x40 {
-        q |= 0x04;
-    }
-    if br == 0x80 {
-        q |= 0x08;
-    }
-    Some(quadrant_char(q))
-}
-
-const fn quadrant_char(mask: u8) -> char {
-    match mask & 0x0f {
-        0x01 => '▘',
-        0x02 => '▝',
-        0x03 => '▀',
-        0x04 => '▖',
-        0x05 => '▌',
-        0x06 => '▞',
-        0x07 => '▛',
-        0x08 => '▗',
-        0x09 => '▚',
-        0x0a => '▐',
-        0x0b => '▜',
-        0x0c => '▄',
-        0x0d => '▙',
-        0x0e => '▟',
-        0x0f => '█',
-        _ => ' ',
-    }
-}
-
-const fn braille_dot_mask(x: u16, y: u16) -> u8 {
-    match (x, y) {
-        (0, 0) => 0x01,
-        (0, 1) => 0x02,
-        (0, 2) => 0x04,
-        (0, 3) => 0x40,
-        (1, 0) => 0x08,
-        (1, 1) => 0x10,
-        (1, 2) => 0x20,
-        (1, 3) => 0x80,
-        _ => 0,
-    }
-}
-
-fn braille_char(mask: u8) -> char {
-    char::from_u32(0x2800 + u32::from(mask)).unwrap_or('\u{2800}')
-}
+#[cfg(test)]
+mod parity_tests;
 
 #[cfg(test)]
 mod tests {
@@ -762,6 +703,7 @@ mod tests {
     use bmux_tui::geometry::{Point, Rect};
     use bmux_tui::paint::{LocalRect, PaintCx};
     use bmux_tui::style::{Color, Style};
+    use bmux_tui::subcell::SubcellRaster;
 
     trait CanvasTestRender {
         fn render(&self, area: Rect, frame: &mut Frame<'_>);
@@ -993,5 +935,45 @@ mod tests {
 
         assert_eq!(canvas.map_point(Rect::new(0, 0, 2, 2), 2.0, 2.0), None);
         canvas.render(Rect::new(0, 0, 0, 0), &mut frame);
+    }
+
+    #[test]
+    fn clipping_draws_the_visible_part_of_shapes_reaching_outside() {
+        let lines = [CanvasLine::new(-1.0, 0.5, 2.0, 0.5)];
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 2));
+        let mut frame = Frame::new(&mut buffer);
+        Canvas::new(&[], CanvasBounds::new(0.0, 1.0, 0.0, 1.0))
+            .lines(&lines)
+            .policy(CanvasPolicy::auto().clip_to_bounds())
+            .render(Rect::new(0, 0, 4, 2), &mut frame);
+        assert_eq!(frame.buffer().row_symbols(0).as_deref(), Some("    "));
+        assert_eq!(frame.buffer().row_symbols(1).as_deref(), Some("⠉⠉⠉⠉"));
+
+        let rects = [CanvasRect::new(-5.0, -5.0, 0.5, 0.5).fill()];
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
+        let mut frame = Frame::new(&mut buffer);
+        Canvas::new(&[], CanvasBounds::new(0.0, 1.0, 0.0, 1.0))
+            .rects(&rects)
+            .policy(CanvasPolicy::auto().clip_to_bounds())
+            .render(Rect::new(0, 0, 2, 1), &mut frame);
+        assert_eq!(frame.buffer().row_symbols(0).as_deref(), Some("⣤⡄"));
+
+        // Far-off corners cost only the visible part.
+        let lines = [CanvasLine::new(-1e300, 0.5, 1e300, 0.5)];
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 2));
+        let mut frame = Frame::new(&mut buffer);
+        Canvas::new(&[], CanvasBounds::new(0.0, 1.0, 0.0, 1.0))
+            .lines(&lines)
+            .policy(CanvasPolicy::auto().clip_to_bounds())
+            .render(Rect::new(0, 0, 4, 2), &mut frame);
+        assert_eq!(frame.buffer().row_symbols(1).as_deref(), Some("⠉⠉⠉⠉"));
+    }
+
+    #[test]
+    fn raster_is_sized_to_the_painted_area() {
+        let canvas = Canvas::new(&[], CanvasBounds::new(0.0, 1e9, 0.0, 1e9));
+        let raster = canvas.raster(Rect::new(0, 0, 7, 3)).expect("a raster");
+        assert_eq!(raster.raster.cell_count(), 21);
+        let _: &SubcellRaster = &raster.raster;
     }
 }
