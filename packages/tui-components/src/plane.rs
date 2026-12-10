@@ -18,6 +18,8 @@
 //!   the visible region outlined) and the zoom slider, painted on a
 //!   [`SubcellRaster`](bmux_tui::subcell::SubcellRaster) with caller-supplied
 //!   [`PlaneStyles`], with their hit regions and pointer mapping.
+//! - [`connectors`]: the lines between items ([`ConnectorLayer`]), drawn under them on a
+//!   sub-cell raster through a [`WorldToScreen`] projection such as [`PlaneState`].
 //! - [`PlaneConfig`]: zoom limits, fitting and reveal margins, motion constants, navigation
 //!   scoring and the [`DetailThresholds`] that choose an item's [`DetailLevel`] (`live`,
 //!   `reflowed`, `thumbnail`, `label`, `point`) from its on-screen size.
@@ -44,6 +46,7 @@
 //! and zoom-slider code and compares every camera value bit for bit and every painted cell.
 
 mod camera;
+pub mod connectors;
 mod geometry;
 mod index;
 mod overview;
@@ -54,11 +57,21 @@ pub use camera::{
     DetailLevel, DetailThresholds, FitMargin, NavigationScoring, PlaneCamera, PlaneConfig,
     PlaneMotion, PlaneState, ScreenSize, ZoomLimits, visual_distance_squared,
 };
+pub use connectors::{
+    Connector, ConnectorFlow, ConnectorInk, ConnectorLayer, ItemBounds, WorldToScreen,
+};
 pub use geometry::{Heading, ItemId, WorldBounds, WorldRect};
 pub use index::{PlaneIndex, PlaneQueryStats};
 pub use overview::{OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout};
 pub use styles::{OverviewStyles, PlaneStyles, ZoomControlStyles};
 pub use zoom_control::{ZoomControl, ZoomControlHit, ZoomControlLayout};
+
+/// The plane's camera projects connectors: its drawn camera maps world to screen.
+impl WorldToScreen for PlaneState {
+    fn to_screen(&self, x: f64, y: f64) -> (f64, f64) {
+        Self::to_screen(self, x, y)
+    }
+}
 
 #[cfg(test)]
 mod tests;

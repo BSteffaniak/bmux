@@ -43,6 +43,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+# Realistic connector routes for the plane connector tests.
+bmux_arrange = { workspace = true }
 bmux_keyboard = { workspace = true }
 # Frame snapshots of component scenes (`tests/frame_snapshots/`).
 bmux_tui = { workspace = true, features = ["testing"] }

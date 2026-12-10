@@ -1753,8 +1753,12 @@ by display width with an explicit narrow-row policy
 fills finer than a cell (Braille, quadrant or half-block dots). It is sized to
 the viewport, clips every primitive to it, resolves shared cells by ink
 priority, and paints through `PaintCx::rasterize`. Components that draw
-connectors or plots (such as `bmux_tui_components::canvas::Canvas`) build on it
-rather than keeping private rasterizers.
+connectors or plots (such as `bmux_tui_components::canvas::Canvas` and the
+plane's `bmux_tui_components::plane::connectors`) build on it rather than
+keeping private rasterizers. `SubcellLineClip` chooses how a stroke cut by the
+viewport's edge is sampled: between exactly placed clipped endpoints (the
+default) or along the original segment's parameter (`Parametric`, which the
+plane's connectors use for parity with the rasters that predate it).
 
 ## Images and damage
 

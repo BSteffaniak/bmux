@@ -723,6 +723,21 @@ the same on every system. With the defaults the camera, overview and zoom
 control reproduce bdag's asset graph canvas exactly; `tests/plane_parity.rs`
 replays sessions recorded from bdag's own code.
 
+## Plane connectors
+
+`plane::connectors` (feature `plane`) draws the lines between items on a plane.
+A `Connector` is a world-coordinate route in `bmux_arrange`'s contract
+(alternating curved gap segments and straight layer segments) between two items'
+`ItemBounds`, with a `ConnectorInk` (priority, colour, fade factor). A
+`ConnectorLayer` projects routes through a `WorldToScreen` projection (the
+plane's camera, or any closure), culls those off its area, and strokes them on a
+Braille `SubcellRaster`, lowest priority first. With arrowheads on, each route
+ends in a dot arrowhead before its target, on the target's port line, and route
+ends snap to their items' ports so strokes meet arrowheads at any camera offset.
+Left-to-right and top-to-bottom flows are supported. Paint the layer before the
+items: connectors go under them. The layer reproduces bdag's asset-graph edges
+cell for cell; the module docs give the camera formula that parity needs.
+
 ## Component conventions
 
 Interactive components should follow the same shape as the existing text input
