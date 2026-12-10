@@ -16,6 +16,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::style::{Color, Modifier, Style};
 
@@ -445,6 +446,32 @@ impl EntryIndex {
     }
 }
 
+/// A style word kept as a lookup hint (`0` for none; every style table entry's word has
+/// [`EXTENDED`] set). Atomic only so tables shared between threads can be hinted through `&`:
+/// it is never read for anything but a hint the reader checks.
+#[derive(Debug, Default)]
+struct StyleHint(AtomicU64);
+
+impl StyleHint {
+    const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    fn get(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn set(&self, bits: u64) {
+        self.0.store(bits, Ordering::Relaxed);
+    }
+}
+
+impl Clone for StyleHint {
+    fn clone(&self) -> Self {
+        Self(AtomicU64::new(self.get()))
+    }
+}
+
 /// Tables are compacted once they hold more than this many entries and twice what was live at
 /// the last compaction.
 const COMPACT_FLOOR: usize = 256;
@@ -459,6 +486,8 @@ pub struct Tables {
     /// `style_key` of each of `styles`, which lookups compare.
     style_keys: Vec<StyleKey>,
     style_index: EntryIndex,
+    /// The style word last looked up or added (see [`Self::hinted_style`]).
+    last_style: StyleHint,
     /// Entries beyond which the next write compacts the tables.
     compact_at: usize,
 }
@@ -480,6 +509,7 @@ impl Tables {
             styles: Vec::new(),
             style_keys: Vec::new(),
             style_index: EntryIndex::new(),
+            last_style: StyleHint::new(),
             compact_at: COMPACT_FLOOR,
         }
     }
@@ -499,6 +529,7 @@ impl Tables {
         self.styles.clear();
         self.style_keys.clear();
         self.style_index.clear();
+        self.last_style.set(0);
         self.compact_at = COMPACT_FLOOR;
     }
 
@@ -545,6 +576,18 @@ impl Tables {
         id
     }
 
+    /// The style word of the style with `key` when it is the one last looked up or added.
+    ///
+    /// Rich styles come in runs (a line of links or of underline-coloured diagnostics), so this
+    /// answers most lookups with one comparison instead of a search. The hint is checked
+    /// against the entry it names, so a stale or raced one only misses: nothing depends on it.
+    #[inline]
+    fn hinted_style(&self, key: StyleKey) -> Option<u64> {
+        let bits = self.last_style.get();
+        let id = usize::try_from(bits & 0xffff_ffff).ok()?;
+        (bits != 0 && self.style_keys.get(id) == Some(&key)).then_some(bits)
+    }
+
     /// The text of a cell of these tables.
     pub(crate) fn text<'a>(&'a self, cell: &'a Cell) -> &'a str {
         cell.inline_text().map_or_else(
@@ -582,7 +625,7 @@ impl Tables {
 
 /// A buffer's tables, shared between clones until one of them adds a value.
 #[derive(Debug, Clone, Default)]
-pub struct SharedTables(Option<Arc<Tables>>, Option<(StyleKey, u64)>);
+pub struct SharedTables(Option<Arc<Tables>>);
 
 impl SharedTables {
     pub(crate) fn get(&self) -> &Tables {
@@ -614,7 +657,6 @@ impl SharedTables {
                 None => self.0 = None,
             }
         }
-        self.1 = None;
     }
 
     /// The style word for `style`, adding it to the tables when it cannot be packed.
@@ -623,16 +665,10 @@ impl SharedTables {
         if let Some(bits) = pack_style(style) {
             return bits;
         }
-        // Rich styles come in runs (a line of links or of underline-coloured diagnostics), so
-        // the last one answers most lookups without searching the tables. Ids only ever grow,
-        // and `clear` and `compact` (the only renumberings) forget it.
         let key = style_key(&style);
-        if let Some((last, bits)) = self.1
-            && last == key
-        {
-            return bits;
-        }
-        self.extended_style_bits(style, key)
+        self.get()
+            .hinted_style(key)
+            .unwrap_or_else(|| self.extended_style_bits(style, key))
     }
 
     /// [`Self::style_bits`] for a style that cannot be packed and is not the last one.
@@ -644,7 +680,7 @@ impl SharedTables {
             .style_id(key)
             .unwrap_or_else(|| self.make_mut().intern_style(style, key));
         let bits = extended_style(id);
-        self.1 = Some((key, bits));
+        self.get().last_style.set(bits);
         bits
     }
 
@@ -686,10 +722,10 @@ impl SharedTables {
                 // The source's entry carries its key: no resolving or re-keying.
                 let entry = usize::try_from(id).ok();
                 let into = match entry.and_then(|id| from.style_keys.get(id)) {
-                    Some(&key) if self.1.is_some_and(|(last, _)| last == key) => {
-                        self.1.map_or(0, |(_, bits)| bits)
-                    }
-                    Some(&key) => self.extended_style_bits(from.style(cell), key),
+                    Some(&key) => self
+                        .get()
+                        .hinted_style(key)
+                        .unwrap_or_else(|| self.extended_style_bits(from.style(cell), key)),
                     None => self.style_bits(Style::default()),
                 };
                 *last = Some((cell.style, into));
@@ -718,7 +754,6 @@ impl SharedTables {
     /// Rebuild the tables from the entries `cells` name, rewriting the cells' indexes.
     #[cold]
     pub(crate) fn compact(&mut self, cells: &mut [Cell]) {
-        self.1 = None;
         let Some(old) = self.0.take() else {
             return;
         };
