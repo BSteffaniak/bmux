@@ -18,6 +18,16 @@ required-features = ["virtual-list"]
 name              = "virtual_list_chat"
 required-features = ["virtual-list"]
 
+[[example]]
+name = "plane_showcase"
+required-features = [
+    "chart",
+    "plane-arrange",
+    "source-viewer",
+    "table",
+    "text-view",
+]
+
 [[test]]
 name              = "virtual_list_motion"
 required-features = ["virtual-list"]
@@ -37,6 +47,16 @@ required-features = ["plane"]
 [[test]]
 name              = "plane_interaction_parity"
 required-features = ["plane"]
+
+[[test]]
+name = "plane_showcase_frames"
+required-features = [
+    "chart",
+    "plane-arrange",
+    "source-viewer",
+    "table",
+    "text-view",
+]
 
 [dependencies]
 bmux_arrange = { workspace = true, optional = true }

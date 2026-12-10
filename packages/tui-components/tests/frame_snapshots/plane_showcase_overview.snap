@@ -1,0 +1,102 @@
+area 0,0 100x30
+[text]
+  0|                                                                                                    |
+  1|                                                                                                    |
+  2|                                                                                                    |
+  3|                                                                                                    |
+  4|                                                                                                    |
+  5|                                                                                                    |
+  6|                                                                                                    |
+  7|                                                                                                    |
+  8|                                                                                                    |
+  9|                                                                                                    |
+ 10|               ingest                                           serve                               |
+ 11|            ⠗▎orders   ▌⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⢢     compute      ⠗revenue ▇▄▄▅⢦                          |
+ 12|          ⢀⠜                              ⠱⡀              ⢀⠜             ⠈⢆                         |
+ 13|  ▎raw_e…▌⠪⢄                              ⢠⠗▎pipeline.rs ▌⠪⢄              ⠘⡄                        |
+ 14|           ⠈⠗▎customers▌⠒⠒⠗▎transform.rs▌⠊⠁                ⠈⠗latency ▅▇▃▇⠒⠒⠗▎report   ▌⠒⠒⠗▎archi…▌  |
+ 15|                                                                          ⡸                         |
+ 16|                                                                         ⢠⠃                         |
+ 17|                                                                        ⢀⡇                          |
+ 18|                                                             ▎notes    ▌⠋                           |
+ 19|                                                                                                    |
+ 20|                                                                                                    |
+ 21|                                                                                                    |
+ 22|                                                                                                    |
+ 23|                                                                                                    |
+ 24|                                                                                                    |
+ 25|                                                                                                    |
+ 26|                                                                                                    |
+ 27|                                                                                                    |
+ 28|                                                                            − ━━━━━━━━●─┆─── +  26% |
+ 29| zoom 26% | selected - | Tab select  Enter zoom/enter  +/- zoom  f fit  arrows pan  q quit          |
+[styles]
+ s0 bg=black
+ s1 bg=#000e0e
+ s2 bg=#000e00
+ s3 fg=#26d5d5 bg=#002d2d mod=bold
+ s4 fg=#26d526 bg=#002d00 mod=bold
+ s5 fg=#606478 bg=black
+ s6 fg=#6ed28c bg=#18181b
+ s7 fg=bright-white bg=#18181b
+ s8 fg=#18181b bg=#000e0e
+ s9 fg=#f07896 bg=#18181b
+ s10 fg=#78b4ff bg=#18181b
+ s11 fg=#606478 bg=#000e0e
+ s12 fg=#e6b45a bg=#18181b
+ s13 fg=#606478 bg=#000e00
+ s14 fg=#b48cfa bg=#18181b
+ s15 fg=#a0a0aa bg=#18181b
+ s16 fg=#18181b bg=#000e00
+ s17 fg=bright-black bg=black
+ s18 fg=cyan bg=black
+ s19 fg=bright-white bg=black
+ s20 fg=black bg=cyan mod=bold
+[style-runs]
+  0 s0*100
+  1 s0*100
+  2 s0*100
+  3 s0*100
+  4 s0*100
+  5 s0*100
+  6 s0*100
+  7 s0*100
+  8 s0*100
+  9 s0*13 s1*11 s0*37 s2*12 s0*27
+ 10 s0*13 s1*1 s3*8 s1*2 s0*37 s2*2 s4*7 s2*3 s0*27
+ 11 s0*12 s5*1 s6*1 s7*9 s8*1 s5*18 s0*2 s1*2 s3*9 s1*3 s0*2 s5*1 s7*8 s9*4 s5*1 s0*26
+ 12 s0*2 s1*8 s5*2 s0*1 s1*11 s0*18 s5*2 s1*14 s5*2 s0*1 s2*12 s5*2 s0*25
+ 13 s0*2 s10*1 s7*6 s8*1 s11*2 s1*12 s0*3 s1*15 s11*2 s12*1 s7*12 s8*1 s5*2 s0*1 s2*13 s13*2 s2*11 s0*13
+ 14 s0*11 s5*2 s6*1 s7*9 s8*1 s5*3 s12*1 s7*12 s8*1 s11*2 s1*15 s0*1 s5*2 s7*8 s14*4 s13*3 s15*1 s7*9 s16*1 s13*3 s10*1 s7*6 s16*1 s0*2
+ 15 s0*13 s1*11 s0*3 s1*14 s0*3 s1*14 s0*3 s2*13 s13*1 s2*12 s0*3 s2*8 s0*2
+ 16 s0*27 s1*14 s0*20 s2*12 s5*2 s0*25
+ 17 s0*61 s2*11 s13*1 s5*1 s0*26
+ 18 s0*61 s15*1 s7*9 s16*1 s13*1 s0*27
+ 19 s0*61 s2*12 s0*27
+ 20 s0*100
+ 21 s0*100
+ 22 s0*100
+ 23 s0*100
+ 24 s0*100
+ 25 s0*100
+ 26 s0*100
+ 27 s0*100
+ 28 s0*76 s17*2 s18*9 s17*7 s19*5 s0*1
+ 29 s20*90 s0*10
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "plane.canvas" 0,0 100x29 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "plane.item.1" 2,13 8x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.2" 13,11 11x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.3" 13,14 11x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.4" 44,13 14x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.5" 27,14 14x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.6" 61,11 12x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.7" 61,14 12x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.8" 61,18 11x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.9" 76,14 11x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.10" 90,14 8x1 layer=0 role=action pointer=auto flags=vp--e tab=0

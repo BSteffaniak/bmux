@@ -136,3 +136,35 @@ Run it in a terminal:
 ```sh
 cargo run -p bmux_tui_components --example virtual_list_chat --features virtual-list
 ```
+
+## Plane of live components
+
+`plane_showcase` is a plane (feature `plane`) of live tables, charts, code
+viewers and text, arranged by `bmux_arrange` through `plane::ArrangedPlane`
+(feature `plane-arrange`). It demonstrates:
+
+- `PlaneItems::content`: tables and text views embedded as components, charts
+  and code viewers as paint closures, and two plain cards beside them;
+- the detail ladder: zoomed out, items are points, then labels (charts give a
+  custom summary: their name and a sparkline), thumbnails (labels until the
+  framework scales pictures), then reflowed widgets repainted at the size they
+  get, and live widgets at zoom 1;
+- `LiveInput`: a click inside a live item hands it the mouse and keyboard (the
+  table selects the clicked row, arrows move it), Esc hands the keys back to
+  the plane, and the wheel zooms the plane unless the item under it has the
+  keyboard;
+- `PlaneController` for wheel zoom, drag panning, selection and opening (a click
+  on the selected item zooms to it, live), with animation frames on a keyed
+  runtime timer.
+
+Run it in a terminal:
+
+```sh
+cargo run -p bmux_tui_components --example plane_showcase \
+  --features plane-arrange,table,chart,source-viewer,text-view
+```
+
+`tests/plane_showcase_frames.rs` shares the example's scene
+(`examples/plane_showcase/scene.rs`) and snapshots its key states: the whole
+plane framed, labels, reflowed widgets, thumbnails through a stand-in renderer,
+and a live table before and after a click into it and a key.
