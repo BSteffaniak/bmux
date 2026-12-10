@@ -347,6 +347,60 @@ fn a_rightward_arrowhead_on_the_second_dot_row_is_the_classic_glyph() {
 }
 
 #[test]
+fn far_off_arrowheads_draw_nothing_and_never_overflow() {
+    use SubcellDirection::{Down, Left, Right, Up};
+    for direction in [Right, Left, Down, Up] {
+        for far in [1e3, 1e19, 1e300, f64::MAX] {
+            for tip in [
+                (far, 1.0),
+                (-far, 1.0),
+                (1.0, far),
+                (1.0, -far),
+                (far, far),
+                (-far, -far),
+            ] {
+                let mut raster = SubcellRaster::new(4, 2, SubcellMode::Braille);
+                raster.arrowhead_with_length(tip, direction, u8::MAX, ink());
+                raster.arrowhead(tip, direction, ink());
+                assert_eq!(dots(&raster), NONE, "{direction:?} at {tip:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn arrowheads_just_off_the_raster_still_draw_their_visible_dots() {
+    // Tip one dot right of the raster, pointing right: the base column at x = 7 is visible.
+    let mut raster = SubcellRaster::new(4, 2, SubcellMode::Braille);
+    raster.arrowhead((8.5, 3.5), SubcellDirection::Right, ink());
+    assert_eq!(dots(&raster), [(7, 2), (7, 3), (7, 4)]);
+    // Tip two dots above, pointing up: only the far rows reach the raster.
+    let mut up = SubcellRaster::new(4, 2, SubcellMode::Braille);
+    up.arrowhead_with_length((3.5, -2.0), SubcellDirection::Up, 4, ink());
+    assert_eq!(
+        dots(&up),
+        [
+            (1, 0),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (5, 0),
+            (0, 1),
+            (1, 1),
+            (2, 1),
+            (3, 1),
+            (4, 1),
+            (5, 1),
+            (6, 1)
+        ]
+    );
+    // Tip exactly `length` dots off draws nothing.
+    let mut gone = SubcellRaster::new(4, 2, SubcellMode::Braille);
+    gone.arrowhead((-1.5, 3.5), SubcellDirection::Left, ink());
+    assert_eq!(dots(&gone), NONE);
+}
+
+#[test]
 fn arrowhead_length_grows_the_triangle() {
     let mut raster = SubcellRaster::new(4, 2, SubcellMode::Braille);
     raster.arrowhead_with_length((4.0, 3.0), SubcellDirection::Down, 3, ink());

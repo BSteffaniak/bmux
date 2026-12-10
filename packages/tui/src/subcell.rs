@@ -524,7 +524,15 @@ impl SubcellRaster {
         let (Some(tx), Some(ty)) = (dot_index(tip.0), dot_index(tip.1)) else {
             return;
         };
-        for k in 0..i64::from(length.max(1)) {
+        let length = i64::from(length.max(1));
+        // Every dot lies within `length` dots of the tip, so a tip farther off the raster
+        // than that draws nothing; skipping it also keeps the offsets below from overflowing
+        // a saturated far-off tip.
+        let reach = |t: i64, extent: i64| t > -length && t < extent + length;
+        if !reach(tx, self.dot_width()) || !reach(ty, self.dot_height()) {
+            return;
+        }
+        for k in 0..length {
             for side in -k..=k {
                 let (px, py) = match direction {
                     SubcellDirection::Right => (tx - k, ty + side),
