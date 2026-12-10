@@ -291,6 +291,75 @@ pub(crate) fn follow_cleared_selections(
     )
 }
 
+/// Keep attached-client local input fast paths coherent with out-of-band
+/// selection changes published by the clients plugin (for example `follow`
+/// or `set-current-session` moving a client away from its attached stream).
+pub(crate) fn follow_client_selection_events(
+    tasks: &bmux_plugin_sdk::HostAsyncHandle,
+    bus: Arc<bmux_plugin::EventBus>,
+    host: crate::runtime::PaneRuntimeHost,
+) -> Result<(), String> {
+    use bmux_clients_plugin_api::clients_events::{ClientEvent, EVENT_KIND};
+    use bmux_session_models::ClientId;
+    use switchy_async::sync::broadcast::error::RecvError;
+
+    tasks.spawn_background(
+        "pane-runtime-client-selection-events",
+        move |mut cancellation| async move {
+            let kind = EVENT_KIND;
+            loop {
+                let mut events = switchy_async::select! {
+                    () = cancellation.cancelled() => return Ok(()),
+                    ready = bus.subscribe_when_registered::<ClientEvent>(&kind) => match ready {
+                        Ok(receiver) => receiver,
+                        Err(bmux_plugin::EventBusError::Closed) => return Ok(()),
+                        Err(error) => return Err(error.to_string()),
+                    }
+                };
+                loop {
+                    let next = switchy_async::select! {
+                        () = cancellation.cancelled() => return Ok(()),
+                        next = events.recv() => next,
+                    };
+                    match next {
+                        Ok(event) => match event.as_ref() {
+                            ClientEvent::SessionSelected {
+                                client_id,
+                                session_id,
+                            }
+                            | ClientEvent::FollowTargetChanged {
+                                follower_client_id: client_id,
+                                session_id,
+                                ..
+                            } => {
+                                crate::handlers::attach_commands::invalidate_stream_selection_if_mismatched(
+                                    &host,
+                                    ClientId(*client_id),
+                                    Some(SessionId(*session_id)),
+                                );
+                            }
+                            ClientEvent::Detached { client_id } => {
+                                crate::handlers::attach_commands::invalidate_stream_selection_if_mismatched(
+                                    &host,
+                                    ClientId(*client_id),
+                                    None,
+                                );
+                            }
+                            _ => {}
+                        },
+                        Err(RecvError::Lagged(_)) => {
+                            crate::handlers::attach_commands::invalidate_all_stream_selections(
+                                &host,
+                            );
+                        }
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

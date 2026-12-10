@@ -87,11 +87,14 @@ impl ObserverIdentities {
 
 /// This activation's client connections: which are live (as the host's
 /// connections point tells it), which session each one's attach stream
-/// shows, and which may not detach.
+/// shows, its authenticated stream origin, whether a selection transition is
+/// in flight or diverged, and which may not detach.
 #[derive(Default)]
 pub(crate) struct AttachClients {
     connected: std::collections::BTreeSet<ClientId>,
     streams: std::collections::BTreeMap<ClientId, SessionId>,
+    stream_origins: std::collections::BTreeMap<ClientId, bmux_plugin::StreamOrigin>,
+    selection_transitioning: std::collections::BTreeSet<ClientId>,
     detach_disallowed: std::collections::BTreeSet<ClientId>,
 }
 
@@ -119,14 +122,126 @@ fn set_attached_stream(
     client: ClientId,
     session: Option<SessionId>,
 ) {
-    with_clients(host, |clients| match session {
-        Some(session) => {
+    with_clients(host, |clients| {
+        if let Some(session) = session {
             clients.streams.insert(client, session);
-        }
-        None => {
+        } else {
             clients.streams.remove(&client);
+            clients.stream_origins.remove(&client);
+            clients.selection_transitioning.remove(&client);
         }
     });
+}
+
+fn set_attached_stream_bound(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: ClientId,
+    session: SessionId,
+    origin: Option<bmux_plugin::StreamOrigin>,
+) {
+    with_clients(host, |clients| {
+        clients.streams.insert(client, session);
+        match origin {
+            Some(origin) => {
+                clients.stream_origins.insert(client, origin);
+            }
+            None => {
+                clients.stream_origins.remove(&client);
+            }
+        }
+        clients.selection_transitioning.remove(&client);
+    });
+}
+
+fn mark_selection_transitioning(host: &crate::runtime::PaneRuntimeHost, client: ClientId) {
+    with_clients(host, |clients| {
+        clients.selection_transitioning.insert(client);
+    });
+}
+
+/// Mark `client`'s cached attach-stream selection stale when an out-of-band
+/// client event moves its selection away from its currently attached session.
+pub(crate) fn invalidate_stream_selection_if_mismatched(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: ClientId,
+    selected_session: Option<SessionId>,
+) {
+    with_clients(host, |clients| {
+        if let Some(&attached) = clients.streams.get(&client)
+            && selected_session != Some(attached)
+        {
+            clients.selection_transitioning.insert(client);
+        }
+    });
+}
+
+/// Conservatively invalidate every cached attach-stream selection if the
+/// client-events stream lagged and may have dropped a selection change.
+pub(crate) fn invalidate_all_stream_selections(host: &crate::runtime::PaneRuntimeHost) {
+    with_clients(host, |clients| {
+        let attached: Vec<ClientId> = clients.streams.keys().copied().collect();
+        clients.selection_transitioning.extend(attached);
+    });
+}
+
+/// Whether `client` holds an active, non-transitioning host-local attach
+/// stream bound directly to `session`.
+pub(crate) fn is_local_attached_stream(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: ClientId,
+    session: SessionId,
+) -> bool {
+    with_clients(host, |clients| {
+        clients.streams.get(&client) == Some(&session)
+            && !clients.selection_transitioning.contains(&client)
+            && matches!(
+                clients.stream_origins.get(&client),
+                Some(bmux_plugin::StreamOrigin::Local)
+            )
+    })
+}
+
+/// Result of the hot-path local authorization check for interactive input.
+pub(crate) enum FastInputDecision {
+    /// Caller is an already-attached host-local client with current write
+    /// permission and a non-cleared selection for this session.
+    Allow,
+    /// Caller is an observer connection (always denied at route admission).
+    DenyObserver,
+    /// Caller's stream is local and bound to this session, and local state
+    /// already proves the input must be denied (cleared target or revoked
+    /// write permission).
+    Deny { reason: String },
+}
+
+/// Check whether `client` writing to `session` can be decided purely from
+/// local in-memory state without nested selection, provenance, or permissions
+/// RPCs. Returns `None` whenever the full fallback path must run (unattached,
+/// transitioning/diverged selection, remote admitted stream, or missing
+/// runtime).
+pub(crate) fn fast_local_attach_input_check(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: ClientId,
+    session: SessionId,
+) -> Option<FastInputDecision> {
+    if observer_identity(host, client) {
+        return Some(FastInputDecision::DenyObserver);
+    }
+    if !is_local_attached_stream(host, client, session) {
+        return None;
+    }
+    if host.cleared_selections().cleared(client.0) {
+        return Some(FastInputDecision::Deny {
+            reason: crate::runtime::NO_INPUT_TARGET.to_string(),
+        });
+    }
+    let runtime = host.registered_session_runtime()?;
+    if !runtime.0.client_can_write(session, client) {
+        return Some(FastInputDecision::Deny {
+            reason: "client does not have write permission for this attach stream".to_string(),
+        });
+    }
+    Some(FastInputDecision::Allow)
 }
 
 /// The host bound a new connection.
@@ -141,6 +256,8 @@ pub(crate) fn client_disconnected(host: &crate::runtime::PaneRuntimeHost, client
     let stream = with_clients(host, |clients| {
         clients.connected.remove(&client);
         clients.detach_disallowed.remove(&client);
+        clients.stream_origins.remove(&client);
+        clients.selection_transitioning.remove(&client);
         clients.streams.remove(&client)
     });
     let observed = host
@@ -154,6 +271,7 @@ pub(crate) fn client_disconnected(host: &crate::runtime::PaneRuntimeHost, client
             .chain(observed.filter(|s| Some(*s) != stream))
         {
             runtime.0.end_attach(session, client);
+            runtime.0.set_client_write_permission(session, client, false);
         }
     }
 }
@@ -177,6 +295,20 @@ pub(crate) fn mark_test_observer(
         .unwrap()
         .clients
         .insert(client, (Uuid::nil(), session));
+}
+
+#[cfg(test)]
+pub(crate) fn mark_test_local_attach_stream(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: ClientId,
+    session: SessionId,
+) {
+    set_attached_stream_bound(
+        host,
+        client,
+        session,
+        Some(bmux_plugin::StreamOrigin::Local),
+    );
 }
 
 pub(crate) fn observer_identity(host: &crate::runtime::PaneRuntimeHost, client: ClientId) -> bool {
@@ -693,9 +825,17 @@ async fn reserve_selection<C: bmux_plugin::ServiceCaller + Sync + ?Sized>(
         .await
         .map_err(|error| failed(error.to_string()))?
         .map_err(|error| failed(format!("selection unavailable: {error:?}")))?;
+    reserve_selection_from(caller, current.revision).await
+}
+
+async fn reserve_selection_from<C: bmux_plugin::ServiceCaller + Sync + ?Sized>(
+    caller: &C,
+    expected_revision: u64,
+) -> Result<bmux_clients_plugin_api::clients_selection_state_v1::Selection, AttachCommandError> {
+    let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(caller);
     let begun = bmux_clients_plugin_api::clients_selection_commands_v1::client::begin(
         &mut client,
-        current.revision,
+        expected_revision,
     )
     .await;
     match begun {
@@ -705,7 +845,7 @@ async fn reserve_selection<C: bmux_plugin::ServiceCaller + Sync + ?Sized>(
             // waiting). A reservation nobody owns would suspend this client's input and
             // refuse every later selection until it disconnects, so release it: recovery
             // only applies to a suspended selection at exactly the revision our begin made.
-            if let Some(reserved_revision) = current.revision.checked_add(1) {
+            if let Some(reserved_revision) = expected_revision.checked_add(1) {
                 let _ = bmux_clients_plugin_api::clients_selection_commands_v1::client::recover(
                     &mut client,
                     reserved_revision,
@@ -806,6 +946,7 @@ pub async fn attach_session(
     // Resolve every fallible dependency before changing the selection.
     let tokens = attach_token_handle(host)?;
     let selected_context = owners::context_for_session(&owners, next_session_id).await?;
+    mark_selection_transitioning(host, client_id);
     let reservation = reserve_selection(owners::invocation_port(ctx)?).await?;
     commit_selection(ctx, reservation.revision, selected_context, next_session_id).await?;
     grant(host, ctx, tokens, next_session_id, selected_context).await
@@ -816,7 +957,7 @@ pub async fn attach_context(
     req: AttachContextArgs,
     ctx: &Arc<NativeServiceContext>,
 ) -> Result<AttachGrantRecord, AttachCommandError> {
-    caller_client_id(ctx)?;
+    let client_id = caller_client_id(ctx)?;
     let owners = owners::owners(host)?;
     let context_id = owners::resolve_context(&owners, &req.selector).await?;
     let next_session_id = owners::session_for_context(&owners, context_id)
@@ -826,6 +967,7 @@ pub async fn attach_context(
     if !owners::session_exists(&owners, next_session_id).await? {
         return Err(AttachCommandError::SessionNotFound);
     }
+    mark_selection_transitioning(host, client_id);
     let reservation = reserve_selection(owners::invocation_port(ctx)?).await?;
     commit_selection(ctx, reservation.revision, Some(context_id), next_session_id).await?;
     grant(host, ctx, tokens, next_session_id, Some(context_id)).await
@@ -835,6 +977,7 @@ pub async fn attach_open(
     host: &crate::runtime::PaneRuntimeHost,
     req: AttachOpenArgs,
     ctx: &Arc<NativeServiceContext>,
+    origin: Option<bmux_plugin::StreamOrigin>,
 ) -> Result<AttachReady, AttachStop> {
     let deadline = CallerDeadline::of(ctx);
     let client_id = caller_client_id(ctx)?;
@@ -845,7 +988,7 @@ pub async fn attach_open(
     let session_id = begin_open_attach(host, &req, client_id, deadline).await?;
     let can_write = session_write_allowed(host, ctx, session_id, client_id).await?;
     on_pool(host, ctx, move |host, _| {
-        finish_open_attach(host, client_id, session_id, can_write)
+        finish_open_attach(host, client_id, session_id, can_write, origin)
     })
     .await?;
     owners::report_attached_stream(&owners, client_id, Some(session_id)).await?;
@@ -950,6 +1093,7 @@ fn finish_open_attach(
     client_id: ClientId,
     session_id: SessionId,
     can_write: bool,
+    origin: Option<bmux_plugin::StreamOrigin>,
 ) -> Result<(), AttachCommandError> {
     let runtime = host
         .registered_session_runtime()
@@ -957,7 +1101,7 @@ fn finish_open_attach(
     runtime
         .0
         .set_client_write_permission(session_id, client_id, can_write);
-    set_attached_stream(host, client_id, Some(session_id));
+    set_attached_stream_bound(host, client_id, session_id, origin);
     host.publish_pane_event(PaneEvent::ClientAttached {
         session_id: session_id.0,
     });
@@ -1291,17 +1435,19 @@ async fn retarget_stream(
 
 /// The session `context_id` runs, for a client retargeting to it: the one
 /// its selection names when it already selected that context, else the
-/// context's binding.
+/// context's binding. Returns `(session_id, selection_revision)` so the
+/// caller reuses the same selection read when reserving the transition.
 async fn retarget_session(
     owners: &bmux_plugin_sdk::PluginHostServices,
     ctx: &NativeServiceContext,
     context_id: Uuid,
-) -> Result<SessionId, AttachCommandError> {
+) -> Result<(SessionId, u64), AttachCommandError> {
     let selection = owners::caller_selection(ctx).await?;
+    let revision = selection.revision;
     if selection.context_id == Some(context_id)
         && let Some(session) = selection.session_id
     {
-        return Ok(SessionId(session));
+        return Ok((SessionId(session), revision));
     }
     owners::resolve_context(
         owners,
@@ -1311,28 +1457,32 @@ async fn retarget_session(
         },
     )
     .await?;
-    owners::session_for_context(owners, context_id)
+    let session = owners::session_for_context(owners, context_id)
         .await?
-        .ok_or_else(|| failed("context has no attached runtime"))
+        .ok_or_else(|| failed("context has no attached runtime"))?;
+    Ok((session, revision))
 }
 
 pub async fn attach_retarget_context(
     host: &crate::runtime::PaneRuntimeHost,
     req: AttachRetargetContextArgs,
     ctx: &Arc<NativeServiceContext>,
+    origin: Option<bmux_plugin::StreamOrigin>,
 ) -> Result<AttachRetargetReady, AttachStop> {
     let deadline = CallerDeadline::of(ctx);
     let client_id = caller_client_id(ctx)?;
     let owners = owners::owners(host)?;
     let context_id = req.context_id;
-    let next_session_id = retarget_session(&owners, ctx, context_id).await?;
+    let (next_session_id, selection_revision) = retarget_session(&owners, ctx, context_id).await?;
     if !owners::session_exists(&owners, next_session_id).await? {
         return Err(AttachCommandError::SessionNotFound.into());
     }
     let write_allowed = session_write_allowed(host, ctx, next_session_id, client_id).await?;
     let can_write = req.can_write && write_allowed;
 
-    let reservation = reserve_selection(owners::invocation_port(ctx)?).await?;
+    mark_selection_transitioning(host, client_id);
+    let reservation =
+        reserve_selection_from(owners::invocation_port(ctx)?, selection_revision).await?;
     let retargeted = retarget_stream(host, &req, deadline, client_id, next_session_id).await;
     let (cols, rows, top, right, bottom, left) = match retargeted {
         Ok(viewport) => viewport,
@@ -1352,6 +1502,7 @@ pub async fn attach_retarget_context(
         runtime
             .0
             .set_client_write_permission(next_session_id, client_id, can_write);
+        set_attached_stream_bound(host, client_id, next_session_id, origin);
         host.emit_attach_view_changed_for_layout(next_session_id);
         Ok::<_, AttachCommandError>(())
     })
@@ -1579,6 +1730,13 @@ pub fn set_client_label(
 /// The checks every pane-runtime provider call passes first: an observer
 /// connection only observes, and the caller's provenance admits the route.
 fn admit(host: &crate::runtime::PaneRuntimeHost, ctx: &NativeServiceContext) -> author::Result<()> {
+    admit_origin(host, ctx).map(|_| ())
+}
+
+fn admit_origin(
+    host: &crate::runtime::PaneRuntimeHost,
+    ctx: &NativeServiceContext,
+) -> author::Result<bmux_plugin::StreamOrigin> {
     if let Some(client) = ctx.caller_client_id
         && !observer_operation_allowed(
             host,
@@ -1591,7 +1749,7 @@ fn admit(host: &crate::runtime::PaneRuntimeHost, ctx: &NativeServiceContext) -> 
             "observer connection cannot mutate pane runtime",
         ));
     }
-    super::execution::authorize_route(ctx).map_err(|response| {
+    super::execution::authorize_route_origin(ctx).map_err(|response| {
         author::Error::failed(
             response
                 .error
@@ -1617,9 +1775,22 @@ impl crate::PaneRuntimePlugin {
         &self,
         cx: &Call,
     ) -> author::Result<(crate::runtime::PaneRuntimeHost, Arc<NativeServiceContext>)> {
-        let (host, ctx) = self.attach_invocation(cx)?;
-        blocking_step(&host, &ctx, admit).await??;
+        let (host, ctx, _) = self.admitted_with_origin(cx).await?;
         Ok((host, ctx))
+    }
+
+    /// An admitted attach call together with its authenticated stream origin.
+    async fn admitted_with_origin(
+        &self,
+        cx: &Call,
+    ) -> author::Result<(
+        crate::runtime::PaneRuntimeHost,
+        Arc<NativeServiceContext>,
+        bmux_plugin::StreamOrigin,
+    )> {
+        let (host, ctx) = self.attach_invocation(cx)?;
+        let origin = blocking_step(&host, &ctx, admit_origin).await??;
+        Ok((host, ctx, origin))
     }
 
     /// Admit an attach call and run its synchronous handler on the host's
@@ -1738,7 +1909,7 @@ impl api::v1::AttachRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         attach_token: Uuid,
     ) -> AttachOutcome<AttachReady> {
-        let (host, ctx) = self.admitted(cx).await?;
+        let (host, ctx, origin) = self.admitted_with_origin(cx).await?;
         answer(
             attach_open(
                 &host,
@@ -1747,6 +1918,7 @@ impl api::v1::AttachRuntimeCommands for crate::PaneRuntimePlugin {
                     attach_token,
                 },
                 &ctx,
+                Some(origin),
             )
             .await,
         )
@@ -1814,6 +1986,42 @@ impl api::v1::AttachRuntimeCommands for crate::PaneRuntimePlugin {
         data: Vec<u8>,
     ) -> AttachOutcome<api::AttachInputAccepted> {
         let (host, ctx) = self.attach_invocation(cx)?;
+        if ctx.cancellation.is_cancelled() {
+            return Err(author::Error::failed("attach input cancelled"));
+        }
+        if let Some(client) = ctx.caller_client_id {
+            match fast_local_attach_input_check(&host, ClientId(client), SessionId(session_id)) {
+                Some(FastInputDecision::Allow) => {
+                    let target = InputTarget {
+                        selected: Some(SessionId(session_id)),
+                        cleared: false,
+                    };
+                    return crate::runtime::input_authority::with_local_settled_async(
+                        &host,
+                        (*ctx).clone(),
+                        || {
+                            attach_input(
+                                &host,
+                                AttachInputArgs { session_id, data },
+                                &ctx,
+                                target,
+                            )
+                        },
+                    )
+                    .await
+                    .map_err(author::Error::failed);
+                }
+                Some(FastInputDecision::DenyObserver) => {
+                    return Err(author::Error::failed(
+                        "observer connection cannot mutate pane runtime",
+                    ));
+                }
+                Some(FastInputDecision::Deny { reason }) => {
+                    return Ok(Err(AttachCommandError::Denied { reason }));
+                }
+                None => {}
+            }
+        }
         let target = match input_target(&host, &ctx).await {
             Ok(target) => target,
             Err(error) => return Ok(Err(error)),
@@ -1914,7 +2122,7 @@ impl api::v1::AttachRuntimeCommands for crate::PaneRuntimePlugin {
         cell_pixel_w: u16,
         cell_pixel_h: u16,
     ) -> AttachOutcome<AttachRetargetReady> {
-        let (host, ctx) = self.admitted(cx).await?;
+        let (host, ctx, origin) = self.admitted_with_origin(cx).await?;
         answer(
             attach_retarget_context(
                 &host,
@@ -1931,6 +2139,7 @@ impl api::v1::AttachRuntimeCommands for crate::PaneRuntimePlugin {
                     cell_pixel_height: cell_pixel_h,
                 },
                 &ctx,
+                Some(origin),
             )
             .await,
         )
@@ -2392,5 +2601,134 @@ mod selection_tests {
             validate_input_selection(None, old),
             Err(AttachCommandError::Denied { .. })
         ));
+    }
+
+    #[switchy_async::test]
+    async fn retarget_session_reuses_single_selection_read_for_reservation() {
+        use bmux_clients_plugin_api::{
+            clients_selection_commands_v1 as commands, clients_selection_state_v1 as state,
+        };
+        use switchy_thread::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingDispatch {
+            context_id: Uuid,
+            session_id: Uuid,
+            current_calls: Arc<AtomicUsize>,
+            begin_revisions: Arc<switchy_thread::sync::Mutex<Vec<u64>>>,
+        }
+
+        impl CountingDispatch {
+            #[allow(clippy::result_large_err)]
+            fn handle(
+                &self,
+                interface: &str,
+                operation: &str,
+                payload: &[u8],
+            ) -> bmux_plugin_sdk::Result<Vec<u8>> {
+                let checked = bmux_plugin_sdk::service_contract::is_checked(payload);
+                let payload = if checked {
+                    let contract = <bmux_clients_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface).expect("generated contract");
+                    bmux_plugin_sdk::service_contract::decode_for(interface, contract, payload)?
+                        .to_vec()
+                } else {
+                    payload.to_vec()
+                };
+                let response = match operation {
+                    "current" => {
+                        self.current_calls.fetch_add(1, Ordering::SeqCst);
+                        bmux_plugin_sdk::encode_service_message(&Ok::<_, state::SelectionError>(
+                            state::Selection {
+                                revision: 7,
+                                context_id: Some(self.context_id),
+                                session_id: Some(self.session_id),
+                                suspended: false,
+                            },
+                        ))?
+                    }
+                    "begin" => {
+                        let req: commands::client::BeginRequest =
+                            bmux_plugin_sdk::decode_service_message(&payload)?;
+                        self.begin_revisions
+                            .lock()
+                            .unwrap()
+                            .push(req.expected_revision);
+                        bmux_plugin_sdk::encode_service_message(&Ok::<_, state::SelectionError>(
+                            state::Selection {
+                                revision: req.expected_revision + 1,
+                                context_id: Some(self.context_id),
+                                session_id: Some(self.session_id),
+                                suspended: true,
+                            },
+                        ))?
+                    }
+                    other => panic!("unexpected operation {other}"),
+                };
+                Ok(if checked {
+                    bmux_plugin_sdk::service_contract::encode_response(&response)
+                } else {
+                    response
+                })
+            }
+        }
+
+        impl bmux_plugin_sdk::HostServiceDispatch for CountingDispatch {
+            #[allow(clippy::result_large_err)]
+            fn invoke(
+                &self,
+                _: &bmux_plugin_runtime::InvocationScope,
+                request: bmux_plugin_sdk::HostServiceRequest<'_>,
+            ) -> bmux_plugin_sdk::Result<Vec<u8>> {
+                self.handle(request.interface, request.operation, request.payload)
+            }
+
+            fn invoke_async(
+                &self,
+                _: &bmux_plugin_runtime::InvocationScope,
+                request: bmux_plugin_sdk::HostServiceOwnedRequest,
+            ) -> bmux_plugin_sdk::definition::PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>>
+            {
+                let result = self.handle(&request.interface, &request.operation, &request.payload);
+                Box::pin(std::future::ready(result))
+            }
+        }
+
+        let context_id = crate::ids::new_uuid();
+        let session_id = crate::ids::new_uuid();
+        let current_calls = Arc::new(AtomicUsize::new(0));
+        let begin_revisions = Arc::new(switchy_thread::sync::Mutex::new(Vec::<u64>::new()));
+
+        let instance = bmux_plugin_runtime::InstanceScope::new(
+            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(crate::ids::new_uuid()),
+        );
+        let activation = instance
+            .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        activation.mark_active().unwrap();
+        let invocation = activation.begin_invocation().unwrap();
+        let port = bmux_plugin_sdk::PluginHostServices::from_bound(
+            bmux_plugin_sdk::BoundHostServicePort::new(
+                invocation,
+                Arc::new(CountingDispatch {
+                    context_id,
+                    session_id,
+                    current_calls: Arc::clone(&current_calls),
+                    begin_revisions: Arc::clone(&begin_revisions),
+                }),
+            ),
+        );
+
+        let mut ctx = test_context();
+        ctx.host_service_port = Some(port.clone());
+        let (resolved_session, revision) = retarget_session(&port, &ctx, context_id).await.unwrap();
+        assert_eq!(resolved_session, SessionId(session_id));
+        assert_eq!(revision, 7);
+        let reservation = reserve_selection_from(&port, revision).await.unwrap();
+        assert_eq!(reservation.revision, 8);
+        assert_eq!(
+            current_calls.load(Ordering::SeqCst),
+            1,
+            "attach-retarget-context must read clients-selection-state-v1::current only once"
+        );
+        assert_eq!(*begin_revisions.lock().unwrap(), vec![7]);
     }
 }

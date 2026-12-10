@@ -136,11 +136,30 @@ impl paced_frames_api::v1::AttachPacedFramesV1 for crate::PaneRuntimePlugin {
         .await
     }
 
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "BPDL provider trait method is async; fast path updates in-memory pacing without blocking-pool or provenance hops"
+    )]
     async fn applied(&self, cx: &Call, stream: u64, sequence: u64) -> AttachState<()> {
-        settled(self, cx, move |host, ctx| {
-            attach_state::paced_frames_applied(host, stream, sequence, ctx)
-        })
-        .await
+        let (host, ctx) = self.attach_invocation(cx)?;
+        if ctx.cancellation.is_cancelled() {
+            return Err(author::Error::failed("paced frame acknowledgement cancelled"));
+        }
+        if let Some(client) = ctx.caller_client_id
+            && !super::attach_commands::observer_operation_allowed(
+                &host,
+                bmux_session_models::ClientId(client),
+                &ctx.request.service.interface_id,
+                &ctx.request.operation,
+            )
+        {
+            return Err(author::Error::failed(
+                "observer connection cannot mutate pane runtime",
+            ));
+        }
+        Ok(attach_state::paced_frames_applied(
+            &host, stream, sequence, &ctx,
+        ))
     }
 }
 

@@ -1775,10 +1775,51 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         pane_id: Uuid,
         data: Vec<u8>,
     ) -> Answer<PaneAck> {
+        let (host, ctx) = self.attach_invocation(cx)?;
+        if ctx.cancellation.is_cancelled() {
+            return Err(author::Error::failed("pane direct input cancelled"));
+        }
+        if let Some(client) = ctx.caller_client_id {
+            match super::attach_commands::fast_local_attach_input_check(
+                &host,
+                ClientId(client),
+                SessionId(session_id),
+            ) {
+                Some(super::attach_commands::FastInputDecision::Allow) => {
+                    return crate::runtime::input_authority::with_local_settled_async(
+                        &host,
+                        (*ctx).clone(),
+                        || {
+                            pane_direct_input(
+                                &host,
+                                PaneDirectInputArgs {
+                                    session_id,
+                                    pane_id,
+                                    data,
+                                },
+                                &ctx,
+                                false,
+                            )
+                        },
+                    )
+                    .await
+                    .map_err(author::Error::failed);
+                }
+                Some(super::attach_commands::FastInputDecision::DenyObserver) => {
+                    return Err(author::Error::failed(
+                        "observer connection cannot mutate pane runtime",
+                    ));
+                }
+                Some(super::attach_commands::FastInputDecision::Deny { reason }) => {
+                    return Ok(Err(PaneCommandError::Denied { reason }));
+                }
+                None => {}
+            }
+        }
         // A client left with no input target on purpose writes nowhere.
         let cleared = cx
             .caller_client_id()
-            .is_some_and(|client| self.host().cleared_selections().cleared(client));
+            .is_some_and(|client| host.cleared_selections().cleared(client));
         settled(self, cx, move |host, ctx| {
             pane_direct_input(
                 host,

@@ -400,6 +400,8 @@ impl PaneRuntimePlugin {
         if let (Some(tasks), Some(bus)) = (tasks, host.events()) {
             owner_state::follow_cleared_selections(&tasks, bus.clone(), host.cleared_selections())
                 .map_err(PluginCommandError::failed)?;
+            owner_state::follow_client_selection_events(&tasks, bus.clone(), host.clone())
+                .map_err(PluginCommandError::failed)?;
             if let Some(owners) = host.owners() {
                 owner_state::follow_session_contexts(
                     &tasks,

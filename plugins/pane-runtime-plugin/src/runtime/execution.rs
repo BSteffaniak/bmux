@@ -1666,7 +1666,10 @@ pub(super) fn send_acknowledged(
         );
         pane.input_tx
             .send(PaneRuntimeCommand::AdmittedInput(
-                data, sender, permit, authority,
+                data,
+                super::input_authority::WriteReceiptSender::Sync(sender),
+                permit,
+                authority,
             ))
             .map_err(failed)
     })?;

@@ -5,9 +5,82 @@ use switchy_thread::sync::Arc;
 use switchy_time::Instant;
 
 type WriteReceipt = switchy_thread::sync::mpsc::Receiver<Result<(), String>>;
+type AsyncWriteReceipt = switchy_async::sync::oneshot::Receiver<Result<(), String>>;
 const MAX_PENDING_WRITES: usize = 64;
 const MAX_INPUT_BYTES: usize = 65_536;
 const WRITE_SETTLEMENT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Completion sender carried by `PaneRuntimeCommand::AdmittedInput`.
+/// Sync callers settle on a blocking worker via `mpsc::SyncSender`; async
+/// hot-path callers settle directly on the executor via `oneshot::Sender`
+/// without occupying a blocking-pool thread.
+pub(crate) enum WriteReceiptSender {
+    Sync(switchy_thread::sync::mpsc::SyncSender<Result<(), String>>),
+    Async(switchy_async::sync::oneshot::Sender<Result<(), String>>),
+}
+
+impl WriteReceiptSender {
+    pub(crate) fn send(self, result: Result<(), String>) -> Result<(), Result<(), String>> {
+        match self {
+            Self::Sync(sender) => sender.send(result).map_err(|error| error.0),
+            Self::Async(sender) => sender.send(result),
+        }
+    }
+}
+
+enum ScopedReceipts {
+    Sync(Vec<Result<WriteReceipt, String>>),
+    Async(Vec<Result<AsyncWriteReceipt, String>>),
+}
+
+impl ScopedReceipts {
+    fn len(&self) -> usize {
+        match self {
+            Self::Sync(receipts) => receipts.len(),
+            Self::Async(receipts) => receipts.len(),
+        }
+    }
+
+    fn is_async(&self) -> bool {
+        matches!(self, Self::Async(_))
+    }
+
+    fn push_error(&mut self, error: String) {
+        match self {
+            Self::Sync(receipts) => receipts.push(Err(error)),
+            Self::Async(receipts) => receipts.push(Err(error)),
+        }
+    }
+
+    fn allocate_sender(&mut self) -> WriteReceiptSender {
+        match self {
+            Self::Sync(receipts) => {
+                let (sender, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
+                receipts.push(Ok(receiver));
+                WriteReceiptSender::Sync(sender)
+            }
+            Self::Async(receipts) => {
+                let (sender, receiver) = switchy_async::sync::oneshot::channel();
+                receipts.push(Ok(receiver));
+                WriteReceiptSender::Async(sender)
+            }
+        }
+    }
+
+    fn into_sync(self) -> Vec<Result<WriteReceipt, String>> {
+        match self {
+            Self::Sync(receipts) => receipts,
+            Self::Async(_) => Vec::new(),
+        }
+    }
+
+    fn into_async(self) -> Vec<Result<AsyncWriteReceipt, String>> {
+        match self {
+            Self::Async(receipts) => receipts,
+            Self::Sync(_) => Vec::new(),
+        }
+    }
+}
 
 /// Process-wide PTY write queue capacity. It bounds OS writer threads and
 /// memory across every activation, so it is a true process resource bound,
@@ -26,7 +99,7 @@ fn write_slots() -> Arc<switchy_async::sync::Semaphore> {
 #[derive(Default)]
 struct InvocationScope {
     context: Option<bmux_plugin_sdk::NativeServiceContext>,
-    receipts: Option<Vec<Result<WriteReceipt, String>>>,
+    receipts: Option<ScopedReceipts>,
 }
 
 /// One activation's synchronous input invocations, keyed by the thread
@@ -64,10 +137,7 @@ impl InputScopes {
         self.with(|scope| std::mem::replace(&mut scope.context, context))
     }
 
-    fn replace_receipts(
-        &self,
-        receipts: Option<Vec<Result<WriteReceipt, String>>>,
-    ) -> Option<Vec<Result<WriteReceipt, String>>> {
+    fn replace_receipts(&self, receipts: Option<ScopedReceipts>) -> Option<ScopedReceipts> {
         self.with(|scope| std::mem::replace(&mut scope.receipts, receipts))
     }
 
@@ -81,18 +151,57 @@ pub(crate) fn with_local_settled<T>(
     context: bmux_plugin_sdk::NativeServiceContext,
     effect: impl FnOnce() -> T,
 ) -> Result<T, String> {
-    struct Restore<'a>(&'a InputScopes, Option<Vec<Result<WriteReceipt, String>>>);
+    struct Restore<'a>(&'a InputScopes, Option<ScopedReceipts>);
     impl Drop for Restore<'_> {
         fn drop(&mut self) {
             self.0.replace_receipts(self.1.take());
         }
     }
     let scopes = host.input_scopes();
-    let restore = Restore(scopes, scopes.replace_receipts(Some(Vec::new())));
+    let restore = Restore(
+        scopes,
+        scopes.replace_receipts(Some(ScopedReceipts::Sync(Vec::new()))),
+    );
     let output = with_local(host, context.clone(), effect);
-    let receipts = scopes.replace_receipts(None).unwrap_or_default();
+    let receipts = scopes
+        .replace_receipts(None)
+        .map_or_else(Vec::new, ScopedReceipts::into_sync);
     drop(restore);
     let settlement = settle(receipts);
+    drop(context);
+    settlement?;
+    Ok(output)
+}
+
+/// Run synchronous input enqueue `effect` under `context`, then await every
+/// queued PTY write receipt asynchronously without occupying a blocking-pool
+/// thread. All thread-keyed `InputScopes` entries are restored before the
+/// first `.await`.
+pub(crate) async fn with_local_settled_async<T>(
+    host: &crate::runtime::PaneRuntimeHost,
+    context: bmux_plugin_sdk::NativeServiceContext,
+    effect: impl FnOnce() -> T,
+) -> Result<T, String> {
+    let (output, receipts) = {
+        struct Restore<'a>(&'a InputScopes, Option<ScopedReceipts>);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.replace_receipts(self.1.take());
+            }
+        }
+        let scopes = host.input_scopes();
+        let restore = Restore(
+            scopes,
+            scopes.replace_receipts(Some(ScopedReceipts::Async(Vec::new()))),
+        );
+        let output = with_local(host, context.clone(), effect);
+        let receipts = scopes
+            .replace_receipts(None)
+            .map_or_else(Vec::new, ScopedReceipts::into_async);
+        drop(restore);
+        (output, receipts)
+    };
+    let settlement = settle_async(receipts).await;
     drop(context);
     settlement?;
     Ok(output)
@@ -117,6 +226,33 @@ fn settle(receipts: Vec<Result<WriteReceipt, String>>) -> Result<(), String> {
     failure.map_or(Ok(()), Err)
 }
 
+async fn settle_async(receipts: Vec<Result<AsyncWriteReceipt, String>>) -> Result<(), String> {
+    let deadline = Instant::now() + WRITE_SETTLEMENT_TIMEOUT;
+    let mut failure = None;
+    for receipt in receipts {
+        let result = match receipt {
+            Err(error) => Err(error),
+            Ok(receiver) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                match bmux_plugin_sdk::rt::time::timeout(remaining, receiver).await {
+                    Ok(Ok(inner)) => inner,
+                    Ok(Err(error)) => Err(format!(
+                        "PTY input completion unconfirmed ({error}); do not replay"
+                    )),
+                    Err(error) => Err(format!(
+                        "PTY input completion unconfirmed ({error}); do not replay"
+                    )),
+                }
+            }
+        };
+        if let Err(error) = result {
+            // Settle the remaining admitted chunks even after a known failure.
+            failure.get_or_insert(error);
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
 /// Register one queued PTY write with the invocation's settlement collector.
 /// The returned sender must receive the write's actual completion; the
 /// invocation that authorizes the write stays retained until it does.
@@ -126,7 +262,7 @@ fn settle(receipts: Vec<Result<WriteReceipt, String>>) -> Result<(), String> {
 /// unsettled write would be re-authorized after its invocation closed.
 pub(crate) fn settlement_receipt(
     host: &crate::runtime::PaneRuntimeHost,
-) -> Result<switchy_thread::sync::mpsc::SyncSender<Result<(), String>>, String> {
+) -> Result<WriteReceiptSender, String> {
     host.input_scopes().with(|scope| {
         let receipts = scope
             .receipts
@@ -135,9 +271,7 @@ pub(crate) fn settlement_receipt(
         if receipts.len() >= MAX_PENDING_WRITES - 1 {
             return Err("PTY input admission bound exceeded".to_string());
         }
-        let (sender, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
-        receipts.push(Ok(receiver));
-        Ok(sender)
+        Ok(receipts.allocate_sender())
     })
 }
 
@@ -147,10 +281,11 @@ pub(crate) fn settled_local_command(
     session: bmux_session_models::SessionId,
 ) -> Result<super::PaneRuntimeCommand, super::SessionRuntimeError> {
     let scopes = host.input_scopes();
-    let (settling, pending, context) = scopes.with(|scope| {
+    let (settling, is_async, pending, context) = scopes.with(|scope| {
         (
             scope.receipts.is_some(),
-            scope.receipts.as_ref().map_or(0, Vec::len),
+            scope.receipts.as_ref().is_some_and(ScopedReceipts::is_async),
+            scope.receipts.as_ref().map_or(0, ScopedReceipts::len),
             scope.context.clone(),
         )
     });
@@ -172,26 +307,25 @@ pub(crate) fn settled_local_command(
                 crate::handlers::execution::local_input_authority(host, context, session.0)
             })
             .ok_or_else(|| "PTY input invocation missing".to_string())?;
-        let (sender, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
-        Ok((
-            super::PaneRuntimeCommand::AdmittedInput(bytes, sender, permit, authority),
-            receiver,
-        ))
+        Ok((bytes, permit, authority))
     };
     let prepared = prepare();
     scopes.with(|scope| {
         let Some(receipts) = scope.receipts.as_mut() else {
             return Err(super::SessionRuntimeError::Closed);
         };
+        debug_assert_eq!(receipts.is_async(), is_async);
         match prepared {
-            Ok((command, receiver)) => {
-                receipts.push(Ok(receiver));
-                Ok(command)
+            Ok((bytes, permit, authority)) => {
+                let sender = receipts.allocate_sender();
+                Ok(super::PaneRuntimeCommand::AdmittedInput(
+                    bytes, sender, permit, authority,
+                ))
             }
             Err(error) => {
                 // Keep the collector bounded even if a handler ignores errors.
                 if receipts.len() < MAX_PENDING_WRITES {
-                    receipts.push(Err(error));
+                    receipts.push_error(error);
                 }
                 Err(super::SessionRuntimeError::Closed)
             }
@@ -405,9 +539,14 @@ mod tests {
         // its invocation closed, so it is refused rather than queued unsettled.
         let host = crate::runtime::PaneRuntimeHost::detached();
         assert!(settlement_receipt(&host).is_err());
-        host.input_scopes().replace_receipts(Some(Vec::new()));
+        host.input_scopes()
+            .replace_receipts(Some(ScopedReceipts::Sync(Vec::new())));
         let completion = settlement_receipt(&host).unwrap();
-        let receipts = host.input_scopes().replace_receipts(None).unwrap();
+        let receipts = host
+            .input_scopes()
+            .replace_receipts(None)
+            .unwrap()
+            .into_sync();
         assert_eq!(receipts.len(), 1);
         completion
             .send(Err("authority denied at write".into()))

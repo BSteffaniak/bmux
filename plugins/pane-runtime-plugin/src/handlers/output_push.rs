@@ -1183,4 +1183,101 @@ mod tests {
         paced_frames_applied(&host, client, stream, 1).unwrap();
         assert!(pacing(&host, client).unwrap().has_credit());
     }
+
+    #[switchy_async::test]
+    async fn paced_frames_applied_provider_updates_credits_and_wakes_without_nested_rpcs() {
+        use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::v1::AttachPacedFramesV1 as _;
+        use bmux_pane_runtime_plugin_api::attach_runtime_state::AttachStateError;
+        use bmux_plugin_sdk::{
+            ApiVersion, HostConnectionInfo, HostMetadata, HostScope, NativeServiceContext,
+            ProviderId, RegisteredService, ServiceKind, ServiceRequest,
+        };
+
+        let (host, sink) = host();
+        let client = crate::ids::new_uuid();
+        let observer = crate::ids::new_uuid();
+        let session = crate::ids::new_uuid();
+        let pane = crate::ids::new_uuid();
+
+        let stream = subscribe_paced_frames(&host, client, session, vec![pane], 0, 1)
+            .expect("paced subscription should register")
+            .stream();
+        assert_eq!(sink.take_wakes(), vec![client]);
+        count_paced_push(&host, client);
+        assert!(!pacing(&host, client).unwrap().has_credit());
+
+        let plugin = crate::PaneRuntimePlugin::default();
+        *plugin.host.write().unwrap() = host.clone();
+
+        let make_call = |caller_client_id: Option<Uuid>| {
+            let ctx = NativeServiceContext {
+                host_service_port: Some(bmux_plugin_sdk::PluginHostServices::new(|request| {
+                    panic!(
+                        "paced applied fast path must make zero host RPCs; got {}/{}",
+                        request.interface, request.operation
+                    );
+                })),
+                plugin_id: "bmux.pane_runtime".into(),
+                request: ServiceRequest {
+                    caller_plugin_id: "bmux.cli".into(),
+                    service: RegisteredService {
+                        capability: HostScope::new("bmux.pane_runtime.read").unwrap(),
+                        kind: ServiceKind::Command,
+                        interface_id: "attach-paced-frames-v1".into(),
+                        provider: ProviderId::Plugin("bmux.pane_runtime".into()),
+                    },
+                    operation: "applied".into(),
+                    payload: Vec::new(),
+                },
+                required_capabilities: Vec::new(),
+                provided_capabilities: Vec::new(),
+                services: Vec::new(),
+                available_capabilities: Vec::new(),
+                enabled_plugins: Vec::new(),
+                plugin_search_roots: Vec::new(),
+                host: HostMetadata {
+                    product_name: "bmux".into(),
+                    product_version: "test".into(),
+                    plugin_api_version: ApiVersion::new(1, 0),
+                    plugin_abi_version: ApiVersion::new(1, 0),
+                },
+                connection: HostConnectionInfo {
+                    config_dir: String::new(),
+                    config_dir_candidates: Vec::new(),
+                    runtime_dir: String::new(),
+                    data_dir: String::new(),
+                    state_dir: String::new(),
+                },
+                settings: None,
+                plugin_settings_map: BTreeMap::new(),
+                caller_client_id,
+                cancellation: bmux_plugin_sdk::CancellationToken::default(),
+                host_kernel_bridge: None,
+            };
+            bmux_plugin_sdk::author::Call::detached().with_service_context(Arc::new(ctx))
+        };
+
+        // Valid ack frees credit and wakes push delivery with zero nested RPCs.
+        let result = plugin.applied(&make_call(Some(client)), stream, 1).await;
+        assert_eq!(result.unwrap(), Ok(()));
+        assert!(pacing(&host, client).unwrap().has_credit());
+        assert_eq!(sink.take_wakes(), vec![client]);
+
+        // Over-acknowledgement is still rejected.
+        let over = plugin.applied(&make_call(Some(client)), stream, 2).await;
+        assert!(matches!(over.unwrap(), Err(AttachStateError::Failed { .. })));
+
+        // Missing caller client id returns NotAttached.
+        let missing = plugin.applied(&make_call(None), stream, 1).await;
+        assert_eq!(missing.unwrap(), Err(AttachStateError::NotAttached));
+
+        // Observers are still refused.
+        crate::handlers::attach_commands::mark_test_observer(
+            &host,
+            ClientId(observer),
+            SessionId(session),
+        );
+        let denied = plugin.applied(&make_call(Some(observer)), stream, 1).await;
+        assert!(denied.is_err());
+    }
 }

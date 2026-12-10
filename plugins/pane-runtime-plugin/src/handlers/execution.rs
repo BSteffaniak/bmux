@@ -34,6 +34,12 @@ const HOST_INTERNAL_READS: &[(&str, &str, &str)] = &[
 ];
 
 pub(super) fn authorize_route(ctx: &NativeServiceContext) -> Result<(), ServiceResponse> {
+    authorize_route_origin(ctx).map(|_| ())
+}
+
+pub(super) fn authorize_route_origin(
+    ctx: &NativeServiceContext,
+) -> Result<bmux_plugin::StreamOrigin, ServiceResponse> {
     use bmux_plugin::StreamOrigin as StreamProvenance;
     let provenance = super::spawn::caller_provenance(ctx)
         .map_err(|error| ServiceResponse::error("authorization_denied", format!("{error:?}")))?;
@@ -50,7 +56,7 @@ pub(super) fn authorize_route(ctx: &NativeServiceContext) -> Result<(), ServiceR
                 "owner-local route is not reachable remotely",
             ))
         }
-        StreamProvenance::Local | StreamProvenance::Admitted { .. } => Ok(()),
+        StreamProvenance::Local | StreamProvenance::Admitted { .. } => Ok(provenance),
         StreamProvenance::HostInternal
             if ctx.caller_client_id.is_none()
                 && ctx.request.caller_plugin_id == "bmux.pane_runtime"
@@ -60,7 +66,7 @@ pub(super) fn authorize_route(ctx: &NativeServiceContext) -> Result<(), ServiceR
                     "runtime-readiness" | "configure-managed-idle" | "fence-managed-idle"
                 ) =>
         {
-            Ok(())
+            Ok(provenance)
         }
         // In-process observers with no client make these reads (see
         // `HOST_INTERNAL_READS`).
@@ -72,7 +78,7 @@ pub(super) fn authorize_route(ctx: &NativeServiceContext) -> Result<(), ServiceR
                     ctx.request.operation.as_str(),
                 )) =>
         {
-            Ok(())
+            Ok(provenance)
         }
         // The cluster plugin, in process, names the clients that observe frames
         // (`attach_state::authorize_observer` re-checks this exact pairing).
@@ -85,7 +91,7 @@ pub(super) fn authorize_route(ctx: &NativeServiceContext) -> Result<(), ServiceR
                     "observe-pane-frames" | "observe-pane-frames-reset"
                 ) =>
         {
-            Ok(())
+            Ok(provenance)
         }
         StreamProvenance::Invalid | StreamProvenance::HostInternal => Err(ServiceResponse::error(
             "authorization_denied",
@@ -116,6 +122,37 @@ pub(crate) fn local_input_authority(
         async move {
             if ctx.cancellation.is_cancelled() {
                 return Err("local input cancelled".into());
+            }
+            // Hot path: an already-attached host-local client writing to its
+            // attached session re-checks live in-memory revocation, observer
+            // fence, and cleared-selection state without nested provenance or
+            // permissions RPCs. `bmux.permissions` updates `client_can_write`
+            // synchronously via `set-client-write-permission` on every role
+            // mutation, and disconnect/detach/retarget clear the attached entry.
+            if let Some(client) = ctx.caller_client_id
+                && !cluster_execution_input(&ctx)
+            {
+                let client_id = bmux_session_models::ClientId(client);
+                let target_session = bmux_session_models::SessionId(session_id);
+                if super::attach_commands::is_local_attached_stream(
+                    &host,
+                    client_id,
+                    target_session,
+                ) {
+                    if super::attach_commands::observer_identity(&host, client_id) {
+                        return Err("observer connection cannot mutate pane runtime".into());
+                    }
+                    if host.cleared_selections().cleared(client) {
+                        return Err(crate::runtime::NO_INPUT_TARGET.into());
+                    }
+                    let runtime = host
+                        .registered_session_runtime()
+                        .ok_or_else(|| "input runtime unavailable".to_string())?;
+                    if !runtime.0.client_can_write(target_session, client_id) {
+                        return Err("local input write permission revoked".into());
+                    }
+                    return Ok(());
+                }
             }
             authorize_route(&ctx).map_err(|_| "local input authority ended".to_string())?;
             super::spawn::authorize_session(&ctx, session_id, "pane.direct_input")

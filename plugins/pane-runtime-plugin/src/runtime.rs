@@ -2562,7 +2562,7 @@ struct PaneRuntimeHandle {
 pub(crate) enum PaneRuntimeCommand {
     AdmittedInput(
         Vec<u8>,
-        switchy_thread::sync::mpsc::SyncSender<Result<(), String>>,
+        input_authority::WriteReceiptSender,
         switchy_async::sync::OwnedSemaphorePermit,
         input_authority::InputAuthority,
     ),
@@ -21403,6 +21403,150 @@ exit 7"#
                 Ok(response.payload)
             }
         }
+    }
+
+    #[switchy_async::test]
+    #[allow(clippy::too_many_lines)]
+    async fn attach_input_hot_path_requires_zero_nested_rpcs_and_fails_closed_on_revocation_and_observer()
+    {
+        use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
+            AttachCommandError, v1::AttachRuntimeCommands as _,
+        };
+
+        let session = SessionId(crate::ids::new_uuid());
+        let client = ClientId(crate::ids::new_uuid());
+        let observer = ClientId(crate::ids::new_uuid());
+        let pane_id = crate::ids::new_uuid();
+
+        let mut runtime = runtime_with_panes(&[pane_id]);
+        let (input_tx, mut input_rx) = mpsc::unbounded_channel();
+        let pane = runtime.panes.get_mut(&pane_id).unwrap();
+        pane.input_tx = input_tx;
+        let host = pane.host.clone();
+        let mut manager = manager_with_runtime(session, runtime);
+        manager.host = host.clone();
+        let handle = bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
+            ServerSessionRuntimeAdapter::new(Arc::new(Mutex::new(manager))),
+        );
+        host.install_runtime(|handles| {
+            handles.session = Some(handle.clone());
+        });
+
+        handle.0.begin_attach(session, client).unwrap();
+        handle.0.set_client_write_permission(session, client, true);
+        crate::handlers::attach_commands::mark_test_local_attach_stream(&host, client, session);
+        crate::handlers::attach_commands::mark_test_observer(&host, observer, session);
+
+        let plugin = crate::PaneRuntimePlugin::default();
+        *plugin.host.write().unwrap() = host.clone();
+
+        let zero_rpc_call = |caller: ClientId| {
+            let mut ctx = local_service_context(
+                "bmux.cli",
+                Some(caller.0),
+                "bmux.pane_runtime.write",
+                bmux_plugin_sdk::ServiceKind::Command,
+                "attach-runtime-commands",
+                "attach-input",
+                Vec::new(),
+            );
+            ctx.enabled_plugins.push("bmux.permissions".into());
+            ctx.host_service_port = Some(bmux_plugin_sdk::PluginHostServices::new(|request| {
+                panic!(
+                    "hot-path attach-input must make zero nested RPCs; got {}/{}",
+                    request.interface, request.operation
+                );
+            }));
+            bmux_plugin_sdk::author::Call::detached().with_service_context(Arc::new(ctx))
+        };
+
+        // 1. Authorized local attached client writes with zero nested RPCs,
+        //    and the pane task's queued authority check also succeeds with zero RPCs.
+        let written_bytes = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let written_for_pane = Arc::clone(&written_bytes);
+        let consumer = bmux_plugin_sdk::rt::spawn(async move {
+            let (bytes, ack, _permit, authority) = loop {
+                match input_rx.recv().await {
+                    Some(PaneRuntimeCommand::AdmittedInput(bytes, ack, permit, authority)) => {
+                        break (bytes, ack, permit, authority);
+                    }
+                    Some(PaneRuntimeCommand::Resize { .. } | PaneRuntimeCommand::GuardedResize { .. }) => {}
+                    _ => panic!("expected AdmittedInput command"),
+                }
+            };
+            let mut out = Vec::new();
+            let result = authority
+                .write(&mut out, &bytes)
+                .await
+                .map_err(|error| error.to_string());
+            written_for_pane.lock().unwrap().extend_from_slice(&out);
+            let _ = ack.send(result);
+            input_rx
+        });
+        let accepted = plugin
+            .attach_input(&zero_rpc_call(client), session.0, b"hello".to_vec())
+            .await
+            .expect("attach-input provider should succeed")
+            .expect("authorized local client should be accepted");
+        assert_eq!(accepted.bytes, 5);
+        let mut input_rx = consumer.await.unwrap();
+        assert_eq!(*written_bytes.lock().unwrap(), b"hello");
+
+        // 2. A queued write whose permission is revoked BEFORE the pane task
+        //    executes `authority.write` fails closed and writes zero bytes.
+        let revoke_handle = handle.clone();
+        let (queued_tx, queued_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let consumer_revoked = bmux_plugin_sdk::rt::spawn(async move {
+            let (bytes, ack, _permit, authority) = loop {
+                match input_rx.recv().await {
+                    Some(PaneRuntimeCommand::AdmittedInput(bytes, ack, permit, authority)) => {
+                        break (bytes, ack, permit, authority);
+                    }
+                    Some(PaneRuntimeCommand::Resize { .. } | PaneRuntimeCommand::GuardedResize { .. }) => {}
+                    _ => panic!("expected AdmittedInput command"),
+                }
+            };
+            let _ = queued_tx.send(());
+            let _ = release_rx.await;
+            let mut out = Vec::new();
+            let result = authority
+                .write(&mut out, &bytes)
+                .await
+                .map_err(|error| error.to_string());
+            assert!(out.is_empty(), "revoked queued write must emit zero bytes");
+            let _ = ack.send(result);
+        });
+        let revoker = bmux_plugin_sdk::rt::spawn(async move {
+            queued_rx.await.unwrap();
+            revoke_handle
+                .0
+                .set_client_write_permission(session, client, false);
+            let _ = release_tx.send(());
+        });
+        let revoked_in_flight = plugin
+            .attach_input(&zero_rpc_call(client), session.0, b"secret".to_vec())
+            .await;
+        assert!(
+            revoked_in_flight.is_err(),
+            "in-flight write must fail closed after set-client-write-permission(false)"
+        );
+        revoker.await.unwrap();
+        consumer_revoked.await.unwrap();
+
+        // 3. Subsequent attach-input from the now-revoked client fails closed
+        //    immediately with zero nested RPCs.
+        let denied = plugin
+            .attach_input(&zero_rpc_call(client), session.0, b"blocked".to_vec())
+            .await
+            .expect("provider answers domain denial");
+        assert!(matches!(denied, Err(AttachCommandError::Denied { .. })));
+
+        // 4. Observer connection fails closed immediately with zero nested RPCs.
+        let observer_result = plugin
+            .attach_input(&zero_rpc_call(observer), session.0, b"nope".to_vec())
+            .await;
+        assert!(observer_result.is_err());
     }
 
     #[cfg(feature = "image-registry")]
