@@ -224,7 +224,7 @@ impl BrowserBackend for CanvasBackend {
             }
             let columns = usize::from(area.width);
             for (index, cell) in frame.buffer().cells().iter().enumerate() {
-                if base.buffer().cells()[index] != *cell {
+                if base.buffer().cells().get(index) != Some(cell) {
                     // Include adjacent physical cells for old/new wide glyphs.
                     let row = index / columns * columns;
                     let start = index.saturating_sub(1).max(row);
