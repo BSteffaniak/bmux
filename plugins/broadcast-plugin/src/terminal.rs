@@ -113,10 +113,9 @@ async fn observe_within(
     if cols == 0 || rows == 0 || usize::from(cols) * usize::from(rows) > 262_144 {
         return Err("viewport_bound");
     }
-    // sockaddr_un is only 104 bytes on macOS. Runtime roots (especially
-    // Library/Application Support paths) plus a UUID can exceed that limit.
-    // This is only a private output rendezvous; the observer still connects to
-    // the explicitly selected daemon through the unchanged ConfigPaths.
+    // A private output rendezvous in a fresh temporary directory (its socket is
+    // aliased if the path is too long for a socket address); the observer still
+    // connects to the explicitly selected daemon through the unchanged ConfigPaths.
     let mut listener = crate::platform::ObserverListener::bind().map_err(|_| "observer_socket")?;
     let socket = listener.endpoint().to_path_buf();
     let result = async {

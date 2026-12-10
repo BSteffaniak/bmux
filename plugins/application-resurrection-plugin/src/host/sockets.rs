@@ -1,8 +1,9 @@
 //! Where launch sockets live, and removal of the ones dead hosts left behind.
 //!
 //! Each launch binds `<base>/bmux-resume-XXXXXX/host`. The base is the server's
-//! runtime directory when the socket path fits a Unix socket address there, else the
-//! temporary directory, else `/tmp`. A host that exits normally removes its socket
+//! runtime directory when it exists, else the temporary directory, else `/tmp`; a socket
+//! path too long for a Unix socket address is bound and reached through its
+//! [`bmux_socket_path::address`] alias. A host that exits normally removes its socket
 //! directories; one that is killed cannot, so each activation removes the directories
 //! of hosts that are gone. A directory records its host's process identity in `owner`
 //! (pid and start time, so a reused pid is not mistaken for it); directories written
@@ -17,19 +18,9 @@ const PREFIX: &str = "bmux-resume-";
 const OWNER: &str = "owner";
 /// The launch socket's name in its directory.
 pub(super) const SOCKET: &str = "host";
-/// Random characters the temporary directory adds after [`PREFIX`].
-const RANDOM: usize = 6;
-/// The longest Unix socket path every supported platform accepts (macOS's
-/// `sun_path` is 104 bytes, including the terminating NUL).
-const MAX_SOCKET_PATH: usize = 103;
 /// Directories younger than this are never removed: their host may be between
 /// creating the directory and recording itself as owner.
 pub(super) const SETTLE: Duration = Duration::from_secs(60);
-
-/// Bytes a socket path adds below its base directory.
-const fn below_base() -> usize {
-    1 + PREFIX.len() + RANDOM + 1 + SOCKET.len()
-}
 
 /// The bases a host may use, in order of preference: `runtime` (the server's runtime
 /// directory), the temporary directory, then `/tmp`.
@@ -47,12 +38,11 @@ pub(super) fn candidates(runtime: Option<&Path>) -> Vec<PathBuf> {
     bases
 }
 
-/// The first of `bases` that is an existing directory short enough for a launch
-/// socket, or `/tmp` when none is.
+/// The first of `bases` that is an existing directory, or `/tmp` when none is.
 pub(super) fn select(bases: &[PathBuf]) -> PathBuf {
     bases
         .iter()
-        .find(|base| base.as_os_str().len() + below_base() <= MAX_SOCKET_PATH && base.is_dir())
+        .find(|base| base.is_dir())
         .cloned()
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
@@ -127,7 +117,7 @@ fn abandoned(path: &Path) -> bool {
 /// Whether a listener still accepts on `socket`. Only a refused connection or a
 /// missing socket counts as no listener.
 fn accepts(socket: &Path) -> bool {
-    match std::os::unix::net::UnixStream::connect(socket) {
+    match bmux_socket_path::address(socket).and_then(std::os::unix::net::UnixStream::connect) {
         Ok(_) => true,
         Err(error) => !matches!(
             error.kind(),
@@ -141,11 +131,15 @@ mod tests {
     use super::*;
 
     fn base() -> switchy_fs::standard::temp_dir::TempDir {
-        // Short and canonical: launch sockets are bound below it.
+        // Canonical: launch sockets are bound below it.
         switchy_fs::standard::temp_dir::Builder::new()
             .prefix("ar-")
             .tempdir_in(bmux_test_tmp::root())
             .unwrap()
+    }
+
+    fn bind(socket: &Path) -> std::os::unix::net::UnixListener {
+        std::os::unix::net::UnixListener::bind(bmux_socket_path::address(socket).unwrap()).unwrap()
     }
 
     fn socket_directory(base: &Path, name: &str) -> PathBuf {
@@ -165,26 +159,26 @@ mod tests {
     }
 
     #[test]
-    fn the_runtime_directory_is_preferred_when_its_sockets_fit() {
+    fn the_runtime_directory_is_preferred_whatever_its_length() {
         let base = base();
         let runtime = base.path().join("runtime");
         std::fs::create_dir(&runtime).unwrap();
         assert_eq!(select(&candidates(Some(&runtime))), runtime);
-        let long = base.path().join("r".repeat(MAX_SOCKET_PATH));
-        let bases = candidates(Some(&long));
-        assert_eq!(bases[0], long);
-        assert_ne!(select(&bases), long, "a socket must fit below the base");
         let missing = base.path().join("missing");
         assert_ne!(select(&candidates(Some(&missing))), missing);
-        let exact = base
-            .path()
-            .join("e".repeat(MAX_SOCKET_PATH - below_base() - base.path().as_os_str().len() - 1));
-        std::fs::create_dir(&exact).unwrap();
-        assert_eq!(select(&candidates(Some(&exact))), exact);
-        let directory = create(&exact).unwrap();
+        // A runtime directory too long for a socket address directly below it.
+        let long = (0..3).fold(base.path().to_owned(), |path, _| path.join("r".repeat(50)));
+        std::fs::create_dir_all(&long).unwrap();
+        assert_eq!(select(&candidates(Some(&long))), long);
+        let directory = create(&long).unwrap();
         let socket = directory.path().join(SOCKET);
-        assert_eq!(socket.as_os_str().len(), MAX_SOCKET_PATH);
-        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        assert!(!bmux_socket_path::fits(&socket));
+        let listener =
+            std::os::unix::net::UnixListener::bind(bmux_socket_path::address(&socket).unwrap())
+                .unwrap();
+        assert!(accepts(&socket));
+        drop(listener);
+        assert!(!accepts(&socket));
     }
 
     #[test]
@@ -233,9 +227,9 @@ mod tests {
         let base = base();
         let bases = [base.path().to_owned()];
         let live = socket_directory(base.path(), "live00");
-        let _listener = std::os::unix::net::UnixListener::bind(live.join(SOCKET)).unwrap();
+        let _listener = bind(&live.join(SOCKET));
         let closed = socket_directory(base.path(), "shut00");
-        drop(std::os::unix::net::UnixListener::bind(closed.join(SOCKET)).unwrap());
+        drop(bind(&closed.join(SOCKET)));
         let empty = socket_directory(base.path(), "none00");
         assert_eq!(sweep(&bases, Duration::ZERO), 2);
         assert!(live.exists());

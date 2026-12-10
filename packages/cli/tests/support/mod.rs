@@ -54,14 +54,14 @@ pub fn bmux_binary() -> PathBuf {
     stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux"))
 }
 
-/// Short root for isolated process trees: `/tmp` unless `BMUX_TEST_TMP_ROOT` names
-/// another short directory, for volumes where `/tmp` can't hold a full run.
+/// Root for isolated process trees: `/tmp` unless `BMUX_TEST_TMP_ROOT` names another
+/// directory, for volumes where `/tmp` can't hold a full run. Its length does not
+/// matter: socket paths too long for an address are aliased.
 fn test_tmp_root() -> PathBuf {
     bmux_test_tmp::root()
 }
 
-/// 64 random bits: unique per run while keeping server socket paths under the
-/// 104-byte macOS `SUN_LEN` limit for long labels and relocated roots.
+/// 64 random bits: unique per run, and short enough to keep fixture paths readable.
 fn short_unique_suffix() -> String {
     let simple = switchy_uuid::Uuid::new_v4().simple();
     simple[..16].to_owned()

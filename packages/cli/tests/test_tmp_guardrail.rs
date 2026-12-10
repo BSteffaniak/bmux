@@ -12,8 +12,8 @@
 //! - the server and terminal fixtures (`packages/cli/tests`, `packages/bterm/tests`)
 //!   never call `std::env::temp_dir()` for a fixture root. Elsewhere it is nextest's
 //!   per-test `TMPDIR`, which `scripts/nextest-test-tmpdir.sh` already places under
-//!   `BMUX_TEST_TMP_ROOT`; these fixtures need a root short enough for their sockets
-//!   whichever way the tests run.
+//!   `BMUX_TEST_TMP_ROOT`; these fixtures' trees must land on the volume the run
+//!   selected whichever way the tests run.
 use std::path::{Path, PathBuf};
 
 /// Test code that must use the system's `/tmp` itself, and why.

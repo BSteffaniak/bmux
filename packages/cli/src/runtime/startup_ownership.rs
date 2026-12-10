@@ -491,10 +491,11 @@ impl StartupOwnership {
                 receipt.trim_end(),
                 expected.trim_end(),
             );
-            match switchy_async::time::timeout(
-                std::time::Duration::from_millis(500),
-                switchy_async::net::UnixStream::connect(&self.socket),
-            )
+            let probe = async {
+                switchy_async::net::UnixStream::connect(bmux_socket_path::address(&self.socket)?)
+                    .await
+            };
+            match switchy_async::time::timeout(std::time::Duration::from_millis(500), probe)
             .await
             {
                 Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}

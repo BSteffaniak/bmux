@@ -1,16 +1,17 @@
 #!/bin/sh
-# nextest setup script: give every test a short, canonical, private TMPDIR.
+# nextest setup script: give every test a canonical, private TMPDIR.
 #
 # Platform temporary directories differ in ways tests should not depend on:
 # macOS uses /var/folders/... and /tmp, both behind symlinks (to /private/...),
 # and `nix develop` points TMPDIR at /tmp/nix-shell.*. Symlinked ancestors trip
 # code that deliberately refuses them (private caches, retained executables),
-# canonical-path comparisons see /private/tmp where tests built /tmp, and long
-# roots push Unix socket paths past the platform limit (104 bytes on macOS).
+# and canonical-path comparisons see /private/tmp where tests built /tmp. (Path
+# length no longer matters: bmux_socket_path aliases Unix socket paths past the
+# platform limit, so BMUX_TEST_TMP_ROOT may be any length.)
 #
 # One private per-user directory under /tmp, resolved to its real path, keeps
-# temporary paths short and symlink-free for the whole run. BMUX_TEST_TMP_ROOT
-# moves it to another short root when /tmp's volume is too small for a full run. Tests still create
+# temporary paths symlink-free for the whole run. BMUX_TEST_TMP_ROOT moves it
+# to another root when /tmp's volume is too small for a full run. Tests still create
 # their own unique directories inside it (tempfile), so concurrent runs share it
 # safely, and nothing accumulates beyond what tests fail to clean up.
 set -eu

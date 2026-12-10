@@ -4,7 +4,8 @@ use bmux_error::{Context, Result, ensure};
 
 pub(in super::super) async fn connect(path: &Path) -> Result<switchy_async::net::UnixStream> {
     ensure!(path.is_absolute(), "observer socket path must be absolute");
-    switchy_async::net::UnixStream::connect(path)
+    let address = bmux_socket_path::address(path).context("address private observer socket")?;
+    switchy_async::net::UnixStream::connect(address)
         .await
         .context("connect private observer socket")
 }

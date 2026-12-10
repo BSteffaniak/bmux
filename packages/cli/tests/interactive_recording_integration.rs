@@ -79,12 +79,6 @@ impl Fixture {
                 & 0o777,
             0o700
         );
-        // The recording runtime binds `<TMPDIR>/r-<24 hex>/runtime/server.sock`, 47
-        // bytes below TMPDIR, and macOS allows socket paths of 103 bytes.
-        assert!(
-            short_tmp.as_os_str().len() <= 56,
-            "TMPDIR must leave Unix endpoint budget"
-        );
         for directory in [
             "home",
             "config",

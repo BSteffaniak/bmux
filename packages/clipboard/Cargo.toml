@@ -24,6 +24,7 @@ x11rb                 = { workspace = true }
 
 [dev-dependencies]
 # Shared waits on test conditions (a deadline is only a hang guard).
+bmux_socket_path  = { workspace = true }
 bmux_test_support = { workspace = true }
 switchy_fs        = { workspace = true, features = ["std"] }
 

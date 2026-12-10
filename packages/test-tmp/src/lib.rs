@@ -1,21 +1,20 @@
 //! Where bmux tests create their temporary directories.
 //!
-//! Fixtures that start servers keep Unix socket paths short (macOS allows 103 bytes),
-//! so they cannot use the platform temporary directory (`/var/folders/...` on macOS)
-//! and once wrote straight to `/tmp`. Their trees are not small: a fixture server
+//! Fixtures that start servers once kept Unix socket paths short (macOS allows 103
+//! bytes) by writing straight to `/tmp`; `bmux_socket_path` now aliases over-long
+//! socket paths, so the root may be any length. Their trees are not small: a fixture server
 //! retains a copy of the bmux executable for nested shells (over a gigabyte for a debug
 //! build), hard-linked only when it shares a file system with the run's executable
 //! digest cache. `BMUX_TEST_TMP_ROOT` moves all of it, together with nextest's
-//! per-test `TMPDIR` (see `scripts/nextest-test-tmpdir.sh`), to another short root
-//! when `/tmp`'s volume cannot hold a full run.
+//! per-test `TMPDIR` (see `scripts/nextest-test-tmpdir.sh`), to another root when
+//! `/tmp`'s volume cannot hold a full run.
 //!
 //! Every test fixture creating a directory outside its own `TMPDIR`-relative
 //! temporary files goes through [`root`]; `packages/cli/tests/test_tmp_guardrail.rs`
 //! rejects test code that names `/tmp` or calls `std::env::temp_dir()` itself.
 use std::path::{Path, PathBuf};
 
-/// The variable naming the root: an absolute, short directory (a socket fixture adds
-/// up to about 80 bytes below it).
+/// The variable naming the root: an absolute directory, of any length.
 pub const ROOT_ENV: &str = "BMUX_TEST_TMP_ROOT";
 
 /// The directory tests create their private fixture directories in, canonical (no

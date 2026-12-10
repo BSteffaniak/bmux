@@ -22,7 +22,7 @@ mod windows_security;
 pub(crate) use native::{StopEvents, caller_environment, executable};
 pub(crate) use storage::{
     create_new, create_private_directory, open_append, private_directory, publish,
-    publish_noreplace, sync_directory, validate_runtime_socket,
+    publish_noreplace, sync_directory,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

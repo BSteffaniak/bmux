@@ -7,7 +7,7 @@
 //! A Unix-domain socket is named by a pathname copied into `sockaddr_un.sun_path`, a fixed
 //! array including the terminating NUL: 104 bytes on macOS and the BSDs, 108 on Linux,
 //! Android and Windows (`AF_UNIX`). Binding or connecting to a longer pathname fails
-//! (`InvalidInput`, "path must be shorter than SUN_LEN"), however reasonable its
+//! (`InvalidInput`, "path must be shorter than `SUN_LEN`"), however reasonable its
 //! directory: a deep checkout, a long `TMPDIR` or runtime directory, or macOS's
 //! `~/Library/Application Support`.
 //!
@@ -146,7 +146,7 @@ mod unix {
     }
 
     /// The alias roots to try, in order.
-    pub(super) fn roots() -> Vec<PathBuf> {
+    pub fn roots() -> Vec<PathBuf> {
         let name = format!("{ROOT_PREFIX}{}", effective_uid());
         let mut roots = vec![Path::new("/tmp").join(&name)];
         let temporary = std::env::temp_dir().join(&name);
@@ -170,14 +170,14 @@ mod unix {
     }
 
     /// The link name for socket directory `directory`.
-    pub(super) fn key(directory: &Path) -> String {
+    pub fn key(directory: &Path) -> String {
         let mut input = b"bmux-socket-alias-v1\0".to_vec();
         input.extend_from_slice(directory.as_os_str().as_encoded_bytes());
         switchy_digest::hex(&switchy_digest::sha256(input)[..KEY_BYTES])
     }
 
     /// The alias for the over-long socket `path`, through the first usable of `roots`.
-    pub(super) fn alias(path: &Path, roots: &[PathBuf]) -> io::Result<PathBuf> {
+    pub fn alias(path: &Path, roots: &[PathBuf]) -> io::Result<PathBuf> {
         let absolute = absolute(path)?;
         let (Some(directory), Some(name)) = (absolute.parent(), absolute.file_name()) else {
             return Err(io::Error::new(
@@ -233,7 +233,7 @@ mod unix {
         let mut current = PathBuf::new();
         for component in directory.components() {
             match component {
-                Component::RootDir => current.push("/"),
+                Component::RootDir => current = PathBuf::from("/"),
                 Component::Normal(name) => current.push(name),
                 Component::CurDir => continue,
                 Component::Prefix(_) | Component::ParentDir => {
@@ -268,7 +268,7 @@ mod unix {
     }
 
     /// Create `root` if missing and check that only the effective user controls it.
-    pub(super) fn prepare_root(root: &Path) -> io::Result<()> {
+    pub fn prepare_root(root: &Path) -> io::Result<()> {
         let parent = root
             .parent()
             .ok_or_else(|| denied(format!("alias root {} has no parent", root.display())))?;
@@ -309,7 +309,7 @@ mod unix {
     }
 
     /// Make `root/key` a symbolic link to `directory`.
-    pub(super) fn link(root: &Path, key: &str, directory: &Path) -> io::Result<()> {
+    pub fn link(root: &Path, key: &str, directory: &Path) -> io::Result<()> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let link = root.join(key);
         match fs::read_link(&link) {

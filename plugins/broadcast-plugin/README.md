@@ -285,7 +285,7 @@ when available; publisher diagnostics never claim that remote evidence exists.
 ## Native platform boundary
 
 `src/platform` owns private storage and the raw observer rendezvous. Unix uses
-owner/mode-checked, no-follow files and a short private Unix socket. Windows
+owner/mode-checked, no-follow files and a private Unix socket. Windows
 uses
 explicit current-user protected ACLs, rejects reparse points and foreign owners,
 and uses a local-only, first-instance named pipe with an exact child-PID check.

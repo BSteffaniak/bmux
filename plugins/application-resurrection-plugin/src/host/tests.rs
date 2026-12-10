@@ -1,7 +1,12 @@
 use super::*;
 
+/// The address to connect to for a host endpoint (`v1:<socket path>`).
+fn address(endpoint: &str) -> std::path::PathBuf {
+    bmux_socket_path::address(std::path::Path::new(endpoint.strip_prefix("v1:").unwrap())).unwrap()
+}
+
 fn connect(endpoint: &str, accept_restore: bool) -> BufReader<UnixStream> {
-    let stream = UnixStream::connect(endpoint.strip_prefix("v1:").unwrap()).unwrap();
+    let stream = UnixStream::connect(address(endpoint)).unwrap();
     stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
     let mut reader = BufReader::new(stream);
     send(reader.get_mut(), &serde_json::json!({"protocol":PROTOCOL,"application":"test","pid":std::process::id(),"accept_restore":accept_restore})).unwrap();
@@ -541,7 +546,7 @@ fn actual_peer_identity_rejects_forged_pid() {
     let key = switchy_uuid::Uuid::new_v4().to_string();
     let endpoint = host.prepare(&key, false, false, false).unwrap();
     host.bind(&key, &endpoint, std::process::id()).unwrap();
-    let stream = UnixStream::connect(endpoint.strip_prefix("v1:").unwrap()).unwrap();
+    let stream = UnixStream::connect(address(&endpoint)).unwrap();
     stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
     let mut reader = BufReader::new(stream);
     send(reader.get_mut(), &serde_json::json!({"protocol":PROTOCOL,"application":"test","pid":1,"accept_restore":true})).unwrap();

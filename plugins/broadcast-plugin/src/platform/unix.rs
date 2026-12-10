@@ -121,9 +121,10 @@ pub(crate) struct ObserverListener {
 impl ObserverListener {
     pub(crate) fn bind() -> io::Result<Self> {
         use std::os::unix::fs::PermissionsExt;
+        // Any length works: rt::net aliases a socket path too long for an address.
         let directory = switchy_fs::standard::temp_dir::Builder::new()
             .prefix("bmux-bo-")
-            .tempdir_in("/tmp")?;
+            .tempdir()?;
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
         let endpoint = directory.path().join("out.sock");
         let listener = bmux_plugin_sdk::rt::net::UnixListener::bind(&endpoint)?;

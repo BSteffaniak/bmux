@@ -346,7 +346,9 @@ fn harness_socket_alive(root_dir: &Path) -> bool {
     if !socket_path.exists() {
         return false;
     }
-    std::os::unix::net::UnixStream::connect(socket_path).is_ok()
+    bmux_socket_path::address(&socket_path)
+        .and_then(std::os::unix::net::UnixStream::connect)
+        .is_ok()
 }
 
 #[cfg(not(unix))]

@@ -189,9 +189,10 @@ impl RuntimeRoots {
         for byte in digest.finalize() {
             write!(transport, "{byte:02x}")?;
         }
-        // A fixed short platform path avoids sockaddr_un limits even when HOME
-        // or explicit durable roots are long. Startup MUST secure this directory
-        // to the effective user before opening locks, records, or endpoints.
+        // A fixed per-user platform namespace, outside the durable roots and
+        // scoped to this boot. (Socket path length no longer constrains it: the
+        // transport aliases over-long socket paths.) Startup MUST secure this
+        // directory to the effective user before opening locks, records, or endpoints.
         #[cfg(unix)]
         let transport_parent = {
             // SAFETY: geteuid has no arguments and only reads process identity.
@@ -201,16 +202,6 @@ impl RuntimeRoots {
         #[cfg(not(unix))]
         let transport_parent = roots.runtime_dir.join("targets");
         let runtime_dir = transport_parent.join(transport);
-        #[cfg(unix)]
-        ensure!(
-            runtime_dir
-                .join("server.sock")
-                .as_os_str()
-                .as_encoded_bytes()
-                .len()
-                < if cfg!(target_os = "macos") { 104 } else { 108 },
-            "managed socket path exceeds platform limit"
-        );
         let local = roots.state_dir.join("targets").join(target);
         Ok(Self {
             config_dir: local.join("config"),
@@ -245,19 +236,8 @@ impl RuntimeRoots {
         );
         let runtime_dir = root.join("run").join(boot);
         let mut roots = Self::from_root(root)?;
-        // Keep the full boot UUID while fitting macOS's short sockaddr_un.
+        // Any root length works: the transport aliases over-long socket paths.
         roots.runtime_dir = runtime_dir;
-        #[cfg(unix)]
-        ensure!(
-            roots
-                .runtime_dir
-                .join("server.sock")
-                .as_os_str()
-                .as_encoded_bytes()
-                .len()
-                < if cfg!(target_os = "macos") { 104 } else { 108 },
-            "managed socket path is too long; select a shorter absolute managed root"
-        );
         Ok(roots)
     }
 
@@ -401,7 +381,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn configured_transport_fits_long_durable_roots_and_is_boot_scoped() {
+    fn configured_transport_accepts_long_durable_roots_and_is_boot_scoped() {
         let root = (0..30).fold(PathBuf::from("/explicit-installation"), |path, _| {
             path.join("long-directory")
         });
@@ -417,16 +397,6 @@ mod tests {
         assert_eq!(first.state_dir, base.state_dir);
         assert_eq!(first.data_dir, base.data_dir);
         assert_eq!(first.config_dir, second.config_dir);
-        #[cfg(unix)]
-        assert!(
-            first
-                .runtime_dir
-                .join("server.sock")
-                .as_os_str()
-                .as_encoded_bytes()
-                .len()
-                < 104
-        );
         assert!(
             base.for_target_boot("../escape", "0123456789abcdef0123456789abcdef")
                 .is_err()
@@ -475,6 +445,12 @@ mod tests {
         )
         .unwrap();
         assert_ne!(first.runtime_dir, other.runtime_dir);
+        // A managed root of any length is accepted; its sockets are aliased.
+        let long = (0..30).fold(PathBuf::from("/long-checkout"), |path, _| {
+            path.join("long-directory")
+        });
+        let long = RuntimeRoots::managed_for_boot(long, "0123456789abcdef0123456789abcdef").unwrap();
+        assert!(long.runtime_dir.join("server.sock").as_os_str().len() > 108);
         assert_ne!(first.data_dir, other.data_dir);
         assert_ne!(first.state_dir, other.state_dir);
     }

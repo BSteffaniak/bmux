@@ -39,7 +39,9 @@ pub fn try_run() -> Result<Option<u8>, String> {
     let path = endpoint
         .strip_prefix("v1:")
         .ok_or("unsupported application host")?;
-    let mut stream = UnixStream::connect(path).map_err(|error| error.to_string())?;
+    let mut stream = bmux_socket_path::address(std::path::Path::new(path))
+        .and_then(UnixStream::connect)
+        .map_err(|error| error.to_string())?;
     // The host answers once the boundary's metadata has arrived on its other
     // paths, which a loaded host can delay many seconds. Wait for that answer:
     // giving up early drops the boundary (and a nested replay with it). Only a

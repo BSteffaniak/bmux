@@ -3665,8 +3665,6 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn nested_service_kernel_scope_restores_bound_parent() {
-        // Nix's TMPDIR can be long; keep the socket name short enough for
-        // macOS's sockaddr_un rather than appending a UUID to the full path.
         let directory = private_scope_directory();
         let endpoint = bmux_ipc::IpcEndpoint::unix_socket(directory.path().join("private/s"));
         let server = BmuxServer::new(endpoint.clone());

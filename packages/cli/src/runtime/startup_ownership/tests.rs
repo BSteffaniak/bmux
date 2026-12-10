@@ -144,10 +144,15 @@ async fn clean_stop_then_restart_reclaims_only_recorded_socket() {
     let second = StartupOwnership::acquire(&paths).unwrap();
     second.prepare_endpoint().await.unwrap();
     assert!(!paths.server_socket().exists());
-    let socket = switchy_async::net::UnixListener::bind(paths.server_socket()).unwrap();
+    let socket = switchy_async::net::UnixListener::bind(
+        bmux_socket_path::address(&paths.server_socket()).unwrap(),
+    )
+    .unwrap();
     second.record_bound_endpoint().unwrap();
     assert!(
-        switchy_async::net::UnixStream::connect(paths.server_socket())
+        switchy_async::net::UnixStream::connect(
+            bmux_socket_path::address(&paths.server_socket()).unwrap(),
+        )
             .await
             .is_ok()
     );
@@ -161,13 +166,19 @@ async fn live_and_replacement_and_unknown_endpoints_are_preserved() {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
     let first = StartupOwnership::acquire(&paths).unwrap();
-    let original = switchy_async::net::UnixListener::bind(paths.server_socket()).unwrap();
+    let original = switchy_async::net::UnixListener::bind(
+        bmux_socket_path::address(&paths.server_socket()).unwrap(),
+    )
+    .unwrap();
     first.record_bound_endpoint().unwrap();
     drop(first);
     let next = StartupOwnership::acquire(&paths).unwrap();
     assert!(next.prepare_endpoint().await.is_err()); // live even with receipt
     std::fs::remove_file(paths.server_socket()).unwrap();
-    let replacement = switchy_async::net::UnixListener::bind(paths.server_socket()).unwrap();
+    let replacement = switchy_async::net::UnixListener::bind(
+        bmux_socket_path::address(&paths.server_socket()).unwrap(),
+    )
+    .unwrap();
     assert!(next.prepare_endpoint().await.is_err()); // new inode, not old receipt
     drop(replacement);
     assert!(next.prepare_endpoint().await.is_err()); // refused is not ownership

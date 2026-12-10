@@ -80,9 +80,14 @@ fn create_dedicated_root(base: &Path) -> Result<PathBuf> {
     bmux_error::bail!("exclusive dedicated runtime allocation exhausted; target not launched")
 }
 
+/// The dedicated runtime's endpoint must be absolute. Any length works: the transport
+/// aliases a socket path too long for a socket address.
 fn validate_runtime_socket(root: &Path) -> Result<()> {
-    crate::platform::validate_runtime_socket(&paths(root).server_socket())
-        .context("dedicated runtime endpoint invalid; target not launched")
+    ensure!(
+        paths(root).server_socket().is_absolute(),
+        "dedicated runtime endpoint invalid; target not launched: runtime endpoint must be absolute"
+    );
+    Ok(())
 }
 
 fn configure_isolated_slot(command: &mut Command, root: &Path, executable: &Path) -> Result<()> {
@@ -783,19 +788,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn macos_length_tmpdir_supports_private_root_and_real_socket() {
+    fn long_tmpdir_supports_private_root_and_real_socket() {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        // An exclusively owned fixture with the same byte length as macOS's
-        // default /private/var/folders/.../T, without mutating process TMPDIR.
+        // An exclusively owned fixture longer than macOS's default
+        // /private/var/folders/.../T, without mutating process TMPDIR.
         let base = bmux_test_tmp::root().join(format!("bp-{}", &Uuid::new_v4().simple()[..16]));
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&base)
             .unwrap();
         let base = base.canonicalize().unwrap();
-        let parent = base.join("x".repeat(55 - base.as_os_str().len()));
+        let parent = base.join("x".repeat(100));
         std::fs::create_dir(&parent).unwrap();
-        assert_eq!(parent.as_os_str().len(), 56);
         let root = create_dedicated_root(&parent).unwrap();
         assert_eq!(root.parent(), Some(parent.as_path()));
         assert!(is_dedicated_root(&root));
@@ -805,8 +809,10 @@ mod tests {
         );
         paths(&root).ensure_dirs().unwrap();
         let socket = paths(&root).server_socket();
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let _client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        assert!(!bmux_socket_path::fits(&socket));
+        let address = bmux_socket_path::address(&socket).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&address).unwrap();
+        let _client = std::os::unix::net::UnixStream::connect(&address).unwrap();
         let _server = listener.accept().unwrap();
         drop(listener);
         std::fs::remove_dir_all(base).unwrap();
@@ -861,24 +867,14 @@ mod tests {
     }
 
     #[test]
-    fn owned_short_tmpdir_root_accepts_platform_socket_bounds() {
-        let root =
-            PathBuf::from("/Volumes/ehdd/tmp").join(format!("bmux-recorded-{}", Uuid::nil()));
-        validate_runtime_socket(&root).unwrap();
-    }
-
-    #[test]
-    fn oversized_tmpdir_root_is_rejected_without_fallback_or_creation() {
+    fn any_length_of_absolute_tmpdir_root_is_accepted_without_creation() {
         let root = PathBuf::from("/Volumes/ehdd/tmp")
             .join("x".repeat(300))
             .join(format!("bmux-recorded-{}", Uuid::nil()));
-        let error = validate_runtime_socket(&root).unwrap_err();
-        // The Unix backend owns socket limits and their actionable diagnostic.
-        let diagnostic = format!("{error:#}");
-        assert!(diagnostic.contains("dedicated runtime endpoint invalid; target not launched"));
-        assert!(diagnostic.contains("Unix socket path exceeds platform bounds"));
-        assert!(diagnostic.contains("select shorter TMPDIR"));
+        validate_runtime_socket(&root).unwrap();
         assert!(!root.exists());
+        let error = validate_runtime_socket(Path::new("relative")).unwrap_err();
+        assert!(format!("{error:#}").contains("dedicated runtime endpoint invalid"));
     }
 }
 

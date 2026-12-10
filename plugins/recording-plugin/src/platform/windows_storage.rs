@@ -198,12 +198,6 @@ pub(crate) fn publish_noreplace(source: &Path, target: &Path) -> io::Result<()> 
     Ok(())
 }
 
-pub(crate) fn validate_runtime_socket(socket: &Path) -> bmux_error::Result<()> {
-    bmux_error::ensure!(socket.is_absolute(), "runtime endpoint must be absolute");
-    bmux_error::ensure!(!socket.as_os_str().is_empty(), "runtime endpoint is empty");
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -109,12 +109,6 @@ class Acceptance:
         self.command_timeout = args.command_timeout
         self.cleanup_timeout = args.cleanup_timeout
         self.cleanup_deadline = None
-        # A dedicated server adds /tmp/r-<24 hex>/runtime/server.sock. Fail
-        # before any service admission if its Unix address cannot fit. Use a short
-        # --state-parent rather than leaving this to an expensive launch failure.
-        socket_path = self.root / "tmp" / ("r-" + "0" * 24) / "runtime" / "server.sock"
-        require(len(os.fsencode(socket_path)) < 104,
-                "Unix socket path too long; select a shorter owned --state-parent")
         print(f"evidence/state retained: {self.root}", flush=True)
         self.env = {k: v for k, v in os.environ.items()
                     if k in ("PATH", "LANG", "LC_ALL", "TZ")}

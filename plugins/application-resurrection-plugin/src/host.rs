@@ -185,10 +185,11 @@ impl Host {
         };
         let invocation = execution.committed.invocation.to_string();
         save(&file, &execution.committed)?;
-        // A short private directory avoids Unix socket path length limits, including on macOS.
         let directory = sockets::create(&self.sockets)?;
         let socket = directory.path().join(sockets::SOCKET);
-        let listener = UnixListener::bind(&socket).map_err(|e| e.to_string())?;
+        let listener = bmux_socket_path::address(&socket)
+            .and_then(UnixListener::bind)
+            .map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let endpoint = format!("v1:{}", socket.display());
         let entry = Arc::new(Entry {

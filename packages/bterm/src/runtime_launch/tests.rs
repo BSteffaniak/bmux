@@ -27,7 +27,7 @@ async fn unrelated_legacy_namespace_never_gates_selected_target() {
         .unwrap();
     owner.try_lock().unwrap();
     let socket = legacy.join("server.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
+    let listener = UnixListener::bind(bmux_socket_path::address(&socket).unwrap()).unwrap();
     let mut spec = root.spec();
     let target = root.0.join("target-namespace");
     std::fs::create_dir(&target).unwrap();
@@ -184,7 +184,10 @@ async fn missing_endpoint_is_absent_but_stale_and_dangling_names_are_not() {
             .unwrap(),
         RuntimeProbe::Absent
     );
-    let stale = std::os::unix::net::UnixListener::bind(paths.server_socket()).unwrap();
+    let stale = std::os::unix::net::UnixListener::bind(
+        bmux_socket_path::address(&paths.server_socket()).unwrap(),
+    )
+    .unwrap();
     drop(stale);
     assert!(
         probe_paths(&paths, Duration::from_millis(100))
@@ -212,7 +215,10 @@ async fn missing_endpoint_is_absent_but_stale_and_dangling_names_are_not() {
 async fn listening_endpoint_without_handshake_is_uncertain_not_absent() {
     let root = Root::new();
     let paths = probe_fixture_paths(&root);
-    let listener = std::os::unix::net::UnixListener::bind(paths.server_socket()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(
+        bmux_socket_path::address(&paths.server_socket()).unwrap(),
+    )
+    .unwrap();
     let error = probe_paths(&paths, Duration::from_millis(40))
         .await
         .unwrap_err();
@@ -466,7 +472,10 @@ async fn owned_stopped_socket_is_reclaimable_but_frontend_never_unlinks() {
     use std::os::unix::fs::MetadataExt as _;
     let root = Root::new();
     let paths = probe_fixture_paths(&root);
-    let socket = std::os::unix::net::UnixListener::bind(paths.server_socket()).unwrap();
+    let socket = std::os::unix::net::UnixListener::bind(
+        bmux_socket_path::address(&paths.server_socket()).unwrap(),
+    )
+    .unwrap();
     let metadata = std::fs::symlink_metadata(paths.server_socket()).unwrap();
     std::fs::write(
         root.0.join("server-lifetime.lock"),

@@ -384,7 +384,6 @@ impl Client {
         let root = switchy_fs::standard::temp_dir::Builder::new()
             .prefix(&format!("bra-{label}-"))
             .disable_cleanup(std::env::var_os("BMUX_TEST_KEEP_ARTIFACTS").is_some())
-            // Short: Unix socket paths must stay under 104 bytes on macOS.
             .tempdir_in(bmux_test_tmp::root())
             .expect("create client root");
         let base = root.path();

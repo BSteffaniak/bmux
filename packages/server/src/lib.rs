@@ -5679,7 +5679,7 @@ mod tests {
         assert!(*server.shutdown_tx.subscribe().borrow());
     }
 
-    /// A socket path in a fresh private directory under the short test root.
+    /// A socket path in a fresh private directory under the test root.
     #[cfg(unix)]
     fn private_socket_path() -> std::path::PathBuf {
         bmux_test_tmp::root()

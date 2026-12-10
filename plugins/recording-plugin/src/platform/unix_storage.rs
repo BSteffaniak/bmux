@@ -73,13 +73,3 @@ pub(crate) fn open_append(path: &Path) -> io::Result<File> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
 }
-
-pub(crate) fn validate_runtime_socket(socket: &Path) -> Result<()> {
-    std::os::unix::net::SocketAddr::from_pathname(socket).with_context(|| {
-        format!(
-            "Unix socket path exceeds platform bounds or is invalid: {}; select shorter TMPDIR",
-            socket.display()
-        )
-    })?;
-    Ok(())
-}

@@ -19,8 +19,6 @@ struct Home {
 
 impl Home {
     fn new() -> Self {
-        // Short: the drive server's socket (`<root>/drive/<name>/sb/r/server.sock`)
-        // must fit a Unix socket address (104 bytes on macOS).
         let id = switchy_uuid::Uuid::new_v4().simple();
         let root = bmux_test_tmp::root().join(format!("bdi-{}", &id[..8]));
         for dir in ["config", "runtime", "data", "state", "logs", "drive"] {

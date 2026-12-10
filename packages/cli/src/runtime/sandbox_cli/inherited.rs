@@ -215,17 +215,9 @@ fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn development_paths(name: Option<&str>) -> SandboxPaths {
-    let paths = SandboxPaths::new(name);
-    #[cfg(unix)]
-    if paths.config_paths.server_socket().as_os_str().len() >= 100 {
-        // macOS's default TMPDIR alone can consume most of sockaddr_un.
-        // Keep all owned paths together under a private short temporary root.
-        return SandboxPaths::at_root(PathBuf::from("/tmp").join(format!(
-            "bmux-sbx-{}",
-            switchy_uuid::Uuid::new_v4().simple()
-        )));
-    }
-    paths
+    // However long the default root (macOS's TMPDIR alone takes most of sockaddr_un),
+    // the sandbox's sockets work there: the transport aliases over-long socket paths.
+    SandboxPaths::new(name)
 }
 
 fn load(sandbox: &SandboxPaths) -> Result<Development> {

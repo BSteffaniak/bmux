@@ -156,13 +156,8 @@ impl OwnedRuntime {
             self.root.join("data"),
             self.root.join("state"),
         );
-        #[cfg(unix)]
-        if paths.server_socket().as_os_str().as_encoded_bytes().len() >= 104 {
-            return Err(
-                "selected temporary root cannot accommodate owned presenter Unix socket paths"
-                    .into(),
-            );
-        }
+        // However long the temporary root, the transport aliases socket paths too long
+        // for a socket address.
         Ok((paths, temporary))
     }
     fn cleanup_paths(&self, state: &ServiceState) -> Result<(), String> {
@@ -503,7 +498,7 @@ mod tests {
     }
     #[cfg(unix)]
     #[switchy_async::test]
-    async fn long_macos_state_path_uses_private_short_socket_and_acknowledged_cleanup() {
+    async fn long_macos_state_path_uses_private_temporary_socket_and_acknowledged_cleanup() {
         use std::os::unix::{fs::PermissionsExt, net::UnixListener};
         let state_root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let attempts = state_root
@@ -522,7 +517,6 @@ mod tests {
         assert!(!runtime.root.exists());
         let (paths, temporary) = runtime.allocate_paths().unwrap();
         let socket = paths.server_socket();
-        assert!(socket.as_os_str().as_encoded_bytes().len() < 104);
         assert!(!paths.runtime_dir.starts_with(&runtime.root));
         assert!(paths.state_dir.starts_with(&runtime.root));
         assert_eq!(
@@ -533,8 +527,9 @@ mod tests {
                 & 0o777,
             0o700
         );
-        let listener = UnixListener::bind(&socket).unwrap();
-        assert!(std::os::unix::net::UnixStream::connect(&socket).is_ok());
+        let address = bmux_socket_path::address(&socket).unwrap();
+        let listener = UnixListener::bind(&address).unwrap();
+        assert!(std::os::unix::net::UnixStream::connect(&address).is_ok());
         drop(listener);
         let (other, other_temporary) = runtime.allocate_paths().unwrap();
         assert_ne!(paths.runtime_dir, other.runtime_dir);
@@ -542,7 +537,7 @@ mod tests {
         assert!(!other.runtime_dir.exists());
         std::fs::create_dir_all(&runtime.root).unwrap();
         // Model an owned, exited child after the stop acknowledgment. Shutdown
-        // must remove both its short transport directory and durable service root.
+        // must remove both its transport directory and durable service root.
         let child = spawn_exited(0).await;
         let _retained = temporary.keep();
         {

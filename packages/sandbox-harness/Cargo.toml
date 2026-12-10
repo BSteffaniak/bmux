@@ -15,6 +15,7 @@ bmux_client = { workspace = true }
 bmux_config = { workspace = true }
 bmux_error = { workspace = true }
 bmux_server = { workspace = true }
+bmux_socket_path = { workspace = true }
 switchy_async = { workspace = true, features = [
     "io",
     "macros",
@@ -35,6 +36,7 @@ fail-on-warnings = [
     "bmux_client/fail-on-warnings",
     "bmux_config/fail-on-warnings",
     "bmux_server/fail-on-warnings",
+    "bmux_socket_path/fail-on-warnings",
 ]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native

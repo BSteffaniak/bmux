@@ -79,12 +79,11 @@ impl RecordingEnv {
             .canonicalize()
             .expect("canonical socket base");
         assert!(socket_base.is_absolute(), "socket base must be absolute");
-        // Exercise the default macOS TMPDIR byte budget in every process test,
-        // instead of masking path regressions with an unusually short parent.
+        // Exercise at least the default macOS TMPDIR byte length in every process
+        // test, instead of masking path regressions with an unusually short parent.
         let suffix = switchy_uuid::Uuid::new_v4().simple();
-        let padding = 56usize
-            .checked_sub(socket_base.as_os_str().len() + 1 + suffix.len())
-            .expect("socket fixture parent must leave room for a 56-byte TMPDIR");
+        let padding =
+            56usize.saturating_sub(socket_base.as_os_str().len() + 1 + suffix.len());
         let short_tmp = socket_base.join(format!("{}{suffix}", "t".repeat(padding)));
         fs::DirBuilder::new()
             .mode(0o700)
