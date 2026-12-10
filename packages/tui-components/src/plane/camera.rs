@@ -196,7 +196,8 @@ impl ScreenSize {
 /// How an item is drawn at the current zoom, from the most to the least detailed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DetailLevel {
-    /// Painted live at its natural size (zoom 1, within [`DetailThresholds::live`]).
+    /// Painted live at its natural size: the zoom is within [`DetailThresholds::live`] of 1 and
+    /// the item is at least [`DetailThresholds::reflowed`] on screen.
     Live,
     /// Painted live, its content reflowed to its on-screen size.
     Reflowed,
@@ -211,12 +212,19 @@ pub enum DetailLevel {
 /// Minimum on-screen sizes for each [`DetailLevel`].
 ///
 /// [`Self::level`] picks the first level whose condition holds:
-/// `Live` when the zoom is within `live` of 1, `Reflowed` at `reflowed` or larger, `Thumbnail`
-/// at `thumbnail` or larger (when set), `Label` at `label_rows` rows or taller, else `Point`.
+/// `Live` when the item is `reflowed` or larger and the zoom is within `live` of 1, `Reflowed` at
+/// `reflowed` or larger, `Thumbnail` at `thumbnail` or larger (when set), `Label` at `label_rows`
+/// rows or taller, else `Point`.
+///
+/// `Live` and `Reflowed` share a size floor, so an item too small to reflow is never live: at
+/// zoom 1 a 12 × 2 item is a `Label`, as bdag draws it (a card needs 3 rows and 10 columns,
+/// whatever the zoom). With the defaults, `Live | Reflowed` is bdag's card, `Label` its pill
+/// and `Point` its dot.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DetailThresholds {
-    /// Largest distance of the zoom from 1 at which items are painted live; `None` never.
+    /// Largest distance of the zoom from 1 at which items of at least `reflowed` size are
+    /// painted live; `None` never.
     pub live: Option<f64>,
     /// Smallest on-screen size of a reflowed item.
     pub reflowed: ScreenSize,
@@ -227,7 +235,8 @@ pub struct DetailThresholds {
 }
 
 impl DetailThresholds {
-    /// Live at exactly zoom 1, reflowed from 10 × 3 cells, no thumbnails, labels from 0.8 rows.
+    /// Reflowed from 10 × 3 cells and live when also at exactly zoom 1, no thumbnails, labels
+    /// from 0.8 rows.
     pub const DEFAULT: Self = Self {
         live: Some(0.0),
         reflowed: ScreenSize::new(10.0, 3.0),
@@ -239,10 +248,12 @@ impl DetailThresholds {
     #[must_use]
     pub fn level(&self, width: f64, height: f64, zoom: f64) -> DetailLevel {
         let (columns, rows) = (width * zoom, height * zoom);
-        if self.live.is_some_and(|band| (zoom - 1.0).abs() <= band) {
-            DetailLevel::Live
-        } else if rows >= self.reflowed.rows && columns >= self.reflowed.columns {
-            DetailLevel::Reflowed
+        if rows >= self.reflowed.rows && columns >= self.reflowed.columns {
+            if self.live.is_some_and(|band| (zoom - 1.0).abs() <= band) {
+                DetailLevel::Live
+            } else {
+                DetailLevel::Reflowed
+            }
         } else if self
             .thumbnail
             .is_some_and(|size| rows >= size.rows && columns >= size.columns)

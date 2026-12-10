@@ -254,6 +254,12 @@ fn hit_test_gives_small_items_a_cell() {
 fn detail_levels_follow_on_screen_size() {
     let d = DetailThresholds::DEFAULT;
     assert_eq!(d.level(30.0, 4.0, 1.0), DetailLevel::Live);
+    assert_eq!(d.level(10.0, 3.0, 1.0), DetailLevel::Live);
+    // Too small to reflow is never live, even at zoom 1 (bdag draws a pill or a dot).
+    assert_eq!(d.level(12.0, 2.0, 1.0), DetailLevel::Label);
+    assert_eq!(d.level(9.9, 3.0, 1.0), DetailLevel::Label);
+    assert_eq!(d.level(10.0, 2.9, 1.0), DetailLevel::Label);
+    assert_eq!(d.level(40.0, 0.79, 1.0), DetailLevel::Point);
     assert_eq!(d.level(30.0, 4.0, 0.75), DetailLevel::Reflowed);
     assert_eq!(d.level(30.0, 4.0, 2.0), DetailLevel::Reflowed);
     assert_eq!(d.level(30.0, 4.0, 0.5), DetailLevel::Label);
@@ -267,6 +273,14 @@ fn detail_levels_follow_on_screen_size() {
     assert_eq!(thumbs.level(30.0, 4.0, 1.0), DetailLevel::Reflowed);
     assert_eq!(thumbs.level(30.0, 4.0, 0.5), DetailLevel::Thumbnail);
     assert_eq!(thumbs.level(30.0, 4.0, 0.3), DetailLevel::Label);
+    let wide = DetailThresholds {
+        live: Some(0.25),
+        ..d
+    };
+    assert_eq!(wide.level(30.0, 4.0, 0.8), DetailLevel::Live);
+    assert_eq!(wide.level(30.0, 4.0, 1.25), DetailLevel::Live);
+    assert_eq!(wide.level(30.0, 4.0, 1.3), DetailLevel::Reflowed);
+    assert_eq!(wide.level(12.0, 2.0, 1.0), DetailLevel::Label);
 }
 
 /// Every item touching `area`, by brute force, in index order.

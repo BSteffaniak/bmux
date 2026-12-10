@@ -6,7 +6,9 @@
 //! and `draw_zoom` with the `Braille` canvas of `view/graph.rs`), on scripted and random
 //! sessions: zooms around points, pans, drags, eased steps with jittered, zero and late frame
 //! times, framing, focus, reveal, overview jumps, hit tests, visibility, navigation, and painted
-//! overviews and zoom sliders over existing content in all four bdag themes.
+//! overviews and zoom sliders over existing content in all four bdag themes. Detail levels are
+//! checked against bdag's card/pill/dot choice, including at zoom exactly 1 for item sizes on
+//! both sides of each threshold.
 //!
 //! bdag calls the platform's `exp` and `ln`; BMUX uses `libm` (the platform's last bits differ
 //! between systems). The program therefore ran each session twice:
@@ -326,6 +328,27 @@ fn camera_matches_bdag_bit_for_bit() {
             .collect();
         replay(scenario, &expects, Exactness::Bits);
     }
+}
+
+/// The default detail thresholds are checked where bdag's renderer and BMUX's levels could
+/// disagree: at zoom exactly 1 (where `focus` lands), with items that are cards, pills and
+/// dots there. bdag draws a card only from 3 rows and 10 columns, whatever the zoom, so an item
+/// too small to reflow must not be `Live` at zoom 1.
+#[test]
+fn camera_fixtures_check_detail_levels_at_zoom_one() {
+    let doc = fixture("camera_libm.json");
+    let mut seen = BTreeSet::new();
+    for scenario in doc["scenarios"].as_array().expect("scenarios") {
+        for op in scenario["ops"].as_array().expect("ops") {
+            if op["op"] == "detail"
+                && camera(&op["expect"]["camera"]).zoom.to_bits() == 1.0f64.to_bits()
+            {
+                seen.insert(op["expect"]["result"].as_str().expect("a level").to_owned());
+            }
+        }
+    }
+    let all: BTreeSet<String> = ["card", "dot", "pill"].map(str::to_owned).into();
+    assert_eq!(seen, all);
 }
 
 #[test]

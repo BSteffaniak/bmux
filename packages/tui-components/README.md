@@ -714,7 +714,9 @@ depend on how its items are drawn. Items are caller-owned `ItemId`s placed at
 * `plane::PlaneConfig` sets the zoom limits (`0.004..=3` by default), fitting
   and reveal margins, motion constants, navigation scoring and the
   `DetailThresholds` that pick an item's `DetailLevel` (`Live`, `Reflowed`,
-  `Thumbnail`, `Label`, `Point`) from its on-screen size.
+  `Thumbnail`, `Label`, `Point`) from its on-screen size. `Live` needs the
+  reflowed size as well as zoom 1, so with the defaults `Live`/`Reflowed`,
+  `Label` and `Point` are exactly bdag's card, pill and dot at every zoom.
 
 Arithmetic is IEEE operations, fused multiply-adds and `libm`, so results are
 the same on every system. With the defaults the camera, overview and zoom
