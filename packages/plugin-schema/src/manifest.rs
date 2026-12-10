@@ -1058,6 +1058,32 @@ mod tests {
     }
 
     #[test]
+    fn each_provider_of_a_provider_scoped_interface_routes_its_own_capability() {
+        let mut set = PackageSet::new();
+        set.insert(package(
+            "plugin acme.input version 1;
+             @provider-scoped interface input { command handle(n: u32) -> u32; }",
+        ));
+        for (plugin, capability) in [
+            ("acme.one", "acme.one.input"),
+            ("acme.two", "acme.two.input"),
+        ] {
+            let declarations = world_declarations(
+                &set,
+                &package(&format!(
+                    "plugin {plugin} version 1; import input = acme.input;
+                     world w {{ provide input.input capability {capability}; }}"
+                )),
+            )
+            .expect("declarations");
+            assert_eq!(declarations.services.len(), 1);
+            assert_eq!(declarations.services[0].interface_id, "input");
+            assert_eq!(declarations.services[0].capability, capability);
+            assert_eq!(declarations.provided_capabilities, [capability]);
+        }
+    }
+
+    #[test]
     fn worlds_resolve_imported_interfaces_through_the_package_set() {
         let mut set = PackageSet::new();
         set.insert(package(API));

@@ -9,10 +9,13 @@
 //!    `example.presentation/presentation` (declared `publish ... state forward`
 //!    in the BPDL world). The server forwards it to every attach client, which
 //!    draws it, including clients that attach later.
-//! 3. **Input.** A click on the button invokes `presentation-input/handle-input`
-//!    with the `AttachInputEvent`; so does the space an attach client allocates
-//!    the panel. [`PublishedUi::input`] runs it through the UI; the plugin
-//!    publishes what changed and answers with the `AttachInputResult`.
+//! 3. **Input.** A click on the button, and the space an attach client
+//!    allocates the panel, arrive through the shared attach input contract
+//!    (`bmux_attach_input_protocol`, a `@provider-scoped` BPDL interface): the
+//!    plugin provides `attach-input` under its own capability with a generated
+//!    provider, and its presentation names that capability in its input
+//!    endpoint. [`PublishedUi::input`] runs each event through the UI; the
+//!    plugin publishes what changed and answers with the result.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 
 /// Plugin declaration generated from the BPDL package.
@@ -20,18 +23,27 @@ pub mod declaration {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/presentation-plugin.bpdl",
         manifest: true,
+        imports: {
+            attach_input: {
+                schema: ::bmux_attach_input_protocol::export_schema,
+                crate_path: ::bmux_attach_input_protocol,
+            },
+        },
     }
 }
 
 use std::sync::Mutex;
 
+use bmux_attach_input_protocol::attach_input::{InputEvent, InputResult};
 use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest};
 use bmux_plugin::surface::{PluginSurfaceTarget, PublishedPresentation};
-use bmux_plugin::{AttachInputEndpoint, AttachInputEvent, AttachInputResult, RenderStyle};
+use bmux_plugin::{AttachInputEvent, AttachInputResult, RenderStyle};
+use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
-use bmux_plugin_sdk::{NativeServiceContext, PluginHostServices, ServiceResponse};
 use bmux_plugin_ui::{Effects, Element, Length, Mount, PluginUi, PublishedUi, ViewCx};
+use declaration::capabilities::PRESENTATION_INPUT;
 use declaration::commands::PRESENTATION;
+use declaration::provides::attach_input::v1::AttachInput;
 
 const OWNER: &str = "example.presentation";
 
@@ -75,18 +87,15 @@ impl PluginUi for Counter {
     }
 }
 
-/// Step 2: the UI, published. Input reaches `presentation-input/handle-input`.
+/// Step 2: the UI, published. Input reaches this plugin's `attach-input`
+/// provider, guarded by `PRESENTATION_INPUT`.
 #[must_use]
 pub fn published_ui() -> PublishedUi<Counter> {
     let layout = PluginLayoutId::new(OWNER, "panel");
     PublishedUi::new(
         Counter::default(),
         Mount::new(OWNER, "panel", PluginSurfaceTarget::Layout(layout.clone())).input(
-            AttachInputEndpoint {
-                capability: "example.presentation.input".to_owned(),
-                interface_id: "presentation-input".to_owned(),
-                operation: "handle-input".to_owned(),
-            },
+            bmux_attach_input_protocol::endpoint(PRESENTATION_INPUT.as_str()),
         ),
         Some(PluginLayoutRequest::split(
             layout,
@@ -136,41 +145,12 @@ impl PresentationExample {
         }
         result
     }
+}
 
-    /// Serve `presentation-input/handle-input` raw: attach clients invoke it
-    /// with the encoded `AttachInputEvent` itself, not a generated request.
-    async fn serve(
-        &self,
-        _cx: &Call,
-        context: NativeServiceContext,
-    ) -> author::Result<ServiceResponse> {
-        let request = &context.request;
-        if (
-            request.service.interface_id.as_str(),
-            request.operation.as_str(),
-        ) != ("presentation-input", "handle-input")
-        {
-            return Ok(ServiceResponse::error(
-                "unsupported_service_operation",
-                format!(
-                    "plugin '{OWNER}' does not support service operation '{}:{}'",
-                    request.service.interface_id, request.operation
-                ),
-            ));
-        }
-        let event: AttachInputEvent =
-            match bmux_plugin_sdk::decode_service_message(&request.payload) {
-                Ok(event) => event,
-                Err(error) => {
-                    return Ok(ServiceResponse::error("invalid_request", error.to_string()));
-                }
-            };
-        Ok(
-            match bmux_plugin_sdk::encode_service_message(&self.input(&event)) {
-                Ok(payload) => ServiceResponse::ok(payload),
-                Err(error) => ServiceResponse::error("response_encode_failed", error.to_string()),
-            },
-        )
+/// Step 3, served: the generated provider of the attach input contract.
+impl AttachInput for PresentationExample {
+    async fn handle_input(&self, _cx: &Call, event: InputEvent) -> author::Result<InputResult> {
+        Ok(self.input(&AttachInputEvent::from(event)).into())
     }
 }
 
@@ -188,7 +168,7 @@ async fn print_presentation(
 impl Plugin for PresentationExample {
     fn declare(d: &mut Declarations<Self>) {
         d.command(PRESENTATION, print_presentation)
-            .native_services(Self::serve);
+            .provide_scoped::<dyn AttachInput>();
     }
 
     /// Publish the presentation once; attach clients keep drawing the retained

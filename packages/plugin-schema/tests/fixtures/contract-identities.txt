@@ -1,3 +1,4 @@
+packages/attach-input-protocol/bpdl/attach-input-protocol.bpdl attach-input c113b94ccc7810a86b00aa7650710fc4fd46e3b8009e2823057e680c110cbef6
 packages/attach-layout-protocol/bpdl/attach-layout-protocol.bpdl attach-layout-protocol b667cada6683f119f091b35d465d4787ce0fcefff5c88990363411b8b24a5b1f
 packages/perf-tools/bpdl/perf-noop.bpdl perf-noop bfa0a2b96a6b51c9078b9d3a6cd6723dc32575fb4d831e877ee729639c8fc566
 packages/plugin-sdk/bpdl/cli-bridge.bpdl cli-command/v1 a833ac048d2a5d88fd39231a9f50db08979bfe744fc2781bc99462b0c4a3f543

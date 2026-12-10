@@ -4671,6 +4671,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_attach_input_protocol"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_presentation_scene",
+ "serde",
+]
+
+[[package]]
 name = "bmux_attach_layout_protocol"
 version = "0.0.1-alpha.4"
 dependencies = [
@@ -4841,6 +4854,7 @@ dependencies = [
  "bmux_appearance",
  "bmux_application_resurrection_plugin",
  "bmux_attach_image_protocol",
+ "bmux_attach_input_protocol",
  "bmux_attach_layout_protocol",
  "bmux_attach_pipeline",
  "bmux_attach_token_state",
@@ -5543,14 +5557,17 @@ dependencies = [
 name = "bmux_example_presentation_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_attach_input_protocol",
  "bmux_codec",
  "bmux_ipc",
  "bmux_plugin",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_plugin_test",
  "bmux_plugin_ui",
  "serde",
  "serde_json",
+ "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
 ]
 
 [[package]]

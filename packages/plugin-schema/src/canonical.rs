@@ -501,6 +501,7 @@ pub fn extension_point_identity(
         version: None,
         contract_major: None,
         capability: None,
+        provider_scoped: false,
         access: None,
         docs: Vec::new(),
         stability: ir::Stability::default(),

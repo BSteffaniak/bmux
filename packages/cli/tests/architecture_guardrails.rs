@@ -4202,7 +4202,8 @@ fn presentations_take_tab_order_from_the_personal_projection() {
 // BPDL-generated providers (`provide::<dyn I>()`) and generated command
 // handlers (`commands::<dyn declaration::Commands>()`). Each legacy form is
 // counted across `plugins/*-plugin/src` (and `bundled_only` across plugin
-// settings and BPDL) and may never exceed its ceiling.
+// settings and BPDL) and may never exceed its ceiling. Examples are what
+// authors copy, so `examples/*/src` has ceilings of its own.
 //
 // When you port a plugin, LOWER the matching ceilings below to the new
 // counts in the same change. Never raise a ceiling: new code uses generated
@@ -4215,6 +4216,23 @@ const LEGACY_PLUGIN_FORM_CEILINGS: &[(&str, usize)] = &[
     ("blocking_deactivate", 0),
     ("blocking_events", 0),
     ("block_on_typed_dispatch", 0),
+    ("typed_services", 0),
+    ("native_services", 0),
+    ("bundled_only", 0),
+];
+
+/// [`LEGACY_PLUGIN_FORM_CEILINGS`] for `examples/*/src` (and example
+/// settings and BPDL). The same rule: lower a ceiling with the port, never
+/// raise one.
+const LEGACY_EXAMPLE_FORM_CEILINGS: &[(&str, usize)] = &[
+    ("route_service!", 0),
+    ("blocking_command", 0),
+    ("blocking_services", 0),
+    ("blocking_activate", 0),
+    ("blocking_deactivate", 0),
+    ("blocking_events", 0),
+    // `examples/native-plugin`'s tab bar (its import and three calls).
+    ("block_on_typed_dispatch", 4),
     ("typed_services", 0),
     ("native_services", 0),
     ("bundled_only", 0),
@@ -4234,14 +4252,20 @@ fn count_token(source: &str, token: &str) -> usize {
         .count()
 }
 
-fn legacy_plugin_form_counts() -> std::collections::BTreeMap<&'static str, usize> {
-    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-    let mut counts: std::collections::BTreeMap<&'static str, usize> = LEGACY_PLUGIN_FORM_CEILINGS
-        .iter()
-        .map(|(form, _)| (*form, 0))
-        .collect();
-    let mut dirs: Vec<_> = std::fs::read_dir(&plugins)
-        .expect("plugins directory")
+/// Counts of `ceilings`' forms under `<repo>/<group>`, in the source of every
+/// crate `counted` selects (by directory name).
+fn legacy_form_counts(
+    group: &str,
+    ceilings: &[(&'static str, usize)],
+    counted: impl Fn(&str) -> bool,
+) -> std::collections::BTreeMap<&'static str, usize> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(group);
+    let mut counts: std::collections::BTreeMap<&'static str, usize> =
+        ceilings.iter().map(|(form, _)| (*form, 0)).collect();
+    let mut dirs: Vec<_> = std::fs::read_dir(&root)
+        .expect("crate group directory")
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.is_dir())
@@ -4257,11 +4281,11 @@ fn legacy_plugin_form_counts() -> std::collections::BTreeMap<&'static str, usize
                     count_token(&source, "bundled_only") + count_token(&source, "bundled-only");
             }
         }
-        let is_plugin = dir
+        if !dir
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.ends_with("-plugin"));
-        if !is_plugin {
+            .is_some_and(&counted)
+        {
             continue;
         }
         walk_rust_files(&dir.join("src"), &mut |path| {
@@ -4277,20 +4301,41 @@ fn legacy_plugin_form_counts() -> std::collections::BTreeMap<&'static str, usize
     counts
 }
 
+fn legacy_plugin_form_counts() -> std::collections::BTreeMap<&'static str, usize> {
+    legacy_form_counts("plugins", LEGACY_PLUGIN_FORM_CEILINGS, |name| {
+        name.ends_with("-plugin")
+    })
+}
+
+fn legacy_example_form_counts() -> std::collections::BTreeMap<&'static str, usize> {
+    legacy_form_counts("examples", LEGACY_EXAMPLE_FORM_CEILINGS, |_| true)
+}
+
 #[test]
 fn legacy_plugin_authoring_forms_only_shrink() {
-    let counts = legacy_plugin_form_counts();
-    let exceeded: Vec<String> = LEGACY_PLUGIN_FORM_CEILINGS
-        .iter()
-        .filter(|(form, ceiling)| counts[form] > *ceiling)
-        .map(|(form, ceiling)| format!("{form}: {} > ceiling {ceiling}", counts[form]))
-        .collect();
+    let plugins = legacy_plugin_form_counts();
+    let examples = legacy_example_form_counts();
+    let exceeded: Vec<String> = [
+        ("plugins", LEGACY_PLUGIN_FORM_CEILINGS, &plugins),
+        ("examples", LEGACY_EXAMPLE_FORM_CEILINGS, &examples),
+    ]
+    .into_iter()
+    .flat_map(|(group, ceilings, counts)| {
+        ceilings
+            .iter()
+            .filter(|(form, ceiling)| counts[form] > *ceiling)
+            .map(move |(form, ceiling)| {
+                format!("{group}: {form}: {} > ceiling {ceiling}", counts[form])
+            })
+    })
+    .collect();
+    let counts = format!("plugins {plugins:?}, examples {examples:?}");
     assert!(
         exceeded.is_empty(),
         "legacy plugin authoring forms grew; use generated providers \
          (`provide::<dyn I>()`), generated command handlers \
          (`commands::<dyn declaration::Commands>()`) and async generated \
-         clients instead (counts: {counts:?}):\n{}",
+         clients instead (counts: {counts}):\n{}",
         exceeded.join("\n")
     );
 }

@@ -226,9 +226,10 @@ pub use typed_dispatch::{
     TypedServiceHandle, TypedServiceKey, TypedServiceRegistry,
 };
 pub use typed_dispatch_client::{
-    StreamingTypedServiceEndpoint, TransportFailure, TypedDispatchClient, TypedDispatchClientError,
-    TypedDispatchClientResult, TypedServiceClientError, TypedServiceClientResult,
-    TypedServiceEndpoint, invoke_typed_service, invoke_typed_streaming_service,
+    ScopedServiceEndpoint, StreamingTypedServiceEndpoint, TransportFailure, TypedDispatchClient,
+    TypedDispatchClientError, TypedDispatchClientResult, TypedServiceClientError,
+    TypedServiceClientResult, TypedServiceEndpoint, decode_scoped_response, encode_scoped_request,
+    invoke_scoped_service, invoke_typed_service, invoke_typed_streaming_service,
 };
 pub use version::{ApiVersion, VersionRange};
 pub use wire_event_sink::{NoopWireEventSink, WireEventSink, WireEventSinkError, WirePullSource};

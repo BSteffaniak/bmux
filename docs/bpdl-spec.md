@@ -45,7 +45,7 @@ top_item   := annotation* ( interface | world | plugin_command
                           | cli_shared | keybinding )
 
 annotation := "@" ident ( "(" ( ident | integer ) ")" )?
-              // interface: @capability(NAME) @access(CLASS) @interface-version(N) @major(N)
+              // interface: @capability(NAME) @provider-scoped @access(CLASS) @interface-version(N) @major(N)
               // items:     @reentrant (query) @access(CLASS) (query, command)
               //            @state (events) @default (case)
               // anywhere:  @since(N) @unstable(feature) @deprecated(N)
@@ -242,6 +242,42 @@ This generates the Rust module `cluster_query` and wire identifier
 `cluster-query/v1`. Versions must be positive `u32` integers. An interface may
 have at most one `@capability` and one `@interface-version` annotation; their
 order is not significant.
+
+### Provider-scoped interfaces
+
+A service interface normally names the one capability guarding it. A
+contract that many plugins serve, each under a capability of its own, is
+`@provider-scoped` instead and declares no `@capability`: every world that
+provides it names its provider's capability, and callers name the capability
+of the provider they call. The host routes by capability, kind and interface,
+so the providers never collide.
+
+```bpdl
+plugin bmux.attach_input version 1;
+
+@provider-scoped
+@access(input)
+interface attach-input {
+    record input-event { event-kind: string, phase: string }
+    record input-result { consumed: bool }
+    command handle-input(event: input-event) -> input-result;
+}
+```
+
+```bpdl
+plugin example.presentation version 1;
+import attach_input = bmux.attach_input;
+world presentation {
+    provide attach_input.attach-input capability example.presentation.input;
+}
+```
+
+A world cannot `require` a provider-scoped interface (it requires the
+capability of the provider it calls), and provider-scoped operations are
+unary for now. The generated bindings bind the capability where it is known:
+`service_descriptor(capability)`, `ProvidesScoped<P>` (declared with
+`provide_scoped::<dyn I>()`) and `Client::remote(transport, capability)`.
+`@provider-scoped` is routing metadata and never enters contract identity.
 
 ## Types
 
@@ -535,11 +571,14 @@ it requires (`require`, WIT `import`):
 
 - `provide iface;` serves a local or imported (`alias.iface`) service
   interface. `@N` selects one member of a versioned family. The
-  capability comes from the interface's `@capability`; event interfaces,
-  which declare none, must name it: `provide iface capability <id>;`.
+  capability comes from the interface's `@capability`; event interfaces
+  and `@provider-scoped` interfaces, which declare none, must name it:
+  `provide iface capability <id>;`.
 - `provide opaque name[@N]: <kind> capability <id>;` routes a service whose
   operations are not modeled in BPDL yet. It carries no contract identity
-  and no WIT lowering; every opaque entry is a modeling debt.
+  and no WIT lowering; every opaque entry is a modeling debt. The Rust
+  author API (`impl Plugin`) serves only generated providers, so an author
+  plugin cannot serve an opaque entry: model the interface instead.
 - `provide capability <id>;` grants a capability that has no service.
 - `require [optional] iface;` and `require [optional] capability <id>;`
   name what the plugin calls; an interface requirement contributes the
@@ -879,6 +918,10 @@ Only the single-schema form is supported; imports require `schema!`.
 - `@reentrant` may only annotate a non-streaming `query`.
 - `@access` may only annotate an interface, a `query` or a `command`; an
   interface carrying it must declare at least one query or command.
+- A service interface declares `@capability(NAME)` unless it is
+  `@provider-scoped`; a `@provider-scoped` interface declares no
+  `@capability`, at least one query or command, and no streaming operation.
+  A world providing it names the capability; no world may `require` it.
 - `map<K, _>` keys must be one of `string`, `uuid`, or an integer
   primitive (`u8`…`u64`, `i8`…`i64`).
 - `record`/`variant` types must be acyclic in their required fields.

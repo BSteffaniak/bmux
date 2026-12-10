@@ -148,6 +148,49 @@ impl Annotation {
 }
 
 /// Split stability annotations from the rest, rejecting duplicates.
+/// The version of `@interface-version(N)`: a positive `u32`.
+fn interface_version_arg(annotation: &Annotation) -> Result<u32, Error> {
+    let version = match &annotation.arg {
+        Some(AnnotationArg::Int(value)) => u32::try_from(*value)
+            .map_err(|_| parse_error(annotation.span, "interface version must fit in u32"))?,
+        _ => {
+            return Err(parse_error(
+                annotation.span,
+                "expected interface version integer in `@interface-version(N)`",
+            ));
+        }
+    };
+    if version == 0 {
+        return Err(parse_error(
+            annotation.span,
+            "interface version must be greater than zero",
+        ));
+    }
+    Ok(version)
+}
+
+/// Remove `@provider-scoped` from an interface's annotations; whether it was
+/// present.
+fn take_provider_scoped(annotations: &mut Vec<Annotation>) -> Result<bool, Error> {
+    let mut found = false;
+    for annotation in annotations.iter().filter(|a| a.name == "provider-scoped") {
+        if annotation.arg.is_some() {
+            return Err(parse_error(
+                annotation.span,
+                "`@provider-scoped` takes no argument",
+            ));
+        }
+        if std::mem::replace(&mut found, true) {
+            return Err(parse_error(
+                annotation.span,
+                "duplicate `@provider-scoped` annotation",
+            ));
+        }
+    }
+    annotations.retain(|annotation| annotation.name != "provider-scoped");
+    Ok(found)
+}
+
 fn take_stability(annotations: &mut Vec<Annotation>) -> Result<Stability, Error> {
     let mut stability = Stability::default();
     let mut rest = Vec::new();
@@ -348,6 +391,7 @@ impl Parser<'_> {
     ) -> Result<Interface, Error> {
         let stability = take_stability(&mut annotations)?;
         let mut capability = None;
+        let provider_scoped = take_provider_scoped(&mut annotations)?;
         let mut interface_version = None;
         let mut major = None;
         let access = Annotation::single_access(&annotations)?;
@@ -371,24 +415,10 @@ impl Parser<'_> {
                     }
                 }
                 "interface-version" => {
-                    let version = match &annotation.arg {
-                        Some(AnnotationArg::Int(value)) => u32::try_from(*value).map_err(|_| {
-                            parse_error(annotation.span, "interface version must fit in u32")
-                        })?,
-                        _ => {
-                            return Err(parse_error(
-                                annotation.span,
-                                "expected interface version integer in `@interface-version(N)`",
-                            ));
-                        }
-                    };
-                    if version == 0 {
-                        return Err(parse_error(
-                            annotation.span,
-                            "interface version must be greater than zero",
-                        ));
-                    }
-                    if interface_version.replace(version).is_some() {
+                    if interface_version
+                        .replace(interface_version_arg(annotation)?)
+                        .is_some()
+                    {
                         return Err(parse_error(
                             annotation.span,
                             "duplicate `@interface-version` annotation",
@@ -414,7 +444,7 @@ impl Parser<'_> {
                     return Err(parse_error(
                         annotation.span,
                         format!(
-                            "unknown interface annotation `@{other}`; expected `@capability(NAME)`, `@access(CLASS)`, `@interface-version(N)`, `@major(N)`, `@since(N)`, `@unstable(feature)`, or `@deprecated(N)`"
+                            "unknown interface annotation `@{other}`; expected `@capability(NAME)`, `@provider-scoped`, `@access(CLASS)`, `@interface-version(N)`, `@major(N)`, `@since(N)`, `@unstable(feature)`, or `@deprecated(N)`"
                         ),
                     ));
                 }
@@ -442,6 +472,7 @@ impl Parser<'_> {
             interface_version,
             major,
             capability,
+            provider_scoped,
             access,
             items,
             span,

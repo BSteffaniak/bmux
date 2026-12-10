@@ -2,22 +2,20 @@
 // takes its input: a counter the user clicks.
 plugin example.presentation version 1;
 
-capability PRESENTATION_INPUT = example.presentation.input;
+import attach_input = bmux.attach_input;
 
-/// Input on the panel. Attach clients invoke it with the `AttachInputEvent`
-/// (a click on a region, the space they allocate the panel) and read back an
-/// `AttachInputResult`; the plugin serves it raw (`native_services`), so the
-/// signature below only names the operation.
-@capability(PRESENTATION_INPUT)
-interface presentation-input {
-    command handle-input(event: bytes) -> bytes;
-}
+/// Guards this plugin's provider of the attach input contract; the published
+/// presentation names it in its input endpoint.
+capability PRESENTATION_INPUT = example.presentation.input;
 
 /// Print the presentation this plugin publishes.
 command presentation() title "Print the published presentation";
 
 world presentation {
-    provide presentation-input;
+    // Input on the panel (a click, the space an attach client allocates it)
+    // arrives through the shared attach input contract, served under this
+    // plugin's own capability.
+    provide attach_input.attach-input capability example.presentation.input;
     // The presentation is retained state forwarded to every attach client, which
     // draws it. The kind is always `<plugin id>/presentation`.
     publish "example.presentation/presentation" state forward;

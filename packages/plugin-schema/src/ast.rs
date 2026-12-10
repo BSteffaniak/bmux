@@ -104,6 +104,12 @@ pub struct Interface {
     /// Capability constant required to invoke this service interface.
     /// Present only for query-only or command-only interfaces.
     pub capability: Option<String>,
+    /// `@provider-scoped`: a service interface without `@capability`. Each
+    /// world that provides it names the capability guarding its provider
+    /// (`provide iface capability <id>;`), so many plugins serve one
+    /// contract, each under its own capability; callers name the provider's
+    /// capability when they call. Routing metadata only; never wire identity.
+    pub provider_scoped: bool,
     /// `@access(class)`: the route access class of every operation that does
     /// not override it. Authorization metadata only; never wire identity.
     pub access: Option<Access>,

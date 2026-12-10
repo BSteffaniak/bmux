@@ -45,6 +45,26 @@ For every service interface that has a capability, the interface module
 | `impl RequiredInterface for Client<T>`              | Type-level marker for consumed interfaces.                                                                                                                                                                               |
 | `impl ContractEvent for Changed`                    | An `events` payload bound to its channel (`STATE_KIND`/`EVENT_KIND`) and delivery, so `cx.emit(Changed { .. })` is typed.                                                                                                |
 
+A `@provider-scoped` service interface (one contract that many plugins
+serve, each under the capability its own world names, such as the attach
+input contract in `packages/attach-input-protocol`) generates the same
+provider trait, `dispatch` and `Portable<P>`, with the capability bound where
+it is known instead of fixed:
+
+- `service_descriptor(capability)` instead of `SERVICE_DESCRIPTOR`; the
+  providing plugin's `SERVICE_CONTRACTS` holds the descriptor built with the
+  capability its world names.
+- `impl ProvidesScoped<P> for dyn I` instead of `Provides<P>`; the plugin
+  declares it with `provide_scoped::<dyn I>()`, and `register`/`Portable`
+  take the descriptor the world generated.
+- `Client::remote(transport, capability)` and the transport function
+  `client::<op>(transport, &capability, ..)` (through
+  `bmux_plugin_sdk::invoke_scoped_service`) call the provider guarded by
+  `capability`. A caller that hands the call to a generic invoker encodes
+  the checked request with `encode_scoped_request::<client::<Op>Endpoint>`.
+  There is no `RequiredInterface`: a plugin requires the capability of the
+  provider it calls.
+
 An events interface (`counter_events`, which has an `events` item and no
 operations) generates, in its `v<N>` module, a subscription client:
 
@@ -111,20 +131,20 @@ bmux_plugin_sdk::plugin!(Counter);
 `Declarations<P>` stores type-erased entries built from the generated
 markers; nothing in it is product specific:
 
-| Method                                    | Entry                                                                                                                                                                         |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provide::<dyn I>()`                      | `I::DESCRIPTOR` plus the generated `dispatch`, `dispatch_streaming`, `register` and `portable` functions. Does not compile unless `P: I`.                                     |
-| `require::<C>()`                          | The client's descriptor; `Activation::service::<C>()` refuses undeclared requirements.                                                                                        |
-| `command(decl, handler)`                  | A BPDL command with typed arguments; `handler` is a free `async fn(&Call, Args) -> Result<()>`, with no provider receiver.                                                    |
-| `commands::<dyn declaration::Commands>()` | Every manifest command through the generated handler trait (see below): one `async fn(&self, ..)` per command, on this instance.                                              |
-| `native_command(name, handler)`           | A BPDL `cli-command` (raw argv), handled with the raw `NativeCommandContext` (`native-plugin` uses it).                                                                       |
-| `extend::<E>(data)`                       | A contribution to extension point `E` with `P` implementing its `Behavior`.                                                                                                   |
-| `emits::<E>()`                            | A contract event `P` publishes: its channel is registered for the activation before `activate` runs.                                                                          |
-| `subscribe::<C>()`                        | An events interface `P` follows; `Activation::events::<C>()` refuses undeclared subscriptions.                                                                                |
-| `on_event(handler)`                       | Host events delivered to the plugin.                                                                                                                                          |
-| `native_services(handler)`                | One async handler over the raw service context for every manifest service not `provide`d with generated bindings (opaque or hand-routed interfaces). It owns checked framing. |
-| `typed_services(register)`                | Context-aware registration of typed handles that are not generated providers; may refuse.                                                                                     |
-| `registrations(register)`                 | Activation-time contributions (state, readiness, frontend extensions).                                                                                                        |
+| Method                                    | Entry                                                                                                                                                          |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provide::<dyn I>()`                      | `I::DESCRIPTOR` plus the generated `dispatch`, `dispatch_streaming`, `register` and `portable` functions. Does not compile unless `P: I`.                      |
+| `provide_scoped::<dyn I>()`               | A `@provider-scoped` interface: the descriptor the world generated with the capability it names, plus the generated functions. Does not compile unless `P: I`. |
+| `require::<C>()`                          | The client's descriptor; `Activation::service::<C>()` refuses undeclared requirements.                                                                         |
+| `command(decl, handler)`                  | A BPDL command with typed arguments; `handler` is a free `async fn(&Call, Args) -> Result<()>`, with no provider receiver.                                     |
+| `commands::<dyn declaration::Commands>()` | Every manifest command through the generated handler trait (see below): one `async fn(&self, ..)` per command, on this instance.                               |
+| `native_command(name, handler)`           | A BPDL `cli-command` (raw argv), handled with the raw `NativeCommandContext` (`native-plugin` uses it).                                                        |
+| `extend::<E>(data)`                       | A contribution to extension point `E` with `P` implementing its `Behavior`.                                                                                    |
+| `emits::<E>()`                            | A contract event `P` publishes: its channel is registered for the activation before `activate` runs.                                                           |
+| `subscribe::<C>()`                        | An events interface `P` follows; `Activation::events::<C>()` refuses undeclared subscriptions.                                                                 |
+| `on_event(handler)`                       | Host events delivered to the plugin.                                                                                                                           |
+| `typed_services(register)`                | Context-aware registration of typed handles that are not generated providers; may refuse.                                                                      |
+| `registrations(register)`                 | Activation-time contributions (state, readiness, frontend extensions).                                                                                         |
 
 `DeclaredInstance::new` validates the declarations against the generated
 manifest before any instance runs: every interface the world provides with
@@ -207,7 +227,7 @@ their call-chain parent: a same-instance re-entry is admitted only for a
 provider query its BPDL marks `@reentrant`, and any other recursion is
 refused, exactly as for the blocking bodies they replace. Host calls made
 from detached work (spawned tasks) do not carry it. The legacy async forms
-(`native_services`, `native_command`, `on_event`) keep running without an
+(`native_command`, `on_event`) keep running without an
 entry, and so do generated command handlers (see above). A command handler
 whose synchronous work needs the entry (a nested plugin command through
 `plugin_command_run`) runs it with `cx.blocking_entered(name, work)`, on the

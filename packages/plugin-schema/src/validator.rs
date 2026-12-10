@@ -313,7 +313,31 @@ fn validate_interface_shape(
         )));
     }
 
-    if has_queries || has_commands {
+    if iface.provider_scoped {
+        if !(has_queries || has_commands) {
+            return Err(invalid(format!(
+                "interface `{}` is `@provider-scoped` but has no query or command operations",
+                iface.name
+            )));
+        }
+        if iface.capability.is_some() {
+            return Err(invalid(format!(
+                "interface `{}` is `@provider-scoped`; its providers name the capability, so it declares no `@capability`",
+                iface.name
+            )));
+        }
+        // Callers name the provider's capability at the call; the generated
+        // streaming client has no such form yet.
+        if let Some(op) = iface.items.iter().find_map(|item| match item {
+            InterfaceItem::Query(op) | InterfaceItem::Command(op) if op.emits.is_some() => Some(op),
+            _ => None,
+        }) {
+            return Err(invalid(format!(
+                "`@provider-scoped` interface `{}` cannot declare streaming operation `{}` yet",
+                iface.name, op.name
+            )));
+        }
+    } else if has_queries || has_commands {
         let Some(capability) = iface.capability.as_deref() else {
             return Err(invalid(format!(
                 "service interface `{}` must declare `@capability(NAME)`",
@@ -907,6 +931,12 @@ fn validate_worlds(schema: &Schema, imports: &BTreeMap<String, Schema>) -> Resul
                                     world.name, iface.name
                                 )));
                             }
+                            (None, None) if iface.provider_scoped => {
+                                return Err(invalid(format!(
+                                    "world `{}` must name the `capability <id>` guarding its provider of `@provider-scoped` interface `{}`",
+                                    world.name, iface.name
+                                )));
+                            }
                             (None, None) => {
                                 return Err(invalid(format!(
                                     "world `{}` must name the `capability <id>` guarding event interface `{}`",
@@ -931,12 +961,19 @@ fn validate_worlds(schema: &Schema, imports: &BTreeMap<String, Schema>) -> Resul
                 WorldItem::Require { interface, .. } => {
                     if let ResolvedInterface::Found(iface) =
                         resolve_interface_ref(schema, imports, interface)?
-                        && !interface_is_service(iface)
                     {
-                        return Err(invalid(format!(
-                            "world `{}` cannot require types-only interface `{}`",
-                            world.name, iface.name
-                        )));
+                        if !interface_is_service(iface) {
+                            return Err(invalid(format!(
+                                "world `{}` cannot require types-only interface `{}`",
+                                world.name, iface.name
+                            )));
+                        }
+                        if iface.provider_scoped {
+                            return Err(invalid(format!(
+                                "world `{}` cannot require `@provider-scoped` interface `{}`: it has a provider per capability; require the capability of the provider it calls",
+                                world.name, iface.name
+                            )));
+                        }
                     }
                 }
                 WorldItem::ProvideOpaque { .. }
@@ -1494,6 +1531,59 @@ mod tests {
             )
         };
         assert_eq!(identity(plain), identity(&marked));
+    }
+
+    #[test]
+    fn provider_scoped_interfaces_take_their_capability_from_each_provider() {
+        let contract = "plugin p version 1;\n\
+                        @provider-scoped interface input { command handle(n: u32) -> u32; }";
+        let schema = compile(contract).expect("a provider-scoped service interface");
+        assert!(schema.interfaces[0].provider_scoped);
+        assert!(schema.interfaces[0].capability.is_none());
+        let imports = std::collections::BTreeMap::from([("shared".to_string(), schema)]);
+        let world =
+            |entry: &str| format!("plugin q version 1; import shared = p; world w {{ {entry} }}");
+        crate::compile_with_imports(&world("provide shared.input capability q.input;"), &imports)
+            .expect("a provider names its capability");
+        let err =
+            crate::compile_with_imports(&world("provide shared.input;"), &imports).unwrap_err();
+        assert!(
+            matches!(&err, Error::Validate { message } if message.contains("guarding its provider of `@provider-scoped`")),
+            "got: {err:?}"
+        );
+        let err =
+            crate::compile_with_imports(&world("require shared.input;"), &imports).unwrap_err();
+        assert!(
+            matches!(&err, Error::Validate { message } if message.contains("cannot require `@provider-scoped`")),
+            "got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn provider_scoped_interfaces_are_unary_services_without_a_capability() {
+        for (src, expected) in [
+            (
+                "plugin p version 1; capability C = p.c;\n\
+                 @provider-scoped @capability(C) interface i { command c() -> unit; }",
+                "declares no `@capability`",
+            ),
+            (
+                "plugin p version 1;\n\
+                 @provider-scoped interface i { record r { n: u32 } }",
+                "has no query or command operations",
+            ),
+            (
+                "plugin p version 1;\n\
+                 @provider-scoped interface i { record e { n: u32 } command run() -> unit emits e; }",
+                "cannot declare streaming operation `run`",
+            ),
+        ] {
+            let err = compile(src).unwrap_err();
+            assert!(
+                matches!(&err, Error::Validate { message } if message.contains(expected)),
+                "{src}: got {err:?}"
+            );
+        }
     }
 
     #[test]

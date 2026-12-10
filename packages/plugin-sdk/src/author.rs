@@ -30,14 +30,15 @@ mod commands_tests;
 mod plugin;
 pub use plugin::{
     Activation, CommandHandler, Deactivation, Declarations, DeclaredInstance, EventHandler,
-    NativeCommandHandler, NativeServiceHandler, Plugin, PluginCrate, RegistrationsFn,
-    ServiceClient, TypedServicesFn, definition, packaged,
+    NativeCommandHandler, Plugin, PluginCrate, RegistrationsFn, ServiceClient, TypedServicesFn,
+    definition, packaged,
 };
 
 use crate::definition::{PluginCallContext, PluginHostServices};
 use crate::{
-    NativeServiceContext, NativeStreamingServiceContext, PluginCommandError, PluginEventKind,
-    PortableServiceProvider, ServiceCancellation, ServiceInterfaceDescriptor, TypedServiceRegistry,
+    CapabilityId, InterfaceId, NativeServiceContext, NativeStreamingServiceContext,
+    PluginCommandError, PluginEventKind, PortableServiceProvider, ServiceCancellation,
+    ServiceInterfaceDescriptor, TypedServiceRegistry,
 };
 
 /// Result of an author handler.
@@ -506,6 +507,57 @@ pub trait Provides<P>: ProvidedInterface {
     fn register(
         provider: Arc<P>,
         base: Call,
+        registry: &mut TypedServiceRegistry,
+    ) -> crate::Result<()>;
+
+    /// Serve one host invocation of this interface through `provider`.
+    fn dispatch(
+        provider: &P,
+        call: Call,
+        context: NativeServiceContext,
+    ) -> BoxFuture<'_, Result<crate::ServiceResponse>>;
+
+    /// Serve one streaming host invocation (`PluginInstance::invoke_streaming`).
+    fn dispatch_streaming(
+        provider: &P,
+        call: Call,
+        context: NativeStreamingServiceContext,
+    ) -> BoxFuture<'_, Result<crate::ServiceResponse>>;
+}
+
+/// A `@provider-scoped` BPDL service interface a plugin can provide.
+///
+/// One contract many plugins serve, each under the capability its world
+/// names (`provide alias.iface capability <id>;`). Implemented by the
+/// generated `dyn <Interface>` marker type.
+pub trait ProvidedScopedInterface {
+    /// The interface's id; the plugin's world supplies its descriptor.
+    const INTERFACE_ID: InterfaceId;
+
+    /// The interface's descriptor for the provider guarded by `capability`.
+    fn descriptor(capability: CapabilityId) -> ServiceInterfaceDescriptor;
+}
+
+/// `P` implements the `@provider-scoped` interface `Self`. Declared with
+/// `Declarations::provide_scoped::<dyn I>()`; the capability comes from the
+/// plugin's BPDL world.
+pub trait ProvidesScoped<P>: ProvidedScopedInterface {
+    /// Byte-level checked adapter serving `descriptor`.
+    fn portable(
+        provider: Arc<P>,
+        base: Call,
+        descriptor: ServiceInterfaceDescriptor,
+    ) -> Arc<dyn PortableServiceProvider>;
+
+    /// Register `provider` under `descriptor` for the bundled direct
+    /// typed-call fast path, together with its portable adapter.
+    ///
+    /// # Errors
+    /// Returns an error when the registry rejects the descriptor.
+    fn register(
+        provider: Arc<P>,
+        base: Call,
+        descriptor: ServiceInterfaceDescriptor,
         registry: &mut TypedServiceRegistry,
     ) -> crate::Result<()>;
 

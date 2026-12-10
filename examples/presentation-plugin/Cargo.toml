@@ -15,14 +15,29 @@ version     = { workspace = true }
 crate-type = ["rlib"]
 
 [dependencies]
-bmux_codec                = { workspace = true }
-bmux_ipc                  = { workspace = true }
-bmux_plugin               = { workspace = true }
-bmux_plugin_schema_macros = { workspace = true }
-bmux_plugin_sdk           = { workspace = true }
-bmux_plugin_ui            = { workspace = true }
-serde                     = { workspace = true, features = ["derive"] }
-serde_json                = { workspace = true, features = ["std"] }
+bmux_attach_input_protocol = { workspace = true }
+bmux_codec                 = { workspace = true }
+bmux_ipc                   = { workspace = true }
+bmux_plugin                = { workspace = true }
+bmux_plugin_schema_macros  = { workspace = true }
+bmux_plugin_sdk            = { workspace = true }
+bmux_plugin_ui             = { workspace = true }
+serde                      = { workspace = true, features = ["derive"] }
+serde_json                 = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+bmux_plugin_test = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "macros",
+    "rt-multi-thread",
+    "time",
+] }
+
+[target.'cfg(not(windows))'.dev-dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+switchy_async = { workspace = true, features = ["tokio"] }
 
 [package.metadata.cargo-machete]
 # Referenced by BPDL-generated code, not handwritten source.
@@ -34,6 +49,7 @@ ignored = ["bmux_codec", "bmux_ipc", "serde"]
 dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
+    "bmux_attach_input_protocol/fail-on-warnings",
     "bmux_plugin/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",

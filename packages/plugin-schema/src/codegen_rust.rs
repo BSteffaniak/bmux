@@ -657,8 +657,10 @@ fn emit_schema_service_declarations(schema: &Schema, imports: &ImportMap, out: &
 }
 
 fn emit_interface_service_descriptor(iface: &Interface, out: &mut String) {
-    let Some(capability) = iface.capability.as_deref() else {
-        return;
+    let capability = match (iface.capability.as_deref(), iface.provider_scoped) {
+        (Some(capability), _) => Some(capability),
+        (None, true) => None,
+        (None, false) => return,
     };
     let Some(kind) = interface_service_kind(iface) else {
         return;
@@ -715,6 +717,14 @@ fn emit_interface_service_descriptor(iface: &Interface, out: &mut String) {
         out,
         "    pub const OPERATION_ACCESS: &[(&str, ::bmux_plugin_sdk::RouteAccess)] = &[{operation_access}];\n"
     );
+    let Some(capability) = capability else {
+        // `@provider-scoped`: each providing world names the capability.
+        let _ = writeln!(
+            out,
+            "    /// BPDL-generated service descriptor of this `@provider-scoped` interface\n    /// for the provider guarded by `capability` (its world names it).\n    #[must_use]\n    pub const fn service_descriptor(capability: ::bmux_plugin_sdk::CapabilityId) -> ::bmux_plugin_sdk::ServiceInterfaceDescriptor {{\n        ::bmux_plugin_sdk::ServiceInterfaceDescriptor {{\n            capability,\n            kind: ::bmux_plugin_sdk::ServiceKind::{kind},\n            interface_id: INTERFACE_ID,\n            contract: SERVICE_CONTRACT,\n            reentrant_operations: REENTRANT_OPERATIONS,\n            access: ACCESS,\n            operation_access: OPERATION_ACCESS,\n        }}\n    }}\n"
+        );
+        return;
+    };
     let _ = writeln!(
         out,
         "    /// BPDL-generated service descriptor for this interface.\n    pub const SERVICE_DESCRIPTOR: ::bmux_plugin_sdk::ServiceInterfaceDescriptor = ::bmux_plugin_sdk::ServiceInterfaceDescriptor {{\n        capability: super::capabilities::{capability},\n        kind: ::bmux_plugin_sdk::ServiceKind::{kind},\n        interface_id: INTERFACE_ID,\n        contract: SERVICE_CONTRACT,\n        reentrant_operations: REENTRANT_OPERATIONS,\n        access: ACCESS,\n        operation_access: OPERATION_ACCESS,\n    }};\n"
@@ -1016,8 +1026,11 @@ fn emit_transport_client(
     own_types: &OwnTypeMap,
     out: &mut String,
 ) {
-    let Some(capability) = iface.capability.as_deref() else {
-        return;
+    // `None`: a `@provider-scoped` interface, called at the provider's capability.
+    let capability = match (iface.capability.as_deref(), iface.provider_scoped) {
+        (Some(capability), _) => Some(capability),
+        (None, true) => None,
+        (None, false) => return,
     };
     let operations = iface
         .items
@@ -1041,8 +1054,12 @@ fn emit_transport_client(
     out.push_str("    pub mod client {\n");
     for (op, kind) in operations {
         emit_transport_endpoint(iface, op, kind, capability, imports, own_types, out);
-        emit_transport_client_function(op, imports, own_types, out);
-        emit_dispatch_client_function(iface, op, out);
+        if capability.is_some() {
+            emit_transport_client_function(op, imports, own_types, out);
+            emit_dispatch_client_function(iface, op, out);
+        } else {
+            emit_scoped_client_function(op, imports, own_types, out);
+        }
     }
     out.push_str("    }\n\n");
 }
@@ -1100,7 +1117,7 @@ fn emit_transport_endpoint(
     _iface: &Interface,
     op: &Operation,
     kind: &str,
-    capability: &str,
+    capability: Option<&str>,
     imports: &ImportMap,
     own_types: &OwnTypeMap,
     out: &mut String,
@@ -1152,6 +1169,15 @@ fn emit_transport_endpoint(
 
     let _ = writeln!(out, "        /// Typed endpoint marker for `{}`.", op.name);
     let _ = writeln!(out, "        pub struct {endpoint_name};");
+    let Some(capability) = capability else {
+        // Streaming operations are rejected on `@provider-scoped` interfaces.
+        let _ = writeln!(
+            out,
+            "        impl ::bmux_plugin_sdk::ScopedServiceEndpoint for {endpoint_name} {{\n            type Request = {request_ty};\n            type Response = {returns};\n            const KIND: ::bmux_ipc::InvokeServiceKind = ::bmux_ipc::InvokeServiceKind::{kind};\n            const INTERFACE_ID: ::bmux_plugin_sdk::InterfaceId = super::INTERFACE_ID;\n            const SERVICE_CONTRACT: &'static [u8] = super::SERVICE_CONTRACT;\n            const OPERATION: ::bmux_plugin_sdk::OperationId = super::{};\n        }}\n",
+            operation_const_name(&op.name)
+        );
+        return;
+    };
     let _ = writeln!(
         out,
         "        impl ::bmux_plugin_sdk::TypedServiceEndpoint for {endpoint_name} {{"
@@ -1266,6 +1292,52 @@ fn emit_transport_client_function(
         "            ::bmux_plugin_sdk::{invoke_fn}::<C, {endpoint_name}>(client, &request{stream_args}).await"
     );
     out.push_str("        }\n\n");
+}
+
+/// The client function of a `@provider-scoped` operation: the caller names
+/// the capability guarding the provider it calls.
+fn emit_scoped_client_function(
+    op: &Operation,
+    imports: &ImportMap,
+    own_types: &OwnTypeMap,
+    out: &mut String,
+) {
+    let name = snake_case(&op.name);
+    let endpoint_name = format!("{}Endpoint", pascal_case(&op.name));
+    let params = op.params.iter().fold(String::new(), |mut params, f| {
+        let _ = write!(
+            params,
+            ", {}: {}",
+            snake_case(&f.name),
+            client_rust_type(&f.ty, imports, own_types)
+        );
+        params
+    });
+    let returns = client_rust_type(&op.returns, imports, own_types);
+    let request_expr = if op.params.is_empty() {
+        "()".to_string()
+    } else {
+        let fields = op
+            .params
+            .iter()
+            .map(|f| snake_case(&f.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{}Request {{ {fields} }}", pascal_case(&op.name))
+    };
+    let _ = writeln!(
+        out,
+        "        /// Invoke `{}` on the provider guarded by `capability`.",
+        op.name
+    );
+    out.push_str("        ///\n        /// # Errors\n        ///\n        /// Returns encoding, transport, compatibility, or response-decoding failures.\n");
+    if op.params.len() >= 6 {
+        out.push_str("        #[allow(clippy::too_many_arguments)]\n");
+    }
+    let _ = writeln!(
+        out,
+        "        pub async fn {name}<C: ::bmux_plugin_sdk::TypedDispatchClient>(client: &mut C, capability: &::bmux_plugin_sdk::CapabilityId{params}) -> ::bmux_plugin_sdk::TypedServiceClientResult<{returns}> {{\n            let request = {request_expr};\n            ::bmux_plugin_sdk::invoke_scoped_service::<C, {endpoint_name}>(client, capability, &request).await\n        }}\n"
+    );
 }
 
 fn transport_request_type(op: &Operation) -> String {
@@ -2417,5 +2489,52 @@ mod tests {
         );
         assert!(!rust.contains("pub mod v1"), "{rust}");
         assert!(!rust.contains("pub mod commands"), "{rust}");
+    }
+
+    #[test]
+    fn provider_scoped_interfaces_bind_the_capability_at_each_provider_and_call() {
+        let rust = emit(
+            &compile(
+                "plugin p version 1;\n@provider-scoped interface input { command handle(n: u32) -> u32; }",
+            )
+            .expect("valid"),
+        );
+        // One descriptor per provider's capability, never a fixed one.
+        assert!(
+            rust.contains(
+                "pub const fn service_descriptor(capability: ::bmux_plugin_sdk::CapabilityId)"
+            ),
+            "{rust}"
+        );
+        assert!(!rust.contains("SERVICE_DESCRIPTOR"), "{rust}");
+        assert!(!rust.contains("super::super::capabilities"), "{rust}");
+        // Callers name the provider's capability.
+        assert!(
+            rust.contains("impl ::bmux_plugin_sdk::ScopedServiceEndpoint for HandleEndpoint"),
+            "{rust}"
+        );
+        assert!(
+            rust.contains("capability: &::bmux_plugin_sdk::CapabilityId, n: u32"),
+            "{rust}"
+        );
+        assert!(
+            rust.contains(
+                "pub const fn remote(transport: T, capability: ::bmux_plugin_sdk::CapabilityId)"
+            ),
+            "{rust}"
+        );
+        // Providers are generated async providers declared with `provide_scoped`.
+        assert!(
+            rust.contains("pub trait Input: Send + Sync + 'static"),
+            "{rust}"
+        );
+        assert!(
+            rust.contains(
+                "impl<P: Input> ::bmux_plugin_sdk::author::ProvidesScoped<P> for dyn Input"
+            ),
+            "{rust}"
+        );
+        assert!(!rust.contains("author::Provides<P>"), "{rust}");
+        assert!(!rust.contains("RequiredInterface"), "{rust}");
     }
 }

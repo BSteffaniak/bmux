@@ -1,0 +1,37 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Typed input contract for attach UI that plugins publish from outside the attach client"
+edition     = { workspace = true }
+keywords    = ["bmux", "protocol", "input", "attach"]
+license     = { workspace = true }
+name        = "bmux_attach_input_protocol"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_codec                = { workspace = true }
+bmux_ipc                  = { workspace = true }
+bmux_plugin               = { workspace = true }
+bmux_plugin_schema_macros = { workspace = true }
+bmux_plugin_sdk           = { workspace = true }
+bmux_presentation_scene   = { workspace = true }
+serde                     = { workspace = true, features = ["derive", "std"] }
+
+[package.metadata.cargo-machete]
+# Referenced by code generated from the BPDL schema through the
+# `bmux_plugin_schema_macros::schema!` proc macro, which cargo-machete cannot
+# see into: `bmux_codec` (byte fields), `bmux_ipc` (endpoint kinds) and `serde`.
+ignored = ["bmux_codec", "bmux_ipc", "serde"]
+
+[features]
+default = []
+fail-on-warnings = [
+    "bmux_codec/fail-on-warnings",
+    "bmux_ipc/fail-on-warnings",
+    "bmux_plugin/fail-on-warnings",
+    "bmux_plugin_schema_macros/fail-on-warnings",
+    "bmux_plugin_sdk/fail-on-warnings",
+    "bmux_presentation_scene/fail-on-warnings",
+]

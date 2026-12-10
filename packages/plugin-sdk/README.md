@@ -41,7 +41,8 @@ bmux_plugin_dylib`), and only then does `plugin!` export the entry. There is
 no generated wrapper crate.
 
 Surfaces whose bodies are not generated providers are declared too:
-`native_services`/`native_command` take async raw-context handlers.
+`native_command` takes an async raw-context handler for a BPDL
+`cli-command`.
 `typed_services` and `registrations` register typed handles and
 activation-time contributions. See `docs/plugin-author-api.md` for the full
 contract.
@@ -576,9 +577,14 @@ impl my_service::v1::MyService for MyPlugin {
 }
 ```
 
-A service whose wire is not a generated request (a raw attach input
-endpoint, for example) is served by `native_services`, whose handler matches
-the interface and operation itself and owns its framing.
+Every service is a generated provider; there is no raw-context service
+handler. One contract that many plugins serve, each under its own capability
+(the attach input contract of `bmux_attach_input_protocol`, for example), is
+a `@provider-scoped` BPDL interface: the world names the capability
+(`provide attach_input.attach-input capability my.plugin.input;`) and the
+plugin declares `d.provide_scoped::<dyn attach_input::v1::AttachInput>()`.
+Callers name the provider's capability (`Client::remote(transport,
+capability)`).
 
 ## The Prelude
 

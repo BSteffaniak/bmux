@@ -351,11 +351,22 @@ fn route_modules(
                 .items
                 .iter()
                 .any(|item| !matches!(item, bmux_plugin_schema::ir::Item::Type(_)));
-            if matches!(item, bmux_plugin_schema::ir::WorldItem::Provide { .. })
-                && iface.capability.is_some()
+            if let bmux_plugin_schema::ir::WorldItem::Provide { capability, .. } = item
                 && routable
             {
-                descriptors.push(tokens!("provides::#module::SERVICE_DESCRIPTOR", module));
+                if iface.capability.is_some() {
+                    descriptors.push(tokens!("provides::#module::SERVICE_DESCRIPTOR", module));
+                } else if iface.provider_scoped
+                    && let Some(capability) = capability
+                {
+                    // The capability this world names for its provider.
+                    let capability = literal(capability);
+                    descriptors.push(tokens!(
+                        "provides::#module::service_descriptor(::bmux_plugin_sdk::CapabilityId::from_static(#capability))",
+                        module,
+                        capability
+                    ));
+                }
             }
         }
     }

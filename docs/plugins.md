@@ -120,10 +120,16 @@ from a `PluginUi` and takes the input forwarded to it.
   registries under the plugin's own id, so the same ownership, revision and
   size validation applies. A restarted plugin may count its revisions from the
   start again.
-- Input on a published region invokes the region's endpoint with the
-  `AttachInputEvent` encoded as a service message; the service returns an
-  `AttachInputResult`. Pointer moves are not forwarded (enter and leave are).
-  The plugin answers by publishing a new presentation.
+- Input on a published region invokes `handle-input` at the region's
+  endpoint: the plugin's provider of the `@provider-scoped` attach input
+  contract (`bmux_attach_input_protocol`), which the plugin's world provides
+  under its own capability
+  (`provide attach_input.attach-input capability <id>;`) and the presentation
+  names in its endpoints (`bmux_attach_input_protocol::endpoint(capability)`).
+  The attach client encodes the request through the generated endpoint (a
+  checked frame); the provider returns the input result. Pointer moves are not
+  forwarded (enter and leave are), and endpoints of any other interface get
+  nothing. The plugin answers by publishing a new presentation.
 - Process (`runtime = "process"`) plugins publish by writing
   `ProcessInvocationResponse::Publish { protocol_version, kind, state, payload }`
   frames while answering any invocation (activation, an event, a service or

@@ -134,7 +134,8 @@ impl<'a> Author<'a> {
             interface: Some(&module),
         };
         let functions = functions(iface);
-        let routable = iface.capability.is_some() && !functions.is_empty();
+        let scoped = iface.provider_scoped;
+        let routable = (iface.capability.is_some() || scoped) && !functions.is_empty();
         let event = events(iface);
         // Handles, streams and futures already fail the build through the
         // interface's own bindings; author bindings add no second error.
@@ -183,11 +184,19 @@ impl<'a> Author<'a> {
             self.provider_trait(iface, &trait_name, &functions, scope, out);
             self.erased(&trait_name, &functions, scope, out);
             self.bound(&trait_name, &functions, scope, out);
-            self.client(&functions, scope, out);
+            if scoped {
+                self.scoped_client(&functions, scope, out);
+            } else {
+                self.client(&functions, scope, out);
+            }
             Self::dispatch(&trait_name, &functions, out);
             Self::dispatch_streaming(&trait_name, &functions, out);
-            Self::portable(&trait_name, &functions, out);
-            Self::markers(&trait_name, out);
+            Self::portable(&trait_name, &functions, scoped, out);
+            if scoped {
+                Self::scoped_markers(&trait_name, out);
+            } else {
+                Self::markers(&trait_name, out);
+            }
         }
         out.push_str("    }\n\n");
     }
@@ -349,6 +358,55 @@ impl<'a> Author<'a> {
         out.push_str("        }\n\n");
     }
 
+    /// Typed client of a `@provider-scoped` interface: one provider per
+    /// capability, so the client names the capability it calls.
+    fn scoped_client(&self, functions: &[&Function], scope: Scope<'_>, out: &mut String) {
+        out.push_str(
+            "        /// Typed client of one provider of this `@provider-scoped` interface.\n        /// `direct` calls a bundled provider with no serialization; `remote` calls the\n        /// provider guarded by a capability through any typed dispatch transport\n        /// (checked codec).\n",
+        );
+        let _ = writeln!(
+            out,
+            "        #[derive(Clone)]\n        pub struct Client<T = {SDK}::definition::PluginHostServices> {{ inner: ClientInner<T> }}\n"
+        );
+        let _ = writeln!(
+            out,
+            "        #[derive(Clone)]\n        enum ClientInner<T> {{ Direct(::std::sync::Arc<dyn Erased>), Remote(T, {SDK}::CapabilityId) }}\n"
+        );
+        out.push_str("        impl<T> Client<T> {\n");
+        let _ = writeln!(
+            out,
+            "            /// Call the provider guarded by `capability` through a typed dispatch transport.\n            #[must_use]\n            pub const fn remote(transport: T, capability: {SDK}::CapabilityId) -> Self {{ Self {{ inner: ClientInner::Remote(transport, capability) }} }}"
+        );
+        out.push_str("            /// Call a bundled provider directly.\n            #[must_use]\n            pub fn direct(provider: ::std::sync::Arc<dyn Erased>) -> Self { Self { inner: ClientInner::Direct(provider) } }\n");
+        let _ = writeln!(
+            out,
+            "            /// Call the provider registered in a typed service handle directly.\n            ///\n            /// # Errors\n            /// Returns if the handle holds a different provider type.\n            pub fn from_handle(handle: &{SDK}::TypedServiceHandle) -> {SDK}::Result<Self> {{ Ok(Self::direct(handle.provider_as_trait::<dyn Erased>()?)) }}"
+        );
+        out.push_str("        }\n\n");
+        let _ = writeln!(
+            out,
+            "        impl<T: {SDK}::TypedDispatchClient + Clone + Sync> Client<T> {{"
+        );
+        for function in functions {
+            let name = snake_case(&function.name);
+            docs(&function.docs, "            ", out);
+            out.push_str("            /// # Errors\n            /// Returns the provider's failure or a transport failure.\n");
+            out.push_str(&wide(function, 1, "            "));
+            let _ = writeln!(
+                out,
+                "            pub async fn {name}(&self{}) -> {SDK}::author::Result<{}> {{",
+                self.params(function, scope),
+                self.ty(&function.result, scope)
+            );
+            let args = Self::args(function, "");
+            let _ = writeln!(
+                out,
+                "                match &self.inner {{\n                    ClientInner::Direct(__direct) => __direct.{name}(&{SDK}::author::Call::detached(){args}).await,\n                    ClientInner::Remote(__transport, __capability) => {{\n                        let mut __transport = __transport.clone();\n                        super::client::{name}(&mut __transport, __capability{args}).await.map_err({SDK}::author::client_error)\n                    }}\n                }}\n            }}"
+            );
+        }
+        out.push_str("        }\n\n");
+    }
+
     fn dispatch(trait_name: &str, functions: &[&Function], out: &mut String) {
         out.push_str("        /// Serve one host invocation (`PluginInstance::invoke`) of this interface.\n        ///\n        /// Accepts checked and plain frames; provider failures become error responses.\n        ///\n        /// # Errors\n        /// Returns only when a checked frame does not match this contract.\n");
         let _ = writeln!(
@@ -420,19 +478,37 @@ impl<'a> Author<'a> {
         );
     }
 
-    fn portable(trait_name: &str, functions: &[&Function], out: &mut String) {
+    /// Checked byte adapter and registration. A `@provider-scoped` adapter
+    /// carries the descriptor (the capability its world names) it was built
+    /// with; every other one serves the interface's own descriptor.
+    fn portable(trait_name: &str, functions: &[&Function], scoped: bool, out: &mut String) {
         out.push_str("        /// Checked byte adapter over a provider, for dylib and cross-process callers.\n        /// Calls run with the provider-bound base call.\n");
+        let (field, param, init, descriptor) = if scoped {
+            (
+                format!(", descriptor: {SDK}::ServiceInterfaceDescriptor"),
+                format!(", descriptor: {SDK}::ServiceInterfaceDescriptor"),
+                ", descriptor",
+                "self.descriptor.clone()",
+            )
+        } else {
+            (
+                String::new(),
+                String::new(),
+                "",
+                "super::SERVICE_DESCRIPTOR",
+            )
+        };
         let _ = writeln!(
             out,
-            "        pub struct Portable<P> {{ provider: ::std::sync::Arc<P>, base: {SDK}::author::Call }}\n"
+            "        pub struct Portable<P> {{ provider: ::std::sync::Arc<P>, base: {SDK}::author::Call{field} }}\n"
         );
         let _ = writeln!(
             out,
-            "        impl<P> Portable<P> {{\n            #[must_use]\n            pub const fn new(provider: ::std::sync::Arc<P>, base: {SDK}::author::Call) -> Self {{ Self {{ provider, base }} }}\n        }}\n"
+            "        impl<P> Portable<P> {{\n            #[must_use]\n            pub const fn new(provider: ::std::sync::Arc<P>, base: {SDK}::author::Call{param}) -> Self {{ Self {{ provider, base{init} }} }}\n        }}\n"
         );
         let _ = writeln!(
             out,
-            "        impl<P: {trait_name}> {SDK}::PortableServiceProvider for Portable<P> {{\n            fn descriptor(&self) -> {SDK}::ServiceInterfaceDescriptor {{ super::SERVICE_DESCRIPTOR }}"
+            "        impl<P: {trait_name}> {SDK}::PortableServiceProvider for Portable<P> {{\n            fn descriptor(&self) -> {SDK}::ServiceInterfaceDescriptor {{ {descriptor} }}"
         );
         let streaming = functions
             .iter()
@@ -505,9 +581,29 @@ impl<'a> Author<'a> {
             out,
             "                        {fallback} {{ let _ = (&call, failed, stream); Err({SDK}::PluginError::ServiceProtocol {{ details: format!(\"unknown service operation: {{operation}}\") }}) }}\n{close}                }})\n            }}\n        }}\n"
         );
+        Self::register(trait_name, scoped, out);
+    }
+
+    /// `register`: the direct handle and the portable adapter, under the
+    /// interface's descriptor or, `@provider-scoped`, the one passed in.
+    fn register(trait_name: &str, scoped: bool, out: &mut String) {
+        if scoped {
+            let _ = writeln!(
+                out,
+                "        /// Register `provider` for direct bundled calls under `descriptor` (the\n        /// capability its world names), together with its portable adapter.\n        ///\n        /// # Errors\n        /// Returns if the registry rejects the descriptor.\n        ///\n        /// Calls arriving without host context run with `base`, the provider-bound call.\n        pub fn register<P: {trait_name}>(provider: ::std::sync::Arc<P>, base: {SDK}::author::Call, descriptor: {SDK}::ServiceInterfaceDescriptor, registry: &mut {SDK}::TypedServiceRegistry) -> {SDK}::Result<()> {{\n            let direct: ::std::sync::Arc<dyn Erased> = ::std::sync::Arc::new(Bound {{ provider: provider.clone(), base: base.clone() }});\n            registry.insert_typed_provider(descriptor.clone(), direct, ::std::sync::Arc::new(Portable::new(provider, base, descriptor)))\n        }}\n"
+            );
+            return;
+        }
         let _ = writeln!(
             out,
             "        /// Register `provider` for direct bundled calls together with its portable adapter.\n        ///\n        /// # Errors\n        /// Returns if the registry rejects the generated descriptor.\n        ///\n        /// Calls arriving without host context run with `base`, the provider-bound call.\n        pub fn register<P: {trait_name}>(provider: ::std::sync::Arc<P>, base: {SDK}::author::Call, registry: &mut {SDK}::TypedServiceRegistry) -> {SDK}::Result<()> {{\n            let direct: ::std::sync::Arc<dyn Erased> = ::std::sync::Arc::new(Bound {{ provider: provider.clone(), base: base.clone() }});\n            registry.insert_typed_provider(super::SERVICE_DESCRIPTOR, direct, ::std::sync::Arc::new(Portable::new(provider, base)))\n        }}\n"
+        );
+    }
+
+    fn scoped_markers(trait_name: &str, out: &mut String) {
+        let _ = writeln!(
+            out,
+            "        impl {SDK}::author::ProvidedScopedInterface for dyn {trait_name} {{\n            const INTERFACE_ID: {SDK}::InterfaceId = super::INTERFACE_ID;\n            fn descriptor(capability: {SDK}::CapabilityId) -> {SDK}::ServiceInterfaceDescriptor {{ super::service_descriptor(capability) }}\n        }}\n\n        impl<P: {trait_name}> {SDK}::author::ProvidesScoped<P> for dyn {trait_name} {{\n            fn portable(provider: ::std::sync::Arc<P>, base: {SDK}::author::Call, descriptor: {SDK}::ServiceInterfaceDescriptor) -> ::std::sync::Arc<dyn {SDK}::PortableServiceProvider> {{ ::std::sync::Arc::new(Portable::new(provider, base, descriptor)) }}\n            fn register(provider: ::std::sync::Arc<P>, base: {SDK}::author::Call, descriptor: {SDK}::ServiceInterfaceDescriptor, registry: &mut {SDK}::TypedServiceRegistry) -> {SDK}::Result<()> {{ register(provider, base, descriptor, registry) }}\n            fn dispatch(provider: &P, call: {SDK}::author::Call, context: {SDK}::NativeServiceContext) -> {SDK}::author::BoxFuture<'_, {SDK}::author::Result<{SDK}::ServiceResponse>> {{ Box::pin(dispatch(provider, call, context)) }}\n            fn dispatch_streaming(provider: &P, call: {SDK}::author::Call, context: {SDK}::NativeStreamingServiceContext) -> {SDK}::author::BoxFuture<'_, {SDK}::author::Result<{SDK}::ServiceResponse>> {{ Box::pin(dispatch_streaming(provider, call, context)) }}\n        }}\n"
         );
     }
 

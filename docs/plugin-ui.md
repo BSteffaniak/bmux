@@ -95,8 +95,11 @@ do (`AttachInputResult`).
 Out of the attach client (a process plugin, a backend dynamic library),
 `PublishedUi` runs the same `PluginUi` and gives you the whole presentation to
 publish on your `<plugin id>/presentation` state channel, as JSON. Input on its
-regions arrives as an invocation of the region's endpoint carrying the
-`AttachInputEvent`; pass it to `PublishedUi::input` and publish what it
+regions arrives as `handle-input` on your provider of the attach input
+contract (`bmux_attach_input_protocol`, a `@provider-scoped` BPDL interface
+your world provides under your own capability; name it in the mount with
+`bmux_attach_input_protocol::endpoint(capability)`); convert the event to an
+`AttachInputEvent`, pass it to `PublishedUi::input` and publish what it
 returns. That channel keeps only the latest value, so every publication is the
 whole UI; attach clients compare it and repaint only what changed. The
 presentation names the UI's input endpoint, and attach clients send it the

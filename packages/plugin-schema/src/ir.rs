@@ -82,6 +82,10 @@ pub struct Interface {
     pub contract_major: Option<u32>,
     /// Capability constant name guarding the service operations.
     pub capability: Option<String>,
+    /// `@provider-scoped`: each providing world names the capability.
+    /// Routing metadata, not identity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provider_scoped: bool,
     /// Interface-wide `@access` class. Authorization metadata, not identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<crate::ast::Access>,
@@ -809,6 +813,7 @@ impl Lowering<'_> {
             version: iface.interface_version,
             contract_major: iface.major,
             capability: iface.capability.clone(),
+            provider_scoped: iface.provider_scoped,
             access: iface.access,
             docs: iface.docs.clone(),
             stability: stability(&iface.stability),

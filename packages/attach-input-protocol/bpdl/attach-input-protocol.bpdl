@@ -1,0 +1,101 @@
+// Attach input protocol.
+//
+// Input on attach UI that a plugin publishes from outside the attach client
+// (a presentation it publishes as retained state) reaches the plugin through
+// this one contract. Many plugins serve it, each under the capability its own
+// world names:
+//
+//     import attach_input = bmux.attach_input;
+//     world w { provide attach_input.attach-input capability my.plugin.input; }
+//
+// The attach client names that capability in the endpoint the presentation
+// publishes, and invokes `handle-input` there with each event addressed to the
+// presentation's regions, and with the space it allocates the presentation's
+// layouts.
+//
+// The protocol is domain-agnostic: it carries the attach client's input
+// primitives (pointer, key, allocation) and nothing about what is drawn.
+
+plugin bmux.attach_input version 1;
+
+/// Input on a published attach UI. Each provider is served under the
+/// capability its world names; callers name it in the endpoint they call.
+@provider-scoped
+@access(input)
+interface attach-input {
+    /// Cells on the attach viewport (or within a surface for `col`/`row`).
+    record input-rect { x: u16, y: u16, w: u16, h: u16 }
+
+    /// Modifier keys held during the event.
+    record input-modifiers {
+        shift: bool, alt: bool, control: bool, super-key: bool,
+        hyper: bool, meta: bool,
+    }
+
+    /// The region of a published surface the event is addressed to.
+    record input-target {
+        /// Owner-local surface id.
+        surface: string,
+        /// Owner-local region id.
+        region: string,
+        /// The surface revision the region was published with.
+        revision: u64,
+        /// The region's typed key, when it was published with one.
+        key: u64?,
+    }
+
+    /// One input event. `event-kind` is `pointer`, `key`, `shortcut` or
+    /// `allocation`; `phase` the pointer or key phase.
+    record input-event {
+        hook-id: string,
+        event-kind: string,
+        phase: string,
+        button: string?,
+        key: string?,
+        /// Pointer column and row within the addressed surface.
+        col: u16?,
+        row: u16?,
+        /// Signed wheel movement for wheel events; zero otherwise.
+        wheel-delta: i16,
+        /// Pointer column and row on the attach viewport.
+        screen-col: u16?,
+        screen-row: u16?,
+        modifiers: input-modifiers,
+        target: input-target?,
+        /// For a press, which press in a quick run on one region (1 single,
+        /// 2 double, 3 triple); zero otherwise.
+        click-count: u8,
+        /// For an `allocation` event: the cells the attach client gave the
+        /// UI's layout.
+        allocation: input-rect?,
+    }
+
+    /// A service endpoint (`capability`, `interface-id`, `operation`).
+    record input-endpoint {
+        capability: string, interface-id: string, operation: string,
+    }
+
+    /// A service the attach client should invoke for the provider, with a
+    /// request it encoded.
+    record input-service-invocation {
+        endpoint: input-endpoint,
+        response-endpoint: input-endpoint?,
+        payload: bytes,
+    }
+
+    /// What the attach client should do with the event.
+    record input-result {
+        consumed: bool,
+        preserve-focus: bool,
+        capture-pointer: bool,
+        capture-keyboard: list<string>,
+        release-capture: bool,
+        preserve-capture-across-revisions: bool,
+        dirty: bool,
+        status-message: string?,
+        service-invocation: input-service-invocation?,
+    }
+
+    /// Handle one input event addressed to the provider's published UI.
+    command handle-input(event: input-event) -> input-result;
+}

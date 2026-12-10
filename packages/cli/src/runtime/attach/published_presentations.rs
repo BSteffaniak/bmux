@@ -6,8 +6,10 @@
 //! streaming client; this companion lowers each snapshot into the same layout
 //! and surface registries in-process presentations publish into, under the
 //! publishing plugin's own id. Input on a published region becomes an
-//! invocation of the region's endpoint carrying the event, which the host runs
-//! asynchronously like any other surface action.
+//! invocation of `handle-input` at the region's endpoint: the publisher's
+//! provider of the `@provider-scoped` attach input contract
+//! (`bmux_attach_input_protocol`), its request encoded through the generated
+//! endpoint. The host runs it asynchronously like any other surface action.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -82,15 +84,15 @@ impl AllocationFeedback {
             return;
         };
         let event = AttachInputEvent::of(bmux_plugin::AttachInput::Allocation(rect));
-        let Ok(payload) = bmux_plugin_sdk::encode_service_message(&event) else {
-            return;
+        let invocation = match bmux_attach_input_protocol::invocation(endpoint, &event) {
+            Ok(invocation) => invocation,
+            Err(error) => {
+                switchy_log::debug!(owner, error = error.as_str(), "allocation not sent");
+                return;
+            }
         };
         self.sent.insert(layout.clone(), rect);
-        self.pending.push(AttachInputServiceInvocation {
-            endpoint: endpoint.clone(),
-            response_endpoint: None,
-            payload,
-        });
+        self.pending.push(invocation);
         self.wake.notify_one();
     }
 }
@@ -348,8 +350,9 @@ fn follow_endpoints(
     Ok(())
 }
 
-/// Deliver `event` to the plugin by invoking `endpoint`. Pointer moves are not
-/// forwarded: a remote round trip per motion event would flood the plugin.
+/// Deliver `event` to the plugin by invoking `handle-input` at `endpoint`.
+/// Pointer moves are not forwarded: a remote round trip per motion event would
+/// flood the plugin.
 fn forward(endpoint: &AttachInputEndpoint, event: &AttachInputEvent) -> Option<AttachInputResult> {
     if let bmux_plugin::AttachInput::Pointer(pointer) = event.input()
         && matches!(
@@ -359,14 +362,18 @@ fn forward(endpoint: &AttachInputEndpoint, event: &AttachInputEvent) -> Option<A
     {
         return None;
     }
-    let payload = bmux_plugin_sdk::encode_service_message(event).ok()?;
+    let invocation = bmux_attach_input_protocol::invocation(endpoint, event)
+        .map_err(|error| {
+            switchy_log::debug!(
+                capability = endpoint.capability.as_str(),
+                error = error.as_str(),
+                "published input not forwarded"
+            );
+        })
+        .ok()?;
     Some(AttachInputResult {
         consumed: true,
-        service_invocation: Some(AttachInputServiceInvocation {
-            endpoint: endpoint.clone(),
-            response_endpoint: None,
-            payload,
-        }),
+        service_invocation: Some(invocation),
         ..AttachInputResult::default()
     })
 }
@@ -383,11 +390,22 @@ mod tests {
     const OWNER: &str = "example.remote";
 
     fn endpoint() -> AttachInputEndpoint {
-        AttachInputEndpoint {
-            capability: "example.remote.input".into(),
-            interface_id: "presentation-input".into(),
-            operation: "handle-input".into(),
-        }
+        bmux_attach_input_protocol::endpoint("example.remote.input")
+    }
+
+    /// The event a `handle-input` request carries.
+    fn sent_event(payload: &[u8]) -> AttachInputEvent {
+        use bmux_attach_input_protocol::attach_input;
+        let body = bmux_plugin_sdk::service_contract::decode_for(
+            attach_input::INTERFACE_ID.as_str(),
+            attach_input::SERVICE_CONTRACT,
+            payload,
+        )
+        .expect("a checked attach-input request");
+        bmux_plugin_sdk::decode_service_message::<attach_input::client::HandleInputRequest>(body)
+            .expect("a handle-input request")
+            .event
+            .into()
     }
 
     fn presentation(revision: u64, label: &str) -> PublishedPresentation {
@@ -476,9 +494,7 @@ mod tests {
         assert!(down.consumed);
         let invocation = down.service_invocation.unwrap();
         assert_eq!(invocation.endpoint, endpoint());
-        let decoded: AttachInputEvent =
-            bmux_plugin_sdk::decode_service_message(&invocation.payload).unwrap();
-        assert_eq!(decoded, event("down"));
+        assert_eq!(sent_event(&invocation.payload), event("down"));
         assert!(
             resources
                 .input
@@ -530,9 +546,10 @@ mod tests {
         let sent = registries.feedback.write().unwrap().take();
         assert_eq!(sent.len(), 1, "an unchanged allocation is sent once");
         assert_eq!(sent[0].endpoint, endpoint());
-        let event: AttachInputEvent =
-            bmux_plugin_sdk::decode_service_message(&sent[0].payload).unwrap();
-        assert_eq!(event.input(), bmux_plugin::AttachInput::Allocation(rect));
+        assert_eq!(
+            sent_event(&sent[0].payload).input(),
+            bmux_plugin::AttachInput::Allocation(rect)
+        );
         // A new snapshot may be a restarted plugin: it is told again.
         let mut again = presentation(1, "x");
         again.input = Some(endpoint());

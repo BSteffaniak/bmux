@@ -13,16 +13,16 @@ use std::sync::{Arc, Mutex};
 
 use super::{
     BoxFuture, Call, CommandArgs, CommandDecl, ContractEvent, Error, EventClient, EventDelivery,
-    EventEmitter, Extends, HandlesCommands, Provides, RequiredInterface, Result,
+    EventEmitter, Extends, HandlesCommands, Provides, ProvidesScoped, RequiredInterface, Result,
 };
 use crate::definition::{
     CommandOutcome, LoadedInstanceId, PluginCallContext, PluginCreateContext, PluginFuture,
     PluginHostServices, PluginInstance, PluginLifecycleContext, PluginResult,
 };
 use crate::{
-    ContributionRegistrar, NativeCommandContext, NativeLifecycleContext, NativeServiceContext,
-    NativeStreamingServiceContext, PluginCallbackContext, PluginEvent, PluginEventKind,
-    PortableServiceProvider, ServiceInterfaceDescriptor, ServiceResponse,
+    ContributionRegistrar, InterfaceId, NativeCommandContext, NativeLifecycleContext,
+    NativeServiceContext, NativeStreamingServiceContext, PluginCallbackContext, PluginEvent,
+    PluginEventKind, PortableServiceProvider, ServiceInterfaceDescriptor, ServiceResponse,
     TypedServiceRegistrationContext, TypedServiceRegistry,
 };
 
@@ -122,25 +122,6 @@ where
     }
 }
 
-/// A handler for service interfaces a plugin serves without generated
-/// bindings: `async fn(&self, &Call, NativeServiceContext) -> Result<ServiceResponse>`
-/// (or the streaming context).
-pub trait NativeServiceHandler<'a, P: 'a, C>: Send + Sync {
-    type Future: Future<Output = Result<ServiceResponse>> + Send + 'a;
-    fn call(&self, plugin: &'a P, cx: &'a Call, context: C) -> Self::Future;
-}
-
-impl<'a, P: 'a, C, F, Fut> NativeServiceHandler<'a, P, C> for F
-where
-    F: Fn(&'a P, &'a Call, C) -> Fut + Send + Sync,
-    Fut: Future<Output = Result<ServiceResponse>> + Send + 'a,
-{
-    type Future = Fut;
-    fn call(&self, plugin: &'a P, cx: &'a Call, context: C) -> Fut {
-        self(plugin, cx, context)
-    }
-}
-
 type Dispatch<P> =
     for<'a> fn(&'a P, Call, NativeServiceContext) -> BoxFuture<'a, Result<ServiceResponse>>;
 type DispatchStreaming<P> = for<'a> fn(
@@ -148,8 +129,9 @@ type DispatchStreaming<P> = for<'a> fn(
     Call,
     NativeStreamingServiceContext,
 ) -> BoxFuture<'a, Result<ServiceResponse>>;
-type Register<P> = fn(Arc<P>, Call, &mut TypedServiceRegistry) -> crate::Result<()>;
-type Portable<P> = fn(Arc<P>, Call) -> Arc<dyn PortableServiceProvider>;
+type Register<P> =
+    fn(Arc<P>, Call, ServiceInterfaceDescriptor, &mut TypedServiceRegistry) -> crate::Result<()>;
+type Portable<P> = fn(Arc<P>, Call, ServiceInterfaceDescriptor) -> Arc<dyn PortableServiceProvider>;
 type ExtensionDispatch<P> = for<'a> fn(&'a P, &'a Call, &'a [u8]) -> BoxFuture<'a, Result<Vec<u8>>>;
 type CommandFn<P> = Box<
     dyn for<'a> Fn(&'a P, Call, NativeCommandContext) -> BoxFuture<'a, Result<i32>> + Send + Sync,
@@ -158,20 +140,6 @@ type TypedCommandFn<P> =
     for<'a> fn(&'a P, &'a Call, &str, NativeCommandContext) -> Option<BoxFuture<'a, Result<i32>>>;
 type EventFn<P> =
     Box<dyn for<'a> Fn(&'a P, PluginEvent) -> BoxFuture<'a, Result<()>> + Send + Sync>;
-type NativeServiceFn<P> = Box<
-    dyn for<'a> Fn(&'a P, Call, NativeServiceContext) -> BoxFuture<'a, Result<ServiceResponse>>
-        + Send
-        + Sync,
->;
-type NativeStreamingFn<P> = Box<
-    dyn for<'a> Fn(
-            &'a P,
-            Call,
-            NativeStreamingServiceContext,
-        ) -> BoxFuture<'a, Result<ServiceResponse>>
-        + Send
-        + Sync,
->;
 /// Registers typed handles for interfaces whose providers are not generated
 /// author bindings, with the host's registration context.
 pub type TypedServicesFn<P> =
@@ -179,8 +147,40 @@ pub type TypedServicesFn<P> =
 /// Registers activation-time contributions.
 pub type RegistrationsFn<P> = fn(&P, &mut ContributionRegistrar) -> crate::Result<()>;
 
+/// The descriptor a provided interface is served under.
+enum ProvidedDescriptor {
+    /// The interface's own (`@capability`).
+    Bound(ServiceInterfaceDescriptor),
+    /// A `@provider-scoped` interface: the descriptor the plugin's world
+    /// generated with the capability it names, found among its services.
+    Scoped(InterfaceId),
+}
+
+impl<P> Provided<P> {
+    fn interface_id(&self) -> &str {
+        match &self.descriptor {
+            ProvidedDescriptor::Bound(descriptor) => descriptor.interface_id.as_str(),
+            ProvidedDescriptor::Scoped(interface) => interface.as_str(),
+        }
+    }
+
+    /// The descriptor this entry is served under, given the world's services.
+    fn resolve(
+        &self,
+        services: &[ServiceInterfaceDescriptor],
+    ) -> Option<ServiceInterfaceDescriptor> {
+        match &self.descriptor {
+            ProvidedDescriptor::Bound(descriptor) => Some(descriptor.clone()),
+            ProvidedDescriptor::Scoped(interface) => services
+                .iter()
+                .find(|service| service.interface_id == *interface)
+                .cloned(),
+        }
+    }
+}
+
 struct Provided<P> {
-    descriptor: ServiceInterfaceDescriptor,
+    descriptor: ProvidedDescriptor,
     /// Each call carries the host's service context ([`Call::service_context`]).
     with_context: bool,
     dispatch: Dispatch<P>,
@@ -204,12 +204,6 @@ struct Command<P> {
     run: CommandRun<P>,
 }
 
-/// Service interfaces served without generated bindings.
-struct NativeServices<P> {
-    unary: NativeServiceFn<P>,
-    streaming: Option<NativeStreamingFn<P>>,
-}
-
 struct Contribution<P> {
     id: &'static str,
     data: std::result::Result<Vec<u8>, String>,
@@ -225,7 +219,6 @@ pub struct Declarations<P> {
     events: Option<EventFn<P>>,
     emitted: Vec<(PluginEventKind, EventDelivery)>,
     subscribed: Vec<PluginEventKind>,
-    native_services: Option<NativeServices<P>>,
     typed_services: Option<TypedServicesFn<P>>,
     registrations: Option<RegistrationsFn<P>>,
     host_io: Vec<crate::rt::io::HostIo>,
@@ -241,7 +234,6 @@ impl<P> Default for Declarations<P> {
             events: None,
             emitted: Vec::new(),
             subscribed: Vec::new(),
-            native_services: None,
             typed_services: None,
             registrations: None,
             host_io: Vec::new(),
@@ -264,13 +256,60 @@ impl<P: Send + Sync + 'static> Declarations<P> {
     }
 
     fn provide_interface<I: ?Sized + Provides<P>>(&mut self, with_context: bool) -> &mut Self {
+        fn register<I: ?Sized + Provides<P>, P>(
+            provider: Arc<P>,
+            base: Call,
+            _descriptor: ServiceInterfaceDescriptor,
+            registry: &mut TypedServiceRegistry,
+        ) -> crate::Result<()> {
+            I::register(provider, base, registry)
+        }
+        fn portable<I: ?Sized + Provides<P>, P>(
+            provider: Arc<P>,
+            base: Call,
+            _descriptor: ServiceInterfaceDescriptor,
+        ) -> Arc<dyn PortableServiceProvider> {
+            I::portable(provider, base)
+        }
         self.provided.push(Provided {
-            descriptor: I::DESCRIPTOR,
+            descriptor: ProvidedDescriptor::Bound(I::DESCRIPTOR),
             with_context,
             dispatch: <I as Provides<P>>::dispatch,
             dispatch_streaming: <I as Provides<P>>::dispatch_streaming,
-            register: <I as Provides<P>>::register,
-            portable: <I as Provides<P>>::portable,
+            register: register::<I, P>,
+            portable: portable::<I, P>,
+        });
+        self
+    }
+
+    /// Provide a generated `@provider-scoped` service interface:
+    /// `provide_scoped::<dyn attach_input::v1::AttachInput>()`. The plugin's
+    /// BPDL world names the capability its provider is served under
+    /// (`provide alias.iface capability <id>;`). Does not compile unless `P`
+    /// implements it.
+    pub fn provide_scoped<I: ?Sized + ProvidesScoped<P>>(&mut self) -> &mut Self {
+        self.provide_scoped_interface::<I>(false)
+    }
+
+    /// Like [`provide_scoped`](Self::provide_scoped), and each call carries
+    /// the host's context of the invocation ([`Call::service_context`]).
+    pub fn provide_scoped_with_service_context<I: ?Sized + ProvidesScoped<P>>(
+        &mut self,
+    ) -> &mut Self {
+        self.provide_scoped_interface::<I>(true)
+    }
+
+    fn provide_scoped_interface<I: ?Sized + ProvidesScoped<P>>(
+        &mut self,
+        with_context: bool,
+    ) -> &mut Self {
+        self.provided.push(Provided {
+            descriptor: ProvidedDescriptor::Scoped(I::INTERFACE_ID),
+            with_context,
+            dispatch: <I as ProvidesScoped<P>>::dispatch,
+            dispatch_streaming: <I as ProvidesScoped<P>>::dispatch_streaming,
+            register: <I as ProvidesScoped<P>>::register,
+            portable: <I as ProvidesScoped<P>>::portable,
         });
         self
     }
@@ -393,37 +432,6 @@ impl<P: Send + Sync + 'static> Declarations<P> {
         self
     }
 
-    /// Serve every service the manifest declares that is not
-    /// [`provide`](Self::provide)d with generated bindings through one
-    /// handler over the raw service context. The handler owns checked
-    /// framing. Prefer generated providers.
-    pub fn native_services<F>(&mut self, handler: F) -> &mut Self
-    where
-        F: for<'a> NativeServiceHandler<'a, P, NativeServiceContext> + Copy + 'static,
-    {
-        self.native_services = Some(NativeServices {
-            unary: Box::new(move |plugin, call, context| {
-                Box::pin(async move { handler.call(plugin, &call, context).await })
-            }),
-            streaming: None,
-        });
-        self
-    }
-
-    /// Streaming invocations of [`native_services`](Self::native_services);
-    /// without it, a streaming call runs the unary handler.
-    pub fn native_streaming_services<F>(&mut self, handler: F) -> &mut Self
-    where
-        F: for<'a> NativeServiceHandler<'a, P, NativeStreamingServiceContext> + Copy + 'static,
-    {
-        if let Some(NativeServices { streaming, .. }) = &mut self.native_services {
-            *streaming = Some(Box::new(move |plugin, call, context| {
-                Box::pin(async move { handler.call(plugin, &call, context).await })
-            }));
-        }
-        self
-    }
-
     /// Register typed handles for services that are not generated providers,
     /// with the host's registration context.
     pub fn typed_services(&mut self, register: TypedServicesFn<P>) -> &mut Self {
@@ -480,7 +488,7 @@ impl<P: Send + Sync + 'static> Declarations<P> {
             bmux_toml::from_str(manifest).map_err(|error| Error::failed(error.to_string()))?;
         let mut provided = BTreeSet::new();
         for entry in &self.provided {
-            let id = entry.descriptor.interface_id.as_str();
+            let id = entry.interface_id();
             if !provided.insert(id) {
                 return Err(Error::failed(format!("interface '{id}' is provided twice")));
             }
@@ -493,9 +501,10 @@ impl<P: Send + Sync + 'static> Declarations<P> {
                 )));
             }
         }
-        if let Some(missing) = services.iter().find(|service| {
-            self.native_services.is_none() && !provided.contains(service.interface_id.as_str())
-        }) {
+        if let Some(missing) = services
+            .iter()
+            .find(|service| !provided.contains(service.interface_id.as_str()))
+        {
             return Err(Error::failed(format!(
                 "the BPDL world provides '{}' but declare() does not",
                 missing.interface_id.as_str()
@@ -953,7 +962,7 @@ impl<P: Plugin> DeclaredInstance<P> {
         self.declarations
             .provided
             .iter()
-            .find(|entry| entry.descriptor.interface_id.as_str() == interface)
+            .find(|entry| entry.interface_id() == interface)
     }
 
     fn activation(
@@ -1006,10 +1015,27 @@ impl<P: Plugin> DeclaredInstance<P> {
         host: Option<&PluginHostServices>,
     ) -> PluginResult<()> {
         for entry in &self.declarations.provided {
-            (entry.register)(self.plugin.clone(), self.base_call(host.cloned()), registry)
-                .map_err(|error| Error::failed(error.to_string()))?;
+            (entry.register)(
+                self.plugin.clone(),
+                self.base_call(host.cloned()),
+                self.descriptor(entry)?,
+                registry,
+            )
+            .map_err(|error| Error::failed(error.to_string()))?;
         }
         Ok(())
+    }
+
+    /// The descriptor `entry` is served under: a `@provider-scoped`
+    /// interface's comes from the world (`services`), with the capability it
+    /// names.
+    fn descriptor(&self, entry: &Provided<P>) -> Result<ServiceInterfaceDescriptor> {
+        entry.resolve(self.services).ok_or_else(|| {
+            Error::failed(format!(
+                "the BPDL world does not provide '{}'",
+                entry.interface_id()
+            ))
+        })
     }
 
     /// Run one instance-bound async command with an outcome sink and return
@@ -1032,15 +1058,6 @@ impl<P: Plugin> DeclaredInstance<P> {
         let mut outcome = CommandOutcome::from(result);
         outcome.metadata = cx.outcome_metadata();
         outcome
-    }
-
-    /// The generated contract of a service served without generated bindings.
-    fn native_contract(&self, interface: &str) -> Option<&'static [u8]> {
-        self.services
-            .iter()
-            .find(|service| service.interface_id.as_str() == interface)
-            .map(|service| service.contract)
-            .filter(|contract| !contract.is_empty())
     }
 }
 
@@ -1144,13 +1161,7 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
                     )
                     .await;
             }
-            match &self.declarations.native_services {
-                None => Ok(unsupported_interface(&interface)),
-                Some(NativeServices { unary, .. }) => {
-                    let cx = Call::from_service(call, &context).with_events(self.emitter());
-                    unary(&self.plugin, cx, context).await
-                }
-            }
+            Ok(unsupported_interface(&interface))
         })
     }
 
@@ -1174,16 +1185,7 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
                     )
                     .await;
             }
-            match &self.declarations.native_services {
-                None => Ok(unsupported_interface(&interface)),
-                Some(NativeServices { unary, streaming }) => {
-                    let cx = Call::from_service(call, &context.service).with_events(self.emitter());
-                    match streaming {
-                        Some(streaming) => streaming(&self.plugin, cx, context).await,
-                        None => unary(&self.plugin, cx, context.service).await,
-                    }
-                }
-            }
+            Ok(unsupported_interface(&interface))
         })
     }
 
@@ -1235,20 +1237,23 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
     }
 
     fn portable_services(&self) -> PluginResult<Vec<Arc<dyn PortableServiceProvider>>> {
-        Ok(self
-            .declarations
+        self.declarations
             .provided
             .iter()
-            .map(|entry| (entry.portable)(self.plugin.clone(), self.base_call(None)))
-            .collect())
+            .map(|entry| {
+                Ok((entry.portable)(
+                    self.plugin.clone(),
+                    self.base_call(None),
+                    self.descriptor(entry)?,
+                ))
+            })
+            .collect()
     }
 
     fn service_contract_for(&self, interface: &str) -> Option<&'static [u8]> {
-        match self.provided(interface) {
-            Some(entry) => Some(entry.descriptor.contract),
-            None if self.declarations.native_services.is_some() => self.native_contract(interface),
-            None => None,
-        }
+        self.provided(interface)
+            .and_then(|entry| entry.resolve(self.services))
+            .map(|descriptor| descriptor.contract)
     }
 
     fn register_typed_services_with_context(

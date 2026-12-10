@@ -398,8 +398,123 @@ where
     C: TypedDispatchClient,
     E: TypedServiceEndpoint,
 {
-    let operation_id = E::OPERATION;
-    let operation = operation_id.as_str();
+    invoke_unary(
+        client,
+        Route {
+            capability: &E::CAPABILITY,
+            kind: E::KIND,
+            interface_id: &E::INTERFACE_ID,
+            contract: E::SERVICE_CONTRACT,
+            operation: &E::OPERATION,
+        },
+        request,
+    )
+    .await
+}
+
+/// Compile-time description of one `@provider-scoped` BPDL operation.
+///
+/// Every provider serves the same contract under the capability its world
+/// names, so callers supply the capability of the provider they call
+/// ([`invoke_scoped_service`]).
+pub trait ScopedServiceEndpoint {
+    type Request: Serialize + Sync;
+    type Response: DeserializeOwned;
+
+    const KIND: InvokeServiceKind;
+    const INTERFACE_ID: InterfaceId;
+    const SERVICE_CONTRACT: &'static [u8];
+    const OPERATION: OperationId;
+}
+
+/// Invoke a generated `@provider-scoped` endpoint on the provider guarded by
+/// `capability`.
+///
+/// # Errors
+///
+/// Returns transport, request encoding, or response decoding failures.
+pub async fn invoke_scoped_service<C, E>(
+    client: &mut C,
+    capability: &CapabilityId,
+    request: &E::Request,
+) -> TypedServiceClientResult<E::Response>
+where
+    C: TypedDispatchClient,
+    E: ScopedServiceEndpoint,
+{
+    invoke_unary(
+        client,
+        Route {
+            capability,
+            kind: E::KIND,
+            interface_id: &E::INTERFACE_ID,
+            contract: E::SERVICE_CONTRACT,
+            operation: &E::OPERATION,
+        },
+        request,
+    )
+    .await
+}
+
+/// The checked request frame of a generated `@provider-scoped` endpoint, for
+/// callers that hand the invocation to a generic invoker (a surface action
+/// runs it later through the raw service path).
+///
+/// # Errors
+///
+/// Returns request encoding failures.
+pub fn encode_scoped_request<E: ScopedServiceEndpoint>(
+    request: &E::Request,
+) -> TypedServiceClientResult<Vec<u8>> {
+    let operation = E::OPERATION;
+    let encode = |details: String| TypedServiceClientError::Encode {
+        op: operation.as_str().to_string(),
+        details,
+    };
+    let payload = crate::encode_service_message(request).map_err(|err| encode(err.to_string()))?;
+    crate::service_contract::encode(E::INTERFACE_ID.as_str(), E::SERVICE_CONTRACT, &payload)
+        .map_err(|err| encode(err.to_string()))
+}
+
+/// Decode the checked response to a request [`encode_scoped_request`] framed.
+///
+/// # Errors
+///
+/// Returns an error when the provider did not accept the checked frame or the
+/// response does not decode.
+pub fn decode_scoped_response<E: ScopedServiceEndpoint>(
+    response: &[u8],
+) -> TypedServiceClientResult<E::Response> {
+    let operation = E::OPERATION;
+    let decode = |details: String| TypedServiceClientError::Decode {
+        op: operation.as_str().to_string(),
+        details,
+    };
+    let accepted = crate::service_contract::decode_response(response)
+        .map_err(|err| decode(err.to_string()))?;
+    crate::decode_service_message(accepted).map_err(|err| decode(err.to_string()))
+}
+
+/// Where one unary invocation goes.
+struct Route<'a> {
+    capability: &'a CapabilityId,
+    kind: InvokeServiceKind,
+    interface_id: &'a InterfaceId,
+    contract: &'static [u8],
+    operation: &'a OperationId,
+}
+
+async fn invoke_unary<C, Request, Response>(
+    client: &mut C,
+    route: Route<'_>,
+    request: &Request,
+) -> TypedServiceClientResult<Response>
+where
+    C: TypedDispatchClient,
+    Request: Serialize + Sync,
+    Response: DeserializeOwned,
+{
+    let operation = route.operation.as_str();
     let payload =
         crate::encode_service_message(request).map_err(|err| TypedServiceClientError::Encode {
             op: operation.to_string(),
@@ -407,7 +522,7 @@ where
         })?;
     let checked = client.requires_service_contracts();
     let payload = if checked {
-        crate::service_contract::encode(E::INTERFACE_ID.as_str(), E::SERVICE_CONTRACT, &payload)
+        crate::service_contract::encode(route.interface_id.as_str(), route.contract, &payload)
             .map_err(|err| TypedServiceClientError::Encode {
                 op: operation.to_string(),
                 details: err.to_string(),
@@ -417,9 +532,9 @@ where
     };
     let response = client
         .invoke_service_raw(
-            E::CAPABILITY.as_str(),
-            E::KIND,
-            E::INTERFACE_ID.as_str(),
+            route.capability.as_str(),
+            route.kind,
+            route.interface_id.as_str(),
             operation,
             payload,
         )

@@ -549,8 +549,11 @@ fn a_dylib_plugin_presentation_reaches_streaming_clients() {
             }
         }
         let published = next_presentation(&mut client, &kind).await;
-        // A click on the button, forwarded as the host does.
+        // A click on the button, forwarded as an attach client does: through
+        // the generated attach input client, at the capability the
+        // presentation's endpoint names.
         let endpoint = published.input.clone().expect("the panel takes input");
+        assert!(bmux_attach_input_protocol::is_endpoint(&endpoint));
         let event = bmux_plugin::AttachInputEvent {
             event_kind: "pointer".into(),
             phase: "down".into(),
@@ -563,18 +566,15 @@ fn a_dylib_plugin_presentation_reaches_streaming_clients() {
             }),
             ..bmux_plugin::AttachInputEvent::default()
         };
-        let answer = client
-            .invoke_service_raw(
-                endpoint.capability,
-                bmux_ipc::InvokeServiceKind::Command,
-                endpoint.interface_id,
-                endpoint.operation,
-                bmux_plugin_sdk::encode_service_message(&event).expect("encode event"),
+        let result: bmux_plugin::AttachInputResult =
+            bmux_attach_input_protocol::attach_input::client::handle_input(
+                &mut client,
+                &bmux_plugin_sdk::CapabilityId::from_owned(endpoint.capability),
+                (&event).into(),
             )
             .await
-            .expect("the plugin takes the click");
-        let result: bmux_plugin::AttachInputResult =
-            bmux_plugin_sdk::decode_service_message(&answer).expect("an input result");
+            .expect("the plugin takes the click")
+            .into();
         assert!(result.consumed);
         (published, next_presentation(&mut client, &kind).await)
     });
