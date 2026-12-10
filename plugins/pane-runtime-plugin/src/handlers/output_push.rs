@@ -53,6 +53,9 @@ struct FrameSubscription {
     max_history_lines: usize,
     observer: bool,
     pacing: Option<FramePacing>,
+    /// The client has frames waiting it has no window for: the host was told it holds data
+    /// back for the client (see [`report_held_back`]).
+    held_back: bool,
 }
 
 /// Flow control of one paced frame subscription (a stream): pushes are numbered from 1, and at
@@ -266,15 +269,16 @@ pub fn subscribe_frames(
     max_history_lines: usize,
 ) -> bool {
     if pane_ids.is_empty() {
-        frame_subscriptions(host).remove(&client);
+        replace_frame_subscription(host, client, None);
         return false;
     }
     if !source_registered(host) {
         return false;
     }
-    frame_subscriptions(host).insert(
+    replace_frame_subscription(
+        host,
         client,
-        FrameSubscription {
+        Some(FrameSubscription {
             targets: pane_ids
                 .into_iter()
                 .map(|pane_id| (session_id, pane_id))
@@ -282,7 +286,8 @@ pub fn subscribe_frames(
             max_history_lines,
             observer: false,
             pacing: None,
-        },
+            held_back: false,
+        }),
     );
     // The panes as they are now are sent at once.
     wake(host, client)
@@ -302,7 +307,7 @@ pub fn subscribe_paced_frames(
     window: u32,
 ) -> Option<FramePacing> {
     if pane_ids.is_empty() {
-        frame_subscriptions(host).remove(&client);
+        replace_frame_subscription(host, client, None);
         return None;
     }
     if !source_registered(host) {
@@ -314,9 +319,10 @@ pub fn subscribe_paced_frames(
         .fetch_add(1, Ordering::Relaxed)
         + 1;
     let pacing = FramePacing::new(stream, window);
-    frame_subscriptions(host).insert(
+    replace_frame_subscription(
+        host,
         client,
-        FrameSubscription {
+        Some(FrameSubscription {
             targets: pane_ids
                 .into_iter()
                 .map(|pane_id| (session_id, pane_id))
@@ -324,7 +330,8 @@ pub fn subscribe_paced_frames(
             max_history_lines,
             observer: false,
             pacing: Some(pacing),
-        },
+            held_back: false,
+        }),
     );
     // The panes as they are now are sent at once.
     wake(host, client).then_some(pacing)
@@ -373,22 +380,49 @@ pub fn observe_frames(
     max_history_lines: usize,
 ) -> bool {
     if targets.is_empty() {
-        frame_subscriptions(host).remove(&client);
+        replace_frame_subscription(host, client, None);
         return false;
     }
     if !source_registered(host) {
         return false;
     }
-    frame_subscriptions(host).insert(
+    replace_frame_subscription(
+        host,
         client,
-        FrameSubscription {
+        Some(FrameSubscription {
             targets,
             max_history_lines,
             observer: true,
             pacing: None,
-        },
+            held_back: false,
+        }),
     );
     wake(host, client)
+}
+
+/// Set (or, with `None`, remove) `client`'s frame subscription. A replaced subscription that held
+/// data back for the client holds none any more.
+fn replace_frame_subscription(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: Uuid,
+    subscription: Option<FrameSubscription>,
+) {
+    let previous = match subscription {
+        Some(subscription) => frame_subscriptions(host).insert(client, subscription),
+        None => frame_subscriptions(host).remove(&client),
+    };
+    if previous.is_some_and(|previous| previous.held_back) {
+        report_held_back(host, client, false);
+    }
+}
+
+/// Tell the host whether paced frames are held back for `client` (it has frames waiting and no
+/// window for them), so the transport carrying them counts the route as under demand.
+fn report_held_back(host: &crate::runtime::PaneRuntimeHost, client: Uuid, held: bool) {
+    if let Some(sink) = sink(host) {
+        // A hint: a disconnected client is forgotten anyway.
+        let _ = sink.hold_back(client, PACED_FRAME_PUSH_KIND, held);
+    }
 }
 
 fn wake(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> bool {
@@ -515,12 +549,21 @@ fn build_frames(
     paced: bool,
 ) -> Option<(Vec<bmux_pane_runtime_state::AttachPaneFrame>, bool)> {
     let (targets, max_history_lines, observer) = {
-        let subscriptions = frame_subscriptions(host);
-        let subscription = subscriptions.get(&client)?;
+        let mut subscriptions = frame_subscriptions(host);
+        let subscription = subscriptions.get_mut(&client)?;
         match subscription.pacing {
-            // Without window nothing is built: the client's report of a push applied wakes it.
-            Some(pacing) if !paced || !pacing.has_credit() => return None,
+            Some(_) if !paced => return None,
             None if paced => return None,
+            Some(pacing) if !pacing.has_credit() => {
+                // Without window nothing is built: the client's report of a push applied wakes
+                // it. It was woken for frames it is waiting for: data held back for it.
+                let report = !std::mem::replace(&mut subscription.held_back, true);
+                drop(subscriptions);
+                if report {
+                    report_held_back(host, client, true);
+                }
+                return None;
+            }
             _ => {}
         }
         (
@@ -555,7 +598,7 @@ fn build_frames(
     };
     let Ok((frames, still_pending)) = built else {
         // Detached from the session: stop pushing.
-        frame_subscriptions(host).remove(&client);
+        replace_frame_subscription(host, client, None);
         return None;
     };
     if still_pending {
@@ -563,6 +606,15 @@ fn build_frames(
         wake(host, client);
     }
     if frames.is_empty() {
+        // Caught up: nothing is held back for it any more. (While frames keep coming it stays
+        // held back between pushes: it has more than its window lets through.)
+        let caught_up = paced
+            && frame_subscriptions(host)
+                .get_mut(&client)
+                .is_some_and(|subscription| std::mem::take(&mut subscription.held_back));
+        if caught_up {
+            report_held_back(host, client, false);
+        }
         return None;
     }
     Some((frames, still_pending))
@@ -578,6 +630,7 @@ mod tests {
     struct Sink {
         disconnected: Mutex<std::collections::BTreeSet<Uuid>>,
         wakes: Mutex<Vec<Uuid>>,
+        held_back: Mutex<Vec<(Uuid, bool)>>,
     }
 
     impl WireEventSink for Sink {
@@ -600,11 +653,26 @@ mod tests {
             self.wakes.lock().unwrap().push(recipient);
             Ok(())
         }
+
+        fn hold_back(
+            &self,
+            recipient: Uuid,
+            kind: &str,
+            held: bool,
+        ) -> Result<(), WireEventSinkError> {
+            assert_eq!(kind, PACED_FRAME_PUSH_KIND);
+            self.held_back.lock().unwrap().push((recipient, held));
+            Ok(())
+        }
     }
 
     impl Sink {
         fn take_wakes(&self) -> Vec<Uuid> {
             std::mem::take(&mut *self.wakes.lock().unwrap())
+        }
+
+        fn take_held_back(&self) -> Vec<(Uuid, bool)> {
+            std::mem::take(&mut *self.held_back.lock().unwrap())
         }
     }
 
@@ -699,6 +767,37 @@ mod tests {
         assert_eq!(sink.take_wakes(), Vec::<Uuid>::new());
         // A client that is not paced may report: nothing happens.
         paced_frames_applied(&host, Uuid::from_u128(2), stream, 1).unwrap();
+    }
+
+    #[test]
+    fn frames_waiting_without_window_are_reported_held_back_until_caught_up() {
+        let (host, sink) = host();
+        let client = Uuid::from_u128(1);
+        let session = Uuid::from_u128(9);
+        let pane = Uuid::from_u128(5);
+        let stream = subscribe_paced_frames(&host, client, session, vec![pane], 0, 1)
+            .unwrap()
+            .stream();
+        count_paced_push(&host, client);
+        // Woken (new output) without window: held back, reported once.
+        assert!(pull_paced_frames(&host, client).is_none());
+        assert!(pull_paced_frames(&host, client).is_none());
+        assert_eq!(sink.take_held_back(), vec![(client, true)]);
+        // Window back: it stays held back while frames keep coming (only catching up, with no
+        // frames left to build, ends it, which needs the runtime this test has none of).
+        paced_frames_applied(&host, client, stream, 1).unwrap();
+        assert!(pull_paced_frames(&host, client).is_none());
+        count_paced_push(&host, client);
+        assert!(pull_paced_frames(&host, client).is_none());
+        assert_eq!(sink.take_held_back(), Vec::new());
+
+        // A subscription replaced or ended while holding back holds none any more.
+        subscribe_paced_frames(&host, client, session, vec![pane], 0, 1).unwrap();
+        assert_eq!(sink.take_held_back(), vec![(client, false)]);
+        count_paced_push(&host, client);
+        assert!(pull_paced_frames(&host, client).is_none());
+        assert!(subscribe_paced_frames(&host, client, session, Vec::new(), 0, 1).is_none());
+        assert_eq!(sink.take_held_back(), vec![(client, true), (client, false)]);
     }
 
     #[test]
