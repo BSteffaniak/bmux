@@ -22,7 +22,9 @@ pub(crate) use watch::watch_process;
 // `process_table` (targets without a per-group listing) and tests use it.
 #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
 pub(crate) use probe::bounded_probe_output;
-pub(crate) use process::{stop_foreground_group, supports_cooperative_stop};
+pub(crate) use process::{
+    reset_child_process_priority, stop_foreground_group, supports_cooperative_stop,
+};
 
 pub(crate) const fn baseline_shell() -> &'static str {
     "/bin/sh"

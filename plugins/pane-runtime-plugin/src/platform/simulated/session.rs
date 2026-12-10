@@ -47,6 +47,7 @@ impl Preparation {
         command: &bmux_pty::SpawnCommand,
     ) -> std::io::Result<Box<dyn crate::runtime::pty::Child + Send + Sync>> {
         let child = slave.spawn(command)?;
+        crate::platform::reset_child_process_priority(child.id());
         if super::windows()
             && let Some(serial) = simulator::snapshot()
                 .processes

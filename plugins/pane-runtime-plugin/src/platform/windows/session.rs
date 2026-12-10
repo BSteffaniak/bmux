@@ -41,7 +41,9 @@ impl Preparation {
         slave: &bmux_pty::PtySlave,
         command: &bmux_pty::SpawnCommand,
     ) -> io::Result<Box<dyn crate::runtime::pty::Child + Send + Sync>> {
-        Ok(Box::new(slave.spawn_in_job(command, self.job.as_handle())?))
+        let child = slave.spawn_in_job(command, self.job.as_handle())?;
+        crate::platform::reset_child_process_priority(child.id());
+        Ok(Box::new(child))
     }
 }
 

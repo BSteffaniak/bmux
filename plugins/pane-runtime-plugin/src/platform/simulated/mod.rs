@@ -10,8 +10,8 @@ use std::time::Duration;
 use switchy_pty::simulator::{self, ProcessState};
 
 pub(crate) use process::{
-    resolve_process_working_directory, send_process_signal, stop_foreground_group,
-    supports_cooperative_stop,
+    reset_child_process_priority, resolve_process_working_directory, send_process_signal,
+    stop_foreground_group, supports_cooperative_stop,
 };
 
 /// Whether the run's kernel behaves as Windows.

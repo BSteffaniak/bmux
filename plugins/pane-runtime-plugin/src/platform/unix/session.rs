@@ -28,7 +28,9 @@ impl Preparation {
         slave: &bmux_pty::PtySlave,
         command: &bmux_pty::SpawnCommand,
     ) -> std::io::Result<Box<dyn crate::runtime::pty::Child + Send + Sync>> {
-        Ok(Box::new(slave.spawn(command)?))
+        let child = slave.spawn(command)?;
+        crate::platform::reset_child_process_priority(child.id());
+        Ok(Box::new(child))
     }
 }
 

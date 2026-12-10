@@ -5,7 +5,10 @@ pub(crate) mod session;
 use super::{ProcessEntry, ProcessStartIdentity};
 
 pub(crate) use super::native::{path_is_usable_program, program_name_is_on_path};
-pub(crate) use process::{send_process_signal, stop_foreground_group, supports_cooperative_stop};
+pub(crate) use process::{
+    reset_child_process_priority, send_process_signal, stop_foreground_group,
+    supports_cooperative_stop,
+};
 
 pub(crate) const fn baseline_shell() -> &'static str {
     "cmd.exe"

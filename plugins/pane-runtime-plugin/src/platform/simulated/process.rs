@@ -86,3 +86,6 @@ pub(crate) fn resolve_process_working_directory(pid: u32) -> Option<String> {
         .find(|process| process.pid == pid && process.state == ProcessState::Running)
         .map(|process| process.cwd.to_string_lossy().into_owned())
 }
+
+/// Deterministic no-op in simulation: simulated processes have no OS scheduler priority.
+pub(crate) const fn reset_child_process_priority(_pid: u32) {}
