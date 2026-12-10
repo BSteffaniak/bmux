@@ -98,9 +98,29 @@ impl FramePacing {
         u32::try_from(self.window).unwrap_or(Self::MAX_WINDOW)
     }
 
+    /// Number of pushes currently sent and not yet reported applied.
+    pub(crate) const fn in_flight(&self) -> u64 {
+        self.sent.saturating_sub(self.applied)
+    }
+
+    /// Number of pushes that may still be sent before waiting for an acknowledgement.
+    pub(crate) const fn remaining_credits(&self) -> u64 {
+        self.window.saturating_sub(self.in_flight())
+    }
+
     /// Whether another push may be sent now.
     pub(crate) const fn has_credit(&self) -> bool {
-        self.sent - self.applied < self.window
+        self.remaining_credits() > 0
+    }
+
+    /// Whether the final pacing credit should be reserved for focused-pane updates.
+    ///
+    /// Reserved only when `window > 1` and exactly 1 credit remains (meaning at
+    /// least one push is already in flight and its acknowledgement will restore
+    /// credits for unfocused panes). When `window == 1`, no push is in flight at
+    /// `remaining_credits() == 1`, so reserving would starve unfocused panes.
+    pub(crate) const fn should_reserve_last_credit_for_focused(&self) -> bool {
+        self.window > 1 && self.remaining_credits() == 1
     }
 
     /// Count a push sent; returns its sequence.
@@ -137,6 +157,10 @@ pub(crate) struct OutputPushState {
     subscriptions: Mutex<BTreeMap<Uuid, Subscription>>,
     frame_subscriptions: Mutex<BTreeMap<Uuid, FrameSubscription>>,
     barriers_changed: Mutex<std::collections::BTreeSet<Uuid>>,
+    /// Cached `session_id -> focused_pane_id` updated by focus publications so
+    /// push batching can prioritize the focused pane without snapshotting the
+    /// full session layout on every frame.
+    focused_panes: Mutex<BTreeMap<Uuid, Uuid>>,
     /// The last paced stream started (streams are numbered from 1).
     last_paced_stream: AtomicU64,
     registered: OnceLock<bool>,
@@ -171,6 +195,74 @@ fn barriers_changed(
         .barriers_changed
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
+}
+
+fn focused_panes(host: &crate::runtime::PaneRuntimeHost) -> MutexGuard<'_, BTreeMap<Uuid, Uuid>> {
+    host.output_push()
+        .focused_panes
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Update the cached per-session focused pane map used to prioritize pushed frames.
+pub(crate) fn update_focused_panes(
+    host: &crate::runtime::PaneRuntimeHost,
+    focused: BTreeMap<Uuid, Uuid>,
+) {
+    *focused_panes(host) = focused;
+}
+
+/// Look up the currently focused pane for `session_id` from the focus cache,
+/// falling back to the registered runtime on a cache miss.
+fn focused_pane_for_session(
+    host: &crate::runtime::PaneRuntimeHost,
+    handle: &bmux_pane_runtime_state::SessionRuntimeManagerHandle,
+    session_id: Uuid,
+) -> Option<Uuid> {
+    if let Some(focused) = focused_panes(host).get(&session_id).copied() {
+        return Some(focused);
+    }
+    let focused = handle
+        .0
+        .snapshot_session_runtime(SessionId(session_id))
+        .map(|snapshot| snapshot.focused_pane_id);
+    if let Some(focused_id) = focused {
+        focused_panes(host).insert(session_id, focused_id);
+    }
+    focused
+}
+
+/// Move `focused_pane` to index 0 of `pane_ids`, preserving the relative order
+/// of all remaining panes.
+fn prioritize_focused_pane(pane_ids: &mut [Uuid], focused_pane: Option<Uuid>) {
+    if let Some(focused) = focused_pane
+        && let Some(pos) = pane_ids.iter().position(|pane_id| *pane_id == focused)
+        && pos > 0
+    {
+        pane_ids[..=pos].rotate_right(1);
+    }
+}
+
+/// Order `pane_ids` with `focused_pane` first, and when `reserve_for_focused`
+/// is true and multiple panes are subscribed alongside a known focused pane,
+/// narrow the batch to only `[focused_pane]` so unfocused floods cannot burn
+/// the final pacing credit. Returns `(selected_pane_ids, reserved_for_focused)`.
+fn select_paced_pane_ids(
+    pane_ids: &[Uuid],
+    focused_pane: Option<Uuid>,
+    reserve_for_focused: bool,
+) -> (Vec<Uuid>, bool) {
+    let mut ordered = pane_ids.to_vec();
+    prioritize_focused_pane(&mut ordered, focused_pane);
+    if reserve_for_focused
+        && ordered.len() > 1
+        && let Some(focused) = focused_pane
+        && ordered.first() == Some(&focused)
+    {
+        ordered.truncate(1);
+        return (ordered, true);
+    }
+    (ordered, false)
 }
 
 /// Register the pull sources with the host once. False when the host cannot push.
@@ -472,7 +564,7 @@ pub fn pane_output_available(
 
 /// The host can send to `client`: everything it has not seen for its panes, encoded.
 fn pull(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> Option<Vec<u8>> {
-    let (session_id, pane_ids, max_bytes) = {
+    let (session_id, mut pane_ids, max_bytes) = {
         let subscriptions = subscriptions(host);
         let subscription = subscriptions.get(&client)?;
         (
@@ -482,6 +574,8 @@ fn pull(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> Option<Vec<u8>>
         )
     };
     let handle = host.registered_session_runtime()?;
+    let focused_pane = focused_pane_for_session(host, &handle, session_id);
+    prioritize_focused_pane(&mut pane_ids, focused_pane);
     let (chunks, still_pending) = handle.0.attach_pane_output_batch_with_dirty_check(
         SessionId(session_id),
         ClientId(client),
@@ -548,10 +642,63 @@ fn build_frames(
     client: Uuid,
     paced: bool,
 ) -> Option<(Vec<bmux_pane_runtime_state::AttachPaneFrame>, bool)> {
-    let (targets, max_history_lines, observer) = {
+    build_frames_with(
+        host,
+        client,
+        paced,
+        || host.registered_session_runtime(),
+        |handle, session_id| focused_pane_for_session(host, handle, session_id),
+        |handle, targets, max_history_lines| {
+            handle
+                .0
+                .observe_pane_frames(ClientId(client), targets, max_history_lines)
+        },
+        |handle, session_id, pane_ids, max_history_lines| {
+            handle.0.attach_pane_frames(
+                SessionId(session_id),
+                ClientId(client),
+                pane_ids,
+                max_history_lines,
+                bmux_pane_runtime_state::OutputReader::Push,
+            )
+        },
+    )
+}
+
+fn build_frames_with<H, GetHandle, ResolveFocused, FetchObserved, FetchAttached>(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: Uuid,
+    paced: bool,
+    get_handle: GetHandle,
+    resolve_focused: ResolveFocused,
+    fetch_observed: FetchObserved,
+    fetch_attached: FetchAttached,
+) -> Option<(Vec<bmux_pane_runtime_state::AttachPaneFrame>, bool)>
+where
+    GetHandle: FnOnce() -> Option<H>,
+    ResolveFocused: Fn(&H, Uuid) -> Option<Uuid>,
+    FetchObserved: FnOnce(
+        &H,
+        &[(SessionId, Uuid)],
+        usize,
+    ) -> Result<
+        (Vec<bmux_pane_runtime_state::AttachPaneFrame>, bool),
+        bmux_pane_runtime_state::SessionRuntimeError,
+    >,
+    FetchAttached: FnOnce(
+        &H,
+        Uuid,
+        &[Uuid],
+        usize,
+    ) -> Result<
+        (Vec<bmux_pane_runtime_state::AttachPaneFrame>, bool),
+        bmux_pane_runtime_state::SessionRuntimeError,
+    >,
+{
+    let (targets, max_history_lines, observer, reserve_for_focused) = {
         let mut subscriptions = frame_subscriptions(host);
         let subscription = subscriptions.get_mut(&client)?;
-        match subscription.pacing {
+        let reserve_for_focused = match subscription.pacing {
             Some(_) if !paced => return None,
             None if paced => return None,
             Some(pacing) if !pacing.has_credit() => {
@@ -564,36 +711,48 @@ fn build_frames(
                 }
                 return None;
             }
-            _ => {}
-        }
+            Some(pacing) => pacing.should_reserve_last_credit_for_focused(),
+            None => false,
+        };
         (
             subscription.targets.clone(),
             subscription.max_history_lines,
             subscription.observer,
+            reserve_for_focused,
         )
     };
-    let handle = host.registered_session_runtime()?;
-    let built = if observer {
-        let targets: Vec<(SessionId, Uuid)> = targets
+    let handle = get_handle()?;
+    let (built, deferred_unfocused) = if observer {
+        let mut ordered_targets: Vec<(SessionId, Uuid)> = targets
             .iter()
             .map(|(session, pane)| (SessionId(*session), *pane))
             .collect();
-        handle
-            .0
-            .observe_pane_frames(ClientId(client), &targets, max_history_lines)
+        let mut focused_by_session = BTreeMap::new();
+        for (session, _) in &targets {
+            focused_by_session
+                .entry(*session)
+                .or_insert_with(|| resolve_focused(&handle, *session));
+        }
+        ordered_targets.sort_by_key(|(session, pane)| {
+            focused_by_session.get(&session.0).copied().flatten() != Some(*pane)
+        });
+        (
+            fetch_observed(&handle, &ordered_targets, max_history_lines),
+            false,
+        )
     } else {
         // Named by the session the client attached to; its scene may show
         // another session's pane, found by its id.
         let session_id = targets
             .first()
             .map_or_else(Uuid::nil, |(session, _)| *session);
-        let pane_ids: Vec<Uuid> = targets.iter().map(|(_, pane)| *pane).collect();
-        handle.0.attach_pane_frames(
-            SessionId(session_id),
-            ClientId(client),
-            &pane_ids,
-            max_history_lines,
-            bmux_pane_runtime_state::OutputReader::Push,
+        let focused_pane = resolve_focused(&handle, session_id);
+        let raw_pane_ids: Vec<Uuid> = targets.iter().map(|(_, pane)| *pane).collect();
+        let (pane_ids, deferred) =
+            select_paced_pane_ids(&raw_pane_ids, focused_pane, reserve_for_focused);
+        (
+            fetch_attached(&handle, session_id, &pane_ids, max_history_lines),
+            deferred,
         )
     };
     let Ok((frames, still_pending)) = built else {
@@ -608,7 +767,10 @@ fn build_frames(
     if frames.is_empty() {
         // Caught up: nothing is held back for it any more. (While frames keep coming it stays
         // held back between pushes: it has more than its window lets through.)
+        // When unfocused panes were deferred to preserve the last pacing credit for the focused
+        // pane, do not falsely clear `held_back`.
         let caught_up = paced
+            && !deferred_unfocused
             && frame_subscriptions(host)
                 .get_mut(&client)
                 .is_some_and(|subscription| std::mem::take(&mut subscription.held_back));
@@ -855,5 +1017,170 @@ mod tests {
         sink.disconnected.lock().unwrap().insert(client);
         assert!(subscribe_paced_frames(&host, client, session, vec![pane], 0, 2).is_none());
         assert!(frame_subscriptions(&host).is_empty());
+    }
+
+    fn dummy_frame(pane_id: Uuid) -> bmux_pane_runtime_state::AttachPaneFrame {
+        bmux_pane_runtime_state::AttachPaneFrame {
+            pane_id,
+            sync_update_active: false,
+            sync_updates_ended: 0,
+            encoded: vec![1],
+            replay_markers: Vec::new(),
+            clipboard_writes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn prioritize_focused_pane_places_focused_first_and_preserves_other_order() {
+        let p1 = Uuid::from_u128(1);
+        let p2 = Uuid::from_u128(2);
+        let p3 = Uuid::from_u128(3);
+        let p4 = Uuid::from_u128(4);
+
+        let mut panes = vec![p1, p2, p3, p4];
+        prioritize_focused_pane(&mut panes, Some(p3));
+        assert_eq!(panes, vec![p3, p1, p2, p4]);
+
+        // Already first or absent leaves order unchanged.
+        prioritize_focused_pane(&mut panes, Some(p3));
+        assert_eq!(panes, vec![p3, p1, p2, p4]);
+        prioritize_focused_pane(&mut panes, Some(Uuid::from_u128(99)));
+        assert_eq!(panes, vec![p3, p1, p2, p4]);
+        prioritize_focused_pane(&mut panes, None);
+        assert_eq!(panes, vec![p3, p1, p2, p4]);
+    }
+
+    #[test]
+    fn pacing_reserves_last_credit_for_focused_when_window_gt_one_and_never_starves_window_one() {
+        let mut window_one = FramePacing::new(1, 1);
+        assert_eq!(window_one.remaining_credits(), 1);
+        assert!(!window_one.should_reserve_last_credit_for_focused());
+        window_one.send();
+        assert_eq!(window_one.remaining_credits(), 0);
+        assert!(!window_one.has_credit());
+        assert!(!window_one.should_reserve_last_credit_for_focused());
+
+        let mut window_two = FramePacing::new(2, 2);
+        assert_eq!(window_two.remaining_credits(), 2);
+        assert!(!window_two.should_reserve_last_credit_for_focused());
+        window_two.send();
+        assert_eq!(window_two.remaining_credits(), 1);
+        assert!(window_two.should_reserve_last_credit_for_focused());
+        window_two.send();
+        assert_eq!(window_two.remaining_credits(), 0);
+        assert!(!window_two.has_credit());
+        assert!(!window_two.should_reserve_last_credit_for_focused());
+        window_two.applied(2, 1).unwrap();
+        assert_eq!(window_two.remaining_credits(), 1);
+        assert!(window_two.should_reserve_last_credit_for_focused());
+        window_two.applied(2, 2).unwrap();
+        assert_eq!(window_two.remaining_credits(), 2);
+        assert!(!window_two.should_reserve_last_credit_for_focused());
+    }
+
+    #[test]
+    fn build_frames_orders_focused_first_and_reserves_final_credit_for_focused_pane() {
+        let (host, _sink) = host();
+        let client = Uuid::from_u128(1);
+        let session = Uuid::from_u128(9);
+        let unfocused = Uuid::from_u128(10);
+        let focused = Uuid::from_u128(20);
+        update_focused_panes(&host, BTreeMap::from([(session, focused)]));
+
+        let stream = subscribe_paced_frames(&host, client, session, vec![unfocused, focused], 0, 2)
+            .unwrap()
+            .stream();
+
+        let requested_order = Mutex::new(Vec::<Vec<Uuid>>::new());
+        let pull_with_dirty = |dirty: &[Uuid]| -> Option<Vec<Uuid>> {
+            let dirty_set: std::collections::BTreeSet<Uuid> = dirty.iter().copied().collect();
+            let (frames, _) = build_frames_with(
+                &host,
+                client,
+                true,
+                || Some(()),
+                |(), sid| focused_panes(&host).get(&sid).copied(),
+                |(), _, _| Ok((Vec::new(), false)),
+                |(), _sid, pane_ids, _| {
+                    requested_order.lock().unwrap().push(pane_ids.to_vec());
+                    let built = pane_ids
+                        .iter()
+                        .copied()
+                        .filter(|id| dirty_set.contains(id))
+                        .map(dummy_frame)
+                        .collect();
+                    Ok((built, false))
+                },
+            )?;
+            count_paced_push(&host, client);
+            Some(frames.into_iter().map(|f| f.pane_id).collect())
+        };
+
+        // Credit 1 of 2: both panes requested with focused pane ordered FIRST.
+        let sent1 = pull_with_dirty(&[unfocused]).expect("unfocused sent with 2 credits");
+        assert_eq!(sent1, vec![unfocused]);
+        assert_eq!(
+            requested_order.lock().unwrap().last().unwrap(),
+            &vec![focused, unfocused]
+        );
+        assert_eq!(pacing(&host, client).unwrap().remaining_credits(), 1);
+
+        // Only 1 credit left: unfocused flood must NOT consume the reserved final credit.
+        assert!(pull_with_dirty(&[unfocused]).is_none());
+        assert_eq!(
+            requested_order.lock().unwrap().last().unwrap(),
+            &vec![focused]
+        );
+        assert_eq!(pacing(&host, client).unwrap().remaining_credits(), 1);
+
+        // Focused pane update immediately uses the reserved final credit.
+        let sent2 = pull_with_dirty(&[focused, unfocused]).expect("focused uses reserved credit");
+        assert_eq!(sent2, vec![focused]);
+        assert_eq!(pacing(&host, client).unwrap().remaining_credits(), 0);
+
+        // Once both pushes are acknowledged, credits return to 2 and unfocused resumes.
+        paced_frames_applied(&host, client, stream, 2).unwrap();
+        let sent3 = pull_with_dirty(&[unfocused]).expect("unfocused resumes after ack");
+        assert_eq!(sent3, vec![unfocused]);
+    }
+
+    #[test]
+    fn build_frames_window_one_never_starves_unfocused_panes() {
+        let (host, _sink) = host();
+        let client = Uuid::from_u128(1);
+        let session = Uuid::from_u128(9);
+        let unfocused = Uuid::from_u128(10);
+        let focused = Uuid::from_u128(20);
+        update_focused_panes(&host, BTreeMap::from([(session, focused)]));
+
+        let stream = subscribe_paced_frames(&host, client, session, vec![unfocused, focused], 0, 1)
+            .unwrap()
+            .stream();
+
+        let requested = Mutex::new(Vec::<Vec<Uuid>>::new());
+        let (frames, _) = build_frames_with(
+            &host,
+            client,
+            true,
+            || Some(()),
+            |(), sid| focused_panes(&host).get(&sid).copied(),
+            |(), _, _| Ok((Vec::new(), false)),
+            |(), _sid, pane_ids, _| {
+                requested.lock().unwrap().push(pane_ids.to_vec());
+                Ok((vec![dummy_frame(unfocused)], false))
+            },
+        )
+        .expect("window == 1 must allow unfocused pane to make progress");
+        count_paced_push(&host, client);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].pane_id, unfocused);
+        // Focused pane is still ordered first in the batch.
+        assert_eq!(
+            requested.lock().unwrap().as_slice(),
+            &[vec![focused, unfocused]]
+        );
+        // After ack, credit returns to 1 and unfocused can still send.
+        paced_frames_applied(&host, client, stream, 1).unwrap();
+        assert!(pacing(&host, client).unwrap().has_credit());
     }
 }

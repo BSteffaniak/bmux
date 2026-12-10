@@ -44,10 +44,12 @@ pub(crate) fn publish_focus_state_snapshot(host: &crate::runtime::PaneRuntimeHos
         return;
     };
     let mut entries = BTreeMap::new();
+    let mut focused_panes = BTreeMap::new();
     for session_id in handle.0.list_session_ids() {
         let Some(snapshot) = handle.0.snapshot_session_runtime(session_id) else {
             continue;
         };
+        focused_panes.insert(session_id.0, snapshot.focused_pane_id);
         entries.insert(
             session_id.0,
             FocusSnapshot {
@@ -56,6 +58,7 @@ pub(crate) fn publish_focus_state_snapshot(host: &crate::runtime::PaneRuntimeHos
             },
         );
     }
+    output_push::update_focused_panes(host, focused_panes);
     // Per-activation monotonic counter so subscribers can order updates.
     let revision = host.next_focus_revision();
     let payload = SessionFocusStateMap { entries, revision };
