@@ -92,7 +92,9 @@ pub struct Frame<'buffer> {
     /// Storage for the changed columns of the row being painted, shared by every row.
     changed_columns: crate::buffer::ChangedColumns,
     /// While this frame records a picture ([`crate::picture`]), what painting it produced.
-    recorder: Option<Box<crate::picture::Recorder>>,
+    /// Read directly by [`crate::paint`]'s recording check, so a frame that records nothing
+    /// costs each paint call one field test and no call.
+    pub(crate) recorder: Option<Box<crate::picture::Recorder>>,
 }
 
 /// Every metadata channel a frame staged, taken out of it (for a recorded picture).
