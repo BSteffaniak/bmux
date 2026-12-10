@@ -108,6 +108,7 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_codec",
+ "bmux_socket_path",
  "libc",
  "serde",
  "serde_json",
@@ -136,6 +137,7 @@ dependencies = [
 name = "bmux_plugin_runtime"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_socket_path",
  "serde",
  "serde_json",
  "switchy_async",
@@ -209,6 +211,14 @@ dependencies = [
  "bmux_plugin_sdk",
  "serde",
  "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_socket_path"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "libc",
+ "switchy_digest",
 ]
 
 [[package]]
