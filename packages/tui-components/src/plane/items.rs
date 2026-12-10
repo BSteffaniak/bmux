@@ -82,6 +82,7 @@ use super::camera::DetailLevel;
 use super::connectors::WorldToScreen;
 use super::geometry::{ItemId, WorldRect};
 use super::input::ExpandedItem;
+use super::live::ItemContent;
 use super::overview::OverviewEmphasis;
 use super::styles::{PlanePalette, blend, tint};
 
@@ -226,6 +227,18 @@ pub trait PlaneItems {
         let _ = (id, interior);
         Vec::new()
     }
+
+    /// The live content of `id`: a component (or a paint closure) the plane paints inside the
+    /// item at full detail, with the smart detail ladder of [`live`](super::live). `None` (the
+    /// default) draws the item as a card, pill or point.
+    ///
+    /// Called for every visible item each frame, and again for the item an event is routed to
+    /// ([`LiveInput::route`](super::live::LiveInput::route)), so build content cheaply from
+    /// borrowed caller state, as a virtual list's item source does.
+    fn content(&self, id: ItemId) -> Option<ItemContent<'_>> {
+        let _ = id;
+        None
+    }
 }
 
 impl PlaneItems for BTreeMap<ItemId, PlaneItem<'_>> {
@@ -314,36 +327,10 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         }
     }
 
-    /// Paint `item` as a card; `lines` produces its interior.
-    // Geometry reads best with short names: x0/y0/x1/y1, w/h.
-    #[allow(clippy::many_single_char_names)]
-    pub fn card(
-        &self,
-        cx: &mut PaintCx<'_, '_>,
-        item: &PlaneItem<'_>,
-        lines: impl FnOnce(&CardInterior) -> Vec<Line>,
-    ) {
-        let n = item.rect;
+    /// A card's background, border colour and border cue (see the [module docs](self)).
+    fn card_colours(&self, item: &PlaneItem<'_>) -> (Color, Color, Modifier) {
         let p = self.palette;
         let e = item.emphasis;
-        let (sx, sy) = self.projection.to_screen(n.x, n.y);
-        let (ex, ey) = self.projection.to_screen(n.x + n.width, n.y + n.height);
-        let (x0, y0, x1, y1) = (cell(sx), cell(sy), cell(ex), cell(ey));
-        let (w, h) = (x1 - x0, y1 - y0);
-        if w < 4 || h < 3 {
-            return;
-        }
-        // A hovered card grows to fit its whole name (with its marks).
-        let (x0, x1, w) = {
-            let (x0i, wi) = (screen_i32(x0), screen_i32(w));
-            let needed = i32::try_from(display_width(item.name())).unwrap_or(i32::MAX - 12) + 11;
-            let (x0w, ww) = self.span(item, x0i, wi, needed);
-            if ww > wi {
-                self.note_expanded(item.id, (i64::from(x0w), i64::from(ww)), (y0, y1));
-            }
-            (i64::from(x0w), i64::from(x0w + ww), i64::from(ww))
-        };
-        self.pointer(cx, item.id, (x0, y0), (x1, y1));
         let tinted = match e.role {
             ItemRole::Selected => tint(p.surface, p.selected, 0.10),
             ItemRole::Hovered => tint(p.surface, p.text, 0.05),
@@ -363,6 +350,164 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         if tinted.is_none() {
             border_cue = border_cue.union(p.cues.untinted);
         }
+        (bg, border, border_cue)
+    }
+
+    /// The cells `item`'s world rectangle covers on screen (edges rounded to cell boundaries).
+    pub fn screen_rect(&self, item: &PlaneItem<'_>) -> ScreenRect {
+        let n = item.rect;
+        let (sx, sy) = self.projection.to_screen(n.x, n.y);
+        let (ex, ey) = self.projection.to_screen(n.x + n.width, n.y + n.height);
+        let (x0, y0) = (cell(sx), cell(sy));
+        ScreenRect {
+            x: x0,
+            y: y0,
+            width: cell(ex) - x0,
+            height: cell(ey) - y0,
+        }
+    }
+
+    /// The row a pill of `item` is drawn on, as a screen rectangle one row tall (at least one
+    /// column wide).
+    pub fn pill_row(&self, item: &PlaneItem<'_>) -> ScreenRect {
+        let n = item.rect;
+        let (sx, sy) = self.projection.to_screen(n.x, n.y + n.height / 2.0);
+        let (ex, _) = self.projection.to_screen(n.x + n.width, n.y);
+        let (x0, x1) = (cell(sx), cell(ex));
+        ScreenRect {
+            x: x0,
+            y: floor_cell(sy),
+            width: (x1 - x0).max(1),
+            height: 1,
+        }
+    }
+
+    /// Register `item`'s hand pointer over `rect`.
+    pub fn pointer_over(&self, cx: &mut PaintCx<'_, '_>, item: &PlaneItem<'_>, rect: ScreenRect) {
+        self.pointer(
+            cx,
+            item.id,
+            (rect.x, rect.y),
+            (rect.x + rect.width, rect.y + rect.height),
+        );
+    }
+
+    /// Paint the frame of an item with live content and return its content rectangle and
+    /// background, or `None` when the item is too small for any content (see
+    /// [`live`](super::live#frames)). Unframed content fills the whole item.
+    // Geometry reads best with short names: x0/y0/x1/y1, w/h.
+    #[allow(clippy::many_single_char_names)]
+    pub fn frame(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        item: &PlaneItem<'_>,
+        framed: bool,
+        focused: bool,
+    ) -> Option<(ScreenRect, Color)> {
+        let r = self.screen_rect(item);
+        let p = self.palette;
+        let e = item.emphasis;
+        let inset = i64::from(framed);
+        if r.width - 2 * inset < 1 || r.height - 2 * inset < 1 {
+            return None;
+        }
+        self.pointer_over(cx, item, r);
+        let (bg, border, border_cue) = self.card_colours(item);
+        if !framed {
+            return Some((r, bg));
+        }
+        let (x0, y0) = (screen_i32(r.x), r.y);
+        let (x1, y1) = (screen_i32(r.x + r.width), r.y + r.height);
+        let w = x1 - x0;
+        let style_bg = self.fade(Style::new().bg(bg), e);
+        let bg = style_bg.bg.unwrap_or(bg);
+        for y in y0..y1 {
+            cx.replace_blanks(x0, y, u16::try_from(w).unwrap_or(u16::MAX), style_bg);
+        }
+        let border = if focused { p.selected } else { border };
+        let line = self
+            .fade(Style::new().fg(border), e)
+            .bg(bg)
+            .add_modifier(border_cue);
+        let (h_, v_, tl, tr, bl, br) = if focused || e.role == ItemRole::Selected {
+            ("━", "┃", "┏", "┓", "┗", "┛")
+        } else if e.folded {
+            ("═", "║", "╔", "╗", "╚", "╝")
+        } else {
+            ("─", "│", "╭", "╮", "╰", "╯")
+        };
+        for x in (x0 + 1)..(x1 - 1) {
+            cx.set_cell(x, y0, h_, line);
+            cx.set_cell(x, y1 - 1, h_, line);
+        }
+        for y in (y0 + 1)..(y1 - 1) {
+            cx.set_cell(x0, y, v_, line);
+            cx.set_cell(x1 - 1, y, v_, line);
+        }
+        cx.set_cell(x0, y0, tl, line);
+        cx.set_cell(x1 - 1, y0, tr, line);
+        cx.set_cell(x0, y1 - 1, bl, line);
+        cx.set_cell(x1 - 1, y1 - 1, br, line);
+        // The title in the top border: a mark in the item's tone, then its name.
+        let room = usize::try_from(w - 4).unwrap_or(0);
+        if room >= 3 {
+            let mut title = self.fade(Style::new().fg(p.text), e).bg(bg);
+            if focused || e.role == ItemRole::Selected {
+                title = title.add_modifier(Modifier::BOLD);
+            }
+            let name = ellipsize(item.name(), room - 3);
+            let spans = vec![
+                Span::styled(" ", title),
+                Span::styled("●", self.fade(Style::new().fg(item.tone), e).bg(bg)),
+                Span::styled(format!(" {name} "), title),
+            ];
+            let width = u16::try_from(display_width(&name) + 4).unwrap_or(0);
+            cx.write_line(
+                LocalRect::new(x0 + 1, y0, width, 1),
+                &Line::from_spans(spans),
+            );
+        }
+        Some((
+            ScreenRect {
+                x: r.x + 1,
+                y: r.y + 1,
+                width: r.width - 2,
+                height: r.height - 2,
+            },
+            bg,
+        ))
+    }
+
+    /// Paint `item` as a card; `lines` produces its interior.
+    // Geometry reads best with short names: x0/y0/x1/y1, w/h.
+    #[allow(clippy::many_single_char_names)]
+    pub fn card(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        item: &PlaneItem<'_>,
+        lines: impl FnOnce(&CardInterior) -> Vec<Line>,
+    ) {
+        let n = item.rect;
+        let e = item.emphasis;
+        let (sx, sy) = self.projection.to_screen(n.x, n.y);
+        let (ex, ey) = self.projection.to_screen(n.x + n.width, n.y + n.height);
+        let (x0, y0, x1, y1) = (cell(sx), cell(sy), cell(ex), cell(ey));
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w < 4 || h < 3 {
+            return;
+        }
+        // A hovered card grows to fit its whole name (with its marks).
+        let (x0, x1, w) = {
+            let (x0i, wi) = (screen_i32(x0), screen_i32(w));
+            let needed = i32::try_from(display_width(item.name())).unwrap_or(i32::MAX - 12) + 11;
+            let (x0w, ww) = self.span(item, x0i, wi, needed);
+            if ww > wi {
+                self.note_expanded(item.id, (i64::from(x0w), i64::from(ww)), (y0, y1));
+            }
+            (i64::from(x0w), i64::from(x0w + ww), i64::from(ww))
+        };
+        self.pointer(cx, item.id, (x0, y0), (x1, y1));
+        let (bg, border, border_cue) = self.card_colours(item);
         let (x0i, x1i) = (screen_i32(x0), screen_i32(x1));
         let style_bg = self.fade(Style::new().bg(bg), e);
         let bg = style_bg.bg.unwrap_or(bg);
@@ -520,6 +665,40 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
             }
             raster.fill_rect(px0 - 2, py0 - 2, px1 + 2, py0 - 1, ink);
             raster.fill_rect(px0 - 2, py1 + 1, px1 + 2, py1 + 2, ink);
+        }
+    }
+}
+
+/// A rectangle of screen cells that may lie partly or wholly off the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ScreenRect {
+    pub x: i64,
+    pub y: i64,
+    pub width: i64,
+    pub height: i64,
+}
+
+impl ScreenRect {
+    /// Its size, saturating to the paint context's cell counts (empty when negative).
+    pub fn size(self) -> bmux_tui::geometry::Size {
+        let clamp = |v: i64| u16::try_from(v.max(0)).unwrap_or(u16::MAX);
+        bmux_tui::geometry::Size::new(clamp(self.width), clamp(self.height))
+    }
+
+    /// The part of it inside `clip`, as terminal cells (empty when none is).
+    pub fn visible(self, clip: Rect) -> Rect {
+        let left = self.x.max(i64::from(clip.x));
+        let top = self.y.max(i64::from(clip.y));
+        let right = (self.x + self.width).min(i64::from(clip.right()));
+        let bottom = (self.y + self.height).min(i64::from(clip.bottom()));
+        match (
+            u16::try_from(left),
+            u16::try_from(top),
+            u16::try_from(right - left),
+            u16::try_from(bottom - top),
+        ) {
+            (Ok(x), Ok(y), Ok(w), Ok(h)) if w > 0 && h > 0 => Rect::new(x, y, w, h),
+            _ => Rect::default(),
         }
     }
 }

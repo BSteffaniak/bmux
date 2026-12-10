@@ -1,0 +1,495 @@
+//! Live items: arbitrary components painted inside plane items, with a smart detail ladder.
+//!
+//! An item whose [`PlaneItems::content`] returns an [`ItemContent`] embeds a bmux
+//! [`Component`] (or a paint closure, [`ItemContent::paint`]). The plane paints it *live*, at
+//! full detail, inside the item's projected rectangle, and routes pointer and keyboard input
+//! into it ([`LiveInput`]). As the camera zooms out the item steps down a ladder of detail
+//! levels, so almost every component needs no custom renderer:
+//!
+//! | Level | Drawn as | Interactive |
+//! | --- | --- | --- |
+//! | `Live` (zoom within [`DetailThresholds::live`] of 1) | the component painted at the size it gets | yes |
+//! | `Reflowed` (content at least [`ContentThresholds::reflowed`], or the item's [`ItemContent::readable`]) | the component repainted at its smaller (or larger) on-screen size: components paint into whatever rectangle they get | yes |
+//! | `Thumbnail` (content at least [`ContentThresholds::thumbnail`]) | a picture of the component's paint at its natural size, drawn scaled through a [`ThumbnailRenderer`] (a label until the framework scales pictures), or the item's own [`ItemContent::thumbnail`] painter | no |
+//! | `Label` | the item's pill (one row with its name), or the item's own [`ItemContent::summary`] painter | no |
+//! | `Point` | a sub-cell dot, as any item | no |
+//!
+//! [`DetailThresholds::content_level`] chooses the level. Items without content keep the card,
+//! pill and point drawing (and bdag parity) unchanged.
+//!
+//! # Frames
+//!
+//! Content is framed by default ([`ItemContent::framed`]): the item's rectangle is filled with
+//! its card background and drawn with a one-cell border coloured by its emphasis exactly as a
+//! card's (heavy when selected or focused, double when folded; a focused item's border takes
+//! [`PlanePalette::selected`]), with a title in the top border: a `●` in the item's tone and its
+//! name. The content rectangle is the inside of the border, so its on-screen size is the item's
+//! less two cells each way; unframed content fills the item. Components paint under an inherited
+//! style carrying the card background, so cells they leave without a background keep it.
+//!
+//! # Thumbnails
+//!
+//! A thumbnail is the component recorded into a [`Picture`] at its natural size (the content
+//! rectangle at zoom 1) and drawn through a uniform-per-axis scale and a translation onto the
+//! content rectangle by the plane's [`ThumbnailRenderer`]. The default, [`ProjectedPictures`],
+//! calls [`PaintCx::draw_picture_projected`]: until the cell resampler exists it refuses scaling
+//! projections, and the plane then draws the item at the `Label` level instead (it asks
+//! [`ThumbnailRenderer::supports`] before painting anything, so no picture is recorded in vain).
+//! [`LiveInput`] routes nothing to thumbnails; the metadata a renderer draws with a picture (the
+//! resampler's transformed hit regions) is the renderer's.
+//!
+//! # Interaction
+//!
+//! Live and reflowed items are laid out once per paint, at their content rectangle's size, and
+//! painted from that layout in a child context translated to the content rectangle and clipped
+//! to it and the viewport; the plane reports each one in [`PlanePaint::live`] as a [`LiveItem`]
+//! (its layout, origin and visible cells). [`LiveInput::route`] routes events through exactly
+//! that layout, transform and clip, so painting and input use one layout. Items off screen are
+//! not painted, are not reported and receive nothing. Before the component paints, the item
+//! registers its `{prefix}.item.{id}` hit region over its whole rectangle, so the component's
+//! own hit regions lie above it.
+//!
+//! Application state stays caller-owned: the component borrows it (a table's
+//! `RefCell<TableState>`, a text view's scroll state), and [`LiveInput`] holds only the focused
+//! item and the item holding a pointer capture. See [`LiveInput`] for which events go where.
+//!
+//! [`PlaneItems::content`]: super::PlaneItems::content
+//! [`DetailThresholds::live`]: super::DetailThresholds::live
+//! [`DetailThresholds::content_level`]: super::DetailThresholds::content_level
+//! [`ContentThresholds::reflowed`]: super::ContentThresholds::reflowed
+//! [`ContentThresholds::thumbnail`]: super::ContentThresholds::thumbnail
+//! [`PlanePalette::selected`]: super::PlanePalette::selected
+//! [`PlanePaint::live`]: super::PlanePaint::live
+
+use bmux_tui::buffer::Buffer;
+use bmux_tui::component::{
+    Component, Constraints, Element, EventCx, LayoutCx, LayoutId, LayoutNode, LogicalSize,
+};
+use bmux_tui::event::{Event, EventOutcome, MouseEventKind};
+use bmux_tui::frame::Frame;
+use bmux_tui::geometry::{Point, Rect, Size};
+use bmux_tui::paint::PaintCx;
+use bmux_tui::picture::{Picture, PictureRecording, PictureReplayError, ReplayPath};
+use bmux_tui::projection::Projection;
+use bmux_tui::style::Color;
+
+use super::camera::{DetailLevel, ScreenSize};
+use super::geometry::ItemId;
+use super::items::{ItemEmphasis, PlaneItems};
+use super::paint::PlanePaint;
+use super::styles::PlanePalette;
+
+/// What a custom summary or thumbnail painter receives besides its painting context, whose
+/// origin is the top-left cell of the area it paints and whose clip is that area (and the
+/// viewport).
+#[derive(Debug, Clone, Copy)]
+pub struct ContentFrame<'p> {
+    /// The area's size in cells.
+    pub size: Size,
+    /// The level being drawn (`Thumbnail` or `Label`).
+    pub level: DetailLevel,
+    /// The item's emphasis (fade content with [`PlanePalette::fade_style`] when faded).
+    pub emphasis: ItemEmphasis,
+    /// The background under the area: the card background inside a frame, else the surface.
+    pub background: Color,
+    /// The plane's palette.
+    pub palette: &'p PlanePalette,
+}
+
+/// A custom painter for one detail level of an item's content.
+pub type ContentPainter<'a> = Box<dyn Fn(&mut PaintCx<'_, '_>, &ContentFrame<'_>) + 'a>;
+
+/// The live content of an item. See the [module docs](self).
+pub struct ItemContent<'a> {
+    pub(crate) body: Element<'a>,
+    pub(crate) framed: bool,
+    pub(crate) readable: Option<ScreenSize>,
+    pub(crate) interactive: bool,
+    pub(crate) summary: Option<ContentPainter<'a>>,
+    pub(crate) thumbnail: Option<ContentPainter<'a>>,
+}
+
+impl std::fmt::Debug for ItemContent<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ItemContent")
+            .field("framed", &self.framed)
+            .field("readable", &self.readable)
+            .field("interactive", &self.interactive)
+            .field("summary", &self.summary.is_some())
+            .field("thumbnail", &self.thumbnail.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> ItemContent<'a> {
+    /// Content that is `component`: framed, interactive, readable from the plane's
+    /// [`ContentThresholds::reflowed`](super::ContentThresholds::reflowed), with the default
+    /// thumbnail and label.
+    #[must_use]
+    pub fn component(component: impl Component + 'a) -> Self {
+        Self::element(Element::new(component))
+    }
+
+    /// Content that is `element` (see [`Self::component`]).
+    #[must_use]
+    pub const fn element(element: Element<'a>) -> Self {
+        Self {
+            body: element,
+            framed: true,
+            readable: None,
+            interactive: true,
+            summary: None,
+            thumbnail: None,
+        }
+    }
+
+    /// Content painted by `paint` into a rectangle of the given size (at its local origin), as a
+    /// component without input (see [`Self::component`]).
+    #[must_use]
+    pub fn paint(paint: impl Fn(&mut PaintCx<'_, '_>, Size) + 'a) -> Self {
+        Self::component(PaintFn(paint))
+    }
+
+    /// Return this content framed (the default) or filling the item.
+    #[must_use]
+    pub const fn framed(mut self, framed: bool) -> Self {
+        self.framed = framed;
+        self
+    }
+
+    /// Return this content reflowed only while its rectangle is at least `size`; smaller, it
+    /// becomes a thumbnail or a label.
+    #[must_use]
+    pub const fn readable(mut self, size: ScreenSize) -> Self {
+        self.readable = Some(size);
+        self
+    }
+
+    /// Return this content receiving input while live (the default) or never.
+    #[must_use]
+    pub const fn interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
+
+    /// Return this content drawn at the `Label` level by `paint` instead of the item's pill. It
+    /// paints the pill's row (one row, at least one column).
+    #[must_use]
+    pub fn summary(mut self, paint: impl Fn(&mut PaintCx<'_, '_>, &ContentFrame<'_>) + 'a) -> Self {
+        self.summary = Some(Box::new(paint));
+        self
+    }
+
+    /// Return this content drawn at the `Thumbnail` level by `paint` (inside its frame) instead
+    /// of a scaled picture of the component.
+    #[must_use]
+    pub fn thumbnail(
+        mut self,
+        paint: impl Fn(&mut PaintCx<'_, '_>, &ContentFrame<'_>) + 'a,
+    ) -> Self {
+        self.thumbnail = Some(Box::new(paint));
+        self
+    }
+
+    /// The component.
+    #[must_use]
+    pub fn body(&self) -> &dyn Component {
+        self.body.as_component()
+    }
+}
+
+/// A paint closure as a component filling the rectangle it is given.
+struct PaintFn<F>(F);
+
+impl<F: Fn(&mut PaintCx<'_, '_>, Size)> Component for PaintFn<F> {
+    fn layout(&self, constraints: Constraints, cx: &mut LayoutCx) -> LayoutNode {
+        cx.record_measurement();
+        let size = constraints.constrain(LogicalSize::new(
+            constraints.max_width(),
+            constraints.max_height().unwrap_or(0),
+        ));
+        LayoutNode::leaf(LayoutId::new("plane.content"), size)
+    }
+
+    fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        (self.0)(cx, layout.terminal_rect(0, 0).size());
+    }
+}
+
+/// Draws pictures through scaling projections: the seam between a plane's thumbnails and the
+/// cell resampler.
+pub trait ThumbnailRenderer {
+    /// Whether [`Self::draw`] can draw through `projection`. The plane asks before painting a
+    /// thumbnail and draws the item's label instead when it cannot.
+    fn supports(&self, projection: &Projection) -> bool;
+
+    /// Draw `picture` through `projection` (its local coordinates to `cx`'s).
+    ///
+    /// # Errors
+    /// Returns the replay error when the picture cannot be drawn through `projection`.
+    fn draw(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        picture: &Picture,
+        projection: &Projection,
+    ) -> Result<ReplayPath, PictureReplayError>;
+}
+
+/// The default [`ThumbnailRenderer`]: [`PaintCx::draw_picture_projected`].
+///
+/// [`ThumbnailRenderer::supports`] asks the framework by drawing an empty picture through the
+/// projection into a one-cell scratch frame, so thumbnails appear as soon as the framework
+/// draws pictures through scaling projections, without a change here.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProjectedPictures;
+
+impl ThumbnailRenderer for ProjectedPictures {
+    fn supports(&self, projection: &Projection) -> bool {
+        let Ok(empty) = PictureRecording::new(Rect::default()).record(|_| {}) else {
+            return false;
+        };
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 1, 1));
+        let mut frame = Frame::new(&mut buffer);
+        PaintCx::new(&mut frame)
+            .draw_picture_projected(&empty, projection)
+            .is_ok()
+    }
+
+    fn draw(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        picture: &Picture,
+        projection: &Projection,
+    ) -> Result<ReplayPath, PictureReplayError> {
+        cx.draw_picture_projected(picture, projection)
+    }
+}
+
+/// A live item as the last paint laid it out (layout write-back, [`PlanePaint::live`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveItem {
+    /// The item.
+    pub id: ItemId,
+    /// `Live` or `Reflowed`.
+    pub level: DetailLevel,
+    /// The screen column of the content rectangle's left edge (it may be off screen).
+    pub x: i32,
+    /// The screen row of the content rectangle's top edge (it may be off screen).
+    pub y: i64,
+    /// The content rectangle's size: what the component was laid out to.
+    pub size: Size,
+    /// The visible part of the content rectangle (inside the viewport); never empty.
+    pub clip: Rect,
+    /// Whether the content takes input ([`ItemContent::interactive`]).
+    pub interactive: bool,
+    /// The component's layout, as painted.
+    pub layout: LayoutNode,
+}
+
+impl LiveItem {
+    /// Whether screen cell `point` shows this item's content.
+    #[must_use]
+    pub const fn contains(&self, point: Point) -> bool {
+        self.clip.contains(point)
+    }
+
+    /// An event context for this item: its layout, translated to its content rectangle and
+    /// clipped to its visible cells, as it was painted.
+    pub fn with_event_cx<R>(&self, f: impl FnOnce(&mut EventCx<'_>) -> R) -> R {
+        let mut cx = EventCx::with_clip(&self.layout, self.clip);
+        cx.with_transform(0, 0, self.x, self.y, self.clip, f)
+    }
+}
+
+/// The result of [`LiveInput::route`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveRouting {
+    /// The live item the event was offered to, if any.
+    pub item: Option<ItemId>,
+    /// What its component did; [`EventOutcome::Ignored`] (also when no item took the event)
+    /// means route the event on, to the plane's controller.
+    pub outcome: EventOutcome,
+    /// Whether the focused item changed (redraw: the focused frame changed).
+    pub focus_changed: bool,
+}
+
+impl LiveRouting {
+    const IGNORED: Self = Self {
+        item: None,
+        outcome: EventOutcome::Ignored,
+        focus_changed: false,
+    };
+
+    /// Whether a live item consumed the event.
+    #[must_use]
+    pub const fn consumed(&self) -> bool {
+        !matches!(self.outcome, EventOutcome::Ignored)
+    }
+
+    /// Whether the plane should be drawn again.
+    #[must_use]
+    pub const fn needs_redraw(&self) -> bool {
+        self.focus_changed || matches!(self.outcome, EventOutcome::Redraw)
+    }
+}
+
+/// Caller-owned input state of a plane's live items: the focused item and the item holding a
+/// pointer capture. Transient, like the plane controller's gesture.
+///
+/// Route each event through [`Self::route`] before the plane's
+/// [`PlaneController`](super::PlaneController), unless the controller has a press in progress
+/// ([`PlaneController::is_pressed`](super::PlaneController::is_pressed)), and hand it to the
+/// controller when the routing is not [consumed](LiveRouting::consumed):
+///
+/// | Event | Goes to |
+/// | --- | --- |
+/// | Left, middle or right press | the topmost live, interactive item whose visible content contains it (not on the overview or the zoom control): it becomes the focused item, and holds the pointer capture when its component consumes the press. A press elsewhere clears the focus. |
+/// | Drag, release | the capturing item wherever the pointer is (a release ends the capture), else the item under the pointer |
+/// | Pointer move | the item under the pointer |
+/// | Wheel | the item under the pointer when it is the focused item (otherwise the plane zooms and pans) |
+/// | Key, paste | the focused item, while it is live; a focused item no longer live loses the focus |
+/// | Anything else | nobody |
+///
+/// Applications bind their own key to leave a focused item (bdag-like plane navigation resumes
+/// once [`Self::blur`] clears it); keys the component ignores come back as not consumed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveInput {
+    focused: Option<ItemId>,
+    captured: Option<ItemId>,
+}
+
+impl LiveInput {
+    /// The focused live item: keys go to it.
+    #[must_use]
+    pub const fn focused(&self) -> Option<ItemId> {
+        self.focused
+    }
+
+    /// The item holding the pointer capture.
+    #[must_use]
+    pub const fn captured(&self) -> Option<ItemId> {
+        self.captured
+    }
+
+    /// Focus `item` (`None` clears the focus); returns whether the focus changed.
+    pub fn focus(&mut self, item: Option<ItemId>) -> bool {
+        let changed = self.focused != item;
+        self.focused = item;
+        changed
+    }
+
+    /// Clear the focus and the capture; returns whether the focus changed.
+    pub fn blur(&mut self) -> bool {
+        self.captured = None;
+        self.focus(None)
+    }
+
+    /// Route `event` to the live item it is for (see the [type docs](Self)), through the
+    /// layouts `paint` (the last paint's write-back) reports, building each component again
+    /// from `items`.
+    pub fn route<S: PlaneItems + ?Sized>(
+        &mut self,
+        event: &Event,
+        items: &S,
+        paint: &PlanePaint,
+    ) -> LiveRouting {
+        match event {
+            Event::Mouse(mouse) => {
+                self.route_mouse(event, mouse.kind, mouse.position, items, paint)
+            }
+            Event::Key(_) | Event::Paste(_) => {
+                let Some(id) = self.focused else {
+                    return LiveRouting::IGNORED;
+                };
+                let Some(live) = paint.live.iter().find(|l| l.id == id && l.interactive) else {
+                    self.focused = None;
+                    self.captured = None;
+                    return LiveRouting {
+                        focus_changed: true,
+                        ..LiveRouting::IGNORED
+                    };
+                };
+                LiveRouting {
+                    item: Some(id),
+                    outcome: forward(items, live, event),
+                    focus_changed: false,
+                }
+            }
+            _ => LiveRouting::IGNORED,
+        }
+    }
+
+    fn route_mouse<S: PlaneItems + ?Sized>(
+        &mut self,
+        event: &Event,
+        kind: MouseEventKind,
+        point: Point,
+        items: &S,
+        drawn: &PlanePaint,
+    ) -> LiveRouting {
+        let releasing = matches!(kind, MouseEventKind::Up(_));
+        if let Some(id) = self.captured
+            && matches!(kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_))
+        {
+            if releasing {
+                self.captured = None;
+            }
+            let Some(live) = drawn.live.iter().find(|l| l.id == id) else {
+                self.captured = None;
+                return LiveRouting::IGNORED;
+            };
+            return LiveRouting {
+                item: Some(id),
+                outcome: forward(items, live, event),
+                focus_changed: false,
+            };
+        }
+        let on_controls = drawn.overview.is_some_and(|o| o.contains(point.x, point.y))
+            || drawn.zoom_control.is_some_and(|z| z.rect().contains(point));
+        let target = if on_controls {
+            None
+        } else {
+            drawn
+                .live
+                .iter()
+                .rev()
+                .find(|l| l.interactive && l.contains(point))
+        };
+        let pressing = matches!(kind, MouseEventKind::Down(_));
+        let Some(live) = target else {
+            let focus_changed = pressing && self.focus(None);
+            return LiveRouting {
+                focus_changed,
+                ..LiveRouting::IGNORED
+            };
+        };
+        let wheel = matches!(
+            kind,
+            MouseEventKind::ScrollUp
+                | MouseEventKind::ScrollDown
+                | MouseEventKind::ScrollLeft
+                | MouseEventKind::ScrollRight
+        );
+        if wheel && self.focused != Some(live.id) {
+            return LiveRouting::IGNORED;
+        }
+        let focus_changed = pressing && self.focus(Some(live.id));
+        let outcome = forward(items, live, event);
+        if pressing && outcome != EventOutcome::Ignored {
+            self.captured = Some(live.id);
+        }
+        LiveRouting {
+            item: Some(live.id),
+            outcome,
+            focus_changed,
+        }
+    }
+}
+
+/// Offer `event` to `live`'s component, built again from `items`, through its painted layout.
+fn forward<S: PlaneItems + ?Sized>(items: &S, live: &LiveItem, event: &Event) -> EventOutcome {
+    let Some(content) = items.content(live.id) else {
+        return EventOutcome::Ignored;
+    };
+    live.with_event_cx(|cx| content.body.event(event, &live.layout, cx))
+}

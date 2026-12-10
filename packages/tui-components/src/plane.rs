@@ -28,6 +28,9 @@
 //!   [`ItemRole`] and flags colour it, with hover expansion; the caller supplies items through
 //!   [`PlaneItems`] and paints card interiors.
 //! - [`labels`]: collision-free label placement ([`Occupancy`], [`Claim`], [`LabelPolicy`]).
+//! - [`live`]: items that embed any bmux component ([`ItemContent`]), painted live at full
+//!   detail with input routed into them ([`LiveInput`]), and a smart detail ladder (live,
+//!   reflowed, thumbnail, label, point) so components need no custom renderer.
 //! - [`zones`]: nested [`Zone`]s drawn as tinted, bridged bands with map-like labels.
 //! - [`paint`]: [`Plane`], the composed paint (zones under connectors under items, labels,
 //!   then the overview and the zoom control), with hit regions and write-back.
@@ -65,6 +68,7 @@ mod index;
 mod input;
 pub mod items;
 pub mod labels;
+pub mod live;
 mod overview;
 pub mod paint;
 mod styles;
@@ -72,8 +76,8 @@ pub mod zones;
 mod zoom_control;
 
 pub use camera::{
-    DetailLevel, DetailThresholds, FitMargin, NavigationScoring, PlaneCamera, PlaneConfig,
-    PlaneMotion, PlaneState, ScreenSize, ZoomLimits, visual_distance_squared,
+    ContentThresholds, DetailLevel, DetailThresholds, FitMargin, NavigationScoring, PlaneCamera,
+    PlaneConfig, PlaneMotion, PlaneState, ScreenSize, ZoomLimits, visual_distance_squared,
 };
 pub use connectors::{
     Connector, ConnectorFlow, ConnectorInk, ConnectorLayer, ItemBounds, WorldToScreen,
@@ -86,6 +90,10 @@ pub use input::{
 };
 pub use items::{CardInterior, ItemEmphasis, ItemRole, PlaneItem, PlaneItems};
 pub use labels::{Claim, LabelPolicy, Occupancy};
+pub use live::{
+    ContentFrame, ContentPainter, ItemContent, LiveInput, LiveItem, LiveRouting, ProjectedPictures,
+    ThumbnailRenderer,
+};
 pub use overview::{OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout};
 pub use paint::{InitialFraming, Plane, PlaneOptions, PlanePaint};
 pub use styles::{
@@ -106,3 +114,6 @@ mod tests;
 
 #[cfg(test)]
 mod drawing_tests;
+
+#[cfg(test)]
+mod live_tests;

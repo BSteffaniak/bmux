@@ -220,6 +220,9 @@ pub enum DetailLevel {
 /// zoom 1 a 12 × 2 item is a `Label`, as bdag draws it (a card needs 3 rows and 10 columns,
 /// whatever the zoom). With the defaults, `Live | Reflowed` is bdag's card, `Label` its pill
 /// and `Point` its dot.
+///
+/// Items with live content ([`ItemContent`](super::live::ItemContent)) take their level from
+/// [`Self::content_level`] instead, with the [`ContentThresholds`] in [`Self::content`].
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DetailThresholds {
@@ -232,6 +235,9 @@ pub struct DetailThresholds {
     pub thumbnail: Option<ScreenSize>,
     /// Smallest on-screen height, in rows, of a label.
     pub label_rows: f64,
+    /// Detail of items with live content (embedded components).
+    #[serde(default)]
+    pub content: ContentThresholds,
 }
 
 impl DetailThresholds {
@@ -242,6 +248,7 @@ impl DetailThresholds {
         reflowed: ScreenSize::new(10.0, 3.0),
         thumbnail: None,
         label_rows: 0.8,
+        content: ContentThresholds::DEFAULT,
     };
 
     /// The level of an item `width × height` world units drawn at `zoom`.
@@ -270,6 +277,79 @@ impl DetailThresholds {
 impl Default for DetailThresholds {
     fn default() -> Self {
         Self::DEFAULT
+    }
+}
+
+/// Minimum on-screen sizes of the content of items that embed a component (see
+/// [`DetailThresholds::content_level`]). Sizes are of the component's own rectangle: inside the
+/// item's frame when it has one.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContentThresholds {
+    /// Smallest rectangle a component is still readable in, so is repainted (reflowed) at the
+    /// size it gets; an item can set its own
+    /// ([`ItemContent::readable`](super::live::ItemContent::readable)).
+    pub reflowed: ScreenSize,
+    /// Smallest rectangle a thumbnail (a scaled picture of the component's live paint) is drawn
+    /// in; `None` skips thumbnails.
+    pub thumbnail: Option<ScreenSize>,
+}
+
+impl ContentThresholds {
+    /// Reflowed from 16 × 4 cells, thumbnails from 4 × 2.
+    pub const DEFAULT: Self = Self {
+        reflowed: ScreenSize::new(16.0, 4.0),
+        thumbnail: Some(ScreenSize::new(4.0, 2.0)),
+    };
+}
+
+impl Default for ContentThresholds {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl DetailThresholds {
+    /// The level of an item `width × height` world units drawn at `zoom` whose content is
+    /// inset by `inset` cells on every side (its frame: 1, or 0 unframed), with content
+    /// readable from `readable` (by default [`ContentThresholds::reflowed`]).
+    ///
+    /// The content's on-screen size is `(width × zoom − 2 × inset) × (height × zoom − 2 ×
+    /// inset)`. The first level whose condition holds:
+    ///
+    /// - `Live` when the zoom is within [`Self::live`] of 1 (at least one cell of content);
+    /// - `Reflowed` when the content is at least `readable` (and one cell);
+    /// - `Thumbnail` when it is at least [`ContentThresholds::thumbnail`] (when set);
+    /// - `Label` when the whole item is at least [`Self::label_rows`] tall;
+    /// - else `Point`.
+    #[must_use]
+    pub fn content_level(
+        &self,
+        width: f64,
+        height: f64,
+        inset: f64,
+        zoom: f64,
+        readable: Option<ScreenSize>,
+    ) -> DetailLevel {
+        let columns = width.mul_add(zoom, -2.0 * inset);
+        let rows = height.mul_add(zoom, -2.0 * inset);
+        let readable = readable.unwrap_or(self.content.reflowed);
+        if columns >= 1.0 && rows >= 1.0 && self.live.is_some_and(|band| (zoom - 1.0).abs() <= band)
+        {
+            DetailLevel::Live
+        } else if columns >= readable.columns.max(1.0) && rows >= readable.rows.max(1.0) {
+            DetailLevel::Reflowed
+        } else if self
+            .content
+            .thumbnail
+            .is_some_and(|size| columns >= size.columns && rows >= size.rows)
+        {
+            DetailLevel::Thumbnail
+        } else if height * zoom >= self.label_rows {
+            DetailLevel::Label
+        } else {
+            DetailLevel::Point
+        }
     }
 }
 

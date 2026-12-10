@@ -11,7 +11,8 @@
 //! 1. Zone bands ([`zones`](super::zones)).
 //! 2. One Braille raster holding the connectors' strokes, the items drawn as points, and the
 //!    connectors' arrowheads; it leaves cells without dots untouched.
-//! 3. Cards and pills, by layer, then least important role first (the selection on top).
+//! 3. Cards, pills and items with live content ([`live`](super::live)), by layer, then least
+//!    important role first (the selection on top).
 //! 4. Zone labels, then point labels, sharing one [`Occupancy`] in which every visible item
 //!    is blocked first (a pill as its one row).
 //! 5. The overview (when [`PlaneOptions::overview`] is set and the plane does not fit) and the
@@ -27,7 +28,9 @@
 //! [`HitRole::DragHandle`] with an open hand pointer, or a closed one while
 //! [`Plane::grabbing`]), then every drawn card and pill registers `{prefix}.item.{id}` with
 //! [`HitRole::Action`] (a hand pointer) over the cells it covers, clipped to the viewport, unless
-//! [`Plane::dragging`]. Points register nothing: hit test them with [`PlaneState::item_at`],
+//! [`Plane::dragging`]. Live content registers its item's region over the whole item, then
+//! paints its component, whose own hit regions lie above it (they register while dragging too;
+//! the controller holds the pointer then). Points register nothing: hit test them with [`PlaneState::item_at`],
 //! which gives small items a one-cell target. The overview and the zoom control report their
 //! layouts in [`PlanePaint`]; register their hit regions from those
 //! ([`OverviewLayout::hit_region`], [`ZoomControlLayout::hit_region`]) where the caller routes
@@ -40,15 +43,19 @@
 //! that was visible in the previous viewport and the viewport changed, the camera reveals it
 //! and settles; with [`Plane::frame_initially`] it frames the plane instead
 //! ([`PlaneState::frame_initial`]). The overview's rectangle comes back in [`PlanePaint`] for
-//! the caller to route pointer input with.
+//! the caller to route pointer input with, and so do the layouts of the items painted live
+//! ([`PlanePaint::live`]), for [`LiveInput`](super::live::LiveInput).
 //!
 //! [`Occupancy`]: super::labels::Occupancy
 
 use bmux_color::Rgb;
-use bmux_tui::geometry::Rect;
+use bmux_tui::component::Constraints;
+use bmux_tui::geometry::{Rect, Size};
 use bmux_tui::hit::{HitRegion, HitRole};
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::pointer::{PointerIntent, PointerShape};
+use bmux_tui::projection::{Projection, ProjectionClass};
+use bmux_tui::style::Style;
 use bmux_tui::subcell::SubcellRaster;
 
 use super::camera::{DetailLevel, PlaneState};
@@ -56,8 +63,9 @@ use super::connectors::{Connector, ConnectorFlow, ConnectorLayer};
 use super::geometry::{ItemId, WorldBounds, WorldRect};
 use super::index::PlaneIndex;
 use super::input::ExpandedItem;
-use super::items::{ItemPainter, PlaneItem, PlaneItems, is_card};
+use super::items::{ItemPainter, PlaneItem, PlaneItems, ScreenRect, is_card, screen_i32};
 use super::labels::{LabelPolicy, Occupancy};
+use super::live::{ContentFrame, ItemContent, LiveItem, ProjectedPictures, ThumbnailRenderer};
 use super::overview::{OverviewConfig, OverviewItem, OverviewLayout};
 use super::styles::PlaneStyles;
 use super::zones::{Zone, ZoneConfig, ZonePainter};
@@ -145,7 +153,7 @@ impl Default for PlaneOptions {
 }
 
 /// What a plane's paint reports back.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlanePaint {
     /// Where the overview was drawn, if it was.
     pub overview: Option<OverviewLayout>,
@@ -157,6 +165,68 @@ pub struct PlanePaint {
     /// whole name), for [`PlaneInputContext::expanded`](super::PlaneInputContext) so a click
     /// on the widened part hits it.
     pub expanded: Option<ExpandedItem>,
+    /// The items painted live (`Live` or `Reflowed` content with visible cells), in paint
+    /// order (the last is on top), with the layouts they were painted from, for
+    /// [`LiveInput::route`](super::live::LiveInput::route).
+    pub live: Vec<LiveItem>,
+}
+
+/// One visible item of a frame: its description, detail level and live content.
+struct Visible<'i> {
+    item: PlaneItem<'i>,
+    level: DetailLevel,
+    content: Option<ItemContent<'i>>,
+}
+
+/// Paint `paint` in a child context whose origin is `rect`'s top-left cell, clipped to `rect`.
+fn paint_in(cx: &mut PaintCx<'_, '_>, rect: ScreenRect, paint: impl FnOnce(&mut PaintCx<'_, '_>)) {
+    let size = rect.size();
+    cx.with_child(
+        screen_i32(rect.x),
+        rect.y,
+        LocalRect::new(0, 0, size.width, size.height),
+        paint,
+    );
+}
+
+/// The natural size of `item`'s content (its content rectangle at zoom 1) and the projection
+/// from it onto its content rectangle on screen, or `None` when either is empty.
+fn thumbnail_projection(
+    painter: &ItemPainter<'_, PlaneState>,
+    item: &PlaneItem<'_>,
+    framed: bool,
+) -> Option<(Size, Projection)> {
+    let inset = i32::from(framed);
+    let natural = |world: f64| {
+        let cells = libm::round(world) - f64::from(2 * inset);
+        // Item sizes are far below `u16::MAX` cells; larger ones saturate.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let cells = cells.clamp(0.0, f64::from(u16::MAX)) as u16;
+        cells
+    };
+    let natural = Size::new(natural(item.rect.width), natural(item.rect.height));
+    let screen = painter.screen_rect(item);
+    let rect = ScreenRect {
+        x: screen.x + i64::from(inset),
+        y: screen.y + i64::from(inset),
+        width: screen.width - 2 * i64::from(inset),
+        height: screen.height - 2 * i64::from(inset),
+    };
+    if natural.width == 0 || natural.height == 0 || rect.width < 1 || rect.height < 1 {
+        return None;
+    }
+    // Screen coordinates are far below 2^53, so these conversions are exact.
+    #[allow(clippy::cast_precision_loss)]
+    let (x, y, w, h) = (
+        rect.x as f64,
+        rect.y as f64,
+        rect.width as f64,
+        rect.height as f64,
+    );
+    let scale =
+        Projection::scale_xy(w / f64::from(natural.width), h / f64::from(natural.height)).ok()?;
+    let projection = scale.then(&Projection::translate(x, y).ok()?).ok()?;
+    Some((natural, projection))
 }
 
 /// One frame of a plane. See the [module docs](self).
@@ -174,6 +244,8 @@ pub struct Plane<'a, S: PlaneItems + ?Sized> {
     dragging: bool,
     grabbing: bool,
     hit_prefix: &'a str,
+    focused: Option<ItemId>,
+    thumbnails: &'a dyn ThumbnailRenderer,
 }
 
 impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
@@ -195,7 +267,25 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             dragging: false,
             grabbing: false,
             hit_prefix: "plane",
+            focused: None,
+            thumbnails: &ProjectedPictures,
         }
+    }
+
+    /// Return this frame drawing `item`'s live content as focused (see
+    /// [`LiveInput::focused`](super::live::LiveInput::focused)).
+    #[must_use]
+    pub const fn focused(mut self, item: Option<ItemId>) -> Self {
+        self.focused = item;
+        self
+    }
+
+    /// Return this frame drawing content thumbnails through `renderer` (by default
+    /// [`ProjectedPictures`]).
+    #[must_use]
+    pub const fn thumbnails(mut self, renderer: &'a dyn ThumbnailRenderer) -> Self {
+        self.thumbnails = renderer;
+        self
     }
 
     /// Return this frame drawing `connectors` under its items.
@@ -307,6 +397,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             zoom_control: None,
             framed,
             expanded: None,
+            live: Vec::new(),
         };
         cx.with_child(0, 0, LocalRect::terminal(viewport), |cx| {
             self.paint_inside(cx, state, viewport, &mut out);
@@ -333,16 +424,6 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             zoom,
         };
         zones.bands(cx, self.zones);
-        // Visible items in index order, with their detail levels.
-        let visible: Vec<(PlaneItem<'_>, DetailLevel)> = state
-            .visible(self.index)
-            .into_iter()
-            .filter_map(|id| self.items.item(id))
-            .map(|item| {
-                let level = detail.level(item.rect.width, item.rect.height, zoom);
-                (item, level)
-            })
-            .collect();
         let painter = ItemPainter {
             projection: state,
             palette,
@@ -351,18 +432,42 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             hit_prefix: self.hit_prefix,
             expanded: core::cell::Cell::new(None),
         };
+        // Visible items in index order, with their detail levels.
+        let mut supported: Vec<(ProjectionClass, bool)> = Vec::new();
+        let visible: Vec<Visible<'_>> = state
+            .visible(self.index)
+            .into_iter()
+            .filter_map(|id| self.items.item(id).map(|item| (id, item)))
+            .map(|(id, item)| {
+                let content = self.items.content(id);
+                let level = content.as_ref().map_or_else(
+                    || detail.level(item.rect.width, item.rect.height, zoom),
+                    |content| self.content_level(&painter, &item, content, zoom, &mut supported),
+                );
+                Visible {
+                    item,
+                    level,
+                    content,
+                }
+            })
+            .collect();
         self.paint_raster(cx, state, viewport, &painter, &visible);
-        self.paint_items(cx, &painter, &visible);
+        self.paint_items(cx, &painter, &visible, out);
         out.expanded = painter.expanded.get();
         // Labels never cover items, nor each other.
         let mut occupancy = Occupancy::new(viewport);
-        for (item, _) in &visible {
-            let n = item.rect;
+        for v in &visible {
+            let n = v.item.rect;
             let (sx, sy) = state.to_screen(n.x, n.y);
             let (ex, ey) = state.to_screen(n.x + n.width, n.y + n.height);
             // Pills are one row, centred.
             let rows = n.height * zoom;
-            let (sy, ey) = if rows >= detail.label_rows && rows < detail.reflowed.rows {
+            let pill = if v.content.is_some() {
+                v.level == DetailLevel::Label
+            } else {
+                rows >= detail.label_rows && rows < detail.reflowed.rows
+            };
+            let (sy, ey) = if pill {
                 let mid = f64::midpoint(sy, ey).floor();
                 (mid, mid + 1.0)
             } else {
@@ -373,8 +478,8 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
         zones.labels(cx, self.zones, &mut occupancy);
         let points: Vec<PlaneItem<'_>> = visible
             .iter()
-            .filter(|(_, level)| *level == DetailLevel::Point)
-            .map(|(item, _)| item.clone())
+            .filter(|v| v.level == DetailLevel::Point)
+            .map(|v| v.item.clone())
             .collect();
         if !points.is_empty() {
             self.options
@@ -391,7 +496,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
         state: &PlaneState,
         viewport: Rect,
         painter: &ItemPainter<'_, PlaneState>,
-        visible: &[(PlaneItem<'_>, DetailLevel)],
+        visible: &[Visible<'_>],
     ) {
         let zoom = state.camera().zoom;
         let detail = state.config.detail;
@@ -411,9 +516,9 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             .fade_toward(fade_toward);
         let mut raster: SubcellRaster = layer.raster();
         layer.draw_strokes(&mut raster, self.connectors);
-        for (item, level) in visible {
-            if *level == DetailLevel::Point {
-                painter.point(&mut raster, (viewport.x, viewport.y), item);
+        for v in visible {
+            if v.level == DetailLevel::Point {
+                painter.point(&mut raster, (viewport.x, viewport.y), &v.item);
             }
         }
         if arrowheads {
@@ -422,25 +527,161 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
         raster.paint(cx, i32::from(viewport.x), i64::from(viewport.y));
     }
 
-    /// Cards and pills, the selection last so it sits on top.
+    /// Cards, pills and live content, the selection last so it sits on top.
     fn paint_items(
         &self,
         cx: &mut PaintCx<'_, '_>,
         painter: &ItemPainter<'_, PlaneState>,
-        visible: &[(PlaneItem<'_>, DetailLevel)],
+        visible: &[Visible<'_>],
+        out: &mut PlanePaint,
     ) {
-        let mut order: Vec<&(PlaneItem<'_>, DetailLevel)> = visible
+        let mut order: Vec<&Visible<'_>> = visible
             .iter()
-            .filter(|(_, level)| *level != DetailLevel::Point)
+            .filter(|v| v.level != DetailLevel::Point)
             .collect();
-        order.sort_by_key(|(item, _)| (item.layer, std::cmp::Reverse(item.emphasis.role)));
-        for (item, level) in order {
-            if is_card(*level) {
+        order.sort_by_key(|v| (v.item.layer, std::cmp::Reverse(v.item.emphasis.role)));
+        for v in order {
+            let item = &v.item;
+            if let Some(content) = &v.content {
+                self.paint_content(cx, painter, item, v.level, content, out);
+            } else if is_card(v.level) {
                 painter.card(cx, item, |interior| {
                     self.items.card_lines(item.id, interior)
                 });
             } else {
                 painter.pill(cx, item);
+            }
+        }
+    }
+
+    /// The detail level of an item with live content: [`DetailThresholds::content_level`],
+    /// where a thumbnail the renderer cannot draw (and the item does not paint itself) is a
+    /// label. `supported` remembers the renderer's answers by projection class.
+    ///
+    /// [`DetailThresholds::content_level`]: super::DetailThresholds::content_level
+    fn content_level(
+        &self,
+        painter: &ItemPainter<'_, PlaneState>,
+        item: &PlaneItem<'_>,
+        content: &ItemContent<'_>,
+        zoom: f64,
+        supported: &mut Vec<(ProjectionClass, bool)>,
+    ) -> DetailLevel {
+        let inset = if content.framed { 1.0 } else { 0.0 };
+        let detail = &painter.projection.config.detail;
+        let level = detail.content_level(
+            item.rect.width,
+            item.rect.height,
+            inset,
+            zoom,
+            content.readable,
+        );
+        if level != DetailLevel::Thumbnail || content.thumbnail.is_some() {
+            return level;
+        }
+        let Some((_, projection)) = thumbnail_projection(painter, item, content.framed) else {
+            return DetailLevel::Label;
+        };
+        let class = projection.class();
+        let ok = if let Some((_, ok)) = supported.iter().find(|(c, _)| *c == class) {
+            *ok
+        } else {
+            let ok = self.thumbnails.supports(&projection);
+            supported.push((class, ok));
+            ok
+        };
+        if ok { level } else { DetailLevel::Label }
+    }
+
+    /// Paint `item`'s live content at `level`: the component (live or reflowed), its thumbnail,
+    /// or its label.
+    fn paint_content(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        painter: &ItemPainter<'_, PlaneState>,
+        item: &PlaneItem<'_>,
+        level: DetailLevel,
+        content: &ItemContent<'_>,
+        out: &mut PlanePaint,
+    ) {
+        let palette = painter.palette;
+        let focused = self.focused == Some(item.id);
+        match level {
+            DetailLevel::Live | DetailLevel::Reflowed => {
+                let Some((rect, bg)) = painter.frame(cx, item, content.framed, focused) else {
+                    return;
+                };
+                let size = rect.size();
+                let layout = content
+                    .body
+                    .layout(Constraints::tight(size), &mut cx.layout_cx());
+                let (x, y) = (screen_i32(rect.x), rect.y);
+                cx.with_child(x, y, LocalRect::new(0, 0, size.width, size.height), |cx| {
+                    cx.with_style(Style::new().bg(bg), |cx| content.body.paint(&layout, cx));
+                });
+                let clip = rect.visible(painter.viewport);
+                if !clip.is_empty() {
+                    out.live.push(LiveItem {
+                        id: item.id,
+                        level,
+                        x,
+                        y,
+                        size,
+                        clip,
+                        interactive: content.interactive,
+                        layout,
+                    });
+                }
+            }
+            DetailLevel::Thumbnail => {
+                let Some((rect, bg)) = painter.frame(cx, item, content.framed, focused) else {
+                    return;
+                };
+                let frame = ContentFrame {
+                    size: rect.size(),
+                    level,
+                    emphasis: item.emphasis,
+                    background: bg,
+                    palette,
+                };
+                if let Some(paint) = &content.thumbnail {
+                    paint_in(cx, rect, |cx| paint(cx, &frame));
+                    return;
+                }
+                let Some((natural, projection)) =
+                    thumbnail_projection(painter, item, content.framed)
+                else {
+                    return;
+                };
+                let Ok(picture) = cx.record_component(content.body.as_component(), natural) else {
+                    return;
+                };
+                cx.with_child(
+                    0,
+                    0,
+                    LocalRect::terminal(rect.visible(painter.viewport)),
+                    |cx| {
+                        // A picture the renderer cannot draw leaves the framed background: the
+                        // renderer said it could, so this is only a budget or range failure.
+                        let _ = self.thumbnails.draw(cx, &picture, &projection);
+                    },
+                );
+            }
+            DetailLevel::Label | DetailLevel::Point => {
+                let Some(paint) = &content.summary else {
+                    painter.pill(cx, item);
+                    return;
+                };
+                let row = painter.pill_row(item);
+                painter.pointer_over(cx, item, row);
+                let frame = ContentFrame {
+                    size: row.size(),
+                    level: DetailLevel::Label,
+                    emphasis: item.emphasis,
+                    background: palette.surface,
+                    palette,
+                };
+                paint_in(cx, row, |cx| paint(cx, &frame));
             }
         }
     }
