@@ -130,6 +130,13 @@ impl<C: Host> Env<'_, C> {
         owner: Owner,
         view_id: Uuid,
     ) -> std::result::Result<PersonalView, PersonalViewError> {
+        if let Some(cached) = self
+            .states
+            .as_deref()
+            .and_then(|states| states.personal_views_cache.cached_get_view(owner, view_id))
+        {
+            return cached;
+        }
         self.repository(move |repository| repository.get_view(owner, view_id))
             .await
     }
@@ -138,6 +145,13 @@ impl<C: Host> Env<'_, C> {
         &self,
         owner: Owner,
     ) -> std::result::Result<PersonalView, PersonalViewError> {
+        if let Some(cached) = self
+            .states
+            .as_deref()
+            .and_then(|states| states.personal_views_cache.cached_default_view(owner))
+        {
+            return cached;
+        }
         self.repository(move |repository| repository.default_view(owner))
             .await
     }
@@ -160,7 +174,7 @@ impl<C: Host> Env<'_, C> {
                 owner,
                 Uuid::new_v4(),
                 &command,
-                &super::LiveCatalog::new(repository.storage, catalog),
+                &super::LiveCatalog::with_states(repository.storage, repository.states, catalog),
                 now_ms,
             )
         })

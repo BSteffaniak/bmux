@@ -1461,13 +1461,16 @@ pub struct TabsPlugin {
 type StatusBoardHandle = Arc<Mutex<status::StatusBoard>>;
 
 /// What one activation reaches of its host: the report of saved-state
-/// changes to the snapshot plugin, the host's recipient-scoped wire sink and
-/// the principals it bound to clients (each absent when not offered).
+/// changes to the snapshot plugin, the host's recipient-scoped wire sink, the
+/// principals it bound to clients (each absent when not offered), and
+/// per-activation write-through caches for arrangements and personal views.
 #[derive(Default)]
 pub(crate) struct TabsHost {
     changes: Option<bmux_plugin::coalesced_report::CoalescedReport>,
     sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
     principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
+    pub(crate) arrangement_cache: arrangements::ArrangementCache,
+    pub(crate) personal_views_cache: personal_views::PersonalViewsCache,
 }
 
 impl std::fmt::Debug for TabsHost {
@@ -1476,7 +1479,7 @@ impl std::fmt::Debug for TabsHost {
             .field("reports_changes", &self.changes.is_some())
             .field("sink", &self.sink.is_some())
             .field("principals", &self.principals.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -1560,6 +1563,8 @@ impl Plugin for TabsPlugin {
             principals: bmux_plugin::connection_principals::PrincipalPort::for_activation(
                 &native.capabilities,
             ),
+            arrangement_cache: arrangements::ArrangementCache::default(),
+            personal_views_cache: personal_views::PersonalViewsCache::default(),
         });
         {
             let mut runtime_state = self
@@ -1589,14 +1594,17 @@ impl Plugin for TabsPlugin {
             let arrangement = arrangements::activate(
                 activation_host.clone(),
                 &data_dir,
-                &activation_states,
+                Arc::clone(&activation_states),
                 recovery,
             )?;
             snapshot
                 .install(arrangement)
                 .map_err(|error| error.message)?;
             snapshot
-                .install(personal_views::participant(activation_host))
+                .install(personal_views::participant(
+                    activation_host,
+                    activation_states,
+                ))
                 .map_err(|error| error.message)
         })
         .await?
@@ -1954,8 +1962,8 @@ impl PersonalNavigation<'_> {
 }
 
 /// Follow the contexts and workspaces catalogs and keep the shared tab order
-/// and the tab list current; complete pending placements first on every
-/// step, and on demand after an arrangement snapshot was restored.
+/// and the tab list current; complete pending placements on startup, after an
+/// arrangement snapshot restore, or whenever pending placements exist.
 ///
 /// Its first step publishes the activation's tab list from storage, so
 /// attach clients see the persisted order without waiting for a mutation.
@@ -1975,7 +1983,7 @@ fn spawn_catalog_observer(
                 use bmux_workspaces_plugin_api::workspaces_events::{self, WorkspaceEvent};
                 let contexts_kind = contexts_events::EVENT_KIND;
                 let workspaces_kind = workspaces_events::EVENT_KIND;
-                let step = switchy_async::select! {
+                let first = switchy_async::select! {
                     () = cancellation.cancelled() => return Ok(()),
                     () = recovery.notified() => CatalogStep::Recover,
                     ready = subscribe_catalog::<ContextEvent>(bus.as_deref(), &contexts_kind), if contexts.is_none() => {
@@ -2007,30 +2015,19 @@ fn spawn_catalog_observer(
                     }
                     event = receive_catalog_event(&mut workspaces) => {
                         match event {
-                            Ok(_) | Err(switchy_async::sync::broadcast::error::RecvError::Lagged(_)) => CatalogStep::Publish,
+                            Ok(event) => workspace_event_step(&event),
+                            Err(switchy_async::sync::broadcast::error::RecvError::Lagged(_)) => CatalogStep::Publish,
                             Err(switchy_async::sync::broadcast::error::RecvError::Closed) => { workspaces = None; continue; }
                         }
                     }
                 };
-                // Effects run to completion once a step was taken:
-                // cancellation cannot make an in-flight service call
-                // disappear, so it is observed only between steps.
-                let caller = &shared.caller;
-                if let Err(error) =
-                    recover_tab_placements(&tab_states(&shared.runtime_state), caller).await
-                {
-                    log_tab_rename_error(caller, format!("tab placement recovery required: {error}"))
-                        .await;
-                }
-                match step {
-                    CatalogStep::Context(event) => handle_context_event(&shared, &event).await,
-                    CatalogStep::Publish | CatalogStep::Recover => {
-                        publish_tab_list_snapshot(caller, &shared.runtime_state).await;
-                    }
-                }
-                // Tab create/rename/close, selection and workspace changes
-                // can change attachments' projections.
-                shared.attachments.schedule();
+                // Drain any immediately queued burst events from both channels
+                // so a single tab switch (`ContextEvent::Selected` +
+                // `SessionActiveContextChanged` + `WorkspaceEvent::Selected`)
+                // publishes at most once and schedules attachment refreshes
+                // at most once.
+                let batch = drain_catalog_batch(first, &mut contexts, &mut workspaces);
+                apply_catalog_batch(&shared, &batch).await;
             }
         })
         .map_err(author::Error::failed)
@@ -2039,10 +2036,121 @@ fn spawn_catalog_observer(
 /// What the catalog observer does next.
 enum CatalogStep {
     Context(Arc<bmux_contexts_plugin_api::contexts_events::ContextEvent>),
-    /// A workspace changed, or context events were missed.
+    /// A workspace catalog mutation occurred, or events were missed.
     Publish,
+    /// A client switched workspaces without changing the shared catalog.
+    AttachmentsOnly,
     /// An arrangement snapshot was restored.
     Recover,
+}
+
+const fn workspace_event_step(
+    event: &bmux_workspaces_plugin_api::workspaces_events::WorkspaceEvent,
+) -> CatalogStep {
+    use bmux_workspaces_plugin_api::workspaces_events::WorkspaceEvent;
+    match event {
+        // Workspace selection is per client and never changes the shared
+        // unmarked tab list snapshot; only personal attachment projections
+        // may care.
+        WorkspaceEvent::Selected { .. } => CatalogStep::AttachmentsOnly,
+        WorkspaceEvent::Created { .. }
+        | WorkspaceEvent::Renamed { .. }
+        | WorkspaceEvent::Removed { .. } => CatalogStep::Publish,
+    }
+}
+
+/// Maximum queued events drained per channel in one observer turn.
+const MAX_CATALOG_BURST_DRAIN: usize = 256;
+
+fn drain_catalog_batch(
+    first: CatalogStep,
+    contexts: &mut Option<
+        switchy_async::sync::broadcast::Receiver<
+            Arc<bmux_contexts_plugin_api::contexts_events::ContextEvent>,
+        >,
+    >,
+    workspaces: &mut Option<
+        switchy_async::sync::broadcast::Receiver<
+            Arc<bmux_workspaces_plugin_api::workspaces_events::WorkspaceEvent>,
+        >,
+    >,
+) -> Vec<CatalogStep> {
+    use switchy_async::sync::broadcast::error::TryRecvError;
+
+    let mut steps = vec![first];
+    for _ in 0..MAX_CATALOG_BURST_DRAIN {
+        let mut progressed = false;
+        if let Some(rx) = contexts.as_mut() {
+            match rx.try_recv() {
+                Ok(event) => {
+                    steps.push(CatalogStep::Context(event));
+                    progressed = true;
+                }
+                Err(TryRecvError::Lagged(_)) => {
+                    steps.push(CatalogStep::Publish);
+                    progressed = true;
+                }
+                Err(TryRecvError::Closed) => *contexts = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(rx) = workspaces.as_mut() {
+            match rx.try_recv() {
+                Ok(event) => {
+                    steps.push(workspace_event_step(&event));
+                    progressed = true;
+                }
+                Err(TryRecvError::Lagged(_)) => {
+                    steps.push(CatalogStep::Publish);
+                    progressed = true;
+                }
+                Err(TryRecvError::Closed) => *workspaces = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    steps
+}
+
+async fn apply_catalog_batch(shared: &TabsSharedState, steps: &[CatalogStep]) {
+    let caller = &shared.caller;
+    let states = tab_states(&shared.runtime_state);
+    let force_recover = steps
+        .iter()
+        .any(|step| matches!(step, CatalogStep::Recover));
+    // Only invoke placement recovery when a snapshot restore requested it or
+    // the cache has pending transfers (or is still cold). On steady-state tab
+    // switches with no pending transfers this avoids OS file locks, disk reads
+    // and `list-contexts` IPC entirely.
+    if (force_recover || states.arrangement_cache.has_pending() != Some(false))
+        && let Err(error) = recover_tab_placements(&states, caller).await
+    {
+        log_tab_rename_error(caller, format!("tab placement recovery required: {error}")).await;
+    }
+
+    let mut should_publish = false;
+    for step in steps {
+        match step {
+            CatalogStep::Context(event) => {
+                if handle_context_event_mutation(shared, event).await {
+                    should_publish = true;
+                }
+            }
+            CatalogStep::Publish | CatalogStep::Recover => {
+                should_publish = true;
+            }
+            CatalogStep::AttachmentsOnly => {}
+        }
+    }
+    if should_publish {
+        publish_tab_list_snapshot(caller, &shared.runtime_state).await;
+    }
+    // Tab create/rename/close, selection and workspace changes can change
+    // attachments' projections; schedule once per coalesced batch.
+    shared.attachments.schedule();
 }
 
 /// Subscribe to a catalog channel once it is registered; pending forever
@@ -2057,8 +2165,9 @@ async fn subscribe_catalog<E: bmux_plugin_sdk::EventPayload>(
     }
 }
 
-/// The activation's first publication: retire the old global marker and
-/// publish the tab list from the persisted order.
+/// The activation's first publication: retire the old global marker, recover
+/// any interrupted tab placements from a previous run, and publish the tab
+/// list from the persisted order.
 async fn initial_publish(shared: &TabsSharedState) {
     let caller = &shared.caller;
     if let Err(error) = retire_global_active_marker(caller).await {
@@ -2068,6 +2177,9 @@ async fn initial_publish(shared: &TabsSharedState) {
             format!("retiring the global active-tab marker failed: {error}"),
         )
         .await;
+    }
+    if let Err(error) = recover_tab_placements(&tab_states(&shared.runtime_state), caller).await {
+        log_tab_rename_error(caller, format!("tab placement recovery required: {error}")).await;
     }
     publish_tab_list_snapshot(caller, &shared.runtime_state).await;
 }
@@ -2081,14 +2193,12 @@ async fn receive_catalog_event<E: Send + Sync>(
     }
 }
 
-/// Dispatch a single `ContextEvent` against the tabs-plugin's
-/// persisted tab order. Create/select event bursts
-/// are coalesced so the hot `new-tab` path does not publish the
-/// same tab list three times.
-async fn handle_context_event(
+/// Apply the state mutation of one `ContextEvent` and return whether the
+/// shared `tabs-list` snapshot should be republished for this event.
+async fn handle_context_event_mutation(
     shared: &TabsSharedState,
     event: &bmux_contexts_plugin_api::contexts_events::ContextEvent,
-) {
+) -> bool {
     use bmux_contexts_plugin_api::contexts_events::ContextEvent;
 
     let caller = &shared.caller;
@@ -2111,6 +2221,7 @@ async fn handle_context_event(
                 *context_id,
             )
             .await;
+            false
         }
         ContextEvent::Closed { context_id } => {
             remove_known_context(&shared.runtime_state, *context_id);
@@ -2140,19 +2251,18 @@ async fn handle_context_event(
             {
                 log_tab_rename_error(caller, error).await;
             }
-            publish_tab_list_snapshot(caller, &shared.runtime_state).await;
+            true
         }
         // Selection is per client and lives in the contexts plugin; it never
-        // changes the shared catalog. `Selected` still publishes because it
-        // closes the `Created` burst, which deliberately does not publish.
-        ContextEvent::Selected { .. } => {
-            publish_tab_list_snapshot(caller, &shared.runtime_state).await;
-        }
+        // changes the shared catalog. `Selected` still requests a publish
+        // because it closes the `Created` burst, which deliberately does not
+        // publish.
+        ContextEvent::Selected { .. } => true,
         ContextEvent::Renamed { context_id, name } => {
             cache_known_context(&shared.runtime_state, *context_id, Some(name.clone()));
-            publish_tab_list_snapshot(caller, &shared.runtime_state).await;
+            true
         }
-        ContextEvent::SessionActiveContextChanged { .. } => {}
+        ContextEvent::SessionActiveContextChanged { .. } => false,
     }
 }
 
@@ -2179,11 +2289,13 @@ async fn place_tab(
         .find(|context| context.id == context_id)
         .ok_or_else(|| format!("unknown tab {context_id}"))?;
     let _transfer = TAB_TRANSFER_MUTATION.lock().await?;
+    let states = tab_states(runtime_state);
     {
         let _mutation = TAB_ORDER_MUTATION.lock().await?;
+        let write_states = Arc::clone(&states);
         storage(caller, move |caller| {
-            let mut state =
-                arrangements::read_state(caller)?.ok_or("arrangement authority missing")?;
+            let mut state = arrangements::read_state_cached(&write_states, caller)?
+                .ok_or("arrangement authority missing")?;
             if state
                 .pending
                 .get(&context_id)
@@ -2192,11 +2304,11 @@ async fn place_tab(
                 return Err("tab has an incomplete transfer to another workspace".into());
             }
             state.pending.insert(context_id, workspace_id);
-            arrangements::write_state(caller, &state)
+            arrangements::write_state_cached(&write_states, caller, &state)
         })
         .await?;
     }
-    complete_tab_placement(&tab_states(runtime_state), caller, context_id, workspace_id).await?;
+    complete_tab_placement(&states, caller, context_id, workspace_id).await?;
     publish_tab_list_snapshot(caller, runtime_state).await;
     Ok(())
 }
@@ -2230,19 +2342,32 @@ async fn complete_tab_placement(
     .map_err(|error| error.to_string())?
     .map_err(|error| format!("{error:?}"))?;
     let _mutation = TAB_ORDER_MUTATION.lock().await?;
+    let write_states = Arc::clone(states);
     storage(caller, move |caller| {
-        let mut state = arrangements::read_state(caller)?.ok_or("arrangement authority missing")?;
+        let mut state = arrangements::read_state_cached(&write_states, caller)?
+            .ok_or("arrangement authority missing")?;
         state.pending.remove(&context_id);
-        arrangements::write_state(caller, &state)
+        arrangements::write_state_cached(&write_states, caller, &state)
     })
     .await
 }
 
 async fn recover_tab_placements(states: &Arc<TabsHost>, caller: &impl Host) -> Result<(), String> {
+    if states.arrangement_cache.has_pending() == Some(false) {
+        return Ok(());
+    }
     let _transfer = TAB_TRANSFER_MUTATION.lock().await?;
-    let Some(state) = storage(caller, arrangements::read_state).await? else {
+    let read_states = Arc::clone(states);
+    let Some(state) = storage(caller, move |caller| {
+        arrangements::read_state_cached(&read_states, caller)
+    })
+    .await?
+    else {
         return Ok(());
     };
+    if state.pending.is_empty() {
+        return Ok(());
+    }
     let contexts = list_contexts(caller).await?;
     for (context_id, workspace_id) in state.pending {
         // An incomplete restore is not evidence that the resource was deleted.
@@ -2265,7 +2390,7 @@ async fn append_context_to_workspace_order(
     context_id: Uuid,
 ) -> Result<(), String> {
     let _mutation = TAB_ORDER_MUTATION.lock().await?;
-    let mut order = stored_tab_order(caller, workspace_id).await?;
+    let mut order = stored_tab_order_cached(Some(states), caller, workspace_id).await?;
     // Seed pre-existing resources before appending, including installations
     // predating persisted order. Never let a new tab precede those resources.
     let mut contexts = filter_contexts_for_workspace(list_contexts(caller).await?, workspace_id);
@@ -2294,17 +2419,16 @@ async fn remove_context_from_all_workspace_orders(
     context_id: Uuid,
 ) -> Result<(), String> {
     let _mutation = TAB_ORDER_MUTATION.lock().await?;
+    let write_states = Arc::clone(states);
     let migrated = storage(caller, move |caller| {
-        let Some(mut orders) = arrangements::read(caller)? else {
+        let Some(mut state) = arrangements::read_state_cached(&write_states, caller)? else {
             return Ok(false);
         };
-        for order in orders.values_mut() {
+        for order in state.orders.values_mut() {
             order.retain(|id| *id != context_id);
         }
-        let mut state = arrangements::read_state(caller)?.ok_or("arrangement authority missing")?;
         state.pending.remove(&context_id);
-        state.orders = orders;
-        arrangements::write_state(caller, &state).map(|()| true)
+        arrangements::write_state_cached(&write_states, caller, &state).map(|()| true)
     })
     .await?;
     if migrated {
@@ -2316,7 +2440,7 @@ async fn remove_context_from_all_workspace_orders(
             .await
             .map_err(|error| error.to_string())?;
     for workspace in workspaces {
-        let mut order = stored_tab_order(caller, workspace.id).await?;
+        let mut order = stored_tab_order_cached(Some(states), caller, workspace.id).await?;
         let original_len = order.len();
         order.retain(|id| *id != context_id);
         if order.len() != original_len {
@@ -2620,7 +2744,13 @@ async fn handle_command(
         "list-tabs" => {
             let session_filter = option_value(&context.arguments, "session");
             let as_json = has_flag(&context.arguments, "json");
-            let tabs = list_tabs(caller, session_filter.as_deref(), ActiveMarking::Caller).await?;
+            let tabs = list_tabs_with_states(
+                caller,
+                Some(&tab_states(&plugin.runtime_state)),
+                session_filter.as_deref(),
+                ActiveMarking::Caller,
+            )
+            .await?;
             if !emit_to_stdout {
                 // Rendering list output is only meaningful from the
                 // CLI; attach keybindings don't have a useful surface
@@ -3130,8 +3260,9 @@ fn view_command_error(
 /// The caller owner's views, for name lookup.
 async fn caller_views(
     caller: &impl Host,
+    states: Option<Arc<TabsHost>>,
 ) -> Result<Vec<tabs_personal_views::PersonalViewSummary>, String> {
-    personal_views::list_views_for_caller(caller)
+    personal_views::list_views_for_caller_with_states(caller, states)
         .await
         .map_err(|error| match error {
             tabs_personal_views::PersonalViewError::NoPrincipal => {
@@ -3142,11 +3273,15 @@ async fn caller_views(
 }
 
 /// A view named by id or by its exact name among the caller owner's views.
-async fn resolve_view(caller: &impl Host, selector: &str) -> Result<Uuid, String> {
+async fn resolve_view(
+    caller: &impl Host,
+    states: Option<Arc<TabsHost>>,
+    selector: &str,
+) -> Result<Uuid, String> {
     if let Ok(id) = Uuid::parse_str(selector) {
         return Ok(id);
     }
-    let views = caller_views(caller).await?;
+    let views = caller_views(caller, states).await?;
     let mut matches = views.iter().filter(|view| view.name == selector);
     match (matches.next(), matches.next()) {
         (Some(view), None) => Ok(view.view_id),
@@ -3161,13 +3296,14 @@ async fn resolve_view(caller: &impl Host, selector: &str) -> Result<Uuid, String
 /// stay addressable by name.
 async fn require_unused_view_name(
     caller: &impl Host,
+    states: Option<Arc<TabsHost>>,
     name: &str,
     except: Option<Uuid>,
 ) -> Result<(), String> {
     if name.trim().is_empty() {
         return Err("a tab view name must not be empty".into());
     }
-    if caller_views(caller)
+    if caller_views(caller, states)
         .await?
         .iter()
         .any(|view| view.name == name && Some(view.view_id) != except)
@@ -3189,17 +3325,18 @@ async fn handle_view_command(
 ) -> Result<(), String> {
     let client = context.caller_client_id;
     let attachments = &plugin.attachments;
+    let states = tab_states(&plugin.runtime_state);
     let command = context.command.as_str();
     let arguments = &context.arguments;
     let view_option = match option_value(arguments, "view") {
-        Some(selector) => Some(resolve_view(caller, &selector).await?),
+        Some(selector) => Some(resolve_view(caller, Some(Arc::clone(&states)), &selector).await?),
         None => None,
     };
     let scope = plugin.attachment_scope(caller);
     let env = scope.env();
     match command {
         "list-views" => {
-            let views = caller_views(caller).await?;
+            let views = caller_views(caller, Some(Arc::clone(&states))).await?;
             // Reading never creates a binding or a default view.
             let bound = attachments
                 .current_binding(&env, client)
@@ -3226,7 +3363,7 @@ async fn handle_view_command(
         "create-view" => {
             let name = positional_skipping(arguments, &["view"], 0)
                 .ok_or_else(|| "missing required NAME argument".to_string())?;
-            require_unused_view_name(caller, &name, None).await?;
+            require_unused_view_name(caller, Some(Arc::clone(&states)), &name, None).await?;
             let copy = has_flag(arguments, "copy");
             let view = attachments
                 .create_view(&env, client, &name, copy)
@@ -3240,7 +3377,7 @@ async fn handle_view_command(
         "switch-view" => {
             let selector = positional_skipping(arguments, &["view"], 0)
                 .ok_or_else(|| "missing required VIEW argument".to_string())?;
-            let view_id = resolve_view(caller, &selector).await?;
+            let view_id = resolve_view(caller, Some(Arc::clone(&states)), &selector).await?;
             attachments
                 .switch_view(&env, client, view_id)
                 .await
@@ -3263,7 +3400,8 @@ async fn handle_view_command(
                         .1
                 }
             };
-            require_unused_view_name(caller, &name, Some(target)).await?;
+            require_unused_view_name(caller, Some(Arc::clone(&states)), &name, Some(target))
+                .await?;
             attachments
                 .rename_view(&env, client, Some(target), &name)
                 .await
@@ -3275,7 +3413,9 @@ async fn handle_view_command(
         }
         "delete-view" | "set-default-view" => {
             let target = match positional_skipping(arguments, &["view"], 0) {
-                Some(selector) => Some(resolve_view(caller, &selector).await?),
+                Some(selector) => {
+                    Some(resolve_view(caller, Some(Arc::clone(&states)), &selector).await?)
+                }
                 None => view_option,
             };
             if command == "delete-view" {
@@ -3410,8 +3550,17 @@ async fn list_tabs(
     session_filter: Option<&str>,
     marking: ActiveMarking,
 ) -> Result<Vec<TabEntry>, String> {
+    list_tabs_with_states(caller, None, session_filter, marking).await
+}
+
+async fn list_tabs_with_states(
+    caller: &impl Host,
+    states: Option<&Arc<TabsHost>>,
+    session_filter: Option<&str>,
+    marking: ActiveMarking,
+) -> Result<Vec<TabEntry>, String> {
     let contexts = list_contexts(caller).await?;
-    let contexts = order_contexts_for_navigation(caller, contexts).await?;
+    let contexts = order_contexts_for_navigation_with_states(caller, states, contexts).await?;
     let selected = if let Some(filter) = session_filter {
         let selector = parse_selector(filter)?;
         contexts
@@ -3872,7 +4021,10 @@ static TAB_LIST_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 /// The snapshot reaches every client, so no entry is marked `active`
 /// ([`ActiveMarking::Unmarked`]), whichever client triggered the publish.
 async fn publish_tab_list_snapshot(caller: &impl Host, runtime_state: &TabRuntimeStateHandle) {
-    let Ok(entries) = list_tabs(caller, None, ActiveMarking::Unmarked).await else {
+    let states = tab_states(runtime_state);
+    let Ok(entries) =
+        list_tabs_with_states(caller, Some(&states), None, ActiveMarking::Unmarked).await
+    else {
         return;
     };
     publish_tab_list_entries(runtime_state, entries);
@@ -4266,7 +4418,9 @@ async fn switch_tab(
     let list_started = Instant::now();
     let contexts = list_contexts_in_active_workspace(caller).await?;
     let context_list_us = list_started.elapsed().as_micros();
-    let contexts = order_contexts_for_navigation(caller, contexts).await?;
+    let states = tab_states(runtime_state);
+    let contexts =
+        order_contexts_for_navigation_with_states(caller, Some(&states), contexts).await?;
     switch_tab_with_contexts(
         caller,
         runtime_state,
@@ -4341,8 +4495,10 @@ async fn move_tab(
     }
 
     let _mutation = TAB_ORDER_MUTATION.lock().await?;
-    let mut order_ids = stored_tab_order(caller, active_workspace_id(caller).await).await?;
-    for id in resolve_tab_order_ids(caller, &contexts).await? {
+    let states = tab_states(runtime_state);
+    let workspace_id = active_workspace_id(caller).await;
+    let mut order_ids = stored_tab_order_cached(Some(&states), caller, workspace_id).await?;
+    for id in resolve_tab_order_ids_with_states(caller, Some(&states), &contexts).await? {
         if !order_ids.contains(&id) {
             order_ids.push(id);
         }
@@ -4360,13 +4516,7 @@ async fn move_tab(
     };
     order_ids.insert(insert_index.min(order_ids.len()), source_id);
 
-    store_tab_order(
-        &tab_states(runtime_state),
-        caller,
-        active_workspace_id(caller).await,
-        order_ids,
-    )
-    .await?;
+    store_tab_order(&states, caller, workspace_id, order_ids).await?;
     publish_tab_list_snapshot(caller, runtime_state).await;
     Ok(TabAck {
         ok: true,
@@ -4393,6 +4543,7 @@ type PersonalOrder<'a> = Option<&'a PersonalNavigation<'a>>;
 /// canonical order.
 async fn navigation_contexts(
     caller: &impl Host,
+    runtime_state: &TabRuntimeStateHandle,
     personal: PersonalOrder<'_>,
 ) -> Result<Vec<ContextSummary>, String> {
     let workspace = active_workspace_id(caller).await;
@@ -4402,7 +4553,8 @@ async fn navigation_contexts(
         None => None,
     };
     let Some(order) = order else {
-        return order_contexts_for_navigation(caller, contexts).await;
+        let states = tab_states(runtime_state);
+        return order_contexts_for_navigation_with_states(caller, Some(&states), contexts).await;
     };
     let mut by_id = contexts
         .into_iter()
@@ -4438,7 +4590,7 @@ async fn cycle_tab_in_order(
 ) -> Result<TabAck, String> {
     let total_started = Instant::now();
     let list_started = Instant::now();
-    let contexts = navigation_contexts(caller, personal).await?;
+    let contexts = navigation_contexts(caller, runtime_state, personal).await?;
     let context_list_us = list_started.elapsed().as_micros();
     let resolve_started = Instant::now();
     let selected = current_context(caller).await?.map(|context| context.id);
@@ -4515,7 +4667,7 @@ async fn goto_tab_in_order(
         return Err("tab index must be 1 or greater".to_string());
     }
     let list_started = Instant::now();
-    let contexts = navigation_contexts(caller, personal).await?;
+    let contexts = navigation_contexts(caller, runtime_state, personal).await?;
     let context_list_us = list_started.elapsed().as_micros();
     if contexts.is_empty() {
         return Err("no tabs available".to_string());
@@ -4606,7 +4758,7 @@ async fn close_current_tab_in_order(
     let current_id = caller_current_tab(caller, &workspace_tabs)
         .await?
         .ok_or_else(|| "no current tab to close".to_string())?;
-    let contexts = navigation_contexts(caller, personal).await?;
+    let contexts = navigation_contexts(caller, runtime_state, personal).await?;
     let fallback_id = contexts
         .iter()
         .position(|context| context.id == current_id)
@@ -4744,11 +4896,12 @@ async fn retire_global_active_marker(caller: &impl Host) -> Result<(), String> {
     .await
 }
 
-async fn order_contexts_for_navigation(
+async fn order_contexts_for_navigation_with_states(
     caller: &impl Host,
+    states: Option<&Arc<TabsHost>>,
     contexts: Vec<ContextSummary>,
 ) -> Result<Vec<ContextSummary>, String> {
-    let order_ids = resolve_tab_order_ids(caller, &contexts).await?;
+    let order_ids = resolve_tab_order_ids_with_states(caller, states, &contexts).await?;
     let mut by_id = contexts
         .into_iter()
         .map(|context| (context.id, context))
@@ -4759,8 +4912,17 @@ async fn order_contexts_for_navigation(
         .collect())
 }
 
+#[cfg(test)]
 async fn resolve_tab_order_ids(
     caller: &impl Host,
+    contexts: &[ContextSummary],
+) -> Result<Vec<Uuid>, String> {
+    resolve_tab_order_ids_with_states(caller, None, contexts).await
+}
+
+async fn resolve_tab_order_ids_with_states(
+    caller: &impl Host,
+    states: Option<&Arc<TabsHost>>,
     contexts: &[ContextSummary],
 ) -> Result<Vec<Uuid>, String> {
     // A catalog can span workspaces. Never infer its authority from the first
@@ -4774,7 +4936,7 @@ async fn resolve_tab_order_ids(
     }
     let mut ordered = Vec::with_capacity(contexts.len());
     for (workspace_id, contexts) in workspaces {
-        let stored = stored_tab_order(caller, workspace_id).await?;
+        let stored = stored_tab_order_cached(states, caller, workspace_id).await?;
         let creation = creation_order_of_unordered(caller, &stored, &contexts).await;
         ordered.extend(project_tab_order_ids(stored, &contexts, &creation));
     }
@@ -4844,10 +5006,21 @@ fn workspace_order_storage_key(workspace_id: Uuid) -> bmux_plugin_sdk::StorageKe
     storage_key(&format!("tabs.order.{}", workspace_id.simple()))
 }
 
-/// A workspace's stored order, read on the blocking pool.
-async fn stored_tab_order(caller: &impl Host, workspace_id: Uuid) -> Result<Vec<Uuid>, String> {
+/// A workspace's stored order, served from the in-memory arrangement cache
+/// when warm, otherwise read on the blocking pool.
+async fn stored_tab_order_cached(
+    states: Option<&Arc<TabsHost>>,
+    caller: &impl Host,
+    workspace_id: Uuid,
+) -> Result<Vec<Uuid>, String> {
+    if let Some(states) = states
+        && let Some(order) = states.arrangement_cache.order_for_workspace(workspace_id)
+    {
+        return Ok(order);
+    }
+    let states = states.cloned();
     storage(caller, move |caller| {
-        get_stored_tab_order_ids_for_workspace(caller, workspace_id)
+        get_stored_tab_order_ids_for_workspace_cached(states.as_deref(), caller, workspace_id)
     })
     .await
 }
@@ -4866,11 +5039,24 @@ async fn store_tab_order(
     .await
 }
 
+#[cfg(test)]
 fn get_stored_tab_order_ids_for_workspace(
     caller: &impl HostRuntimeApi,
     workspace_id: Uuid,
 ) -> Result<Vec<Uuid>, String> {
-    if let Some(orders) = arrangements::read(caller)? {
+    get_stored_tab_order_ids_for_workspace_cached(None, caller, workspace_id)
+}
+
+fn get_stored_tab_order_ids_for_workspace_cached(
+    states: Option<&TabsHost>,
+    caller: &impl HostRuntimeApi,
+    workspace_id: Uuid,
+) -> Result<Vec<Uuid>, String> {
+    let orders = match states {
+        Some(states) => arrangements::read_cached(states, caller)?,
+        None => arrangements::read(caller)?,
+    };
+    if let Some(orders) = orders {
         return Ok(orders.get(&workspace_id).cloned().unwrap_or_default());
     }
     let response = caller
@@ -4908,7 +5094,7 @@ fn set_stored_tab_order_ids_for_workspace(
     workspace_id: Uuid,
     order_ids: &[Uuid],
 ) -> Result<(), String> {
-    if let Some(mut orders) = arrangements::read(caller)? {
+    if let Some(mut orders) = arrangements::read_cached(states, caller)? {
         orders.insert(workspace_id, order_ids.to_vec());
         return arrangements::write(states, caller, &orders);
     }
@@ -5001,7 +5187,10 @@ fn zoomed_pane_id_for_session(
     snapshot.entries.get(&session)?.zoomed_pane_id
 }
 
-async fn list_catalog(caller: &impl Host) -> Result<Vec<TabEntry>, String> {
+async fn list_catalog_with_states(
+    caller: &impl Host,
+    states: Option<&Arc<TabsHost>>,
+) -> Result<Vec<TabEntry>, String> {
     let contexts = list_contexts(caller).await?;
     let active = current_context(caller).await?.map(|context| context.id);
     let mut client = dispatch_client(caller);
@@ -5020,7 +5209,7 @@ async fn list_catalog(caller: &impl Host) -> Result<Vec<TabEntry>, String> {
             .filter(|context| context_workspace_id(context) == workspace.id)
             .cloned()
             .collect();
-        let stored = stored_tab_order(caller, workspace.id).await?;
+        let stored = stored_tab_order_cached(states, caller, workspace.id).await?;
         let creation = creation_order_of_unordered(caller, &stored, &candidates).await;
         let ids = project_tab_order_ids(stored, &candidates, &creation);
         for id in ids {
@@ -9050,6 +9239,212 @@ mod tests {
                 Some(Uuid::from_u128(0xC3)),
             ]
         );
+    }
+
+    #[switchy_async::test]
+    async fn arrangement_and_personal_view_caches_eliminate_repeat_disk_reads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingStorage {
+            inner: Mutex<BTreeMap<String, Vec<u8>>>,
+            gets: AtomicUsize,
+            sets: AtomicUsize,
+        }
+
+        impl CountingStorage {
+            fn new() -> Self {
+                Self {
+                    inner: Mutex::new(BTreeMap::new()),
+                    gets: AtomicUsize::new(0),
+                    sets: AtomicUsize::new(0),
+                }
+            }
+        }
+
+        impl ServiceCaller for CountingStorage {
+            fn call_service_raw(
+                &self,
+                _capability: &str,
+                _kind: ServiceKind,
+                interface_id: &str,
+                operation: &str,
+                payload: Vec<u8>,
+            ) -> bmux_plugin_sdk::Result<Vec<u8>> {
+                match (interface_id, operation) {
+                    ("storage-query/v1", "get") => {
+                        self.gets.fetch_add(1, Ordering::Relaxed);
+                        let request: StorageGetRequest = decode_service_message(&payload)?;
+                        let value = self
+                            .inner
+                            .lock()
+                            .unwrap()
+                            .get(request.key.as_str())
+                            .cloned();
+                        encode_service_message(&bmux_plugin_sdk::StorageGetResponse { value })
+                    }
+                    ("storage-command/v1", "set") => {
+                        self.sets.fetch_add(1, Ordering::Relaxed);
+                        let request: StorageSetRequest = decode_service_message(&payload)?;
+                        self.inner
+                            .lock()
+                            .unwrap()
+                            .insert(request.key.as_str().to_string(), request.value);
+                        encode_service_message(&())
+                    }
+                    _ => Err(bmux_plugin_sdk::PluginError::UnsupportedHostOperation {
+                        operation: "counting_storage",
+                    }),
+                }
+            }
+
+            fn execute_kernel_request(
+                &self,
+                _request: bmux_ipc::Request,
+            ) -> bmux_plugin_sdk::Result<bmux_ipc::ResponsePayload> {
+                Err(bmux_plugin_sdk::PluginError::UnsupportedHostOperation {
+                    operation: "counting_storage",
+                })
+            }
+        }
+
+        let storage = CountingStorage::new();
+        let states = Arc::new(TabsHost::default());
+        let ws = Uuid::nil();
+        let tab_a = Uuid::from_u128(1);
+        let tab_b = Uuid::from_u128(2);
+
+        // Seed arrangement state directly in storage, then verify first read
+        // warms the cache and subsequent reads do zero `storage_get` calls.
+        let initial = arrangements::State {
+            orders: BTreeMap::from([(ws, vec![tab_a, tab_b])]),
+            pending: BTreeMap::new(),
+        };
+        arrangements::write_state(&storage, &initial).unwrap();
+        let gets_before = storage.gets.load(Ordering::Relaxed);
+        assert_eq!(
+            arrangements::read_state_cached(&states, &storage).unwrap(),
+            Some(initial.clone())
+        );
+        assert_eq!(storage.gets.load(Ordering::Relaxed), gets_before + 1);
+        assert_eq!(states.arrangement_cache.has_pending(), Some(false));
+
+        // Repeat reads hit memory with zero storage_get calls.
+        for _ in 0..5 {
+            assert_eq!(
+                arrangements::read_cached(&states, &storage).unwrap(),
+                Some(initial.orders.clone())
+            );
+            assert_eq!(
+                states.arrangement_cache.order_for_workspace(ws),
+                Some(vec![tab_a, tab_b])
+            );
+        }
+        assert_eq!(storage.gets.load(Ordering::Relaxed), gets_before + 1);
+
+        // Write-through updates both storage and cache.
+        let reordered = BTreeMap::from([(ws, vec![tab_b, tab_a])]);
+        arrangements::write(&states, &storage, &reordered).unwrap();
+        assert_eq!(
+            states.arrangement_cache.order_for_workspace(ws),
+            Some(vec![tab_b, tab_a])
+        );
+        assert_eq!(storage.gets.load(Ordering::Relaxed), gets_before + 1);
+
+        // Personal views write-through cache: apply warms cache; repeat reads hit
+        // memory with zero storage_get calls.
+        let owner = personal_views::Owner::from_resolved_principal(Uuid::from_u128(0xAA)).unwrap();
+        let repo = personal_views::Repository::new(&storage, Some(&states));
+        let catalog = personal_views::LiveCatalog::with_states(
+            &storage,
+            Some(&states),
+            personal_views::CatalogListing::of(Vec::new()),
+        );
+        let ack = repo
+            .apply(
+                owner,
+                Uuid::from_u128(100),
+                &personal_views::Command::EnsureDefault,
+                &catalog,
+                1,
+            )
+            .unwrap();
+        let gets_after_commit = storage.gets.load(Ordering::Relaxed);
+        for _ in 0..5 {
+            assert_eq!(
+                states
+                    .personal_views_cache
+                    .cached_get_view(owner, ack.view_id)
+                    .unwrap()
+                    .unwrap()
+                    .view_id,
+                ack.view_id
+            );
+            assert_eq!(
+                repo.get_view(owner, ack.view_id).unwrap().view_id,
+                ack.view_id
+            );
+        }
+        assert_eq!(storage.gets.load(Ordering::Relaxed), gets_after_commit);
+    }
+
+    #[switchy_async::test]
+    async fn catalog_observer_coalesces_tab_switch_burst_without_duplicate_publish() {
+        use bmux_contexts_plugin_api::contexts_events::{self, ContextEvent};
+        use bmux_workspaces_plugin_api::workspaces_events::{self, WorkspaceEvent};
+
+        let bus = Arc::new(bmux_plugin::EventBus::new());
+        bus.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
+        bus.register_channel::<WorkspaceEvent>(workspaces_events::EVENT_KIND);
+        let mut contexts_rx = Some(
+            bus.subscribe::<ContextEvent>(&contexts_events::EVENT_KIND)
+                .unwrap(),
+        );
+        let mut workspaces_rx = Some(
+            bus.subscribe::<WorkspaceEvent>(&workspaces_events::EVENT_KIND)
+                .unwrap(),
+        );
+        let tab = Uuid::from_u128(11);
+        let session = Uuid::from_u128(22);
+        let client = Uuid::from_u128(33);
+
+        // Queue a full tab-click burst across both event channels.
+        let _ = bus.emit(
+            &contexts_events::EVENT_KIND,
+            ContextEvent::Selected { context_id: tab },
+        );
+        let _ = bus.emit(
+            &contexts_events::EVENT_KIND,
+            ContextEvent::SessionActiveContextChanged {
+                session_id: session,
+                context_id: tab,
+                initiator_client_id: Some(client),
+            },
+        );
+        let _ = bus.emit(
+            &workspaces_events::EVENT_KIND,
+            WorkspaceEvent::Selected {
+                workspace_id: Uuid::nil(),
+                context_id: tab,
+                initiator_client_id: Some(client),
+            },
+        );
+
+        let first = CatalogStep::Context(contexts_rx.as_mut().unwrap().recv().await.unwrap());
+        let batch = drain_catalog_batch(first, &mut contexts_rx, &mut workspaces_rx);
+        assert_eq!(batch.len(), 3);
+        // Both channels are now fully drained into a single coalesced batch.
+        assert!(contexts_rx.as_mut().unwrap().try_recv().is_err());
+        assert!(workspaces_rx.as_mut().unwrap().try_recv().is_err());
+        // WorkspaceEvent::Selected maps to AttachmentsOnly (no redundant catalog publish).
+        assert!(matches!(batch[2], CatalogStep::AttachmentsOnly));
+        // Workspace catalog mutations still trigger a catalog publish.
+        assert!(matches!(
+            workspace_event_step(&WorkspaceEvent::Renamed {
+                workspace_id: Uuid::nil(),
+                name: "renamed".into(),
+            }),
+            CatalogStep::Publish
+        ));
     }
 }
 

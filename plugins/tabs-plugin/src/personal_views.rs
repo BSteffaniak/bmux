@@ -839,12 +839,104 @@ pub trait Catalog {
     fn canonical_order(&self, workspace_id: Uuid) -> Result<Vec<Uuid>>;
 }
 
+enum CachedDocument {
+    Miss,
+    Absent,
+    Present(OwnerDocument),
+}
+
+/// In-memory write-through cache for owner personal-view documents and the
+/// owner index, owned per activation on [`TabsHost`]. Eliminates repeated
+/// blocking `storage_get` disk reads and JSON decode/validation during
+/// attachment refreshes on every tab switch.
+#[derive(Default)]
+pub struct PersonalViewsCache {
+    documents: std::sync::RwLock<std::collections::BTreeMap<Owner, Option<OwnerDocument>>>,
+}
+
+impl PersonalViewsCache {
+    fn get_document(&self, owner: Owner) -> CachedDocument {
+        let Ok(guard) = self.documents.read() else {
+            return CachedDocument::Miss;
+        };
+        let entry = match guard.get(&owner) {
+            None => CachedDocument::Miss,
+            Some(None) => CachedDocument::Absent,
+            Some(Some(document)) => CachedDocument::Present(document.clone()),
+        };
+        drop(guard);
+        entry
+    }
+
+    fn set_document(&self, owner: Owner, document: Option<OwnerDocument>) {
+        if let Ok(mut guard) = self.documents.write() {
+            guard.insert(owner, document);
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut guard) = self.documents.write() {
+            guard.clear();
+        }
+    }
+
+    pub fn cached_list_views(&self, owner: Owner) -> Option<Vec<PersonalViewSummary>> {
+        match self.get_document(owner) {
+            CachedDocument::Miss => None,
+            CachedDocument::Absent => Some(Vec::new()),
+            CachedDocument::Present(document) => Some(
+                document
+                    .views
+                    .iter()
+                    .map(|view| PersonalViewSummary {
+                        view_id: view.view_id,
+                        owner: owner.0,
+                        name: view.name.clone(),
+                        revision: view.revision,
+                        is_default: document.default_view == Some(view.view_id),
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    pub fn cached_get_view(&self, owner: Owner, view_id: Uuid) -> Option<Result<PersonalView>> {
+        match self.get_document(owner) {
+            CachedDocument::Miss => None,
+            CachedDocument::Absent => Some(Err(PersonalViewError::NotFound)),
+            CachedDocument::Present(document) => Some(
+                document
+                    .view(view_id)
+                    .map(|view| view.to_wire(owner.0, document.default_view)),
+            ),
+        }
+    }
+
+    pub fn cached_default_view(&self, owner: Owner) -> Option<Result<PersonalView>> {
+        match self.get_document(owner) {
+            CachedDocument::Miss => None,
+            CachedDocument::Absent => Some(Err(PersonalViewError::NotInitialized)),
+            CachedDocument::Present(document) => Some(
+                document
+                    .default_view
+                    .ok_or(PersonalViewError::NotInitialized)
+                    .and_then(|view_id| {
+                        document
+                            .view(view_id)
+                            .map(|view| view.to_wire(owner.0, document.default_view))
+                    }),
+            ),
+        }
+    }
+}
+
 /// The production catalog: live contexts from the contexts plugin and the
 /// canonical order through the existing arrangement helpers. The contexts are
 /// listed once, before the mutation's synchronous storage section; a failed
 /// listing is reported only when the mutation consults the catalog.
 pub struct LiveCatalog<'a, C: ?Sized> {
     caller: &'a C,
+    states: Option<&'a TabsHost>,
     listing: CatalogListing,
 }
 
@@ -880,8 +972,21 @@ impl CatalogListing {
 }
 
 impl<'a, C: HostRuntimeApi> LiveCatalog<'a, C> {
+    #[cfg(test)]
     pub const fn new(caller: &'a C, listing: CatalogListing) -> Self {
-        Self { caller, listing }
+        Self::with_states(caller, None, listing)
+    }
+
+    pub const fn with_states(
+        caller: &'a C,
+        states: Option<&'a TabsHost>,
+        listing: CatalogListing,
+    ) -> Self {
+        Self {
+            caller,
+            states,
+            listing,
+        }
     }
 
     fn contexts(&self) -> Result<&[ContextSummary]> {
@@ -900,8 +1005,12 @@ impl<C: HostRuntimeApi> Catalog for LiveCatalog<'_, C> {
 
     fn canonical_order(&self, workspace_id: Uuid) -> Result<Vec<Uuid>> {
         let live = super::filter_contexts_for_workspace(self.contexts()?.to_vec(), workspace_id);
-        let stored = super::get_stored_tab_order_ids_for_workspace(self.caller, workspace_id)
-            .map_err(unavailable)?;
+        let stored = super::get_stored_tab_order_ids_for_workspace_cached(
+            self.states,
+            self.caller,
+            workspace_id,
+        )
+        .map_err(unavailable)?;
         Ok(super::project_tab_order_ids(
             stored,
             &live,
@@ -955,22 +1064,44 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         Self { storage, states }
     }
 
-    fn load(&self, owner: Owner) -> Result<Option<OwnerDocument>> {
-        self.storage
+    /// Read an owner's document directly from durable storage (bypassing the
+    /// read cache), used inside locked read-modify-write transactions so
+    /// concurrent or cross-process writers are never overwritten by stale cache
+    /// entries.
+    fn load_uncached(&self, owner: Owner) -> Result<Option<OwnerDocument>> {
+        let loaded = self
+            .storage
             .storage_get(&StorageGetRequest::new(document_key(owner)))
             .map_err(unavailable)?
             .value
             .map(|bytes| OwnerDocument::decode(owner, &bytes))
-            .transpose()
+            .transpose()?;
+        if let Some(states) = self.states {
+            states
+                .personal_views_cache
+                .set_document(owner, loaded.clone());
+        }
+        Ok(loaded)
     }
 
-    fn load_or_empty(&self, owner: Owner) -> Result<OwnerDocument> {
+    fn load(&self, owner: Owner) -> Result<Option<OwnerDocument>> {
+        if let Some(states) = self.states {
+            match states.personal_views_cache.get_document(owner) {
+                CachedDocument::Present(document) => return Ok(Some(document)),
+                CachedDocument::Absent => return Ok(None),
+                CachedDocument::Miss => {}
+            }
+        }
+        self.load_uncached(owner)
+    }
+
+    fn load_or_empty_uncached(&self, owner: Owner) -> Result<OwnerDocument> {
         Ok(self
-            .load(owner)?
+            .load_uncached(owner)?
             .unwrap_or_else(|| OwnerDocument::empty(owner)))
     }
 
-    fn read_index(&self) -> Result<OwnerIndex> {
+    fn read_index_uncached(&self) -> Result<OwnerIndex> {
         let Some(bytes) = self
             .storage
             .storage_get(&StorageGetRequest::new(index_key()))
@@ -1004,7 +1135,7 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
 
     /// Index first: an owner is listed before its document can exist.
     fn ensure_indexed(&self, owner: Owner) -> Result<()> {
-        let mut index = self.read_index()?;
+        let mut index = self.read_index_uncached()?;
         if index.owners.insert(owner.0) {
             self.write_index(&index)?;
         }
@@ -1026,6 +1157,11 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         self.storage
             .storage_set(&StorageSetRequest::new(document_key(owner), bytes))
             .map_err(unavailable)?;
+        if let Some(states) = self.states {
+            states
+                .personal_views_cache
+                .set_document(owner, Some(document.clone()));
+        }
         self.mark_snapshot_dirty();
         Ok(())
     }
@@ -1104,7 +1240,7 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         let _guard = PERSONAL_VIEW_MUTATION
             .lock_blocking()
             .map_err(unavailable)?;
-        let mut document = self.load_or_empty(owner)?;
+        let mut document = self.load_or_empty_uncached(owner)?;
         if let Some(outcome) = document
             .outcomes
             .iter()
@@ -1156,7 +1292,7 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         let _guard = PERSONAL_VIEW_MUTATION
             .lock_blocking()
             .map_err(unavailable)?;
-        let Some(mut document) = self.load(owner)? else {
+        let Some(mut document) = self.load_uncached(owner)? else {
             return Ok(CreatedTabJoin::NoView);
         };
         let Some(view_id) = creation_target_view(&document, bound) else {
@@ -1202,7 +1338,7 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
             .lock_blocking()
             .map_err(|error| format!("personal views unavailable: {error}"))?;
         let index = self
-            .read_index()
+            .read_index_uncached()
             .map_err(|error| format!("personal view index: {error:?}"))?;
         let mut pruned = 0;
         let mut failures = Vec::new();
@@ -1213,7 +1349,7 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
             .filter_map(Owner::from_resolved_principal)
         {
             let prune = || -> Result<bool> {
-                let Some(mut document) = self.load(owner)? else {
+                let Some(mut document) = self.load_uncached(owner)? else {
                     return Ok(false);
                 };
                 let mut changed = false;
@@ -1256,12 +1392,12 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
             .map_err(unavailable)?;
         let mut documents = Vec::new();
         for owner in self
-            .read_index()?
+            .read_index_uncached()?
             .owners
             .into_iter()
             .filter_map(Owner::from_resolved_principal)
         {
-            if let Some(document) = self.load(owner)? {
+            if let Some(document) = self.load_uncached(owner)? {
                 documents.push(document);
             }
         }
@@ -1283,7 +1419,7 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         let _guard = PERSONAL_VIEW_MUTATION
             .lock_blocking()
             .map_err(unavailable)?;
-        let mut index = self.read_index()?;
+        let mut index = self.read_index_uncached()?;
         let previous = index.owners.clone();
         index
             .owners
@@ -1319,6 +1455,9 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
                     .map_err(unavailable)?;
             }
         }
+        if let Some(states) = self.states {
+            states.personal_views_cache.clear();
+        }
         self.mark_snapshot_dirty();
         Ok(())
     }
@@ -1353,17 +1492,52 @@ pub async fn on_repository<H: crate::Host, T: Send + 'static>(
 }
 
 /// `list-views` for the invoking client's owner.
+#[cfg(test)]
 pub async fn list_views_for_caller(caller: &impl crate::Host) -> Result<Vec<PersonalViewSummary>> {
+    list_views_for_caller_with_states(caller, None).await
+}
+
+/// `list-views` for the invoking client's owner, hitting `states`'s in-memory
+/// cache when available.
+pub async fn list_views_for_caller_with_states(
+    caller: &impl crate::Host,
+    states: Option<Arc<TabsHost>>,
+) -> Result<Vec<PersonalViewSummary>> {
     let owner = resolve_caller_owner(caller).await?;
-    on_repository(caller, None, move |repository| repository.list_views(owner))
-        .await
-        .map_err(unavailable)?
+    if let Some(cached) = states
+        .as_deref()
+        .and_then(|states| states.personal_views_cache.cached_list_views(owner))
+    {
+        return Ok(cached);
+    }
+    on_repository(caller, states, move |repository| {
+        repository.list_views(owner)
+    })
+    .await
+    .map_err(unavailable)?
 }
 
 /// `get-view` for the invoking client's owner.
+#[cfg(test)]
 pub async fn get_view_for_caller(caller: &impl crate::Host, view_id: Uuid) -> Result<PersonalView> {
+    get_view_for_caller_with_states(caller, None, view_id).await
+}
+
+/// `get-view` for the invoking client's owner, hitting `states`'s in-memory
+/// cache when available.
+pub async fn get_view_for_caller_with_states(
+    caller: &impl crate::Host,
+    states: Option<Arc<TabsHost>>,
+    view_id: Uuid,
+) -> Result<PersonalView> {
     let owner = resolve_caller_owner(caller).await?;
-    on_repository(caller, None, move |repository| {
+    if let Some(cached) = states
+        .as_deref()
+        .and_then(|states| states.personal_views_cache.cached_get_view(owner, view_id))
+    {
+        return cached;
+    }
+    on_repository(caller, states, move |repository| {
         repository.get_view(owner, view_id)
     })
     .await
@@ -1371,9 +1545,25 @@ pub async fn get_view_for_caller(caller: &impl crate::Host, view_id: Uuid) -> Re
 }
 
 /// `default-view` for the invoking client's owner.
+#[cfg(test)]
 pub async fn default_view_for_caller(caller: &impl crate::Host) -> Result<PersonalView> {
+    default_view_for_caller_with_states(caller, None).await
+}
+
+/// `default-view` for the invoking client's owner, hitting `states`'s in-memory
+/// cache when available.
+pub async fn default_view_for_caller_with_states(
+    caller: &impl crate::Host,
+    states: Option<Arc<TabsHost>>,
+) -> Result<PersonalView> {
     let owner = resolve_caller_owner(caller).await?;
-    on_repository(caller, None, move |repository| {
+    if let Some(cached) = states
+        .as_deref()
+        .and_then(|states| states.personal_views_cache.cached_default_view(owner))
+    {
+        return cached;
+    }
+    on_repository(caller, states, move |repository| {
         repository.default_view(owner)
     })
     .await
@@ -1399,7 +1589,7 @@ pub async fn apply_for_owner<H: crate::Host>(
             owner,
             mutation_id,
             &command,
-            &LiveCatalog::new(repository.storage, listing),
+            &LiveCatalog::with_states(repository.storage, repository.states, listing),
             now_ms,
         )
     })
@@ -1509,12 +1699,19 @@ fn decode_snapshot(snapshot: &StatefulPluginSnapshot) -> Result<SnapshotState> {
 /// The `bmux.tabs/personal-views` snapshot participant, which reads and
 /// writes storage through the activation's host services.
 #[must_use]
-pub fn participant(host: bmux_plugin_sdk::PluginHostServices) -> StatefulPluginHandle {
-    StatefulPluginHandle::new(PersonalViews { caller: host })
+pub fn participant(
+    host: bmux_plugin_sdk::PluginHostServices,
+    states: Arc<TabsHost>,
+) -> StatefulPluginHandle {
+    StatefulPluginHandle::new(PersonalViews {
+        caller: host,
+        states,
+    })
 }
 
 struct PersonalViews {
     caller: bmux_plugin_sdk::PluginHostServices,
+    states: Arc<TabsHost>,
 }
 
 fn snapshot_failed(details: impl std::fmt::Debug) -> StatefulPluginError {
@@ -1560,7 +1757,7 @@ impl StatefulPlugin for PersonalViews {
     }
 
     fn snapshot(&self) -> StatefulPluginResult<StatefulPluginSnapshot> {
-        snapshot_bytes(&Repository::new(&self.caller, None))
+        snapshot_bytes(&Repository::new(&self.caller, Some(&self.states)))
     }
 
     fn validate_snapshot(&self, snapshot: &StatefulPluginSnapshot) -> StatefulPluginResult<()> {
@@ -1569,7 +1766,7 @@ impl StatefulPlugin for PersonalViews {
 
     fn restore_snapshot(&self, snapshot: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
         let state = validate(&snapshot)?;
-        Repository::new(&self.caller, None)
+        Repository::new(&self.caller, Some(&self.states))
             .restore_state(&state)
             .map_err(restore_failed)
     }

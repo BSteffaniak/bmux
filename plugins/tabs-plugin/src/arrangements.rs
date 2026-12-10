@@ -12,11 +12,77 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct State {
     pub orders: BTreeMap<switchy_uuid::Uuid, Vec<switchy_uuid::Uuid>>,
     pub pending: BTreeMap<switchy_uuid::Uuid, switchy_uuid::Uuid>,
+}
+
+/// State of the in-memory arrangement cache.
+#[derive(Clone, Debug, Default)]
+pub enum CachedArrangement {
+    /// Not yet loaded from storage.
+    #[default]
+    Cold,
+    /// Loaded from storage and confirmed absent (legacy pre-migration mode).
+    Legacy,
+    /// Loaded or written `tabs.arrangements.v2` state.
+    Loaded(State),
+}
+
+/// In-memory write-through cache for `tabs.arrangements.v2`, owned per
+/// activation on [`TabsHost`]. Eliminates repeated blocking disk reads and OS
+/// file-lock probes on read-only tab-switch observer events.
+#[derive(Default)]
+pub struct ArrangementCache {
+    state: std::sync::RwLock<CachedArrangement>,
+}
+
+impl ArrangementCache {
+    pub fn get(&self) -> CachedArrangement {
+        self.state
+            .read()
+            .map_or(CachedArrangement::Cold, |guard| guard.clone())
+    }
+
+    pub fn set(&self, state: Option<State>) {
+        if let Ok(mut guard) = self.state.write() {
+            *guard = state.map_or(CachedArrangement::Legacy, CachedArrangement::Loaded);
+        }
+    }
+
+    /// Returns `Some(true)` if cached state has pending transfers,
+    /// `Some(false)` if cached state has no pending transfers (or legacy mode),
+    /// or `None` if the cache has not been populated yet.
+    pub fn has_pending(&self) -> Option<bool> {
+        let guard = self.state.read().ok()?;
+        let pending = match &*guard {
+            CachedArrangement::Cold => None,
+            CachedArrangement::Legacy => Some(false),
+            CachedArrangement::Loaded(state) => Some(!state.pending.is_empty()),
+        };
+        drop(guard);
+        pending
+    }
+
+    /// Fast-path lookup of a single workspace's order from the cache.
+    /// Returns `Some(order)` only when the arrangement authority is cached in
+    /// memory; returns `None` when cold or in legacy mode.
+    pub fn order_for_workspace(
+        &self,
+        workspace_id: switchy_uuid::Uuid,
+    ) -> Option<Vec<switchy_uuid::Uuid>> {
+        let guard = self.state.read().ok()?;
+        let order = match &*guard {
+            CachedArrangement::Loaded(state) => {
+                Some(state.orders.get(&workspace_id).cloned().unwrap_or_default())
+            }
+            CachedArrangement::Cold | CachedArrangement::Legacy => None,
+        };
+        drop(guard);
+        order
+    }
 }
 
 fn state_key() -> bmux_plugin_sdk::StorageKey {
@@ -50,6 +116,20 @@ fn decode_state(bytes: &[u8]) -> Result<State, String> {
     Ok(state)
 }
 
+pub fn read_state_cached(
+    states: &TabsHost,
+    caller: &impl HostRuntimeApi,
+) -> Result<Option<State>, String> {
+    match states.arrangement_cache.get() {
+        CachedArrangement::Loaded(state) => return Ok(Some(state)),
+        CachedArrangement::Legacy => return Ok(None),
+        CachedArrangement::Cold => {}
+    }
+    let loaded = read_state(caller)?;
+    states.arrangement_cache.set(loaded.clone());
+    Ok(loaded)
+}
+
 pub fn write_state(caller: &impl HostRuntimeApi, state: &State) -> Result<(), String> {
     caller
         .storage_set(&StorageSetRequest::new(
@@ -57,6 +137,16 @@ pub fn write_state(caller: &impl HostRuntimeApi, state: &State) -> Result<(), St
             serde_json::to_vec(state).map_err(|error| error.to_string())?,
         ))
         .map_err(|error| error.to_string())
+}
+
+pub fn write_state_cached(
+    states: &TabsHost,
+    caller: &impl HostRuntimeApi,
+    state: &State,
+) -> Result<(), String> {
+    write_state(caller, state)?;
+    states.arrangement_cache.set(Some(state.clone()));
+    Ok(())
 }
 
 pub const ID: PluginEventKind = PluginEventKind::from_static("bmux.tabs/arrangements");
@@ -68,6 +158,13 @@ pub fn read(
     caller: &impl HostRuntimeApi,
 ) -> Result<Option<BTreeMap<switchy_uuid::Uuid, Vec<switchy_uuid::Uuid>>>, String> {
     read_state(caller).map(|state| state.map(|state| state.orders))
+}
+
+pub fn read_cached(
+    states: &TabsHost,
+    caller: &impl HostRuntimeApi,
+) -> Result<Option<BTreeMap<switchy_uuid::Uuid, Vec<switchy_uuid::Uuid>>>, String> {
+    read_state_cached(states, caller).map(|state| state.map(|state| state.orders))
 }
 
 fn decode(bytes: &[u8]) -> Result<BTreeMap<switchy_uuid::Uuid, Vec<switchy_uuid::Uuid>>, String> {
@@ -88,9 +185,9 @@ pub fn write(
     caller: &impl HostRuntimeApi,
     orders: &BTreeMap<switchy_uuid::Uuid, Vec<switchy_uuid::Uuid>>,
 ) -> Result<(), String> {
-    let mut state = read_state(caller)?.unwrap_or_default();
+    let mut state = read_state_cached(states, caller)?.unwrap_or_default();
     state.orders = orders.clone();
-    write_state(caller, &state)?;
+    write_state_cached(states, caller, &state)?;
     states.signal_snapshot_change();
     Ok(())
 }
@@ -105,12 +202,14 @@ pub fn write(
 pub fn activate(
     caller: PluginHostServices,
     data_dir: &str,
-    registry: &TabsHost,
+    registry: Arc<TabsHost>,
     recovery: Arc<switchy_async::sync::Notify>,
 ) -> Result<StatefulPluginHandle, String> {
     {
         let _guard = TAB_ORDER_MUTATION.lock_blocking()?;
-        if read(&caller)?.is_none() {
+        if let Some(existing) = read_state(&caller)? {
+            registry.arrangement_cache.set(Some(existing));
+        } else {
             let root = std::path::Path::new(data_dir).join("plugin-storage/bmux.tabs");
             let mut orders = BTreeMap::new();
             let mut legacy = None;
@@ -143,10 +242,14 @@ pub fn activate(
             }
             // One commit switches authority. Old files remain untouched for
             // interruption recovery and are never consulted after this commit.
-            write(registry, &caller, &orders)?;
+            write(&registry, &caller, &orders)?;
         }
     }
-    Ok(StatefulPluginHandle::new(Arrangements { caller, recovery }))
+    Ok(StatefulPluginHandle::new(Arrangements {
+        caller,
+        states: registry,
+        recovery,
+    }))
 }
 
 fn snapshot_state(snapshot: &StatefulPluginSnapshot) -> Result<State, String> {
@@ -162,6 +265,7 @@ fn snapshot_state(snapshot: &StatefulPluginSnapshot) -> Result<State, String> {
 
 struct Arrangements {
     caller: PluginHostServices,
+    states: Arc<TabsHost>,
     /// Wakes the catalog observer, which completes pending placements and
     /// republishes the tab list.
     recovery: Arc<switchy_async::sync::Notify>,
@@ -182,7 +286,7 @@ impl StatefulPlugin for Arrangements {
                 details,
             }
         })?;
-        let orders = read_state(&self.caller)
+        let orders = read_state_cached(&self.states, &self.caller)
             .and_then(|value| value.ok_or_else(|| "arrangement authority missing".into()))
             .map_err(|details| StatefulPluginError::SnapshotFailed {
                 plugin: ID.as_str().into(),
@@ -214,7 +318,8 @@ impl StatefulPlugin for Arrangements {
         self.validate_snapshot(&snapshot)?;
         let restore = || -> Result<(), String> {
             let _guard = TAB_ORDER_MUTATION.lock_blocking()?;
-            write_state(&self.caller, &snapshot_state(&snapshot)?)
+            let restored = snapshot_state(&snapshot)?;
+            write_state_cached(&self.states, &self.caller, &restored)
         };
         restore().map_err(|details| StatefulPluginError::RestoreFailed {
             plugin: ID.as_str().into(),

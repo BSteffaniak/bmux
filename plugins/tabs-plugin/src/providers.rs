@@ -13,11 +13,11 @@ use super::{
     ActiveMarking, FloatingPaneCommandOptions, LaunchPaneRequest, PersonalAction, TabsPlugin,
     active_tab_panes, close_pane, create_floating_pane, create_tab_with_settings,
     focus_direction_name, focus_next_floating_pane, focus_pane, kill_all_tabs, kill_tab,
-    launch_pane, list_catalog, list_floating_panes, list_panes, list_tabs,
+    launch_pane, list_catalog_with_states, list_floating_panes, list_panes, list_tabs_with_states,
     move_active_floating_pane, move_floating_pane, move_tab, mutate_active_floating_pane,
     mutate_floating_pane, parse_selector, personal_views, place_tab, rename_tab, rename_tab_by_id,
     resize_active_floating_pane, resize_floating_pane, resize_pane, restart_pane,
-    set_floating_pane_layer, set_floating_pane_z, split_pane, switch_tab, zoom_pane,
+    set_floating_pane_layer, set_floating_pane_z, split_pane, switch_tab, tab_states, zoom_pane,
     zoomed_pane_id_for_session,
 };
 use crate::declaration::provides::{
@@ -78,7 +78,7 @@ impl tabs_placement_v1::v1::TabsPlacementV1 for TabsPlugin {
 impl tabs_catalog_v1::v1::TabsCatalogV1 for TabsPlugin {
     async fn list_tabs(&self, cx: &Call) -> author::Result<Result<Vec<TabEntry>, String>> {
         let host = host(cx, "list-tabs")?;
-        Ok(list_catalog(&host).await)
+        Ok(list_catalog_with_states(&host, Some(&tab_states(&self.runtime_state))).await)
     }
 }
 
@@ -153,9 +153,14 @@ impl tabs_state::v1::TabsState for TabsPlugin {
 
     async fn list_tabs(&self, cx: &Call, session: Option<String>) -> author::Result<Vec<TabEntry>> {
         let host = host(cx, "list-tabs")?;
-        list_tabs(&host, session.as_deref(), ActiveMarking::Caller)
-            .await
-            .map_err(author::Error::failed)
+        list_tabs_with_states(
+            &host,
+            Some(&tab_states(&self.runtime_state)),
+            session.as_deref(),
+            ActiveMarking::Caller,
+        )
+        .await
+        .map_err(author::Error::failed)
     }
 
     async fn active_tab_panes(
@@ -653,17 +658,30 @@ type ViewResult<T> = author::Result<Result<T, PersonalViewError>>;
 impl tabs_personal_views::v1::TabsPersonalViews for TabsPlugin {
     async fn list_views(&self, cx: &Call) -> ViewResult<Vec<PersonalViewSummary>> {
         let host = host(cx, "list-views")?;
-        Ok(personal_views::list_views_for_caller(&host).await)
+        Ok(personal_views::list_views_for_caller_with_states(
+            &host,
+            Some(tab_states(&self.runtime_state)),
+        )
+        .await)
     }
 
     async fn get_view(&self, cx: &Call, view_id: Uuid) -> ViewResult<PersonalView> {
         let host = host(cx, "get-view")?;
-        Ok(personal_views::get_view_for_caller(&host, view_id).await)
+        Ok(personal_views::get_view_for_caller_with_states(
+            &host,
+            Some(tab_states(&self.runtime_state)),
+            view_id,
+        )
+        .await)
     }
 
     async fn default_view(&self, cx: &Call) -> ViewResult<PersonalView> {
         let host = host(cx, "default-view")?;
-        Ok(personal_views::default_view_for_caller(&host).await)
+        Ok(personal_views::default_view_for_caller_with_states(
+            &host,
+            Some(tab_states(&self.runtime_state)),
+        )
+        .await)
     }
 }
 
