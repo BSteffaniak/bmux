@@ -123,6 +123,8 @@ impl LocalIpcListener {
     /// directories are rejected, never repaired; stop an old runtime before
     /// explicitly migrating its directory or choosing a new private runtime.
     /// Socket mode is 0600. Ancestors must prevent other users replacing it.
+    /// A path of any length works: one too long for the platform's socket address is
+    /// bound through [`bmux_socket_path::address`]'s alias, the socket still at the path.
     ///
     /// # Errors
     ///
@@ -153,7 +155,10 @@ impl LocalIpcListener {
         {
             if let IpcEndpoint::UnixSocket(path) = endpoint {
                 unix_security::prepare_parent_with_policy(path, policy)?;
-                let listener = switchy_async::net::UnixListener::bind(path)?;
+                // A path too long for sun_path binds through its alias; the socket
+                // itself is created at `path`.
+                let listener =
+                    switchy_async::net::UnixListener::bind(bmux_socket_path::address(path)?)?;
                 // The validated private parent prevents access before chmod.
                 // Never change the process-wide umask in a multithreaded host.
                 {
@@ -929,7 +934,6 @@ mod tests {
     impl PrivateTestDir {
         fn new() -> Self {
             use std::os::unix::fs::DirBuilderExt as _;
-            // Keep Unix socket names within macOS's shorter sun_path limit.
             let path = bmux_test_tmp::root().join(format!("bmux-ipc-{}", Uuid::new_v4()));
             std::fs::DirBuilder::new()
                 .mode(0o700)
@@ -986,7 +990,8 @@ mod tests {
         let endpoint = IpcEndpoint::unix_socket(&path);
         let listener = LocalIpcListener::bind(&endpoint).unwrap();
         for _ in 0..8 {
-            drop(std::os::unix::net::UnixStream::connect(&path).unwrap());
+            let address = bmux_socket_path::address(&path).unwrap();
+            drop(std::os::unix::net::UnixStream::connect(address).unwrap());
         }
         let mut client = LocalIpcStream::connect(&endpoint).await.unwrap();
         client.write_all(&[42]).await.unwrap();
@@ -1249,7 +1254,9 @@ mod tests {
         drop(listener);
         std::fs::remove_file(&path).unwrap();
         // A dead socket is not automatically recoverable without lifecycle authority.
-        let stale = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let stale =
+            std::os::unix::net::UnixListener::bind(bmux_socket_path::address(&path).unwrap())
+                .unwrap();
         drop(stale);
         assert!(LocalIpcListener::bind(&endpoint).is_err());
         assert!(path.exists());
@@ -1361,6 +1368,35 @@ mod tests {
         if socket_path.exists() {
             std::fs::remove_file(&socket_path).expect("socket cleanup should succeed");
         }
+    }
+
+    /// A socket path past the platform's address limit binds and connects through its
+    /// alias; the socket, its mode and the stale-name refusal all stay at the path.
+    #[cfg(unix)]
+    #[switchy_async::test]
+    async fn over_long_socket_paths_bind_and_connect_in_place() {
+        use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
+        let directory = PrivateTestDir::new();
+        let parent = (0..4).fold(directory.0.clone(), |path, _| path.join("d".repeat(40)));
+        let path = parent.join("ipc.sock");
+        assert!(!bmux_socket_path::fits(&path));
+        let endpoint = IpcEndpoint::unix_socket(&path);
+        let listener = LocalIpcListener::bind(&endpoint).unwrap();
+        let metadata = std::fs::symlink_metadata(&path).unwrap();
+        assert!(metadata.file_type().is_socket());
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let client = LocalIpcStream::connect(&endpoint).await.unwrap();
+        let accepted = listener.accept().await.unwrap();
+        drop((client, accepted, listener));
+        // The stale name is still refused, and removing it at the path frees it.
+        assert!(LocalIpcListener::bind(&endpoint).is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert!(LocalIpcStream::connect(&endpoint).await.is_err());
+        let _rebound = LocalIpcListener::bind(&endpoint).unwrap();
     }
 
     #[cfg(windows)]

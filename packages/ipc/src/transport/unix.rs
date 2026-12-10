@@ -8,7 +8,8 @@ pub(super) async fn connect(
     peer: IdentityPolicy,
 ) -> Result<LocalIpcStream, IpcTransportError> {
     if let IpcEndpoint::UnixSocket(path) = endpoint {
-        let stream = switchy_async::net::UnixStream::connect(path).await?;
+        let stream =
+            switchy_async::net::UnixStream::connect(bmux_socket_path::address(path)?).await?;
         unix_security::verify_peer_with_policy(&stream, peer)?;
         return Ok(LocalIpcStream {
             inner: StreamInner::Unix(stream),

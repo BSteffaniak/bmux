@@ -13,6 +13,7 @@ version     = { workspace = true }
 [dependencies]
 bmux_attach_image_protocol = { workspace = true }
 bmux_codec = { workspace = true }
+bmux_socket_path = { workspace = true }
 lz4_flex = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
@@ -43,6 +44,7 @@ default = []
 fail-on-warnings = [
     "bmux_attach_image_protocol/fail-on-warnings",
     "bmux_codec/fail-on-warnings",
+    "bmux_socket_path/fail-on-warnings",
 ]
 
 # Compression support (optional, feature-gated)

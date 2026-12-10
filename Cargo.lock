@@ -5742,6 +5742,7 @@ dependencies = [
  "bmux_codec",
  "bmux_performance_state",
  "bmux_recording_protocol",
+ "bmux_socket_path",
  "bmux_test_support",
  "bmux_test_tmp",
  "libc",
