@@ -41,6 +41,199 @@ async fn pointer_grid_available(
     }
 }
 
+/// Probe pointer-grid support at most once per connection using `cache`.
+///
+/// Transport errors, timeouts, and unsupported-version diagnostics are never
+/// cached so subsequent calls re-probe rather than silently downgrading.
+pub async fn pointer_grid_available_cached(
+    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+    cache: &mut Option<bool>,
+) -> ClientResult<bool> {
+    if let Some(available) = *cache {
+        return Ok(available);
+    }
+    let available = pointer_grid_available(client).await?;
+    *cache = Some(available);
+    Ok(available)
+}
+
+struct PipelinedSlot {
+    request: Option<bmux_ipc::Request>,
+    response: Option<bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>>,
+}
+
+/// Single-RPC [`bmux_plugin_sdk::TypedDispatchClient`] adapter used with
+/// [`start_pipelined_typed_call`] to capture a BPDL-encoded
+/// `Request::InvokeService`, send it via
+/// [`bmux_client::StreamingBmuxClient::start_request`], and decode the reply
+/// once the server responds.
+pub struct PipelinedCaptureClient {
+    checked_service_contracts: bool,
+    slot: std::sync::Arc<std::sync::Mutex<PipelinedSlot>>,
+}
+
+impl bmux_plugin_sdk::TypedDispatchClient for PipelinedCaptureClient {
+    fn requires_service_contracts(&self) -> bool {
+        self.checked_service_contracts
+    }
+
+    fn invoke_service_raw(
+        &mut self,
+        capability: &str,
+        kind: bmux_ipc::InvokeServiceKind,
+        interface_id: &str,
+        operation: &str,
+        payload: Vec<u8>,
+    ) -> impl Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>> + Send {
+        let request = bmux_ipc::Request::InvokeService {
+            capability: capability.to_owned(),
+            kind,
+            interface_id: interface_id.to_owned(),
+            operation: operation.to_owned(),
+            payload,
+        };
+        let slot = std::sync::Arc::clone(&self.slot);
+        if let Ok(mut guard) = slot.lock() {
+            guard.request = Some(request);
+        }
+        std::future::poll_fn(move |_cx| {
+            slot.lock()
+                .ok()
+                .and_then(|mut guard| guard.response.take())
+                .map_or(std::task::Poll::Pending, std::task::Poll::Ready)
+        })
+    }
+}
+
+fn pipelined_transport_failure(err: &ClientError) -> bmux_plugin_sdk::TransportFailure {
+    match err {
+        ClientError::Timeout(after) => bmux_plugin_sdk::TransportFailure::Timeout {
+            after: Some(*after),
+        },
+        ClientError::Transport(bmux_ipc::transport::IpcTransportError::Io(error)) => {
+            bmux_plugin_sdk::TransportFailure::ConnectionLost(error.kind())
+        }
+        other => match other.class() {
+            bmux_ipc::ErrorClass::Protocol => bmux_plugin_sdk::TransportFailure::Protocol,
+            bmux_ipc::ErrorClass::Transient
+            | bmux_ipc::ErrorClass::ConnectionLost
+            | bmux_ipc::ErrorClass::Rejected
+            | bmux_ipc::ErrorClass::Local => bmux_plugin_sdk::TransportFailure::Other,
+        },
+    }
+}
+
+fn map_pipelined_client_error(
+    interface: &str,
+    operation: &str,
+    err: ClientError,
+) -> bmux_plugin_sdk::TypedDispatchClientError {
+    match err {
+        ClientError::ServerError { code, message } => {
+            bmux_plugin_sdk::TypedDispatchClientError::server_code(
+                interface,
+                operation,
+                code,
+                format!("{code:?}: {message}"),
+            )
+        }
+        ClientError::UnexpectedResponse(details) => {
+            bmux_plugin_sdk::TypedDispatchClientError::unexpected_response(
+                interface, operation, details,
+            )
+        }
+        other => bmux_plugin_sdk::TypedDispatchClientError::transport_failure(
+            interface,
+            operation,
+            pipelined_transport_failure(&other),
+            other.to_string(),
+        ),
+    }
+}
+
+fn decode_pipelined_response(
+    interface: &str,
+    operation: &str,
+    response: ClientResult<bmux_ipc::Response>,
+) -> bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>> {
+    match response.map_err(|err| map_pipelined_client_error(interface, operation, err))? {
+        bmux_ipc::Response::Ok(bmux_ipc::ResponsePayload::ServiceInvoked { payload }) => {
+            Ok(payload)
+        }
+        bmux_ipc::Response::Err(error) => {
+            Err(bmux_plugin_sdk::TypedDispatchClientError::server_code(
+                interface,
+                operation,
+                error.code,
+                format!("{:?}: {}", error.code, error.message),
+            ))
+        }
+        bmux_ipc::Response::Ok(_) => {
+            Err(bmux_plugin_sdk::TypedDispatchClientError::unexpected_response(
+                interface,
+                operation,
+                "expected service invoked",
+            ))
+        }
+    }
+}
+
+/// Start a single-RPC BPDL client call on `client` without waiting for its
+/// reply, returning an independently owned completion future so multiple
+/// independent RPCs can overlap in flight on the same connection.
+pub async fn start_pipelined_typed_call<T, F, Fut>(
+    client: &mut bmux_client::StreamingBmuxClient,
+    call: F,
+) -> std::pin::Pin<Box<dyn Future<Output = T> + Send>>
+where
+    T: Send + 'static,
+    F: FnOnce(PipelinedCaptureClient) -> Fut,
+    Fut: Future<Output = T> + Send + 'static,
+{
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(PipelinedSlot {
+        request: None,
+        response: None,
+    }));
+    let capture = PipelinedCaptureClient {
+        checked_service_contracts: bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(
+            client,
+        ),
+        slot: std::sync::Arc::clone(&slot),
+    };
+    let mut fut = Box::pin(call(capture));
+    let immediate = {
+        let mut noop_cx = std::task::Context::from_waker(std::task::Waker::noop());
+        fut.as_mut().poll(&mut noop_cx)
+    };
+    if let std::task::Poll::Ready(output) = immediate {
+        return Box::pin(std::future::ready(output));
+    }
+    let request = slot.lock().ok().and_then(|mut guard| guard.request.take());
+    let Some(request) = request else {
+        return fut;
+    };
+    let (interface_id, operation) = match &request {
+        bmux_ipc::Request::InvokeService {
+            interface_id,
+            operation,
+            ..
+        } => (interface_id.clone(), operation.clone()),
+        _ => (String::new(), String::new()),
+    };
+    let started = client.start_request(request).await;
+    Box::pin(async move {
+        let response = match started {
+            Ok(reply_fut) => reply_fut.await,
+            Err(error) => Err(error),
+        };
+        let dispatch_result = decode_pipelined_response(&interface_id, &operation, response);
+        if let Ok(mut guard) = slot.lock() {
+            guard.response = Some(dispatch_result);
+        }
+        fut.await
+    })
+}
+
 #[cfg(test)]
 mod typed_error_tests {
     use super::*;
@@ -175,6 +368,84 @@ mod pointer_grid_negotiation_tests {
         assert!(pointer_grid_available(&mut Probe(0)).await.is_err());
         assert!(pointer_grid_available(&mut Probe(3)).await.is_err());
     }
+
+    struct CountingProbe {
+        mode: u8,
+        calls: usize,
+    }
+
+    impl bmux_plugin_sdk::TypedDispatchClient for CountingProbe {
+        fn invoke_service_raw(
+            &mut self,
+            capability: &str,
+            kind: bmux_ipc::InvokeServiceKind,
+            interface: &str,
+            operation: &str,
+            payload: Vec<u8>,
+        ) -> impl std::future::Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>>
+        {
+            self.calls += 1;
+            let mut inner = Probe(self.mode);
+            let cap = capability.to_owned();
+            let iface = interface.to_owned();
+            let op = operation.to_owned();
+            async move {
+                inner
+                    .invoke_service_raw(&cap, kind, &iface, &op, payload)
+                    .await
+            }
+        }
+    }
+
+    #[switchy_async::test]
+    async fn cached_probe_runs_once_per_connection_and_resets_when_cleared() {
+        let mut cache = None;
+        let mut supported = CountingProbe { mode: 1, calls: 0 };
+        assert!(
+            pointer_grid_available_cached(&mut supported, &mut cache)
+                .await
+                .unwrap()
+        );
+        assert!(
+            pointer_grid_available_cached(&mut supported, &mut cache)
+                .await
+                .unwrap()
+        );
+        assert_eq!(cache, Some(true));
+        assert_eq!(supported.calls, 1, "cached hit must not re-probe server");
+
+        // Clearing the cache on reconnect triggers a fresh probe on the new connection.
+        cache = None;
+        let mut absent = CountingProbe { mode: 2, calls: 0 };
+        assert!(
+            !pointer_grid_available_cached(&mut absent, &mut cache)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !pointer_grid_available_cached(&mut absent, &mut cache)
+                .await
+                .unwrap()
+        );
+        assert_eq!(cache, Some(false));
+        assert_eq!(absent.calls, 1, "cached negative result must not re-probe");
+
+        // Errors must never populate the cache.
+        cache = None;
+        let mut failing = CountingProbe { mode: 3, calls: 0 };
+        assert!(
+            pointer_grid_available_cached(&mut failing, &mut cache)
+                .await
+                .is_err()
+        );
+        assert_eq!(cache, None);
+        assert!(
+            pointer_grid_available_cached(&mut failing, &mut cache)
+                .await
+                .is_err()
+        );
+        assert_eq!(failing.calls, 2, "errors must re-probe on retry");
+    }
 }
 
 #[allow(
@@ -287,31 +558,77 @@ pub async fn attach_pane_grid_snapshot_state_streaming(
     pane_ids: Vec<Uuid>,
     max_rows_per_pane: usize,
 ) -> ClientResult<Vec<PaneGridSnapshotResult>> {
+    let mut cache = None;
+    attach_pane_grid_snapshot_state_streaming_cached(
+        client,
+        &mut cache,
+        session_id,
+        pane_ids,
+        max_rows_per_pane,
+    )
+    .await
+}
+
+/// Fetch structured pane grid snapshots using a per-connection cached
+/// pointer-grid capability probe so steady-state tab switches avoid a
+/// redundant `capabilities` round-trip.
+pub async fn attach_pane_grid_snapshot_state_streaming_cached(
+    client: &mut bmux_client::StreamingBmuxClient,
+    pointer_grid_cache: &mut Option<bool>,
+    session_id: Uuid,
+    pane_ids: Vec<Uuid>,
+    max_rows_per_pane: usize,
+) -> ClientResult<Vec<PaneGridSnapshotResult>> {
+    let use_pointer_grid = pointer_grid_available_cached(client, pointer_grid_cache).await?;
+    start_attach_pane_grid_snapshot_state_streaming(
+        client,
+        use_pointer_grid,
+        session_id,
+        pane_ids,
+        max_rows_per_pane,
+    )
+    .await
+    .await
+}
+
+/// Start a structured pane grid snapshot RPC on `client` without waiting for
+/// its reply so it can overlap in flight with independent read-only RPCs.
+pub async fn start_attach_pane_grid_snapshot_state_streaming(
+    client: &mut bmux_client::StreamingBmuxClient,
+    use_pointer_grid: bool,
+    session_id: Uuid,
+    pane_ids: Vec<Uuid>,
+    max_rows_per_pane: usize,
+) -> std::pin::Pin<Box<dyn Future<Output = ClientResult<Vec<PaneGridSnapshotResult>>> + Send>> {
     let max_rows_per_pane = u32::try_from(max_rows_per_pane).unwrap_or(u32::MAX);
-    let response = if pointer_grid_available(client).await? {
-        PointerGrid::client::snapshots(client, 1, session_id, pane_ids, max_rows_per_pane).await
-    } else {
-        AttachState::client::attach_pane_grid_snapshot_state(
-            client,
-            session_id,
-            pane_ids,
-            max_rows_per_pane,
-        )
-        .await
-    };
-    match response {
-        Ok(Ok(state)) => Ok(state
-            .snapshots
-            .into_iter()
-            .map(|snapshot| PaneGridSnapshotResult {
-                pane_id: snapshot.pane_id,
-                stream_end: snapshot.stream_end,
-                encoded: snapshot.encoded,
-            })
-            .collect()),
-        Ok(Err(err)) => typed_server_error("attach-pane-grid-snapshot-state", &err),
-        Err(err) => typed_dispatch_error("attach-pane-grid-snapshot-state", &err),
-    }
+    start_pipelined_typed_call(client, move |mut capture| async move {
+        let response = if use_pointer_grid {
+            PointerGrid::client::snapshots(&mut capture, 1, session_id, pane_ids, max_rows_per_pane)
+                .await
+        } else {
+            AttachState::client::attach_pane_grid_snapshot_state(
+                &mut capture,
+                session_id,
+                pane_ids,
+                max_rows_per_pane,
+            )
+            .await
+        };
+        match response {
+            Ok(Ok(state)) => Ok(state
+                .snapshots
+                .into_iter()
+                .map(|snapshot| PaneGridSnapshotResult {
+                    pane_id: snapshot.pane_id,
+                    stream_end: snapshot.stream_end,
+                    encoded: snapshot.encoded,
+                })
+                .collect()),
+            Ok(Err(err)) => typed_server_error("attach-pane-grid-snapshot-state", &err),
+            Err(err) => typed_dispatch_error("attach-pane-grid-snapshot-state", &err),
+        }
+    })
+    .await
 }
 
 pub async fn attach_pane_grid_window_state_streaming(
@@ -4074,14 +4391,29 @@ pub async fn attach_pane_scrollback_unpin_streaming(
 
 /// Frames bringing this client's replicas of `pane_ids` level with their grids, and whether
 /// more remain for another call.
+#[cfg(test)]
 pub async fn attach_pane_frames_streaming(
     client: &mut bmux_client::StreamingBmuxClient,
     session_id: Uuid,
     pane_ids: Vec<Uuid>,
     max_history_lines: usize,
 ) -> ClientResult<(Vec<PaneFrameResult>, bool)> {
+    let mut cache = None;
+    attach_pane_frames_streaming_cached(client, &mut cache, session_id, pane_ids, max_history_lines)
+        .await
+}
+
+/// Like [`attach_pane_frames_streaming`], reusing a per-connection cached
+/// pointer-grid capability probe.
+pub async fn attach_pane_frames_streaming_cached(
+    client: &mut bmux_client::StreamingBmuxClient,
+    pointer_grid_cache: &mut Option<bool>,
+    session_id: Uuid,
+    pane_ids: Vec<Uuid>,
+    max_history_lines: usize,
+) -> ClientResult<(Vec<PaneFrameResult>, bool)> {
     let max_history_lines = u32::try_from(max_history_lines).unwrap_or(u32::MAX);
-    let response = if pointer_grid_available(client).await? {
+    let response = if pointer_grid_available_cached(client, pointer_grid_cache).await? {
         PointerGrid::client::frames(client, 1, session_id, pane_ids, max_history_lines).await
     } else {
         AttachState::client::attach_pane_frames(client, session_id, pane_ids, max_history_lines)
@@ -4159,15 +4491,74 @@ pub async fn paced_frame_push_streaming(
     max_history_lines: usize,
     window: u32,
 ) -> ClientResult<Option<PacedFrames::PacedFrameSubscription>> {
-    let max_history_lines = u32::try_from(max_history_lines).unwrap_or(u32::MAX);
-    match PacedFrames::client::subscribe(client, session_id, pane_ids, max_history_lines, window)
+    start_paced_frame_push_streaming(client, session_id, pane_ids, max_history_lines, window)
         .await
-    {
-        Ok(Ok(subscription)) => Ok(Some(subscription)),
-        Err(error) if absent_provider(&error, "attach-paced-frames-v1") => Ok(None),
-        Ok(Err(err)) => typed_server_error("attach-paced-frames-v1 subscribe", &err),
-        Err(err) => typed_dispatch_error("attach-paced-frames-v1 subscribe", &err),
-    }
+        .await
+}
+
+/// Start a paced-frame subscription RPC on `client` without waiting for its
+/// reply so it can overlap in flight with independent post-retarget RPCs.
+pub async fn start_paced_frame_push_streaming(
+    client: &mut bmux_client::StreamingBmuxClient,
+    session_id: Uuid,
+    pane_ids: Vec<Uuid>,
+    max_history_lines: usize,
+    window: u32,
+) -> std::pin::Pin<
+    Box<dyn Future<Output = ClientResult<Option<PacedFrames::PacedFrameSubscription>>> + Send>,
+> {
+    let max_history_lines = u32::try_from(max_history_lines).unwrap_or(u32::MAX);
+    start_pipelined_typed_call(client, move |mut capture| async move {
+        match PacedFrames::client::subscribe(
+            &mut capture,
+            session_id,
+            pane_ids,
+            max_history_lines,
+            window,
+        )
+        .await
+        {
+            Ok(Ok(subscription)) => Ok(Some(subscription)),
+            Err(error) if absent_provider(&error, "attach-paced-frames-v1") => Ok(None),
+            Ok(Err(err)) => typed_server_error("attach-paced-frames-v1 subscribe", &err),
+            Err(err) => typed_dispatch_error("attach-paced-frames-v1 subscribe", &err),
+        }
+    })
+    .await
+}
+
+/// Start an `attach-pane-images` delta query on `client` without waiting for
+/// its reply so it can overlap in flight with independent post-retarget RPCs.
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+pub async fn start_attach_pane_images_streaming(
+    client: &mut bmux_client::StreamingBmuxClient,
+    session_id: Uuid,
+    pane_ids: Vec<Uuid>,
+    since_sequences: Vec<u64>,
+) -> std::pin::Pin<Box<dyn Future<Output = ClientResult<Vec<AttachPaneImageDelta>>> + Send>> {
+    start_pipelined_typed_call(client, move |mut capture| async move {
+        match AttachState::client::attach_pane_images(
+            &mut capture,
+            session_id,
+            pane_ids,
+            since_sequences,
+        )
+        .await
+        {
+            Ok(Ok(images)) => serde_json::from_slice::<Vec<AttachPaneImageDelta>>(&images.encoded)
+                .map_err(|e| ClientError::ServerError {
+                    code: ErrorCode::Internal,
+                    message: format!("decode pane-images deltas: {e}"),
+                }),
+            Ok(Err(err)) => typed_server_error("attach-pane-images", &err),
+            Err(err) => typed_dispatch_error("attach-pane-images", &err),
+        }
+    })
+    .await
 }
 
 /// Report the paced frame pushes of `stream` through `sequence` applied, without waiting for the

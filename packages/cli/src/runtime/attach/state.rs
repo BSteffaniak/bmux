@@ -412,6 +412,10 @@ pub struct AttachDirtyFlags {
     pub extension_needs_redraw: bool,
     /// Precise frame damage computed by scene/layout reconciliation.
     pub precise_frame_damage: FrameDamage,
+    /// Monotonic counter bumped whenever extensions, retained surfaces, or
+    /// layout invalidations occur, used to invalidate cached extension input
+    /// hooks without touching them on steady-state typing.
+    pub extension_dirty_epoch: u64,
     /// Low-cardinality reasons that accumulated before the next rendered frame.
     pub dirty_events: Vec<AttachDirtyEvent>,
 }
@@ -426,6 +430,7 @@ impl Default for AttachDirtyFlags {
             full_pane_redraw: true,
             extension_needs_redraw: true,
             precise_frame_damage: FrameDamage::default(),
+            extension_dirty_epoch: 0,
             dirty_events: Vec::new(),
         }
     }
@@ -462,22 +467,26 @@ impl AttachDirtyFlags {
 
     pub fn mark_retained_surfaces_dirty(&mut self, source: AttachDirtySource) {
         self.retained_surfaces_need_reconcile = true;
+        self.extension_dirty_epoch = self.extension_dirty_epoch.wrapping_add(1);
         self.push_event(source, AttachDirtyKind::Extension, None);
     }
 
     pub fn mark_extension_dirty(&mut self, source: AttachDirtySource) {
         self.extension_needs_redraw = true;
+        self.extension_dirty_epoch = self.extension_dirty_epoch.wrapping_add(1);
         self.push_event(source, AttachDirtyKind::Extension, None);
     }
 
     pub fn mark_surface_changed(&mut self, surface_id: Uuid, source: AttachDirtySource) {
         self.precise_frame_damage
             .mark_extension_surface_query(surface_id);
+        self.extension_dirty_epoch = self.extension_dirty_epoch.wrapping_add(1);
         self.push_event(source, AttachDirtyKind::PreciseDamage, None);
     }
 
     pub fn mark_layout_refresh(&mut self, source: AttachDirtySource) {
         self.layout_needs_refresh = true;
+        self.extension_dirty_epoch = self.extension_dirty_epoch.wrapping_add(1);
         self.push_event(source, AttachDirtyKind::LayoutRefresh, None);
     }
 
@@ -720,6 +729,30 @@ pub(super) struct PresentedFastPathMeta {
     pub(super) render_capabilities: bmux_plugin::TerminalRenderCapabilities,
     pub(super) embeds_len: usize,
     pub(super) plugin_focus: RetainedFocusState,
+}
+
+/// Scalar invalidation fingerprint for cached extension input hooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AttachInputHooksFingerprint {
+    pub(super) extension_registry_ptr: usize,
+    pub(super) extension_registry_len: usize,
+    pub(super) surface_registry_ptr: usize,
+    pub(super) surface_registry_revision: u64,
+    pub(super) layout_registry_ptr: usize,
+    pub(super) layout_registry_revision: u64,
+    pub(super) decoration_layout_revision: u64,
+    pub(super) control_catalog_revision: u64,
+    pub(super) extension_dirty_epoch: u64,
+    pub(super) attached_id: Uuid,
+    pub(super) attached_context_id: Option<Uuid>,
+}
+
+/// Cached sorted extension input hooks paired with their invalidation
+/// fingerprint so steady-state typing performs a zero-allocation slice check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CachedAttachInputHooks {
+    pub(super) fingerprint: AttachInputHooksFingerprint,
+    pub(super) hooks: Vec<AttachInputHook>,
 }
 
 /// Minimum interval between consecutive background-only pane repaints when no
@@ -1070,6 +1103,25 @@ impl LoweredPluginSurface {
 pub struct AttachViewState {
     /// How server round trips have been going (attach failure policy state).
     pub link: AttachLinkHealth,
+    /// Cached per-connection pointer-grid capability probe result (`None` until
+    /// probed on this connection; reset on reconnect).
+    pub(super) pointer_grid_available: Option<bool>,
+    /// Set when snapshot hydration (such as a retarget) already populated
+    /// `cached_layout_state` and refreshed viewport ownership, so the attach
+    /// loop runs post-layout synchronization (extension layout notification,
+    /// scroll-mode resync, stale image reset) without re-fetching
+    /// `attach-layout-state` or `current-viewport-owner`.
+    pub(super) post_hydration_layout_sync_pending: bool,
+    /// Session and timestamp of a just-completed retarget hydration whose own
+    /// server-emitted `AttachViewChanged` event should record its revision
+    /// without scheduling a redundant layout refetch.
+    pub(super) retarget_settled_view_change: Option<(Uuid, Instant)>,
+    /// Deferred status-catalog refresh scheduled off the pre-render critical
+    /// path (e.g. after a retarget) and executed after the next frame paints.
+    pub(super) catalog_needs_refresh: bool,
+    /// Cached sorted extension input hooks, invalidated on extension/scene/layout
+    /// changes so steady-state typing does a zero-allocation slice check.
+    pub(super) cached_input_hooks: Option<CachedAttachInputHooks>,
     /// Pane frames pushed by the server.
     pub(super) output_push: OutputPush,
     /// Lightweight repaint pacer for unfocused-pane output floods.
@@ -1746,6 +1798,11 @@ impl AttachViewState {
     pub fn new(attach_info: bmux_client::AttachOpenInfo) -> Self {
         Self {
             link: AttachLinkHealth::default(),
+            pointer_grid_available: None,
+            post_hydration_layout_sync_pending: false,
+            retarget_settled_view_change: None,
+            catalog_needs_refresh: false,
+            cached_input_hooks: None,
             output_push: OutputPush::default(),
             background_repaint_pacer: BackgroundRepaintPacer::default(),
             producer_barriers_changed: false,

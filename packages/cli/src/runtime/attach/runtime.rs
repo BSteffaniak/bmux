@@ -2378,22 +2378,31 @@ use super::render::{
 use super::scrollback_modes::{cached_mode, set_cached_mode_debounced, set_runtime_mode};
 use super::state::{
     ATTACH_RESIZE_BURST_CADENCE, AttachDirtyFlags, AttachDirtySource, AttachEventAction,
-    AttachExitReason, AttachInputHookCapture, AttachMouseFloatingDrag, AttachMouseResizeAxisDrag,
-    AttachMouseResizeDrag, AttachMouseSelectionDrag, AttachPointerOwner, AttachResizePacer,
-    AttachScrollbackCursor, AttachScrollbackPosition, AttachUiEffect, AttachUiMode,
-    AttachUiReduction, AttachViewState, ClipboardReadPayload, LocalPresentationFingerprint,
-    LocalRowsFingerprint, PaneRenderBuffer, PaneScrollbackView, PendingClipboardRead,
-    PreRenderInputPreemptor, PresentedFastPathMeta, ScrollbackPin,
+    AttachExitReason, AttachInputHookCapture, AttachInputHooksFingerprint, AttachMouseFloatingDrag,
+    AttachMouseResizeAxisDrag, AttachMouseResizeDrag, AttachMouseSelectionDrag, AttachPointerOwner,
+    AttachResizePacer, AttachScrollbackCursor, AttachScrollbackPosition, AttachUiEffect,
+    AttachUiMode, AttachUiReduction, AttachViewState, CachedAttachInputHooks, ClipboardReadPayload,
+    LocalPresentationFingerprint, LocalRowsFingerprint, PaneRenderBuffer, PaneScrollbackView,
+    PendingClipboardRead, PreRenderInputPreemptor, PresentedFastPathMeta, ScrollbackPin,
 };
 use super::tui_surface::component_theme;
 use crate::connection::CliAttachEndpointConnector;
+#[cfg(test)]
+use crate::pane_runtime_client::attach_pane_frames_streaming;
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+use crate::pane_runtime_client::start_attach_pane_images_streaming;
 use crate::pane_runtime_client::{
     AttachGrantTarget, BmuxPaneRuntimeClientExt, GrantAndOpenError, PaneFrameResult,
-    StreamingAttachInputExt, attach_pane_frame_push_streaming, attach_pane_frames_streaming,
-    attach_pane_grid_snapshot_state_streaming, attach_pane_scrollback_pin_streaming,
-    attach_pane_scrollback_unpin_streaming, grant_and_open, paced_frame_push_streaming,
-    pane_scrollback_rule_metadata_streaming, reset_attach_pane_frames_streaming,
-    send_paced_frames_applied,
+    StreamingAttachInputExt, attach_pane_frame_push_streaming, attach_pane_frames_streaming_cached,
+    attach_pane_scrollback_pin_streaming, attach_pane_scrollback_unpin_streaming, grant_and_open,
+    paced_frame_push_streaming, pane_scrollback_rule_metadata_streaming,
+    pointer_grid_available_cached, reset_attach_pane_frames_streaming, send_paced_frames_applied,
+    start_attach_pane_grid_snapshot_state_streaming, start_paced_frame_push_streaming,
+    start_pipelined_typed_call,
 };
 use bmux_plugin::{RenderDamage, RenderExtensionContext, RenderExtensionLayer, RenderOp};
 
@@ -2403,10 +2412,14 @@ const ATTACH_STRUCTURED_SNAPSHOT_MAX_BYTES_PER_PANE: usize = 0;
 /// History lines a pane's first frame carries: none, as hydration took only the screen. Lines
 /// written after attach arrive in later frames; older ones are fetched as scrollback.
 const ATTACH_FRAME_MAX_HISTORY_LINES: usize = 0;
-/// Paced frame pushes the server may send that the loop has not applied. Two keep one push in
-/// flight while the loop applies and draws the other, and bound what a slow route holds to two
-/// frames, so this client's requests and replies never wait behind more.
-const ATTACH_PACED_FRAME_WINDOW: u32 = 2;
+/// Paced frame pushes the server may send that the loop has not applied. Four keep rapid
+/// bursts and multi-pane updates flowing without stalling on `applied` acknowledgements while
+/// still keeping server queues tightly bounded.
+const ATTACH_PACED_FRAME_WINDOW: u32 = 4;
+/// Maximum elapsed window after a retarget hydration during which the retarget's own
+/// server-emitted `AttachViewChanged` event is absorbed without triggering a redundant
+/// layout and viewport-owner refetch.
+const RETARGET_SELF_VIEW_CHANGE_SUPPRESS_WINDOW: Duration = Duration::from_millis(250);
 const ATTACH_GRID_SNAPSHOT_FALLBACK_ROWS_PER_PANE: usize = 1;
 /// Requests one drain may make; with the batch size above, a drain normally takes one.
 const ATTACH_OUTPUT_DRAIN_MAX_ROUNDS: usize = 32;
@@ -3129,14 +3142,79 @@ async fn recover_pane_frames(
         return Ok(AppliedFrames::default());
     }
     reset_attach_pane_frames_streaming(client, view_state.attached_id, pane_ids.clone()).await?;
-    let (frames, _) = attach_pane_frames_streaming(
+    let (frames, _) = attach_pane_frames_streaming_cached(
         client,
+        &mut view_state.pointer_grid_available,
         view_state.attached_id,
         pane_ids,
         ATTACH_FRAME_MAX_HISTORY_LINES,
     )
     .await?;
     Ok(apply_pane_frames(view_state, frames, frame_needs_render))
+}
+
+/// Apply the result of a `paced_frame_push_streaming` RPC. Returns `true` when
+/// the subscription settled (enabled, cleared, or unsupported) and `false` when
+/// the caller should fall back to unpaced `attach_pane_frame_push_streaming`.
+fn apply_paced_frame_push_result(
+    view_state: &mut AttachViewState,
+    wanted: &std::collections::BTreeSet<Uuid>,
+    result: std::result::Result<
+        Option<bmux_pane_runtime_plugin_api::attach_paced_frames_v1::PacedFrameSubscription>,
+        ClientError,
+    >,
+) -> bool {
+    match result {
+        Ok(Some(subscription)) => {
+            if subscription.enabled {
+                view_state.output_push.paced = true;
+                view_state
+                    .output_push
+                    .awaiting_reset
+                    .retain(|pane_id| wanted.contains(pane_id));
+                view_state.output_push.panes.clone_from(wanted);
+            } else if wanted.is_empty() {
+                view_state.output_push.panes.clear();
+                view_state.output_push.awaiting_reset.clear();
+            } else {
+                view_state.output_push.unsupported = true;
+                view_state.output_push.panes.clear();
+                view_state.output_push.awaiting_reset.clear();
+            }
+            true
+        }
+        Ok(None) => {
+            view_state.output_push.paced_unsupported = true;
+            false
+        }
+        Err(error) => {
+            switchy_log::warn!(%error, "pacing pushed pane frames; pushing them unpaced");
+            view_state.output_push.paced_unsupported = true;
+            false
+        }
+    }
+}
+
+async fn apply_unpaced_output_push_fallback(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    wanted: std::collections::BTreeSet<Uuid>,
+) {
+    match attach_pane_frame_push_streaming(
+        client,
+        view_state.attached_id,
+        wanted.iter().copied().collect(),
+        ATTACH_FRAME_MAX_HISTORY_LINES,
+    )
+    .await
+    {
+        Ok(true) => view_state.output_push.panes = wanted,
+        Ok(false) if wanted.is_empty() => view_state.output_push.panes.clear(),
+        Ok(false) | Err(_) => {
+            view_state.output_push.unsupported = true;
+            view_state.output_push.panes.clear();
+        }
+    }
 }
 
 /// Have the server push frames for the panes whose output this client reads, asking only when
@@ -3158,55 +3236,19 @@ async fn update_output_push(
         return;
     }
     if !view_state.output_push.paced_unsupported {
-        match paced_frame_push_streaming(
+        let result = paced_frame_push_streaming(
             client,
             view_state.attached_id,
             wanted.iter().copied().collect(),
             ATTACH_FRAME_MAX_HISTORY_LINES,
             ATTACH_PACED_FRAME_WINDOW,
         )
-        .await
-        {
-            Ok(Some(subscription)) => {
-                if subscription.enabled {
-                    view_state.output_push.paced = true;
-                    view_state
-                        .output_push
-                        .awaiting_reset
-                        .retain(|pane_id| wanted.contains(pane_id));
-                    view_state.output_push.panes = wanted;
-                } else if wanted.is_empty() {
-                    view_state.output_push.panes.clear();
-                    view_state.output_push.awaiting_reset.clear();
-                } else {
-                    view_state.output_push.unsupported = true;
-                    view_state.output_push.panes.clear();
-                    view_state.output_push.awaiting_reset.clear();
-                }
-                return;
-            }
-            Ok(None) => view_state.output_push.paced_unsupported = true,
-            Err(error) => {
-                switchy_log::warn!(%error, "pacing pushed pane frames; pushing them unpaced");
-                view_state.output_push.paced_unsupported = true;
-            }
+        .await;
+        if apply_paced_frame_push_result(view_state, &wanted, result) {
+            return;
         }
     }
-    match attach_pane_frame_push_streaming(
-        client,
-        view_state.attached_id,
-        wanted.iter().copied().collect(),
-        ATTACH_FRAME_MAX_HISTORY_LINES,
-    )
-    .await
-    {
-        Ok(true) => view_state.output_push.panes = wanted,
-        Ok(false) if wanted.is_empty() => view_state.output_push.panes.clear(),
-        Ok(false) | Err(_) => {
-            view_state.output_push.unsupported = true;
-            view_state.output_push.panes.clear();
-        }
-    }
+    apply_unpaced_output_push_fallback(client, view_state, wanted).await;
 }
 
 fn apply_attach_output_chunk_protocol_only(
@@ -3925,11 +3967,27 @@ async fn notify_extensions_of_layout(
     _previous: Option<&bmux_client::AttachLayoutState>,
     current: Option<&bmux_client::AttachLayoutState>,
 ) -> std::collections::BTreeSet<Uuid> {
+    let (pane_ids, pending) = start_notify_extensions_of_layout(client, view, current).await;
+    pending.await;
+    pane_ids
+}
+
+/// Publish the layout snapshot synchronously onto the private presentation bus
+/// and start the remote `decoration-view-v1/update-layout` RPC without awaiting
+/// its reply, allowing callers to overlap it with independent post-retarget RPCs.
+async fn start_notify_extensions_of_layout(
+    client: &mut bmux_client::StreamingBmuxClient,
+    view: &mut AttachViewState,
+    current: Option<&bmux_client::AttachLayoutState>,
+) -> (
+    std::collections::BTreeSet<Uuid>,
+    std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+) {
     use bmux_scene_protocol::scene_protocol::Rect as SceneRect;
 
     let Some(current) = current else {
-        publish_attach_layout_snapshot(client, view, &[], None).await;
-        return std::collections::BTreeSet::new();
+        let pending = start_publish_attach_layout_snapshot(client, view, &[], None).await;
+        return (std::collections::BTreeSet::new(), pending);
     };
 
     let layout_entries: Vec<AttachSurfaceSummary> = current
@@ -3962,7 +4020,8 @@ async fn notify_extensions_of_layout(
         .focused()
         .is_none()
         .then_some(current.focused_pane_id);
-    publish_attach_layout_snapshot(client, view, &layout_entries, focused_pane).await;
+    let pending =
+        start_publish_attach_layout_snapshot(client, view, &layout_entries, focused_pane).await;
 
     let mut current_pane_ids = std::collections::BTreeSet::new();
     for surface in &current.scene.surfaces {
@@ -3974,7 +4033,7 @@ async fn notify_extensions_of_layout(
         }
         current_pane_ids.insert(pane_id);
     }
-    current_pane_ids
+    (current_pane_ids, pending)
 }
 
 pub(super) fn mark_pane_surface_dirty(
@@ -3995,12 +4054,26 @@ pub(super) fn mark_pane_surface_dirty(
 }
 
 /// Keep the private layout bus and caller-owned daemon decoration view in sync.
+#[cfg(test)]
 async fn publish_attach_layout_snapshot(
     client: &mut bmux_client::StreamingBmuxClient,
     view: &mut AttachViewState,
     surfaces: &[AttachSurfaceSummary],
     focused_pane_id: Option<Uuid>,
 ) {
+    start_publish_attach_layout_snapshot(client, view, surfaces, focused_pane_id)
+        .await
+        .await;
+}
+
+/// Keep the private layout bus and caller-owned daemon decoration view in sync,
+/// starting the remote `update-layout` call without blocking on its reply.
+async fn start_publish_attach_layout_snapshot(
+    client: &mut bmux_client::StreamingBmuxClient,
+    view: &mut AttachViewState,
+    surfaces: &[AttachSurfaceSummary],
+    focused_pane_id: Option<Uuid>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     view.decoration_layout_revision = view
         .decoration_layout_revision
         .checked_add(1)
@@ -4012,16 +4085,214 @@ async fn publish_attach_layout_snapshot(
     let _ = view
         .presentation_events
         .publish_state(&ATTACH_LAYOUT_STATE_KIND, payload);
-    if let Err(error) = bmux_decoration_plugin_api::decoration_view_v1::client::update_layout(
-        client,
-        view.decoration_lifetime,
-        view.decoration_layout_revision,
-        surfaces.to_vec(),
-        focused_pane_id,
-    )
+    let decoration_lifetime = view.decoration_lifetime;
+    let decoration_layout_revision = view.decoration_layout_revision;
+    let owned_surfaces = surfaces.to_vec();
+    start_pipelined_typed_call(client, move |mut capture| async move {
+        if let Err(error) = bmux_decoration_plugin_api::decoration_view_v1::client::update_layout(
+            &mut capture,
+            decoration_lifetime,
+            decoration_layout_revision,
+            owned_surfaces,
+            focused_pane_id,
+        )
+        .await
+        {
+            switchy_log::debug!(%error, "optional caller-scoped decoration layout unavailable");
+        }
+    })
     .await
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct PostHydrationSyncOutcome {
+    images_updated: bool,
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    image_fetch_pending: bool,
+}
+
+/// Perform post-hydration layout synchronization after a retarget (or
+/// follow-target switch) whose snapshot hydration already populated
+/// `cached_layout_state`, pane grids, and viewport ownership.
+///
+/// Overlaps the independent `decoration-view-v1/update-layout`,
+/// `attach-paced-frames-v1/subscribe`, and optional `attach-pane-images`
+/// RPCs in a single pipelined round-trip without re-fetching
+/// `attach-layout-state` or `current-viewport-owner`.
+#[allow(clippy::too_many_lines)]
+async fn sync_post_hydration_layout_and_subscriptions(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    attach_input_processor: &mut InputProcessor,
+) -> PostHydrationSyncOutcome {
+    let published_layout = view_state.cached_layout_state.clone();
+    attach_input_processor.set_scroll_mode(view_state.scrollback_active());
+    if let Some(layout_state) = published_layout.as_ref() {
+        let active_pane_ids = layout_state
+            .panes
+            .iter()
+            .map(|pane| pane.id)
+            .collect::<std::collections::BTreeSet<_>>();
+        view_state.retain_scrollback_panes(&active_pane_ids);
+    }
+
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
     {
-        switchy_log::debug!(%error, "optional caller-scoped decoration layout unavailable");
+        view_state.image_sequences.clear();
+        view_state.pane_images.clear();
+    }
+
+    // 1. Publish local layout snapshot synchronously and start remote
+    //    `decoration-view-v1/update-layout` without waiting for its reply.
+    let (_pane_ids, decoration_fut) =
+        start_notify_extensions_of_layout(client, view_state, published_layout.as_ref()).await;
+
+    // 2. Start `attach-paced-frames-v1/subscribe` in parallel if the set of
+    //    pushed panes changed.
+    let wanted_push: Option<std::collections::BTreeSet<Uuid>> =
+        if !view_state.output_push.unsupported && !view_state.output_push.paced_unsupported {
+            published_layout.as_ref().and_then(|layout| {
+                let wanted: std::collections::BTreeSet<Uuid> =
+                    output_batch_pane_ids(&layout.scene, view_state)
+                        .into_iter()
+                        .collect();
+                (wanted != view_state.output_push.panes).then_some(wanted)
+            })
+        } else {
+            None
+        };
+    let push_fut = match &wanted_push {
+        Some(wanted) => Some(
+            start_paced_frame_push_streaming(
+                client,
+                view_state.attached_id,
+                wanted.iter().copied().collect(),
+                ATTACH_FRAME_MAX_HISTORY_LINES,
+                ATTACH_PACED_FRAME_WINDOW,
+            )
+            .await,
+        ),
+        None => None,
+    };
+
+    // 3. Start `attach-pane-images` in parallel when images are enabled.
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    let (images_fut, remaining_image_fetch_pending) = if view_state.presentation_only
+        || view_state.observer.is_some()
+        || view_state.host_image_caps.any_supported()
+    {
+        let dirty_panes: Vec<Uuid> = if view_state.dirty.pane_dirty_ids.is_empty() {
+            view_state.pane_buffers.keys().copied().collect()
+        } else {
+            view_state.dirty.pane_dirty_ids.iter().copied().collect()
+        };
+        let sequences: Vec<u64> = dirty_panes
+            .iter()
+            .map(|id| view_state.image_sequences.get(id).copied().unwrap_or(0))
+            .collect();
+        (
+            Some(
+                start_attach_pane_images_streaming(
+                    client,
+                    view_state.attached_id,
+                    dirty_panes,
+                    sequences,
+                )
+                .await,
+            ),
+            false,
+        )
+    } else {
+        (None, true)
+    };
+
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    let ((), push_result, images_result) = switchy_async::join!(
+        decoration_fut,
+        async {
+            match push_fut {
+                Some(fut) => Some(fut.await),
+                None => None,
+            }
+        },
+        async {
+            match images_fut {
+                Some(fut) => Some(fut.await),
+                None => None,
+            }
+        },
+    );
+    #[cfg(not(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    )))]
+    let ((), push_result) = switchy_async::join!(decoration_fut, async {
+        match push_fut {
+            Some(fut) => Some(fut.await),
+            None => None,
+        }
+    });
+
+    if let (Some(wanted), Some(result)) = (wanted_push, push_result)
+        && !apply_paced_frame_push_result(view_state, &wanted, result)
+    {
+        apply_unpaced_output_push_fallback(client, view_state, wanted).await;
+    }
+
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    {
+        let mut images_updated = false;
+        if let Some(Ok(deltas)) = images_result {
+            for delta in deltas {
+                if !delta.added.is_empty() || !delta.removed.is_empty() {
+                    view_state
+                        .image_sequences
+                        .insert(delta.pane_id, delta.sequence);
+                    let images = view_state.pane_images.entry(delta.pane_id).or_default();
+                    if !delta.removed.is_empty() {
+                        images.retain(|img| !delta.removed.contains(&img.id));
+                    }
+                    images.extend(delta.added);
+                    view_state.last_fast_path_meta = None;
+                    images_updated = true;
+                }
+            }
+        }
+        PostHydrationSyncOutcome {
+            images_updated,
+            image_fetch_pending: remaining_image_fetch_pending,
+        }
+    }
+    #[cfg(not(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    )))]
+    {
+        PostHydrationSyncOutcome {
+            images_updated: false,
+        }
     }
 }
 
@@ -7619,7 +7890,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 if is_terminal_key
                     && !had_owned_action
                     && deferred_host_event.is_none()
-                    && can_coalesce_plain_focused_keystrokes(&view_state)
+                    && can_coalesce_plain_focused_keystrokes(&mut view_state)
                 {
                     let mut coalesced_bytes = Vec::new();
                     let mut trailing_actions: Option<Vec<AttachEventAction>> = None;
@@ -8371,8 +8642,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             view_state.dirty.needs_render() || render_deferred || pointer_shape_changed;
 
         let mut scene_hydrated = false;
+        let mut post_hydration_images_updated = false;
 
         if dirty_layout_frame { 'layout_refresh: {
+            view_state.post_hydration_layout_sync_pending = false;
+            view_state.retarget_settled_view_change = None;
             if attach_try!('attach_loop, view_state, exit_reason, AttachOp::Resize,
                 refresh_observed_geometry(terminal, &mut client, view_state.attached_id).await
             ) == Some(true) {
@@ -8564,7 +8838,28 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 // The next frame reconciles visibility/crops against the new layout.
                 image_fetch_pending = true;
             }
-        } }
+        } } else if !view_state.input_suspended
+            && std::mem::take(&mut view_state.post_hydration_layout_sync_pending)
+        {
+            let sync_outcome = sync_post_hydration_layout_and_subscriptions(
+                &mut client,
+                &mut view_state,
+                &mut attach_input_processor,
+            )
+            .await;
+            if sync_outcome.images_updated {
+                post_hydration_images_updated = true;
+                frame_needs_render = true;
+            }
+            #[cfg(any(
+                feature = "image-sixel",
+                feature = "image-kitty",
+                feature = "image-iterm2"
+            ))]
+            {
+                image_fetch_pending = sync_outcome.image_fetch_pending;
+            }
+        }
 
         let Some(layout_state) = view_state.cached_layout_state.clone() else {
             // No frame until the view is rebuilt: say what is happening anyway.
@@ -8665,6 +8960,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             )
             .await;
             pane_output_pending = false;
+            if std::mem::take(&mut view_state.catalog_needs_refresh) {
+                refresh_attach_status_catalog_best_effort(&mut client, &mut view_state).await;
+            }
             continue;
         }
 
@@ -8775,8 +9073,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 // A runtime that is gone ends the whole attachment (not only
                 // this drain); a slow server leaves the rest for the next round.
                 let Some((frames, still_pending)) = attach_try!('attach_loop, view_state, exit_reason, AttachOp::OutputDrain,
-                    attach_pane_frames_streaming(
+                    attach_pane_frames_streaming_cached(
                         &mut client,
+                        &mut view_state.pointer_grid_available,
                         view_state.attached_id,
                         read_pane_ids.clone(),
                         ATTACH_FRAME_MAX_HISTORY_LINES,
@@ -8839,7 +9138,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
         // Fetch image deltas only when the server notified us that image
         // state changed (feature-gated).
-        let image_updated = {
+        let image_updated = post_hydration_images_updated || {
             #[cfg(any(
                 feature = "image-sixel",
                 feature = "image-kitty",
@@ -8917,6 +9216,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             && !background_render_deferred
             && terminal.output_backlogged();
         if !frame_needs_render || background_render_deferred || render_deferred {
+            if !frame_needs_render && std::mem::take(&mut view_state.catalog_needs_refresh) {
+                refresh_attach_status_catalog_best_effort(&mut client, &mut view_state).await;
+            }
             maybe_emit_attach_perf_window(
                 &mut perf_emitter,
                 &mut client,
@@ -9022,6 +9324,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             &mut perf_window,
         )
         .await;
+        if std::mem::take(&mut view_state.catalog_needs_refresh) {
+            refresh_attach_status_catalog_best_effort(&mut client, &mut view_state).await;
+        }
     }
     // A lost connection is reconnected in place when the attachment knows how.
     let Some(reconnect) = reconnect.as_ref().filter(|_| exit_reason == AttachExitReason::ConnectionLost) else {
@@ -9895,6 +10200,24 @@ fn handle_pane_runtime_plugin_event(
             ) {
                 return PaneRuntimePluginEventOutcome::default();
             }
+            // `attach-retarget-context` emits its own `AttachViewChanged`
+            // right before returning, and the client immediately hydrates
+            // `attach-snapshot-state` for that session. Absorb that single
+            // retarget-emitted event by recording its revision without
+            // scheduling a redundant layout and viewport-owner refetch.
+            if view_state.last_attach_view_revision.is_none()
+                && view_state.retarget_settled_view_change.is_some_and(
+                    |(settled_session, settled_at)| {
+                        settled_session == session_id
+                            && settled_at.elapsed() <= RETARGET_SELF_VIEW_CHANGE_SUPPRESS_WINDOW
+                    },
+                )
+            {
+                view_state.retarget_settled_view_change = None;
+                view_state.last_attach_view_revision = Some((session_id, revision));
+                return PaneRuntimePluginEventOutcome::default();
+            }
+            view_state.retarget_settled_view_change = None;
             view_state.last_attach_view_revision = Some((session_id, revision));
             let components = components
                 .iter()
@@ -10087,9 +10410,13 @@ async fn handle_context_event_forwarded(
                 "attach.context_event.retarget"
             );
             retarget_attach_to_context(client, view_state, *context_id).await?;
+            // Layout, pane snapshots, and viewport ownership are already
+            // hydrated by `retarget_attach_to_context`; repaint in full and
+            // let the post-hydration path notify extensions without refetching
+            // `attach-layout-state` or `current-viewport-owner`.
             view_state
                 .dirty
-                .mark_layout_frame_dirty(AttachDirtySource::SceneChanged);
+                .mark_full_frame(AttachDirtySource::SceneChanged);
         }
         ContextEvent::Renamed { .. } => {
             refresh_attach_status_catalog_best_effort(client, view_state).await;
@@ -10167,6 +10494,7 @@ async fn adopt_confirmed_attach_target(
         view_state.link.request_resync();
         return Err(error);
     }
+    view_state.post_hydration_layout_sync_pending = true;
     Ok(())
 }
 
@@ -10176,6 +10504,8 @@ fn discard_attach_view(view_state: &mut AttachViewState) {
     view_state.cached_layout_state = None;
     view_state.pane_buffers.clear();
     view_state.mouse.last_focused_pane_id = None;
+    view_state.post_hydration_layout_sync_pending = false;
+    view_state.retarget_settled_view_change = None;
     view_state.dirty.layout_needs_refresh = true;
     view_state
         .dirty
@@ -10346,6 +10676,12 @@ fn resume_view_after_reconnect(
     view_state.can_write = info.can_write && !view_state.observation_only;
     view_state.input_suspended = false;
     view_state.last_attach_view_revision = None;
+    // Re-probed on the new connection.
+    view_state.pointer_grid_available = None;
+    view_state.post_hydration_layout_sync_pending = false;
+    view_state.retarget_settled_view_change = None;
+    view_state.catalog_needs_refresh = false;
+    view_state.cached_input_hooks = None;
     // Registered again (or found unsupported) on the new connection.
     view_state.output_push = super::state::OutputPush::default();
     view_state.background_repaint_pacer.reset();
@@ -10472,9 +10808,13 @@ pub async fn retarget_attach_to_context(
     )
     .await?;
     let hydrate_us = hydrate_started.elapsed().as_micros();
-    let catalog_started = Instant::now();
-    refresh_attach_status_catalog_best_effort(client, view_state).await;
-    let catalog_us = catalog_started.elapsed().as_micros();
+    view_state.retarget_settled_view_change = Some((view_state.attached_id, Instant::now()));
+    // Move the non-critical status catalog refresh off the pre-render critical
+    // path so Frame #1 of the newly selected tab renders immediately; the
+    // attach loop flushes this right after painting (unless `CatalogEvent::Changed`
+    // already refreshed it first).
+    view_state.catalog_needs_refresh = true;
+    let catalog_us = 0_u128;
     view_state.ui_mode = AttachUiMode::Normal;
 
     debug!(
@@ -10776,6 +11116,15 @@ fn active_keybindings_for_context(
         .collect()
 }
 
+/// Whether a plugin command name may create a new context without returning
+/// `COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY` or selecting the context, and
+/// therefore needs a pre-command `list-contexts` snapshot for fallback
+/// new-context detection.
+fn plugin_command_needs_new_context_fallback(command_name: &str) -> bool {
+    let lower = command_name.to_ascii_lowercase();
+    (lower.contains("create") || lower.contains("new")) && !lower.contains("pane")
+}
+
 #[allow(clippy::too_many_lines)]
 pub async fn handle_attach_plugin_command_action(
     client: &mut StreamingBmuxClient,
@@ -10882,20 +11231,34 @@ pub async fn handle_attach_plugin_command_action(
         apply_presentation_command_result(client, view_state, &result).await;
         return Ok(());
     }
+    view_state.retarget_settled_view_change = None;
     let total_started = Instant::now();
     let before_started = Instant::now();
-    let before_context_id = typed_current_context_attach(client)
-        .await
-        .map_or(None, |context| context.map(|entry| entry.id));
-    let before_context_ids = typed_list_contexts_attach(client)
-        .await
-        .ok()
-        .map(|contexts| {
-            contexts
-                .into_iter()
-                .map(|context| context.id)
-                .collect::<std::collections::BTreeSet<_>>()
-        });
+    // Use the locally tracked attached context id directly when known instead
+    // of blocking every keypress command on a pre-command `current-context` RPC.
+    let before_context_id = if let Some(context_id) = view_state.attached_context_id {
+        Some(context_id)
+    } else {
+        typed_current_context_attach(client)
+            .await
+            .map_or(None, |context| context.map(|entry| entry.id))
+    };
+    // Only fetch a pre-command `list-contexts` snapshot for commands that may
+    // create a new context without returning explicit outcome metadata; switch,
+    // navigation, and pane commands never need it.
+    let before_context_ids = if plugin_command_needs_new_context_fallback(command_name) {
+        typed_list_contexts_attach(client)
+            .await
+            .ok()
+            .map(|contexts| {
+                contexts
+                    .into_iter()
+                    .map(|context| context.id)
+                    .collect::<std::collections::BTreeSet<_>>()
+            })
+    } else {
+        None
+    };
     let before_us = before_started.elapsed().as_micros();
     debug!(
         plugin_id = %plugin_id,
@@ -11176,28 +11539,14 @@ pub async fn handle_attach_plugin_command_action(
             let outcome_us = outcome_started.elapsed().as_micros();
 
             let after_started = Instant::now();
-            let (after_context_id, after_context_ids, after_us) = if outcome_applied {
-                (None, None, 0)
+            let after_context_id = if outcome_applied {
+                None
             } else {
-                let after_context_id = typed_current_context_attach(client)
+                typed_current_context_attach(client)
                     .await
-                    .map_or(None, |context| context.map(|entry| entry.id));
-                let after_context_ids =
-                    typed_list_contexts_attach(client)
-                        .await
-                        .ok()
-                        .map(|contexts| {
-                            contexts
-                                .into_iter()
-                                .map(|context| context.id)
-                                .collect::<std::collections::BTreeSet<_>>()
-                        });
-                (
-                    after_context_id,
-                    after_context_ids,
-                    after_started.elapsed().as_micros(),
-                )
+                    .map_or(None, |context| context.map(|entry| entry.id))
             };
+            let mut after_us = after_started.elapsed().as_micros();
             debug!(
                 plugin_id = %plugin_id,
                 command_name = %command_name,
@@ -11260,9 +11609,6 @@ pub async fn handle_attach_plugin_command_action(
                     return Ok(());
                 }
                 let retarget_us = retarget_started.elapsed().as_micros();
-                view_state
-                    .dirty
-                    .mark_layout_refresh(AttachDirtySource::PluginCommand);
                 emit_attach_plugin_command_timing(
                     plugin_id,
                     command_name,
@@ -11281,6 +11627,22 @@ pub async fn handle_attach_plugin_command_action(
                 );
                 return Ok(());
             }
+
+            let after_context_ids = if !outcome_applied && before_context_ids.is_some() {
+                let ids = typed_list_contexts_attach(client)
+                    .await
+                    .ok()
+                    .map(|contexts| {
+                        contexts
+                            .into_iter()
+                            .map(|context| context.id)
+                            .collect::<std::collections::BTreeSet<_>>()
+                    });
+                after_us = after_started.elapsed().as_micros();
+                ids
+            } else {
+                None
+            };
 
             if let Some(fallback_context_id) = plugin_fallback_new_context_id(
                 before_context_ids.as_ref(),
@@ -11334,9 +11696,6 @@ pub async fn handle_attach_plugin_command_action(
                     return Ok(());
                 }
                 let retarget_us = retarget_started.elapsed().as_micros();
-                view_state
-                    .dirty
-                    .mark_layout_refresh(AttachDirtySource::PluginCommand);
                 emit_attach_plugin_command_timing(
                     plugin_id,
                     command_name,
@@ -11363,9 +11722,11 @@ pub async fn handle_attach_plugin_command_action(
                     ATTACH_TRANSIENT_STATUS_TTL,
                 );
             }
-            view_state
-                .dirty
-                .mark_layout_refresh(AttachDirtySource::PluginCommand);
+            if !outcome_applied {
+                view_state
+                    .dirty
+                    .mark_layout_refresh(AttachDirtySource::PluginCommand);
+            }
             emit_attach_plugin_command_timing(
                 plugin_id,
                 command_name,
@@ -14023,6 +14384,7 @@ fn refresh_retained_extensions(
     }
     let sources = extension_sources(view);
     view.prepared_extensions = Some(view.retained_extensions.refresh(&sources, &surfaces)?);
+    view.cached_input_hooks = None;
     Ok(())
 }
 
@@ -15206,6 +15568,7 @@ fn apply_control_catalog_snapshot(
     view_state.cached_sessions = snapshot.sessions;
     view_state.cached_context_session_bindings = snapshot.context_session_bindings;
     view_state.control_catalog_revision = snapshot.revision;
+    view_state.catalog_needs_refresh = false;
 }
 
 pub async fn reconcile_attached_session_from_catalog(
@@ -15829,19 +16192,53 @@ pub(super) async fn hydrate_attach_structured_grid_snapshots(
     view_state: &mut AttachViewState,
     pane_ids: Vec<Uuid>,
 ) -> std::result::Result<BTreeSet<Uuid>, ClientError> {
+    hydrate_attach_structured_grid_snapshots_inner(client, view_state, pane_ids, false).await
+}
+
+/// Hydrate structured pane grid snapshots, optionally overlapping
+/// `viewport_owner::refresh` with the in-flight snapshot RPC so both read-only
+/// queries complete in a single round-trip.
+#[allow(
+    clippy::too_many_lines,
+    reason = "structured grid snapshot hydration keeps probe, pipelined fetch, zoom token verification, and buffer apply in one ordered flow"
+)]
+async fn hydrate_attach_structured_grid_snapshots_inner(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    pane_ids: Vec<Uuid>,
+    overlap_viewport_owner_refresh: bool,
+) -> std::result::Result<BTreeSet<Uuid>, ClientError> {
     if pane_ids.is_empty() {
+        if overlap_viewport_owner_refresh {
+            super::viewport_owner::refresh(client, view_state).await;
+        }
         return Ok(BTreeSet::new());
     }
     let zoom_execution_tokens = zoom_execution_tokens(client, view_state, &pane_ids).await;
     let max_rows_per_pane = attach_grid_snapshot_max_rows_for_panes(view_state, &pane_ids);
-    let snapshots = match attach_pane_grid_snapshot_state_streaming(
+    let use_pointer_grid =
+        match pointer_grid_available_cached(client, &mut view_state.pointer_grid_available).await {
+            Ok(available) => available,
+            Err(error) => {
+                switchy_log::debug!(%error, "structured pane grid snapshot unavailable; pane rendering will wait for structured state");
+                if overlap_viewport_owner_refresh {
+                    super::viewport_owner::refresh(client, view_state).await;
+                }
+                return Ok(BTreeSet::new());
+            }
+        };
+    let snapshots_fut = start_attach_pane_grid_snapshot_state_streaming(
         client,
+        use_pointer_grid,
         view_state.attached_id,
         pane_ids,
         max_rows_per_pane,
     )
-    .await
-    {
+    .await;
+    if overlap_viewport_owner_refresh {
+        super::viewport_owner::refresh(client, view_state).await;
+    }
+    let snapshots = match snapshots_fut.await {
         Ok(snapshots) => snapshots,
         Err(error) => {
             switchy_log::debug!(%error, "structured pane grid snapshot unavailable; pane rendering will wait for structured state");
@@ -15931,8 +16328,9 @@ async fn level_frame_kept_panes(
     if pane_ids.is_empty() {
         return Ok(());
     }
-    let (frames, _) = attach_pane_frames_streaming(
+    let (frames, _) = attach_pane_frames_streaming_cached(
         client,
+        &mut view_state.pointer_grid_available,
         view_state.attached_id,
         pane_ids,
         ATTACH_FRAME_MAX_HISTORY_LINES,
@@ -16537,8 +16935,6 @@ async fn hydrate_attach_state_from_snapshot_mode(
     };
     if hydrated.is_ok() {
         view_state.link.note_round_trip();
-        // Who sizes the session changes with the layout it brings.
-        super::viewport_owner::refresh(client, view_state).await;
     } else {
         view_state.link.request_resync();
     }
@@ -16672,10 +17068,11 @@ async fn hydrate_attach_state_from_snapshot_once(
             geometry.rows,
         );
     }
-    let structured_hydrated = hydrate_attach_structured_grid_snapshots(
+    let structured_hydrated = hydrate_attach_structured_grid_snapshots_inner(
         client,
         view_state,
         active_pane_ids.iter().copied().collect(),
+        true,
     )
     .await?;
     for chunk in chunks {
@@ -17179,7 +17576,7 @@ async fn handle_clients_plugin_event(
             .await
             .map_err(map_attach_client_error)
             .context(AttachOp::FollowTarget)?;
-            refresh_attach_status_catalog_best_effort(client, view_state).await;
+            view_state.catalog_needs_refresh = true;
             view_state.ui_mode = AttachUiMode::Normal;
             if !view_state.can_write {
                 // Route the read-only notice to the status line; raw
@@ -17192,7 +17589,7 @@ async fn handle_clients_plugin_event(
             }
             view_state
                 .dirty
-                .mark_layout_frame_dirty(AttachDirtySource::FollowTargetChanged);
+                .mark_full_frame(AttachDirtySource::FollowTargetChanged);
         }
         bmux_clients_plugin_api::clients_events::ClientEvent::FollowTargetGone {
             former_leader_client_id,
@@ -17880,7 +18277,7 @@ pub async fn handle_attach_terminal_event(
     .await
 }
 
-fn can_coalesce_plain_focused_keystrokes(view_state: &AttachViewState) -> bool {
+fn can_coalesce_plain_focused_keystrokes(view_state: &mut AttachViewState) -> bool {
     view_state.can_write
         && !view_state.input_suspended
         && !view_state.help_open()
@@ -17889,7 +18286,7 @@ fn can_coalesce_plain_focused_keystrokes(view_state: &AttachViewState) -> bool {
         && !view_state.retained_compositor.has_modal_scope()
         && view_state.plugin_focus.focused().is_none()
         && view_state.mouse.input_capture.is_none()
-        && attach_input_hooks(view_state).is_empty()
+        && attach_input_hooks_cached(view_state).is_empty()
 }
 
 fn is_coalesceable_plain_key(key: &KeyEvent) -> bool {
@@ -18108,7 +18505,8 @@ async fn retarget_attach_to_session(
     view_state.can_write = attach_info.can_write;
     update_attach_viewport(client, view_state).await?;
     hydrate_attach_state_from_snapshot(client, view_state).await?;
-    refresh_attach_status_catalog_best_effort(client, view_state).await;
+    view_state.post_hydration_layout_sync_pending = true;
+    view_state.catalog_needs_refresh = true;
     view_state.ui_mode = AttachUiMode::Normal;
 
     Ok(())
@@ -19127,14 +19525,41 @@ fn finish_surface_action<T>(
     consumed
 }
 
-fn attach_input_hooks(view_state: &AttachViewState) -> Vec<AttachInputHook> {
-    let mut hooks = Vec::new();
-    for extension in view_state.presentation_extensions.snapshot() {
-        extension.refresh_state();
-        hooks.extend(extension.input_hooks());
+fn attach_input_hooks_fingerprint(view_state: &AttachViewState) -> AttachInputHooksFingerprint {
+    AttachInputHooksFingerprint {
+        extension_registry_ptr: Arc::as_ptr(&view_state.presentation_extensions) as usize,
+        extension_registry_len: view_state.presentation_extensions.len(),
+        surface_registry_ptr: Arc::as_ptr(&view_state.presentation_surfaces) as usize,
+        surface_registry_revision: *view_state.presentation_surfaces.subscribe().borrow(),
+        layout_registry_ptr: Arc::as_ptr(&view_state.presentation_layouts) as usize,
+        layout_registry_revision: *view_state.presentation_layouts.subscribe().borrow(),
+        decoration_layout_revision: view_state.decoration_layout_revision,
+        control_catalog_revision: view_state.control_catalog_revision,
+        extension_dirty_epoch: view_state.dirty.extension_dirty_epoch,
+        attached_id: view_state.attached_id,
+        attached_context_id: view_state.attached_context_id,
     }
-    hooks.sort_by_key(|hook| std::cmp::Reverse(hook.priority));
-    hooks
+}
+
+fn attach_input_hooks_cached(view_state: &mut AttachViewState) -> &[AttachInputHook] {
+    let fingerprint = attach_input_hooks_fingerprint(view_state);
+    let cache_valid = view_state
+        .cached_input_hooks
+        .as_ref()
+        .is_some_and(|cached| cached.fingerprint == fingerprint);
+    if !cache_valid {
+        let mut hooks = Vec::new();
+        for extension in view_state.presentation_extensions.snapshot() {
+            extension.refresh_state();
+            hooks.extend(extension.input_hooks());
+        }
+        hooks.sort_by_key(|hook| std::cmp::Reverse(hook.priority));
+        view_state.cached_input_hooks = Some(CachedAttachInputHooks { fingerprint, hooks });
+    }
+    view_state
+        .cached_input_hooks
+        .as_ref()
+        .map_or(&[], |cached| cached.hooks.as_slice())
 }
 
 async fn invoke_remote_input(
@@ -19204,6 +19629,7 @@ fn apply_attach_input_result(
     hook: AttachInputHook,
     result: &AttachInputResult,
 ) {
+    view_state.cached_input_hooks = None;
     if let Some(message) = result.status_message.as_deref() {
         view_state.set_transient_status(
             truncate_attach_status_message(message),
@@ -19555,15 +19981,20 @@ async fn try_handle_uncaptured_attach_input_hook_mouse(
     mouse_event: MouseEvent,
     now: Instant,
 ) -> std::result::Result<bool, ClientError> {
+    if attach_input_hooks_cached(view_state).is_empty() {
+        return Ok(false);
+    }
     let (phase, button) = attach_input_mouse_phase(mouse_event.kind);
     let focused = attach_input_focused_context(view_state);
     let hovered =
         attach_input_hovered_pane_context(view_state, mouse_event.column, mouse_event.row);
+    let matching_hooks: Vec<AttachInputHook> = attach_input_hooks_cached(view_state)
+        .iter()
+        .filter(|hook| hook_matches_mouse(hook, phase, focused.as_ref(), hovered.as_ref()))
+        .cloned()
+        .collect();
 
-    for hook in attach_input_hooks(view_state) {
-        if !hook_matches_mouse(&hook, phase, focused.as_ref(), hovered.as_ref()) {
-            continue;
-        }
+    for hook in matching_hooks {
         let throttled = matches!(phase, "drag" | "move") && hook_throttled(view_state, &hook, now);
         if matches!(
             attach_hook_throttle_disposition(throttled, false),
@@ -19612,7 +20043,8 @@ async fn try_handle_attach_input_hook_key(
     let Some(key_name) = attach_input_key_name(key) else {
         return Ok(false);
     };
-    let hooks = if let Some(capture) = view_state.mouse.input_capture.clone() {
+    let hooks: Vec<AttachInputHook> = if let Some(capture) = view_state.mouse.input_capture.clone()
+    {
         if capture
             .keyboard_keys
             .iter()
@@ -19621,11 +20053,30 @@ async fn try_handle_attach_input_hook_key(
         {
             vec![capture.hook]
         } else {
-            attach_input_hooks(view_state)
+            let cached = attach_input_hooks_cached(view_state);
+            if cached.is_empty() {
+                return Ok(false);
+            }
+            cached
+                .iter()
+                .filter(|hook| hook_matches_key(hook, &key_name))
+                .cloned()
+                .collect()
         }
     } else {
-        attach_input_hooks(view_state)
+        let cached = attach_input_hooks_cached(view_state);
+        if cached.is_empty() {
+            return Ok(false);
+        }
+        cached
+            .iter()
+            .filter(|hook| hook_matches_key(hook, &key_name))
+            .cloned()
+            .collect()
     };
+    if hooks.is_empty() {
+        return Ok(false);
+    }
     let focused = attach_input_focused_context(view_state);
     for hook in hooks {
         if !hook_matches_key(&hook, &key_name) {
@@ -33269,6 +33720,512 @@ server_timeout = 2345
         schedule_remote_clipboard_sync(&mut state, ClipboardSyncTrigger::Connect, now);
         assert!(state.pending_clipboard_read.is_none());
         assert!(state.clipboard_sync_state.attempt_at.is_none());
+    }
+
+    #[switchy_async::test]
+    #[allow(clippy::too_many_lines)]
+    async fn retarget_context_event_skips_redundant_layout_and_viewport_refetch_and_caches_capabilities()
+    {
+        use bmux_ipc::transport::ErasedIpcStream;
+        use bmux_ipc::{Envelope, EnvelopeKind, Request, Response, ResponsePayload, decode, encode};
+        use bmux_pane_runtime_plugin_api::{
+            attach_paced_frames_v1 as PacedFrames, attach_runtime_commands as AttachCommands,
+            attach_runtime_state as AttachState, attach_viewport_owner_v1 as ViewportOwner,
+            pane_runtime_pointer_grid_v3 as PointerGrid,
+        };
+
+        let old_session = Uuid::from_u128(0x1001);
+        let old_context = Uuid::from_u128(0x2001);
+        let first_session = Uuid::from_u128(0x1002);
+        let first_context = Uuid::from_u128(0x2002);
+        let first_pane = Uuid::from_u128(0x3002);
+        let second_session = Uuid::from_u128(0x1003);
+        let second_context = Uuid::from_u128(0x2003);
+        let second_pane = Uuid::from_u128(0x3003);
+        let self_client_id = Uuid::from_u128(0x9001);
+
+        let (client_stream, server_stream) = switchy_async::io::duplex(1 << 20);
+        let operations = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorded_windows = Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
+        let ops_server = Arc::clone(&operations);
+        let windows_server = Arc::clone(&recorded_windows);
+
+        let encode_layout = |session_id: Uuid, pane_id: Uuid| -> Vec<u8> {
+            let rect = AttachRect {
+                x: 0,
+                y: 0,
+                w: 80,
+                h: 24,
+            };
+            let layout = serde_json::json!({
+                "panes": [PaneSummary {
+                    id: pane_id,
+                    index: 1,
+                    name: None,
+                    focused: true,
+                    state: bmux_attach_layout_protocol::PaneState::Running,
+                    state_reason: None,
+                }],
+                "layout_root": PaneLayoutNode::Leaf { pane_id },
+                "scene": AttachScene {
+                    session_id,
+                    focus: bmux_attach_layout_protocol::AttachFocusTarget::Pane { pane_id },
+                    surfaces: vec![AttachSurface {
+                        id: pane_id,
+                        kind: bmux_attach_layout_protocol::AttachSurfaceKind::Pane,
+                        layer: bmux_attach_layout_protocol::AttachLayer::Pane,
+                        z: 0,
+                        pane_id: Some(pane_id),
+                        rect,
+                        content_rect: rect,
+                        interactive_regions: Vec::new(),
+                        opaque: true,
+                        visible: true,
+                        accepts_input: true,
+                        cursor_owner: true,
+                    }],
+                },
+                "zoomed": false,
+            });
+            serde_json::to_vec(&layout).expect("layout payload json")
+        };
+
+        let server_task = switchy_async::task::spawn(async move {
+            let mut stream = ErasedIpcStream::new(Box::new(server_stream));
+            let mut current_session = first_session;
+            let mut current_context = first_context;
+            let mut current_pane = first_pane;
+            while let Ok(envelope) = stream.recv_envelope().await {
+                let request: Request = decode(&envelope.payload).expect("decode request");
+                let (request, _) = request.into_deadline_parts();
+                let response = match request {
+                    Request::Hello { contract, .. } => {
+                        Response::Ok(ResponsePayload::HelloNegotiated {
+                            negotiated: bmux_ipc::NegotiatedProtocol {
+                                wire_epoch: contract.wire_epoch,
+                                revision: contract.revisions.max,
+                                capabilities: Vec::new(),
+                            },
+                        })
+                    }
+                    Request::InvokeService {
+                        operation, payload, ..
+                    } => {
+                        ops_server.lock().unwrap().push(operation.clone());
+                        let ok = |bytes: Vec<u8>| {
+                            Response::Ok(ResponsePayload::ServiceInvoked { payload: bytes })
+                        };
+                        match operation.as_str() {
+                            "attach-retarget-context" => {
+                                let req: AttachCommands::client::AttachRetargetContextRequest =
+                                    bmux_plugin_sdk::decode_service_message(&payload)
+                                        .expect("decode retarget");
+                                if req.context_id == second_context {
+                                    current_session = second_session;
+                                    current_context = second_context;
+                                    current_pane = second_pane;
+                                } else {
+                                    current_session = first_session;
+                                    current_context = first_context;
+                                    current_pane = first_pane;
+                                }
+                                ok(bmux_plugin_sdk::encode_service_message(&Ok::<
+                                    _,
+                                    AttachCommands::AttachCommandError,
+                                >(
+                                    AttachCommands::AttachRetargetReady {
+                                        session_id: current_session,
+                                        context_id: Some(current_context),
+                                        can_write: true,
+                                        cols: 80,
+                                        rows: 24,
+                                        top_inset: 0,
+                                        right_inset: 0,
+                                        bottom_inset: 0,
+                                        left_inset: 0,
+                                    },
+                                ))
+                                .unwrap())
+                            }
+                            "attach-snapshot-state" => ok(bmux_plugin_sdk::encode_service_message(
+                                &Ok::<_, AttachState::AttachStateError>(
+                                    AttachState::AttachSnapshot {
+                                        session_id: current_session,
+                                        context_id: Some(current_context),
+                                        focused_pane_id: current_pane,
+                                        zoomed: false,
+                                        layout_encoded: encode_layout(
+                                            current_session,
+                                            current_pane,
+                                        ),
+                                        chunks: Vec::new(),
+                                        pane_mouse_protocols: Vec::new(),
+                                        pane_input_modes: Vec::new(),
+                                    },
+                                ),
+                            )
+                            .unwrap()),
+                            "capabilities" => ok(bmux_plugin_sdk::encode_service_message(
+                                &PointerGrid::GridCapabilities {
+                                    format_versions: vec![1],
+                                },
+                            )
+                            .unwrap()),
+                            "snapshots" => {
+                                let grid = bmux_terminal_grid::TerminalGrid::new(
+                                    80,
+                                    24,
+                                    bmux_terminal_grid::GridLimits::default(),
+                                )
+                                .unwrap();
+                                let encoded = serde_json::to_vec(&grid.snapshot(0, 24)).unwrap();
+                                ok(bmux_plugin_sdk::encode_service_message(&Ok::<
+                                    _,
+                                    AttachState::AttachStateError,
+                                >(
+                                    AttachState::AttachPaneGridSnapshot {
+                                        snapshots: vec![AttachState::PaneGridSnapshot {
+                                            pane_id: current_pane,
+                                            stream_end: 0,
+                                            encoded,
+                                        }],
+                                    },
+                                ))
+                                .unwrap())
+                            }
+                            "current-viewport-owner" => {
+                                ok(bmux_plugin_sdk::encode_service_message(&Ok::<
+                                    _,
+                                    AttachCommands::AttachCommandError,
+                                >(
+                                    ViewportOwner::ViewportOwnership {
+                                        session_id: current_session,
+                                        policy: ViewportOwner::ViewportSizingPolicy::Latest,
+                                        cols: 80,
+                                        rows: 24,
+                                        top_inset: 0,
+                                        right_inset: 0,
+                                        bottom_inset: 0,
+                                        left_inset: 0,
+                                        owner_client_id: Some(self_client_id),
+                                        owner_label: Some("local".to_string()),
+                                        caller_is_owner: true,
+                                    },
+                                ))
+                                .unwrap())
+                            }
+                            "update-layout" => {
+                                ok(bmux_plugin_sdk::encode_service_message(&Ok::<_, String>(()))
+                                    .unwrap())
+                            }
+                            "subscribe" => {
+                                let req: PacedFrames::client::SubscribeRequest =
+                                    bmux_plugin_sdk::decode_service_message(&payload)
+                                        .expect("decode paced subscribe");
+                                windows_server.lock().unwrap().push(req.window);
+                                ok(bmux_plugin_sdk::encode_service_message(&Ok::<
+                                    _,
+                                    AttachState::AttachStateError,
+                                >(
+                                    PacedFrames::PacedFrameSubscription {
+                                        stream: 1,
+                                        enabled: true,
+                                        window: req.window,
+                                    },
+                                ))
+                                .unwrap())
+                            }
+                            "attach-pane-images" => ok(bmux_plugin_sdk::encode_service_message(
+                                &Ok::<_, AttachState::AttachStateError>(
+                                    AttachState::AttachPaneImages {
+                                        encoded: b"[]".to_vec(),
+                                    },
+                                ),
+                            )
+                            .unwrap()),
+                            other => Response::Err(bmux_ipc::ErrorResponse {
+                                code: bmux_ipc::ErrorCode::NotFound,
+                                message: format!("unexpected operation: {other}"),
+                            }),
+                        }
+                    }
+                    _ => Response::Err(bmux_ipc::ErrorResponse {
+                        code: bmux_ipc::ErrorCode::InvalidRequest,
+                        message: "unexpected request".to_string(),
+                    }),
+                };
+                let bytes = encode(&response).expect("encode response");
+                let reply = Envelope::new(envelope.request_id, EnvelopeKind::Response, bytes);
+                if stream.send_envelope(&reply).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let client = bmux_client::BmuxClient::connect_with_bridge_stream(
+            ErasedIpcStream::new(Box::new(client_stream)),
+            Duration::from_secs(5),
+            "retarget-test",
+            self_client_id,
+        )
+        .await
+        .expect("connect test client");
+        let mut client = StreamingBmuxClient::from_client(client).expect("streaming client");
+
+        let mut view_state = AttachViewState::with_private_presentation(AttachOpenInfo {
+            session_id: old_session,
+            context_id: Some(old_context),
+            can_write: true,
+        });
+        view_state.driver_geometry = Some(TerminalGeometry { cols: 80, rows: 24 });
+        let config = BmuxConfig::default();
+        let mut input_processor = InputProcessor::new(attach_keymap_from_config(&config), false);
+
+        // First tab switch via ContextEvent::SessionActiveContextChanged.
+        let event = bmux_contexts_plugin_api::contexts_events::ContextEvent::SessionActiveContextChanged {
+            session_id: first_session,
+            context_id: first_context,
+            initiator_client_id: Some(self_client_id),
+        };
+        handle_context_event_forwarded(&mut client, &mut view_state, &event, self_client_id, &config)
+            .await
+            .expect("first retarget should succeed");
+
+        assert_eq!(view_state.attached_id, first_session);
+        assert_eq!(view_state.attached_context_id, Some(first_context));
+        assert!(
+            !view_state.dirty.layout_needs_refresh,
+            "retarget must not leave layout_needs_refresh=true"
+        );
+        assert!(view_state.dirty.full_pane_redraw);
+        assert!(view_state.post_hydration_layout_sync_pending);
+        assert!(
+            view_state.catalog_needs_refresh,
+            "catalog refresh must be deferred off the pre-render critical path"
+        );
+        assert_eq!(view_state.pointer_grid_available, Some(true));
+
+        // Retarget's own AttachViewChanged event is absorbed without triggering
+        // a redundant layout refetch.
+        let mut pane_output_pending = false;
+        let _ = handle_pane_runtime_plugin_event(
+            pane_events::PaneEvent::AttachViewChanged {
+                context_id: Some(first_context),
+                session_id: first_session,
+                revision: 1,
+                components: vec![
+                    pane_events::AttachViewComponent::Scene,
+                    pane_events::AttachViewComponent::SurfaceContent,
+                    pane_events::AttachViewComponent::Layout,
+                ],
+            },
+            &mut view_state,
+            &mut pane_output_pending,
+        );
+        assert!(!view_state.dirty.layout_needs_refresh);
+        assert!(!pane_output_pending);
+        assert_eq!(view_state.last_attach_view_revision, Some((first_session, 1)));
+
+        // A subsequent real AttachViewChanged (higher revision) still triggers a refresh.
+        let _ = handle_pane_runtime_plugin_event(
+            pane_events::PaneEvent::AttachViewChanged {
+                context_id: Some(first_context),
+                session_id: first_session,
+                revision: 2,
+                components: vec![pane_events::AttachViewComponent::Layout],
+            },
+            &mut view_state,
+            &mut pane_output_pending,
+        );
+        assert!(view_state.dirty.layout_needs_refresh);
+        assert!(pane_output_pending);
+        view_state.dirty.layout_needs_refresh = false;
+
+        // Post-hydration sync notifies extensions and subscribes to paced frames
+        // without re-fetching `attach-layout-state` or `current-viewport-owner`.
+        view_state.post_hydration_layout_sync_pending = false;
+        let _ = sync_post_hydration_layout_and_subscriptions(
+            &mut client,
+            &mut view_state,
+            &mut input_processor,
+        )
+        .await;
+
+        {
+            let ops = operations.lock().unwrap().clone();
+            assert!(
+                !ops.iter().any(|op| op == "attach-layout-state"),
+                "retarget must not redundantly fetch attach-layout-state: {ops:?}"
+            );
+            assert!(
+                !ops.iter().any(|op| op == "snapshot"),
+                "retarget must not block pre-render on control-catalog snapshot: {ops:?}"
+            );
+            assert_eq!(
+                ops.iter()
+                    .filter(|op| op.as_str() == "current-viewport-owner")
+                    .count(),
+                1,
+                "current-viewport-owner must be called once per retarget, not duplicated: {ops:?}"
+            );
+            assert_eq!(
+                ops.iter().filter(|op| op.as_str() == "capabilities").count(),
+                1,
+                "pointer-grid capabilities should be probed once on first tab switch: {ops:?}"
+            );
+            assert!(ops.iter().any(|op| op == "update-layout"));
+            assert!(ops.iter().any(|op| op == "subscribe"));
+        }
+        assert_eq!(
+            recorded_windows.lock().unwrap().as_slice(),
+            &[ATTACH_PACED_FRAME_WINDOW]
+        );
+        assert_eq!(ATTACH_PACED_FRAME_WINDOW, 4);
+
+        // Second tab switch on the SAME connection must reuse the cached
+        // pointer-grid capability without issuing another `capabilities` RPC.
+        let second_event =
+            bmux_contexts_plugin_api::contexts_events::ContextEvent::SessionActiveContextChanged {
+                session_id: second_session,
+                context_id: second_context,
+                initiator_client_id: Some(self_client_id),
+            };
+        handle_context_event_forwarded(
+            &mut client,
+            &mut view_state,
+            &second_event,
+            self_client_id,
+            &config,
+        )
+        .await
+        .expect("second retarget should succeed");
+        assert!(!view_state.dirty.layout_needs_refresh);
+        {
+            let ops = operations.lock().unwrap().clone();
+            assert_eq!(
+                ops.iter().filter(|op| op.as_str() == "capabilities").count(),
+                1,
+                "second tab switch must reuse cached pointer_grid_available: {ops:?}"
+            );
+            assert_eq!(
+                ops.iter()
+                    .filter(|op| op.as_str() == "current-viewport-owner")
+                    .count(),
+                2,
+                "each retarget calls current-viewport-owner exactly once: {ops:?}"
+            );
+            assert!(!ops.iter().any(|op| op == "attach-layout-state"));
+        }
+
+        // Reconnect clears the cached capability so the new connection re-probes.
+        resume_view_after_reconnect(
+            &mut view_state,
+            AttachOpenInfo {
+                session_id: second_session,
+                context_id: Some(second_context),
+                can_write: true,
+            },
+        );
+        assert_eq!(view_state.pointer_grid_available, None);
+        assert!(view_state.cached_input_hooks.is_none());
+        assert!(!view_state.post_hydration_layout_sync_pending);
+        assert!(view_state.retarget_settled_view_change.is_none());
+
+        drop(client);
+        let _ = server_task.await;
+    }
+
+    #[test]
+    fn attach_input_hooks_cache_skips_steady_state_refreshes_and_invalidates_on_changes() {
+        struct CountingExtension {
+            refreshes: Arc<std::sync::atomic::AtomicUsize>,
+        }
+
+        impl bmux_plugin::AttachRenderExtension for CountingExtension {
+            fn name(&self) -> &'static str {
+                "test.counting-hooks"
+            }
+
+            fn refresh_state(&self) {
+                self.refreshes
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let refreshes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut state = AttachViewState::with_private_presentation(AttachOpenInfo {
+            session_id: Uuid::from_u128(501),
+            context_id: Some(Uuid::from_u128(502)),
+            can_write: true,
+        });
+        state.presentation_extensions.register(Arc::new(CountingExtension {
+            refreshes: Arc::clone(&refreshes),
+        }));
+
+        // First call populates cache (1 refresh); steady-state keystroke checks
+        // reuse the cached slice without calling `refresh_state()` again.
+        assert!(can_coalesce_plain_focused_keystrokes(&mut state));
+        for _ in 0..10 {
+            assert!(can_coalesce_plain_focused_keystrokes(&mut state));
+            assert_eq!(attach_input_hooks_cached(&mut state), []);
+        }
+        assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Marking extension dirty invalidates the cache.
+        state
+            .dirty
+            .mark_extension_dirty(AttachDirtySource::SceneChanged);
+        assert_eq!(attach_input_hooks_cached(&mut state), []);
+        assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // Registering another extension invalidates the cache.
+        let second_refreshes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        state.presentation_extensions.register(Arc::new(CountingExtension {
+            refreshes: Arc::clone(&second_refreshes),
+        }));
+        assert_eq!(attach_input_hooks_cached(&mut state), []);
+        assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(
+            second_refreshes.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+
+        // Switching context invalidates the cache.
+        state.attached_context_id = Some(Uuid::from_u128(503));
+        assert_eq!(attach_input_hooks_cached(&mut state), []);
+        assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert_eq!(
+            second_refreshes.load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
+    }
+
+    #[test]
+    fn plugin_command_new_context_fallback_skips_switch_and_pane_commands() {
+        for command in [
+            "next-tab",
+            "prev-tab",
+            "switch-tab",
+            "goto-tab",
+            "activate-tab",
+            "select-context",
+            "switch-workspace",
+            "split-pane",
+            "focus-pane",
+            "close-pane",
+            "new-pane",
+        ] {
+            assert!(
+                !plugin_command_needs_new_context_fallback(command),
+                "{command} should not fetch pre-command list-contexts"
+            );
+        }
+        for command in ["new-tab", "create-context", "new-workspace", "new-session"] {
+            assert!(
+                plugin_command_needs_new_context_fallback(command),
+                "{command} should retain new-context fallback detection"
+            );
+        }
     }
 }
 
