@@ -87,9 +87,19 @@ impl CatalogState {
     }
 }
 
+enum SubscriberWorker {
+    HostTask,
+    Thread(std::thread::JoinHandle<()>),
+}
+
+struct SubscriberHandle {
+    stop: switchy_async::sync::watch::Sender<bool>,
+    worker: SubscriberWorker,
+}
+
 pub struct ControlCatalogPlugin {
     catalog: Arc<CatalogState>,
-    subscriber: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+    subscriber: std::sync::Mutex<Option<SubscriberHandle>>,
 }
 
 impl Default for ControlCatalogPlugin {
@@ -110,7 +120,7 @@ impl Plugin for ControlCatalogPlugin {
         let context = cx.native_with_capabilities();
         self.catalog
             .adopt_activation_bus(|| bmux_plugin::activation_event_bus(&context));
-        self.start_subscriber()
+        self.start_subscriber_with_tasks(cx.tasks())
     }
 
     async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
@@ -153,7 +163,15 @@ impl ControlCatalogPlugin {
         }
     }
 
+    #[cfg(test)]
     fn start_subscriber(&self) -> std::result::Result<(), PluginCommandError> {
+        self.start_subscriber_with_tasks(None)
+    }
+
+    fn start_subscriber_with_tasks(
+        &self,
+        tasks: Option<&bmux_plugin_sdk::HostAsyncHandle>,
+    ) -> std::result::Result<(), PluginCommandError> {
         let mut worker = self
             .subscriber
             .lock()
@@ -166,73 +184,73 @@ impl ControlCatalogPlugin {
             return Ok(());
         };
         events.register_channel::<CatalogEvent>(control_catalog_events::EVENT_KIND);
-        let mut sessions = events
+        let sessions = events
             .subscribe::<SessionEvent>(&sessions_events::EVENT_KIND)
             .map_err(|error| PluginCommandError::failed(error.to_string()))?;
-        let mut contexts = events
+        let contexts = events
             .subscribe::<ContextEvent>(&contexts_events::EVENT_KIND)
             .map_err(|error| PluginCommandError::failed(error.to_string()))?;
-        let mut clients = events
+        let clients = events
             .subscribe::<ClientEvent>(&clients_events::EVENT_KIND)
             .map_err(|error| PluginCommandError::failed(error.to_string()))?;
         self.catalog.stop.store(false, Ordering::Release);
         self.catalog.disconnected.store(false, Ordering::Release);
         let catalog = Arc::clone(&self.catalog);
-        *worker = Some(
-            std::thread::Builder::new()
+        let (stop_tx, stop_rx) = switchy_async::sync::watch::channel(false);
+        let handle = if let Some(tasks) = tasks {
+            tasks
+                .spawn_background("control-catalog", move |mut cancellation| async move {
+                    switchy_async::select! {
+                        () = cancellation.cancelled() => {}
+                        () = run_subscriber_loop(catalog, sessions, contexts, clients, stop_rx) => {}
+                    }
+                    Ok(())
+                })
+                .map_err(PluginCommandError::failed)?;
+            SubscriberHandle {
+                stop: stop_tx,
+                worker: SubscriberWorker::HostTask,
+            }
+        } else {
+            let thread = std::thread::Builder::new()
                 .name("control-catalog".into())
                 .spawn(move || {
-                    while !catalog.stop.load(Ordering::Acquire) {
-                        // Bounded work per source per turn. Lag requests a complete
-                        // resync rather than silently terminating the subscriber.
-                        for (received, scopes) in [
-                            (
-                                sessions.try_recv().map(|_| ()),
-                                vec![CatalogScope::Sessions, CatalogScope::Bindings],
-                            ),
-                            (
-                                contexts.try_recv().map(|_| ()),
-                                vec![CatalogScope::Contexts, CatalogScope::Bindings],
-                            ),
-                            (clients.try_recv().map(|_| ()), vec![CatalogScope::Sessions]),
-                        ] {
-                            match received {
-                                Ok(()) => catalog.bump(scopes, false),
-                                Err(
-                                    switchy_async::sync::broadcast::error::TryRecvError::Lagged(_),
-                                ) => {
-                                    catalog.bump(scopes, true);
-                                }
-                                Err(
-                                    switchy_async::sync::broadcast::error::TryRecvError::Closed,
-                                ) => {
-                                    catalog.bump(scopes, true);
-                                    catalog.disconnected.store(true, Ordering::Release);
-                                    catalog.stop.store(true, Ordering::Release);
-                                }
-                                Err(switchy_async::sync::broadcast::error::TryRecvError::Empty) => {
-                                }
-                            }
+                    match switchy_async::runtime::Builder::new_current_thread().build() {
+                        Ok(runtime) => {
+                            runtime.block_on(run_subscriber_loop(
+                                catalog, sessions, contexts, clients, stop_rx,
+                            ));
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        Err(error) => {
+                            switchy_log::warn!(%error, "catalog subscriber runtime failed to start");
+                            catalog.disconnected.store(true, Ordering::Release);
+                            catalog.stop.store(true, Ordering::Release);
+                        }
                     }
                 })
-                .map_err(|error| PluginCommandError::failed(error.to_string()))?,
-        );
+                .map_err(|error| PluginCommandError::failed(error.to_string()))?;
+            SubscriberHandle {
+                stop: stop_tx,
+                worker: SubscriberWorker::Thread(thread),
+            }
+        };
+        *worker = Some(handle);
         drop(worker);
         Ok(())
     }
 
-    /// Signal the subscriber to stop and take its thread for joining.
-    fn take_subscriber(
-        &self,
-    ) -> std::result::Result<Option<std::thread::JoinHandle<()>>, PluginCommandError> {
+    /// Signal the subscriber to stop and take its handle for joining.
+    fn take_subscriber(&self) -> std::result::Result<Option<SubscriberHandle>, PluginCommandError> {
         self.catalog.stop.store(true, Ordering::Release);
-        Ok(self
+        let handle = self
             .subscriber
             .lock()
             .map_err(|_| PluginCommandError::failed("catalog subscriber lock poisoned"))?
-            .take())
+            .take();
+        if let Some(handle) = &handle {
+            let _ = handle.stop.send(true);
+        }
+        Ok(handle)
     }
 
     #[cfg(test)]
@@ -268,13 +286,159 @@ impl ControlCatalogPlugin {
     }
 }
 
+/// Maximum burst events drained per source in one coalesced catalog tick.
+const MAX_DRAIN_PER_SOURCE: usize = 256;
+
+const SCOPE_SESSIONS: u8 = 1 << 0;
+const SCOPE_CONTEXTS: u8 = 1 << 1;
+const SCOPE_BINDINGS: u8 = 1 << 2;
+
+#[derive(Default)]
+struct EventBatch {
+    scope_bits: u8,
+    full_resync: bool,
+    closed: bool,
+}
+
+impl EventBatch {
+    const fn record_sessions(&mut self, lagged: bool, closed: bool) {
+        self.scope_bits |= SCOPE_SESSIONS | SCOPE_BINDINGS;
+        self.full_resync |= lagged | closed;
+        self.closed |= closed;
+    }
+
+    const fn record_contexts(&mut self, lagged: bool, closed: bool) {
+        self.scope_bits |= SCOPE_CONTEXTS | SCOPE_BINDINGS;
+        self.full_resync |= lagged | closed;
+        self.closed |= closed;
+    }
+
+    const fn record_clients(&mut self, lagged: bool, closed: bool) {
+        self.scope_bits |= SCOPE_SESSIONS;
+        self.full_resync |= lagged | closed;
+        self.closed |= closed;
+    }
+
+    fn into_scopes(self) -> Vec<CatalogScope> {
+        let mut scopes = Vec::with_capacity(3);
+        if self.scope_bits & SCOPE_SESSIONS != 0 {
+            scopes.push(CatalogScope::Sessions);
+        }
+        if self.scope_bits & SCOPE_CONTEXTS != 0 {
+            scopes.push(CatalogScope::Contexts);
+        }
+        if self.scope_bits & SCOPE_BINDINGS != 0 {
+            scopes.push(CatalogScope::Bindings);
+        }
+        scopes
+    }
+}
+
+async fn wait_for_stop(stop_rx: &mut switchy_async::sync::watch::Receiver<bool>) {
+    while !*stop_rx.borrow_and_update() {
+        if stop_rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn run_subscriber_loop(
+    catalog: Arc<CatalogState>,
+    mut sessions: switchy_async::sync::broadcast::Receiver<Arc<SessionEvent>>,
+    mut contexts: switchy_async::sync::broadcast::Receiver<Arc<ContextEvent>>,
+    mut clients: switchy_async::sync::broadcast::Receiver<Arc<ClientEvent>>,
+    mut stop_rx: switchy_async::sync::watch::Receiver<bool>,
+) {
+    use switchy_async::sync::broadcast::error::{RecvError, TryRecvError};
+
+    while !catalog.stop.load(Ordering::Acquire) {
+        let mut batch = EventBatch::default();
+        switchy_async::select! {
+            () = wait_for_stop(&mut stop_rx) => break,
+            result = sessions.recv() => match result {
+                Ok(_) => batch.record_sessions(false, false),
+                Err(RecvError::Lagged(_)) => batch.record_sessions(true, false),
+                Err(RecvError::Closed) => batch.record_sessions(false, true),
+            },
+            result = contexts.recv() => match result {
+                Ok(_) => batch.record_contexts(false, false),
+                Err(RecvError::Lagged(_)) => batch.record_contexts(true, false),
+                Err(RecvError::Closed) => batch.record_contexts(false, true),
+            },
+            result = clients.recv() => match result {
+                Ok(_) => batch.record_clients(false, false),
+                Err(RecvError::Lagged(_)) => batch.record_clients(true, false),
+                Err(RecvError::Closed) => batch.record_clients(false, true),
+            },
+        }
+
+        // Drain any immediately queued burst events across all three sources so
+        // a multi-event mutation emits a single coalesced catalog change.
+        for _ in 0..MAX_DRAIN_PER_SOURCE {
+            let mut progressed = false;
+            match sessions.try_recv() {
+                Ok(_) => {
+                    batch.record_sessions(false, false);
+                    progressed = true;
+                }
+                Err(TryRecvError::Lagged(_)) => {
+                    batch.record_sessions(true, false);
+                    progressed = true;
+                }
+                Err(TryRecvError::Closed) => batch.record_sessions(false, true),
+                Err(TryRecvError::Empty) => {}
+            }
+            match contexts.try_recv() {
+                Ok(_) => {
+                    batch.record_contexts(false, false);
+                    progressed = true;
+                }
+                Err(TryRecvError::Lagged(_)) => {
+                    batch.record_contexts(true, false);
+                    progressed = true;
+                }
+                Err(TryRecvError::Closed) => batch.record_contexts(false, true),
+                Err(TryRecvError::Empty) => {}
+            }
+            match clients.try_recv() {
+                Ok(_) => {
+                    batch.record_clients(false, false);
+                    progressed = true;
+                }
+                Err(TryRecvError::Lagged(_)) => {
+                    batch.record_clients(true, false);
+                    progressed = true;
+                }
+                Err(TryRecvError::Closed) => batch.record_clients(false, true),
+                Err(TryRecvError::Empty) => {}
+            }
+            if !progressed || batch.closed {
+                break;
+            }
+        }
+
+        let closed = batch.closed;
+        let full_resync = batch.full_resync;
+        let scopes = batch.into_scopes();
+        catalog.bump(scopes, full_resync);
+        if closed {
+            catalog.disconnected.store(true, Ordering::Release);
+            catalog.stop.store(true, Ordering::Release);
+            break;
+        }
+    }
+}
+
 fn join_subscriber(
-    worker: Option<std::thread::JoinHandle<()>>,
+    worker: Option<SubscriberHandle>,
 ) -> std::result::Result<(), PluginCommandError> {
-    if let Some(worker) = worker {
-        worker
-            .join()
-            .map_err(|_| PluginCommandError::failed("catalog subscriber panicked"))?;
+    if let Some(handle) = worker {
+        let _ = handle.stop.send(true);
+        if let SubscriberWorker::Thread(thread) = handle.worker {
+            thread
+                .join()
+                .map_err(|_| PluginCommandError::failed("catalog subscriber panicked"))?;
+        }
     }
     Ok(())
 }
@@ -283,10 +447,14 @@ impl Drop for ControlCatalogPlugin {
     fn drop(&mut self) {
         self.catalog.stop.store(true, Ordering::Release);
         if let Ok(worker) = self.subscriber.get_mut()
-            && let Some(worker) = worker.take()
-            && worker.join().is_err()
+            && let Some(handle) = worker.take()
         {
-            switchy_log::warn!("catalog subscriber panicked during destruction");
+            let _ = handle.stop.send(true);
+            if let SubscriberWorker::Thread(thread) = handle.worker
+                && thread.join().is_err()
+            {
+                switchy_log::warn!("catalog subscriber panicked during destruction");
+            }
         }
     }
 }
@@ -415,6 +583,123 @@ mod lifecycle_tests {
         let plugin = ControlCatalogPlugin::with_host(Arc::new(EventBus::new()));
         assert!(plugin.start_subscriber().is_err());
         assert!(plugin.subscriber.lock().unwrap().is_none());
+    }
+
+    #[switchy_async::test]
+    async fn subscriber_wakes_immediately_and_coalesces_bursts() {
+        let events = Arc::new(EventBus::new());
+        events.register_channel::<SessionEvent>(sessions_events::EVENT_KIND);
+        events.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
+        events.register_channel::<ClientEvent>(clients_events::EVENT_KIND);
+        let plugin = ControlCatalogPlugin::with_host(Arc::clone(&events));
+        plugin.start_subscriber().unwrap();
+        let mut catalog_rx = events
+            .subscribe::<CatalogEvent>(&control_catalog_events::EVENT_KIND)
+            .unwrap();
+
+        // `switchy_uuid` is not a direct dependency of this crate; default gives the nil UUID.
+        #[allow(clippy::default_trait_access)]
+        let id = Default::default();
+        let started = std::time::Instant::now();
+        let _ = events.emit(
+            &contexts_events::EVENT_KIND,
+            ContextEvent::Selected { context_id: id },
+        );
+        let first =
+            switchy_async::time::timeout(std::time::Duration::from_secs(1), catalog_rx.recv())
+                .await
+                .expect("event should arrive promptly")
+                .expect("catalog channel should stay open");
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(
+                first.as_ref(),
+                CatalogEvent::Changed {
+                    revision: 2,
+                    full_resync: false,
+                    scopes,
+                } if scopes == &[CatalogScope::Contexts, CatalogScope::Bindings]
+            ),
+            "unexpected first event: {first:?}"
+        );
+        // Sanity check that we are not waiting for a 10ms polling interval.
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "unexpectedly slow wakeup: {elapsed:?}"
+        );
+        plugin.stop_subscriber().unwrap();
+
+        // Deterministically test burst coalescing by queueing events across all
+        // three channels before starting the subscriber loop.
+        let sessions = events
+            .subscribe::<SessionEvent>(&sessions_events::EVENT_KIND)
+            .unwrap();
+        let contexts = events
+            .subscribe::<ContextEvent>(&contexts_events::EVENT_KIND)
+            .unwrap();
+        let clients = events
+            .subscribe::<ClientEvent>(&clients_events::EVENT_KIND)
+            .unwrap();
+        let _ = events.emit(
+            &sessions_events::EVENT_KIND,
+            SessionEvent::Selected { session_id: id },
+        );
+        let _ = events.emit(
+            &contexts_events::EVENT_KIND,
+            ContextEvent::Selected { context_id: id },
+        );
+        let _ = events.emit(
+            &contexts_events::EVENT_KIND,
+            ContextEvent::SessionActiveContextChanged {
+                session_id: id,
+                context_id: id,
+                initiator_client_id: None,
+            },
+        );
+        let _ = events.emit(
+            &clients_events::EVENT_KIND,
+            ClientEvent::SessionSelected {
+                client_id: id,
+                session_id: id,
+            },
+        );
+
+        let (stop_tx, stop_rx) = switchy_async::sync::watch::channel(false);
+        plugin.catalog.stop.store(false, Ordering::Release);
+        let loop_task = switchy_async::task::spawn(run_subscriber_loop(
+            Arc::clone(&plugin.catalog),
+            sessions,
+            contexts,
+            clients,
+            stop_rx,
+        ));
+
+        let coalesced =
+            switchy_async::time::timeout(std::time::Duration::from_secs(1), catalog_rx.recv())
+                .await
+                .expect("coalesced event should arrive")
+                .expect("catalog channel should stay open");
+        assert!(
+            matches!(
+                coalesced.as_ref(),
+                CatalogEvent::Changed {
+                    revision: 3,
+                    full_resync: false,
+                    scopes,
+                } if scopes == &[
+                    CatalogScope::Sessions,
+                    CatalogScope::Contexts,
+                    CatalogScope::Bindings,
+                ]
+            ),
+            "burst should coalesce into one Changed event with all scopes: {coalesced:?}"
+        );
+        // No second redundant event should have been emitted for the 4-event burst.
+        assert!(catalog_rx.try_recv().is_err());
+
+        plugin.catalog.stop.store(true, Ordering::Release);
+        let _ = stop_tx.send(true);
+        loop_task.await.unwrap();
     }
 }
 
