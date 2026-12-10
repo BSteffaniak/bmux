@@ -46,7 +46,7 @@ pub async fn run_with_options(
     target_server: bool,
     options: RunOptions,
 ) -> Result<PlaybookResult> {
-    run_playbook(playbook, target_server, options).await
+    Box::pin(run_playbook(playbook, target_server, options)).await
 }
 
 pub use bmux_playbook::validation::validate;
