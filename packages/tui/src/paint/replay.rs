@@ -14,6 +14,17 @@ use crate::projection::{Projection, ProjectionClass};
 use crate::style::Style;
 use crate::text::Line;
 
+/// Which replay paths a draw may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Cells when exact, operations otherwise.
+    Auto,
+    /// Operations.
+    Operations,
+    /// Cells when exact, nothing otherwise.
+    CellsOnly,
+}
+
 /// Link keys a frame's table refused, mapped to what it gave instead (nothing).
 type LinkRemap = BTreeMap<LinkKey, Option<LinkKey>>;
 
@@ -93,6 +104,38 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         y: i64,
         replay: PictureReplay,
     ) -> ReplayPath {
+        let mode = match replay {
+            PictureReplay::Auto => Mode::Auto,
+            PictureReplay::Operations => Mode::Operations,
+        };
+        self.draw_picture_in(picture, x, y, mode)
+            .unwrap_or(ReplayPath::Clipped)
+    }
+
+    /// Draw a picture through its cells only (one recorded with
+    /// [`PictureRecording::cells_only`]), exactly as [`Self::draw_picture`] would: `None`, with
+    /// nothing drawn, when the cells path would not be exact here or this frame records a
+    /// picture (which would record this one as itself, operations and all); the caller then
+    /// paints the subtree itself.
+    pub(crate) fn draw_picture_cells(
+        &mut self,
+        picture: &Picture,
+        x: i32,
+        y: i64,
+    ) -> Option<ReplayPath> {
+        if self.frame.is_recording() {
+            return None;
+        }
+        self.draw_picture_in(picture, x, y, Mode::CellsOnly)
+    }
+
+    fn draw_picture_in(
+        &mut self,
+        picture: &Picture,
+        x: i32,
+        y: i64,
+        mode: Mode,
+    ) -> Option<ReplayPath> {
         let origin_x = self.origin_x.saturating_add(x);
         let origin_y = self.origin_y.saturating_add(y);
         let requested = translate_and_clip(
@@ -103,7 +146,22 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         );
         let clip = self.clip.intersection(requested);
         if clip.is_empty() {
-            return ReplayPath::Clipped;
+            return Some(ReplayPath::Clipped);
+        }
+        let mut cx = PaintCx {
+            frame: self.frame,
+            origin_x,
+            origin_y,
+            clip,
+            inherited_style: self.inherited_style,
+        };
+        let cells = mode != Mode::Operations && cx.cells_replayable(picture);
+        if !cells && (mode == Mode::CellsOnly || picture.inner().cells_only) {
+            debug_assert!(
+                mode == Mode::CellsOnly,
+                "a cells-only picture is drawn only with draw_picture_cells"
+            );
+            return None;
         }
         // Recorded as itself: what the replay paints is part of this one operation.
         let recording = self.frame.is_recording();
@@ -119,7 +177,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             clip,
             inherited_style: self.inherited_style,
         };
-        let path = if replay == PictureReplay::Auto && cx.cells_replayable(picture) {
+        let path = if cells {
             cx.replay_cells(picture);
             ReplayPath::Cells
         } else {
@@ -130,6 +188,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             recorder.resume();
             recorder.end();
             recorder.cover_picture(picture, (i64::from(origin_x), origin_y), clip);
+            let mark = recorder.text_len();
             recorder.push(
                 context,
                 Op::DrawPicture {
@@ -138,9 +197,10 @@ impl<'buffer> PaintCx<'_, 'buffer> {
                     y,
                 },
                 Effect::None,
+                mark,
             );
         }
-        path
+        Some(path)
     }
 
     /// The context `context` (an operation's, relative to the picture) is in a picture drawn by

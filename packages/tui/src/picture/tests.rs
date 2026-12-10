@@ -641,3 +641,56 @@ fn pictures_are_shared_across_threads() {
     const fn shared<T: Send + Sync + Clone>() {}
     shared::<super::Picture>();
 }
+
+#[test]
+fn cells_only_pictures_draw_through_cells_or_decline() {
+    let paint_at = |paint: &dyn Fn(&mut PaintCx<'_, '_>), size: Size, over: bool| {
+        let full = recorded(paint, size);
+        let cells_only = PictureRecording::new(Rect::new(0, 0, size.width, size.height))
+            .cells_only()
+            .record(paint)
+            .unwrap();
+        // The cell operations are dropped, the metadata kept, and so is their text.
+        assert!(cells_only.operations() <= full.operations());
+        assert!(cells_only.bytes() <= full.bytes());
+        assert_eq!(cells_only.buffer(), full.buffer());
+        let draw = |picture: Option<&super::Picture>| {
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 16, 8));
+            buffer.fill(Rect::new(0, 0, 16, 8), "·", Style::new().fg(Color::Green));
+            let mut frame = Frame::new(&mut buffer);
+            if over {
+                crate::snapshot::track_paint_over(&mut frame);
+            } else {
+                crate::snapshot::track_writes(&mut frame);
+            }
+            let mut cx = PaintCx::new(&mut frame);
+            let path = picture.and_then(|picture| cx.draw_picture_cells(picture, 2, 1));
+            if path.is_none() {
+                cx.with_child(2, 1, LocalRect::new(0, 0, size.width, size.height), |cx| {
+                    paint(cx)
+                });
+            }
+            (path, frame_snapshot(&frame))
+        };
+        let (path, replayed) = draw(Some(&cells_only));
+        let (_, painted) = draw(None);
+        assert_eq!(replayed, painted);
+        (path, cells_only.operations(), full.operations())
+    };
+    // Exact through cells: drawn, holding only the metadata operations.
+    let (path, kept, all) = paint_at(&card, Size::new(12, 4), false);
+    assert_eq!(path, Some(ReplayPath::Cells));
+    assert!(kept < all);
+    // Over committed cells, or wide graphemes: declined, nothing drawn, the caller paints.
+    assert_eq!(paint_at(&card, Size::new(12, 4), true).0, None);
+    assert_eq!(paint_at(&paint_everything, Size::new(6, 3), false).0, None);
+    // A frame that records a picture records the paint, not the cells-only picture.
+    let picture = PictureRecording::new(Rect::new(0, 0, 12, 4))
+        .cells_only()
+        .record(card)
+        .unwrap();
+    let outer = PictureRecording::new(Rect::new(0, 0, 12, 4))
+        .record(|cx| assert_eq!(cx.draw_picture_cells(&picture, 0, 0), None))
+        .unwrap();
+    assert_eq!(outer.operations(), 0);
+}

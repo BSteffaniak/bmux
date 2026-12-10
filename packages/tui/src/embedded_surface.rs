@@ -6,7 +6,7 @@
 //! focus policy, transport, or application state is owned here.
 
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::buffer::Buffer;
 use crate::component::{
@@ -94,14 +94,19 @@ pub struct SurfaceInputPoint {
 
 /// Validated immutable output sharing native storage with its producer.
 ///
-/// Its paint is recorded once, at ingestion, into a [`Picture`] of the raster's extent, which
-/// every viewport paint draws.
+/// The first viewport paint that can use one records the surface's paint into a cells-only
+/// [`Picture`] of its extent, charged to [`SurfaceLimits::max_bytes`] with the surface's own
+/// bytes; later paints copy its cells where that is exact, and paint the surface otherwise.
 #[derive(Clone, Debug)]
 pub struct RetainedSurface {
     identity: SurfaceIdentity,
     cells: Arc<Buffer>,
     images: Arc<ImageScene>,
-    picture: Picture,
+    /// What admission left of [`SurfaceLimits::max_bytes`] for the picture.
+    picture_bytes: usize,
+    /// The recording, once a paint asked for it: `None` when it did not fit `picture_bytes`.
+    /// Shared by clones, like the cells.
+    picture: Arc<OnceLock<Option<Picture>>>,
 }
 
 impl RetainedSurface {
@@ -141,19 +146,28 @@ impl RetainedSurface {
         if bytes > limits.max_bytes {
             return Err(SurfaceError::Limit);
         }
-        let picture = record(&identity, &cells, &images)?;
         Ok(Self {
             identity,
             cells,
             images,
-            picture,
+            picture_bytes: limits.max_bytes - bytes,
+            picture: Arc::new(OnceLock::new()),
         })
     }
 
-    /// The recording every viewport paint draws.
-    #[must_use]
-    pub const fn picture(&self) -> &Picture {
-        &self.picture
+    /// The recording viewport paints draw, recorded by the first call; `None` when it does not
+    /// fit what admission left of the byte limit.
+    fn picture(&self) -> Option<&Picture> {
+        self.picture
+            .get_or_init(|| {
+                record(
+                    &self.identity,
+                    &self.cells,
+                    &self.images,
+                    self.picture_bytes,
+                )
+            })
+            .as_ref()
     }
 
     #[must_use]
@@ -223,11 +237,13 @@ impl RetainedSurface {
             viewport.fill(LocalRect::new(0, 0, width, height), " ", Style::new());
             let dx = i32::from(placement.destination_x) - i32::from(placement.source_x);
             let dy = i64::from(placement.destination_y) - i64::from(placement.source_y);
-            if viewport.inherited_style() == Style::new() {
-                // The recording, drawn as painting it there would paint it.
-                viewport.draw_picture(&self.picture, dx, dy);
-            } else {
-                // The recording inherited no style; under another, paint the surface itself.
+            // The recording inherited no style: under another, the surface paints itself.
+            let drawn = viewport.inherited_style() == Style::new()
+                && self
+                    .picture()
+                    .and_then(|picture| viewport.draw_picture_cells(picture, dx, dy))
+                    .is_some();
+            if !drawn {
                 viewport.with_child(
                     dx,
                     dy,
@@ -240,30 +256,40 @@ impl RetainedSurface {
     }
 }
 
-/// Record what a surface paints over its own extent ([`paint_surface`]).
+/// Record what a surface paints over its own extent ([`paint_surface`]) into a cells-only
+/// picture (its cells, coverage and image contributions; the per-cell operations are not
+/// kept), within `max_bytes`, or `None` when it does not fit.
+///
+/// The recording first refills the extent with the blank the viewport was just filled with: no
+/// cell changes and no reported span grows, but every cell becomes opaque, so the picture
+/// replays as a copy of its cells.
 fn record(
     identity: &SurfaceIdentity,
     cells: &Buffer,
     images: &ImageScene,
-) -> Result<Picture, SurfaceError> {
+    max_bytes: usize,
+) -> Option<Picture> {
     let area = cells.area();
     let count = cells.cells().len();
     // Admission already bounded the cells and images; this budget is exactly what they record.
     let budget = PictureBudget {
         max_cells: count,
         max_operations: count + images.placements().len() + 1,
-        max_bytes: usize::MAX,
+        max_bytes,
     };
+    let extent = LocalRect::new(0, 0, area.width, area.height);
     PictureRecording::new(Rect::new(0, 0, area.width, area.height))
         .budget(budget)
-        .record(|child| paint_surface(child, identity, cells, images))
-        .map_err(|_| SurfaceError::Limit)
+        .cells_only()
+        .record(|child| {
+            child.fill(extent, " ", Style::new());
+            paint_surface(child, identity, cells, images);
+        })
+        .ok()
 }
 
-/// Paint a surface over its own extent: blank cells (as the viewport it is drawn in was filled,
-/// so refilling its extent changes no cell and makes each cell opaque, and a recording replays
-/// as a copy of its cells), its cells drawn over them, and its images as frame-scoped
-/// contributions under keys namespaced by its owner and generation.
+/// Paint a surface over its own extent: its cells drawn over what is there, and its images as
+/// frame-scoped contributions under keys namespaced by its owner and generation.
 fn paint_surface(
     child: &mut PaintCx<'_, '_>,
     identity: &SurfaceIdentity,
@@ -271,11 +297,6 @@ fn paint_surface(
     images: &ImageScene,
 ) {
     let area = cells.area();
-    child.fill(
-        LocalRect::new(0, 0, area.width, area.height),
-        " ",
-        Style::new(),
-    );
     for (index, cell) in cells.cells().iter().enumerate() {
         if cell.is_wide_continuation() {
             continue;
@@ -539,6 +560,7 @@ mod tests {
     };
     use crate::image_scene::ImageScene;
     use crate::paint::{LocalRect, PaintCx};
+    use crate::picture::Picture;
     use crate::snapshot::{frame_snapshot, track_paint_over, track_writes};
     use crate::style::{Color, Modifier, Style};
 
@@ -737,10 +759,86 @@ mod tests {
 
     #[test]
     fn narrow_surfaces_replay_as_a_copy_of_their_cells() {
-        assert_eq!(surface(false).picture().cell_replay_blocker(), None);
+        let narrow = surface(false);
+        let picture = narrow.picture().expect("fits its limits");
+        assert_eq!(picture.cell_replay_blocker(), None);
         assert_eq!(
-            surface(true).picture().cell_replay_blocker(),
-            Some(crate::picture::CellReplayBlocker::WideGrapheme)
+            surface(true).picture().map(Picture::cell_replay_blocker),
+            Some(Some(crate::picture::CellReplayBlocker::WideGrapheme))
+        );
+        // The paint is drawn from that picture: clones share it, and it was recorded once.
+        let clone = narrow.clone();
+        assert!(clone.picture().is_some_and(|other| other.same(picture)));
+    }
+
+    #[test]
+    fn the_picture_keeps_cells_and_metadata_but_no_cell_operations() {
+        let surface = surface(false);
+        let picture = surface.picture().expect("fits its limits");
+        // One image contribution; the fill and the 36 cells are in the copied raster only.
+        assert_eq!(picture.operations(), 1);
+        let cells = surface.cells.cells().len();
+        assert!(
+            picture.bytes() < cells * 24 + 1024,
+            "{} bytes for {cells} cells",
+            picture.bytes()
+        );
+    }
+
+    #[test]
+    fn a_picture_over_the_byte_limit_is_not_kept_and_the_surface_paints_itself() {
+        // Admission charges the image payload and key (32 + 5 bytes); the 36-cell picture needs
+        // more than the rest of this limit (about 650 bytes for its cells alone).
+        let roomy = surface(false);
+        let tight = RetainedSurface::new(
+            roomy.identity,
+            roomy.cells,
+            roomy.images,
+            SurfaceLimits {
+                max_cells: 100,
+                max_bytes: 256,
+            },
+        )
+        .unwrap();
+        assert!(tight.picture().is_none());
+        let paint = |surface: &RetainedSurface, legacy: bool| {
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 12, 6));
+            let mut frame = Frame::new(&mut buffer);
+            track_writes(&mut frame);
+            let mut cx = PaintCx::new(&mut frame);
+            if legacy {
+                legacy_paint_placement(
+                    surface,
+                    &mut cx,
+                    12,
+                    6,
+                    SurfacePlacement::centered(9, 4, 12, 6),
+                );
+            } else {
+                surface.paint_viewport(&mut cx, 12, 6);
+            }
+            frame_snapshot(&frame)
+        };
+        assert_eq!(paint(&tight, false), paint(&tight, true));
+    }
+
+    #[test]
+    fn a_recording_frame_records_the_surface_paint_not_its_picture() {
+        // A surface painted inside a picture being recorded paints itself, so the outer picture
+        // replays through its operations like any paint.
+        let surface = surface(false);
+        let outer = crate::picture::PictureRecording::new(Rect::new(0, 0, 12, 6))
+            .record(|cx| {
+                surface.paint_viewport(cx, 12, 6);
+            })
+            .unwrap();
+        assert!(outer.operations() > 36);
+        crate::snapshot::check_picture_replay(
+            "surface_in_picture",
+            crate::geometry::Size::new(12, 6),
+            |cx| {
+                surface.paint_viewport(cx, 12, 6);
+            },
         );
     }
 }

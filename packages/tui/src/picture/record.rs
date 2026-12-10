@@ -351,6 +351,9 @@ pub struct Recorder {
     blocker: Option<CellReplayBlocker>,
     bytes: usize,
     overflow: Option<PictureError>,
+    /// Keep the operations that only write cells; without them the picture replays through its
+    /// cells only ([`Self::cells_only`]).
+    keep_cell_ops: bool,
 }
 
 impl Recorder {
@@ -371,7 +374,20 @@ impl Recorder {
             // Raster cells, coverage and write marks.
             bytes: cells * (16 + 2),
             overflow: None,
+            keep_cell_ops: true,
         }
+    }
+
+    /// Keep only the operations the cells path replays (metadata, occlusions and links): the
+    /// picture holds its cells, their coverage and its metadata, and cannot be replayed through
+    /// its operations (see [`crate::paint::PaintCx::draw_picture_cells`]).
+    pub const fn cells_only(&mut self) {
+        self.keep_cell_ops = false;
+    }
+
+    /// The length of the recording's text storage, to pass to [`Self::push`].
+    pub const fn text_len(&self) -> usize {
+        self.text.len()
     }
 
     /// Whether operations are recorded now.
@@ -426,8 +442,9 @@ impl Recorder {
     }
 
     /// Record `op`, run in `context`, whose cell writes (reported since [`Self::begin`]) had
-    /// `effect`.
-    pub fn push(&mut self, context: OpContext, op: Op, effect: Effect) {
+    /// `effect`. `text_mark` is [`Self::text_len`] from before `op` interned its text: an
+    /// operation a cells-only recording drops gives that text back.
+    pub fn push(&mut self, context: OpContext, op: Op, effect: Effect, text_mark: usize) {
         if self.overflow.is_some() {
             return;
         }
@@ -442,6 +459,10 @@ impl Recorder {
             }
         }
         self.pending.clear();
+        if !self.keep_cell_ops && op.only_cells() {
+            self.text.truncate(text_mark);
+            return;
+        }
         if self.contexts.last() != Some(&context) {
             self.contexts.push(context);
             self.bytes += std::mem::size_of::<OpContext>();
@@ -608,6 +629,7 @@ impl Recorder {
             blocker: self.blocker,
             has_overlay,
             has_links,
+            cells_only: !self.keep_cell_ops,
             channels,
             bytes,
         }))

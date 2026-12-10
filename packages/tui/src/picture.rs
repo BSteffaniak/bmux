@@ -245,6 +245,8 @@ pub(crate) struct PictureInner {
     pub(crate) blocker: Option<CellReplayBlocker>,
     pub(crate) has_overlay: bool,
     pub(crate) has_links: bool,
+    /// Recorded without the operations that only write cells: replays through its cells only.
+    pub(crate) cells_only: bool,
     pub(crate) channels: FrameChannels,
     pub(crate) bytes: usize,
 }
@@ -407,6 +409,7 @@ pub struct PictureRecording {
     identity: Option<PictureIdentity>,
     clock: Option<crate::clock::PresentationClock>,
     inherited_style: Style,
+    cells_only: bool,
 }
 
 impl PictureRecording {
@@ -420,7 +423,20 @@ impl PictureRecording {
             identity: None,
             clock: None,
             inherited_style: Style::new(),
+            cells_only: false,
         }
+    }
+
+    /// Keep only what the cells path replays: the cells, their coverage, the write runs and the
+    /// metadata operations, not the operations that only write cells. Such a picture is drawn
+    /// only with [`crate::paint::PaintCx::draw_picture_cells`], by a caller that paints the
+    /// subtree itself when that declines; it costs about a third of a full recording's memory
+    /// and is never handed out (a picture drawn into a recording frame is recorded as itself, and
+    /// its replay may need the operations).
+    #[must_use]
+    pub(crate) const fn cells_only(mut self) -> Self {
+        self.cells_only = true;
+        self
     }
 
     /// Record within `budget`.
@@ -467,7 +483,11 @@ impl PictureRecording {
         let (recorder, channels) = {
             let mut frame = Frame::new(&mut buffer);
             frame.set_clock(self.clock);
-            frame.start_recording(Recorder::new(self.bounds, self.budget));
+            let mut recorder = Recorder::new(self.bounds, self.budget);
+            if self.cells_only {
+                recorder.cells_only();
+            }
+            frame.start_recording(recorder);
             if !self.bounds.is_empty() {
                 PaintCx::new(&mut frame).with_inherited_style(self.inherited_style, paint);
             }
