@@ -127,7 +127,7 @@ pub fn check_snapshot(path: &Path, actual: &str) {
 ///
 /// The picture is recorded once and drawn, through both replay paths
 /// ([`crate::picture::PictureReplay`]), at several offsets in a larger frame: fully inside,
-/// cut by the frame's top left and bottom right edges, and cut by an enclosing clip through its
+/// cut by the frame's top left and bottom right sides, and cut by an enclosing clip through its
 /// middle; over a blank frame, over a frame already painted with styled cells and every kind of
 /// metadata, and over one holding wide graphemes; with the written spans tracked, and again
 /// painted over committed cells (paint-over tracking, as an attaching presenter paints). Each

@@ -17,6 +17,7 @@ use crate::geometry::Rect;
 use crate::image::{ImageContribution, ImageKey, ImageLifecycle, ImagePayload, ImagePixelFormat};
 use crate::image_scene::ImageScene;
 use crate::paint::{LocalRect, PaintCx};
+use crate::picture::{Picture, PictureBudget, PictureRecording};
 use crate::style::Style;
 
 /// Caller-owned authority and version of an immutable raster projection.
@@ -92,11 +93,15 @@ pub struct SurfaceInputPoint {
 }
 
 /// Validated immutable output sharing native storage with its producer.
+///
+/// Its paint is recorded once, at ingestion, into a [`Picture`] of the raster's extent, which
+/// every viewport paint draws.
 #[derive(Clone, Debug)]
 pub struct RetainedSurface {
     identity: SurfaceIdentity,
     cells: Arc<Buffer>,
     images: Arc<ImageScene>,
+    picture: Picture,
 }
 
 impl RetainedSurface {
@@ -136,11 +141,19 @@ impl RetainedSurface {
         if bytes > limits.max_bytes {
             return Err(SurfaceError::Limit);
         }
+        let picture = record(&identity, &cells, &images)?;
         Ok(Self {
             identity,
             cells,
             images,
+            picture,
         })
+    }
+
+    /// The recording every viewport paint draws.
+    #[must_use]
+    pub const fn picture(&self) -> &Picture {
+        &self.picture
     }
 
     #[must_use]
@@ -210,44 +223,83 @@ impl RetainedSurface {
             viewport.fill(LocalRect::new(0, 0, width, height), " ", Style::new());
             let dx = i32::from(placement.destination_x) - i32::from(placement.source_x);
             let dy = i64::from(placement.destination_y) - i64::from(placement.source_y);
-            viewport.with_child(
-                dx,
-                dy,
-                LocalRect::new(0, 0, area.width, area.height),
-                |child| {
-                    for (index, cell) in self.cells.cells().iter().enumerate() {
-                        if cell.is_wide_continuation() {
-                            continue;
-                        }
-                        let x = u16::try_from(index % usize::from(area.width)).unwrap_or(0);
-                        let y = u16::try_from(index / usize::from(area.width)).unwrap_or(0);
-                        // PaintCx owns atomic wide-glyph clipping.
-                        child.set_cell(
-                            i32::from(x),
-                            i64::from(y),
-                            cell.symbol.as_str(),
-                            cell.style,
-                        );
-                    }
-                    for image in self.images.placements() {
-                        let mut image = image.clone();
-                        // Length-prefix the owner so namespace boundaries cannot collide.
-                        image.key = ImageKey::new(format!(
-                            "{}:{}:{}:{}",
-                            self.identity.owner.len(),
-                            self.identity.owner,
-                            self.identity.generation,
-                            image.key.as_str(),
-                        ));
-                        // The snapshot contains the complete reconciled scene. Its host
-                        // contribution is frame-scoped so removing the embedding removes it.
-                        image.lifecycle = ImageLifecycle::Frame;
-                        child.push_image(ImageContribution::Present(image));
-                    }
-                },
-            );
+            if viewport.inherited_style() == Style::new() {
+                // The recording, drawn as painting it there would paint it.
+                viewport.draw_picture(&self.picture, dx, dy);
+            } else {
+                // The recording inherited no style; under another, paint the surface itself.
+                viewport.with_child(
+                    dx,
+                    dy,
+                    LocalRect::new(0, 0, area.width, area.height),
+                    |child| paint_surface(child, &self.identity, &self.cells, &self.images),
+                );
+            }
         });
         placement
+    }
+}
+
+/// Record what a surface paints over its own extent ([`paint_surface`]).
+fn record(
+    identity: &SurfaceIdentity,
+    cells: &Buffer,
+    images: &ImageScene,
+) -> Result<Picture, SurfaceError> {
+    let area = cells.area();
+    let count = cells.cells().len();
+    // Admission already bounded the cells and images; this budget is exactly what they record.
+    let budget = PictureBudget {
+        max_cells: count,
+        max_operations: count + images.placements().len() + 1,
+        max_bytes: usize::MAX,
+    };
+    PictureRecording::new(Rect::new(0, 0, area.width, area.height))
+        .budget(budget)
+        .record(|child| paint_surface(child, identity, cells, images))
+        .map_err(|_| SurfaceError::Limit)
+}
+
+/// Paint a surface over its own extent: blank cells (as the viewport it is drawn in was filled,
+/// so refilling its extent changes no cell and makes each cell opaque, and a recording replays
+/// as a copy of its cells), its cells drawn over them, and its images as frame-scoped
+/// contributions under keys namespaced by its owner and generation.
+fn paint_surface(
+    child: &mut PaintCx<'_, '_>,
+    identity: &SurfaceIdentity,
+    cells: &Buffer,
+    images: &ImageScene,
+) {
+    let area = cells.area();
+    child.fill(LocalRect::new(0, 0, area.width, area.height), " ", Style::new());
+    for (index, cell) in cells.cells().iter().enumerate() {
+        if cell.is_wide_continuation() {
+            continue;
+        }
+        let x = u16::try_from(index % usize::from(area.width)).unwrap_or(0);
+        let y = u16::try_from(index / usize::from(area.width)).unwrap_or(0);
+        // PaintCx owns atomic wide-glyph clipping.
+        child.set_cell(
+            i32::from(x),
+            i64::from(y),
+            cell.symbol.as_str(),
+            cell.style,
+        );
+    }
+    for image in images.placements() {
+        let mut image = image.clone();
+        // Length-prefix the owner so namespace boundaries cannot collide.
+        image.key = ImageKey::new(format!(
+            "{}:{}:{}:{}",
+            identity.owner.len(),
+            identity.owner,
+            identity.generation,
+            image.key.as_str(),
+        ));
+        // The snapshot contains the complete reconciled scene. Its host
+        // contribution is frame-scoped so removing the embedding removes it.
+        image.lifecycle = ImageLifecycle::Frame;
+        child.push_image(ImageContribution::Present(image));
     }
 }
 
@@ -472,4 +524,224 @@ fn validate_images(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{RetainedSurface, SurfaceIdentity, SurfaceLimits, SurfacePlacement};
+    use crate::buffer::Buffer;
+    use crate::frame::Frame;
+    use crate::geometry::{Point, Rect};
+    use crate::image::{
+        ImageContribution, ImageFit, ImageKey, ImageLifecycle, ImagePayload, ImagePixelFormat,
+        ImagePlacement,
+    };
+    use crate::image_scene::ImageScene;
+    use crate::paint::{LocalRect, PaintCx};
+    use crate::snapshot::{frame_snapshot, track_paint_over, track_writes};
+    use crate::style::{Color, Modifier, Style};
+
+    /// The viewport paint before surfaces were recorded into pictures, kept verbatim as the
+    /// reference the picture must reproduce.
+    fn legacy_paint_placement(
+        surface: &RetainedSurface,
+        cx: &mut PaintCx<'_, '_>,
+        width: u16,
+        height: u16,
+        mut placement: SurfacePlacement,
+    ) {
+        let area = surface.cells.area();
+        placement.width = placement.width.min(width).min(area.width);
+        placement.height = placement.height.min(height).min(area.height);
+        placement.source_x = placement
+            .source_x
+            .min(area.width.saturating_sub(placement.width));
+        placement.source_y = placement
+            .source_y
+            .min(area.height.saturating_sub(placement.height));
+        placement.destination_x = placement
+            .destination_x
+            .min(width.saturating_sub(placement.width));
+        placement.destination_y = placement
+            .destination_y
+            .min(height.saturating_sub(placement.height));
+        cx.with_child(0, 0, LocalRect::new(0, 0, width, height), |viewport| {
+            viewport.declare_metadata_availability(
+                LocalRect::new(0, 0, width, height),
+                false,
+                false,
+            );
+            viewport.fill(LocalRect::new(0, 0, width, height), " ", Style::new());
+            let dx = i32::from(placement.destination_x) - i32::from(placement.source_x);
+            let dy = i64::from(placement.destination_y) - i64::from(placement.source_y);
+            viewport.with_child(
+                dx,
+                dy,
+                LocalRect::new(0, 0, area.width, area.height),
+                |child| {
+                    for (index, cell) in surface.cells.cells().iter().enumerate() {
+                        if cell.is_wide_continuation() {
+                            continue;
+                        }
+                        let x = u16::try_from(index % usize::from(area.width)).unwrap_or(0);
+                        let y = u16::try_from(index / usize::from(area.width)).unwrap_or(0);
+                        child.set_cell(
+                            i32::from(x),
+                            i64::from(y),
+                            cell.symbol.as_str(),
+                            cell.style,
+                        );
+                    }
+                    for image in surface.images.placements() {
+                        let mut image = image.clone();
+                        image.key = ImageKey::new(format!(
+                            "{}:{}:{}:{}",
+                            surface.identity.owner.len(),
+                            surface.identity.owner,
+                            surface.identity.generation,
+                            image.key.as_str(),
+                        ));
+                        image.lifecycle = ImageLifecycle::Frame;
+                        child.push_image(ImageContribution::Present(image));
+                    }
+                },
+            );
+        });
+    }
+
+    fn surface(wide: bool) -> RetainedSurface {
+        let mut cells = Buffer::empty(Rect::new(0, 0, 9, 4));
+        for y in 0..4 {
+            for x in 0..9 {
+                let style = Style::new()
+                    .fg(Color::Indexed(u8::try_from(16 + x * 4 + y).unwrap_or(0)))
+                    .add_modifier(if x % 3 == 0 {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::EMPTY
+                    });
+                let symbol = char::from(b'a' + u8::try_from(x + y).unwrap_or(0)).to_string();
+                cells.set_cell(Point::new(x, y), symbol, style);
+            }
+        }
+        if wide {
+            cells.set_cell(Point::new(3, 1), "界", Style::new().bg(Color::Red));
+            cells.set_cell(Point::new(7, 2), "語", Style::new());
+        }
+        let mut images = ImageScene::default();
+        images.reconcile(&[ImageContribution::Present(ImagePlacement {
+            key: ImageKey::new("chart"),
+            payload: ImagePayload::Pixels {
+                bytes: vec![0; 4 * 2 * 4].into(),
+                width: 4,
+                height: 2,
+                format: ImagePixelFormat::Rgba8,
+            },
+            destination: Rect::new(1, 1, 4, 2),
+            fit: ImageFit::Stretch,
+            allocation: None,
+            clip: Rect::new(1, 1, 4, 2),
+            lifecycle: ImageLifecycle::Persistent,
+            z: 0,
+        })]);
+        RetainedSurface::new(
+            SurfaceIdentity {
+                owner: "sensor/front-room".into(),
+                generation: 2,
+                revision: 5,
+            },
+            Arc::new(cells),
+            Arc::new(images),
+            SurfaceLimits {
+                max_cells: 100,
+                max_bytes: 8192,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn viewport_paints_from_the_picture_exactly_as_before() {
+        let placements = |width: u16, height: u16| {
+            [
+                SurfacePlacement::centered(9, 4, width, height),
+                SurfacePlacement {
+                    source_x: 2,
+                    source_y: 1,
+                    destination_x: 0,
+                    destination_y: 0,
+                    width: 5,
+                    height: 2,
+                },
+            ]
+        };
+        for wide in [false, true] {
+            let surface = surface(wide);
+            for (width, height) in [(12, 6), (6, 3), (9, 4)] {
+                for placement in placements(width, height) {
+                    for inherited in [Style::new(), Style::new().bg(Color::Blue)] {
+                        for (offset, clip) in [
+                            ((1, 1), Rect::new(0, 0, 16, 10)),
+                            ((-2, -1), Rect::new(0, 0, 16, 10)),
+                            ((2, 2), Rect::new(3, 0, 4, 10)),
+                        ] {
+                            for over in [false, true] {
+                                let snapshot = |legacy: bool| {
+                                    let mut buffer = Buffer::empty(Rect::new(0, 0, 16, 10));
+                                    buffer.fill(
+                                        Rect::new(0, 0, 16, 10),
+                                        "·",
+                                        Style::new().fg(Color::Green),
+                                    );
+                                    let mut frame = Frame::new(&mut buffer);
+                                    if over {
+                                        track_paint_over(&mut frame);
+                                    } else {
+                                        track_writes(&mut frame);
+                                    }
+                                    let mut cx = PaintCx::new(&mut frame);
+                                    cx.with_style(inherited, |cx| {
+                                        cx.with_child(
+                                            offset.0,
+                                            offset.1,
+                                            LocalRect::terminal(clip),
+                                            |cx| {
+                                                if legacy {
+                                                    legacy_paint_placement(
+                                                        &surface, cx, width, height, placement,
+                                                    );
+                                                } else {
+                                                    surface.paint_placement(
+                                                        cx, width, height, placement,
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    });
+                                    frame_snapshot(&frame)
+                                };
+                                assert_eq!(
+                                    snapshot(false),
+                                    snapshot(true),
+                                    "wide={wide} {width}x{height} {placement:?} \
+                                     {inherited:?} {offset:?} {clip:?} over={over}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_surfaces_replay_as_a_copy_of_their_cells() {
+        assert_eq!(surface(false).picture().cell_replay_blocker(), None);
+        assert_eq!(
+            surface(true).picture().cell_replay_blocker(),
+            Some(crate::picture::CellReplayBlocker::WideGrapheme)
+        );
+    }
 }

@@ -7,8 +7,8 @@ use crate::component::Component;
 use crate::geometry::{Point, Rect, Size};
 use crate::link::LinkKey;
 use crate::picture::{
-    Coverage, Effect, Op, OpContext, Picture, PictureError, PictureRecording, PictureReplay,
-    PictureReplayError, ReplayPath,
+    CoverRun, Coverage, Effect, Op, OpContext, Picture, PictureError, PictureRecording,
+    PictureReplay, PictureReplayError, ReplayPath,
 };
 use crate::projection::{Projection, ProjectionClass};
 use crate::style::Style;
@@ -176,7 +176,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             // Cells drawn over take the style under them: a wide grapheme there would be
             // repaired in an order only the operations know.
             let buffer = self.frame.buffer();
-            for (y, run) in self.visible_runs(picture) {
+            for (y, run) in visible_runs(picture, self.clip, self.origin_x, self.origin_y) {
                 if matches!(run.coverage, Coverage::Overlay | Coverage::Restyle)
                     && (run.start..run.end).any(|x| {
                         buffer
@@ -211,42 +211,6 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         true
     }
 
-    /// The coverage runs of `picture` inside this context's clip, in this frame's columns.
-    fn visible_runs<'picture>(
-        &self,
-        picture: &'picture Picture,
-    ) -> impl Iterator<Item = (u16, crate::picture::CoverRun)> + 'picture {
-        let inner = picture.inner();
-        let clip = self.clip;
-        let (origin_x, origin_y) = (i64::from(self.origin_x), self.origin_y);
-        (clip.y..clip.bottom()).flat_map(move |y| {
-            // The clip lies inside the picture's bounds, so each of its rows is a picture row.
-            let row =
-                usize::try_from(i64::from(y) - origin_y - i64::from(inner.bounds.y)).unwrap_or(0);
-            let runs = inner
-                .cover_rows
-                .get(row)
-                .zip(inner.cover_rows.get(row + 1))
-                .map_or(&[][..], |(start, end)| {
-                    &inner.cover_runs[*start as usize..*end as usize]
-                });
-            runs.iter().filter_map(move |run| {
-                let start = (origin_x + i64::from(run.start)).max(i64::from(clip.x));
-                let end = (origin_x + i64::from(run.end)).min(i64::from(clip.right()));
-                (start < end).then(|| {
-                    (
-                        y,
-                        crate::picture::CoverRun {
-                            start: u16::try_from(start).unwrap_or(0),
-                            end: u16::try_from(end).unwrap_or(0),
-                            coverage: run.coverage,
-                        },
-                    )
-                })
-            })
-        })
-    }
-
     /// Copy `picture`'s cells in (see [`Self::cells_replayable`]), report its writes, and replay
     /// its metadata operations.
     fn replay_cells(&mut self, picture: &Picture) {
@@ -259,9 +223,8 @@ impl<'buffer> PaintCx<'_, 'buffer> {
                 u16::try_from(i64::from(y) - origin_y).unwrap_or(0),
             )
         };
-        let runs: Vec<_> = self.visible_runs(picture).collect();
         let buffer = self.frame.buffer_for_write();
-        for (y, run) in runs {
+        for (y, run) in visible_runs(picture, clip, self.origin_x, self.origin_y) {
             let from = local(run.start, y);
             match run.coverage {
                 Coverage::Opaque => {
@@ -462,6 +425,42 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             }
         }
     }
+}
+
+/// The coverage runs of `picture`, drawn with its local origin at `(origin_x, origin_y)`, inside
+/// `clip` (which lies inside its bounds there), in frame columns.
+fn visible_runs(
+    picture: &Picture,
+    clip: Rect,
+    origin_x: i32,
+    origin_y: i64,
+) -> impl Iterator<Item = (u16, CoverRun)> + '_ {
+    let inner = picture.inner();
+    let origin_x = i64::from(origin_x);
+    (clip.y..clip.bottom()).flat_map(move |y| {
+        let row = usize::try_from(i64::from(y) - origin_y - i64::from(inner.bounds.y)).unwrap_or(0);
+        let runs = inner
+            .cover_rows
+            .get(row)
+            .zip(inner.cover_rows.get(row + 1))
+            .map_or(&[][..], |(start, end)| {
+                &inner.cover_runs[*start as usize..*end as usize]
+            });
+        runs.iter().filter_map(move |run| {
+            let start = (origin_x + i64::from(run.start)).max(i64::from(clip.x));
+            let end = (origin_x + i64::from(run.end)).min(i64::from(clip.right()));
+            (start < end).then(|| {
+                (
+                    y,
+                    CoverRun {
+                        start: u16::try_from(start).unwrap_or(0),
+                        end: u16::try_from(end).unwrap_or(0),
+                        coverage: run.coverage,
+                    },
+                )
+            })
+        })
+    })
 }
 
 /// `style` naming the link the frame gave for the key it names.

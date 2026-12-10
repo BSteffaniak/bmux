@@ -451,9 +451,9 @@ impl Buffer {
         }
         self.compact_if_bloated();
         let last = Point::new(to.x + len - 1, to.y);
-        for edge in [to, last] {
-            if self.raw(edge).is_some_and(|cell| !cell.is_narrow()) {
-                self.clear_span_at(edge);
+        for end in [to, last] {
+            if self.raw(end).is_some_and(|cell| !cell.is_narrow()) {
+                self.clear_span_at(end);
             }
         }
         self.copy_run(source, start, source_start, usize::from(len));
