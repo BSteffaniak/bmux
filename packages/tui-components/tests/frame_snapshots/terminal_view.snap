@@ -1,0 +1,21 @@
+area 0,0 12x3
+[text]
+  0|hello       |
+  1|red bold    |
+  2|界          |
+[cells]
+  2 0:w2"界" 1:cont
+[styles]
+ s0 plain
+ s1 fg=red
+ s2 mod=bold+underline
+ s3 mod=reversed
+[style-runs]
+  0 s0*12
+  1 s1*3 s0*1 s2*4 s0*4
+  2 s0*2 s3*1 s0*9
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none

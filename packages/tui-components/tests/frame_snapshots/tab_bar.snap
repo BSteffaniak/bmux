@@ -1,0 +1,23 @@
+area 0,0 24x1
+[text]
+  0| One   Two   界面       |
+[cells]
+  0 13:w2"界" 14:cont 15:w2"面" 16:cont
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*24
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "tabs" 0,0 24x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+ "tabs.one" 0,0 5x1 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "tabs.two" 6,0 5x1 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "tabs.three" 12,0 6x1 layer=0 role=action pointer=auto flags=vph-e tab=0
+[semantics]
+ "tabs" 0,0 24x1 role="tabs"
+[damage]
+ 0,0 24x1

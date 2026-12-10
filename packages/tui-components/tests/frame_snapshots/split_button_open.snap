@@ -1,0 +1,30 @@
+area 0,0 24x6
+[text]
+  0|   Copy │ ▾             |
+  1|╭──────────────╮        |
+  2|│  Copy plain  │        |
+  3|│  Copy rich   │        |
+  4|╰──────────────╯        |
+  5|                        |
+[styles]
+ s0 plain
+ s1 mod=bold
+[style-runs]
+  0 s0*9 s1*3 s0*12
+  1 s0*24
+  2 s0*24
+  3 s0*24
+  4 s0*24
+  5 s0*24
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "copy.primary" 2,0 6x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "copy.toggle" 9,0 3x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "copy.menu" 0,1 16x4 layer=0 role=background pointer=auto flags=vp--e tab=0
+ "copy.menu.items" 1,2 14x2 layer=0 role=list-item pointer=auto flags=vp--e tab=0
+[occlusions]
+ before-image=0 0,1 16x4

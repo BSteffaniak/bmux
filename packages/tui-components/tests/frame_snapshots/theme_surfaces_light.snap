@@ -1,0 +1,48 @@
+area 0,0 40x12
+[text]
+  0|                                        |
+  1| [ Action ]                             |
+  2|                                        |
+  3|                        ╭Modal───────╮  |
+  4|                        │            │  |
+  5|   ┌Picker────────┐     │            │  |
+  6|   │              │     │            │  |
+  7|   └──────────────┘     ╰────────────╯  |
+  8|                                        |
+  9|                                        |
+ 10|                                        |
+ 11|                                        |
+[styles]
+ s0 bg=white
+ s1 fg=blue bg=white mod=bold+underline
+ s2 fg=blue bg=#e4e4e7 mod=bold+underline
+ s3 fg=blue bg=#e4e4e7 mod=bold
+ s4 bg=bright-black
+ s5 bg=#e4e4e7
+ s6 fg=blue bg=#f4f4f5 mod=bold+underline
+ s7 fg=black bg=#e4e4e7
+ s8 bg=#f4f4f5
+[style-runs]
+  0 s0*40
+  1 s0*1 s1*10 s0*29
+  2 s0*40
+  3 s0*24 s2*1 s3*5 s2*8 s4*1 s0*1
+  4 s0*24 s2*1 s5*12 s2*1 s4*1 s0*1
+  5 s0*3 s6*16 s0*5 s2*1 s5*2 s7*8 s5*2 s2*1 s4*1 s0*1
+  6 s0*3 s6*1 s8*14 s6*1 s0*5 s2*1 s5*12 s2*1 s4*1 s0*1
+  7 s0*3 s6*16 s0*5 s2*14 s4*1 s0*1
+  8 s0*24 s4*15 s0*1
+  9 s0*40
+ 10 s0*40
+ 11 s0*40
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "theme.action" 1,1 12x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+[semantics]
+ "theme.action" 1,1 12x1 role="button"
+[damage]
+ 1,1 12x1

@@ -1,0 +1,20 @@
+area 0,0 16x5
+[text]
+  0|┌Files─────────┐|
+  1|│one           │|
+  2|│two           │|
+  3|│              │|
+  4|└──────────────┘|
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*16
+  1 s0*16
+  2 s0*16
+  3 s0*16
+  4 s0*16
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none

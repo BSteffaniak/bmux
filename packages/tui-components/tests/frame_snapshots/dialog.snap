@@ -1,0 +1,44 @@
+area 0,0 40x12
+[text]
+  0|                                        |
+  1|                                        |
+  2|  ╭──────────────────────────────────╮  |
+  3|  │                                  │  |
+  4|  │ Discard changes?                 │  |
+  5|  │                                  │  |
+  6|  │                                  │  |
+  7|  │ [ Keep ] [ Discard ]             │  |
+  8|  │                                  │  |
+  9|  ╰──────────────────────────────────╯  |
+ 10|                                        |
+ 11|                                        |
+[styles]
+ s0 plain
+ s1 fg=cyan bg=black
+ s2 bg=black
+ s3 fg=bright-white bg=black
+[style-runs]
+  0 s0*40
+  1 s0*40
+  2 s0*2 s1*36 s0*2
+  3 s0*2 s1*1 s2*34 s1*1 s0*2
+  4 s0*2 s1*1 s2*1 s3*32 s2*1 s1*1 s0*2
+  5 s0*2 s1*1 s2*34 s1*1 s0*2
+  6 s0*2 s1*1 s2*34 s1*1 s0*2
+  7 s0*2 s1*1 s2*1 s3*8 s2*1 s3*11 s2*13 s1*1 s0*2
+  8 s0*2 s1*1 s2*34 s1*1 s0*2
+  9 s0*2 s1*36 s0*2
+ 10 s0*40
+ 11 s0*40
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "dialog.actions.keep" 4,7 8x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+ "dialog.actions.discard" 13,7 11x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+[semantics]
+ "dialog.actions" 4,7 32x1 role="actions"
+[damage]
+ 4,7 32x1

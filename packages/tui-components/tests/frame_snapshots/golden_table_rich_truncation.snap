@@ -1,0 +1,24 @@
+area 0,0 5x2
+[text]
+  0|Name |
+  1|abcd…|
+[styles]
+ s0 plain
+ s1 fg=red
+ s2 fg=blue
+[style-runs]
+  0 s0*5
+  1 s1*3 s2*2
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "golden.table" 0,0 5x2 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "golden.table.row.0" 0,1 5x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+[semantics]
+ "golden.table.row.0" 0,1 5x1 role="row"
+ "golden.table" 0,0 5x2 role="table"
+[damage]
+ 0,0 5x2

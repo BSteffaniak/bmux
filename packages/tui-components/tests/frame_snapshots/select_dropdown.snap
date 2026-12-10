@@ -1,0 +1,18 @@
+area 0,0 14x1
+[text]
+  0|Published ▾   |
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*14
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "status" 0,0 14x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+[semantics]
+ "status" 0,0 14x1 role="select"
+[damage]
+ 0,0 14x1

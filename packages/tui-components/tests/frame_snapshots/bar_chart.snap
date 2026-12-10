@@ -1,0 +1,20 @@
+area 0,0 16x3
+[text]
+  0|alpha  ████░░░░░|
+  1|beta   █████████|
+  2|gamma  █░░░░░░░░|
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*16
+  1 s0*16
+  2 s0*16
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[semantics]
+ "usage" 0,0 16x3 role="chart"
+[damage]
+ 0,0 16x3

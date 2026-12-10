@@ -1,0 +1,20 @@
+area 0,0 12x2
+[text]
+  0|████50%░░░░░|
+  1|███░░░░░░░░░|
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*12
+  1 s0*12
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[semantics]
+ "half" 0,0 12x1 role="progress"
+ "pulse" 0,1 12x1 role="progress"
+[damage]
+ 0,0 12x1
+ 0,1 12x1

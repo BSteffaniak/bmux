@@ -1,0 +1,40 @@
+area 0,0 12x6
+[text]
+  0|[ ver…      |
+  1|Home / …    |
+  2|Ctrl+O …    |
+  3|ready · …   |
+  4| One   V…   |
+  5|            |
+[styles]
+ s0 plain
+ s1 fg=green
+[style-runs]
+  0 s0*12
+  1 s0*12
+  2 s0*12
+  3 s0*12
+  4 s0*7 s1*2 s0*3
+  5 s0*12
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "golden.breadcrumbs" 0,1 8x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "golden.tabs" 0,4 9x1 layer=0 role=action pointer=auto flags=v--fe tab=0
+ "golden.tabs.one" 0,4 5x1 layer=0 role=action pointer=auto flags=v---e tab=0
+ "golden.tabs.two" 6,4 3x1 layer=0 role=action pointer=auto flags=v---e tab=0
+[semantics]
+ "golden.badge" 0,0 6x1 role="status"
+ "golden.breadcrumbs" 0,1 8x1 role="breadcrumbs"
+ "golden.hints" 0,2 8x1 role="hint"
+ "golden.status" 0,3 9x1 role="status"
+ "golden.tabs" 0,4 9x1 role="tabs"
+[damage]
+ 0,0 6x1
+ 0,1 8x1
+ 0,2 8x1
+ 0,3 9x1
+ 0,4 9x1

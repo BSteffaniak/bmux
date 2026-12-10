@@ -1,0 +1,27 @@
+area 0,0 30x5
+[text]
+  0|Key                           |
+  1|  example/model               |
+  2|                              |
+  3|Notes                         |
+  4|  line one                    |
+[styles]
+ s0 fg=bright-black mod=bold
+ s1 plain
+ s2 fg=bright-black
+ s3 fg=bright-white
+[style-runs]
+  0 s0*3 s1*27
+  1 s2*2 s3*13 s1*15
+  2 s1*30
+  3 s0*5 s1*25
+  4 s2*2 s3*8 s1*20
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[semantics]
+ "details" 0,0 30x5 role="details"
+[damage]
+ 0,0 30x5

@@ -1,0 +1,30 @@
+area 0,0 14x3
+[text]
+  0|> Open        |
+  1|  Recent      |
+  2|  Close       |
+[styles]
+ s0 mod=bold
+ s1 plain
+ s2 mod=dim
+[style-runs]
+  0 s0*6 s1*8
+  1 s2*8 s1*6
+  2 s1*14
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "file-menu" 0,0 14x3 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "file-menu.open" 0,0 14x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "file-menu.recent" 0,1 14x1 layer=0 role=list-item pointer=auto flags=vph-- tab=0
+ "file-menu.close" 0,2 14x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+[semantics]
+ "file-menu.open" 0,0 14x1 role="menu-item"
+ "file-menu.recent" 0,1 14x1 role="menu-item"
+ "file-menu.close" 0,2 14x1 role="menu-item"
+ "file-menu" 0,0 14x3 role="menu"
+[damage]
+ 0,0 14x3

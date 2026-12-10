@@ -1,0 +1,43 @@
+area 0,0 40x12
+[text]
+  0|                                        |
+  1| [ Action ]                             |
+  2|                                        |
+  3|                        ╭Modal───────╮  |
+  4|                        │            │  |
+  5|   ┌Picker────────┐     │            │  |
+  6|   │              │     │            │  |
+  7|   └──────────────┘     ╰────────────╯  |
+  8|                                        |
+  9|                                        |
+ 10|                                        |
+ 11|                                        |
+[styles]
+ s0 bg=default
+ s1 bg=default mod=underline+reversed
+ s2 fg=cyan bg=default mod=bold
+ s3 fg=default bg=default
+[style-runs]
+  0 s0*40
+  1 s0*1 s1*10 s0*29
+  2 s0*40
+  3 s0*24 s1*1 s2*5 s1*8 s0*2
+  4 s0*24 s1*1 s0*12 s1*1 s0*2
+  5 s0*3 s1*16 s0*5 s1*1 s0*2 s3*8 s0*2 s1*1 s0*2
+  6 s0*3 s1*1 s0*14 s1*1 s0*5 s1*1 s0*12 s1*1 s0*2
+  7 s0*3 s1*16 s0*5 s1*14 s0*2
+  8 s0*40
+  9 s0*40
+ 10 s0*40
+ 11 s0*40
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "theme.action" 1,1 12x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+[semantics]
+ "theme.action" 1,1 12x1 role="button"
+[damage]
+ 1,1 12x1

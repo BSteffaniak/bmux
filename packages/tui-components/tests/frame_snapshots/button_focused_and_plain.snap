@@ -1,0 +1,24 @@
+area 0,0 12x2
+[text]
+  0|[ Save ]    |
+  1|[ Cancel ]  |
+[styles]
+ s0 mod=underline+reversed
+ s1 plain
+[style-runs]
+  0 s0*8 s1*4
+  1 s1*12
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "save" 0,0 12x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+ "cancel" 0,1 12x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+[semantics]
+ "save" 0,0 12x1 role="button"
+ "cancel" 0,1 12x1 role="button"
+[damage]
+ 0,0 12x1
+ 0,1 12x1

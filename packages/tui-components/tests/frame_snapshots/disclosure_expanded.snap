@@ -1,0 +1,21 @@
+area 0,0 24x3
+[text]
+  0|▾ read 界面.rs          |
+  1|  fn main() {}          |
+  2|                        |
+[cells]
+  0 7:w2"界" 8:cont 9:w2"面" 10:cont
+[styles]
+ s0 fg=bright-black
+ s1 plain
+[style-runs]
+  0 s0*1 s1*23
+  1 s1*24
+  2 s1*24
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "tool.1" 0,0 24x1 layer=0 role=action pointer=auto flags=vp--e tab=0

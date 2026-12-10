@@ -1,0 +1,22 @@
+area 0,0 20x4
+[text]
+  0|Name *              |
+  1|input               |
+  2|Your full name      |
+  3|                    |
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*20
+  1 s0*20
+  2 s0*20
+  3 s0*20
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[semantics]
+ "name" 0,0 20x4 role="form-field"
+[damage]
+ 0,0 20x4

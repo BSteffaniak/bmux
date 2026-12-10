@@ -1,0 +1,23 @@
+area 0,0 12x2
+[text]
+  0|[x] Enable  |
+  1|[ ] Disable |
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*12
+  1 s0*12
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "on" 0,0 12x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+ "off" 0,1 12x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+[semantics]
+ "on" 0,0 12x1 role="checkbox"
+ "off" 0,1 12x1 role="checkbox"
+[damage]
+ 0,0 12x1
+ 0,1 12x1

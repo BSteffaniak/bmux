@@ -1,0 +1,18 @@
+area 0,0 24x2
+[text]
+  0|○ One ── ○ Two ── ○ Thr…|
+  1|                        |
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*24
+  1 s0*24
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[semantics]
+ "steps" 0,0 24x1 role="progress"
+[damage]
+ 0,0 24x1

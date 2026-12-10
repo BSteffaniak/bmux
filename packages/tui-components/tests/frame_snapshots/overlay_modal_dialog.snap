@@ -1,0 +1,47 @@
+area 0,0 40x12
+[text]
+  0|                                        |
+  1|                                        |
+  2|                                        |
+  3|          ╭──────────────────╮          |
+  4|          │                  │          |
+  5|          │ Quit?            │          |
+  6|          │ [ No ] [ Yes ]   │          |
+  7|          │                  │          |
+  8|          ╰──────────────────╯          |
+  9|                                        |
+ 10|                                        |
+ 11|                                        |
+[styles]
+ s0 plain
+ s1 fg=cyan bg=black
+ s2 bg=black
+ s3 fg=bright-white bg=black
+[style-runs]
+  0 s0*40
+  1 s0*40
+  2 s0*40
+  3 s0*10 s1*20 s0*10
+  4 s0*10 s1*1 s2*18 s1*1 s0*10
+  5 s0*10 s1*1 s2*1 s3*16 s2*1 s1*1 s0*10
+  6 s0*10 s1*1 s2*1 s3*6 s2*1 s3*7 s2*3 s1*1 s0*10
+  7 s0*10 s1*1 s2*18 s1*1 s0*10
+  8 s0*10 s1*20 s0*10
+  9 s0*40
+ 10 s0*40
+ 11 s0*40
+[frame]
+ cursor=0,0 hidden
+ focus-scope="confirm"
+ images-declared=false
+ clock=none
+[hits]
+ "confirm.actions.no" 12,6 6x1 layer=0 role=action pointer=auto flags=vphfe tab=0 scope="confirm"
+ "confirm.actions.yes" 19,6 7x1 layer=0 role=action pointer=auto flags=vphfe tab=0 scope="confirm"
+[semantics]
+ "confirm.actions" 12,6 16x1 role="actions"
+[occlusions]
+ before-image=0 0,0 40x12
+[damage]
+ 0,0 40x1
+ 12,6 16x1

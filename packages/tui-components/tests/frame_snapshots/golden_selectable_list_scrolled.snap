@@ -1,0 +1,26 @@
+area 0,0 6x2
+[text]
+  0|  Two│|
+  1|  Thr█|
+[styles]
+ s0 plain
+ s1 fg=bright-black
+ s2 fg=bright-cyan
+[style-runs]
+  0 s0*5 s1*1
+  1 s0*5 s2*1
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "golden.list" 0,0 6x2 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "golden.list.two" 0,0 5x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "golden.list.three" 0,1 5x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+[semantics]
+ "golden.list.two" 0,0 5x1 role="list-item"
+ "golden.list.three" 0,1 5x1 role="list-item"
+ "golden.list" 0,0 6x2 role="list"
+[damage]
+ 0,0 6x2

@@ -1,0 +1,12 @@
+area 0,0 4x1
+[text]
+  0|⠋⠙⠹⠸|
+[styles]
+ s0 fg=cyan
+[style-runs]
+  0 s0*4
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none

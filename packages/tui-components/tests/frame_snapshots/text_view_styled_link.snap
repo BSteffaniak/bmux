@@ -1,0 +1,24 @@
+area 0,0 20x3
+[text]
+  0|see docs            |
+  1|bold 界             |
+  2|                    |
+[cells]
+  1 5:w2"界" 6:cont
+[styles]
+ s0 plain
+ s1 fg=blue mod=underline link=30d125ba
+ s2 mod=bold
+[style-runs]
+  0 s0*4 s1*4 s0*12
+  1 s2*7 s0*13
+  2 s0*20
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[links]
+ 30d125ba "https://example.com/docs"
+[damage]
+ 0,0 20x3

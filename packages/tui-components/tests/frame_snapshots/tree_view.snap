@@ -1,0 +1,28 @@
+area 0,0 20x4
+[text]
+  0|▸ Root              |
+  1|  Sibling           |
+  2|                    |
+  3|                    |
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*20
+  1 s0*20
+  2 s0*20
+  3 s0*20
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "tree" 0,0 20x4 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "tree.root" 0,0 20x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tree.sibling" 0,1 20x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+[semantics]
+ "tree.root" 0,0 20x1 role="tree-item"
+ "tree.sibling" 0,1 20x1 role="tree-item"
+ "tree" 0,0 20x4 role="tree"
+[damage]
+ 0,0 20x4

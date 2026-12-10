@@ -1,0 +1,16 @@
+area 0,0 8x1
+[text]
+  0|▁▁▂▄█▄▂▁|
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*8
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[semantics]
+ "load" 0,0 8x1 role="chart"
+[damage]
+ 0,0 8x1

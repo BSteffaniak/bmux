@@ -1,0 +1,82 @@
+area 0,0 40x10
+[text]
+  0|  Edit · Editing file                   |
+  1|  src/main.rs  +1 -1                    |
+  2|  replaced 1 line with 1 line           |
+  3|  src/main.rs                           |
+  4|  live preview · /diff for full view    |
+  5|  ┌───────────────────────┐             |
+  6|  │       1 │ fn main() { │             |
+  7|  │   -   2 │     old();  │             |
+  8|  │   +   2 │     new();  │             |
+  9|  │       3 │ }           │             |
+[styles]
+ s0 fg=bright-black
+ s1 fg=cyan
+ s2 plain
+ s3 fg=bright-white mod=bold
+ s4 fg=bright-black mod=bold
+ s5 fg=bright-black bg=#200a0a
+ s6 fg=bright-red bg=#200a0a mod=bold
+ s7 fg=bright-red bg=#200a0a
+ s8 fg=bright-red bg=#320e0e
+ s9 bg=#200a0a
+ s10 fg=bright-black bg=#001810
+ s11 fg=bright-green bg=#001810 mod=bold
+ s12 fg=bright-green bg=#001810
+ s13 fg=bright-green bg=#002a1a
+ s14 bg=#001810
+[style-runs]
+  0 s0*2 s1*19 s2*19
+  1 s0*2 s3*18 s2*20
+  2 s0*29 s2*11
+  3 s0*13 s2*27
+  4 s0*36 s2*4
+  5 s0*27 s2*13
+  6 s0*6 s4*1 s0*7 s2*11 s0*2 s2*13
+  7 s0*4 s5*2 s6*1 s5*7 s7*4 s8*3 s7*3 s9*1 s0*2 s2*13
+  8 s0*4 s10*2 s11*1 s10*7 s12*4 s13*3 s12*3 s14*1 s0*2 s2*13
+  9 s0*6 s4*1 s0*7 s2*11 s0*2 s2*13
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "diff.selection.pointer" 0,0 40x10 layer=0 role=background pointer=Text flags=vp--e tab=0
+[selection-scopes]
+ "diff" area=0,0 40x10 init=0,0 40x10 capture=capture order=0 rev=0 autoscroll=edge1
+[selection-content]
+ materialized-fragments=32
+ frag "diff.diff.new.line.1:2000:0:1" scope="diff" content="diff.diff.new.line.1" 14,6 1x1 order=2000 src=0..1 rev=0
+ frag "diff.diff.new.line.1:2000:1:2" scope="diff" content="diff.diff.new.line.1" 15,6 1x1 order=2000 src=1..2 rev=0
+ frag "diff.diff.new.line.1:2000:2:3" scope="diff" content="diff.diff.new.line.1" 16,6 1x1 order=2000 src=2..3 rev=0
+ frag "diff.diff.new.line.1:2000:3:4" scope="diff" content="diff.diff.new.line.1" 17,6 1x1 order=2000 src=3..4 rev=0
+ frag "diff.diff.new.line.1:2000:4:5" scope="diff" content="diff.diff.new.line.1" 18,6 1x1 order=2000 src=4..5 rev=0
+ frag "diff.diff.new.line.1:2000:5:6" scope="diff" content="diff.diff.new.line.1" 19,6 1x1 order=2000 src=5..6 rev=0
+ frag "diff.diff.new.line.1:2000:6:7" scope="diff" content="diff.diff.new.line.1" 20,6 1x1 order=2000 src=6..7 rev=0
+ frag "diff.diff.new.line.1:2000:7:8" scope="diff" content="diff.diff.new.line.1" 21,6 1x1 order=2000 src=7..8 rev=0
+ frag "diff.diff.new.line.1:2000:8:9" scope="diff" content="diff.diff.new.line.1" 22,6 1x1 order=2000 src=8..9 rev=0
+ frag "diff.diff.new.line.1:2000:9:10" scope="diff" content="diff.diff.new.line.1" 23,6 1x1 order=2000 src=9..10 rev=0
+ frag "diff.diff.new.line.1:2000:10:11" scope="diff" content="diff.diff.new.line.1" 24,6 1x1 order=2000 src=10..11 rev=0
+ frag "diff.diff.old.line.2:4000:12:13" scope="diff" content="diff.diff.old.line.2" 14,7 1x1 order=4000 src=12..13 rev=0
+ frag "diff.diff.old.line.2:4000:13:14" scope="diff" content="diff.diff.old.line.2" 15,7 1x1 order=4000 src=13..14 rev=0
+ frag "diff.diff.old.line.2:4000:14:15" scope="diff" content="diff.diff.old.line.2" 16,7 1x1 order=4000 src=14..15 rev=0
+ frag "diff.diff.old.line.2:4000:15:16" scope="diff" content="diff.diff.old.line.2" 17,7 1x1 order=4000 src=15..16 rev=0
+ frag "diff.diff.old.line.2:4000:16:17" scope="diff" content="diff.diff.old.line.2" 18,7 1x1 order=4000 src=16..17 rev=0
+ frag "diff.diff.old.line.2:4000:17:18" scope="diff" content="diff.diff.old.line.2" 19,7 1x1 order=4000 src=17..18 rev=0
+ frag "diff.diff.old.line.2:4000:18:19" scope="diff" content="diff.diff.old.line.2" 20,7 1x1 order=4000 src=18..19 rev=0
+ frag "diff.diff.old.line.2:4000:19:20" scope="diff" content="diff.diff.old.line.2" 21,7 1x1 order=4000 src=19..20 rev=0
+ frag "diff.diff.old.line.2:4000:20:21" scope="diff" content="diff.diff.old.line.2" 22,7 1x1 order=4000 src=20..21 rev=0
+ frag "diff.diff.old.line.2:4000:21:22" scope="diff" content="diff.diff.old.line.2" 23,7 1x1 order=4000 src=21..22 rev=0
+ frag "diff.diff.new.line.2:5000:12:13" scope="diff" content="diff.diff.new.line.2" 14,8 1x1 order=5000 src=12..13 rev=0
+ frag "diff.diff.new.line.2:5000:13:14" scope="diff" content="diff.diff.new.line.2" 15,8 1x1 order=5000 src=13..14 rev=0
+ frag "diff.diff.new.line.2:5000:14:15" scope="diff" content="diff.diff.new.line.2" 16,8 1x1 order=5000 src=14..15 rev=0
+ frag "diff.diff.new.line.2:5000:15:16" scope="diff" content="diff.diff.new.line.2" 17,8 1x1 order=5000 src=15..16 rev=0
+ frag "diff.diff.new.line.2:5000:16:17" scope="diff" content="diff.diff.new.line.2" 18,8 1x1 order=5000 src=16..17 rev=0
+ frag "diff.diff.new.line.2:5000:17:18" scope="diff" content="diff.diff.new.line.2" 19,8 1x1 order=5000 src=17..18 rev=0
+ frag "diff.diff.new.line.2:5000:18:19" scope="diff" content="diff.diff.new.line.2" 20,8 1x1 order=5000 src=18..19 rev=0
+ frag "diff.diff.new.line.2:5000:19:20" scope="diff" content="diff.diff.new.line.2" 21,8 1x1 order=5000 src=19..20 rev=0
+ frag "diff.diff.new.line.2:5000:20:21" scope="diff" content="diff.diff.new.line.2" 22,8 1x1 order=5000 src=20..21 rev=0
+ frag "diff.diff.new.line.2:5000:21:22" scope="diff" content="diff.diff.new.line.2" 23,8 1x1 order=5000 src=21..22 rev=0
+ frag "diff.diff.new.line.3:6000:23:24" scope="diff" content="diff.diff.new.line.3" 14,9 1x1 order=6000 src=23..24 rev=0

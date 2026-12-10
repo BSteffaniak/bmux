@@ -1,0 +1,14 @@
+area 0,0 8x2
+[text]
+  0|alpha b…|
+  1|•       |
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*8
+  1 s0*8
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none

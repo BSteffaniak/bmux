@@ -1,0 +1,28 @@
+area 0,0 30x6
+[text]
+  0|  Saved                      ×|
+  1|  Changes persisted           |
+  2|                              |
+  3|                              |
+  4|                              |
+  5|                              |
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*30
+  1 s0*30
+  2 s0*30
+  3 s0*30
+  4 s0*30
+  5 s0*30
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "toasts.one.close" 29,0 1x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+[semantics]
+ "toasts" 0,0 30x6 role="notifications"
+[damage]
+ 0,0 30x6

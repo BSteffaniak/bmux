@@ -1,0 +1,24 @@
+area 0,0 14x3
+[text]
+  0|( ) Alpha     |
+  1|(*) Beta      |
+  2|( ) Gamma     |
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*14
+  1 s0*14
+  2 s0*14
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "choice:a" 0,0 14x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+ "choice:b" 0,1 14x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+ "choice:c" 0,2 14x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+[semantics]
+ "choice" 0,0 14x3 role="radio-group"
+[damage]
+ 0,0 14x3

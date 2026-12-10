@@ -1,0 +1,16 @@
+area 0,0 20x1
+[text]
+  0|Saved 3 files       |
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*20
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[semantics]
+ "message" 0,0 20x1 role="status"
+[damage]
+ 0,0 20x1

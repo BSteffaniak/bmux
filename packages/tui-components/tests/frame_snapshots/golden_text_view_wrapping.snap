@@ -1,0 +1,18 @@
+area 0,0 4x2
+[text]
+  0|one |
+  1|two |
+[styles]
+ s0 fg=red
+ s1 fg=blue
+ s2 plain
+[style-runs]
+  0 s0*4
+  1 s1*3 s2*1
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[damage]
+ 0,0 4x2

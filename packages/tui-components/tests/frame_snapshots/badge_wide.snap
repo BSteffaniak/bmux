@@ -1,0 +1,18 @@
+area 0,0 10x1
+[text]
+  0|[ 界面 ]  |
+[cells]
+  0 2:w2"界" 3:cont 4:w2"面" 5:cont
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*10
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[semantics]
+ "badge" 0,0 10x1 role="status"
+[damage]
+ 0,0 10x1

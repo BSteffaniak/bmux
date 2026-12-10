@@ -1,5 +1,7 @@
 #![cfg(feature = "all")]
 
+mod frame_snapshot_support;
+
 use bmux_tui::buffer::Buffer;
 use bmux_tui::component::{Component, Constraints, LayoutCx};
 use bmux_tui::frame::Frame;
@@ -100,6 +102,7 @@ fn golden_styled_truncation_components() {
         tabs_component.paint(&tabs_layout, cx);
     });
 
+    frame_snapshot_support::check("golden_styled_truncation_components", &frame);
     assert_eq!(
         buffer_rows(frame.buffer()),
         vec![
@@ -140,6 +143,7 @@ fn golden_text_view_both_axis_scrollbars() {
         view.paint(&layout, cx);
     });
 
+    frame_snapshot_support::check("golden_text_view_both_axis_scrollbars", &text_frame);
     assert_eq!(
         buffer_rows(text_frame.buffer()),
         vec!["hij│", "nop█", "█── "]
@@ -164,6 +168,7 @@ fn golden_table_rich_truncation_and_text_view_wrapping() {
     PaintCx::new(&mut table_frame).with_child(0, 0, LocalRect::new(0, 0, 5, 2), |cx| {
         table.paint(&table_layout, cx);
     });
+    frame_snapshot_support::check("golden_table_rich_truncation", &table_frame);
     assert_eq!(buffer_rows(table_frame.buffer()), vec!["Name ", "abcd…"]);
 
     let text_lines = [Line::from_spans([
@@ -185,6 +190,7 @@ fn golden_table_rich_truncation_and_text_view_wrapping() {
     PaintCx::new(&mut text_frame).with_child(0, 0, LocalRect::new(0, 0, 4, 2), |cx| {
         view.paint(&layout, cx);
     });
+    frame_snapshot_support::check("golden_text_view_wrapping", &text_frame);
     assert_eq!(buffer_rows(text_frame.buffer()), vec!["one ", "two "]);
 }
 
@@ -209,6 +215,7 @@ fn golden_recent_list_menu_and_chart_polish() {
     PaintCx::new(&mut list_frame).with_child(0, 0, LocalRect::new(0, 0, 6, 2), |cx| {
         list.paint(&list_layout, cx);
     });
+    frame_snapshot_support::check("golden_selectable_list_scrolled", &list_frame);
     assert_eq!(buffer_rows(list_frame.buffer()), vec!["  Two│", "  Thr█"]);
 
     let menu_items = [MenuItem::rich(
@@ -230,6 +237,7 @@ fn golden_recent_list_menu_and_chart_polish() {
     PaintCx::new(&mut menu_frame).with_child(0, 0, LocalRect::new(0, 0, 10, 1), |cx| {
         menu.paint(&menu_layout, cx);
     });
+    frame_snapshot_support::check("golden_menu_submenu", &menu_frame);
     assert_eq!(buffer_rows(menu_frame.buffer()), vec!["> New >   "]);
 
     let points_a = [ChartPoint::new(0.0, 0.0)];
@@ -250,6 +258,7 @@ fn golden_recent_list_menu_and_chart_polish() {
     PaintCx::new(&mut chart_frame).with_child(0, 0, chart_clip, |cx| {
         chart.paint(&chart_layout, cx);
     });
+    frame_snapshot_support::check("golden_chart_legend", &chart_frame);
     assert_eq!(
         buffer_rows(chart_frame.buffer()),
         vec!["alpha b…", "•       "]

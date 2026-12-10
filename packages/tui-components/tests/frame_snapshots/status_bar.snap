@@ -1,0 +1,16 @@
+area 0,0 30x1
+[text]
+  0|ready · 2 errors          ln 4|
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*30
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[semantics]
+ "status" 0,0 30x1 role="status"
+[damage]
+ 0,0 30x1

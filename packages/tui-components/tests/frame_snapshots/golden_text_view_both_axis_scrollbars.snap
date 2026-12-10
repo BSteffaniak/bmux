@@ -1,0 +1,24 @@
+area 0,0 4x3
+[text]
+  0|hij│|
+  1|nop█|
+  2|█── |
+[styles]
+ s0 plain
+ s1 fg=bright-black
+ s2 fg=bright-cyan
+[style-runs]
+  0 s0*3 s1*1
+  1 s0*3 s2*1
+  2 s2*1 s1*2 s0*1
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "golden.text-view" 0,0 3x2 layer=0 role=scroll pointer=Text flags=v---e tab=0
+[semantics]
+ "golden.text-view" 0,0 3x2 role="scroll"
+[damage]
+ 0,0 4x3

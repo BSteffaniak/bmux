@@ -1,5 +1,7 @@
 #![cfg(all(feature = "button", feature = "modal-frame", feature = "picker-frame"))]
 
+mod frame_snapshot_support;
+
 use std::cell::Cell;
 
 use bmux_tui::buffer::Buffer;
@@ -15,7 +17,8 @@ use bmux_tui_components::modal_frame::{ModalFrame, ModalFrameComponent, ModalSiz
 use bmux_tui_components::picker_frame::{PickerFrame, PickerFrameComponent, PickerFramePolicy};
 use bmux_tui_components::theme::ComponentTheme;
 
-fn rendered(theme: ComponentTheme) -> Buffer {
+/// The theme's surfaces painted, checked against the frame snapshot `theme_surfaces_{name}`.
+fn rendered(name: &str, theme: ComponentTheme) -> Buffer {
     let area = Rect::new(0, 0, 40, 12);
     let mut buffer = Buffer::empty(area);
     let mut frame = Frame::new(&mut buffer);
@@ -65,6 +68,8 @@ fn rendered(theme: ComponentTheme) -> Buffer {
         LocalRect::new(0, 0, modal_area.width, modal_area.height),
         |cx| modal.paint(&layout, cx),
     );
+    frame_snapshot_support::check(&format!("theme_surfaces_{name}"), &frame);
+    drop(frame);
     buffer
 }
 
@@ -75,7 +80,7 @@ fn golden_dark_light_and_terminal_native_surface_hierarchy() {
         ("light", ComponentTheme::opaque_light()),
         ("terminal", ComponentTheme::terminal_default()),
     ] {
-        let buffer = rendered(theme);
+        let buffer = rendered(name, theme);
         assert_eq!(
             buffer.get(Point::new(0, 0)).expect("canvas").style.bg,
             theme.canvas.bg,

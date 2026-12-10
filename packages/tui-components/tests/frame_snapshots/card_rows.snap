@@ -1,0 +1,26 @@
+area 0,0 30x8
+[text]
+  0|── ▾ ───────────── ○ Viewed ──|
+  1|  first                       |
+  2|  second                      |
+  3|── Reply ────────────── L12 ──|
+  4|                              |
+  5|                              |
+  6|                              |
+  7|                              |
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*30
+  1 s0*30
+  2 s0*30
+  3 s0*30
+  4 s0*30
+  5 s0*30
+  6 s0*30
+  7 s0*30
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none

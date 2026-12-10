@@ -1,0 +1,19 @@
+area 0,0 20x1
+[text]
+  0|[ Cancel ] [ OK ]   |
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*20
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "actions.cancel" 0,0 10x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+ "actions.ok" 11,0 6x1 layer=0 role=action pointer=auto flags=vphfe tab=0
+[semantics]
+ "actions" 0,0 20x1 role="actions"
+[damage]
+ 0,0 20x1

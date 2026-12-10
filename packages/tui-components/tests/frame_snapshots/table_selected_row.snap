@@ -1,0 +1,32 @@
+area 0,0 16x4
+[text]
+  0|Name     Size   |
+  1|alpha    1 KB   |
+  2|beta     20 KB  |
+  3|界面     3 B    |
+[cells]
+  3 0:w2"界" 1:cont 2:w2"面" 3:cont
+[styles]
+ s0 plain
+[style-runs]
+  0 s0*16
+  1 s0*16
+  2 s0*16
+  3 s0*16
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "table" 0,0 16x4 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "table.row.0" 0,1 16x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "table.row.1" 0,2 16x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "table.row.2" 0,3 16x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+[semantics]
+ "table.row.0" 0,1 16x1 role="row"
+ "table.row.1" 0,2 16x1 role="row"
+ "table.row.2" 0,3 16x1 role="row"
+ "table" 0,0 16x4 role="table"
+[damage]
+ 0,0 16x4

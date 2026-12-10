@@ -1,0 +1,49 @@
+area 0,0 30x6
+[text]
+  0|  completed · duration 12ms   |
+  1|    $ ls                      |
+  2|    Cargo.toml  src           |
+  3|                              |
+  4|                              |
+  5|                              |
+[styles]
+ s0 fg=bright-black
+ s1 plain
+ s2 fg=green
+[style-runs]
+  0 s0*27 s1*3
+  1 s0*4 s1*26
+  2 s0*4 s2*10 s1*16
+  3 s1*30
+  4 s1*30
+  5 s1*30
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "terminal.selection.pointer" 0,1 30x5 layer=0 role=background pointer=Text flags=vp--e tab=0
+[selection-scopes]
+ "terminal" area=0,0 30x6 init=0,1 30x5 capture=capture order=0 rev=0 autoscroll=edge1
+[selection-content]
+ materialized-fragments=19
+ frag "terminal.grid:0:0:1" scope="terminal" content="terminal.grid" 4,1 1x1 order=0 src=0..1 rev=0
+ frag "terminal.grid:0:1:2" scope="terminal" content="terminal.grid" 5,1 1x1 order=0 src=1..2 rev=0
+ frag "terminal.grid:0:2:3" scope="terminal" content="terminal.grid" 6,1 1x1 order=0 src=2..3 rev=0
+ frag "terminal.grid:0:3:4" scope="terminal" content="terminal.grid" 7,1 1x1 order=0 src=3..4 rev=0
+ frag "terminal.grid:1:5:6" scope="terminal" content="terminal.grid" 4,2 1x1 order=1 src=5..6 rev=0
+ frag "terminal.grid:1:6:7" scope="terminal" content="terminal.grid" 5,2 1x1 order=1 src=6..7 rev=0
+ frag "terminal.grid:1:7:8" scope="terminal" content="terminal.grid" 6,2 1x1 order=1 src=7..8 rev=0
+ frag "terminal.grid:1:8:9" scope="terminal" content="terminal.grid" 7,2 1x1 order=1 src=8..9 rev=0
+ frag "terminal.grid:1:9:10" scope="terminal" content="terminal.grid" 8,2 1x1 order=1 src=9..10 rev=0
+ frag "terminal.grid:1:10:11" scope="terminal" content="terminal.grid" 9,2 1x1 order=1 src=10..11 rev=0
+ frag "terminal.grid:1:11:12" scope="terminal" content="terminal.grid" 10,2 1x1 order=1 src=11..12 rev=0
+ frag "terminal.grid:1:12:13" scope="terminal" content="terminal.grid" 11,2 1x1 order=1 src=12..13 rev=0
+ frag "terminal.grid:1:13:14" scope="terminal" content="terminal.grid" 12,2 1x1 order=1 src=13..14 rev=0
+ frag "terminal.grid:1:14:15" scope="terminal" content="terminal.grid" 13,2 1x1 order=1 src=14..15 rev=0
+ frag "terminal.grid:1:15:16" scope="terminal" content="terminal.grid" 14,2 1x1 order=1 src=15..16 rev=0
+ frag "terminal.grid:1:16:17" scope="terminal" content="terminal.grid" 15,2 1x1 order=1 src=16..17 rev=0
+ frag "terminal.grid:1:17:18" scope="terminal" content="terminal.grid" 16,2 1x1 order=1 src=17..18 rev=0
+ frag "terminal.grid:1:18:19" scope="terminal" content="terminal.grid" 17,2 1x1 order=1 src=18..19 rev=0
+ frag "terminal.grid:1:19:20" scope="terminal" content="terminal.grid" 18,2 1x1 order=1 src=19..20 rev=0
