@@ -680,7 +680,7 @@ documents the key, verification, eviction and counters in the performance contra
 and line caches in the TUI layers and any use of `PictureCache`, `lend_picture_cache` or
 `take_picture_cache` outside `bmux_tui`.
 
-### API changes
+### F4 API changes
 
 - Added: `bmux_tui::picture::cache` (`PictureCache`, `PictureCacheConfig`, `PictureCacheStats`),
   `PaintCx::paint_retained`, `Frame::{lend_picture_cache, take_picture_cache}`,
@@ -691,7 +691,7 @@ and line caches in the TUI layers and any use of `PictureCache`, `lend_picture_c
   layout_cx, clip, cursor, selection, focus_scope}` are no longer `const` (they note the read);
   `PaintCx::paint_component` and composition children paint through `paint_retained`.
 
-### Measurements
+### F4 measurements
 
 Apple M5 Pro shared with parallel builds; times are medians of nine batches and vary run to run
 by 10–20% on this machine, so compare within a run. Instruction and allocation counts (the
