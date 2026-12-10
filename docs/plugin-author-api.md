@@ -123,7 +123,6 @@ markers; nothing in it is product specific:
 | `subscribe::<C>()`                        | An events interface `P` follows; `Activation::events::<C>()` refuses undeclared subscriptions.                                                                                |
 | `on_event(handler)`                       | Host events delivered to the plugin.                                                                                                                                          |
 | `native_services(handler)`                | One async handler over the raw service context for every manifest service not `provide`d with generated bindings (opaque or hand-routed interfaces). It owns checked framing. |
-| `blocking_services(unary, streaming)`     | The same with synchronous bodies, run on the host's blocking pool inside the call's callback entry; checked frames are decoded with the generated contract and re-framed.     |
 | `typed_services(register)`                | Context-aware registration of typed handles that are not generated providers; may refuse.                                                                                     |
 | `registrations(register)`                 | Activation-time contributions (state, readiness, frontend extensions).                                                                                                        |
 

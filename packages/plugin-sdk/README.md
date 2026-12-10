@@ -40,12 +40,11 @@ serialize. The crate exports no native symbols in workspace or bundled builds.
 bmux_plugin_dylib`), and only then does `plugin!` export the entry. There is
 no generated wrapper crate.
 
-Surfaces whose bodies are not generated providers yet are declared too:
-`native_services`/`native_command` take async raw-context handlers, and
-`blocking_services` runs synchronous service bodies on the host's blocking
-pool inside the call's callback entry. `typed_services` and
-`registrations` register typed handles and activation-time contributions. See
-`docs/plugin-author-api.md` for the full contract.
+Surfaces whose bodies are not generated providers are declared too:
+`native_services`/`native_command` take async raw-context handlers.
+`typed_services` and `registrations` register typed handles and
+activation-time contributions. See `docs/plugin-author-api.md` for the full
+contract.
 
 ### Exact author interfaces
 
@@ -563,51 +562,23 @@ Service plugins handle inbound requests from other plugins or the host runtime.
 
 ### Dispatching services
 
-Use `route_service!` to match on `(interface_id, operation)` pairs. Each handler
-receives a typed request and returns a typed response:
+Model each service as a BPDL interface (one service kind per interface) and
+serve it through the generated provider: implement the interface's trait and
+declare it with `d.provide::<dyn my_service::v1::MyService>()`. The generated
+dispatcher decodes requests (checked or plain frames), calls your `async fn`,
+encodes the response and turns `Err` into an error response:
 
 ```rust
-// Declared with `d.blocking_services(Self::invoke_service, None)`.
-fn invoke_service(&self, context: NativeServiceContext) -> ServiceResponse {
-    bmux_plugin_sdk::route_service!(context, {
-        "my-service/v1", "do_thing" => |req: DoThingRequest, _ctx| {
-            let result = do_the_thing(&req.input)?;
-            Ok(DoThingResponse { output: result })
-        },
-    })
+impl my_service::v1::MyService for MyPlugin {
+    async fn do_thing(&self, _cx: &Call, input: String) -> author::Result<String> {
+        do_the_thing(&input).map_err(|error| author::Error::failed(error.to_string()))
+    }
 }
 ```
 
-The macro wraps each handler in `handle_service()`, which handles request
-deserialization, response serialization, and error conversion. Unrecognised
-operations return a standard "unsupported" error.
-
-Request and response types must implement `serde::Deserialize` and
-`serde::Serialize` respectively.
-
-### Returning errors from service handlers
-
-Service handler closures return `Result<Resp, ServiceResponse>`. Use `map_err`
-to convert domain errors:
-
-```rust
-"my-service/v1", "create" => |req: CreateRequest, _ctx| {
-    create_thing(&req.name)
-        .map_err(|e| ServiceResponse::error("create_failed", e.to_string()))
-},
-```
-
-### The `handle_service` function
-
-If you need more control than `route_service!` provides, use `handle_service`
-directly:
-
-```rust
-handle_service(&context, |req: MyRequest, ctx| {
-    // Full access to ctx for host API calls, self for plugin state
-    Ok(MyResponse { ... })
-})
-```
+A service whose wire is not a generated request (a raw attach input
+endpoint, for example) is served by `native_services`, whose handler matches
+the interface and operation itself and owns its framing.
 
 ## The Prelude
 
@@ -619,7 +590,7 @@ handle_service(&context, |req: MyRequest, ctx| {
 - **Exit codes:** `EXIT_OK`, `EXIT_ERROR`, `EXIT_USAGE`, `EXIT_UNAVAILABLE`
 - **Service types:** `ServiceKind`, `ServiceResponse`
 - **Events:** `PluginEvent`
-- **Helpers:** `handle_service`, `decode_service_message`, `encode_service_message`
+- **Helpers:** `decode_service_message`, `encode_service_message`
 
 Types not in the prelude (import individually when needed):
 

@@ -172,10 +172,6 @@ type NativeStreamingFn<P> = Box<
         + Send
         + Sync,
 >;
-/// A synchronous service body: the raw context in, the response out.
-pub type BlockingServiceFn<P> = fn(&P, &NativeServiceContext) -> ServiceResponse;
-/// A synchronous streaming service body.
-pub type BlockingStreamingFn<P> = fn(&P, &NativeStreamingServiceContext) -> ServiceResponse;
 /// Registers typed handles for interfaces whose providers are not generated
 /// author bindings, with the host's registration context.
 pub type TypedServicesFn<P> =
@@ -209,15 +205,9 @@ struct Command<P> {
 }
 
 /// Service interfaces served without generated bindings.
-enum NativeServices<P> {
-    Async {
-        unary: NativeServiceFn<P>,
-        streaming: Option<NativeStreamingFn<P>>,
-    },
-    Blocking {
-        unary: BlockingServiceFn<P>,
-        streaming: Option<BlockingStreamingFn<P>>,
-    },
+struct NativeServices<P> {
+    unary: NativeServiceFn<P>,
+    streaming: Option<NativeStreamingFn<P>>,
 }
 
 struct Contribution<P> {
@@ -411,7 +401,7 @@ impl<P: Send + Sync + 'static> Declarations<P> {
     where
         F: for<'a> NativeServiceHandler<'a, P, NativeServiceContext> + Copy + 'static,
     {
-        self.native_services = Some(NativeServices::Async {
+        self.native_services = Some(NativeServices {
             unary: Box::new(move |plugin, call, context| {
                 Box::pin(async move { handler.call(plugin, &call, context).await })
             }),
@@ -426,25 +416,11 @@ impl<P: Send + Sync + 'static> Declarations<P> {
     where
         F: for<'a> NativeServiceHandler<'a, P, NativeStreamingServiceContext> + Copy + 'static,
     {
-        if let Some(NativeServices::Async { streaming, .. }) = &mut self.native_services {
+        if let Some(NativeServices { streaming, .. }) = &mut self.native_services {
             *streaming = Some(Box::new(move |plugin, call, context| {
                 Box::pin(async move { handler.call(plugin, &call, context).await })
             }));
         }
-        self
-    }
-
-    /// Like [`native_services`](Self::native_services), with synchronous
-    /// bodies (`streaming` defaults to the unary body). Each call runs on the
-    /// host's blocking pool inside the invocation's callback entry; checked
-    /// framing is decoded with the generated contract first and a successful
-    /// checked response is framed again.
-    pub fn blocking_services(
-        &mut self,
-        unary: BlockingServiceFn<P>,
-        streaming: Option<BlockingStreamingFn<P>>,
-    ) -> &mut Self {
-        self.native_services = Some(NativeServices::Blocking { unary, streaming });
         self
     }
 
@@ -1016,44 +992,6 @@ impl<P: Plugin> DeclaredInstance<P> {
         }
     }
 
-    /// Run a synchronous body on the host's blocking pool inside this
-    /// invocation's callback entry, on this exact instance.
-    fn entered<T: Send + 'static>(
-        &self,
-        execution: Option<PluginCallbackContext>,
-        work: impl FnOnce(&P) -> Result<T> + Send + 'static,
-    ) -> PluginFuture<'static, Result<T>> {
-        let plugin = self.plugin.clone();
-        let instance = self.instance;
-        Box::pin(async move {
-            let execution = execution
-                .ok_or_else(|| Error::unavailable("callback execution authority missing"))?;
-            let instance =
-                instance.ok_or_else(|| Error::unavailable("callback instance binding missing"))?;
-            let entry = execution.enter_adapter_entry(instance)?;
-            let output = Arc::new(Mutex::new(None));
-            let writer = output.clone();
-            execution
-                .execute_entered(
-                    instance,
-                    entry,
-                    Box::new(move || {
-                        let result = work(&plugin);
-                        *writer
-                            .lock()
-                            .map_err(|_| Error::failed("callback result poisoned"))? = Some(result);
-                        Ok(())
-                    }),
-                )
-                .await?;
-            let result = output
-                .lock()
-                .map_err(|_| Error::failed("callback result poisoned"))?
-                .take();
-            result.ok_or_else(|| Error::failed("callback settled without result"))?
-        })
-    }
-
     async fn activate_declared(
         &self,
         context: PluginLifecycleContext,
@@ -1104,40 +1042,6 @@ impl<P: Plugin> DeclaredInstance<P> {
             .map(|service| service.contract)
             .filter(|contract| !contract.is_empty())
     }
-
-    /// Decode checked framing for a blocking body, as the generated
-    /// providers do for their own bodies.
-    fn checked(
-        &self,
-        mut context: NativeServiceContext,
-    ) -> PluginResult<(NativeServiceContext, bool)> {
-        let checked = crate::service_contract::is_checked(&context.request.payload);
-        if checked {
-            let interface = crate::service_contract::interface_id_for(
-                &context.request.service.interface_id,
-                &context.request.payload,
-            )
-            .map_err(|error| Error::failed(error.to_string()))?;
-            let evidence = self.native_contract(interface).ok_or_else(|| {
-                Error::failed("provider has no generated contract for checked interface")
-            })?;
-            context.request.payload = crate::service_contract::decode_for(
-                &context.request.service.interface_id,
-                evidence,
-                &context.request.payload,
-            )
-            .map_err(|error| Error::failed(error.to_string()))?
-            .to_vec();
-        }
-        Ok((context, checked))
-    }
-}
-
-fn checked_response(mut response: ServiceResponse, checked: bool) -> ServiceResponse {
-    if checked && response.error.is_none() {
-        response.payload = crate::service_contract::encode_response(&response.payload);
-    }
-    response
 }
 
 /// Run a CLI-scoped BPDL command and return its outcome with the metadata
@@ -1151,13 +1055,6 @@ async fn run_cli(
     let mut outcome = CommandOutcome::from(run(cx.clone(), context).await);
     outcome.metadata = cx.outcome_metadata();
     outcome
-}
-
-fn cancelled(call: &PluginCallContext) -> PluginResult<()> {
-    if call.cancellation.is_cancelled() {
-        return Err(Error::unavailable("invocation cancelled"));
-    }
-    Ok(())
 }
 
 fn unsupported_interface(interface: &str) -> ServiceResponse {
@@ -1249,18 +1146,9 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
             }
             match &self.declarations.native_services {
                 None => Ok(unsupported_interface(&interface)),
-                Some(NativeServices::Async { unary, .. }) => {
+                Some(NativeServices { unary, .. }) => {
                     let cx = Call::from_service(call, &context).with_events(self.emitter());
                     unary(&self.plugin, cx, context).await
-                }
-                Some(NativeServices::Blocking { unary, .. }) => {
-                    cancelled(&call)?;
-                    let (context, checked) = self.checked(context)?;
-                    let unary = *unary;
-                    self.entered(call.callback_execution, move |plugin| {
-                        Ok(checked_response(unary(plugin, &context), checked))
-                    })
-                    .await
                 }
             }
         })
@@ -1288,29 +1176,12 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
             }
             match &self.declarations.native_services {
                 None => Ok(unsupported_interface(&interface)),
-                Some(NativeServices::Async { unary, streaming }) => {
+                Some(NativeServices { unary, streaming }) => {
                     let cx = Call::from_service(call, &context.service).with_events(self.emitter());
                     match streaming {
                         Some(streaming) => streaming(&self.plugin, cx, context).await,
                         None => unary(&self.plugin, cx, context.service).await,
                     }
-                }
-                Some(NativeServices::Blocking { unary, streaming }) => {
-                    cancelled(&call)?;
-                    let NativeStreamingServiceContext { service, events } = context;
-                    let (service, checked) = self.checked(service)?;
-                    let (unary, streaming) = (*unary, *streaming);
-                    self.entered(call.callback_execution, move |plugin| {
-                        let response = match streaming {
-                            Some(streaming) => streaming(
-                                plugin,
-                                &NativeStreamingServiceContext { service, events },
-                            ),
-                            None => unary(plugin, &service),
-                        };
-                        Ok(checked_response(response, checked))
-                    })
-                    .await
                 }
             }
         })

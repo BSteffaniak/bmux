@@ -773,15 +773,13 @@ Both emit `PLUGIN_ID`, `PLUGIN_MANIFEST` (passed to the plugin
 definition, embedded in dynamic artifacts and published by
 `scripts/package-plugin.py --install-root` as the sidecar `plugin.toml`,
 so the host reads it without running plugin code) and `provides`, which
-re-exports exactly the provided interfaces. Typed route tables name
-endpoints through it, so a route the world does not declare fails to
-compile:
+re-exports exactly the provided interfaces. Providers name their
+interfaces through it, so an interface the world does not declare fails
+to compile:
 
 ```rust
-use crate::declaration::provides::workspaces_state::client as state;
-bmux_plugin_sdk::route_service!(context, {
-    state::ListWorkspacesEndpoint => |(), ctx| list(ctx),
-})
+use crate::declaration::provides::workspaces_state::v1::WorkspacesState;
+d.provide::<dyn WorkspacesState>();
 ```
 
 ## Code generation

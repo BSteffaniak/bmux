@@ -1,6 +1,13 @@
 mod benchmark_manifest;
 mod phase_schema;
 
+/// The no-op service's bindings, generated from `bpdl/perf-noop.bpdl`.
+mod noop_contract {
+    bmux_plugin_schema_macros::schema! {
+        source: "bpdl/perf-noop.bpdl",
+    }
+}
+
 use benchmark_manifest::{
     AttachCommandExecution, BenchmarkManifest, BenchmarkResolvedOptions, BenchmarkRunOptions,
     read_manifest, resolve_benchmark_options,
@@ -2705,18 +2712,21 @@ required_capabilities = []
 
 [[services]]
 capability = "bmux.perf_tools.noop"
-interface_id = "perf-noop/v1"
+interface_id = "perf-noop"
 kind = "query"
 "#;
 
+    static NOOP_SERVICES: [bmux_plugin_sdk::ServiceInterfaceDescriptor; 1] =
+        [noop_contract::perf_noop::SERVICE_DESCRIPTOR];
     use bmux_plugin_sdk::definition::{
         ComponentRole, LoadedInstanceId, PluginCreateContext, RuntimeScopeId,
     };
-    let definition =
-        bmux_plugin_sdk::author::definition::<PerfNoopPlugin>(NOOP_MANIFEST, &[], |_| {
-            Ok(PerfNoopPlugin)
-        })
-        .map_err(|error| format!("invalid noop definition: {}", error.message))?;
+    let definition = bmux_plugin_sdk::author::definition::<PerfNoopPlugin>(
+        NOOP_MANIFEST,
+        &NOOP_SERVICES,
+        |_| Ok(PerfNoopPlugin),
+    )
+    .map_err(|error| format!("invalid noop definition: {}", error.message))?;
     let instance = definition
         .create(PluginCreateContext {
             cli_command: None,
@@ -2733,6 +2743,7 @@ kind = "query"
 }
 
 fn invoke_performance_get_settings(loaded: &StaticNoopService) -> Result<(), String> {
+    // `ping()` takes no arguments: its generated request is `()`.
     let payload = bmux_plugin_sdk::encode_service_message(&())
         .map_err(|error| format!("failed encoding noop request: {error}"))?;
     let capability = bmux_plugin_sdk::HostScope::new("bmux.perf_tools.noop")
@@ -2745,7 +2756,7 @@ fn invoke_performance_get_settings(loaded: &StaticNoopService) -> Result<(), Str
             service: bmux_plugin_sdk::RegisteredService {
                 capability,
                 kind: bmux_plugin_sdk::ServiceKind::Query,
-                interface_id: "perf-noop/v1".to_string(),
+                interface_id: noop_contract::perf_noop::INTERFACE_ID.to_string(),
                 provider: bmux_plugin_sdk::ProviderId::Plugin("bmux.perf-tools.noop".to_string()),
             },
             operation: "ping".to_string(),
@@ -2797,29 +2808,18 @@ fn invoke_performance_get_settings(loaded: &StaticNoopService) -> Result<(), Str
 #[derive(Default)]
 struct PerfNoopPlugin;
 
-impl PerfNoopPlugin {
-    fn route(context: bmux_plugin_sdk::NativeServiceContext) -> bmux_plugin_sdk::ServiceResponse {
-        bmux_plugin_sdk::route_service!(context, {
-            "perf-noop/v1", "ping" => |_req: (), _ctx| {
-                Ok::<(), bmux_plugin_sdk::ServiceResponse>(())
-            },
-        })
-    }
-}
-
 impl bmux_plugin_sdk::author::Plugin for PerfNoopPlugin {
     fn declare(d: &mut bmux_plugin_sdk::author::Declarations<Self>) {
-        d.native_services(Self::invoke);
+        d.provide::<dyn noop_contract::perf_noop::v1::PerfNoop>();
     }
 }
 
-impl PerfNoopPlugin {
-    async fn invoke(
+impl noop_contract::perf_noop::v1::PerfNoop for PerfNoopPlugin {
+    async fn ping(
         &self,
         _cx: &bmux_plugin_sdk::author::Call,
-        context: bmux_plugin_sdk::NativeServiceContext,
-    ) -> bmux_plugin_sdk::author::Result<bmux_plugin_sdk::ServiceResponse> {
-        Ok(Self::route(context))
+    ) -> bmux_plugin_sdk::author::Result<()> {
+        Ok(())
     }
 }
 

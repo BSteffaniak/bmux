@@ -249,116 +249,10 @@ pub const CURRENT_PLUGIN_API_VERSION: ApiVersion = ApiVersion::new(1, 0);
 /// Stable native entrypoint ABI version exposed by this crate.
 pub const CURRENT_PLUGIN_ABI_VERSION: ApiVersion = ApiVersion::new(1, 1);
 
-/// Convenience helper for implementing a service operation.
-///
-/// Handles the common decode-request → run-handler → encode-response pattern
-/// that every service provider repeats.  The handler receives the decoded
-/// request plus the full [`NativeServiceContext`] and returns either a typed
-/// response or a pre-built [`ServiceResponse`] error.
-///
-/// # Example
-///
-/// ```ignore
-/// ("clipboard-write/v1", "copy_text") => {
-///     handle_service(&context, |req: CopyRequest, _ctx| {
-///         do_copy(&req.text).map_err(|e| ServiceResponse::error("failed", e.to_string()))?;
-///         Ok(())
-///     })
-/// }
-/// ```
-pub fn handle_service<Req, Resp, F>(context: &NativeServiceContext, handler: F) -> ServiceResponse
-where
-    Req: serde::de::DeserializeOwned,
-    Resp: serde::Serialize,
-    F: FnOnce(Req, &NativeServiceContext) -> std::result::Result<Resp, ServiceResponse>,
-{
-    let request = match decode_service_message::<Req>(&context.request.payload) {
-        Ok(req) => req,
-        Err(error) => {
-            return ServiceResponse::error("invalid_request", error.to_string());
-        }
-    };
-    match handler(request, context) {
-        Ok(response) => match encode_service_message(&response) {
-            Ok(payload) => ServiceResponse::ok(payload),
-            Err(error) => ServiceResponse::error("response_encode_failed", error.to_string()),
-        },
-        Err(error_response) => error_response,
-    }
-}
-
-/// Route inbound service requests to typed handler closures.
-///
-/// Generates the `match` on `(interface_id, operation)`, wraps each handler
-/// in [`handle_service`], and produces a standard "unsupported" error for
-/// unrecognised operations.
-///
-/// # Example
-///
-/// ```ignore
-/// fn invoke_service(&mut self, context: NativeServiceContext) -> ServiceResponse {
-///     bmux_plugin_sdk::route_service!(context, {
-///         "clipboard-write/v1", "copy_text" => |req: CopyRequest, _ctx| {
-///             do_copy(&req.text).map_err(|e| ServiceResponse::error("failed", e.to_string()))?;
-///             Ok(())
-///         },
-///     })
-/// }
-/// ```
-#[macro_export]
-macro_rules! route_service {
-    ($context:ident, { $( $interface:literal, $operation:literal => $handler:expr ),* $(,)? }) => {
-        match (
-            $context.request.service.interface_id.as_str(),
-            $context.request.operation.as_str(),
-        ) {
-            $(
-                ($interface, $operation) => {
-                    $crate::handle_service(&$context, $handler)
-                },
-            )*
-            (__interface, __operation) => {
-                $crate::ServiceResponse::error(
-                    "unsupported_service_operation",
-                    format!(
-                        "plugin '{}' does not support service operation '{}:{}'",
-                        $context.plugin_id, __interface, __operation,
-                    ),
-                )
-            }
-        }
-    };
-    ($context:ident, { $( $endpoint:ty => $handler:expr ),* $(,)? }) => {{
-        let __interface = $context.request.service.interface_id.as_str();
-        let __operation = $context.request.operation.as_str();
-        $(
-            if __interface == <$endpoint as $crate::TypedServiceEndpoint>::INTERFACE_ID.as_str()
-                && __operation == <$endpoint as $crate::TypedServiceEndpoint>::OPERATION.as_str()
-            {
-                $crate::handle_service::<
-                    <$endpoint as $crate::TypedServiceEndpoint>::Request,
-                    <$endpoint as $crate::TypedServiceEndpoint>::Response,
-                    _,
-                >(&$context, $handler)
-            } else
-        )*
-        {
-            $crate::ServiceResponse::error(
-                "unsupported_service_operation",
-                format!(
-                    "plugin '{}' does not support service operation '{}:{}'",
-                    $context.plugin_id, __interface, __operation,
-                ),
-            )
-        }
-    }};
-}
-
 /// Route inbound commands to handler expressions.
 ///
 /// Generates the `match` on `ctx.command.as_str()` and produces a standard
-/// "unknown command" error for unrecognised names.  Symmetric with
-/// [`route_service!`].
+/// "unknown command" error for unrecognised names.
 ///
 /// # Example
 ///
@@ -434,7 +328,5 @@ pub mod prelude {
         // Codec helpers
         decode_service_message,
         encode_service_message,
-        // Service helpers
-        handle_service,
     };
 }

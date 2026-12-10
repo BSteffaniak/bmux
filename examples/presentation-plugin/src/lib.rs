@@ -137,16 +137,40 @@ impl PresentationExample {
         result
     }
 
+    /// Serve `presentation-input/handle-input` raw: attach clients invoke it
+    /// with the encoded `AttachInputEvent` itself, not a generated request.
     async fn serve(
         &self,
         _cx: &Call,
         context: NativeServiceContext,
     ) -> author::Result<ServiceResponse> {
-        Ok(bmux_plugin_sdk::route_service!(context, {
-            "presentation-input", "handle-input" => |event: AttachInputEvent, _ctx| {
-                Ok::<AttachInputResult, ServiceResponse>(self.input(&event))
+        let request = &context.request;
+        if (
+            request.service.interface_id.as_str(),
+            request.operation.as_str(),
+        ) != ("presentation-input", "handle-input")
+        {
+            return Ok(ServiceResponse::error(
+                "unsupported_service_operation",
+                format!(
+                    "plugin '{OWNER}' does not support service operation '{}:{}'",
+                    request.service.interface_id, request.operation
+                ),
+            ));
+        }
+        let event: AttachInputEvent =
+            match bmux_plugin_sdk::decode_service_message(&request.payload) {
+                Ok(event) => event,
+                Err(error) => {
+                    return Ok(ServiceResponse::error("invalid_request", error.to_string()));
+                }
+            };
+        Ok(
+            match bmux_plugin_sdk::encode_service_message(&self.input(&event)) {
+                Ok(payload) => ServiceResponse::ok(payload),
+                Err(error) => ServiceResponse::error("response_encode_failed", error.to_string()),
             },
-        }))
+        )
     }
 }
 

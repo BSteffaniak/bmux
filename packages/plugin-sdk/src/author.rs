@@ -26,14 +26,12 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 #[cfg(test)]
-mod blocking_tests;
-#[cfg(test)]
 mod commands_tests;
 mod plugin;
 pub use plugin::{
-    Activation, BlockingServiceFn, BlockingStreamingFn, CommandHandler, Deactivation, Declarations,
-    DeclaredInstance, EventHandler, NativeCommandHandler, NativeServiceHandler, Plugin,
-    PluginCrate, RegistrationsFn, ServiceClient, TypedServicesFn, definition, packaged,
+    Activation, CommandHandler, Deactivation, Declarations, DeclaredInstance, EventHandler,
+    NativeCommandHandler, NativeServiceHandler, Plugin, PluginCrate, RegistrationsFn,
+    ServiceClient, TypedServicesFn, definition, packaged,
 };
 
 use crate::definition::{PluginCallContext, PluginHostServices};

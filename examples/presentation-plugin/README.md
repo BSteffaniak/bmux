@@ -13,7 +13,7 @@ client, with input. `src/lib.rs` walks through it in three steps:
 3. **Input.** A click on the button, and the space an attach client allocates
    the panel, arrive as invocations of `presentation-input/handle-input`
    carrying the `AttachInputEvent`. The plugin serves that operation raw
-   (`native_services` with `route_service!`), runs the event through
+   (`native_services`), runs the event through
    `PublishedUi::input`, publishes what changed and answers with the
    `AttachInputResult`.
 

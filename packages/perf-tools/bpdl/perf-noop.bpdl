@@ -1,0 +1,11 @@
+// The no-op service `bmux-perf-tools` serves from a static plugin instance to
+// measure the host's generated-provider dispatch.
+plugin bmux.perf_tools_noop version 1;
+
+capability NOOP = bmux.perf_tools.noop;
+
+@capability(NOOP)
+@access(observe)
+interface perf-noop {
+    query ping() -> unit;
+}

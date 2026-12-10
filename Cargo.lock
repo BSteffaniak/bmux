@@ -5930,6 +5930,7 @@ dependencies = [
  "bmux_ipc",
  "bmux_perf_telemetry",
  "bmux_plugin",
+ "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_server",
  "bmux_toml",
