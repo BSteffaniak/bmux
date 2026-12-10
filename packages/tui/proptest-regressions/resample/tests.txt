@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7749c3914609cce392d8852aab82a0576a9d610807dd165e8104729cecae2719 # shrinks to projection = Projection { matrix: [1.626295580607566, -0.3885931950363091, 24.09952712100728, 0.0, 1.626115642575699, 13.198138892310364, 0.0, 0.0, 1.0], class: Affine }, clip = (13, 14, 11, 4)

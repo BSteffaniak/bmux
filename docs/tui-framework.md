@@ -175,8 +175,9 @@ flips) and projective projections onto the cell grid:
 - Magnified (at most one picture cell per terminal cell), text is drawn once
   per glyph, in the terminal cell whose sample is closest to the glyph's first
   column centre, so it reads normally at scale 1 under any sub-cell offset and
-  spaced out at 2x; wide glyphs are drawn only where both columns sample them,
-  so they are never split. Box drawing on axis-aligned grids is redrawn from
+  spaced out at 2x; wide glyphs are drawn only where both columns sample them
+  and both lie inside the clip, so they are never split and never cross the
+  clip (a glyph cut by the clip's edge is dropped, as the exact path drops it). Box drawing on axis-aligned grids is redrawn from
   the arms crossing each cell, and sampled into Braille under rotation; block
   elements are resampled on an 8x8 grid per cell and redrawn with the closest
   block glyph; Braille is resampled dot by dot.
@@ -184,7 +185,9 @@ flips) and projective projections onto the cell grid:
   (`ResampleOptions`): dominant or averaged colours, and a representative
   glyph, a density shade, or Braille, quadrant, sextant or half-block dots
   (`GlyphSummary::Auto` keeps the representative glyph down to two cells per
-  cell, then switches to Braille).
+  cell, then switches to Braille). A summary takes the most common coverage of
+  its samples; an opaque one takes its background from the opaque samples, so
+  drawn-over cells never erase the frame's background.
 - Every metadata channel maps through the same sampling: hit regions become
   the cells sampling them (one rectangle on axis-aligned grids, row runs
   otherwise, and a region too small to be sampled keeps one cell), semantics

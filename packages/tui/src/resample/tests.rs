@@ -456,6 +456,31 @@ fn wide_glyphs_are_never_split() {
         )
         .unwrap();
     assert_eq!(rows(frame.buffer()), ["界a界"]);
+    // A wide glyph whose leader lands on the clip's last column is dropped, as the exact path
+    // drops it: nothing is written outside the clip.
+    let wide = PictureRecording::new(Rect::new(0, 0, 8, 1))
+        .record(|cx| cx.write_line(LocalRect::new(0, 0, 8, 1), &Line::from("界界界界")))
+        .unwrap();
+    let clipped = |projection: &Projection| {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 6, 1));
+        let mut frame = Frame::new(&mut buffer);
+        let mut cx = PaintCx::new(&mut frame);
+        cx.fill(LocalRect::new(0, 0, 6, 1), "·", Style::new());
+        cx.with_child(0, 0, LocalRect::new(0, 0, 3, 1), |cx| {
+            cx.draw_picture_resampled(&wide, projection, ResampleOptions::DEFAULT)
+                .unwrap();
+        });
+        assert_wide_intact(frame.buffer());
+        rows(frame.buffer())
+    };
+    let exact = clipped(&Projection::translate(0.0, 0.0).unwrap());
+    assert_eq!(exact, ["界····"]);
+    for projection in [
+        Projection::translate(0.5, 0.0).unwrap(),
+        Projection::translate(0.0, 0.25).unwrap(),
+    ] {
+        assert_eq!(clipped(&projection), exact, "{projection:?}");
+    }
 }
 
 /// Every wide leader is followed by its continuation, and every continuation follows a leader.
@@ -663,6 +688,69 @@ fn metadata_follows_the_sampling() {
 }
 
 #[test]
+fn minified_summaries_take_the_most_common_coverage() {
+    // One filled cell under text drawn over every row: 15 of 16 cells are drawn over.
+    let picture = PictureRecording::new(Rect::new(0, 0, 4, 4))
+        .record(|cx| {
+            cx.fill(LocalRect::new(0, 0, 1, 1), " ", Style::new().bg(Color::Red));
+            for y in 0..4 {
+                cx.write_line(LocalRect::new(0, y, 4, 1), &Line::from("abcd"));
+            }
+        })
+        .unwrap();
+    let draw = |under: Style, glyphs: GlyphSummary| {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
+        let mut frame = Frame::new(&mut buffer);
+        let mut cx = PaintCx::new(&mut frame);
+        cx.fill(LocalRect::new(0, 0, 2, 1), "·", under);
+        let options = ResampleOptions {
+            glyphs,
+            ..ResampleOptions::DEFAULT
+        };
+        cx.draw_picture_resampled(&picture, &Projection::scale(0.25).unwrap(), options)
+            .unwrap();
+        frame.buffer().get(Point::new(0, 0)).unwrap().style
+    };
+    for glyphs in [
+        GlyphSummary::Auto,
+        GlyphSummary::Density,
+        GlyphSummary::Representative,
+    ] {
+        // Drawn over: the frame's background shows through, as in the exact draw.
+        assert_eq!(
+            draw(Style::new().bg(Color::Blue), glyphs).bg,
+            Some(Color::Blue),
+            "{glyphs:?}"
+        );
+    }
+    // Mostly opaque: the summary replaces the frame's cell with the opaque samples' background.
+    let opaque = PictureRecording::new(Rect::new(0, 0, 4, 4))
+        .record(|cx| {
+            cx.fill(LocalRect::new(0, 0, 4, 3), " ", Style::new().bg(Color::Red));
+            cx.write_line(LocalRect::new(0, 3, 4, 1), &Line::from("abcd"));
+        })
+        .unwrap();
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
+    let mut frame = Frame::new(&mut buffer);
+    let mut cx = PaintCx::new(&mut frame);
+    cx.fill(
+        LocalRect::new(0, 0, 2, 1),
+        "·",
+        Style::new().bg(Color::Blue),
+    );
+    cx.draw_picture_resampled(
+        &opaque,
+        &Projection::scale(0.25).unwrap(),
+        ResampleOptions::DEFAULT,
+    )
+    .unwrap();
+    assert_eq!(
+        frame.buffer().get(Point::new(0, 0)).unwrap().style.bg,
+        Some(Color::Red)
+    );
+}
+
+#[test]
 fn drawn_over_cells_keep_the_frame_under_them() {
     // Foreground-only text over nothing: drawn over whatever the frame has.
     let picture = PictureRecording::new(Rect::new(0, 0, 4, 1))
@@ -846,5 +934,50 @@ proptest! {
         }
         assert_wide_intact(&first);
         assert_routing(&picture, &projection);
+    }
+
+    #[test]
+    fn clipped_resampling_writes_only_inside_the_clip(
+        projection in arbitrary_projection(),
+        clip in (0_u16..FRAME.width, 0_u16..FRAME.height, 1_u16..12, 1_u16..6),
+    ) {
+        // Wide glyphs at both column parities, so the clip's edges cut through them.
+        let picture = PictureRecording::new(Rect::new(0, 0, 9, 3))
+            .record(|cx| {
+                cx.write_line(LocalRect::new(0, 0, 9, 1), &Line::from("界界界界a"));
+                cx.write_line(LocalRect::new(0, 1, 9, 1), &Line::from("a界界界界"));
+                cx.write_line(LocalRect::new(0, 2, 9, 1), &Line::from("界a界a界"));
+            })
+            .unwrap();
+        let (left, top, width, height) = clip;
+        let clip = Rect::new(left, top, width, height).intersection(Rect::new(
+            0,
+            0,
+            FRAME.width,
+            FRAME.height,
+        ));
+        let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+        let mut frame = Frame::new(&mut buffer);
+        let mut cx = PaintCx::new(&mut frame);
+        cx.fill(LocalRect::new(0, 0, FRAME.width, FRAME.height), "·", Style::new());
+        cx.with_child(
+            0,
+            0,
+            LocalRect::new(i32::from(clip.x), i64::from(clip.y), clip.width, clip.height),
+            |cx| {
+                cx.draw_picture_resampled(&picture, &projection, ResampleOptions::DEFAULT)
+                    .unwrap();
+            },
+        );
+        let buffer = frame.buffer();
+        for y in 0..FRAME.height {
+            for x in 0..FRAME.width {
+                let point = Point::new(x, y);
+                if !clip.contains(point) {
+                    prop_assert_eq!(buffer.get(point).unwrap().symbol.as_str(), "·");
+                }
+            }
+        }
+        assert_wide_intact(buffer);
     }
 }

@@ -807,7 +807,8 @@ picture never wrote are left alone.
   each block (`l e t   r o w s`), and is never smeared.
 - *Wide glyphs* are drawn only where the next terminal cell samples the same glyph; otherwise the
   cell shows the glyph's background. A wide glyph is never split, and a recorded draw clipped
-  through the glyph blanks the same cell a direct draw does.
+  through the glyph blanks the same cell a direct draw does. A glyph whose continuation falls
+  outside the clip is dropped and its cell left alone, as the exact path leaves it.
 - *Box drawing* on an axis-aligned grid is redrawn from the arms crossing each terminal cell's
   edges: a cell holding the glyph's centre lines draws the joint with the glyph's own arms leaving
   through its far edges, and other cells draw the strokes passing through them (`┌` at 2x is `┌─`
@@ -831,8 +832,10 @@ summarizes:
   while a cell covers at most two picture cells on an axis-aligned grid (a mild zoom out stays
   legible) and Braille beyond. Text inks its whole cell, a light shade none; box strokes, thinner
   than a dot, ink their arms' half-cells so point samples cannot miss them.
-- coverage: skipped when most samples are transparent, else opaque if any sample is, else drawn
-  over, else restyled. Summaries carry no link and no modifiers.
+- coverage: skipped when most samples are transparent, else the most common coverage of the
+  shown samples (opaque, drawn over or restyled; ties to the more opaque). An opaque summary takes
+  its background from the opaque samples alone, so a drawn-over sample's unset background never
+  erases the frame's. Summaries carry no link and no modifiers.
 
 **Coverage.** Opaque picture cells replace the frame's, drawn-over cells are drawn over (their
 style a patch, as painted), restyled cells restyle the frame's, and blended cells are drawn as the
@@ -892,7 +895,8 @@ carries. A thumbnail the size of the picture is the picture replayed exactly.
   metadata channel), a chart and a code view through 2x, 1/2, 1/4, a sub-cell offset, a
   non-uniform stretch, a rotation, a skew and a perspective quad, and the card at 1/2 with every
   summary; integer translations take the exact path; text legibility at scale 1 and 2x; box
-  arms at 2x, 3x and flipped; wide glyphs never split; metadata mapping at 2x, rotated and at 1/4;
+  arms at 2x, 3x and flipped; wide glyphs never split (also cut by a clip's edge, matching the
+  exact path); summaries' majority coverage over drawn-over and opaque cells; metadata mapping at 2x, rotated and at 1/4;
   drawn-over cells; round-trip routing (every visible cell's frame hit equals the picture's hit at
   its local cell, every shown local cell round-trips, every cell is shown when magnified on an
   axis-aligned grid, a click on the projected button forwards to its local cell); the mapping
@@ -900,7 +904,8 @@ carries. A thumbnail the size of the picture is the picture replayed exactly.
   projections recorded and replayed exactly (`check_picture_replay`, 48 draws each); thumbnails;
   and a property test over random scales, aspect ratios, rotations, skews, translations and
   perspective rows: deterministic, nothing written outside the visible cells, wide glyphs intact,
-  routing as above.
+  routing as above; and one over random projections and clips of rows of wide glyphs: nothing
+  written outside the clip, wide glyphs intact.
 - `packages/tui/src/resample/glyphs.rs`: every block element and box glyph round-trips through
   its pattern or arms; sextants cover every mask once.
 - `packages/tui-components/tests/picture_thumbnails.rs`: thumbnails of a table, text, a line chart

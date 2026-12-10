@@ -32,7 +32,10 @@
 //! - **Coverage.** Opaque picture cells replace the frame's; cells the picture drew over are drawn
 //!   over (their style a patch, as painted); restyled cells restyle the frame's; blended cells are
 //!   drawn as the picture's scratch frame blended them (over blank), not blended again. A summary
-//!   takes the most common coverage of its samples, skipping the cell when most are transparent.
+//!   takes the most common coverage of its samples (ties to the more opaque), skipping the cell
+//!   when most are transparent; an opaque summary takes its background from the opaque samples
+//!   alone, so drawn-over samples (no background of their own) never erase the frame's. A wide
+//!   glyph whose continuation falls outside the clip is dropped, as the exact path drops it.
 //!
 //! Everything is deterministic: the same picture, projection, clip and options give the same
 //! cells, bit for bit, on every system (IEEE basic operations and fused multiply-adds only, fixed

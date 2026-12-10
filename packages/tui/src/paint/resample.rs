@@ -801,7 +801,13 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
                 } else if source.width == 1 {
                     Glyph::Source(source.symbol)
                 } else if source.width == 2
-                    && x < u16::MAX
+                    && x.checked_add(1)
+                        .is_none_or(|next| next >= self.visible.right())
+                {
+                    // Its continuation would fall outside the visible cells (the clip): the
+                    // glyph is dropped and the cell left alone, as the exact path leaves it.
+                    return Out::Skip;
+                } else if source.width == 2
                     && self
                         .mapping
                         .sample(i64::from(x) + 1, i64::from(y))
@@ -1016,9 +1022,10 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
         if summary.transparent * 2 > total {
             return Out::Skip;
         }
-        let coverage = if summary.opaque > 0 {
+        // The most common coverage of the shown samples, ties to the more opaque.
+        let coverage = if summary.opaque >= summary.overlay && summary.opaque >= summary.restyle {
             Coverage::Opaque
-        } else if summary.overlay > 0 {
+        } else if summary.overlay >= summary.restyle {
             Coverage::Overlay
         } else {
             Coverage::Restyle
@@ -1030,7 +1037,14 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
         };
         let mut style = Style::new();
         style.fg = fg;
-        style.bg = summary.bg.pick(self.options.colors);
+        // An opaque summary replaces the frame's cell, so its background is the opaque samples'
+        // (a drawn-over sample's unset background would erase the frame's); the others patch,
+        // and an unset background among them keeps the frame's.
+        style.bg = if coverage == Coverage::Opaque {
+            summary.opaque_bg.pick(self.options.colors)
+        } else {
+            summary.bg.pick(self.options.colors)
+        };
         let glyph = if coverage == Coverage::Restyle {
             Glyph::Char(' ')
         } else {
@@ -1076,9 +1090,12 @@ struct Summary<'picture> {
     transparent: u32,
     opaque: u32,
     overlay: u32,
+    restyle: u32,
     inked: u32,
     mask: u8,
     bg: Tally<Option<Color>>,
+    /// The backgrounds of the opaque samples alone.
+    opaque_bg: Tally<Option<Color>>,
     fg: Tally<Option<Color>>,
     other_fg: Tally<Option<Color>>,
     symbols: Tally<&'picture str>,
@@ -1092,9 +1109,11 @@ impl Default for Summary<'_> {
             transparent: 0,
             opaque: 0,
             overlay: 0,
+            restyle: 0,
             inked: 0,
             mask: 0,
             bg: Tally::default(),
+            opaque_bg: Tally::default(),
             fg: Tally::default(),
             other_fg: Tally::default(),
             symbols: Tally::default(),
@@ -1109,9 +1128,11 @@ impl Summary<'_> {
         self.transparent = 0;
         self.opaque = 0;
         self.overlay = 0;
+        self.restyle = 0;
         self.inked = 0;
         self.mask = 0;
         self.bg.len = 0;
+        self.opaque_bg.len = 0;
         self.fg.len = 0;
         self.other_fg.len = 0;
         self.symbols.len = 0;
@@ -1130,9 +1151,12 @@ impl Summary<'_> {
                     self.transparent += sampled.samples;
                     continue;
                 }
-                Coverage::Opaque | Coverage::Dependent => self.opaque += sampled.samples,
+                Coverage::Opaque | Coverage::Dependent => {
+                    self.opaque += sampled.samples;
+                    self.opaque_bg.add(cell.style.bg, sampled.samples);
+                }
                 Coverage::Overlay => self.overlay += sampled.samples,
-                Coverage::Restyle => {}
+                Coverage::Restyle => self.restyle += sampled.samples,
             }
             self.bg.add(cell.style.bg, sampled.samples);
             if sampled.inked > 0 {
