@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Reproducible render-path metrics: check, update and A/B-compare them.
 
-The client pipeline (`pipeline_bench::pipeline_metrics` in bmux_attach_pipeline) and the pane
-reader (`runtime::ingest_bench::ingest_metrics` in bmux_pane_runtime_plugin) report, per frame and
+The client pipeline (`pipeline_bench::pipeline_metrics` in bmux_attach_pipeline), the pane
+reader (`runtime::ingest_bench::ingest_metrics` in bmux_pane_runtime_plugin), root plugin surfaces
+(`surface_bench` in bmux_cli) and component frames with and without the picture cache
+(`component_bench::component_metrics` in bmux_tui_components) report, per frame and
 phase, allocations, allocated bytes, bytes written and instructions retired. Allocation and byte
 counts repeat exactly between runs, and instructions nearly so (each frame keeps its fewest across
 repeated runs), so they are compared against committed baselines in
@@ -55,12 +57,17 @@ BENCHES = {
         "-p", "bmux_cli", "--features", "surface-bench", "--lib",
         "runtime::attach::runtime::surface_bench::surface_metrics",
     ],
+    "components": [
+        "-p", "bmux_tui_components", "--features", "all", "--lib",
+        "component_bench::component_metrics",
+    ],
 }
 # The test each benchmark runs and the library target its test binary is built from.
 TESTS = {
     "pipeline": ("pipeline_bench::pipeline_metrics", "bmux_attach_pipeline"),
     "ingest": ("runtime::ingest_bench::ingest_metrics", "bmux_pane_runtime_plugin"),
     "surface": ("runtime::attach::runtime::surface_bench::surface_metrics", "bmux_cli"),
+    "components": ("component_bench::component_metrics", "bmux_tui_components"),
 }
 # Frames a scenario runs before its measured ones (the benchmarks' warm-up).
 WARMUP = 30
