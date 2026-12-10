@@ -87,7 +87,7 @@ fn allocation_follows_the_viewport_not_the_drawing() {
 fn far_off_endpoints_clip_to_the_same_visible_stroke() {
     // A horizontal line through the raster: its visible dots are the whole dot row, however far
     // away its endpoints are.
-    for far in [20.0, 1e3, 1e9, 1e15] {
+    for far in [20.0, 1e3, 1e9, 1e15, 1e19, 1e300, f64::MAX] {
         let mut raster = SubcellRaster::new(10, 3, SubcellMode::Braille);
         raster.line((-far, 5.5), (far, 5.5), ink());
         let expected: Vec<_> = (0..20).map(|px| (px, 5)).collect();
@@ -122,6 +122,11 @@ fn dot_lines_clip_far_off_endpoints() {
     assert_eq!(dots(&raster), expected);
 
     let mut raster = SubcellRaster::new(10, 3, SubcellMode::Braille);
+    raster.dot_line((i64::MIN, i64::MIN), (i64::MAX, i64::MIN), ink());
+    assert_eq!(dots(&raster), NONE);
+    raster.dot_line((i64::MIN, 4), (i64::MAX, 4), ink());
+    assert_eq!(dots(&raster), expected);
+    raster.clear();
     raster.dot_line((i64::MIN, i64::MIN), (i64::MAX, i64::MIN), ink());
     assert_eq!(dots(&raster), NONE);
 

@@ -323,23 +323,21 @@ impl SubcellRaster {
     ///
     /// It sets the dots under evenly spaced samples (about 1.2 per dot of the longer axis), the
     /// first in `a`'s dot and the last in `b`'s when they are on the raster.
-    #[allow(clippy::many_single_char_names)] // a, b, t, w, h: line-clipping geometry
     pub fn line(&mut self, a: (f64, f64), b: (f64, f64), ink: SubcellInk) {
         if !(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite()) {
             return;
         }
-        let Some((t0, t1)) = self.clip(a, b) else {
+        let Some((a, b)) = self.clip(a, b) else {
             return;
         };
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let length = (t1 - t0) * dx.abs().max(dy.abs());
         // Clipped to the raster, so the count stays viewport-sized.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let steps = (length * 1.2).ceil().max(1.0) as u64;
+        let steps = (dx.abs().max(dy.abs()) * 1.2).ceil().max(1.0) as u64;
         for s in 0..=steps {
             // Steps are viewport-sized, far below f64's exact integer range.
             #[allow(clippy::cast_precision_loss)]
-            let t = (t1 - t0).mul_add(s as f64 / steps as f64, t0);
+            let t = s as f64 / steps as f64;
             if let (Some(px), Some(py)) =
                 (dot_index(dx.mul_add(t, a.0)), dot_index(dy.mul_add(t, a.1)))
             {
@@ -370,16 +368,11 @@ impl SubcellRaster {
             // Dot indices convert exactly far beyond any viewport; the rest only need direction.
             #[allow(clippy::cast_precision_loss)]
             let (fa, fb) = ((a.0 as f64, a.1 as f64), (b.0 as f64, b.1 as f64));
-            let Some((t0, t1)) = self.clip(fa, fb) else {
+            let Some((ca, cb)) = self.clip(fa, fb) else {
                 return;
             };
-            let at = |t: f64| {
-                (
-                    nearest_dot((fb.0 - fa.0).mul_add(t, fa.0)),
-                    nearest_dot((fb.1 - fa.1).mul_add(t, fa.1)),
-                )
-            };
-            (at(t0), at(t1))
+            let at = |p: (f64, f64)| (nearest_dot(p.0), nearest_dot(p.1));
+            (at(ca), at(cb))
         };
         let dx = (b.0 - a.0).abs();
         let dy = -(b.1 - a.1).abs();
@@ -574,18 +567,33 @@ impl SubcellRaster {
         extent
     }
 
-    /// Liang–Barsky: the parameter range of `a → b` inside the raster grown by one dot.
-    #[allow(clippy::many_single_char_names)] // a, b, w, h, p, q, r: the algorithm's own names
-    fn clip(&self, a: (f64, f64), b: (f64, f64)) -> Option<(f64, f64)> {
+    /// The part of segment `a → b` inside the raster grown by one dot, if any (Liang–Barsky).
+    ///
+    /// An end cut by a side of that box lands exactly on the side, and the other coordinate is
+    /// interpolated, so far-off endpoints (where interpolating both coordinates would lose whole
+    /// dots to rounding) still give the exact crossing along the axis they are cut on. A segment
+    /// too long for its extent to be finite is split in half first.
+    #[allow(clippy::many_single_char_names)] // a, b, w, h, p, q, r, t: the algorithm's own names
+    fn clip(&self, a: (f64, f64), b: (f64, f64)) -> Option<((f64, f64), (f64, f64))> {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        if !(dx.is_finite() && dy.is_finite()) {
+            let mid = (f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1));
+            return match (self.clip(a, mid), self.clip(mid, b)) {
+                (Some((start, _)), Some((_, end))) => Some((start, end)),
+                (first, second) => first.or(second),
+            };
+        }
         let (w, h) = self.dot_extent();
+        // Each side: (p, q, axis, coordinate) of the box edge it stands for.
+        let sides = [
+            (-dx, a.0 + 1.0, 0, -1.0),
+            (dx, w + 1.0 - a.0, 0, w + 1.0),
+            (-dy, a.1 + 1.0, 1, -1.0),
+            (dy, h + 1.0 - a.1, 1, h + 1.0),
+        ];
         let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
-        for (p, q) in [
-            (-dx, a.0 + 1.0),
-            (dx, w + 1.0 - a.0),
-            (-dy, a.1 + 1.0),
-            (dy, h + 1.0 - a.1),
-        ] {
+        let (mut cut0, mut cut1) = (None, None);
+        for (p, q, axis, edge) in sides {
             if p == 0.0 {
                 if q < 0.0 {
                     return None;
@@ -593,13 +601,31 @@ impl SubcellRaster {
             } else {
                 let r = q / p;
                 if p < 0.0 {
-                    t0 = t0.max(r);
-                } else {
-                    t1 = t1.min(r);
+                    if r > t0 {
+                        t0 = r;
+                        cut0 = Some((axis, edge));
+                    }
+                } else if r < t1 {
+                    t1 = r;
+                    cut1 = Some((axis, edge));
                 }
             }
         }
-        (t0 <= t1).then_some((t0, t1))
+        if t0 > t1 {
+            return None;
+        }
+        let at = |t: f64, cut: Option<(u8, f64)>| {
+            let mut point = (dx.mul_add(t, a.0), dy.mul_add(t, a.1));
+            match cut {
+                Some((0, edge)) => point.0 = edge,
+                Some((_, edge)) => point.1 = edge,
+                None => {}
+            }
+            point
+        };
+        let start = if cut0.is_some() { at(t0, cut0) } else { a };
+        let end = if cut1.is_some() { at(t1, cut1) } else { b };
+        Some((start, end))
     }
 }
 
