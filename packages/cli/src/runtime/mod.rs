@@ -52,6 +52,7 @@ mod plugin_commands;
 mod plugin_host;
 mod plugin_kernel;
 mod plugin_runtime;
+pub mod priority;
 #[cfg(feature = "bundled-plugin-playbook")]
 pub use plugin_runtime::RuntimeCommandState;
 #[cfg(feature = "docs-test")]

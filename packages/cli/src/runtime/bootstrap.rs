@@ -44,6 +44,9 @@ pub(super) async fn run_default_server_attach(
     connection_context: ConnectionContext<'_>,
 ) -> Result<u8> {
     switchy_log::info!("attach.bootstrap.default_start");
+    if let Ok(config) = BmuxConfig::load() {
+        super::priority::apply_process_interactive_priority(&config.performance.scheduling);
+    }
     // Bare `bmux` attaches locally unless `--target` is given explicitly;
     // `BMUX_TARGET` and `connections.default_target` do not redirect it.
     let attach_connection_context = connection_context
@@ -546,37 +549,49 @@ async fn run_server_start_inner(
     if daemon && !foreground_internal {
         let executable =
             std::env::current_exe().context("failed to resolve bmux executable path")?;
-        let mut child = ProcessCommand::new(executable);
         let log_level = EFFECTIVE_LOG_LEVEL.get().copied().unwrap_or(Level::INFO);
         // The level goes to the server as an argument, not as `BMUX_LOG_LEVEL`:
         // panes inherit the server's environment, and a level in every pane's
         // environment would send each bmux command's log lines to its terminal.
-        child
-            .args([
-                "--log-level",
-                match log_level {
-                    Level::ERROR => "error",
-                    Level::WARN => "warn",
-                    Level::INFO => "info",
-                    Level::DEBUG => "debug",
-                    Level::TRACE => "trace",
-                },
-            ])
-            .args(server_start_child_arguments(
+        let mut child_args = vec![
+            std::ffi::OsString::from("--log-level"),
+            std::ffi::OsString::from(match log_level {
+                Level::ERROR => "error",
+                Level::WARN => "warn",
+                Level::INFO => "info",
+                Level::DEBUG => "debug",
+                Level::TRACE => "trace",
+            }),
+        ];
+        child_args.extend(
+            server_start_child_arguments(
                 rolling_enabled_override,
                 &rolling_options,
                 pane_shell_integration_override,
-            ));
-        if let Some(startup_recording) = startup_recording.as_ref() {
-            set_startup_recording_env(&mut child, startup_recording)?;
-        }
+            )
+            .into_iter()
+            .map(std::ffi::OsString::from),
+        );
+        let (spawn_program, spawn_args) =
+            super::priority::wrap_daemon_command_for_interactive_scope(
+                &executable,
+                &child_args,
+                &config.performance.scheduling,
+            );
+        let used_scope_wrapper = spawn_program.as_os_str() != executable.as_os_str();
         let startup_log = paths.runtime_dir.join("server-startup.log");
-        let startup_output = open_server_startup_log(&paths.runtime_dir)?;
-        let mut child = spawn_daemon(&mut child, startup_output)
-            .context("failed to spawn background server")?;
+        let (mut child, spawned_with_scope) = spawn_daemon_with_fallback(
+            &spawn_program,
+            &spawn_args,
+            &executable,
+            &child_args,
+            used_scope_wrapper,
+            startup_recording.as_ref(),
+            &paths.runtime_dir,
+        )?;
 
         // Wait until verified readiness, process exit, or explicit user cancellation.
-        if !observe_daemon_startup(
+        let observed = observe_daemon_startup(
             &mut child,
             &startup_log,
             || {
@@ -587,8 +602,44 @@ async fn run_server_start_inner(
             },
             switchy_async::signal::ctrl_c(),
         )
-        .await?
-        {
+        .await;
+        let ready = match observed {
+            Ok(ready) => ready,
+            Err(error)
+                if spawned_with_scope
+                    && child.try_wait().ok().flatten().is_some()
+                    && !server_is_running(local_connection_context)
+                        .await
+                        .unwrap_or(false) =>
+            {
+                switchy_log::debug!(
+                    %error,
+                    "scoped background server exited before readiness; retrying direct spawn"
+                );
+                let mut direct = build_daemon_process_command(
+                    executable.as_os_str(),
+                    &child_args,
+                    startup_recording.as_ref(),
+                )?;
+                let startup_output = open_server_startup_log(&paths.runtime_dir)?;
+                child = spawn_daemon(&mut direct, startup_output)
+                    .context("failed to spawn background server")?;
+                observe_daemon_startup(
+                    &mut child,
+                    &startup_log,
+                    || {
+                        wait_for_server_running(
+                            std::time::Duration::from_millis(100),
+                            local_connection_context,
+                        )
+                    },
+                    switchy_async::signal::ctrl_c(),
+                )
+                .await?
+            }
+            Err(error) => return Err(error),
+        };
+        if !ready {
             eprintln!(
                 "Stopped waiting for daemon startup (pid {}); readiness is unconfirmed; daemon left running; startup diagnostics: {}",
                 child.id(),
@@ -601,6 +652,7 @@ async fn run_server_start_inner(
         return Ok(0);
     }
 
+    super::priority::apply_process_interactive_priority(&config.performance.scheduling);
     switchy_log::info!("server.startup.plugins.scan.begin");
     let registry = scan_available_plugins(&config, &paths)?;
     switchy_log::info!(
@@ -1038,6 +1090,53 @@ async fn run_server_start_inner(
     Ok(0)
 }
 
+fn build_daemon_process_command(
+    program: &std::ffi::OsStr,
+    args: &[std::ffi::OsString],
+    startup_recording: Option<&ManualRecordingStartOptions>,
+) -> Result<ProcessCommand> {
+    let mut command = ProcessCommand::new(program);
+    command.args(args);
+    if let Some(startup_recording) = startup_recording {
+        set_startup_recording_env(&mut command, startup_recording)?;
+    }
+    Ok(command)
+}
+
+fn spawn_daemon_with_fallback(
+    wrapped_program: &std::ffi::OsStr,
+    wrapped_args: &[std::ffi::OsString],
+    direct_program: &std::path::Path,
+    direct_args: &[std::ffi::OsString],
+    used_scope_wrapper: bool,
+    startup_recording: Option<&ManualRecordingStartOptions>,
+    runtime_dir: &std::path::Path,
+) -> Result<(DaemonChild, bool)> {
+    let mut primary =
+        build_daemon_process_command(wrapped_program, wrapped_args, startup_recording)?;
+    let startup_output = open_server_startup_log(runtime_dir)?;
+    match spawn_daemon(&mut primary, startup_output) {
+        Ok(child) => Ok((child, used_scope_wrapper)),
+        Err(error) if used_scope_wrapper => {
+            switchy_log::debug!(
+                %error,
+                wrapper = %PathBuf::from(wrapped_program).display(),
+                "scoped daemon spawn failed; falling back to direct spawn"
+            );
+            let mut fallback = build_daemon_process_command(
+                direct_program.as_os_str(),
+                direct_args,
+                startup_recording,
+            )?;
+            let fallback_output = open_server_startup_log(runtime_dir)?;
+            let child = spawn_daemon(&mut fallback, fallback_output)
+                .context("failed to spawn background server")?;
+            Ok((child, false))
+        }
+        Err(error) => Err(error).context("failed to spawn background server"),
+    }
+}
+
 fn set_startup_recording_env(
     command: &mut ProcessCommand,
     options: &ManualRecordingStartOptions,
@@ -1286,6 +1385,9 @@ pub(super) async fn run_session_attach(
         global,
         "attach.bootstrap.explicit_start"
     );
+    if let Ok(config) = BmuxConfig::load() {
+        super::priority::apply_process_interactive_priority(&config.performance.scheduling);
+    }
     let provider = super::attach::provider::resolve(target)?;
     if !provider.requires_fallback_client() {
         let reopen = provider.reopener();
@@ -2220,5 +2322,32 @@ state/diagnostics/events.jsonl:
         });
 
         assert_eq!(status, "quit blocked by session policy");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scoped_daemon_spawn_falls_back_to_direct_spawn_when_wrapper_missing() {
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("temp dir");
+        let runtime_dir = root.path().join("runtime");
+        let missing_wrapper = root.path().join("does-not-exist-systemd-run");
+        let direct_program = std::path::Path::new("/bin/sh");
+        let direct_args = vec![
+            std::ffi::OsString::from("-c"),
+            std::ffi::OsString::from("exit 0"),
+        ];
+
+        let (mut child, used_scope) = spawn_daemon_with_fallback(
+            missing_wrapper.as_os_str(),
+            &[std::ffi::OsString::from("--user")],
+            direct_program,
+            &direct_args,
+            true,
+            None,
+            &runtime_dir,
+        )
+        .expect("fallback direct spawn should succeed");
+        assert!(!used_scope, "expected fallback to clear scope flag");
+        let status = child.wait().expect("wait fallback child");
+        assert!(status.success(), "fallback direct child should exit 0");
     }
 }
