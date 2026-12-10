@@ -653,7 +653,14 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
                 else {
                     return;
                 };
-                let Ok(picture) = cx.record_component(content.body.as_component(), natural) else {
+                // Recorded under the card background, as the live paint is.
+                let mut recorded = None;
+                cx.with_style(Style::new().bg(bg), |cx| {
+                    recorded = cx
+                        .record_component(content.body.as_component(), natural)
+                        .ok();
+                });
+                let Some(picture) = recorded else {
                     return;
                 };
                 cx.with_child(
