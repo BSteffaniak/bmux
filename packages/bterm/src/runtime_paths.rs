@@ -456,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn boot_identity_is_stable_and_rejects_invalid_names_and_long_paths() {
+    fn boot_identity_is_stable_and_rejects_invalid_names_but_not_long_paths() {
         assert_eq!(boot_identity().unwrap(), boot_identity().unwrap());
         for invalid in [
             "",
@@ -466,12 +466,13 @@ mod tests {
         ] {
             assert!(RuntimeRoots::managed_for_boot(PathBuf::from("/bterm-test"), invalid).is_err());
         }
+        // A root of any length is accepted: the transport aliases over-long socket paths.
         assert!(
             RuntimeRoots::managed_for_boot(
                 PathBuf::from(format!("/{}", "x".repeat(108))),
                 "0123456789abcdef0123456789abcdef"
             )
-            .is_err()
+            .is_ok()
         );
     }
 
