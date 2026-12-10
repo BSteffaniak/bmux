@@ -1862,6 +1862,16 @@ commands. Changes to terminal protocol, query/reply, TERM, or profile behavior
 also require the compatibility matrix. Plugin source changes require rebuilding
 workspace plugins.
 
+Frame snapshots prove that a change leaves paint output untouched.
+`bmux_tui::snapshot` (enabled for other crates' tests by the `testing` feature)
+serializes a painted frame's cells and every metadata channel deterministically,
+and `check_snapshot` compares the result with a committed file, rewriting it when
+`BMUX_UPDATE_FRAME_SNAPSHOTS` is set. Every painting component has a committed
+scene in `packages/tui-components/tests/frame_snapshots/`; representation
+changes to cells or painting must leave them byte-identical. The phased plan
+these support, and the approved picture-cache decision, are in
+`docs/development/plane-foundation-plan.md`.
+
 Architecture checks must continue to prove that core TUI and runtime layers are
 domain-neutral and that deleted area-assigned rendering APIs, rendered-row
 caches, and unrestricted component buffer access are not reintroduced.
