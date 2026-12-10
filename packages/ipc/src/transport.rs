@@ -15,7 +15,7 @@ pub use security_policy::{IdentityPolicy, SymlinkPolicy, UnixSecurityPolicy};
 
 use crate::frame::{
     FrameDecodeError, FrameEncodeError, MAX_COMPRESSED_FRAME_SIZE, MAX_FRAME_PAYLOAD_SIZE,
-    decode_frame_compressed, decode_frame_exact, encode_frame, encode_frame_compressed,
+    decode_compressed_payload, decode_envelope_payload, encode_frame, encode_frame_compressed,
 };
 use crate::{Envelope, IpcEndpoint};
 use std::io;
@@ -820,13 +820,11 @@ where
     let payload_len = u32::from_le_bytes(len_bytes) as usize;
     // The length is untrusted: refuse it before allocating for it.
     check_frame_len(payload_len, MAX_FRAME_PAYLOAD_SIZE)?;
-    let mut frame = Vec::with_capacity(4 + payload_len);
-    frame.extend_from_slice(&len_bytes);
-    frame.resize(4 + payload_len, 0);
-    stream.read_exact(&mut frame[4..]).await?;
+    let mut payload = vec![0_u8; payload_len];
+    stream.read_exact(&mut payload).await?;
     let socket_read_us = read_started.elapsed().as_micros();
     let decode_started = Instant::now();
-    let envelope = decode_frame_exact(&frame)?;
+    let envelope = decode_envelope_payload(&payload)?;
     Ok((
         envelope,
         IpcReadTiming {
@@ -849,13 +847,11 @@ where
     stream.read_exact(&mut len_bytes).await?;
     let total_len = u32::from_le_bytes(len_bytes) as usize;
     check_frame_len(total_len, MAX_COMPRESSED_FRAME_SIZE)?;
-    let mut frame = Vec::with_capacity(4 + total_len);
-    frame.extend_from_slice(&len_bytes);
-    frame.resize(4 + total_len, 0);
-    stream.read_exact(&mut frame[4..]).await?;
+    let mut body = vec![0_u8; total_len];
+    stream.read_exact(&mut body).await?;
     let socket_read_us = read_started.elapsed().as_micros();
     let decode_started = Instant::now();
-    let envelope = decode_frame_compressed(&frame)?;
+    let envelope = decode_compressed_payload(&body)?;
     Ok((
         envelope,
         IpcReadTiming {

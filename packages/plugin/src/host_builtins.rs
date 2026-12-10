@@ -250,18 +250,19 @@ fn storage_get(
     connection: &HostConnectionInfo,
     payload: &[u8],
 ) -> Result<Vec<u8>> {
-    let total_started = Instant::now();
-    let decode_started = Instant::now();
+    let timing = PhaseChannel::Storage.enabled();
+    let total_started = timing.then(Instant::now);
+    let decode_started = timing.then(Instant::now);
     let request: CoreStorageGetRequest = decode_service_message(payload)?;
-    let decode_us = decode_started.elapsed().as_micros();
-    let validate_started = Instant::now();
+    let decode_us = decode_started.map_or(0, |t| t.elapsed().as_micros());
+    let validate_started = timing.then(Instant::now);
     validate_storage_key(&request.key)?;
-    let validate_us = validate_started.elapsed().as_micros();
+    let validate_us = validate_started.map_or(0, |t| t.elapsed().as_micros());
     // Durable storage is authoritative across independent host processes.
     // A process-local positive or negative cache cannot be coherent with
     // domain-owned cross-process mutation transactions.
     let cache_us = 0_u128;
-    let fs_started = Instant::now();
+    let fs_started = timing.then(Instant::now);
     let path = storage_file_path(connection, caller_plugin_id, &request.key);
     let value = match fs::File::open(path) {
         Ok(file) => {
@@ -281,28 +282,29 @@ fn storage_get(
             });
         }
     };
-    let fs_us = fs_started.elapsed().as_micros();
+    let fs_us = fs_started.map_or(0, |t| t.elapsed().as_micros());
     let cache_hit = false;
-    let encode_started = Instant::now();
-    let response = encode_service_message(&CoreStorageGetResponse {
-        value: value.clone(),
-    });
-    let encode_us = encode_started.elapsed().as_micros();
-    emit_phase_timing(
-        PhaseChannel::Storage,
-        &PhasePayload::new("storage.get")
-            .field("plugin_id", caller_plugin_id)
-            .field("key", request.key.as_str())
-            .field("cache_hit", cache_hit)
-            .field("value_len", value.as_ref().map_or(0, Vec::len))
-            .field("decode_us", decode_us)
-            .field("validate_us", validate_us)
-            .field("cache_us", cache_us)
-            .field("fs_us", fs_us)
-            .field("encode_us", encode_us)
-            .field("total_us", total_started.elapsed().as_micros())
-            .finish(),
-    );
+    let value_len = value.as_ref().map_or(0, Vec::len);
+    let encode_started = timing.then(Instant::now);
+    let response = encode_service_message(&CoreStorageGetResponse { value });
+    if let Some(total_started) = total_started {
+        let encode_us = encode_started.map_or(0, |t| t.elapsed().as_micros());
+        emit_phase_timing(
+            PhaseChannel::Storage,
+            &PhasePayload::new("storage.get")
+                .field("plugin_id", caller_plugin_id)
+                .field("key", request.key.as_str())
+                .field("cache_hit", cache_hit)
+                .field("value_len", value_len)
+                .field("decode_us", decode_us)
+                .field("validate_us", validate_us)
+                .field("cache_us", cache_us)
+                .field("fs_us", fs_us)
+                .field("encode_us", encode_us)
+                .field("total_us", total_started.elapsed().as_micros())
+                .finish(),
+        );
+    }
     response
 }
 
@@ -311,14 +313,15 @@ fn storage_set(
     connection: &HostConnectionInfo,
     payload: &[u8],
 ) -> Result<Vec<u8>> {
-    let total_started = Instant::now();
-    let decode_started = Instant::now();
+    let timing = PhaseChannel::Storage.enabled();
+    let total_started = timing.then(Instant::now);
+    let decode_started = timing.then(Instant::now);
     let request: CoreStorageSetRequest = decode_service_message(payload)?;
-    let decode_us = decode_started.elapsed().as_micros();
-    let validate_started = Instant::now();
+    let decode_us = decode_started.map_or(0, |t| t.elapsed().as_micros());
+    let validate_started = timing.then(Instant::now);
     validate_storage_key(&request.key)?;
-    let validate_us = validate_started.elapsed().as_micros();
-    let fs_started = Instant::now();
+    let validate_us = validate_started.map_or(0, |t| t.elapsed().as_micros());
+    let fs_started = timing.then(Instant::now);
     let path = storage_file_path(connection, caller_plugin_id, &request.key);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| PluginError::ServiceProtocol {
@@ -328,25 +331,27 @@ fn storage_set(
     write_storage_value(&path, &request.value).map_err(|error| PluginError::ServiceProtocol {
         details: format!("failed writing storage value: {error}"),
     })?;
-    let fs_us = fs_started.elapsed().as_micros();
+    let fs_us = fs_started.map_or(0, |t| t.elapsed().as_micros());
     let cache_us = 0_u128;
-    let encode_started = Instant::now();
+    let encode_started = timing.then(Instant::now);
     let response = encode_service_message(&());
-    let encode_us = encode_started.elapsed().as_micros();
-    emit_phase_timing(
-        PhaseChannel::Storage,
-        &PhasePayload::new("storage.set")
-            .field("plugin_id", caller_plugin_id)
-            .field("key", request.key.as_str())
-            .field("value_len", request.value.len())
-            .field("decode_us", decode_us)
-            .field("validate_us", validate_us)
-            .field("fs_us", fs_us)
-            .field("cache_us", cache_us)
-            .field("encode_us", encode_us)
-            .field("total_us", total_started.elapsed().as_micros())
-            .finish(),
-    );
+    if let Some(total_started) = total_started {
+        let encode_us = encode_started.map_or(0, |t| t.elapsed().as_micros());
+        emit_phase_timing(
+            PhaseChannel::Storage,
+            &PhasePayload::new("storage.set")
+                .field("plugin_id", caller_plugin_id)
+                .field("key", request.key.as_str())
+                .field("value_len", request.value.len())
+                .field("decode_us", decode_us)
+                .field("validate_us", validate_us)
+                .field("fs_us", fs_us)
+                .field("cache_us", cache_us)
+                .field("encode_us", encode_us)
+                .field("total_us", total_started.elapsed().as_micros())
+                .finish(),
+        );
+    }
     response
 }
 
@@ -356,10 +361,11 @@ fn volatile_get(
     payload: &[u8],
     volatile: &Mutex<BTreeMap<PluginStateKey, Vec<u8>>>,
 ) -> Result<Vec<u8>> {
-    let total_started = Instant::now();
+    let timing = PhaseChannel::Storage.enabled();
+    let total_started = timing.then(Instant::now);
     let request: bmux_plugin_sdk::VolatileStateGetRequest = decode_service_message(payload)?;
     validate_storage_key(request.key.as_str())?;
-    let map_started = Instant::now();
+    let map_started = timing.then(Instant::now);
     let value = {
         let map = volatile
             .lock()
@@ -371,20 +377,21 @@ fn volatile_get(
         ))
         .cloned()
     };
-    let map_us = map_started.elapsed().as_micros();
-    let response = encode_service_message(&bmux_plugin_sdk::VolatileStateGetResponse {
-        value: value.clone(),
-    });
-    emit_phase_timing(
-        PhaseChannel::Storage,
-        &PhasePayload::new("volatile_state.get")
-            .field("plugin_id", caller_plugin_id)
-            .field("key", request.key.as_str())
-            .field("value_len", value.as_ref().map_or(0, Vec::len))
-            .field("map_us", map_us)
-            .field("total_us", total_started.elapsed().as_micros())
-            .finish(),
-    );
+    let map_us = map_started.map_or(0, |t| t.elapsed().as_micros());
+    let value_len = value.as_ref().map_or(0, Vec::len);
+    let response = encode_service_message(&bmux_plugin_sdk::VolatileStateGetResponse { value });
+    if let Some(total_started) = total_started {
+        emit_phase_timing(
+            PhaseChannel::Storage,
+            &PhasePayload::new("volatile_state.get")
+                .field("plugin_id", caller_plugin_id)
+                .field("key", request.key.as_str())
+                .field("value_len", value_len)
+                .field("map_us", map_us)
+                .field("total_us", total_started.elapsed().as_micros())
+                .finish(),
+        );
+    }
     response
 }
 
@@ -394,37 +401,38 @@ fn volatile_set(
     payload: &[u8],
     volatile: &Mutex<BTreeMap<PluginStateKey, Vec<u8>>>,
 ) -> Result<Vec<u8>> {
-    let total_started = Instant::now();
+    let timing = PhaseChannel::Storage.enabled();
+    let total_started = timing.then(Instant::now);
     let request: bmux_plugin_sdk::VolatileStateSetRequest = decode_service_message(payload)?;
     validate_storage_key(request.key.as_str())?;
-    let map_started = Instant::now();
+    let value_len = request.value.len();
+    let map_started = timing.then(Instant::now);
     {
         let mut map = volatile
             .lock()
             .map_err(|_| protocol("volatile state lock poisoned"))?;
         let key = plugin_state_key(connection, caller_plugin_id, request.key.as_str());
         let previous = map.get(&key).map_or(0, Vec::len);
-        let bytes = map.values().map(Vec::len).sum::<usize>() - previous + request.value.len();
+        let bytes = map.values().map(Vec::len).sum::<usize>() - previous + value_len;
         if (!map.contains_key(&key) && map.len() >= 1024) || bytes > 16 * 1024 * 1024 {
             return Err(protocol("volatile state capacity exceeded"));
         }
-        map.insert(
-            plugin_state_key(connection, caller_plugin_id, request.key.as_str()),
-            request.value.clone(),
+        map.insert(key, request.value);
+    }
+    let map_us = map_started.map_or(0, |t| t.elapsed().as_micros());
+    let response = encode_service_message(&());
+    if let Some(total_started) = total_started {
+        emit_phase_timing(
+            PhaseChannel::Storage,
+            &PhasePayload::new("volatile_state.set")
+                .field("plugin_id", caller_plugin_id)
+                .field("key", request.key.as_str())
+                .field("value_len", value_len)
+                .field("map_us", map_us)
+                .field("total_us", total_started.elapsed().as_micros())
+                .finish(),
         );
     }
-    let map_us = map_started.elapsed().as_micros();
-    let response = encode_service_message(&());
-    emit_phase_timing(
-        PhaseChannel::Storage,
-        &PhasePayload::new("volatile_state.set")
-            .field("plugin_id", caller_plugin_id)
-            .field("key", request.key.as_str())
-            .field("value_len", request.value.len())
-            .field("map_us", map_us)
-            .field("total_us", total_started.elapsed().as_micros())
-            .finish(),
-    );
     response
 }
 
@@ -434,10 +442,11 @@ fn volatile_clear(
     payload: &[u8],
     volatile: &Mutex<BTreeMap<PluginStateKey, Vec<u8>>>,
 ) -> Result<Vec<u8>> {
-    let total_started = Instant::now();
+    let timing = PhaseChannel::Storage.enabled();
+    let total_started = timing.then(Instant::now);
     let request: bmux_plugin_sdk::VolatileStateClearRequest = decode_service_message(payload)?;
     validate_storage_key(request.key.as_str())?;
-    let map_started = Instant::now();
+    let map_started = timing.then(Instant::now);
     {
         let mut map = volatile
             .lock()
@@ -448,17 +457,19 @@ fn volatile_clear(
             request.key.as_str(),
         ));
     }
-    let map_us = map_started.elapsed().as_micros();
+    let map_us = map_started.map_or(0, |t| t.elapsed().as_micros());
     let response = encode_service_message(&());
-    emit_phase_timing(
-        PhaseChannel::Storage,
-        &PhasePayload::new("volatile_state.clear")
-            .field("plugin_id", caller_plugin_id)
-            .field("key", request.key.as_str())
-            .field("map_us", map_us)
-            .field("total_us", total_started.elapsed().as_micros())
-            .finish(),
-    );
+    if let Some(total_started) = total_started {
+        emit_phase_timing(
+            PhaseChannel::Storage,
+            &PhasePayload::new("volatile_state.clear")
+                .field("plugin_id", caller_plugin_id)
+                .field("key", request.key.as_str())
+                .field("map_us", map_us)
+                .field("total_us", total_started.elapsed().as_micros())
+                .finish(),
+        );
+    }
     response
 }
 

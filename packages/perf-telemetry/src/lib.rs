@@ -17,6 +17,10 @@ struct BufferedPhaseEvent {
 }
 
 static PHASE_BUFFER: OnceLock<Mutex<Vec<BufferedPhaseEvent>>> = OnceLock::new();
+static ENABLED_CHANNELS: OnceLock<u8> = OnceLock::new();
+static BUFFERED_MODE: OnceLock<bool> = OnceLock::new();
+static BUFFER_LIMIT: OnceLock<usize> = OnceLock::new();
+static PHASE_FILTER: OnceLock<Option<Vec<String>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhaseChannel {
@@ -36,6 +40,16 @@ pub const ALL_PHASE_CHANNELS: [PhaseChannel; 5] = [
 ];
 
 impl PhaseChannel {
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Plugin => 1 << 0,
+            Self::Attach => 1 << 1,
+            Self::Service => 1 << 2,
+            Self::Ipc => 1 << 3,
+            Self::Storage => 1 << 4,
+        }
+    }
+
     #[must_use]
     pub const fn marker(self) -> &'static str {
         match self {
@@ -60,8 +74,41 @@ impl PhaseChannel {
 
     #[must_use]
     pub fn enabled(self) -> bool {
-        std::env::var_os(self.env_var()).is_some()
+        is_enabled(self)
     }
+}
+
+fn compute_enabled_mask<F>(mut is_set: F) -> u8
+where
+    F: FnMut(&str) -> bool,
+{
+    let mut mask = 0u8;
+    for channel in ALL_PHASE_CHANNELS {
+        if is_set(channel.env_var()) {
+            mask |= channel.bit();
+        }
+    }
+    mask
+}
+
+fn enabled_channels_mask() -> u8 {
+    *ENABLED_CHANNELS.get_or_init(|| compute_enabled_mask(|var| std::env::var_os(var).is_some()))
+}
+
+/// Fast cached check for whether telemetry is enabled for `channel`.
+///
+/// The process environment is read once on first check and cached in a
+/// `OnceLock`, avoiding global environment lock contention and allocations on
+/// disabled hot paths.
+#[must_use]
+pub fn is_enabled(channel: PhaseChannel) -> bool {
+    (enabled_channels_mask() & channel.bit()) != 0
+}
+
+/// Fast cached check for whether any telemetry channel is enabled.
+#[must_use]
+pub fn any_enabled() -> bool {
+    enabled_channels_mask() != 0
 }
 
 #[must_use]
@@ -73,7 +120,27 @@ pub fn phase_marker_payload(line: &str) -> Option<&str> {
 }
 
 pub fn emit(channel: PhaseChannel, payload: &Value) {
-    if !channel.enabled() || !phase_filter_allows(payload) {
+    if !is_enabled(channel) {
+        return;
+    }
+    emit_enabled(channel, payload);
+}
+
+/// Emit a phase timing event only when `channel` is enabled, skipping `build`
+/// (and any payload/JSON allocations inside it) when telemetry is disabled.
+pub fn emit_with<F>(channel: PhaseChannel, build: F)
+where
+    F: FnOnce() -> Value,
+{
+    if !is_enabled(channel) {
+        return;
+    }
+    let payload = build();
+    emit_enabled(channel, &payload);
+}
+
+fn emit_enabled(channel: PhaseChannel, payload: &Value) {
+    if !phase_filter_allows(payload) {
         return;
     }
     if buffered_mode_enabled() {
@@ -97,10 +164,12 @@ pub fn flush() {
 }
 
 fn buffered_mode_enabled() -> bool {
-    matches!(
-        std::env::var(TIMING_MODE_ENV).as_deref(),
-        Ok("buffered" | "buffer" | "batch" | "batched")
-    ) || std::env::var_os(BUFFERED_ENV).is_some()
+    *BUFFERED_MODE.get_or_init(|| {
+        matches!(
+            std::env::var(TIMING_MODE_ENV).as_deref(),
+            Ok("buffered" | "buffer" | "batch" | "batched")
+        ) || std::env::var_os(BUFFERED_ENV).is_some()
+    })
 }
 
 fn buffer_event(channel: PhaseChannel, payload: Value) {
@@ -119,11 +188,13 @@ fn buffer_event(channel: PhaseChannel, payload: Value) {
 }
 
 fn buffer_limit() -> usize {
-    std::env::var(BUFFER_LIMIT_ENV)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_BUFFER_LIMIT)
+    *BUFFER_LIMIT.get_or_init(|| {
+        std::env::var(BUFFER_LIMIT_ENV)
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(DEFAULT_BUFFER_LIMIT)
+    })
 }
 
 fn write_phase_event(channel: PhaseChannel, payload: &Value) {
@@ -131,17 +202,27 @@ fn write_phase_event(channel: PhaseChannel, payload: &Value) {
 }
 
 fn phase_filter_allows(payload: &Value) -> bool {
-    let Some(filter) = std::env::var_os(FILTER_ENV) else {
+    let Some(patterns) = PHASE_FILTER
+        .get_or_init(|| {
+            std::env::var_os(FILTER_ENV).map(|filter| {
+                filter
+                    .to_string_lossy()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|pattern| !pattern.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect::<Vec<_>>()
+            })
+        })
+        .as_ref()
+    else {
         return true;
     };
-    let filter = filter.to_string_lossy();
     let Some(phase) = payload.get("phase").and_then(Value::as_str) else {
         return true;
     };
-    filter
-        .split(',')
-        .map(str::trim)
-        .filter(|pattern| !pattern.is_empty())
+    patterns
+        .iter()
         .any(|pattern| phase_matches_filter(phase, pattern))
 }
 
@@ -269,5 +350,40 @@ mod tests {
             "service.server_invoke"
         ));
         assert!(!phase_matches_filter("plugin.command", "service.*"));
+    }
+
+    #[test]
+    fn compute_enabled_mask_tracks_individual_channels() {
+        let empty = compute_enabled_mask(|_| false);
+        assert_eq!(empty, 0);
+        for channel in ALL_PHASE_CHANNELS {
+            let mask = compute_enabled_mask(|var| var == channel.env_var());
+            assert_ne!(mask & channel.bit(), 0);
+            for other in ALL_PHASE_CHANNELS {
+                if other != channel {
+                    assert_eq!(mask & other.bit(), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn emit_with_skips_payload_builder_when_channel_disabled() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Ensure this test runs when telemetry is disabled for at least one channel.
+        let Some(disabled) = ALL_PHASE_CHANNELS
+            .into_iter()
+            .find(|channel| !is_enabled(*channel))
+        else {
+            return;
+        };
+
+        let builds = AtomicUsize::new(0);
+        emit_with(disabled, || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            PhasePayload::new("should.not.allocate").finish()
+        });
+        assert_eq!(builds.load(Ordering::SeqCst), 0);
     }
 }

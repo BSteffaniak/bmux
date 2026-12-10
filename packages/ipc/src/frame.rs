@@ -1,9 +1,12 @@
 use crate::compression::{self, CompressionCodec, CompressionHint};
-use crate::{Envelope, ProtocolVersion, decode, encode};
+use crate::{Envelope, ProtocolVersion, decode};
 use bmux_attach_image_protocol::CompressionId;
 use switchy_error_derive::Error;
 
 const FRAME_LEN_BYTES: usize = 4;
+/// Estimated serialized header overhead for an [`Envelope`] excluding its
+/// payload bytes (version + `request_id` + kind + length varint).
+const ENVELOPE_HEADER_CAPACITY_HINT: usize = 32;
 
 /// Maximum accepted encoded envelope payload size (8 MiB).
 ///
@@ -78,22 +81,24 @@ const fn check_envelope_payload(envelope: &Envelope) -> Result<(), FrameEncodeEr
 /// Returns an error if payload serialization fails or exceeds max size.
 pub fn encode_frame(envelope: &Envelope) -> Result<Vec<u8>, FrameEncodeError> {
     check_envelope_payload(envelope)?;
-    let payload = encode(envelope)?;
-    if payload.len() > MAX_FRAME_PAYLOAD_SIZE {
+    let mut frame =
+        Vec::with_capacity(FRAME_LEN_BYTES + ENVELOPE_HEADER_CAPACITY_HINT + envelope.payload.len());
+    frame.extend_from_slice(&[0_u8; FRAME_LEN_BYTES]);
+    bmux_codec::append_positional(envelope, &mut frame)?;
+    let payload_len = frame.len() - FRAME_LEN_BYTES;
+    if payload_len > MAX_FRAME_PAYLOAD_SIZE {
         return Err(FrameEncodeError::PayloadTooLarge {
-            actual: payload.len(),
+            actual: payload_len,
             max: MAX_FRAME_PAYLOAD_SIZE,
         });
     }
 
     let payload_len =
-        u32::try_from(payload.len()).map_err(|_| FrameEncodeError::PayloadTooLarge {
-            actual: payload.len(),
+        u32::try_from(payload_len).map_err(|_| FrameEncodeError::PayloadTooLarge {
+            actual: payload_len,
             max: MAX_FRAME_PAYLOAD_SIZE,
         })?;
-    let mut frame = Vec::with_capacity(FRAME_LEN_BYTES + payload.len());
-    frame.extend_from_slice(&payload_len.to_le_bytes());
-    frame.extend_from_slice(&payload);
+    frame[..FRAME_LEN_BYTES].copy_from_slice(&payload_len.to_le_bytes());
     Ok(frame)
 }
 
@@ -155,7 +160,7 @@ const fn frame_payload_len(bytes: &[u8]) -> Result<Option<usize>, FrameDecodeErr
     Ok(Some(payload_len))
 }
 
-fn decode_envelope_payload(payload: &[u8]) -> Result<Envelope, FrameDecodeError> {
+pub(crate) fn decode_envelope_payload(payload: &[u8]) -> Result<Envelope, FrameDecodeError> {
     let envelope: Envelope = decode(payload).map_err(FrameDecodeError::Deserialize)?;
     if envelope.version != ProtocolVersion::current() {
         return Err(FrameDecodeError::UnsupportedVersion {
@@ -164,6 +169,28 @@ fn decode_envelope_payload(payload: &[u8]) -> Result<Envelope, FrameDecodeError>
         });
     }
     Ok(envelope)
+}
+
+pub(crate) fn decode_compressed_payload(body: &[u8]) -> Result<Envelope, FrameDecodeError> {
+    let Some((&comp_byte, payload_bytes)) = body.split_first() else {
+        return Err(FrameDecodeError::IncompleteFrame);
+    };
+
+    match CompressionId::from_byte(comp_byte) {
+        Some(CompressionId::None) => decode_envelope_payload(payload_bytes),
+        Some(id) => {
+            let data =
+                compression::decompress_by_id_bounded(payload_bytes, id, MAX_FRAME_PAYLOAD_SIZE)?;
+            if data.len() > MAX_FRAME_PAYLOAD_SIZE {
+                return Err(FrameDecodeError::PayloadTooLarge {
+                    actual: data.len(),
+                    max: MAX_FRAME_PAYLOAD_SIZE,
+                });
+            }
+            decode_envelope_payload(&data)
+        }
+        None => Err(FrameDecodeError::UnknownCompression(comp_byte)),
+    }
 }
 
 // ── Compressed frame encoding/decoding ───────────────────────────────────────
@@ -197,43 +224,37 @@ pub fn encode_frame_compressed(
     codec: Option<&dyn CompressionCodec>,
 ) -> Result<Vec<u8>, FrameEncodeError> {
     check_envelope_payload(envelope)?;
-    let serialized = encode(envelope)?;
-    if serialized.len() > MAX_FRAME_PAYLOAD_SIZE {
+    let header_len = FRAME_LEN_BYTES + 1;
+    let mut frame =
+        Vec::with_capacity(header_len + ENVELOPE_HEADER_CAPACITY_HINT + envelope.payload.len());
+    frame.extend_from_slice(&[0_u8; FRAME_LEN_BYTES + 1]);
+    bmux_codec::append_positional(envelope, &mut frame)?;
+    let serialized_len = frame.len() - header_len;
+    if serialized_len > MAX_FRAME_PAYLOAD_SIZE {
         return Err(FrameEncodeError::PayloadTooLarge {
-            actual: serialized.len(),
+            actual: serialized_len,
             max: MAX_FRAME_PAYLOAD_SIZE,
         });
     }
 
-    let (payload_bytes, comp_byte) = if let Some(codec) = codec {
-        if serialized.len() >= codec.threshold(CompressionHint::Frame) {
-            if let Some(compressed) = codec.compress(&serialized, CompressionHint::Frame) {
-                if compressed.len() < serialized.len() {
-                    (compressed, codec.id() as u8)
-                } else {
-                    (serialized, 0u8)
-                }
-            } else {
-                (serialized, 0u8)
-            }
-        } else {
-            (serialized, 0u8)
-        }
-    } else {
-        (serialized, 0u8)
-    };
+    if let Some(codec) = codec
+        && serialized_len >= codec.threshold(CompressionHint::Frame)
+        && let Some(compressed) = codec.compress(&frame[header_len..], CompressionHint::Frame)
+        && compressed.len() < serialized_len
+    {
+        frame.truncate(FRAME_LEN_BYTES);
+        frame.push(codec.id() as u8);
+        frame.extend_from_slice(&compressed);
+    }
 
     // total_len = 1 (compression byte) + payload_bytes.len()
-    let total_len = 1 + payload_bytes.len();
+    let total_len = frame.len() - FRAME_LEN_BYTES;
     let total_len_u32 =
         u32::try_from(total_len).map_err(|_| FrameEncodeError::PayloadTooLarge {
             actual: total_len,
             max: MAX_COMPRESSED_FRAME_SIZE,
         })?;
-    let mut frame = Vec::with_capacity(FRAME_LEN_BYTES + total_len);
-    frame.extend_from_slice(&total_len_u32.to_le_bytes());
-    frame.push(comp_byte);
-    frame.extend_from_slice(&payload_bytes);
+    frame[..FRAME_LEN_BYTES].copy_from_slice(&total_len_u32.to_le_bytes());
     Ok(frame)
 }
 
@@ -265,26 +286,7 @@ pub fn decode_frame_compressed(frame: &[u8]) -> Result<Envelope, FrameDecodeErro
         return Err(FrameDecodeError::TrailingBytes);
     }
 
-    let comp_byte = frame[FRAME_LEN_BYTES];
-    let payload_bytes = &frame[FRAME_LEN_BYTES + 1..expected];
-
-    let decompressed = match CompressionId::from_byte(comp_byte) {
-        Some(CompressionId::None) => payload_bytes.to_vec(),
-        Some(id) => {
-            let data =
-                compression::decompress_by_id_bounded(payload_bytes, id, MAX_FRAME_PAYLOAD_SIZE)?;
-            if data.len() > MAX_FRAME_PAYLOAD_SIZE {
-                return Err(FrameDecodeError::PayloadTooLarge {
-                    actual: data.len(),
-                    max: MAX_FRAME_PAYLOAD_SIZE,
-                });
-            }
-            data
-        }
-        None => return Err(FrameDecodeError::UnknownCompression(comp_byte)),
-    };
-
-    decode_envelope_payload(&decompressed)
+    decode_compressed_payload(&frame[FRAME_LEN_BYTES..expected])
 }
 
 /// Try to decode one compressed frame from a mutable input buffer.
@@ -477,5 +479,45 @@ mod tests {
         let error =
             super::decode_frame_compressed(&frame).expect_err("should reject unknown compression");
         assert!(matches!(error, FrameDecodeError::UnknownCompression(0xFF)));
+    }
+
+    #[test]
+    fn single_buffer_encode_frame_matches_wire_format_exactly() {
+        for payload in [Vec::new(), vec![1, 2, 3, 4], vec![0xAB; 4096]] {
+            let envelope = Envelope::new(1234, EnvelopeKind::Response, payload);
+            let encoded_envelope = encode(&envelope).expect("envelope should encode");
+            let mut expected = Vec::with_capacity(4 + encoded_envelope.len());
+            expected.extend_from_slice(
+                &u32::try_from(encoded_envelope.len())
+                    .expect("fits in u32")
+                    .to_le_bytes(),
+            );
+            expected.extend_from_slice(&encoded_envelope);
+
+            let frame = encode_frame(&envelope).expect("single-buffer encode_frame should succeed");
+            assert_eq!(frame, expected);
+            assert_eq!(
+                decode_frame_exact(&frame).expect("frame should decode"),
+                envelope
+            );
+
+            let mut expected_compressed = Vec::with_capacity(5 + encoded_envelope.len());
+            expected_compressed.extend_from_slice(
+                &u32::try_from(1 + encoded_envelope.len())
+                    .expect("fits in u32")
+                    .to_le_bytes(),
+            );
+            expected_compressed.push(0);
+            expected_compressed.extend_from_slice(&encoded_envelope);
+
+            let compressed_frame = super::encode_frame_compressed(&envelope, None)
+                .expect("single-buffer encode_frame_compressed should succeed");
+            assert_eq!(compressed_frame, expected_compressed);
+            assert_eq!(
+                super::decode_frame_compressed(&compressed_frame)
+                    .expect("compressed frame should decode"),
+                envelope
+            );
+        }
     }
 }
