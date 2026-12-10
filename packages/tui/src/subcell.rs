@@ -22,7 +22,8 @@
 //!
 //! - [`SubcellRaster::dot`] and [`SubcellRaster::point`] set one dot.
 //! - [`SubcellRaster::line`] clips the segment to the raster grown by one dot on every side
-//!   (Liang–Barsky), then steps along it (DDA). [`SubcellRaster::polyline`] joins several.
+//!   (Liang–Barsky), then steps along it (DDA); [`SubcellLineClip`] sets where the samples of a
+//!   clipped segment fall. [`SubcellRaster::polyline`] joins several.
 //! - [`SubcellRaster::dot_line`] joins two integer dots with Bresenham's algorithm, the exact
 //!   dot-for-dot stroke integer layouts expect.
 //! - [`SubcellRaster::cubic`] subdivides a cubic Bézier (de Casteljau at `t = ½`) until each piece
@@ -118,6 +119,22 @@ pub enum BlockSubstitution {
     QuadrantFirst,
 }
 
+/// Where [`SubcellRaster::line`] puts the samples of a segment cut by the raster's edge.
+///
+/// Both clip the segment to the raster grown by one dot (Liang–Barsky, the same cut parameters)
+/// and draw an unclipped segment identically; they differ only in how a clipped one is sampled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SubcellLineClip {
+    /// Sample between the clipped endpoints, each lying exactly on the side that cut it. Exact
+    /// however far off screen the original endpoints are.
+    #[default]
+    Snapped,
+    /// Sample the original segment's parameter over its visible interval, interpolating both
+    /// coordinates from the original endpoints (the classic Liang–Barsky stepping, as drawn by
+    /// rasters that predate [`Self::Snapped`]). Endpoints very far off screen lose precision.
+    Parametric,
+}
+
 /// The color of a dot and how much it matters when dots share a cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SubcellInk {
@@ -193,6 +210,7 @@ pub struct SubcellRaster {
     height: u16,
     mode: SubcellMode,
     substitution: BlockSubstitution,
+    line_clip: SubcellLineClip,
     cells: Vec<SubcellCell>,
 }
 
@@ -205,6 +223,7 @@ impl SubcellRaster {
             height,
             mode,
             substitution: BlockSubstitution::None,
+            line_clip: SubcellLineClip::Snapped,
             cells: vec![SubcellCell::default(); usize::from(width) * usize::from(height)],
         }
     }
@@ -213,6 +232,13 @@ impl SubcellRaster {
     #[must_use]
     pub const fn substitution(mut self, substitution: BlockSubstitution) -> Self {
         self.substitution = substitution;
+        self
+    }
+
+    /// Return this raster sampling clipped strokes as `line_clip` says.
+    #[must_use]
+    pub const fn line_clip(mut self, line_clip: SubcellLineClip) -> Self {
+        self.line_clip = line_clip;
         self
     }
 
@@ -335,9 +361,14 @@ impl SubcellRaster {
     /// A straight stroke from `a` to `b`, clipped to the raster grown by one dot on every side.
     ///
     /// It sets the dots under evenly spaced samples (about 1.2 per dot of the longer axis), the
-    /// first in `a`'s dot and the last in `b`'s when they are on the raster.
+    /// first in `a`'s dot and the last in `b`'s when they are on the raster. A clipped segment is
+    /// sampled as the raster's [`SubcellLineClip`] says.
     pub fn line(&mut self, a: (f64, f64), b: (f64, f64), ink: SubcellInk) {
         if !(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite()) {
+            return;
+        }
+        if self.line_clip == SubcellLineClip::Parametric {
+            self.parametric_line(a, b, ink);
             return;
         }
         let Some((a, b)) = self.clip(a, b) else {
@@ -351,6 +382,53 @@ impl SubcellRaster {
             // Steps are viewport-sized, far below f64's exact integer range.
             #[allow(clippy::cast_precision_loss)]
             let t = s as f64 / steps as f64;
+            if let (Some(px), Some(py)) =
+                (dot_index(dx.mul_add(t, a.0)), dot_index(dy.mul_add(t, a.1)))
+            {
+                self.dot(px, py, ink);
+            }
+        }
+    }
+
+    /// [`Self::line`] under [`SubcellLineClip::Parametric`].
+    #[allow(clippy::many_single_char_names)] // a, b, w, h, p, q, r, t: the algorithm's own names
+    fn parametric_line(&mut self, a: (f64, f64), b: (f64, f64), ink: SubcellInk) {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        if !(dx.is_finite() && dy.is_finite()) {
+            return;
+        }
+        let (w, h) = self.dot_extent();
+        let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+        for (p, q) in [
+            (-dx, a.0 + 1.0),
+            (dx, w + 1.0 - a.0),
+            (-dy, a.1 + 1.0),
+            (dy, h + 1.0 - a.1),
+        ] {
+            if p == 0.0 {
+                if q < 0.0 {
+                    return;
+                }
+            } else {
+                let r = q / p;
+                if p < 0.0 {
+                    t0 = t0.max(r);
+                } else {
+                    t1 = t1.min(r);
+                }
+            }
+        }
+        if t0 > t1 {
+            return;
+        }
+        let length = (t1 - t0) * dx.abs().max(dy.abs());
+        // Clipped to the raster, so the count stays viewport-sized.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let steps = (length * 1.2).ceil().max(1.0) as u64;
+        for s in 0..=steps {
+            // Steps are viewport-sized, far below f64's exact integer range.
+            #[allow(clippy::cast_precision_loss)]
+            let t = (t1 - t0).mul_add(s as f64 / steps as f64, t0);
             if let (Some(px), Some(py)) =
                 (dot_index(dx.mul_add(t, a.0)), dot_index(dy.mul_add(t, a.1)))
             {

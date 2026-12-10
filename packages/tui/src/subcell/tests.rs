@@ -115,6 +115,40 @@ fn far_off_endpoints_clip_to_the_same_visible_stroke() {
 }
 
 #[test]
+fn parametric_clipping_differs_only_for_clipped_segments() {
+    let parametric =
+        || SubcellRaster::new(10, 3, SubcellMode::Braille).line_clip(SubcellLineClip::Parametric);
+    // On the raster: both policies draw the same dots.
+    for (a, b) in [
+        ((0.2, 0.7), (19.9, 11.1)),
+        ((17.5, 0.1), (0.5, 11.9)),
+        ((3.3, 3.3), (3.6, 3.9)),
+        ((-0.5, 5.5), (20.5, 5.5)),
+    ] {
+        let mut snapped = SubcellRaster::new(10, 3, SubcellMode::Braille);
+        snapped.line(a, b, ink());
+        let mut other = parametric();
+        other.line(a, b, ink());
+        assert_eq!(dots(&snapped), dots(&other), "{a:?} → {b:?}");
+    }
+    // Clipped: the samples still follow the original segment, sampled over its visible part.
+    let mut raster = parametric();
+    raster.line((-40.0, -20.0), (60.0, 30.0), ink());
+    let drawn = dots(&raster);
+    assert!(drawn.len() >= 18, "{drawn:?}");
+    assert!(
+        drawn.iter().all(|&(px, py)| (py - px / 2).abs() <= 1),
+        "{drawn:?}"
+    );
+    // Entirely off, or not finite: nothing.
+    let mut raster = parametric();
+    raster.line((-1e15, -50.0), (1e15, -50.0), ink());
+    raster.line((f64::NAN, 1.0), (3.0, 1.0), ink());
+    raster.line((-f64::MAX, 1.0), (f64::MAX, 1.0), ink());
+    assert_eq!(dots(&raster), NONE);
+}
+
+#[test]
 fn dot_lines_clip_far_off_endpoints() {
     let mut raster = SubcellRaster::new(10, 3, SubcellMode::Braille);
     raster.dot_line((-1_000_000_000_000, 4), (1_000_000_000_000, 4), ink());
