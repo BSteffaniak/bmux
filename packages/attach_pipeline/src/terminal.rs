@@ -480,17 +480,21 @@ impl<W: Write> TerminalIo<W> {
     /// custom [`FencedTerminalInput`] is installed via
     /// [`Self::install_fenced_input`].
     #[must_use]
-    pub fn with_input_thread_init<F>(mut self, on_thread_start: F) -> Self
+    pub fn with_input_thread_init<F>(self, on_thread_start: F) -> Self
     where
         F: FnOnce() + Send + 'static,
     {
         #[cfg(target_os = "linux")]
         {
-            self.input_thread_init = Some(Box::new(on_thread_start));
+            let mut this = self;
+            this.input_thread_init = Some(Box::new(on_thread_start));
+            this
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = on_thread_start;
-        self
+        {
+            let _ = on_thread_start;
+            self
+        }
     }
 
     /// Install the sole fence-capable reader before entering terminal modes.
