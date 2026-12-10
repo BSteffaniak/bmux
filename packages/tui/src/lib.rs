@@ -15,6 +15,8 @@ pub mod ansi;
 pub mod blend;
 pub mod buffer;
 pub mod capabilities;
+#[cfg(test)]
+mod cell_bench;
 pub mod chrome;
 pub mod clock;
 pub mod component;

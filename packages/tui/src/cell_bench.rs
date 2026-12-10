@@ -1,0 +1,227 @@
+//! What the cell primitives cost at a large size: the baselines the compact-cell and picture
+//! work (see `docs/development/plane-foundation-plan.md`) are measured against.
+//!
+//! Run with `cargo test -p bmux_tui --release cell_bench -- --ignored --nocapture`.
+//! Every operation runs over a 420x90 buffer of styled, highlighted-code-like content; each
+//! reports the median of several timed batches, per operation and per cell. Correctness of these
+//! operations is covered by the buffer, paint and ANSI tests; this reports time only.
+
+use std::hint::black_box;
+use std::time::{Duration, Instant};
+
+use crate::ansi::{write_ansi_frame, write_ansi_frame_diff};
+use crate::buffer::Buffer;
+use crate::frame::Frame;
+use crate::geometry::{Point, Rect};
+use crate::paint::{PaintCx, SizedCell};
+use crate::style::{Color, Modifier, Style};
+
+const WIDTH: u16 = 420;
+const HEIGHT: u16 = 90;
+const CELLS: u32 = WIDTH as u32 * HEIGHT as u32;
+/// Timed batches per operation; the median batch is reported.
+const BATCHES: usize = 9;
+
+/// Row `y` of the content: words with a style change every few cells, like highlighted code,
+/// varied by `seed` so two buffers can differ.
+fn row(y: u16, seed: u64) -> Vec<(String, Style)> {
+    let mut state = (u64::from(y) ^ seed).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut style = Style::new();
+    (0..WIDTH)
+        .map(|column| {
+            if column % 6 == 0 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                style =
+                    Style::new().fg(Color::Indexed(u8::try_from(state % 200).unwrap_or(0) + 16));
+                if state.is_multiple_of(5) {
+                    style = style.add_modifier(Modifier::BOLD);
+                }
+            }
+            let symbol = if (state >> (column % 32)).is_multiple_of(9) {
+                ' '
+            } else {
+                char::from(b'a' + u8::try_from((state >> (column % 40)) % 26).unwrap_or(0))
+            };
+            (symbol.to_string(), style)
+        })
+        .collect()
+}
+
+fn content(seed: u64) -> Vec<Vec<(String, Style)>> {
+    (0..HEIGHT).map(|y| row(y, seed)).collect()
+}
+
+fn painted(content: &[Vec<(String, Style)>]) -> Buffer {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH, HEIGHT));
+    for (y, cells) in (0..).zip(content) {
+        for (x, (symbol, style)) in (0..).zip(cells) {
+            buffer.set_cell(Point::new(x, y), symbol, *style);
+        }
+    }
+    buffer
+}
+
+/// Time `iterations` runs of `op` per batch and report the median batch.
+fn measure(name: &str, iterations: u32, cells_per_op: u32, mut op: impl FnMut()) {
+    op();
+    let mut batches: Vec<Duration> = (0..BATCHES)
+        .map(|_| {
+            let started = Instant::now();
+            for _ in 0..iterations {
+                op();
+            }
+            started.elapsed()
+        })
+        .collect();
+    batches.sort_unstable();
+    let median = batches[BATCHES / 2];
+    let per_op_ns = median.as_nanos() / u128::from(iterations);
+    let per_cell_ps = median.as_nanos() * 1000 / u128::from(iterations * cells_per_op.max(1));
+    println!("{name}: {per_op_ns} ns/op, {per_cell_ps} ps/cell");
+}
+
+#[test]
+#[ignore = "benchmark; run with --release -- --ignored --nocapture"]
+fn cell_bench() {
+    let first = content(1);
+    let second = content(2);
+    let base = painted(&first);
+    let mut target = Buffer::empty(Rect::new(0, 0, WIDTH, HEIGHT));
+    writes(&first, &mut target);
+    copies(&base, &second);
+    diffs_and_encoding(&base, &second);
+    blit(&second, &mut target);
+}
+
+/// Cell write: every cell through the buffer's checked write, then through a paint context.
+fn writes(first: &[Vec<(String, Style)>], target: &mut Buffer) {
+    measure("cell write: Buffer::set_cell, 420x90", 20, CELLS, || {
+        for (y, cells) in (0..).zip(first) {
+            for (x, (symbol, style)) in (0..).zip(cells) {
+                target.set_cell(Point::new(x, y), symbol, *style);
+            }
+        }
+        black_box(&target);
+    });
+    measure(
+        "cell write: PaintCx::replace_cells, 420x90",
+        20,
+        CELLS,
+        || {
+            let mut frame = Frame::new(target);
+            let mut cx = PaintCx::new(&mut frame);
+            for (y, cells) in (0_i64..).zip(first) {
+                cx.replace_cells(
+                    0,
+                    y,
+                    cells.iter().map(|(symbol, style)| SizedCell {
+                        symbol,
+                        width: 1,
+                        style: *style,
+                    }),
+                );
+            }
+            black_box(&frame);
+        },
+    );
+}
+
+/// Cell clone and copy of whole buffers and of regions.
+fn copies(base: &Buffer, second: &[Vec<(String, Style)>]) {
+    let area = base.area();
+    measure("cell clone: Buffer::clone, 420x90", 50, CELLS, || {
+        black_box(base.clone());
+    });
+    let mut copy = Buffer::empty(area);
+    measure("cell copy: Buffer::clone_from, 420x90", 50, CELLS, || {
+        copy.clone_from(base);
+        black_box(&copy);
+    });
+    let regions = [
+        Rect::new(0, 0, 140, HEIGHT),
+        Rect::new(280, 0, 140, HEIGHT),
+        Rect::new(140, 30, 140, 30),
+    ];
+    let region_cells = regions
+        .iter()
+        .map(|region| u32::from(region.width) * u32::from(region.height))
+        .sum();
+    let mut regional = painted(second);
+    measure(
+        "cell copy: copy_regions_from, 3 regions (29400 cells)",
+        50,
+        region_cells,
+        || {
+            regional.copy_regions_from(base, &regions);
+            black_box(&regional);
+        },
+    );
+}
+
+/// Buffer diff (cell comparison alone, then the encoder's diff of a frame with 10% of its rows
+/// changed), and the ANSI encoding of a full frame.
+fn diffs_and_encoding(base: &Buffer, second: &[Vec<(String, Style)>]) {
+    let equal = base.clone();
+    measure(
+        "buffer diff: Buffer == Buffer (equal), 420x90",
+        200,
+        CELLS,
+        || {
+            black_box(black_box(base) == black_box(&equal));
+        },
+    );
+    let mut changed = base.clone();
+    for y in (0..HEIGHT).step_by(10) {
+        for (x, (symbol, style)) in (0..).zip(&second[usize::from(y)]) {
+            changed.set_cell(Point::new(x, y), symbol, *style);
+        }
+    }
+    let mut out = Vec::with_capacity(1 << 20);
+    measure(
+        "buffer diff: write_ansi_frame_diff, 10% rows changed",
+        50,
+        CELLS,
+        || {
+            out.clear();
+            let _ = black_box(write_ansi_frame_diff(&mut out, base, &changed, None));
+        },
+    );
+    measure(
+        "buffer diff: write_ansi_frame_diff, equal",
+        50,
+        CELLS,
+        || {
+            out.clear();
+            let _ = black_box(write_ansi_frame_diff(&mut out, base, &equal, None));
+        },
+    );
+
+    // ANSI encode of a full frame.
+    measure("ansi encode: write_ansi_frame, 420x90", 50, CELLS, || {
+        out.clear();
+        let _ = black_box(write_ansi_frame(&mut out, base, None));
+    });
+    out.clear();
+    let _ = write_ansi_frame(&mut out, base, None);
+    println!("ansi encode: {} bytes/frame", out.len());
+}
+
+/// Region blit: one 140x90 pane's spans copied through a paint context.
+fn blit(second: &[Vec<(String, Style)>], target: &mut Buffer) {
+    let source = painted(second);
+    measure(
+        "region blit: PaintCx::copy_cells, 140x90 (12600 cells)",
+        100,
+        140 * u32::from(HEIGHT),
+        || {
+            let mut frame = Frame::new(target);
+            let mut cx = PaintCx::new(&mut frame);
+            for y in 0..HEIGHT {
+                cx.copy_cells(&source, y, 140..280);
+            }
+            black_box(&frame);
+        },
+    );
+}
