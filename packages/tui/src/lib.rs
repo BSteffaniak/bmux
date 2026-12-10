@@ -42,6 +42,7 @@ pub mod measured_list;
 pub mod paint;
 pub mod pointer;
 pub mod presentation;
+pub mod projection;
 pub mod raised_card;
 pub mod selection;
 pub mod semantic;

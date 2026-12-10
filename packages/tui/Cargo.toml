@@ -20,6 +20,7 @@ bmux_terminal_protocol = { workspace = true }
 bmux_text_edit = { workspace = true, features = ["keyboard"] }
 bmux_unicode_segmentation = { workspace = true }
 bmux_wipe = { workspace = true }
+libm = { workspace = true }
 serde = { workspace = true, optional = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
 switchy_async = { workspace = true, optional = true, features = [
@@ -44,6 +45,7 @@ web-time = { workspace = true }
 [dev-dependencies]
 # Shared waits on test conditions (a deadline is only a hang guard).
 bmux_test_support = { workspace = true }
+proptest          = { workspace = true }
 
 [features]
 default = []

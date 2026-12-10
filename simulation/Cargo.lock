@@ -938,6 +938,7 @@ dependencies = [
  "bmux_unicode_segmentation",
  "bmux_wipe",
  "libc",
+ "libm",
  "serde_json",
  "switchy_async",
  "web-time",

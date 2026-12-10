@@ -273,6 +273,7 @@ dependencies = [
  "bmux_unicode_segmentation",
  "bmux_wipe",
  "libc",
+ "libm",
  "serde",
  "serde_json",
  "web-time",
