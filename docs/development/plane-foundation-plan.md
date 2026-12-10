@@ -31,6 +31,8 @@ controller, each with bdag parity fixtures. Live items have landed too:
   component or paint closure, painted live inside the item and laid out once per
   paint; `PlanePaint::live` reports the layouts and `LiveInput` routes pointer,
   wheel and keyboard input through them (focus and capture are caller-owned).
+  Cells that an item painted later covers (the selection, a widened hovered card
+  or pill) are reported in `LiveItem::covered` and route nothing to the content.
 - **Smart detail ladder**: `DetailThresholds::content_level` with
   `ContentThresholds` steps content from live to reflowed (repainted at the size
   it gets while readable), thumbnail, label and point, each level overridable per
