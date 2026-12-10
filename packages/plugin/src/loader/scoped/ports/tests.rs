@@ -918,7 +918,7 @@ fn cancelled_v3_host_start_is_typed_and_dispatch_is_not_replayed() {
 }
 
 #[test]
-fn event_cancel_before_delivery_differs_from_failure_after_delivery() {
+fn event_cancel_before_delivery_differs_from_refusal_after_delivery() {
     struct Sink(InvocationScope, Arc<std::sync::atomic::AtomicUsize>);
     impl bmux_plugin_sdk::ServiceEventSink for Sink {
         fn emit_event(&self, _: bmux_plugin_sdk::ServiceEvent) -> Result<()> {
@@ -958,14 +958,17 @@ fn event_cancel_before_delivery_differs_from_failure_after_delivery() {
             })
             .unwrap();
             let status = unsafe { (table.emit_event)(table.handle, event.as_ptr(), event.len()) };
+            // After delivery is attempted the sink's error is the consumer
+            // refusing the stream (v3), even though it cancelled meanwhile.
             assert_eq!(
                 status,
-                if cancelled_first && version == abi::ABI_VERSION {
-                    abi::CANCELLED
-                } else {
-                    abi::FAILED
+                match (version == abi::ABI_VERSION, cancelled_first) {
+                    (true, true) => abi::CANCELLED,
+                    (true, false) => abi::STREAM_REFUSED,
+                    (false, _) => abi::FAILED,
                 }
             );
+
             assert_eq!(
                 delivered.load(Ordering::SeqCst),
                 usize::from(!cancelled_first)
@@ -974,6 +977,53 @@ fn event_cancel_before_delivery_differs_from_failure_after_delivery() {
             HostPorts::retire(&table).unwrap();
         }
     }
+}
+
+#[test]
+fn only_a_sink_error_is_a_refusal_port_failures_stay_failed() {
+    struct Sink(Arc<std::sync::atomic::AtomicUsize>);
+    impl bmux_plugin_sdk::ServiceEventSink for Sink {
+        fn emit_event(&self, event: bmux_plugin_sdk::ServiceEvent) -> Result<()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            assert!(event.payload != [0], "fixture consumer panicked");
+            Ok(())
+        }
+    }
+    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+        switchy_uuid::Uuid::from_u128(34),
+    ));
+    let activation = instance
+        .begin_activation(PluginConcurrencyConfig::Concurrent)
+        .unwrap();
+    activation.mark_active().unwrap();
+    let invocation = activation.begin_invocation().unwrap();
+    let delivered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let table = HostPorts::new(
+        invocation,
+        Some(ServiceEventSinkHandle::new(Sink(delivered.clone()))),
+        None,
+    )
+    .install_for(abi::ABI_VERSION, None)
+    .unwrap();
+    assert_eq!(unsafe { (table.retain)(table.handle) }, abi::OK);
+    let frame = |payload: u8| {
+        serde_json::to_vec(&bmux_plugin_sdk::ServiceEvent {
+            invocation_id: bmux_plugin_sdk::PluginInvocationId::new(),
+            payload: vec![payload],
+        })
+        .unwrap()
+    };
+    let emit =
+        |bytes: &[u8]| unsafe { (table.emit_event)(table.handle, bytes.as_ptr(), bytes.len()) };
+    assert_eq!(emit(&frame(1)), abi::OK);
+    // A malformed frame fails the port before reaching the consumer.
+    assert_eq!(emit(b"{"), abi::FAILED);
+    assert_eq!(delivered.load(Ordering::SeqCst), 1);
+    // A panicking consumer is no refusal either.
+    assert_eq!(emit(&frame(0)), abi::PANICKED);
+    assert_eq!(delivered.load(Ordering::SeqCst), 2);
+    assert_eq!(unsafe { (table.release)(table.handle) }, abi::OK);
+    HostPorts::retire(&table).unwrap();
 }
 
 #[test]

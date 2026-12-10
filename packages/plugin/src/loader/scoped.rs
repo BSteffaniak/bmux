@@ -415,6 +415,14 @@ impl DefinitionArtifact {
                     "native guest lacks CAP_HOST_WAKE_V1; legacy repolled guests are unsupported",
                 )
             })?;
+        // Consumer refusals reach the guest as `STREAM_REFUSED`, which only a
+        // guest negotiating this contract reads as a failed emission rather
+        // than a dead port.
+        if descriptor.capabilities & abi::CAP_STREAM_REFUSAL_V1 == 0 {
+            return Err(failure(
+                "native guest lacks CAP_STREAM_REFUSAL_V1; it would retire its instance on a consumer's refused stream frame",
+            ));
+        }
         let mut bundled_only = None;
         let mut host_io = bmux_plugin_runtime::rt::io::HostIoSet::NONE;
         let service_contracts = if descriptor.version == abi::ABI_VERSION {

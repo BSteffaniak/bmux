@@ -979,3 +979,70 @@ mod availability_v1 {
         ports.close_and_drain().unwrap();
     }
 }
+
+#[test]
+fn emit_status_maps_consumer_refusal_to_a_call_error_and_failure_to_the_port() {
+    type Emit = unsafe extern "C" fn(u64, *const u8, usize) -> AbiStatus;
+    unsafe extern "C" fn refused(_: u64, _: *const u8, _: usize) -> AbiStatus {
+        STREAM_REFUSED
+    }
+    unsafe extern "C" fn failed(_: u64, _: *const u8, _: usize) -> AbiStatus {
+        FAILED
+    }
+    unsafe extern "C" fn delivered(_: u64, _: *const u8, _: usize) -> AbiStatus {
+        OK
+    }
+    unsafe extern "C" fn unsupported(_: u64, _: *const u8, _: usize, _: *mut u64) -> AbiStatus {
+        UNSUPPORTED
+    }
+    // A guest-wide contract, never selected in an invocation ports table.
+    assert_eq!(
+        CAP_STREAM_REFUSAL_V1 & (SCOPED_CAPABILITIES | super::super::CAP_HOST_WAKE_V1),
+        0
+    );
+    // (ports version, emit status, emission succeeds, port's terminal drain)
+    let cases: [(u32, Emit, bool, Result<(), AbiStatus>); 5] = [
+        (PORTS_VERSION_V3, delivered, true, Ok(())),
+        // A consumer refusal fails the emission; the port stays healthy.
+        (PORTS_VERSION_V3, refused, false, Ok(())),
+        // A genuine delivery failure is sticky, never inferred as delivered.
+        (PORTS_VERSION_V3, failed, false, Err(FAILED)),
+        // Version 2 never negotiated the refusal status: it is a failure.
+        (PORTS_VERSION, refused, false, Err(STREAM_REFUSED)),
+        (PORTS_VERSION, failed, false, Err(FAILED)),
+    ];
+    for (version, emit, emits, drained) in cases {
+        let counts = FixtureCounts::default();
+        let mut base = table(&counts);
+        base.emit_event = emit;
+        let v3 = NativeInvocationPortsV3 {
+            base: NativeInvocationPorts {
+                version: PORTS_VERSION_V3,
+                size: u32::try_from(std::mem::size_of::<NativeInvocationPortsV3>()).unwrap(),
+                capabilities: CAP_STREAM_EVENTS,
+                ..base
+            },
+            kernel_begin: unsupported,
+        };
+        let pointer = if version == PORTS_VERSION_V3 {
+            &raw const v3.base
+        } else {
+            &raw const base
+        };
+        let ports = unsafe { InvocationPorts::acquire(pointer) }.unwrap();
+        let invocation_id = crate::PluginInvocationId::new();
+        let sink = NativeEventSink {
+            ports: Arc::clone(&ports),
+            invocation_id: invocation_id.clone(),
+        };
+        let emitted = sink.emit_event(crate::ServiceEvent {
+            invocation_id,
+            payload: vec![1],
+        });
+        assert_eq!(emitted.is_ok(), emits, "version {version}: {emitted:?}");
+        assert_eq!(ports.close_and_drain(), drained, "version {version}");
+        drop(sink);
+        drop(ports);
+        assert_eq!(counts.releases.load(Ordering::SeqCst), 1);
+    }
+}

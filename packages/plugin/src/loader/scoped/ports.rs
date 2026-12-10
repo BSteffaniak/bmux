@@ -488,6 +488,7 @@ unsafe fn borrowed<'a>(pointer: *const u8, length: usize) -> Result<&'a [u8]> {
 }
 unsafe extern "C" fn emit_event(handle: u64, bytes: *const u8, length: usize) -> AbiStatus {
     let mut code = abi::OK;
+    let mut refused = None;
     let result = guarded(|| {
         let port = lookup(handle)?;
         let _admission = match host_start_admission(&port)? {
@@ -507,14 +508,36 @@ unsafe extern "C" fn emit_event(handle: u64, bytes: *const u8, length: usize) ->
         drop(state);
         let event = serde_json::from_slice(unsafe { borrowed(bytes, length) }?)
             .map_err(|e| failure(e.to_string()))?;
-        // Once delivery is attempted, any error stays FAILED, even when
-        // cancellation occurs concurrently. Never infer delivery from its text.
-        port.events
+        let events = port
+            .events
             .as_ref()
-            .ok_or_else(|| failure("stream events not negotiated"))?
-            .emit_event(event)
+            .ok_or_else(|| failure("stream events not negotiated"))?;
+        // Once delivery is attempted, cancellation occurring concurrently
+        // never turns its outcome into CANCELLED, and an error never implies
+        // the frame was delivered.
+        if let Err(error) = events.emit_event(event) {
+            refused = Some((port.native_v3.load(Ordering::Acquire), error));
+        }
+        Ok(())
     });
-    if result == abi::OK { code } else { result }
+    if result != abi::OK {
+        return result;
+    }
+    refused.map_or(code, emit_refusal_status)
+}
+/// The status for a frame the consumer's sink returned `error` for.
+///
+/// On version 3 ports that is the consumer refusing the stream
+/// (`STREAM_REFUSED`): the provider's emission fails, its port and instance
+/// stay healthy. Version 2 never negotiated that status and keeps `FAILED`.
+fn emit_refusal_status((native_v3, error): (bool, bmux_plugin_sdk::PluginError)) -> AbiStatus {
+    if native_v3 {
+        switchy_log::debug!(target: "bmux_plugin::native_ports", %error, "stream consumer refused an event");
+        abi::STREAM_REFUSED
+    } else {
+        log_callback_failure(&error);
+        abi::FAILED
+    }
 }
 unsafe fn text<'a>(slice: NativeSlice) -> Result<&'a str> {
     std::str::from_utf8(unsafe { borrowed(slice.pointer, slice.length) }?)

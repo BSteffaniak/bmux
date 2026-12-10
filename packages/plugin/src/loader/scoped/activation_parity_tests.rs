@@ -110,7 +110,7 @@ pub(super) mod native {
                 base: abi::NativePluginDescriptor {
                     size: abi::NATIVE_DESCRIPTOR_SIZE_HOST_WAKE_V1,
                     version: abi::ABI_VERSION,
-                    capabilities: capabilities | abi::CAP_HOST_WAKE_V1,
+                    capabilities: capabilities | abi::CAP_HOST_WAKE_V1 | abi::CAP_STREAM_REFUSAL_V1,
                     start_scoped,
                     metadata,
                     create,

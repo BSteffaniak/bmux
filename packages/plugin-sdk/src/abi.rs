@@ -41,7 +41,7 @@ pub use ports::{
     CAP_ACTIVATION_REGISTRATIONS, CAP_ASYNC_ACTIVATION, CAP_HOST_SERVICES, CAP_KERNEL_REQUESTS,
     CAP_LIVE_CANCELLATION, CAP_RETAINED_ASYNC_HOST_V1, CAP_RETAINED_HOST_LOOKUP_V2,
     CAP_RETAINED_LIFECYCLE, CAP_SELECTED_SERVICE_AVAILABILITY_V1, CAP_STREAM_EVENTS,
-    NativeHostRequest, NativeInvocationPorts, NativeInvocationPortsV3,
+    CAP_STREAM_REFUSAL_V1, NativeHostRequest, NativeInvocationPorts, NativeInvocationPortsV3,
     NativeInvocationPortsV3Availability, NativeInvocationPortsV3RetainedHost,
     NativeInvocationPortsV3RetainedHostV2, NativeSlice, PORTS_VERSION, PORTS_VERSION_V3,
     SCOPED_CAPABILITIES, SCOPED_CAPABILITIES_V2, SCOPED_CAPABILITIES_V3_AVAILABILITY,
@@ -78,8 +78,9 @@ pub const NATIVE_DESCRIPTOR_SIZE: u32 = {
     u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 };
 /// Descriptor-level capabilities: every scoped invocation capability plus
-/// operation-level contracts that never appear in an invocation ports table.
-pub const DESCRIPTOR_CAPABILITIES: u64 = SCOPED_CAPABILITIES | CAP_HOST_WAKE_V1;
+/// guest-wide contracts that never appear in an invocation ports table.
+pub const DESCRIPTOR_CAPABILITIES: u64 =
+    SCOPED_CAPABILITIES | CAP_HOST_WAKE_V1 | CAP_STREAM_REFUSAL_V1;
 pub const ENTRY_SYMBOL: &str = "bmux_plugin_entry_v2";
 pub const MAX_BUFFER_BYTES: usize = 1024 * 1024;
 pub const MAX_INSTANCES: usize = 256;
@@ -103,6 +104,15 @@ pub const FAILED: AbiStatus = 9;
 /// This does not assert rollback or authorize retry. A successfully acknowledged
 /// child cancellation must not replace an author's subsequently settled report.
 pub const CANCELLED: AbiStatus = 10;
+/// The stream's consumer refused an event frame (`emit_event` only).
+///
+/// Returned by a host that requires [`CAP_STREAM_REFUSAL_V1`], on version 3
+/// ports, when the frame reached the consumer's sink and the sink returned an
+/// error: the stream is over for that consumer, and the emitting call fails,
+/// but the port and the guest instance stay healthy. Every other delivery
+/// error (a closed or malformed port, a panicking sink) remains `FAILED` or
+/// `PANICKED`, and neither ever implies the frame was delivered.
+pub const STREAM_REFUSED: AbiStatus = 11;
 
 /// Function table size/version must be checked before reading later fields.
 ///

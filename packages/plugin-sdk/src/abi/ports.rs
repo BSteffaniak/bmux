@@ -11,7 +11,7 @@
 
 use super::{
     AbiStatus, BUFFER_TOO_SMALL, BUSY, FAILED, INVALID_ARGUMENT, LIMIT_EXCEEDED, MAX_BUFFER_BYTES,
-    OK, PANICKED, UNSUPPORTED, encode_bounded,
+    OK, PANICKED, STREAM_REFUSED, UNSUPPORTED, encode_bounded,
 };
 use crate::{HostServiceRequest, PluginError, ServiceEvent, ServiceEventSink};
 use std::sync::{Arc, Mutex};
@@ -42,6 +42,13 @@ pub const SCOPED_CAPABILITIES_V3_RECOVERY_V2: u64 =
 pub const SCOPED_CAPABILITIES: u64 =
     SCOPED_CAPABILITIES_V3_RECOVERY_V2 | super::CAP_CALLBACK_AUTHORITY_V1;
 pub const MAX_CALLBACKS: usize = 32;
+/// Guest-wide descriptor contract for consumer refusals.
+///
+/// The guest reads `emit_event`'s [`STREAM_REFUSED`](super::STREAM_REFUSED)
+/// as a consumer refusal that fails the emitting call only, never the port.
+/// Hosts require it of every native guest; it never appears in an invocation
+/// ports table.
+pub const CAP_STREAM_REFUSAL_V1: u64 = 4096;
 
 /// V3 child calls may return `CANCELLED` as an explicit terminal child error.
 ///
@@ -931,11 +938,27 @@ impl ServiceEventSink for NativeEventSink {
         let status = unsafe {
             (self.ports.table.emit_event)(self.ports.table.handle, bytes.as_ptr(), bytes.len())
         };
-        if status != OK {
-            self.ports.failed(status);
-            return Err(protocol(status));
+        emitted(&self.ports, status)
+    }
+}
+
+/// What `emit_event`'s status means for the provider and its port.
+///
+/// A consumer refusal fails this emission only: the provider sees an error,
+/// and the port (so the instance) stays healthy. Any other non-OK status is
+/// a port failure, recorded so the operation reports it.
+fn emitted(ports: &InvocationPorts, status: AbiStatus) -> crate::Result<()> {
+    match status {
+        OK => Ok(()),
+        STREAM_REFUSED if ports.table.version == PORTS_VERSION_V3 => {
+            Err(PluginError::ServiceProtocol {
+                details: "the stream's consumer refused the event".to_owned(),
+            })
         }
-        Ok(())
+        status => {
+            ports.failed(status);
+            Err(protocol(status))
+        }
     }
 }
 #[cfg(test)]

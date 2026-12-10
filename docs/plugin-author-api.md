@@ -474,9 +474,9 @@ to their listener's or child's grant.
   `kill_on_drop` child is then killed).
 
 `Child::wait` closes stdin first, as Tokio does. `UdpSocket` is proxied for
-datagrams a plugin relays itself (forwarded UDP apps); Iroh still owns its
-own sockets and runtime (see Known gaps). Windows named pipes are not
-proxied.
+datagrams a plugin relays itself (forwarded UDP apps). Iroh endpoints are
+served separately through `rt::quic` (the host owns and drives each one).
+Windows named pipes are not proxied.
 
 ### Libraries linked into plugins
 
@@ -632,6 +632,14 @@ let last = counter_commands::v1::Client::remote(host)
 A sink that refuses a frame fails the call (it never ends in success), and
 dropping the call cancels the provider. Providers keep a synchronous
 `emit`, so backpressure is bounded refusal, not a suspended provider.
+A refusal fails the provider's `emit` and so that one call; the provider's
+instance keeps serving, bundled or as a dylib. A dylib provider learns of it
+through the native event port's `STREAM_REFUSED` status (version 3 ports,
+`CAP_STREAM_REFUSAL_V1`, which the loader requires of every native guest):
+the host returns it only when the frame reached the consumer's sink and the
+sink returned an error. Every other delivery error (a closed or malformed
+port, a panicking sink) stays `FAILED`/`PANICKED`, which retires the
+instance; neither status ever implies the frame was delivered.
 Unsupported hosts reject the call; nothing falls back to a unary dispatch.
 
 ## Packaging without wrapper crates
@@ -728,19 +736,6 @@ component roles from the same package.
   dylib's table is bound once per process to TestHost's shared multi-thread
   host runtime. Virtualizing it means wrapper time types in bundled builds
   and a clock indirection behind the host table's `now_ns`/timer entries.
-- A *dylib provider* whose stream consumer refuses a frame loses its
-  instance: the native event port reports any attempted-but-failed delivery
-  as `FAILED` (`ports.rs` `emit_event`, deliberately never inferring
-  delivery), which marks the guest instance `cleanup_required`. Bundled
-  providers just fail the call. Fixing it needs a distinct native status for
-  a consumer refusal (the stream fails, the instance survives) on both sides
-  of the ports ABI.
-- A plugin that drives Iroh itself (cluster) cannot load as a dylib: Iroh
-  opens its own UDP sockets and spawns onto the Tokio runtime of the image it
-  runs in, which a dylib does not have. Its endpoints have to move to
-  `rt::quic` (the runtime's `quic` feature: the host owns and drives each
-  endpoint, as for the connections plugin); until then it stays
-  `bundled_only`.
 - plug-rt serves no named pipes to dynamic plugins. On Windows a dynamic
   broadcast plugin therefore refuses terminal observers (their output
   rendezvous is a private named pipe that admits only the observer child),

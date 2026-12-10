@@ -213,10 +213,15 @@ mod native {
     /// Advertises the wake bit without the tail it requires.
     pub(super) static WAKE_WITHOUT_TAIL: abi::NativePluginDescriptorV3HostWakeV1 =
         descriptor(abi::NATIVE_DESCRIPTOR_SIZE, abi::DESCRIPTOR_CAPABILITIES);
-    /// Advertises a bit beyond host wake that this host does not understand.
+    /// A waking guest that predates consumer-refusal statuses.
+    pub(super) static WITHOUT_STREAM_REFUSAL: abi::NativePluginDescriptorV3HostWakeV1 = descriptor(
+        abi::NATIVE_DESCRIPTOR_SIZE_HOST_WAKE_V1,
+        abi::DESCRIPTOR_CAPABILITIES & !abi::CAP_STREAM_REFUSAL_V1,
+    );
+    /// Advertises a bit beyond every guest contract this host understands.
     pub(super) static UNKNOWN: abi::NativePluginDescriptorV3HostWakeV1 = descriptor(
         abi::NATIVE_DESCRIPTOR_SIZE_HOST_WAKE_V1,
-        abi::DESCRIPTOR_CAPABILITIES | (abi::CAP_HOST_WAKE_V1 << 1),
+        abi::DESCRIPTOR_CAPABILITIES | (abi::CAP_STREAM_REFUSAL_V1 << 1),
     );
 }
 
@@ -300,6 +305,17 @@ fn legacy_guest_without_wake_bit_is_rejected_at_load() {
         .expect("legacy repolled guests are refused")
         .to_string();
     assert!(error.contains("CAP_HOST_WAKE_V1"), "{error}");
+}
+
+#[test]
+fn guest_without_stream_refusal_contract_is_rejected_at_load() {
+    // Such a guest would read a consumer's refused frame as a dead port and
+    // retire its instance.
+    let error = load(&native::WITHOUT_STREAM_REFUSAL)
+        .err()
+        .expect("guests without the refusal contract are refused")
+        .to_string();
+    assert!(error.contains("CAP_STREAM_REFUSAL_V1"), "{error}");
 }
 
 #[test]

@@ -61,14 +61,9 @@ async fn contract(mode: Mode) -> author::Result<()> {
     until(&mut changes, 13).await?;
 
     // A consumer that refuses a frame fails the call; it never succeeds.
-    // Bundled only: a dylib provider's native event port treats a refused
-    // frame as a fatal delivery failure and retires the instance (see Known
-    // gaps in docs/plugin-author-api.md).
-    let refusing: &[&counter_commands::v1::Client] = match mode {
-        Mode::Bundled => &[&commands, &remote],
-        Mode::Dylib => &[],
-    };
-    for client in refusing {
+    // The provider's instance survives it, bundled and as a dylib: the
+    // stream ends for that consumer only.
+    for client in [&commands, &remote] {
         client
             .count(
                 100,
@@ -92,6 +87,16 @@ async fn contract(mode: Mode) -> author::Result<()> {
     let error = commands.incr(u64::MAX).await.unwrap_err();
     assert!(error.message.contains("counter overflow"), "{error:?}");
     assert_eq!(state.get().await?, after);
+
+    // The same instance keeps serving after the refusals: plain calls, a
+    // command through the host, and a stream every frame of which arrives.
+    assert_eq!(commands.incr(1).await?, after + 1);
+    until(&mut changes, after + 1).await?;
+    assert_eq!(
+        stream(&remote, after + 3).await?,
+        ((after + 2..=after + 3).collect(), after + 3)
+    );
+    assert_eq!(state.get().await?, after + 3);
     host.shutdown().await
 }
 
