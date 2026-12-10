@@ -263,29 +263,51 @@ impl From<String> for LayoutId {
 }
 
 /// Independent caller-owned revisions for geometry and paint output.
+///
+/// Revisions made with [`Self::new`] are *declared*: the component promises that its paint
+/// output (cells and metadata) is a function of its identity, these revisions, its resolved
+/// layout, its size and its inherited style, so the framework's picture cache
+/// ([`crate::picture::cache`]) may replay a recording of it while they are unchanged. The
+/// [`Default`] revision, which [`Component::revision`] returns unless a component overrides it,
+/// is undeclared, and [`Self::combine`] keeps a parent declared only while every child is: a
+/// component that never reported revisions, or a container holding one, is always painted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct ComponentRevision {
     /// Increment when measurement or child placement can change.
     pub layout: u64,
     /// Increment when paint output can change without changing geometry.
     pub paint: u64,
+    /// Made with [`Self::new`] (or combined only from such revisions).
+    declared: bool,
 }
 
 impl ComponentRevision {
-    /// Create component revisions.
+    /// Create declared component revisions.
     #[must_use]
     pub const fn new(layout: u64, paint: u64) -> Self {
-        Self { layout, paint }
+        Self {
+            layout,
+            paint,
+            declared: true,
+        }
     }
 
     /// Deterministically combine a parent revision with one ordered child.
-    /// Layout and paint channels remain independent.
+    /// Layout and paint channels remain independent; the result is declared only when both are.
     #[must_use]
     pub const fn combine(self, child: Self) -> Self {
         Self {
             layout: combine_revision(self.layout, child.layout),
             paint: combine_revision(self.paint, child.paint),
+            declared: self.declared && child.declared,
         }
+    }
+
+    /// Whether the component declared these revisions (see the [type documentation](Self)):
+    /// only then may a recording of its paint be reused.
+    #[must_use]
+    pub const fn is_declared(self) -> bool {
+        self.declared
     }
 }
 
