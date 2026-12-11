@@ -323,17 +323,29 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
     /// its own local coordinates and is clipped to `area`. The layout is
     /// computed fresh on every call, so components that need retained layout
     /// caching should go through a [`crate::component::LayoutCache`] and
-    /// [`Self::with_child`] instead. The paint goes through
-    /// [`Self::paint_retained`], so a frame with a picture cache may draw a
-    /// recording of it.
+    /// [`Self::with_child`] instead. When the layout is exactly `area`'s size
+    /// the paint goes through [`Self::paint_retained_at`], so a frame with a
+    /// picture cache may draw a recording of it; a layout of any other size
+    /// is painted directly, clipped to `area`.
     pub fn paint_component(&mut self, component: &(impl Component + ?Sized), area: Rect) {
         if area.is_empty() {
             return;
         }
         let layout = component.layout(Constraints::tight(area.size()), &mut self.frame_layout_cx());
-        let placement =
-            crate::component::ChildLayout::new(u64::from(area.x), u64::from(area.y), layout);
-        self.paint_retained(component, &placement);
+        let x = i32::from(area.x);
+        let y = i64::from(area.y);
+        if layout.size == crate::component::LogicalSize::terminal(area.size()) {
+            self.paint_retained_at(component, x, y, &layout);
+        } else {
+            // A layout that ignored the tight constraints still paints clipped to `area`, as
+            // it always has; only a layout of exactly `area` is painted from its size.
+            self.with_child(
+                x,
+                y,
+                LocalRect::new(0, 0, area.width, area.height),
+                |cx| component.paint(&layout, cx),
+            );
+        }
     }
 
     /// Paint with an additional inherited style.

@@ -441,3 +441,150 @@ fn a_parent_records_its_cached_children_flattened() {
     assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
     assert_eq!(stats.declined, 0, "{stats:?}");
 }
+
+/// A leaf that lays itself out at a fixed size whatever its constraints, and fills what it is
+/// shown of itself.
+struct Sized(LogicalSize, &'static str);
+
+impl Component for Sized {
+    fn layout(&self, _constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+        LayoutNode::leaf(LayoutId::new("sized"), self.0)
+    }
+
+    fn paint(&self, _layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        let area = cx.area();
+        cx.fill(area, self.1, Style::new());
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        ComponentRevision::new(0, 0)
+    }
+}
+
+#[test]
+fn paint_component_clips_a_layout_that_ignored_its_constraints_to_its_area() {
+    let area = Rect::new(1, 1, 3, 1);
+    for component in [
+        Sized(LogicalSize::new(0, 0), "x"),
+        Sized(LogicalSize::new(12, 4), "y"),
+    ] {
+        // What painting it clipped to `area` produces, with and without a cache.
+        let expected = frame(None, false, &|cx: &mut PaintCx<'_, '_>| {
+            cx.with_child(1, 1, LocalRect::new(0, 0, 3, 1), |cx| {
+                let layout = component.layout(Constraints::tight(area.size()), &mut LayoutCx::new());
+                component.paint(&layout, cx);
+            });
+        });
+        assert!(expected.contains(&format!(" {s}{s}{s} ", s = component.1)));
+        let paint = |cx: &mut PaintCx<'_, '_>| cx.paint_component(&component, area);
+        assert_eq!(frame(None, false, &paint), expected);
+        let mut cache = Box::new(PictureCache::with_config(config()));
+        for _ in 0..5 {
+            assert_eq!(frame(Some(&mut cache), false, &paint), expected);
+        }
+    }
+}
+
+/// Text that says whether its frame has a presentation clock.
+struct ClockReader;
+
+impl Component for ClockReader {
+    fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+        LayoutNode::leaf(
+            LayoutId::new("clock"),
+            constraints.constrain(LogicalSize::new(9, 1)),
+        )
+    }
+
+    fn paint(&self, _layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        let text = if cx.clock().is_some() {
+            "ANIMATING"
+        } else {
+            "static"
+        };
+        cx.write_line(LocalRect::new(0, 0, 9, 1), &Line::from(text));
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        ComponentRevision::new(0, 0)
+    }
+}
+
+#[test]
+fn a_paint_reading_an_absent_clock_is_not_drawn_once_a_clock_appears() {
+    let mut cache = Box::new(PictureCache::with_config(config()));
+    let paint_with = |cache: &mut Box<PictureCache>, clock: bool| {
+        let mut buffer = Buffer::empty(AREA);
+        let mut frame = Frame::new(&mut buffer);
+        if clock {
+            frame.set_clock(Some(crate::clock::PresentationClock::new(
+                std::time::Instant::now(),
+            )));
+        }
+        frame.lend_picture_cache(std::mem::take(cache));
+        PaintCx::new(&mut frame).paint_component(&ClockReader, Rect::new(0, 0, 9, 1));
+        *cache = frame.take_picture_cache().expect("the cache comes back");
+        drop(frame);
+        buffer
+    };
+    for _ in 0..6 {
+        let buffer = paint_with(&mut cache, false);
+        assert_eq!(buffer.get(crate::geometry::Point::new(0, 0)).map(|cell| cell.symbol.to_string()).as_deref(), Some("s"));
+    }
+    let buffer = paint_with(&mut cache, true);
+    assert_eq!(
+        buffer.get(crate::geometry::Point::new(0, 0)).map(|cell| cell.symbol.to_string()).as_deref(),
+        Some("A")
+    );
+    let stats = cache.stats();
+    assert_eq!((stats.hits, stats.recorded), (0, 0), "{stats:?}");
+}
+
+#[test]
+fn content_changing_every_few_frames_stops_recording() {
+    for period in 2_u64..=9 {
+        let mut cache = Box::new(PictureCache::with_config(config()));
+        for frame_number in 0..120_u64 {
+            let phase = frame_number / period;
+            let label = Label::new("label", &format!("phase {}", phase % 2), Some(phase));
+            run(&mut cache, 1, &place(&label, Rect::new(0, 0, 8, 2)));
+        }
+        let stats = cache.stats();
+        // Each period whose picture was drawn less often than it was recorded doubles the
+        // streak the next recording needs: recordings never outrun draws by more than a
+        // handful, and the shortest periods (no draw at all) stop recording.
+        let recordings = stats.recorded + stats.confirmed;
+        assert!(recordings <= stats.hits + 6, "period {period}: {stats:?}");
+        if period <= 4 {
+            assert!(recordings <= 6, "period {period}: {stats:?}");
+        }
+        assert_eq!(stats.revision_mismatches, 0, "period {period}: {stats:?}");
+
+        // Content that then settles is still cached, and drawing resets the back-off.
+        let label = Label::new("label", "settled", Some(u64::MAX));
+        let frames = (1 << PictureCache::MAX_BACKOFF) + 4;
+        let stats = run(&mut cache, frames, &place(&label, Rect::new(0, 0, 8, 2)));
+        assert!(stats.hits > 0, "period {period}: {stats:?}");
+        assert_eq!(cache.entries[&LayoutId::new("label")].wasted, 0);
+    }
+}
+
+#[test]
+fn verifying_backs_off_as_drawing_would() {
+    for verify in [false, true] {
+        let mut cache = Box::new(PictureCache::with_config(PictureCacheConfig {
+            verify,
+            ..config()
+        }));
+        for frame_number in 0..60_u64 {
+            let phase = frame_number / 2;
+            let label = Label::new("label", &format!("phase {}", phase % 2), Some(phase));
+            run(&mut cache, 1, &place(&label, Rect::new(0, 0, 8, 2)));
+        }
+        let wasted = cache.entries[&LayoutId::new("label")].wasted;
+        assert!(wasted > 0, "verify {verify}");
+        let label = Label::new("label", "settled", Some(u64::MAX));
+        run(&mut cache, 40, &place(&label, Rect::new(0, 0, 8, 2)));
+        assert_eq!(cache.entries[&LayoutId::new("label")].wasted, 0, "verify {verify}");
+    }
+}

@@ -59,7 +59,16 @@
 //! [`PictureCacheConfig::warmup_frames`] consecutive frames after the one it first appears in
 //! before it is recorded, and the
 //! recording must then be reproduced exactly by [`PictureCacheConfig::confirm_frames`] further
-//! recordings before it is drawn. A recording that differs for an unchanged key proves the
+//! recordings before it is drawn.
+//!
+//! Content that changes every few frames (two damage sources taking turns, say) would otherwise
+//! be recorded on most of its repeat frames and drawn on few. So the warm-up backs off: each
+//! time an identity's key changes before its picture was drawn as many times as it was
+//! recorded (the first recording and its confirmations), or a recording keeps no picture, the
+//! streak its next recording needs doubles, up to [`MAX_BACKOFF`](PictureCache::MAX_BACKOFF)
+//! doublings; drawing a picture as often as it was recorded resets it. Content
+//! with any fixed period stops recording after a few periods; content that settles is still
+//! cached, after at most `warmup_frames << MAX_BACKOFF` frames. A recording that differs for an unchanged key proves the
 //! component's revisions incomplete: the identity is then never cached again while its entry
 //! lives (counted in [`PictureCacheStats::revision_mismatches`]). With
 //! [`PictureCacheConfig::verify`] (on in debug builds) every reuse is such a confirmation:
@@ -256,8 +265,26 @@ struct Entry {
     confirmations: u32,
     /// Recording `key` kept no picture: not tried again until the key changes.
     declined: bool,
+    /// Recordings made of `key` (the first and its confirmations).
+    recordings: u32,
+    /// Times `picture` has been drawn (or, verifying, would have been).
+    draws: u32,
+    /// Recordings wasted since a picture of this identity was last drawn (capped at
+    /// [`PictureCache::MAX_BACKOFF`]): the warm-up streak is doubled this many times.
+    wasted: u32,
     /// A recording differed for an unchanged key: never cached again.
     untrusted: bool,
+}
+
+impl Entry {
+    /// Its picture was drawn: once draws have paid for the recordings, the warm-up no longer
+    /// backs off.
+    const fn note_draw(&mut self) {
+        self.draws = self.draws.saturating_add(1);
+        if self.draws >= self.recordings {
+            self.wasted = 0;
+        }
+    }
 }
 
 /// Framework-owned pictures of component paints; see the [module documentation](self).
@@ -271,6 +298,10 @@ pub struct PictureCache {
 }
 
 impl PictureCache {
+    /// Most doublings of the warm-up streak an identity's wasted recordings earn (see the
+    /// [module documentation](self)).
+    pub const MAX_BACKOFF: u32 = 6;
+
     /// An empty cache with the default configuration.
     #[must_use]
     pub fn new() -> Self {
@@ -400,6 +431,9 @@ impl PictureCache {
                     picture: None,
                     confirmations: 0,
                     declined: false,
+                    recordings: 0,
+                    draws: 0,
+                    wasted: 0,
                     untrusted: false,
                 },
             );
@@ -419,6 +453,11 @@ impl PictureCache {
             entry.streak = 1;
             entry.confirmations = 0;
             entry.declined = false;
+            if entry.draws < entry.recordings {
+                entry.wasted = (entry.wasted + 1).min(Self::MAX_BACKOFF);
+            }
+            entry.recordings = 0;
+            entry.draws = 0;
             if let Some(picture) = entry.picture.take() {
                 self.bytes -= picture.bytes();
             }
@@ -445,7 +484,7 @@ impl PictureCache {
             if whole
                 && !entry.declined
                 && entry.layout.is_some()
-                && entry.streak >= self.config.warmup_frames.max(1)
+                && entry.streak >= self.config.warmup_frames.max(1).saturating_mul(1 << entry.wasted)
             {
                 CacheAction::Record
             } else {
@@ -461,8 +500,11 @@ impl PictureCache {
     }
 
     /// The picture drawn for `id` was drawn.
-    pub(crate) const fn drew(&mut self) {
+    pub(crate) fn drew(&mut self, id: &LayoutId) {
         self.stats.hits += 1;
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.note_draw();
+        }
     }
 
     /// The picture for `id` could not be drawn exactly here; the component painted.
@@ -495,10 +537,13 @@ impl PictureCache {
                 self.bytes += picture.bytes();
                 entry.picture = Some(picture);
                 entry.confirmations = 0;
+                entry.recordings = 1;
+                entry.draws = 0;
                 self.stats.recorded += 1;
             }
             Some(_) => {
                 entry.declined = true;
+                entry.wasted = (entry.wasted + 1).min(Self::MAX_BACKOFF);
                 self.stats.declined += 1;
             }
             None => {}
@@ -514,6 +559,7 @@ impl PictureCache {
         cached: &Picture,
         outcome: Option<Result<Picture, ThroughDecline>>,
     ) {
+        let config = self.config;
         let Some(entry) = self
             .entries
             .get_mut(id)
@@ -523,6 +569,13 @@ impl PictureCache {
         };
         match outcome {
             Some(Ok(picture)) if picture.same_paint(cached) => {
+                // Verifying, a confirmation stands for the draw it replaces, so the warm-up
+                // backs off exactly as it would without verifying.
+                if config.verify && entry.confirmations >= config.confirm_frames {
+                    entry.note_draw();
+                } else {
+                    entry.recordings = entry.recordings.saturating_add(1);
+                }
                 entry.confirmations = entry.confirmations.saturating_add(1);
                 self.stats.confirmed += 1;
             }

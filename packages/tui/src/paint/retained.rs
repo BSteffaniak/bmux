@@ -3,7 +3,7 @@
 
 use super::{LocalRect, PaintCx, translate_and_clip};
 use crate::buffer::Buffer;
-use crate::component::{ChildLayout, Component};
+use crate::component::{ChildLayout, Component, LayoutNode};
 use crate::frame::{READ_CLIP, READ_CLOCK, READ_STATE};
 use crate::geometry::{Rect, Size};
 use crate::picture::cache::{CacheAction, PictureKey};
@@ -30,7 +30,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
     ///
     /// Records only when `bounds` is wholly visible, this frame records nothing else and does
     /// not paint over its committed cells; the picture is kept only when its cells path is exact
-    /// anywhere and its paint read no staged metadata (nor a presentation clock the frame has).
+    /// anywhere and its paint read no staged metadata and no presentation clock (present or not).
     pub(crate) fn paint_through(
         &mut self,
         x: i32,
@@ -83,7 +83,9 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         let Some(recorder) = recorder else {
             unreachable!("the frame records until finished");
         };
-        if reads & READ_STATE != 0 || (reads & READ_CLOCK != 0 && self.frame.clock().is_some()) {
+        // A paint that read the clock depends on it whether or not this frame has one (a clock
+        // appearing later must not find a picture of the paint without it).
+        if reads & (READ_STATE | READ_CLOCK) != 0 {
             return Ok(Err(ThroughDecline::ReadsFrameState));
         }
         let raster = Buffer::region_of(self.frame.buffer(), clip, bounds);
@@ -101,9 +103,25 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         component: &(impl Component + ?Sized),
         placement: &ChildLayout,
     ) {
-        let x = i32::try_from(placement.x).unwrap_or(i32::MAX);
-        let y = i64::try_from(placement.y).unwrap_or(i64::MAX);
-        let node = &placement.node;
+        self.paint_retained_at(
+            component,
+            i32::try_from(placement.x).unwrap_or(i32::MAX),
+            i64::try_from(placement.y).unwrap_or(i64::MAX),
+            &placement.node,
+        );
+    }
+
+    /// [`Self::paint_retained`] for a component resolved to `node` and placed at `(x, y)` in
+    /// this context's local coordinates: exactly what painting it with [`Self::with_child_size`]
+    /// at `(x, y)` with `node.size` paints, for a container whose placement of a child is not
+    /// one of its layout's [`ChildLayout`]s.
+    pub fn paint_retained_at(
+        &mut self,
+        component: &(impl Component + ?Sized),
+        x: i32,
+        y: i64,
+        node: &LayoutNode,
+    ) {
         let paint = |cx: &mut PaintCx<'_, 'buffer>| component.paint(node, cx);
         let size = (
             u16::try_from(node.size.width),
@@ -153,7 +171,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
                 let drawn = self.draw_picture_cells(&picture, x, y).is_some();
                 if let Some(cache) = self.frame.picture_cache.as_deref_mut() {
                     if drawn {
-                        cache.drew();
+                        cache.drew(&node.id);
                     } else {
                         cache.replay_declined();
                     }

@@ -606,7 +606,7 @@ fn picture_cache(target: &mut Buffer) {
                                                 crate::component::LogicalSize::new(20, 6),
                                             ),
                                             cx,
-                                        )
+                                        );
                                     },
                                 );
                                 continue;
