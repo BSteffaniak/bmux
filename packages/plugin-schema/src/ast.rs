@@ -629,6 +629,8 @@ pub enum Literal {
     Int(u64),
     Bool(bool),
     List(Vec<Literal>),
+    /// A bare name: a case of the field's `enum` type.
+    Case(String),
 }
 
 /// Reference to an extension point: `[alias.]name@version`.

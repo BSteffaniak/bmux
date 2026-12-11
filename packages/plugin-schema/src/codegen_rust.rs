@@ -1620,7 +1620,7 @@ fn operation_const_name(s: &str) -> String {
     format!("OP_{}", snake_case(s).to_ascii_uppercase())
 }
 
-fn pascal_case(s: &str) -> String {
+pub(crate) fn pascal_case(s: &str) -> String {
     // Convert `kebab-case` or `snake_case` to `PascalCase` for Rust
     // type/trait names.
     let mut out = String::new();

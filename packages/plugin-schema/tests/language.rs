@@ -303,10 +303,33 @@ fn invalid_new_constructs_are_rejected() {
             "extension-point x version 1 { data { id: string } } contribute x@1 { id: 3 }",
             "does not match",
         ),
+        (
+            "interface t { enum phase { early, late } } extension-point x version 1 { data { p: t.phase } } contribute x@1 { p: never }",
+            "does not match",
+        ),
+        (
+            "extension-point x version 1 { data { id: string } } contribute x@1 { id: text }",
+            "does not match",
+        ),
     ] {
         let message = rejected(&format!("{header} {body}"));
         assert!(message.contains(needle), "`{body}`: {message}");
     }
+}
+
+#[test]
+fn contributions_name_enum_cases() {
+    let schema = bmux_plugin_schema::compile(
+        "plugin p.q version 1;
+         interface t { enum phase { early, late-stage } }
+         extension-point x version 1 { data { p: t.phase?, all: list<t.phase> } }
+         contribute x@1 { p: late-stage, all: [early, late-stage] }",
+    )
+    .expect("enum case literals");
+    assert_eq!(
+        schema.contributions[0].values[0].1,
+        bmux_plugin_schema::ast::Literal::Case("late-stage".into())
+    );
 }
 
 #[test]

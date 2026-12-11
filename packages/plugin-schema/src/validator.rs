@@ -1248,9 +1248,11 @@ fn validate_plugin_commands(schema: &Schema) -> Result<(), Error> {
     Ok(())
 }
 
-fn literal_matches(literal: &Literal, ty: &TypeRef) -> bool {
+/// Whether `literal` fits `ty`; a bare name must be a case of the enum the
+/// field names in `owner` (the extension point's package).
+fn literal_matches(literal: &Literal, ty: &TypeRef, owner: &Schema) -> bool {
     match (literal, ty) {
-        (_, TypeRef::Option(inner)) => literal_matches(literal, inner),
+        (_, TypeRef::Option(inner)) => literal_matches(literal, inner, owner),
         (Literal::String(value), TypeRef::Primitive(Primitive::Char)) => value.chars().count() == 1,
         (Literal::String(_), TypeRef::Primitive(Primitive::String | Primitive::Uuid))
         | (Literal::Bool(_), TypeRef::Primitive(Primitive::Bool))
@@ -1268,8 +1270,17 @@ fn literal_matches(literal: &Literal, ty: &TypeRef) -> bool {
             ),
         ) => true,
         (Literal::List(items), TypeRef::List(inner)) => {
-            items.iter().all(|item| literal_matches(item, inner))
+            items.iter().all(|item| literal_matches(item, inner, owner))
         }
+        (Literal::Case(case), TypeRef::Qualified { alias, name }) => owner
+            .interfaces
+            .iter()
+            .filter(|iface| iface.name == *alias)
+            .flat_map(|iface| &iface.items)
+            .any(|item| {
+                matches!(item, InterfaceItem::Enum(def)
+                    if def.name == *name && def.cases.iter().any(|c| c.name == *case))
+            }),
         _ => false,
     }
 }
@@ -1324,7 +1335,7 @@ fn validate_contributions(
                         point.name
                     ))
                 })?;
-            if !literal_matches(value, &declared.ty) {
+            if !literal_matches(value, &declared.ty, target) {
                 return Err(invalid(format!(
                     "contribution field `{field}` does not match its declared type in `{}`",
                     point.name

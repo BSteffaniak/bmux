@@ -1635,6 +1635,7 @@ impl Parser<'_> {
             TokenKind::IntLiteral(value) => Ok(Literal::Int(value)),
             TokenKind::Identifier(value) if value == "true" => Ok(Literal::Bool(true)),
             TokenKind::Identifier(value) if value == "false" => Ok(Literal::Bool(false)),
+            TokenKind::Identifier(value) => Ok(Literal::Case(value)),
             TokenKind::LBracket => {
                 let mut items = Vec::new();
                 while !self.check(&TokenKind::RBracket) {
@@ -1650,7 +1651,9 @@ impl Parser<'_> {
             }
             other => Err(parse_error(
                 token.span,
-                format!("expected string, integer, boolean, or list literal (got {other:?})"),
+                format!(
+                    "expected string, integer, boolean, enum case, or list literal (got {other:?})"
+                ),
             )),
         }
     }

@@ -755,7 +755,7 @@ fn extensions(set: &PackageSet, package: &Package) -> Result<Vec<bmux_toml::Valu
                         reference.name, reference.version
                     ))
                 })?;
-            let payload = contribution_payload(&point.data, &contribution.values)?;
+            let payload = contribution_payload(owner, &point.data, &contribution.values)?;
             let mut entry = bmux_toml::Table::new();
             entry.insert("extension_point".into(), point.id(&owner.id).into());
             entry.insert(
@@ -772,21 +772,29 @@ fn extensions(set: &PackageSet, package: &Package) -> Result<Vec<bmux_toml::Valu
         .collect()
 }
 
-/// Encode contribution literals as the extension point's generated `Data`.
+/// Encode contribution literals as the extension point's generated `Data`;
+/// `owner` is the extension point's package, whose `enum`s case literals
+/// name.
 ///
 /// # Errors
 ///
 /// Returns an error when a value does not fit its declared field type or
 /// the type has no compile-time literal encoding.
 pub fn contribution_payload(
+    owner: &Package,
     fields: &[crate::ir::Field],
     values: &[(String, Literal)],
 ) -> Result<Vec<u8>, Error> {
-    bmux_codec::to_typed_vec(&ContributionData { fields, values })
-        .map_err(|error| manifest_error(format!("contribution data does not encode: {error}")))
+    bmux_codec::to_typed_vec(&ContributionData {
+        owner,
+        fields,
+        values,
+    })
+    .map_err(|error| manifest_error(format!("contribution data does not encode: {error}")))
 }
 
 struct ContributionData<'a> {
+    owner: &'a Package,
     fields: &'a [crate::ir::Field],
     values: &'a [(String, Literal)],
 }
@@ -807,6 +815,7 @@ impl serde::Serialize for ContributionData<'_> {
             data.serialize_field(
                 key,
                 &LiteralValue {
+                    owner: self.owner,
                     ty: &field.ty,
                     literal,
                 },
@@ -817,8 +826,48 @@ impl serde::Serialize for ContributionData<'_> {
 }
 
 struct LiteralValue<'a> {
+    owner: &'a Package,
     ty: &'a Type,
     literal: Option<&'a Literal>,
+}
+
+/// The case `case` of `owner`'s enum `reference` names: its index and the
+/// name the generated Rust enum serializes it under (serde `snake_case` of
+/// the `PascalCase` variant).
+fn enum_case(
+    owner: &Package,
+    reference: &crate::ir::TypeRef,
+    case: &str,
+) -> Option<(u32, &'static str, &'static str)> {
+    let crate::ir::RefScope::Interface(interface) = &reference.scope else {
+        return None;
+    };
+    let cases = owner
+        .find_interface(interface, None)?
+        .items
+        .iter()
+        .find_map(|item| match item {
+            crate::ir::Item::Type(def) if def.name == reference.name => match &def.kind {
+                crate::ir::TypeDefKind::Enum { cases } => Some(cases),
+                _ => None,
+            },
+            _ => None,
+        })?;
+    let index = cases.iter().position(|candidate| candidate.name == case)?;
+    let mut variant = String::new();
+    for (position, ch) in crate::codegen_rust::pascal_case(case).chars().enumerate() {
+        if ch.is_uppercase() && position > 0 {
+            variant.push('_');
+        }
+        variant.extend(ch.to_lowercase());
+    }
+    // Serde names are `'static`; this runs once per literal at compile time.
+    let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+    Some((
+        u32::try_from(index).ok()?,
+        leak(crate::codegen_rust::pascal_case(&reference.name)),
+        leak(variant),
+    ))
 }
 
 impl serde::Serialize for LiteralValue<'_> {
@@ -836,13 +885,25 @@ impl serde::Serialize for LiteralValue<'_> {
         };
         match (self.ty, literal) {
             (Type::Option(inner), _) => serializer.serialize_some(&LiteralValue {
+                owner: self.owner,
                 ty: inner,
                 literal: Some(literal),
             }),
+            (Type::Ref(reference), Literal::Case(case)) => {
+                let (index, name, variant) =
+                    enum_case(self.owner, reference, case).ok_or_else(|| {
+                        S::Error::custom(format!(
+                            "`{case}` is not a case of enum `{}`",
+                            reference.name
+                        ))
+                    })?;
+                serializer.serialize_unit_variant(name, index, variant)
+            }
             (Type::List(inner), Literal::List(items)) => {
                 let mut seq = serializer.serialize_seq(Some(items.len()))?;
                 for item in items {
                     seq.serialize_element(&LiteralValue {
+                        owner: self.owner,
                         ty: inner,
                         literal: Some(item),
                     })?;
@@ -1282,5 +1343,57 @@ mod tests {
         assert_eq!(payload, expected);
         // An imported point whose schema was not supplied cannot be encoded.
         assert!(generate(&PackageSet::new(), &plugin, &release()).is_err());
+    }
+
+    #[test]
+    fn contributions_encode_enum_cases_like_the_generated_enum() {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Phase {
+            #[allow(dead_code)]
+            Early,
+            LateStage,
+        }
+        #[derive(serde::Serialize)]
+        struct Data {
+            phase: Option<Phase>,
+            first: Phase,
+        }
+        let mut set = PackageSet::new();
+        set.insert(package(
+            "plugin acme.host version 1;
+             interface host-types { enum phase { early, late-stage } }
+             extension-point stage version 1 {
+                 data { phase: host-types.phase?, first: host-types.phase }
+             }",
+        ));
+        let plugin = package(
+            "plugin acme.files version 1; import host = acme.host;
+             world files {}
+             component { name \"Files\"; }
+             contribute host.stage@1 { phase: late-stage, first: late-stage }",
+        );
+        let text = generate(&set, &plugin, &release()).expect("manifest");
+        let value: bmux_toml::Table = bmux_toml::from_str(&text).unwrap();
+        let payload: Vec<u8> = value["extensions"].as_array().unwrap()[0]["payload"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|byte| u8::try_from(byte.as_integer().unwrap()).unwrap())
+            .collect();
+        let expected = bmux_codec::to_typed_vec(&Data {
+            phase: Some(Phase::LateStage),
+            first: Phase::LateStage,
+        })
+        .unwrap();
+        assert_eq!(payload, expected);
+
+        let unknown = package(
+            "plugin acme.files version 1; import host = acme.host;
+             world files {}
+             component { name \"Files\"; }
+             contribute host.stage@1 { first: never }",
+        );
+        assert!(generate(&set, &unknown, &release()).is_err());
     }
 }

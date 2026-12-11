@@ -415,6 +415,8 @@ pub enum Literal {
     Int(u64),
     Bool(bool),
     List(Vec<Literal>),
+    /// A case of the field's `enum` type.
+    Case(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -661,6 +663,7 @@ fn literal(value: &ast::Literal) -> Literal {
         ast::Literal::Int(value) => Literal::Int(*value),
         ast::Literal::Bool(value) => Literal::Bool(*value),
         ast::Literal::List(items) => Literal::List(items.iter().map(literal).collect()),
+        ast::Literal::Case(name) => Literal::Case(name.clone()),
     }
 }
 
