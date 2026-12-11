@@ -31,6 +31,13 @@ const HOST_INTERNAL_READS: &[(&str, &str, &str)] = &[
     // ports, and the directory and title the app is named after.
     ("bmux.ports", "pane-runtime-state", "list-pane-processes"),
     ("bmux.ports", "pane-runtime-state", "list-pane-signals"),
+    // Resource metrics: each pane's process, whose tree the performance
+    // sampler measures (CPU, memory, process count) for the performance theme.
+    (
+        "bmux.performance",
+        "pane-runtime-state",
+        "list-pane-processes",
+    ),
 ];
 
 pub(super) fn authorize_route(ctx: &NativeServiceContext) -> Result<(), ServiceResponse> {
@@ -392,6 +399,7 @@ mod tests {
             ("bmux.agents", "pane-screen-text", "bmux.tabs"),
             ("bmux.agents", "list-pane-signals", "bmux.decoration"),
             ("bmux.tabs", "list-pane-signals", "bmux.decoration"),
+            ("bmux.performance", "list-pane-processes", "bmux.decoration"),
         ] {
             *origin.lock().unwrap() = StreamProvenance::HostInternal;
             let mut ctx = context("pane-runtime-state", operation, Vec::new());
