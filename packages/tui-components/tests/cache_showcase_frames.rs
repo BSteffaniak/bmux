@@ -157,3 +157,20 @@ fn a_click_selects_a_table_row_and_the_cache_follows() {
             .quit
     );
 }
+
+#[test]
+fn the_help_fits_80_columns() {
+    const NARROW: Rect = Rect::new(0, 0, 80, 24);
+    let mut dashboard = Dashboard::new();
+    let mut buffer = Buffer::empty(NARROW);
+    let mut frame = Frame::new(&mut buffer);
+    dashboard.render(&mut PaintCx::new(&mut frame), NARROW);
+    let snapshot = bmux_tui::snapshot::frame_snapshot(&frame);
+    for (key, action) in scene::KEYS {
+        assert!(
+            snapshot.contains(&format!("{key} {action}")),
+            "help entry {key:?} {action:?} missing:\n{snapshot}"
+        );
+    }
+    frame_snapshot_support::check("cache_showcase_80_columns", &frame);
+}

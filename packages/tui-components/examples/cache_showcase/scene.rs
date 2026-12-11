@@ -53,6 +53,16 @@ const TONES: [Color; 5] = [
 /// The most grid panels the dashboard lays out.
 const MAX_PANELS: usize = 24;
 
+/// The help, most important first.
+pub const KEYS: &support::Keys<'static> = &[
+    ("q/Esc", "quit"),
+    ("c", "cache on/off"),
+    ("e", "everything changes"),
+    ("v", "verify"),
+    ("space", "pause clock"),
+    ("click", "select a row"),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Table,
@@ -249,7 +259,8 @@ impl Dashboard {
     /// Paint the dashboard into `area`: the clock strip, the panel grid and the HUD.
     pub fn render(&mut self, cx: &mut PaintCx<'_, '_>, area: Rect) {
         support::clear(cx, area);
-        let (content, footer) = support::split_footer(area, 3);
+        let keys = support::key_rows(area.width, KEYS);
+        let (content, footer) = support::split_footer(area, 2 + keys);
         let strip = Rect::new(
             content.x,
             content.y,
@@ -403,18 +414,13 @@ impl Dashboard {
                 ("panels", self.panels.to_string()),
             ],
         );
-        support::keys(
-            cx,
-            support::row(footer, 2),
-            &[
-                ("q", "quit"),
-                ("c", "cache on/off"),
-                ("v", "verify"),
-                ("e", "everything changes"),
-                ("space", "pause clock"),
-                ("click", "select a row"),
-            ],
+        let keys = Rect::new(
+            footer.x,
+            footer.y + 2,
+            footer.width,
+            footer.height.saturating_sub(2),
         );
+        support::keys(cx, keys, KEYS);
     }
 
     /// Handle one terminal event at `now`.

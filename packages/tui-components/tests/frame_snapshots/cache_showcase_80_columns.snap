@@ -1,0 +1,99 @@
+area 0,0 80x24
+[text]
+  0|╭─ clock ──────────────╮                                                        |
+  1|│⣾ 00:00:00.0          │  only the clock changes every tick; the first chart eve|
+  2|╰──────────────────────╯                                                        |
+  3|╭─ orders #0 ──────────────────────────╮╭─ revenue #1 ─────────────────────────╮|
+  4|│Key    Name      City         Total   ││   •••••                              │|
+  5|│1001   ada       London       42.00   ││ ••     ••            •••••          •│|
+  6|│1002   grace     Arlington    17.50   ││•        •••     •••••     •••••••••• │|
+  7|│1003   linus     Portland     8.25    ││            •••••                     │|
+  8|│1004   barbara   Boston       120.00  ││                                      │|
+  9|│1005   ken       Murray Hill  3.10    ││                                      │|
+ 10|╰──────────────────────────────────────╯╰──────────────────────────────────────╯|
+ 11|╭─ pipeline.rs #2 ─────────────────────╮╭─ notes #3 ───────────────────────────╮|
+ 12|│  ┌──────────────────────────────────┐││Release notes                         │|
+ 13|│  │  1 │ pub fn revenue(orders: &[Or │││                                      │|
+ 14|│  │    │ der]) -> Money {            │││+ pictures replay recorded paints     │|
+ 15|│  │  2 │     orders                  │││+ resampler draws them at any scale   │|
+ 16|│  │  3 │         .iter()             │││- row caches are gone                 │|
+ 17|│  │  4 │         .filter(|order| ord │││see docs/tui-framework.md             │|
+ 18|│  │    │ er.paid)                    │││                                      │|
+ 19|╰──────────────────────────────────────╯╰──────────────────────────────────────╯|
+ 20| cache on  hits -  misses -  recorded -  confirmed -  declined -                |
+ 21| mismatches -  evicted -  pictures -  paint -  avg -  draw -  panels 4          |
+ 22| q/Esc quit  c cache on/off  e everything changes  v verify  space pause clock  |
+ 23| click select a row                                                             |
+[styles]
+ s0 fg=#505668 bg=#181a22
+ s1 fg=#fad250 bg=#181a22 mod=bold
+ s2 bg=#101116
+ s3 bg=#181a22
+ s4 fg=#dcdee6 bg=#222530
+ s5 fg=#dcdee6 bg=#222530 mod=bold
+ s6 fg=#6ed28c bg=#181a22 mod=bold
+ s7 fg=#f07896 bg=#181a22 mod=bold
+ s8 plain
+ s9 fg=#f07896 bg=#181a22
+ s10 fg=#e6b45a bg=#181a22 mod=bold
+ s11 fg=#b48cfa bg=#181a22 mod=bold
+ s12 fg=bright-black bg=#181a22
+ s13 fg=#fac85a mod=bold+underline
+ s14 fg=#6ed28c
+ s15 fg=#fac85a mod=bold
+ s16 fg=#d2d4dc
+ s17 fg=#f06e78
+ s18 fg=#fac85a mod=bold+crossed-out
+ s19 fg=#6ec8fa mod=underline
+ s20 fg=#8c90a0 bg=#222530
+ s21 fg=#8c90a0 bg=#101116
+ s22 fg=#6ec8fa bg=#101116 mod=bold
+[style-runs]
+  0 s0*2 s1*7 s0*15 s2*56
+  1 s0*1 s1*12 s3*10 s0*1 s2*1 s4*1 s5*54
+  2 s0*24 s2*56
+  3 s0*2 s6*11 s0*29 s7*12 s0*26
+  4 s0*1 s8*38 s0*2 s3*3 s9*5 s3*30 s0*1
+  5 s0*1 s8*38 s0*2 s3*1 s9*2 s3*5 s9*2 s3*12 s9*5 s3*10 s9*1 s0*1
+  6 s0*1 s8*38 s0*2 s9*1 s3*8 s9*3 s3*5 s9*5 s3*5 s9*10 s3*1 s0*1
+  7 s0*1 s8*38 s0*2 s3*12 s9*5 s3*21 s0*1
+  8 s0*1 s8*38 s0*2 s3*38 s0*1
+  9 s0*1 s8*38 s0*2 s3*38 s0*1
+ 10 s0*80
+ 11 s0*2 s10*16 s0*24 s11*10 s0*28
+ 12 s0*1 s12*38 s0*2 s13*13 s8*25 s0*1
+ 13 s0*1 s12*9 s3*27 s12*2 s0*2 s8*38 s0*1
+ 14 s0*1 s12*9 s3*27 s12*2 s0*2 s14*2 s15*8 s16*23 s8*5 s0*1
+ 15 s0*1 s12*9 s3*27 s12*2 s0*2 s14*2 s15*9 s16*24 s8*3 s0*1
+ 16 s0*1 s12*9 s3*27 s12*2 s0*2 s17*2 s18*10 s16*9 s8*17 s0*1
+ 17 s0*1 s12*9 s3*27 s12*2 s0*2 s16*4 s19*21 s8*13 s0*1
+ 18 s0*1 s12*9 s3*27 s12*2 s0*2 s8*38 s0*1
+ 19 s0*80
+ 20 s4*1 s5*8 s4*2 s20*5 s5*1 s4*2 s20*7 s5*1 s4*2 s20*9 s5*1 s4*2 s20*10 s5*1 s4*2 s20*9 s5*1 s4*16
+ 21 s4*1 s20*11 s5*1 s4*2 s20*8 s5*1 s4*2 s20*9 s5*1 s4*2 s20*6 s5*1 s4*2 s20*4 s5*1 s4*2 s20*5 s5*1 s4*2 s20*7 s5*1 s4*10
+ 22 s21*1 s22*5 s21*7 s22*1 s21*15 s22*1 s21*21 s22*1 s21*9 s22*5 s21*14
+ 23 s21*1 s22*5 s21*74
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "tile0.table" 1,4 38x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "tile0.table.row.0" 1,5 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile0.table.row.1" 1,6 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile0.table.row.2" 1,7 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile0.table.row.3" 1,8 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile0.table.row.4" 1,9 38x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile3.text" 41,12 38x7 layer=0 role=scroll pointer=Text flags=vp-fe tab=0
+[semantics]
+ "tile0.table.row.0" 1,5 38x1 role="row"
+ "tile0.table.row.1" 1,6 38x1 role="row"
+ "tile0.table.row.2" 1,7 38x1 role="row"
+ "tile0.table.row.3" 1,8 38x1 role="row"
+ "tile0.table.row.4" 1,9 38x1 role="row"
+ "tile0.table" 1,4 38x6 role="table"
+ "tile3.text" 41,12 38x7 role="scroll"
+[damage]
+ 1,4 38x6
+ 41,12 38x7

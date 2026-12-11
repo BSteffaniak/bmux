@@ -190,3 +190,56 @@ fn space_spins_until_pressed_again() {
     assert_eq!(showcase.frame(next), None);
     assert!(showcase.handle(&key(KeyCode::Char('q')), now).quit);
 }
+
+/// Every help entry of `keys` appears in `snapshot`, as `key action`.
+fn assert_help_shown(snapshot: &str, keys: &support::Keys<'_>) {
+    for (key, action) in keys {
+        assert!(
+            snapshot.contains(&format!("{key} {action}")),
+            "help entry {key:?} {action:?} missing:\n{snapshot}"
+        );
+    }
+}
+
+#[test]
+fn the_help_wraps_to_fit_80_columns() {
+    const NARROW: Rect = Rect::new(0, 0, 80, 24);
+    // One line is too narrow at 80 columns: the help wraps onto a second row, every key shown.
+    assert_eq!(support::key_rows(NARROW.width, scene::KEYS), 2);
+    let mut showcase = Resample::new();
+    let mut buffer = Buffer::empty(NARROW);
+    let mut frame = Frame::new(&mut buffer);
+    showcase.render(&mut PaintCx::new(&mut frame), NARROW);
+    assert_help_shown(&bmux_tui::snapshot::frame_snapshot(&frame), scene::KEYS);
+    frame_snapshot_support::check("resample_showcase_80_columns", &frame);
+    // At the snapshots' 100 columns every key shows too (the help used to be cut at `c colo`).
+    let mut buffer = Buffer::empty(AREA);
+    let mut frame = Frame::new(&mut buffer);
+    showcase.render(&mut PaintCx::new(&mut frame), AREA);
+    assert_help_shown(&bmux_tui::snapshot::frame_snapshot(&frame), scene::KEYS);
+}
+
+#[test]
+fn the_help_wraps_between_entries_and_drops_the_last_ones() {
+    let keys: &support::Keys<'_> = &[("a", "one"), ("b", "two"), ("c", "three")];
+    // " a one  b two" is 13 columns; "  c three" would need 9 more.
+    assert_eq!(support::key_lines(13, keys), vec![vec![0, 1], vec![2]]);
+    assert_eq!(support::key_lines(22, keys), vec![vec![0, 1, 2]]);
+    assert_eq!(support::key_lines(4, keys), vec![vec![0], vec![1], vec![2]]);
+    assert_eq!(support::key_rows(4, keys), support::MAX_KEY_ROWS);
+    assert_eq!(support::key_rows(80, &[]), 1);
+    // Two rows of 13 columns hold all three entries; one row drops the third.
+    let area = Rect::new(0, 0, 13, 2);
+    let mut buffer = Buffer::empty(area);
+    let mut frame = Frame::new(&mut buffer);
+    support::keys(&mut PaintCx::new(&mut frame), area, keys);
+    let snapshot = bmux_tui::snapshot::frame_snapshot(&frame);
+    assert!(snapshot.contains(" a one  b two|"), "{snapshot}");
+    assert!(snapshot.contains(" c three     |"), "{snapshot}");
+    let short = Rect::new(0, 0, 13, 1);
+    let mut buffer = Buffer::empty(short);
+    let mut frame = Frame::new(&mut buffer);
+    support::keys(&mut PaintCx::new(&mut frame), short, keys);
+    let snapshot = bmux_tui::snapshot::frame_snapshot(&frame);
+    assert!(!snapshot.contains("three"), "{snapshot}");
+}

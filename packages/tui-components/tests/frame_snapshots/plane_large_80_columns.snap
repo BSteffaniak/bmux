@@ -1,0 +1,92 @@
+area 0,0 80x24
+[text]
+  0|                ⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡀                                               |
+  1|           clean ⣿⣿⣿⣿⣿⣿⣿⣿⡿⢿⣿⣿⣿⠿⣾⣧⣤⣄                                             |
+  2|             ⢿⣿⣿⣿⣿⣿⣿⣯⣭⣧⣾⣻⣿⣿⣿⣿⣿⣿⢿⡿⠟⣏⡏                                            |
+  3|           ingest ⣿⣿⣿⣿⣿⣏⣿⣷⡝⡏⠁ ⠈⠉  ⢸⡇                                            |
+  4|             ⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠛⡟⠛⠋⠁      ⢸⡇                                            |
+  5|           report ⣿⣿⣿⣿⣿⣿⣷⣶⣶⣶⣶⣶⣶⣶⣶⣶⣾⣿⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⡶⡀              |
+  6|             ⣻⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⣿⠿⠿⣿⠿⠿⠿⠿⠿⡟⣿⡛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⡿⣿⣿⣿⣿⣿⣦⣤⣼⣿⣷⣧⡀             |
+  7|           enrich ⣿⣿⡿⢿⣿⣿⣿⣿⣿⣿⣦⣿⣤⢄   ⡱⠿                ⢸ ⣧⣿⡿⠿⠿⠿⠿⠿⠿⠿⠛              |
+  8|             ⣿⣿⣿⣿⣿⣿⣿⣷⣾⣾⣶⣾⡿⠿⣿⢻⣿⣿⣿⣶⣲⣒⣃⣤⣤⣤⣤⣤⡀           ⢸ ⣿⣿⡇                      |
+  9|             ⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣤⡄       ⢸ ⣿⢻⡇                      |
+ 10|           model ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣾⣷⣶⣶⣶⣶⣶⣶⣶⣾⣀⣿⣼⡇                      |
+ 11|             ⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠽⢿⠿⠛⠻⠿⠃                      |
+ 12|             ⣿⣍⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉                           |
+ 13|             ⣾⣦                                                                 |
+ 14|             ⣿⠋                                                                 |
+ 15|             ⣿⡄                                                                 |
+ 16|             ⣿⡷                                                                 |
+ 17|             ⣿⣟⠂                                                                |
+ 18|             ⣿⢹⣶⡆                                                               |
+ 19|             ⣿⢸⣿⡇                                                               |
+ 20|                                                        − ━━━●──────┆─── +   2% |
+ 21| items 2400  visible 2400  query buckets/examined/matched 3828/2400/2400  zoom 2|
+ 22| q/Esc quit  wheel +/- zoom  drag arrows pan  f fit  click select  ctrl-drag box|
+ 23| b box mode  Tab next  Enter open  o overview                                   |
+[styles]
+ s0 bg=black
+ s1 fg=#565a6e bg=black
+ s2 fg=#26d5d5 bg=#002d2d mod=bold
+ s3 fg=#6ed28c bg=black
+ s4 fg=#6ed28c bg=#000e0e
+ s5 fg=#26d526 bg=#002d00 mod=bold
+ s6 fg=#78b4ff bg=black
+ s7 fg=#78b4ff bg=#000e00
+ s8 fg=#78b4ff bg=#000e0e
+ s9 fg=#d52626 bg=#2d0000 mod=bold
+ s10 fg=#64d2d2 bg=#0e0000
+ s11 fg=#64d2d2 bg=#000e0e
+ s12 fg=#64d2d2 bg=black
+ s13 fg=#e6b45a bg=black
+ s14 fg=#e6b45a bg=#000e0e
+ s15 fg=#565a6e bg=#0e0000
+ s16 fg=#e6b45a bg=#0e0000
+ s17 fg=#f07896 bg=black
+ s18 fg=#f07896 bg=#0e0e00
+ s19 fg=#f07896 bg=#0e0000
+ s20 fg=#f07896 bg=#000e0e
+ s21 fg=#b48cfa bg=black
+ s22 fg=#d5d526 bg=#2d2d00 mod=bold
+ s23 fg=#b48cfa bg=#000e0e
+ s24 fg=#b48cfa bg=#0e0e00
+ s25 fg=bright-black bg=black
+ s26 fg=cyan bg=black
+ s27 fg=bright-white bg=black
+ s28 fg=#dcdee6 bg=#222530
+ s29 fg=#8c90a0 bg=#222530
+ s30 fg=#dcdee6 bg=#222530 mod=bold
+ s31 fg=#8c90a0 bg=#101116
+ s32 fg=#6ec8fa bg=#101116 mod=bold
+[style-runs]
+  0 s0*16 s1*17 s0*47
+  1 s0*10 s2*7 s3*2 s4*2 s3*1 s1*1 s3*2 s1*1 s3*1 s1*1 s3*2 s1*1 s3*4 s0*45
+  2 s0*13 s4*4 s3*9 s4*7 s3*1 s4*1 s3*1 s0*44
+  3 s0*10 s5*8 s6*2 s7*2 s6*4 s4*1 s1*2 s0*1 s1*2 s0*2 s1*2 s0*44
+  4 s0*13 s7*1 s8*1 s7*3 s6*1 s7*4 s6*3 s3*1 s1*1 s0*6 s1*2 s0*44
+  5 s0*10 s9*8 s6*1 s1*47 s0*14
+  6 s0*13 s10*1 s11*1 s10*2 s12*1 s10*3 s12*2 s13*2 s1*1 s13*1 s1*7 s13*2 s14*1 s13*1 s1*16 s12*1 s10*5 s12*5 s10*1 s12*1 s0*13
+  7 s0*10 s2*8 s13*1 s14*6 s13*1 s14*2 s13*4 s0*3 s1*2 s0*16 s1*1 s0*1 s15*1 s10*1 s12*7 s1*1 s12*1 s0*14
+  8 s0*13 s16*1 s14*3 s13*3 s1*7 s13*2 s17*1 s1*1 s18*1 s17*2 s1*1 s17*6 s1*1 s0*11 s1*1 s0*1 s15*2 s1*1 s0*22
+  9 s0*13 s19*1 s20*1 s18*1 s17*4 s1*9 s17*1 s18*13 s21*3 s0*7 s1*1 s0*1 s15*2 s1*1 s0*22
+ 10 s0*10 s22*7 s21*2 s23*1 s17*2 s1*9 s17*2 s1*1 s17*2 s1*4 s17*2 s21*2 s23*2 s21*9 s10*2 s1*1 s0*22
+ 11 s0*13 s23*4 s21*4 s1*21 s21*1 s23*2 s21*2 s23*1 s21*1 s23*1 s21*3 s23*1 s21*1 s23*1 s21*1 s1*1 s0*22
+ 12 s0*13 s23*2 s21*1 s1*37 s0*27
+ 13 s0*13 s14*2 s0*65
+ 14 s0*13 s14*1 s18*1 s0*65
+ 15 s0*13 s20*1 s24*1 s0*65
+ 16 s0*13 s11*2 s0*65
+ 17 s0*13 s11*2 s12*1 s0*64
+ 18 s0*13 s23*2 s14*2 s0*63
+ 19 s0*13 s11*1 s12*1 s10*2 s0*63
+ 20 s0*56 s25*2 s26*4 s25*12 s27*5 s0*1
+ 21 s28*1 s29*6 s30*4 s28*2 s29*8 s30*4 s28*2 s29*31 s30*14 s28*2 s29*5 s30*1
+ 22 s31*1 s32*5 s31*7 s32*9 s31*7 s32*11 s31*6 s32*1 s31*6 s32*5 s31*9 s32*9 s31*4
+ 23 s31*1 s32*1 s31*11 s32*3 s31*7 s32*5 s31*7 s32*1 s31*44
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "plane.canvas" 0,0 80x21 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0

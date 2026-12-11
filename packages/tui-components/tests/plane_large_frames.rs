@@ -191,3 +191,33 @@ fn clicks_and_boxes_select() {
             .quit
     );
 }
+
+#[test]
+fn the_help_fits_80_columns() {
+    const NARROW: Rect = Rect::new(0, 0, 80, 24);
+    for (focused, box_mode) in [(false, false), (false, true), (true, false)] {
+        let keys = LargePlane::help(focused, box_mode);
+        assert!(
+            support::key_lines(NARROW.width, keys).len() <= usize::from(support::MAX_KEY_ROWS),
+            "{keys:?}"
+        );
+    }
+    let mut plane = LargePlane::new();
+    let mut buffer = Buffer::empty(NARROW);
+    let mut frame = Frame::new(&mut buffer);
+    plane.render(&mut PaintCx::new(&mut frame), NARROW);
+    let snapshot = bmux_tui::snapshot::frame_snapshot(&frame);
+    for (key, action) in LargePlane::help(false, false) {
+        assert!(
+            snapshot.contains(&format!("{key} {action}")),
+            "help entry {key:?} {action:?} missing:\n{snapshot}"
+        );
+    }
+    frame_snapshot_support::check("plane_large_80_columns", &frame);
+    // At the snapshots' 120 columns every key shows too (the help used to be cut at `o overvi`).
+    let mut buffer = Buffer::empty(AREA);
+    let mut frame = Frame::new(&mut buffer);
+    plane.render(&mut PaintCx::new(&mut frame), AREA);
+    let snapshot = bmux_tui::snapshot::frame_snapshot(&frame);
+    assert!(snapshot.contains("o overview"), "{snapshot}");
+}

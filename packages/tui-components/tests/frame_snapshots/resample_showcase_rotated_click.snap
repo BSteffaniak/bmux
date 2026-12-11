@@ -26,10 +26,10 @@ area 0,0 100x30
  23|                                                          ⠈⠑⠢⣄ ⡰                                    |
  24|                                                              ⠉                                     |
  25|                                                                                                    |
- 26|                                                                                                    |
- 27| Affine  scale 1.00  angle 30°  skew 0.0/0.0  tilt off  glyphs auto  colours dominant               |
- 28| sample orders  path resampled  pointer -> picture cell 37,9 -> 8,7  selected row 5                 |
- 29| q quit  Tab sample  +/- wheel scale  r/R rotate  k/K j/J skew  p tilt  space spin  g glyphs  c colo|
+ 26| Affine  scale 1.00  angle 30°  skew 0.0/0.0  tilt off  glyphs auto  colours dominant               |
+ 27| sample orders  path resampled  pointer -> picture cell 37,9 -> 8,7  selected row 5                 |
+ 28| q/Esc quit  Tab sample  +/- wheel scale  r/R rotate  k/K j/J skew  p tilt  space spin  g glyphs    |
+ 29| c colours  0 reset  drag pan  click select                                                         |
 [styles]
  s0 bg=#101116
  s1 fg=#505668 bg=#181a22
@@ -68,10 +68,10 @@ area 0,0 100x30
  23 s0*58 s1*4 s2*1 s1*1 s0*36
  24 s0*62 s1*1 s0*37
  25 s0*100
- 26 s0*100
- 27 s5*1 s6*6 s5*2 s7*6 s6*4 s5*2 s7*6 s6*3 s5*2 s7*5 s6*7 s5*2 s7*5 s6*3 s5*2 s7*7 s6*4 s5*2 s7*8 s6*8 s5*15
- 28 s5*1 s7*7 s6*6 s5*2 s7*5 s6*9 s5*2 s7*24 s6*11 s5*2 s7*13 s6*1 s5*17
- 29 s8*1 s9*1 s8*7 s9*3 s8*9 s9*9 s8*8 s9*3 s8*9 s9*7 s8*7 s9*1 s8*7 s9*5 s8*7 s9*1 s8*9 s9*1 s8*5
+ 26 s5*1 s6*6 s5*2 s7*6 s6*4 s5*2 s7*6 s6*3 s5*2 s7*5 s6*7 s5*2 s7*5 s6*3 s5*2 s7*7 s6*4 s5*2 s7*8 s6*8 s5*15
+ 27 s5*1 s7*7 s6*6 s5*2 s7*5 s6*9 s5*2 s7*24 s6*11 s5*2 s7*13 s6*1 s5*17
+ 28 s8*1 s9*5 s8*7 s9*3 s8*9 s9*9 s8*8 s9*3 s8*9 s9*7 s8*7 s9*1 s8*7 s9*5 s8*7 s9*1 s8*11
+ 29 s8*1 s9*1 s8*10 s9*1 s8*8 s9*4 s8*6 s9*5 s8*64
 [frame]
  cursor=none
  focus-scope=none

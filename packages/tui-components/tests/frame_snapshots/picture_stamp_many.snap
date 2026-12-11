@@ -29,7 +29,7 @@ area 0,0 100x30
  26|n       Murray Hill  3.│        │1003   linus     Portland   ╰────────────────────────────────╯   │1|
  27|───────────────────────╯        │1004   barbara   Boston       12│                                │1|
  28| stamps 32  replay -  paint -  speed-up -  showing replays  drawn/clipped 22/10  active #0 at -14,-3|
- 29| q quit  +/- stamps  arrows/drag move  Tab next stamp  m replay/paint  click pick                   |
+ 29| q/Esc quit  +/- stamps  arrows/drag move  Tab next stamp  m replay/paint  click pick               |
 [styles]
  s0 plain
  s1 fg=#505668 bg=#181a22
@@ -73,7 +73,7 @@ area 0,0 100x30
  26 s0*23 s1*1 s2*8 s1*1 s0*28 s1*34 s2*3 s1*1 s0*1
  27 s1*24 s2*8 s1*1 s0*32 s1*1 s2*32 s1*1 s0*1
  28 s8*1 s9*7 s10*2 s8*2 s9*7 s10*1 s8*2 s9*6 s10*1 s8*2 s9*9 s10*1 s8*2 s9*8 s10*7 s8*2 s9*14 s10*5 s8*2 s9*7 s10*12
- 29 s11*1 s5*1 s11*7 s5*3 s11*9 s5*11 s11*7 s5*3 s11*13 s5*1 s11*15 s5*5 s11*24
+ 29 s11*1 s5*5 s11*7 s5*3 s11*9 s5*11 s11*7 s5*3 s11*13 s5*1 s11*15 s5*5 s11*20
 [frame]
  cursor=none
  focus-scope=none

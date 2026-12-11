@@ -376,9 +376,50 @@ impl LargePlane {
         }
     }
 
-    /// Paint the plane into `area`, above two status rows.
+    /// The help, most important first: the live table's keys while it has them, the plane's
+    /// otherwise.
+    #[must_use]
+    pub const fn help(focused: bool, box_mode: bool) -> &'static support::Keys<'static> {
+        if focused {
+            return &[
+                ("Esc", "hand the keys back"),
+                ("arrows", "move in the table"),
+            ];
+        }
+        if box_mode {
+            &[
+                ("q/Esc", "quit"),
+                ("wheel +/-", "zoom"),
+                ("drag arrows", "pan"),
+                ("f", "fit"),
+                ("click", "select"),
+                ("ctrl-drag", "box"),
+                ("b", "box mode: on"),
+                ("Tab", "next"),
+                ("Enter", "open"),
+                ("o", "overview"),
+            ]
+        } else {
+            &[
+                ("q/Esc", "quit"),
+                ("wheel +/-", "zoom"),
+                ("drag arrows", "pan"),
+                ("f", "fit"),
+                ("click", "select"),
+                ("ctrl-drag", "box"),
+                ("b", "box mode"),
+                ("Tab", "next"),
+                ("Enter", "open"),
+                ("o", "overview"),
+            ]
+        }
+    }
+
+    /// Paint the plane into `area`, above the status row and the help. The help takes as many
+    /// rows as its longest variant needs, so focusing a live item never resizes the viewport.
     pub fn render(&mut self, cx: &mut PaintCx<'_, '_>, area: Rect) {
-        let (viewport, footer) = support::split_footer(area, 2);
+        let keys = support::key_rows(area.width, Self::help(false, true));
+        let (viewport, footer) = support::split_footer(area, 1 + keys);
         let palette = self.board.styles.palette;
         cx.fill(
             LocalRect::terminal(area),
@@ -445,33 +486,17 @@ impl LargePlane {
                 ("selected", selected),
             ],
         );
-        let keys: &[(&str, &str)] = if self.live.focused().is_some() {
-            &[
-                ("Esc", "hand the keys back"),
-                ("arrows", "move in the table"),
-            ]
-        } else {
-            &[
-                ("q", "quit"),
-                ("wheel +/-", "zoom"),
-                ("drag arrows", "pan"),
-                ("f", "fit"),
-                ("click", "select"),
-                ("ctrl-drag", "box"),
-                (
-                    "b",
-                    if self.box_mode {
-                        "box mode: on"
-                    } else {
-                        "box mode"
-                    },
-                ),
-                ("Tab", "next"),
-                ("Enter", "open"),
-                ("o", "overview"),
-            ]
-        };
-        support::keys(cx, support::row(footer, 1), keys);
+        let keys = Rect::new(
+            footer.x,
+            footer.y + 1,
+            footer.width,
+            footer.height.saturating_sub(1),
+        );
+        support::keys(
+            cx,
+            keys,
+            Self::help(self.live.focused().is_some(), self.box_mode),
+        );
     }
 
     /// Finish the camera's motion at once (snapshots and tests).

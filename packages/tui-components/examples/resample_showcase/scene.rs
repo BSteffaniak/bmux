@@ -28,6 +28,22 @@ pub const SOURCE: Size = Size::new(46, 14);
 /// How long one spin step lasts.
 const SPIN_STEP: Duration = Duration::from_millis(50);
 
+/// The help, most important first.
+pub const KEYS: &support::Keys<'static> = &[
+    ("q/Esc", "quit"),
+    ("Tab", "sample"),
+    ("+/- wheel", "scale"),
+    ("r/R", "rotate"),
+    ("k/K j/J", "skew"),
+    ("p", "tilt"),
+    ("space", "spin"),
+    ("g", "glyphs"),
+    ("c", "colours"),
+    ("0", "reset"),
+    ("drag", "pan"),
+    ("click", "select"),
+];
+
 /// What the picture shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sample {
@@ -271,7 +287,8 @@ impl Resample {
     /// Paint the showcase into `area`.
     pub fn render(&mut self, cx: &mut PaintCx<'_, '_>, area: Rect) {
         support::clear(cx, area);
-        let (viewport, footer) = support::split_footer(area, 3);
+        let keys = support::key_rows(area.width, KEYS);
+        let (viewport, footer) = support::split_footer(area, 2 + keys);
         self.painted = None;
         match self.projection(viewport) {
             Ok(projection) => {
@@ -358,24 +375,13 @@ impl Resample {
                 ("selected row", row),
             ],
         );
-        support::keys(
-            cx,
-            support::row(footer, 2),
-            &[
-                ("q", "quit"),
-                ("Tab", "sample"),
-                ("+/- wheel", "scale"),
-                ("r/R", "rotate"),
-                ("k/K j/J", "skew"),
-                ("p", "tilt"),
-                ("space", "spin"),
-                ("g", "glyphs"),
-                ("c", "colours"),
-                ("0", "reset"),
-                ("drag", "pan"),
-                ("click", "select"),
-            ],
+        let keys = Rect::new(
+            footer.x,
+            footer.y + 2,
+            footer.width,
+            footer.height.saturating_sub(2),
         );
+        support::keys(cx, keys, KEYS);
     }
 
     /// Handle one terminal event at `now`.

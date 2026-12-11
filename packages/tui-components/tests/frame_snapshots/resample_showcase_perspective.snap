@@ -26,10 +26,10 @@ area 0,0 100x30
  23|           ⢠⣞⣁⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣈⣳⡄           |
  24|          ⠐⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠂          |
  25|                                                                                                    |
- 26|                                                                                                    |
- 27| Projective  scale 1.00  angle 0°  skew 0.0/0.0  tilt on  glyphs auto  colours dominant             |
- 28| sample orders  path resampled  pointer -> picture cell -  selected row 0                           |
- 29| q quit  Tab sample  +/- wheel scale  r/R rotate  k/K j/J skew  p tilt  space spin  g glyphs  c colo|
+ 26| Projective  scale 1.00  angle 0°  skew 0.0/0.0  tilt on  glyphs auto  colours dominant             |
+ 27| sample orders  path resampled  pointer -> picture cell -  selected row 0                           |
+ 28| q/Esc quit  Tab sample  +/- wheel scale  r/R rotate  k/K j/J skew  p tilt  space spin  g glyphs    |
+ 29| c colours  0 reset  drag pan  click select                                                         |
 [styles]
  s0 bg=#101116
  s1 fg=#505668 bg=#181a22
@@ -69,10 +69,10 @@ area 0,0 100x30
  23 s0*11 s1*78 s0*11
  24 s0*10 s1*80 s0*10
  25 s0*9 s1*82 s0*9
- 26 s0*100
- 27 s6*1 s7*10 s6*2 s8*6 s7*4 s6*2 s8*6 s7*2 s6*2 s8*5 s7*7 s6*2 s8*5 s7*2 s6*2 s8*7 s7*4 s6*2 s8*8 s7*8 s6*13
- 28 s6*1 s8*7 s7*6 s6*2 s8*5 s7*9 s6*2 s8*24 s7*1 s6*2 s8*13 s7*1 s6*27
- 29 s9*1 s10*1 s9*7 s10*3 s9*9 s10*9 s9*8 s10*3 s9*9 s10*7 s9*7 s10*1 s9*7 s10*5 s9*7 s10*1 s9*9 s10*1 s9*5
+ 26 s6*1 s7*10 s6*2 s8*6 s7*4 s6*2 s8*6 s7*2 s6*2 s8*5 s7*7 s6*2 s8*5 s7*2 s6*2 s8*7 s7*4 s6*2 s8*8 s7*8 s6*13
+ 27 s6*1 s8*7 s7*6 s6*2 s8*5 s7*9 s6*2 s8*24 s7*1 s6*2 s8*13 s7*1 s6*27
+ 28 s9*1 s10*5 s9*7 s10*3 s9*9 s10*9 s9*8 s10*3 s9*9 s10*7 s9*7 s10*1 s9*7 s10*5 s9*7 s10*1 s9*11
+ 29 s9*1 s10*1 s9*10 s10*1 s9*8 s10*4 s9*6 s10*5 s9*64
 [frame]
  cursor=none
  focus-scope=none

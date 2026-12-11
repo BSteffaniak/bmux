@@ -29,7 +29,7 @@ area 0,0 100x30
  26|n       Murray Hill  3.│                                                                            |
  27|───────────────────────╯                                                                            |
  28| stamps 12  replay -  paint -  speed-up -  showing replays  drawn/clipped 9/3  active #0 at -14,-3  |
- 29| q quit  +/- stamps  arrows/drag move  Tab next stamp  m replay/paint  click pick                   |
+ 29| q/Esc quit  +/- stamps  arrows/drag move  Tab next stamp  m replay/paint  click pick               |
 [styles]
  s0 plain
  s1 fg=#505668 bg=#181a22
@@ -72,7 +72,7 @@ area 0,0 100x30
  26 s0*23 s1*1 s2*76
  27 s1*24 s2*76
  28 s7*1 s8*7 s9*2 s7*2 s8*7 s9*1 s7*2 s8*6 s9*1 s7*2 s8*9 s9*1 s7*2 s8*8 s9*7 s7*2 s8*14 s9*3 s7*2 s8*7 s9*12 s7*2
- 29 s10*1 s5*1 s10*7 s5*3 s10*9 s5*11 s10*7 s5*3 s10*13 s5*1 s10*15 s5*5 s10*24
+ 29 s10*1 s5*5 s10*7 s5*3 s10*9 s5*11 s10*7 s5*3 s10*13 s5*1 s10*15 s5*5 s10*20
 [frame]
  cursor=none
  focus-scope=none

@@ -133,3 +133,19 @@ fn more_stamps_and_timing() {
             .quit
     );
 }
+
+#[test]
+fn the_help_fits_80_columns() {
+    const NARROW: Rect = Rect::new(0, 0, 80, 24);
+    let mut stamps = stamps();
+    let mut buffer = Buffer::empty(NARROW);
+    let mut frame = Frame::new(&mut buffer);
+    stamps.render(&mut PaintCx::new(&mut frame), NARROW);
+    let snapshot = frame_snapshot(&frame);
+    for (key, action) in scene::KEYS {
+        assert!(
+            snapshot.contains(&format!("{key} {action}")),
+            "help entry {key:?} {action:?} missing:\n{snapshot}"
+        );
+    }
+}

@@ -1,0 +1,94 @@
+area 0,0 80x24
+[text]
+  0|                                                                                |
+  1|                                                                                |
+  2|                                                                                |
+  3|                 ╭─ orders ───────────────────────────────────╮                 |
+  4|                 │Key    Name      City         Total         │                 |
+  5|                 │1001   ada       London       42.00         │                 |
+  6|                 │1002   grace     Arlington    17.50         │                 |
+  7|                 │1003   linus     Portland     8.25          │                 |
+  8|                 │1004   barbara   Boston       120.00        │                 |
+  9|                 │1005   ken       Murray Hill  3.10          │                 |
+ 10|                 │1006   dennis    Bronxville   64.40         │                 |
+ 11|                 │1007   margaret  Boston       12.00         │                 |
+ 12|                 │1008   edsger    Austin       99.99         │                 |
+ 13|                 │1009   alan      Wilmslow     5.00          │                 |
+ 14|                 │1010   frances   Brooklyn     31.75         │                 |
+ 15|                 │1011   john      Princeton    77.20         │                 |
+ 16|                 ╰────────────────────────────────────────────╯                 |
+ 17|                                                                                |
+ 18|                                                                                |
+ 19|                                                                                |
+ 20| IntegerTranslate  scale 1.00  angle 0°  skew 0.0/0.0  tilt off  glyphs auto  co|
+ 21| sample orders  path cells  pointer -> picture cell -  selected row 0           |
+ 22| q/Esc quit  Tab sample  +/- wheel scale  r/R rotate  k/K j/J skew  p tilt      |
+ 23| space spin  g glyphs  c colours  0 reset  drag pan  click select               |
+[styles]
+ s0 bg=#101116
+ s1 fg=#505668 bg=#181a22
+ s2 fg=#6ed28c bg=#181a22 mod=bold
+ s3 plain
+ s4 fg=#dcdee6 bg=#222530
+ s5 fg=#dcdee6 bg=#222530 mod=bold
+ s6 fg=#8c90a0 bg=#222530
+ s7 fg=#8c90a0 bg=#101116
+ s8 fg=#6ec8fa bg=#101116 mod=bold
+[style-runs]
+  0 s0*80
+  1 s0*80
+  2 s0*80
+  3 s0*17 s1*2 s2*8 s1*36 s0*17
+  4 s0*17 s1*1 s3*44 s1*1 s0*17
+  5 s0*17 s1*1 s3*44 s1*1 s0*17
+  6 s0*17 s1*1 s3*44 s1*1 s0*17
+  7 s0*17 s1*1 s3*44 s1*1 s0*17
+  8 s0*17 s1*1 s3*44 s1*1 s0*17
+  9 s0*17 s1*1 s3*44 s1*1 s0*17
+ 10 s0*17 s1*1 s3*44 s1*1 s0*17
+ 11 s0*17 s1*1 s3*44 s1*1 s0*17
+ 12 s0*17 s1*1 s3*44 s1*1 s0*17
+ 13 s0*17 s1*1 s3*44 s1*1 s0*17
+ 14 s0*17 s1*1 s3*44 s1*1 s0*17
+ 15 s0*17 s1*1 s3*44 s1*1 s0*17
+ 16 s0*17 s1*46 s0*17
+ 17 s0*80
+ 18 s0*80
+ 19 s0*80
+ 20 s4*1 s5*16 s4*2 s6*6 s5*4 s4*2 s6*6 s5*2 s4*2 s6*5 s5*7 s4*2 s6*5 s5*3 s4*2 s6*7 s5*4 s4*2 s6*2
+ 21 s4*1 s6*7 s5*6 s4*2 s6*5 s5*5 s4*2 s6*24 s5*1 s4*2 s6*13 s5*1 s4*11
+ 22 s7*1 s8*5 s7*7 s8*3 s7*9 s8*9 s7*8 s8*3 s7*9 s8*7 s7*7 s8*1 s7*11
+ 23 s7*1 s8*5 s7*7 s8*1 s7*9 s8*1 s7*10 s8*1 s7*8 s8*4 s7*6 s8*5 s7*22
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "sample.table" 18,4 44x12 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table.row.0" 18,5 44x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 18,6 44x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 18,7 44x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.3" 18,8 44x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.4" 18,9 44x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.5" 18,10 44x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.6" 18,11 44x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 18,12 44x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 18,13 44x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 18,14 44x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 18,15 44x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+[semantics]
+ "sample.table.row.0" 18,5 44x1 role="row"
+ "sample.table.row.1" 18,6 44x1 role="row"
+ "sample.table.row.2" 18,7 44x1 role="row"
+ "sample.table.row.3" 18,8 44x1 role="row"
+ "sample.table.row.4" 18,9 44x1 role="row"
+ "sample.table.row.5" 18,10 44x1 role="row"
+ "sample.table.row.6" 18,11 44x1 role="row"
+ "sample.table.row.7" 18,12 44x1 role="row"
+ "sample.table.row.8" 18,13 44x1 role="row"
+ "sample.table.row.9" 18,14 44x1 role="row"
+ "sample.table.row.10" 18,15 44x1 role="row"
+ "sample.table" 18,4 44x12 role="table"
+[damage]
+ 18,4 44x12

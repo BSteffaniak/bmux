@@ -92,22 +92,74 @@ pub fn hud(cx: &mut PaintCx<'_, '_>, row: Rect, parts: &[(&str, String)]) {
     cx.write_line(LocalRect::terminal(row), &Line::from_spans(spans));
 }
 
-/// The help line: `(key, what it does)` pairs.
-pub fn keys(cx: &mut PaintCx<'_, '_>, row: Rect, keys: &[(&str, &str)]) {
-    let base = Style::new().fg(MUTED).bg(CANVAS);
-    let mut spans = vec![Span::styled(" ", base)];
-    for (index, (key, action)) in keys.iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::styled("  ", base));
+/// The most rows the help takes before it drops its last entries.
+pub const MAX_KEY_ROWS: u16 = 2;
+
+/// The help's entries, `(key, what it does)`, most important first: when they do not fit, the
+/// last ones are dropped.
+pub type Keys<'a> = [(&'a str, &'a str)];
+
+/// The display width of one help entry: `key action`.
+fn entry_width((key, action): (&str, &str)) -> usize {
+    Span::raw(key).width() + 1 + Span::raw(action).width()
+}
+
+/// The help's entries laid out in lines of `width` columns (a leading space, two between
+/// entries), wrapping between entries and never inside one. An entry wider than a whole line
+/// gets a line of its own (and is cut at the edge).
+#[must_use]
+pub fn key_lines(width: u16, keys: &Keys<'_>) -> Vec<Vec<usize>> {
+    let width = usize::from(width);
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    let mut used = 0;
+    for (index, entry) in keys.iter().enumerate() {
+        let entry = entry_width(*entry);
+        match lines.last_mut() {
+            Some(line) if used + 2 + entry <= width => {
+                line.push(index);
+                used += 2 + entry;
+            }
+            _ => {
+                lines.push(vec![index]);
+                used = 1 + entry;
+            }
         }
-        spans.push(Span::styled(
-            (*key).to_owned(),
-            base.fg(ACCENT).add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(format!(" {action}"), base));
     }
-    cx.fill(LocalRect::terminal(row), " ", base);
-    cx.write_line(LocalRect::terminal(row), &Line::from_spans(spans));
+    lines
+}
+
+/// How many rows the help takes at `width`: enough to show every entry, at least one and at
+/// most [`MAX_KEY_ROWS`].
+#[must_use]
+pub fn key_rows(width: u16, keys: &Keys<'_>) -> u16 {
+    u16::try_from(key_lines(width, keys).len())
+        .unwrap_or(u16::MAX)
+        .clamp(1, MAX_KEY_ROWS)
+}
+
+/// The help: `(key, what it does)` pairs wrapped onto the rows of `rows` (see [`key_lines`]);
+/// the entries that do not fit in its rows are dropped, the last ones first.
+pub fn keys(cx: &mut PaintCx<'_, '_>, rows: Rect, keys: &Keys<'_>) {
+    let base = Style::new().fg(MUTED).bg(CANVAS);
+    cx.fill(LocalRect::terminal(rows), " ", base);
+    for (line_index, line) in (0..rows.height).zip(key_lines(rows.width, keys)) {
+        let mut spans = vec![Span::styled(" ", base)];
+        for (position, index) in line.into_iter().enumerate() {
+            let (key, action) = keys[index];
+            if position > 0 {
+                spans.push(Span::styled("  ", base));
+            }
+            spans.push(Span::styled(
+                key.to_owned(),
+                base.fg(ACCENT).add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(format!(" {action}"), base));
+        }
+        cx.write_line(
+            LocalRect::terminal(row(rows, line_index)),
+            &Line::from_spans(spans),
+        );
+    }
 }
 
 /// A duration as milliseconds with two decimals, or `-` when it was not measured.

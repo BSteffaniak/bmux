@@ -28,6 +28,16 @@ pub const MAX_STAMPS: usize = 400;
 /// How many stamps `+` and `-` add and remove.
 const STEP: usize = 4;
 
+/// The help, most important first.
+pub const KEYS: &support::Keys<'static> = &[
+    ("q/Esc", "quit"),
+    ("+/-", "stamps"),
+    ("arrows/drag", "move"),
+    ("Tab", "next stamp"),
+    ("m", "replay/paint"),
+    ("click", "pick"),
+];
+
 /// The clip window: stamps drawn under it show only inside it (screen cells).
 pub const WINDOW: Rect = Rect::new(52, 6, 40, 13);
 
@@ -236,7 +246,8 @@ impl Stamps {
     /// Paint the stamps, the clip window and the HUD into `area`.
     pub fn render(&mut self, cx: &mut PaintCx<'_, '_>, area: Rect) {
         support::clear(cx, area);
-        let (viewport, footer) = support::split_footer(area, 2);
+        let keys = support::key_rows(area.width, KEYS);
+        let (viewport, footer) = support::split_footer(area, 1 + keys);
         if self.picture.is_none() {
             let panel = self.panel();
             self.picture = cx.record_component(&panel, STAMP).ok();
@@ -340,18 +351,13 @@ impl Stamps {
                 ("active", active),
             ],
         );
-        support::keys(
-            cx,
-            support::row(footer, 1),
-            &[
-                ("q", "quit"),
-                ("+/-", "stamps"),
-                ("arrows/drag", "move"),
-                ("Tab", "next stamp"),
-                ("m", "replay/paint"),
-                ("click", "pick"),
-            ],
+        let keys = Rect::new(
+            footer.x,
+            footer.y + 1,
+            footer.width,
+            footer.height.saturating_sub(1),
         );
+        support::keys(cx, keys, KEYS);
     }
 
     /// Handle one terminal event.
