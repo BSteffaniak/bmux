@@ -31,6 +31,16 @@ name              = "picture_stamp"
 required-features = ["chart", "source-viewer", "table", "text-view"]
 
 [[example]]
+name = "plane_large"
+required-features = [
+    "chart",
+    "plane-arrange",
+    "source-viewer",
+    "table",
+    "text-view",
+]
+
+[[example]]
 name = "plane_showcase"
 required-features = [
     "chart",
@@ -71,6 +81,16 @@ required-features = ["chart", "source-viewer", "table", "text-view"]
 [[test]]
 name              = "picture_stamp_frames"
 required-features = ["chart", "source-viewer", "table", "text-view"]
+
+[[test]]
+name = "plane_large_frames"
+required-features = [
+    "chart",
+    "plane-arrange",
+    "source-viewer",
+    "table",
+    "text-view",
+]
 
 [[test]]
 name = "plane_showcase_frames"

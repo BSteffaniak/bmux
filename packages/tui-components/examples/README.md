@@ -271,3 +271,39 @@ cargo run --release -p bmux_tui_components --example picture_stamp \
 `tests/picture_stamp_frames.rs` checks that the replayed and painted frames are
 identical (cells, styles and every metadata channel) and snapshots the initial
 stamps, a stamp moved by keys and a drag, and 32 stamps.
+
+## A large plane
+
+`plane_large` is a generated plane (feature `plane-arrange`): a seeded
+synthetic DAG of 2,400 items (a tiny local LCG, so every run is the same)
+flowing through six zones with three sub-zones each, arranged by
+`bmux_arrange` through `plane::ArrangedPlane`, with its connectors and nested
+zones. It demonstrates:
+
+- scale: sizes mix large cards (with lines inside), one-row items drawn as
+  pills and tiny items drawn as points with labels, so each zoom shows a mix of
+  detail levels; every 300th item is a live table or chart, painted live at zoom
+  1 (a click inside hands it the mouse and keyboard, Esc hands them back);
+- smooth pan and zoom through `PlaneController`: the wheel zooms around the
+  pointer, dragging (or the arrows) pans, `+` / `-` zoom, `f` fits the plane,
+  a click in the overview jumps there, and animation frames run on a keyed
+  runtime timer; `o` toggles the overview;
+- selection: hover, click selection (ctrl + click adds and removes), a click
+  on the selected item zooms to it, Tab selects the next visible item and
+  Enter opens it, and ctrl + drag draws a selection box (`b` makes plain drags
+  draw boxes, for terminals that keep ctrl + drag for themselves);
+- a HUD of the visible item count, the `PlaneIndex` grid query's counts
+  (buckets, items examined, items matched), the zoom, the frame's paint and
+  draw times, and the selection.
+
+Run it in a terminal, in release mode for smooth motion:
+
+```sh
+cargo run --release -p bmux_tui_components --example plane_large \
+  --features plane-arrange,table,chart,source-viewer,text-view
+```
+
+`tests/plane_large_frames.rs` drives the scene and snapshots the fitted plane,
+a zoomed-in region with cards, pills and points and the overview, a live table
+at zoom 1, and a selection box being drawn, and checks click, box and keyboard
+selection and live focus.
