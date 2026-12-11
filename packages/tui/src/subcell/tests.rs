@@ -636,3 +636,105 @@ fn paints_composed_cells_through_the_paint_context() {
     assert_eq!(symbol(2, 1).map(|(s, _)| s), Some("z".to_owned()));
     assert_eq!(symbol(0, 0).map(|(s, _)| s), Some(" ".to_owned()));
 }
+
+fn coloured(n: u8) -> SubcellInk {
+    SubcellInk::new(Style::new().fg(Color::Rgb(n, 255 - n, n / 2)))
+}
+
+#[test]
+fn rasters_compare_by_resolved_inks_not_by_interning_order() {
+    let mut first = SubcellRaster::new(8, 4, SubcellMode::Braille);
+    let mut second = SubcellRaster::new(8, 4, SubcellMode::Braille);
+    // The same dots and inks, with the inks interned in opposite orders.
+    first.dot(0, 0, coloured(1));
+    first.dot(5, 3, coloured(2));
+    second.dot(5, 3, coloured(2));
+    second.dot(0, 0, coloured(1));
+    assert_eq!(first, second);
+    second.dot(0, 0, coloured(3));
+    assert_ne!(first, second);
+    assert_eq!(first.ink(0, 0), Some(coloured(1)));
+    assert_eq!(first.ink(1, 0), None);
+}
+
+#[test]
+fn many_inks_each_keep_their_style_and_priority() {
+    let mut raster = SubcellRaster::new(40, 10, SubcellMode::Braille);
+    for n in 0..=255_u8 {
+        let (x, y) = (u16::from(n) % 40, u16::from(n) / 40);
+        raster.dot(
+            i64::from(x) * 2,
+            i64::from(y) * 4,
+            coloured(n).priority(n % 7),
+        );
+    }
+    for n in 0..=255_u8 {
+        let (x, y) = (u16::from(n) % 40, u16::from(n) / 40);
+        assert_eq!(
+            raster.ink(x, y),
+            Some(coloured(n).priority(n % 7)),
+            "ink {n}"
+        );
+    }
+    // A lower priority leaves the ink; an equal one replaces it.
+    raster.dot(3, 0, coloured(9).priority(0));
+    assert_eq!(raster.ink(1, 0), Some(coloured(1).priority(1)));
+    raster.dot(3, 1, coloured(9).priority(1));
+    assert_eq!(raster.ink(1, 0), Some(coloured(9).priority(1)));
+    assert_eq!(raster.mask(1, 0), 0x01 | 0x08 | 0x10);
+}
+
+#[test]
+fn reset_blanks_and_resizes_keeping_options() {
+    let mut raster = SubcellRaster::new(10, 3, SubcellMode::Braille)
+        .line_clip(SubcellLineClip::Parametric)
+        .substitution(BlockSubstitution::HalfBlockFirst);
+    raster.line((0.0, 0.0), (19.0, 11.0), coloured(4));
+    raster.reset(6, 2, SubcellMode::Quadrant);
+    let blank = SubcellRaster::new(6, 2, SubcellMode::Quadrant)
+        .line_clip(SubcellLineClip::Parametric)
+        .substitution(BlockSubstitution::HalfBlockFirst);
+    assert_eq!(raster, blank);
+    assert_eq!((raster.dot_width(), raster.dot_height()), (12, 4));
+    raster.dot(11, 3, coloured(5));
+    assert_eq!(raster.glyph(5, 1), Some(('▗', coloured(5).style)));
+}
+
+/// Strokes plot their dots a cell at a time; the result equals setting each dot.
+#[test]
+fn strokes_equal_their_dots_set_one_by_one() {
+    for mode in [
+        SubcellMode::Braille,
+        SubcellMode::Quadrant,
+        SubcellMode::HalfBlock,
+    ] {
+        for clip in [SubcellLineClip::Snapped, SubcellLineClip::Parametric] {
+            let mut stroked = SubcellRaster::new(12, 5, mode).line_clip(clip);
+            let mut dotted = SubcellRaster::new(12, 5, mode).line_clip(clip);
+            // A low-priority stroke under a high-priority one, crossing it.
+            stroked.dot_line((0, 0), (23, 9), coloured(1).priority(3));
+            stroked.line((-4.5, 9.25), (30.0, 0.5), coloured(2).priority(1));
+            stroked.line((2.0, 1.0), (20.0, 8.0), coloured(3).priority(3));
+            let mut probe = SubcellRaster::new(12, 5, mode).line_clip(clip);
+            for (from, to, ink) in [
+                (None, None, coloured(1).priority(3)),
+                (
+                    Some((-4.5, 9.25)),
+                    Some((30.0, 0.5)),
+                    coloured(2).priority(1),
+                ),
+                (Some((2.0, 1.0)), Some((20.0, 8.0)), coloured(3).priority(3)),
+            ] {
+                probe.clear();
+                match (from, to) {
+                    (Some(a), Some(b)) => probe.line(a, b, ink),
+                    _ => probe.dot_line((0, 0), (23, 9), ink),
+                }
+                for (px, py) in dots(&probe) {
+                    dotted.dot(px, py, ink);
+                }
+            }
+            assert_eq!(stroked, dotted, "{mode:?} {clip:?}");
+        }
+    }
+}

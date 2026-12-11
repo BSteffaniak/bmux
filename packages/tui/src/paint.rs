@@ -1440,6 +1440,38 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         }
     }
 
+    /// [`Self::rasterize`] for cells of one character each: the same cells written in the same
+    /// order through scoped [`PaintCx::set_cell`], without building a string per cell.
+    pub fn rasterize_chars(
+        &mut self,
+        area: LocalRect,
+        mut cell: impl FnMut(i32, i64) -> Option<(char, Style)>,
+    ) {
+        let Some(visible) = self.project_rect(area) else {
+            return;
+        };
+        let translated_x = i64::from(self.origin_x).saturating_add(i64::from(area.x));
+        let translated_y = self.origin_y.saturating_add(area.y);
+        let mut symbol = [0_u8; 4];
+        for terminal_y in visible.y..visible.bottom() {
+            for terminal_x in visible.x..visible.right() {
+                let local_x = i64::from(terminal_x).saturating_sub(translated_x);
+                let local_y = i64::from(terminal_y).saturating_sub(translated_y);
+                let Ok(local_x) = i32::try_from(local_x) else {
+                    continue;
+                };
+                if let Some((glyph, style)) = cell(local_x, local_y) {
+                    self.set_cell(
+                        area.x.saturating_add(local_x),
+                        area.y.saturating_add(local_y),
+                        glyph.encode_utf8(&mut symbol),
+                        style,
+                    );
+                }
+            }
+        }
+    }
+
     /// This context relative to the picture being recorded (the recording frame's root context
     /// is the picture's origin).
     fn op_context(&self) -> OpContext {
@@ -2144,6 +2176,34 @@ mod tests {
         assert_eq!(visited, [(0, 0), (1, 0), (2, 0)]);
         assert_eq!(frame.buffer().row_symbols(0).as_deref(), Some("      "));
         assert_eq!(frame.buffer().row_symbols(1).as_deref(), Some(" 0 2  "));
+    }
+
+    /// Rasterizing characters writes exactly what rasterizing their strings writes, write
+    /// tracking included.
+    #[test]
+    fn rasterized_chars_equal_rasterized_strings() {
+        let glyph = |x: i32, y: i64| {
+            let style = Style::new().fg(crate::style::Color::Indexed(u8::try_from(x).ok()?));
+            let glyph = char::from_u32(0x2800 + u32::try_from(x * 7).ok()?)?;
+            ((x + i32::try_from(y).ok()?) % 3 != 0).then_some((glyph, style))
+        };
+        let paint = |chars: bool| {
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 8, 3));
+            let mut frame = Frame::new(&mut buffer);
+            frame.track_writes();
+            PaintCx::new(&mut frame).with_child(-1, 0, LocalRect::new(0, 0, 9, 3), |paint| {
+                let area = LocalRect::new(2, 1, 6, 4);
+                if chars {
+                    paint.rasterize_chars(area, glyph);
+                } else {
+                    paint.rasterize(area, |x, y| {
+                        glyph(x, y).map(|(glyph, style)| (glyph.to_string(), style))
+                    });
+                }
+            });
+            crate::snapshot::frame_snapshot(&frame)
+        };
+        assert_eq!(paint(true), paint(false));
     }
 
     #[test]

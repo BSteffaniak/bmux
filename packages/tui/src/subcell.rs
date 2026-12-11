@@ -197,22 +197,268 @@ impl Default for SubcellCurve {
     }
 }
 
+/// One cell: its dot mask and the ink of its most important dot.
+///
+/// `ink` is 0 for none, else one more than the index of the cell's style in the raster's
+/// [`InkTable`]; `priority` is that ink's priority. Eight bytes, so a dot write touches no
+/// style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct SubcellCell {
     mask: u8,
-    ink: Option<SubcellInk>,
+    priority: u8,
+    ink: u32,
+}
+
+/// An interned ink: one more than its style's index in the [`InkTable`], and its priority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InkId {
+    style: u32,
+    priority: u8,
+}
+
+/// The styles a raster's cells name, each held once.
+///
+/// Indexed by an open-addressed slot array (linear probing, kept at most half full, entries only
+/// appended or all cleared) over a fixed FNV-1a hash of the style, with the style last interned
+/// checked first, so a primitive drawing many dots in one ink interns it once and a run of
+/// primitives in one ink costs one comparison each. Indexes depend on interning order only, and
+/// nothing observable depends on them: cells are read, compared and painted by the styles they
+/// resolve to.
+#[derive(Debug, Clone, Default)]
+struct InkTable {
+    styles: Vec<Style>,
+    /// 0 empty, else one more than an index into `styles`.
+    slots: Vec<u32>,
+    /// The style last interned and its id.
+    last: Option<(Style, u32)>,
+}
+
+impl InkTable {
+    fn clear(&mut self) {
+        self.styles.clear();
+        self.slots.fill(0);
+        self.last = None;
+    }
+
+    /// The style of cell ink `id` (0 is the default style).
+    fn style(&self, id: u32) -> Style {
+        id.checked_sub(1)
+            .and_then(|index| self.styles.get(usize::try_from(index).ok()?))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn intern(&mut self, ink: SubcellInk) -> InkId {
+        let priority = ink.priority;
+        let style = ink.style;
+        if let Some((last, id)) = self.last
+            && last == style
+        {
+            return InkId {
+                style: id,
+                priority,
+            };
+        }
+        if (self.styles.len() + 1) * 2 > self.slots.len() {
+            self.grow();
+        }
+        let mask = self.slots.len() - 1;
+        let mut slot = hash_style(&style) & mask;
+        let id = loop {
+            match self.slots[slot] {
+                0 => {
+                    self.styles.push(style);
+                    // A raster holds far fewer than 2^32 distinct styles (each is a primitive
+                    // call); saturating keeps the arithmetic total.
+                    let id = u32::try_from(self.styles.len()).unwrap_or(u32::MAX);
+                    self.slots[slot] = id;
+                    break id;
+                }
+                id if self.style(id) == style => break id,
+                _ => slot = (slot + 1) & mask,
+            }
+        };
+        self.last = Some((style, id));
+        InkId {
+            style: id,
+            priority,
+        }
+    }
+
+    /// Double the slot array (at least 16 slots) and re-index every style.
+    fn grow(&mut self) {
+        let size = (self.slots.len() * 2).max(16);
+        self.slots.clear();
+        self.slots.resize(size, 0);
+        let mask = size - 1;
+        for (index, style) in self.styles.iter().enumerate() {
+            let mut slot = hash_style(style) & mask;
+            while self.slots[slot] != 0 {
+                slot = (slot + 1) & mask;
+            }
+            self.slots[slot] = u32::try_from(index + 1).unwrap_or(u32::MAX);
+        }
+    }
+}
+
+/// FNV-1a over a style's `Hash` bytes: fixed, so no output depends on a random seed (and none
+/// depends on the hash at all; see [`InkTable`]).
+fn hash_style(style: &Style) -> usize {
+    struct Fnv(u64);
+    impl std::hash::Hasher for Fnv {
+        fn finish(&self) -> u64 {
+            self.0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            for byte in bytes {
+                self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    let mut hasher = Fnv(0xcbf2_9ce4_8422_2325);
+    std::hash::Hash::hash(style, &mut hasher);
+    // Only the low bits index slots; truncation on 32-bit targets keeps them.
+    #[allow(clippy::cast_possible_truncation)]
+    let hash = std::hash::Hasher::finish(&hasher) as usize;
+    hash
+}
+
+/// A stroke's consecutive dots that fall in one cell, applied to the cell together.
+///
+/// A stroke draws in one ink, so applying a cell's dots together (their bits at once, the ink
+/// once: after the first dot the cell holds this ink or a more important one, and neither
+/// changes for the rest) leaves it exactly as applying them one by one, and cells are
+/// independent; a cell's run costs one write instead of one per dot.
+#[derive(Debug, Clone, Copy)]
+struct DotRun {
+    /// The cell (`usize::MAX` for none yet).
+    index: usize,
+    bits: u8,
+}
+
+impl DotRun {
+    const EMPTY: Self = Self {
+        index: usize::MAX,
+        bits: 0,
+    };
+}
+
+/// Plots one stroke's dots: the raster's geometry and cells held locally (so the hot loop keeps
+/// them in registers), with the stroke's interned ink and its current [`DotRun`].
+struct Plot<'a> {
+    geometry: Geometry,
+    width: usize,
+    cells: &'a mut [SubcellCell],
+    ink: InkId,
+    run: DotRun,
+}
+
+impl Plot<'_> {
+    /// Add dot `(px, py)`; dots off the raster are ignored.
+    #[inline]
+    fn dot(&mut self, px: i64, py: i64) {
+        let g = &self.geometry;
+        if px < 0 || py < 0 || px >= g.dot_width || py >= g.dot_height {
+            return;
+        }
+        // On the raster: non-negative, and the remainders are below the dots per cell.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (index, bit) = (
+            ((py >> g.down_shift) as usize) * self.width + (px >> g.across_shift) as usize,
+            g.bits[(px & g.across_mask) as usize][(py & g.down_mask) as usize],
+        );
+        if index == self.run.index {
+            self.run.bits |= bit;
+        } else {
+            self.flush();
+            self.run = DotRun { index, bits: bit };
+        }
+    }
+
+    /// Apply the current run to its cell, as [`SubcellRaster::dot_id`] applies each dot.
+    #[inline]
+    fn flush(&mut self) {
+        if let Some(cell) = self.cells.get_mut(self.run.index) {
+            cell.mask |= self.run.bits;
+            if cell.ink == 0 || self.ink.priority >= cell.priority {
+                cell.ink = self.ink.style;
+                cell.priority = self.ink.priority;
+            }
+        }
+    }
+
+    /// Apply the last run.
+    fn finish(mut self) {
+        self.flush();
+    }
+}
+
+/// A mode's dot geometry, worked out once per raster: dots per cell are powers of two, so a dot's
+/// cell and bit come from shifts, masks and one table lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Geometry {
+    across_shift: u32,
+    down_shift: u32,
+    across_mask: i64,
+    down_mask: i64,
+    /// Mask bit of each dot within a cell, `[column][row]`.
+    bits: [[u8; 4]; 2],
+    dot_width: i64,
+    dot_height: i64,
+}
+
+impl Geometry {
+    fn new(width: u16, height: u16, mode: SubcellMode) -> Self {
+        let (across, down) = mode.dots_per_cell();
+        let mut bits = [[0; 4]; 2];
+        for (x, column) in (0..).zip(bits.iter_mut()) {
+            for (y, bit) in (0..).zip(column.iter_mut()) {
+                *bit = mode.dot_bit(x, y);
+            }
+        }
+        Self {
+            across_shift: u32::from(across).trailing_zeros(),
+            down_shift: u32::from(down).trailing_zeros(),
+            across_mask: i64::from(across) - 1,
+            down_mask: i64::from(down) - 1,
+            bits,
+            dot_width: i64::from(width) * i64::from(across),
+            dot_height: i64::from(height) * i64::from(down),
+        }
+    }
 }
 
 /// A viewport-sized grid of cells drawn at sub-cell resolution. See the [module docs](self).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct SubcellRaster {
     width: u16,
     height: u16,
     mode: SubcellMode,
     substitution: BlockSubstitution,
     line_clip: SubcellLineClip,
+    geometry: Geometry,
     cells: Vec<SubcellCell>,
+    inks: InkTable,
 }
+
+/// Rasters are equal when they have the same size, mode, substitution and line clipping and
+/// every cell has the same dots and the same ink (however their inks were interned).
+impl PartialEq for SubcellRaster {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.mode == other.mode
+            && self.substitution == other.substitution
+            && self.line_clip == other.line_clip
+            && self
+                .cells
+                .iter()
+                .zip(&other.cells)
+                .all(|(a, b)| self.resolved(*a) == other.resolved(*b))
+    }
+}
+
+impl Eq for SubcellRaster {}
 
 impl SubcellRaster {
     /// A blank raster of `width × height` cells.
@@ -224,8 +470,26 @@ impl SubcellRaster {
             mode,
             substitution: BlockSubstitution::None,
             line_clip: SubcellLineClip::Snapped,
+            geometry: Geometry::new(width, height, mode),
             cells: vec![SubcellCell::default(); usize::from(width) * usize::from(height)],
+            inks: InkTable::default(),
         }
+    }
+
+    /// Make this raster a blank one of `width × height` cells in `mode`, keeping its storage, its
+    /// substitution and its line clipping: a raster reused frame after frame allocates only when
+    /// it grows.
+    pub fn reset(&mut self, width: u16, height: u16, mode: SubcellMode) {
+        self.width = width;
+        self.height = height;
+        self.mode = mode;
+        self.geometry = Geometry::new(width, height, mode);
+        self.cells.clear();
+        self.cells.resize(
+            usize::from(width) * usize::from(height),
+            SubcellCell::default(),
+        );
+        self.inks.clear();
     }
 
     /// Return this raster with `substitution` for Braille cells (other modes ignore it).
@@ -262,14 +526,14 @@ impl SubcellRaster {
 
     /// Width in dots.
     #[must_use]
-    pub fn dot_width(&self) -> i64 {
-        i64::from(self.width) * i64::from(self.mode.dots_per_cell().0)
+    pub const fn dot_width(&self) -> i64 {
+        self.geometry.dot_width
     }
 
     /// Height in dots.
     #[must_use]
-    pub fn dot_height(&self) -> i64 {
-        i64::from(self.height) * i64::from(self.mode.dots_per_cell().1)
+    pub const fn dot_height(&self) -> i64 {
+        self.geometry.dot_height
     }
 
     /// Number of cells stored: always `width × height`, whatever was drawn.
@@ -281,6 +545,7 @@ impl SubcellRaster {
     /// Remove every dot and ink.
     pub fn clear(&mut self) {
         self.cells.fill(SubcellCell::default());
+        self.inks.clear();
     }
 
     /// Remove every dot and the ink of cell `(x, y)`; cells off the raster are ignored.
@@ -303,7 +568,11 @@ impl SubcellRaster {
     /// The ink of cell `(x, y)`, if any dot was set there.
     #[must_use]
     pub fn ink(&self, x: u16, y: u16) -> Option<SubcellInk> {
-        self.cell(x, y).and_then(|cell| cell.ink)
+        let cell = self.cell(x, y)?;
+        (cell.ink != 0).then(|| SubcellInk {
+            style: self.inks.style(cell.ink),
+            priority: cell.priority,
+        })
     }
 
     /// Whether the dot at `(px, py)` is set.
@@ -322,32 +591,75 @@ impl SubcellRaster {
         }
         Some((
             self.mode.glyph(cell.mask, self.substitution),
-            cell.ink.unwrap_or_default().style,
+            self.inks.style(cell.ink),
         ))
     }
 
     /// Paint every cell with dots, the raster's top-left cell at local `(x, y)`.
     pub fn paint(&self, cx: &mut PaintCx<'_, '_>, x: i32, y: i64) {
-        cx.rasterize(LocalRect::new(x, y, self.width, self.height), |x, y| {
-            let x = u16::try_from(x).ok()?;
-            let y = u16::try_from(y).ok()?;
-            self.glyph(x, y)
-                .map(|(glyph, style)| (glyph.to_string(), style))
+        let width = usize::from(self.width);
+        cx.rasterize_chars(LocalRect::new(x, y, self.width, self.height), |x, y| {
+            let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
+                return None;
+            };
+            if x >= width {
+                return None;
+            }
+            let cell = self.cells.get(y * width + x)?;
+            (cell.mask != 0).then(|| {
+                (
+                    self.mode.glyph(cell.mask, self.substitution),
+                    self.inks.style(cell.ink),
+                )
+            })
         });
     }
 
     /// Set the dot at integer `(px, py)`; dots outside the raster are ignored.
     pub fn dot(&mut self, px: i64, py: i64, ink: SubcellInk) {
-        let Some((index, bit)) = self.locate(px, py) else {
+        let ink = self.inks.intern(ink);
+        self.dot_id(px, py, ink);
+    }
+
+    /// [`Self::dot`] with an interned ink: the one per-dot path every primitive takes.
+    #[inline]
+    fn dot_id(&mut self, px: i64, py: i64, ink: InkId) {
+        let g = &self.geometry;
+        if px < 0 || py < 0 || px >= g.dot_width || py >= g.dot_height {
             return;
-        };
+        }
+        // Both are on the raster, so non-negative and below its dot extent; the remainders are
+        // below the dots per cell.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (index, bit) = (
+            ((py >> g.down_shift) as usize) * usize::from(self.width)
+                + (px >> g.across_shift) as usize,
+            g.bits[(px & g.across_mask) as usize][(py & g.down_mask) as usize],
+        );
         let cell = &mut self.cells[index];
         cell.mask |= bit;
-        if cell
-            .ink
-            .is_none_or(|current| ink.priority >= current.priority)
-        {
-            cell.ink = Some(ink);
+        if cell.ink == 0 || ink.priority >= cell.priority {
+            cell.ink = ink.style;
+            cell.priority = ink.priority;
+        }
+    }
+
+    /// A cell's dots and its ink (priority and style), as it reads.
+    fn resolved(&self, cell: SubcellCell) -> (u8, Option<(u8, Style)>) {
+        (
+            cell.mask,
+            (cell.ink != 0).then(|| (cell.priority, self.inks.style(cell.ink))),
+        )
+    }
+
+    /// A plotter of one stroke's dots in `ink` (see [`Plot`]).
+    fn plot(&mut self, ink: InkId) -> Plot<'_> {
+        Plot {
+            geometry: self.geometry,
+            width: usize::from(self.width),
+            cells: &mut self.cells,
+            ink,
+            run: DotRun::EMPTY,
         }
     }
 
@@ -364,6 +676,11 @@ impl SubcellRaster {
     /// first in `a`'s dot and the last in `b`'s when they are on the raster. A clipped segment is
     /// sampled as the raster's [`SubcellLineClip`] says.
     pub fn line(&mut self, a: (f64, f64), b: (f64, f64), ink: SubcellInk) {
+        let ink = self.inks.intern(ink);
+        self.line_id(a, b, ink);
+    }
+
+    fn line_id(&mut self, a: (f64, f64), b: (f64, f64), ink: InkId) {
         if !(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite()) {
             return;
         }
@@ -378,6 +695,7 @@ impl SubcellRaster {
         // Clipped to the raster, so the count stays viewport-sized.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let steps = (dx.abs().max(dy.abs()) * 1.2).ceil().max(1.0) as u64;
+        let mut plot = self.plot(ink);
         for s in 0..=steps {
             // Steps are viewport-sized, far below f64's exact integer range.
             #[allow(clippy::cast_precision_loss)]
@@ -385,14 +703,15 @@ impl SubcellRaster {
             if let (Some(px), Some(py)) =
                 (dot_index(dx.mul_add(t, a.0)), dot_index(dy.mul_add(t, a.1)))
             {
-                self.dot(px, py, ink);
+                plot.dot(px, py);
             }
         }
+        plot.finish();
     }
 
     /// [`Self::line`] under [`SubcellLineClip::Parametric`].
     #[allow(clippy::many_single_char_names)] // a, b, w, h, p, q, r, t: the algorithm's own names
-    fn parametric_line(&mut self, a: (f64, f64), b: (f64, f64), ink: SubcellInk) {
+    fn parametric_line(&mut self, a: (f64, f64), b: (f64, f64), ink: InkId) {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         if !(dx.is_finite() && dy.is_finite()) {
             return;
@@ -425,6 +744,7 @@ impl SubcellRaster {
         // Clipped to the raster, so the count stays viewport-sized.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let steps = (length * 1.2).ceil().max(1.0) as u64;
+        let mut plot = self.plot(ink);
         for s in 0..=steps {
             // Steps are viewport-sized, far below f64's exact integer range.
             #[allow(clippy::cast_precision_loss)]
@@ -432,15 +752,17 @@ impl SubcellRaster {
             if let (Some(px), Some(py)) =
                 (dot_index(dx.mul_add(t, a.0)), dot_index(dy.mul_add(t, a.1)))
             {
-                self.dot(px, py, ink);
+                plot.dot(px, py);
             }
         }
+        plot.finish();
     }
 
     /// Strokes joining consecutive `points`.
     pub fn polyline(&mut self, points: &[(f64, f64)], ink: SubcellInk) {
+        let ink = self.inks.intern(ink);
         for pair in points.windows(2) {
-            self.line(pair[0], pair[1], ink);
+            self.line_id(pair[0], pair[1], ink);
         }
     }
 
@@ -450,6 +772,7 @@ impl SubcellRaster {
     /// and rounded to the nearest dot, so the visible part costs only its own length; that part
     /// may then differ by a dot from an unclipped stroke near the raster's edge.
     pub fn dot_line(&mut self, a: (i64, i64), b: (i64, i64), ink: SubcellInk) {
+        let ink = self.inks.intern(ink);
         let inside = |p: (i64, i64)| {
             (-1..=self.dot_width()).contains(&p.0) && (-1..=self.dot_height()).contains(&p.1)
         };
@@ -471,8 +794,9 @@ impl SubcellRaster {
         let sy = if a.1 < b.1 { 1 } else { -1 };
         let mut error = dx + dy;
         let (mut x, mut y) = a;
+        let mut plot = self.plot(ink);
         loop {
-            self.dot(x, y, ink);
+            plot.dot(x, y);
             if (x, y) == b {
                 break;
             }
@@ -486,6 +810,7 @@ impl SubcellRaster {
                 y += sy;
             }
         }
+        plot.finish();
     }
 
     /// A cubic Bézier with control points `p`, followed with [`SubcellCurve::DEFAULT`].
@@ -501,11 +826,12 @@ impl SubcellRaster {
     /// lies entirely off the raster grown by one dot is dropped without further work.
     pub fn cubic_with(&mut self, p: [(f64, f64); 4], curve: SubcellCurve, ink: SubcellInk) {
         if p.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+            let ink = self.inks.intern(ink);
             self.cubic_piece(p, curve, ink, 0);
         }
     }
 
-    fn cubic_piece(&mut self, p: [(f64, f64); 4], curve: SubcellCurve, ink: SubcellInk, depth: u8) {
+    fn cubic_piece(&mut self, p: [(f64, f64); 4], curve: SubcellCurve, ink: InkId, depth: u8) {
         let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
         for (x, y) in p {
             x0 = x0.min(x);
@@ -518,13 +844,12 @@ impl SubcellRaster {
             return;
         }
         // Flat when the inner control points sit close to the chord.
-        let distance = |c: (f64, f64)| {
-            let (vx, vy) = (p[3].0 - p[0].0, p[3].1 - p[0].1);
-            let length = vx.hypot(vy).max(1e-9);
-            vx.mul_add(c.1 - p[0].1, -(vy * (c.0 - p[0].0))).abs() / length
-        };
+        let (vx, vy) = (p[3].0 - p[0].0, p[3].1 - p[0].1);
+        let length = vx.hypot(vy).max(1e-9);
+        let distance =
+            |c: (f64, f64)| vx.mul_add(c.1 - p[0].1, -(vy * (c.0 - p[0].0))).abs() / length;
         if depth >= curve.max_depth || distance(p[1]).max(distance(p[2])) < curve.flatness {
-            self.line(p[0], p[3], ink);
+            self.line_id(p[0], p[3], ink);
             return;
         }
         let mid = |a: (f64, f64), b: (f64, f64)| (f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1));
@@ -539,9 +864,13 @@ impl SubcellRaster {
     pub fn fill_rect(&mut self, x0: i64, y0: i64, x1: i64, y1: i64, ink: SubcellInk) {
         let (x0, x1) = (x0.max(0), x1.min(self.dot_width()));
         let (y0, y1) = (y0.max(0), y1.min(self.dot_height()));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let ink = self.inks.intern(ink);
         for py in y0..y1 {
             for px in x0..x1 {
-                self.dot(px, py, ink);
+                self.dot_id(px, py, ink);
             }
         }
     }
@@ -565,6 +894,7 @@ impl SubcellRaster {
             return;
         };
         let tolerance = std::f64::consts::FRAC_1_SQRT_2;
+        let ink = self.inks.intern(ink);
         for py in y0.max(0)..=y1.min(self.dot_height() - 1) {
             for px in x0.max(0)..=x1.min(self.dot_width() - 1) {
                 // Dot indices on a viewport convert exactly.
@@ -576,7 +906,7 @@ impl SubcellRaster {
                     (distance - radius).abs() <= tolerance
                 };
                 if hit {
-                    self.dot(px, py, ink);
+                    self.dot_id(px, py, ink);
                 }
             }
         }
@@ -584,10 +914,11 @@ impl SubcellRaster {
 
     /// Set every dot of the raster for which `covered(px, py)` is true, row by row.
     pub fn fill_where(&mut self, ink: SubcellInk, mut covered: impl FnMut(i64, i64) -> bool) {
+        let ink = self.inks.intern(ink);
         for py in 0..self.dot_height() {
             for px in 0..self.dot_width() {
                 if covered(px, py) {
-                    self.dot(px, py, ink);
+                    self.dot_id(px, py, ink);
                 }
             }
         }
@@ -623,6 +954,7 @@ impl SubcellRaster {
         if !reach(tx, self.dot_width()) || !reach(ty, self.dot_height()) {
             return;
         }
+        let ink = self.inks.intern(ink);
         for k in 0..length {
             for side in -k..=k {
                 let (px, py) = match direction {
@@ -631,7 +963,7 @@ impl SubcellRaster {
                     SubcellDirection::Down => (tx + side, ty - k),
                     SubcellDirection::Up => (tx + side, ty + k),
                 };
-                self.dot(px, py, ink);
+                self.dot_id(px, py, ink);
             }
         }
     }
@@ -646,20 +978,22 @@ impl SubcellRaster {
 
     /// The cell index and mask bit of dot `(px, py)`, if it is on the raster.
     fn locate(&self, px: i64, py: i64) -> Option<(usize, u8)> {
-        if px < 0 || py < 0 || px >= self.dot_width() || py >= self.dot_height() {
+        let g = &self.geometry;
+        if px < 0 || py < 0 || px >= g.dot_width || py >= g.dot_height {
             return None;
         }
-        let (across, down) = self.mode.dots_per_cell();
-        let (across, down) = (i64::from(across), i64::from(down));
-        let index = usize::try_from((py / down) * i64::from(self.width) + px / across).ok()?;
-        // Remainders are below the dots per cell.
+        // On the raster: non-negative, and the remainders are below the dots per cell.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let bit = self.mode.dot_bit((px % across) as u8, (py % down) as u8);
-        Some((index, bit))
+        let located = (
+            ((py >> g.down_shift) as usize) * usize::from(self.width)
+                + (px >> g.across_shift) as usize,
+            g.bits[(px & g.across_mask) as usize][(py & g.down_mask) as usize],
+        );
+        Some(located)
     }
 
     /// The raster's size in dots, as coordinates.
-    fn dot_extent(&self) -> (f64, f64) {
+    const fn dot_extent(&self) -> (f64, f64) {
         // Dot counts of a viewport convert exactly.
         #[allow(clippy::cast_precision_loss)]
         let extent = (self.dot_width() as f64, self.dot_height() as f64);
