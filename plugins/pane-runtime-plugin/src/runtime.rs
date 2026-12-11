@@ -45,8 +45,8 @@ use bmux_pane_runtime_plugin_api::{
 };
 use bmux_pane_runtime_state::{
     AttachViewport, FloatingPaneLayer, FloatingPaneRuntimeSummary, FloatingPaneScope,
-    FloatingSurfaceRuntime, LayoutRect, PaneCommandSource, PaneLaunchSpec, PaneLayoutNode,
-    OutputReader, PaneResizeDirection, PaneResurrectionSnapshot, PaneRuntimeMeta,
+    FloatingSurfaceRuntime, LayoutRect, OutputReader, PaneCommandSource, PaneLaunchSpec,
+    PaneLayoutNode, PaneResizeDirection, PaneResurrectionSnapshot, PaneRuntimeMeta,
     RestoreRuntimeRequest, SessionRuntimeError,
 };
 use bmux_plugin_sdk::rt::JoinHandle;
@@ -8675,17 +8675,37 @@ impl SessionRuntimeManager {
                     startup_capture::CaptureOwner::empty(),
                 ),
             };
-            macro_rules! fail_captured_startup {
+            // Close the terminal of a rejected startup: the capture, the reader and both ends.
+            // Before reaping a spawned child: a session leader's exit waits until the output it
+            // left on its terminal is read (macOS drains a controlling terminal on exit), and
+            // with no reader running yet only closing the controlling side releases it, so a
+            // reap awaited first never finishes.
+            macro_rules! close_startup_terminal {
+                () => {{
+                    if let Some(writer) = &capture_writer {
+                        writer.fail("startup rejected before capture drain");
+                    }
+                    drop(reader);
+                    drop(pty_pair);
+                }};
+            }
+            // Fail a startup whose terminal `close_startup_terminal!` has closed.
+            macro_rules! fail_closed_startup {
                 ($reason:expr, $previous:expr) => {{
                     let reason = $reason;
                     let previous = $previous;
-                    if let Some(writer) = &capture_writer { writer.fail("startup rejected before capture drain"); }
-                    drop(reader);
-                    drop(pty_pair);
                     // `inject_yields` cannot see inside a macro: yield here by hand.
                     let reason = switchy_async::task::yield_after(startup_capture::acknowledge_cleanup(&host, capture_owner.take(), &cleanup_tx, previous, reason)).await;
                     child_spawned = true; // Capture cleanup has supplied the actual acknowledgement.
                     fail_startup!(reason);
+                }};
+            }
+            macro_rules! fail_captured_startup {
+                ($reason:expr, $previous:expr) => {{
+                    let reason = $reason;
+                    let previous = $previous;
+                    close_startup_terminal!();
+                    fail_closed_startup!(reason, previous);
                 }};
             }
             let (startup_cleanup_tx, _) = watch::channel(None);
@@ -8744,6 +8764,7 @@ impl SessionRuntimeManager {
                             "unadopted session sweep failed: {sweep}"
                         ));
                     }
+                    close_startup_terminal!();
                     let reason = cleanup_failed_startup_child_acknowledged(
                         &host,
                         child.take(),
@@ -8751,7 +8772,7 @@ impl SessionRuntimeManager {
                         &startup_cleanup_tx,
                     )
                     .await;
-                    fail_captured_startup!(reason, startup_cleanup_tx.borrow().clone());
+                    fail_closed_startup!(reason, startup_cleanup_tx.borrow().clone());
                     return;
                 }
             }
@@ -8767,6 +8788,7 @@ impl SessionRuntimeManager {
                             "startup session cleanup failed: {cleanup:#}"
                         ));
                     }
+                    close_startup_terminal!();
                     let reason = cleanup_failed_startup_child_acknowledged(
                         &host,
                         child.take(),
@@ -8775,7 +8797,7 @@ impl SessionRuntimeManager {
                     )
                     .await;
                     resume.close().await;
-                    fail_captured_startup!(reason, startup_cleanup_tx.borrow().clone());
+                    fail_closed_startup!(reason, startup_cleanup_tx.borrow().clone());
                     return;
                 }
             }
@@ -8796,6 +8818,7 @@ impl SessionRuntimeManager {
                         "startup session cleanup failed: {cleanup:#}"
                     ));
                 }
+                close_startup_terminal!();
                 let reason = cleanup_failed_startup_child_acknowledged(
                     &host,
                     child.take(),
@@ -8806,7 +8829,7 @@ impl SessionRuntimeManager {
                 if let Some(resume) = &application_resume {
                     resume.close().await;
                 }
-                fail_captured_startup!(reason, startup_cleanup_tx.borrow().clone());
+                fail_closed_startup!(reason, startup_cleanup_tx.borrow().clone());
                 return;
             };
             if let Ok(mut identity) = process_start_identity_for_task.lock() {
@@ -8840,6 +8863,12 @@ impl SessionRuntimeManager {
                             "startup session cleanup failed: {cleanup:#}"
                         ));
                     }
+                    // The terminal closes before the reap, as in `close_startup_terminal!`.
+                    if let Some(writer) = &capture_writer {
+                        writer.fail("PTY writer installation failed");
+                    }
+                    drop(reader);
+                    drop(master);
                     let reason = cleanup_failed_startup_child_acknowledged(
                         &host,
                         child.take(),
@@ -8847,11 +8876,6 @@ impl SessionRuntimeManager {
                         &startup_cleanup_tx,
                     )
                     .await;
-                    if let Some(writer) = &capture_writer {
-                        writer.fail("PTY writer installation failed");
-                    }
-                    drop(reader);
-                    drop(master);
                     let previous = startup_cleanup_tx.borrow().clone();
                     let reason = startup_capture::acknowledge_cleanup(
                         &host,
@@ -8869,6 +8893,56 @@ impl SessionRuntimeManager {
                 .master
                 .lock()
                 .expect("new execution master lock") = Some(master);
+            // Drain the terminal once its reader has stopped before EOF, before stopping
+            // what runs on it: Darwin holds the exit of every session member that wrote to
+            // it until its unread output is read or its last master closes, so a sweep would
+            // find them still there, and closing the master instead would end them by hangup
+            // before the sweep's kill. The output is discarded (capture already failed);
+            // the drain ends when the last process holding the terminal does. A console's
+            // output pipe is left to its owner's retirement.
+            macro_rules! drain_stopped_terminal {
+                () => {{
+                    let drain = if bmux_pty::behavior().output_ends_with_console {
+                        None
+                    } else {
+                        execution_for_task
+                            .master
+                            .lock()
+                            .expect("master lock")
+                            .as_ref()
+                            .map(bmux_pty::PtyMaster::try_clone_reader)
+                    };
+                    match drain {
+                        Some(Ok(mut drain)) => {
+                            let spawned = switchy_thread::thread::Builder::new()
+                                .name(format!("bmux-server-pane-{pane_id}-drain"))
+                                .spawn(move || {
+                                    let mut discarded = [0_u8; 8192];
+                                    loop {
+                                        match drain.read(&mut discarded) {
+                                            Ok(0) => break,
+                                            Ok(_) => {}
+                                            Err(error)
+                                                if error.kind()
+                                                    == std::io::ErrorKind::Interrupted => {}
+                                            Err(_) => break,
+                                        }
+                                    }
+                                });
+                            if let Err(error) = spawned {
+                                execution_for_task.record_cleanup_error(format!(
+                                    "PTY drain thread failed to start: {error}"
+                                ));
+                            }
+                        }
+                        Some(Err(error)) => {
+                            execution_for_task
+                                .record_cleanup_error(format!("PTY drain reader failed: {error}"));
+                        }
+                        None => {}
+                    }
+                }};
+            }
 
             if launch.is_none()
                 && let Some(command_text) = replay_command.as_deref()
@@ -9495,6 +9569,9 @@ impl SessionRuntimeManager {
                         }
                         if execution_for_task.capture_failure().is_some()
                             || (reader_thread_done.load(Ordering::SeqCst) && !execution_for_task.output_drained.load(Ordering::SeqCst)) {
+                            if reader_thread_done.load(Ordering::SeqCst) {
+                                drain_stopped_terminal!();
+                            }
                             let lifetime = PaneLifetime {
                                 execution: Arc::clone(&execution_for_task),
                                 resurrection: Arc::clone(&resurrection_state_for_shutdown),
@@ -9664,6 +9741,7 @@ impl SessionRuntimeManager {
                     }
                 }
                 if !execution_for_task.output_drained.load(Ordering::SeqCst) {
+                    drain_stopped_terminal!();
                     if let Err(error) = execution_for_task
                         .signal_owned_group(&host, crate::platform::StopAction::Force)
                     {
@@ -20486,9 +20564,16 @@ exit 7"#
         let replicas = Arc::clone(&pane.frame_replicas);
         let adapter = adapter_for_manager(manager_with_runtime(session_id, runtime));
         let frames = || {
-            Api::attach_pane_frames(&adapter, session_id, client_id, &[pane_id], 0, OutputReader::Request)
-                .expect("attached client gets frames")
-                .0
+            Api::attach_pane_frames(
+                &adapter,
+                session_id,
+                client_id,
+                &[pane_id],
+                0,
+                OutputReader::Request,
+            )
+            .expect("attached client gets frames")
+            .0
         };
         assert_eq!(frames().len(), 1);
         assert!(frames().is_empty());
@@ -20686,9 +20771,15 @@ exit 7"#
             )
         };
         let frames = |adapter: &ServerSessionRuntimeAdapter| {
-            let (frames, pending) =
-                Api::attach_pane_frames(adapter, session_id, client_id, &[pane_id], usize::MAX, OutputReader::Request)
-                    .expect("attached client gets frames");
+            let (frames, pending) = Api::attach_pane_frames(
+                adapter,
+                session_id,
+                client_id,
+                &[pane_id],
+                usize::MAX,
+                OutputReader::Request,
+            )
+            .expect("attached client gets frames");
             assert!(!pending);
             frames
         };
@@ -20718,7 +20809,15 @@ exit 7"#
 
         let other = ClientId(crate::ids::new_uuid());
         assert_eq!(
-            Api::attach_pane_frames(&adapter, session_id, other, &[pane_id], usize::MAX, OutputReader::Request).err(),
+            Api::attach_pane_frames(
+                &adapter,
+                session_id,
+                other,
+                &[pane_id],
+                usize::MAX,
+                OutputReader::Request
+            )
+            .err(),
             Some(SessionRuntimeError::NotAttached)
         );
     }
@@ -20743,9 +20842,15 @@ exit 7"#
         let mut replica = TerminalGrid::new(1, 1, GridLimits::default()).unwrap();
         let mut cursor = bmux_terminal_grid::ReplicaCursor::default();
         let pull = |adapter: &ServerSessionRuntimeAdapter| {
-            let (frames, pending) =
-                Api::attach_pane_frames(adapter, session_id, client_id, &[pane_id], 0, OutputReader::Request)
-                    .expect("attached client gets frames");
+            let (frames, pending) = Api::attach_pane_frames(
+                adapter,
+                session_id,
+                client_id,
+                &[pane_id],
+                0,
+                OutputReader::Request,
+            )
+            .expect("attached client gets frames");
             assert!(!pending);
             frames
         };
@@ -21418,7 +21523,7 @@ exit 7"#
     #[switchy_async::test]
     #[allow(clippy::too_many_lines)]
     async fn attach_input_hot_path_requires_zero_nested_rpcs_and_fails_closed_on_revocation_and_observer()
-    {
+     {
         use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
             AttachCommandError, v1::AttachRuntimeCommands as _,
         };
@@ -21480,7 +21585,10 @@ exit 7"#
                     Some(PaneRuntimeCommand::AdmittedInput(bytes, ack, permit, authority)) => {
                         break (bytes, ack, permit, authority);
                     }
-                    Some(PaneRuntimeCommand::Resize { .. } | PaneRuntimeCommand::GuardedResize { .. }) => {}
+                    Some(
+                        PaneRuntimeCommand::Resize { .. }
+                        | PaneRuntimeCommand::GuardedResize { .. },
+                    ) => {}
                     _ => panic!("expected AdmittedInput command"),
                 }
             };
@@ -21513,7 +21621,10 @@ exit 7"#
                     Some(PaneRuntimeCommand::AdmittedInput(bytes, ack, permit, authority)) => {
                         break (bytes, ack, permit, authority);
                     }
-                    Some(PaneRuntimeCommand::Resize { .. } | PaneRuntimeCommand::GuardedResize { .. }) => {}
+                    Some(
+                        PaneRuntimeCommand::Resize { .. }
+                        | PaneRuntimeCommand::GuardedResize { .. },
+                    ) => {}
                     _ => panic!("expected AdmittedInput command"),
                 }
             };
