@@ -239,6 +239,16 @@ pub trait PlaneItems {
         let _ = id;
         None
     }
+
+    /// How the overview draws `id`: by default its role's
+    /// [`ItemRole::overview_emphasis`] ([`OverviewEmphasis::Normal`] when the caller does not
+    /// know it). The overview asks for every item each frame it is shown, so a caller with many
+    /// items answers this without building the whole item.
+    fn overview_emphasis(&self, id: ItemId) -> OverviewEmphasis {
+        self.item(id)
+            .map(|item| item.emphasis.role.overview_emphasis())
+            .unwrap_or_default()
+    }
 }
 
 impl PlaneItems for BTreeMap<ItemId, PlaneItem<'_>> {
@@ -247,21 +257,95 @@ impl PlaneItems for BTreeMap<ItemId, PlaneItem<'_>> {
     }
 }
 
-/// What the item painters share in one frame.
-pub(crate) struct ItemPainter<'a, P: WorldToScreen + ?Sized> {
+/// Where an [`ItemPainter`] reports what it drew: the cells each item covers (where its hit
+/// region belongs) and the item it drew wider than its world rectangle.
+pub trait ItemSink {
+    /// `id` was drawn over `rect`, its cells inside the viewport, covering whatever was drawn
+    /// there before (register its hit region here).
+    fn drawn(&mut self, cx: &mut PaintCx<'_, '_>, id: ItemId, rect: Rect);
+
+    /// `item` was drawn wider than its world rectangle (the hovered card or pill widened to its
+    /// whole name), over `item.rect` inside the viewport; reported before the item's
+    /// [`Self::drawn`].
+    fn expanded(&mut self, item: ExpandedItem);
+}
+
+/// The plane's own [`ItemSink`], registering `{prefix}.item.{id}` hit regions.
+///
+/// Every drawn item registers that id with [`HitRole::Action`] over its cells (unless hit
+/// regions are off, as while the plane is dragged), and the sink keeps the expanded item and
+/// every item's cells in paint order (for telling which live content a later item covers).
+#[derive(Debug, Clone, Default)]
+pub struct ItemHits<'a> {
+    prefix: &'a str,
+    hits: bool,
+    /// The item drawn wider than its world rectangle, if any.
+    pub expanded: Option<ExpandedItem>,
+    /// The cells of every item drawn so far, in paint order (an expanded item's widened cells
+    /// first, then its own).
+    pub painted: Vec<Rect>,
+}
+
+impl<'a> ItemHits<'a> {
+    /// A sink registering hit ids under `prefix` when `hits` is on.
+    #[must_use]
+    pub const fn new(prefix: &'a str, hits: bool) -> Self {
+        Self {
+            prefix,
+            hits,
+            expanded: None,
+            painted: Vec::new(),
+        }
+    }
+
+    /// Return this sink keeping painted cells in `painted` (cleared first), reusing its storage.
+    #[must_use]
+    pub fn with_painted(mut self, mut painted: Vec<Rect>) -> Self {
+        painted.clear();
+        self.painted = painted;
+        self
+    }
+}
+
+impl ItemSink for ItemHits<'_> {
+    fn drawn(&mut self, cx: &mut PaintCx<'_, '_>, id: ItemId, rect: Rect) {
+        self.painted.push(rect);
+        if self.hits {
+            cx.push_hit(
+                HitRegion::new(format!("{}.item.{}", self.prefix, id.0), rect)
+                    .role(HitRole::Action),
+            );
+        }
+    }
+
+    fn expanded(&mut self, item: ExpandedItem) {
+        self.painted.push(item.rect);
+        self.expanded = Some(item);
+    }
+}
+
+/// Paints items as cards, pills and points through a projection, in a plane's look (see the
+/// [module docs](self)); what it draws is reported to an [`ItemSink`].
+#[derive(Debug, Clone, Copy)]
+pub struct ItemPainter<'a, P: WorldToScreen + ?Sized> {
+    /// World to screen.
     pub projection: &'a P,
+    /// The colours.
     pub palette: &'a PlanePalette,
-    /// The viewport: hover expansion keeps items inside it, and hit regions are clipped to it.
+    /// The viewport: hover expansion keeps items inside it, and reported cells are clipped to it.
     pub viewport: Rect,
-    /// Whether items register hit regions (not while the plane is dragged).
-    pub hits: bool,
-    /// Prefix of the items' hit ids.
-    pub hit_prefix: &'a str,
-    /// The item this frame drew wider than its world rectangle (the hovered one), if any.
-    pub expanded: core::cell::Cell<Option<ExpandedItem>>,
-    /// The visible cells of every item drawn so far, in paint order (an item's whole extent,
-    /// widened when hovered), so the plane can tell which live content a later item covers.
-    pub painted: core::cell::RefCell<Vec<Rect>>,
+}
+
+impl<'a, P: WorldToScreen + ?Sized> ItemPainter<'a, P> {
+    /// A painter projecting through `projection` into `viewport` in `palette`.
+    #[must_use]
+    pub const fn new(projection: &'a P, palette: &'a PlanePalette, viewport: Rect) -> Self {
+        Self {
+            projection,
+            palette,
+            viewport,
+        }
+    }
 }
 
 impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
@@ -294,31 +378,30 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         (!rect.is_empty()).then_some(rect)
     }
 
-    /// Note that an item was drawn over `rect` (already clipped to the viewport).
-    fn note_painted(&self, rect: Rect) {
-        self.painted.borrow_mut().push(rect);
-    }
-
-    /// Note that `id` was drawn widened over `x0..x0 + w`, rows `y0..y1`.
-    fn note_expanded(&self, id: ItemId, (x0, w): (i64, i64), (y0, y1): (i64, i64)) {
+    /// Report that `id` was drawn widened over `x0..x0 + w`, rows `y0..y1`.
+    fn note_expanded<S: ItemSink + ?Sized>(
+        &self,
+        sink: &mut S,
+        id: ItemId,
+        (x0, w): (i64, i64),
+        (y0, y1): (i64, i64),
+    ) {
         if let Some(rect) = self.visible_cells((x0, y0), (x0 + w, y1)) {
-            self.note_painted(rect);
-            self.expanded.set(Some(ExpandedItem::new(id, rect)));
+            sink.expanded(ExpandedItem::new(id, rect));
         }
     }
 
-    /// A drawn item takes a hand pointer (a click selects it), clipped to the viewport; it
-    /// covers whatever was drawn there before it.
-    fn pointer(&self, cx: &mut PaintCx<'_, '_>, id: ItemId, from: (i64, i64), to: (i64, i64)) {
-        let Some(rect) = self.visible_cells(from, to) else {
-            return;
-        };
-        self.note_painted(rect);
-        if self.hits {
-            cx.push_hit(
-                HitRegion::new(format!("{}.item.{}", self.hit_prefix, id.0), rect)
-                    .role(HitRole::Action),
-            );
+    /// Report a drawn item's cells, clipped to the viewport (where its hit region goes).
+    fn pointer<S: ItemSink + ?Sized>(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        sink: &mut S,
+        id: ItemId,
+        from: (i64, i64),
+        to: (i64, i64),
+    ) {
+        if let Some(rect) = self.visible_cells(from, to) {
+            sink.drawn(cx, id, rect);
         }
     }
 
@@ -349,7 +432,7 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
     }
 
     /// The cells `item`'s world rectangle covers on screen (edges rounded to cell boundaries).
-    pub fn screen_rect(&self, item: &PlaneItem<'_>) -> ScreenRect {
+    pub(crate) fn screen_rect(&self, item: &PlaneItem<'_>) -> ScreenRect {
         let n = item.rect;
         let (sx, sy) = self.projection.to_screen(n.x, n.y);
         let (ex, ey) = self.projection.to_screen(n.x + n.width, n.y + n.height);
@@ -364,7 +447,7 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
 
     /// The row a pill of `item` is drawn on, as a screen rectangle one row tall (at least one
     /// column wide).
-    pub fn pill_row(&self, item: &PlaneItem<'_>) -> ScreenRect {
+    pub(crate) fn pill_row(&self, item: &PlaneItem<'_>) -> ScreenRect {
         let n = item.rect;
         let (sx, sy) = self.projection.to_screen(n.x, n.y + n.height / 2.0);
         let (ex, _) = self.projection.to_screen(n.x + n.width, n.y);
@@ -377,10 +460,17 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         }
     }
 
-    /// Register `item`'s hand pointer over `rect`.
-    pub fn pointer_over(&self, cx: &mut PaintCx<'_, '_>, item: &PlaneItem<'_>, rect: ScreenRect) {
+    /// Report `item` drawn over `rect`.
+    pub(crate) fn pointer_over<S: ItemSink + ?Sized>(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        sink: &mut S,
+        item: &PlaneItem<'_>,
+        rect: ScreenRect,
+    ) {
         self.pointer(
             cx,
+            sink,
             item.id,
             (rect.x, rect.y),
             (rect.x + rect.width, rect.y + rect.height),
@@ -392,9 +482,10 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
     /// [`live`](super::live#frames)). Unframed content fills the whole item.
     // Geometry reads best with short names: x0/y0/x1/y1, w/h.
     #[allow(clippy::many_single_char_names)]
-    pub fn frame(
+    pub(crate) fn frame<S: ItemSink + ?Sized>(
         &self,
         cx: &mut PaintCx<'_, '_>,
+        sink: &mut S,
         item: &PlaneItem<'_>,
         framed: bool,
         focused: bool,
@@ -406,7 +497,7 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         if r.width - 2 * inset < 1 || r.height - 2 * inset < 1 {
             return None;
         }
-        self.pointer_over(cx, item, r);
+        self.pointer_over(cx, sink, item, r);
         let (bg, border, border_cue) = self.card_colours(item);
         if !framed {
             return Some((r, bg));
@@ -473,12 +564,14 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         ))
     }
 
-    /// Paint `item` as a card; `lines` produces its interior.
+    /// Paint `item` as a card (when it covers at least 4 x 3 cells); `lines` produces its
+    /// interior. Its cells, and its widened cells when hovered, are reported to `sink`.
     // Geometry reads best with short names: x0/y0/x1/y1, w/h.
     #[allow(clippy::many_single_char_names)]
-    pub fn card(
+    pub fn card<S: ItemSink + ?Sized>(
         &self,
         cx: &mut PaintCx<'_, '_>,
+        sink: &mut S,
         item: &PlaneItem<'_>,
         lines: impl FnOnce(&CardInterior) -> Vec<Line>,
     ) {
@@ -497,11 +590,11 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
             let needed = i32::try_from(display_width(item.name())).unwrap_or(i32::MAX - 12) + 11;
             let (x0w, ww) = self.span(item, x0i, wi, needed);
             if ww > wi {
-                self.note_expanded(item.id, (i64::from(x0w), i64::from(ww)), (y0, y1));
+                self.note_expanded(sink, item.id, (i64::from(x0w), i64::from(ww)), (y0, y1));
             }
             (i64::from(x0w), i64::from(x0w + ww), i64::from(ww))
         };
-        self.pointer(cx, item.id, (x0, y0), (x1, y1));
+        self.pointer(cx, sink, item.id, (x0, y0), (x1, y1));
         let (bg, border, border_cue) = self.card_colours(item);
         let (x0i, x1i) = (screen_i32(x0), screen_i32(x1));
         let style_bg = self.fade(Style::new().bg(bg), e);
@@ -554,10 +647,16 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         }
     }
 
-    /// Paint `item` as a one-row pill on its middle text row.
+    /// Paint `item` as a one-row pill on its middle text row. Its cells, and its widened cells
+    /// when hovered, are reported to `sink`.
     // Geometry reads best with short names: x0/x1/y, w.
     #[allow(clippy::many_single_char_names)]
-    pub fn pill(&self, cx: &mut PaintCx<'_, '_>, item: &PlaneItem<'_>) {
+    pub fn pill<S: ItemSink + ?Sized>(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        sink: &mut S,
+        item: &PlaneItem<'_>,
+    ) {
         let n = item.rect;
         let p = self.palette;
         let e = item.emphasis;
@@ -565,7 +664,13 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         let (ex, _) = self.projection.to_screen(n.x + n.width, n.y);
         let (x0, x1, y) = (screen_i32(cell(sx)), screen_i32(cell(ex)), floor_cell(sy));
         let w = (x1 - x0).max(1);
-        self.pointer(cx, item.id, (i64::from(x0), y), (i64::from(x0 + w), y + 1));
+        self.pointer(
+            cx,
+            sink,
+            item.id,
+            (i64::from(x0), y),
+            (i64::from(x0 + w), y + 1),
+        );
         let tone = item.tone;
         let (tinted, fg, name_fg) = match e.role {
             ItemRole::Selected => (Some(p.selected), p.on_selected, p.on_selected),
@@ -599,7 +704,7 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
             i32::try_from(display_width(name)).unwrap_or(i32::MAX - 2) + 2,
         );
         if ww > w {
-            self.note_expanded(item.id, (i64::from(x0w), i64::from(ww)), (y, y + 1));
+            self.note_expanded(sink, item.id, (i64::from(x0w), i64::from(ww)), (y, y + 1));
         }
         let (x0, w) = (x0w, ww);
         // A status stripe on the left, the name, and a soft cap on the right.
@@ -628,7 +733,9 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         );
     }
 
-    /// Draw `item` as a point on `raster`, whose top-left cell is at screen `origin`.
+    /// Draw `item` as a point on `raster`, whose top-left cell is at screen `origin` (points
+    /// register no hit region: hit test them with
+    /// [`PlaneState::item_at`](super::PlaneState::item_at)).
     pub fn point(&self, raster: &mut SubcellRaster, origin: (u16, u16), item: &PlaneItem<'_>) {
         let n = item.rect;
         let p = self.palette;

@@ -32,8 +32,8 @@ use bmux_tui::paint::PaintCx;
 use bmux_tui::style::Color;
 
 use crate::plane::{
-    ArrangedConnector, ArrangedPlane, ConnectorInk, ItemId, ItemRole, Plane, PlaneCamera,
-    PlaneItem, PlaneItems, PlaneOptions, PlaneState, PlaneStyles, Zone,
+    ArrangedConnector, ArrangedPlane, ConnectorInk, ItemId, ItemRole, OverviewEmphasis, Plane,
+    PlaneCamera, PlaneItem, PlaneItems, PlaneOptions, PlaneScratch, PlaneState, PlaneStyles, Zone,
 };
 use crate::theme::ComponentTheme;
 
@@ -208,19 +208,27 @@ impl PlaneItems for Scene {
         item.emphasis.role = self.role(id);
         Some(item)
     }
+
+    fn overview_emphasis(&self, id: ItemId) -> OverviewEmphasis {
+        self.role(id).overview_emphasis()
+    }
 }
 
 /// How a frame describes its connectors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Path {
-    /// Every connector built, with its ink, into a slice.
+    /// Every connector built, with its ink, into a slice, painted without a scratch.
     Slice,
+    /// The arrangement's routes as a connector source, inked on demand, painted with a scratch
+    /// kept between frames.
+    Source,
 }
 
 /// A reused frame buffer and the plane's camera at one zoom.
 struct Bench {
     buffer: Buffer,
     state: PlaneState,
+    scratch: PlaneScratch,
     path: Path,
 }
 
@@ -228,13 +236,23 @@ const AREA: Rect = Rect::new(0, 0, COLS, ROWS);
 
 impl Bench {
     fn new(scene: &Scene, zoom: f64, path: Path) -> Self {
+        Self::at(scene, (0.5, 0.5), zoom, path)
+    }
+
+    /// The camera at fraction `at` of the plane's extent.
+    fn at(scene: &Scene, at: (f64, f64), zoom: f64, path: Path) -> Self {
         let mut state = PlaneState::default();
-        let (x, y) = scene.plane.bounds.center();
+        let b = scene.plane.bounds;
+        let (x, y) = (
+            b.width().mul_add(at.0, b.min_x),
+            b.height().mul_add(at.1, b.min_y),
+        );
         state.set_camera(PlaneCamera::new(x, y, zoom));
         state.set_viewport(AREA);
         Self {
             buffer: Buffer::empty(AREA),
             state,
+            scratch: PlaneScratch::default(),
             path,
         }
     }
@@ -253,6 +271,14 @@ impl Bench {
                         .zones(&scene.zones)
                         .options(scene.options)
                         .paint(&mut cx, &mut self.state, AREA);
+                }
+                Path::Source => {
+                    let connectors = scene.plane.connector_source(|route| scene.ink(route));
+                    Plane::new(scene, &scene.plane.index, scene.styles)
+                        .connector_source(&connectors)
+                        .zones(&scene.zones)
+                        .options(scene.options)
+                        .paint_with_scratch(&mut cx, &mut self.state, AREA, &mut self.scratch);
                 }
             }
         }
@@ -314,7 +340,7 @@ fn plane_metrics() {
         scene.zones.len(),
         started.elapsed()
     );
-    let paths = [Path::Slice];
+    let paths = [Path::Slice, Path::Source];
     for path in paths {
         for zoom in ZOOMS {
             let m = measure(&scene, zoom, path);
@@ -331,9 +357,11 @@ fn plane_metrics() {
     }
 }
 
-/// Every zoom of the scene paints something.
+/// Every zoom of the scene paints something, and a connector source painted with a reused
+/// scratch paints exactly the frames the slice paints without one (cells and every metadata
+/// channel), frame after frame.
 #[test]
-fn the_bench_scene_paints() {
+fn every_path_paints_the_same_frames() {
     let scene = Scene::new();
     assert_eq!(
         scene.plane.placed.len(),
@@ -344,9 +372,13 @@ fn the_bench_scene_paints() {
         "{}",
         scene.plane.routes.len()
     );
-    for zoom in ZOOMS {
-        let mut bench = Bench::new(&scene, zoom, Path::Slice);
-        let painted = bench.frame(&scene, |frame| {
+    for (zoom, at) in ZOOMS
+        .into_iter()
+        .flat_map(|zoom| [(0.5, 0.5), (0.05, 0.3), (0.8, 0.9), (0.97, 0.02)].map(|at| (zoom, at)))
+    {
+        let mut slice = Bench::at(&scene, at, zoom, Path::Slice);
+        let mut source = Bench::at(&scene, at, zoom, Path::Source);
+        let painted = slice.frame(&scene, |frame| {
             frame
                 .buffer()
                 .cells()
@@ -354,6 +386,11 @@ fn the_bench_scene_paints() {
                 .filter(|c| c.symbol != " ")
                 .count()
         });
-        assert!(painted > 0, "zoom {zoom}");
+        assert!(painted > 0, "zoom {zoom} at {at:?}");
+        for _ in 0..2 {
+            let expected = slice.frame(&scene, bmux_tui::snapshot::frame_snapshot);
+            let actual = source.frame(&scene, bmux_tui::snapshot::frame_snapshot);
+            assert!(expected == actual, "zoom {zoom} at {at:?}");
+        }
     }
 }

@@ -179,13 +179,22 @@ impl Stipple {
     }
 }
 
-/// Draws zones through a projection over a viewport.
-pub(crate) struct ZonePainter<'a, P: WorldToScreen + ?Sized> {
+/// Draws zones through a projection over a viewport: their bands ([`Self::bands`], behind
+/// everything) and their labels ([`Self::labels`], claiming cells of the frame's
+/// [`Occupancy`]). See the [module docs](self).
+#[derive(Debug, Clone, Copy)]
+pub struct ZonePainter<'a, P: WorldToScreen + ?Sized> {
+    /// World to screen.
     pub projection: &'a P,
+    /// The colours.
     pub palette: &'a PlanePalette,
+    /// When zones and their labels appear.
     pub config: &'a ZoneConfig,
+    /// Which way connectors flow (consecutive spans bridge along it).
     pub flow: ConnectorFlow,
+    /// The viewport: bands and labels are clipped to it.
     pub viewport: Rect,
+    /// The camera's zoom.
     pub zoom: f64,
 }
 

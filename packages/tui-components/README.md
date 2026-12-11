@@ -705,9 +705,12 @@ depend on how its items are drawn. Items are caller-owned `ItemId`s placed at
   `PresentationClock`) steps the camera and returns when the next frame is due,
   or `None` once it has arrived; schedule that instant with a keyed runtime
   timer.
-* `plane::PlaneIndex` is a deterministic uniform grid (`BTreeMap` buckets) over
-  item rectangles. Visibility and hit tests examine the items near the query,
-  not the whole plane; `PlaneIndex::last_query` reports the work done.
+* `plane::PlaneIndex` is a deterministic uniform grid (`BTreeMap` buckets of
+  sorted orders) over item rectangles. Visibility and hit tests examine the
+  items near the query, not the whole plane, and a query holding the whole
+  plane walks the items in order without gathering buckets;
+  `PlaneIndex::last_query` reports the work done. `query_into` and
+  `PlaneState::visible_into` fill a caller's vector, so a frame reuses one.
 * `plane::OverviewLayout` (the small map of the whole plane with the visible
   region outlined) and `plane::ZoomControl` (the `− ━━●─┆── + 100%` slider)
   paint on a Braille `SubcellRaster` with caller-supplied `PlaneStyles`
@@ -739,6 +742,19 @@ ends snap to their items' ports so strokes meet arrowheads at any camera offset.
 Left-to-right and top-to-bottom flows are supported. Paint the layer before the
 items: connectors go under them. The layer reproduces bdag's asset-graph edges
 cell for cell; the module docs give the camera formula that parity needs.
+
+A slice of connectors is the simple form. A large plane describes its
+connectors through a `plane::ConnectorSource` instead (a count, and per index
+the world bounds, the route and the ink; `ArrangedPlane::connector_source` is
+one over an arrangement's routes, with bounds kept beside them): a
+`ConnectorSelection` asks for the routes and inks only of connectors whose
+bounds touch the viewport, and reuses its buffers frame after frame. Drawing a
+selection draws exactly what the whole set draws.
+
+The raster interns each stroke's style once (cells are eight bytes: dots,
+priority and an ink index), plots a stroke's dots a cell at a time, and paints
+its glyphs without building a string per cell (`PaintCx::rasterize_chars`);
+`SubcellRaster::reset` reuses its storage.
 
 ## Plane drawing
 
@@ -777,6 +793,17 @@ the zoom control. Only items the `PlaneIndex` reports as visible are looked up
   in the `PlaneState` (write-back), can frame the first frame
   (`PlaneState::frame_initial`) and keep an item in view across resizes, and
   returns the overview and zoom-control layouts.
+* `Plane::paint_with_scratch` paints the same frame reusing a caller-owned
+  `plane::PlaneScratch` (the visible items, orders, raster, connector selection,
+  occupancy and label candidates), and `Plane::connector_source` draws a
+  `ConnectorSource`; with both, a frame of a 3000-item plane allocates a few
+  hundred bytes per visible item and little else.
+* The pieces are public for applications composing their own paint:
+  `plane::ZonePainter` (bands and zone labels), `LabelPolicy::place_by` (point
+  labels for items lent by position, with a reusable `LabelScratch`), and
+  `plane::ItemPainter` (cards, pills and points), which reports each drawn
+  item's cells and the widened hovered item to an `ItemSink`; `ItemHits` is the
+  plane's own sink, registering `{prefix}.item.{id}` hit regions.
 
 With bdag's palette the paint reproduces bdag's asset graph canvas cell for
 cell; `tests/plane_drawing_parity.rs` replays scenes recorded from bdag's own

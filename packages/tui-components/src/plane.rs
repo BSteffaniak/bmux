@@ -97,18 +97,20 @@ pub use input::{
     ExpandedItem, PlaneController, PlaneGesture, PlaneInputConfig, PlaneInputContext, PlaneOutcome,
     PlaneResponse,
 };
-pub use items::{CardInterior, ItemEmphasis, ItemRole, PlaneItem, PlaneItems};
-pub use labels::{Claim, LabelPolicy, Occupancy};
+pub use items::{
+    CardInterior, ItemEmphasis, ItemHits, ItemPainter, ItemRole, ItemSink, PlaneItem, PlaneItems,
+};
+pub use labels::{Claim, LabelFrame, LabelPolicy, LabelScratch, Occupancy};
 pub use live::{
     ContentFrame, ContentPainter, ItemContent, LiveInput, LiveItem, LiveRouting, ProjectedPictures,
     ThumbnailRenderer,
 };
 pub use overview::{OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout};
-pub use paint::{InitialFraming, Plane, PlaneOptions, PlanePaint};
+pub use paint::{InitialFraming, Plane, PlaneOptions, PlanePaint, PlaneScratch};
 pub use styles::{
     OverviewStyles, PlaneCues, PlanePalette, PlaneStyles, ZoomControlStyles, blend, tint,
 };
-pub use zones::{Zone, ZoneConfig};
+pub use zones::{Zone, ZoneConfig, ZonePainter};
 pub use zoom_control::{ZoomControl, ZoomControlHit, ZoomControlLayout};
 
 /// The plane's camera projects connectors: its drawn camera maps world to screen.

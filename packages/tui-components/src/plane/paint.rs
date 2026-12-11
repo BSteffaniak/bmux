@@ -4,6 +4,17 @@
 //! them, the [`Connector`]s and the [`Zone`]s) with the [`PlaneStyles`] and [`PlaneOptions`],
 //! and [`Plane::paint`] draws it into a viewport through the caller's [`PlaneState`].
 //!
+//! # Large planes
+//!
+//! A frame's work follows what is near the viewport. [`Plane::connector_source`] takes the
+//! connectors as a [`ConnectorSource`], whose routes and inks are asked for only where a
+//! connector's bounds touch the viewport (grown by three cells, more than any mark of a
+//! connector outside it reaches). [`Plane::paint_with_scratch`] reuses a caller-owned
+//! [`PlaneScratch`] for the frame's buffers. Both paint exactly what [`Plane::paint`] with a
+//! slice paints. Applications composing their own paint can use the same pieces:
+//! [`ZonePainter`], [`LabelPolicy::place_by`] and [`ItemPainter`] with an
+//! [`ItemSink`](super::items::ItemSink).
+//!
 //! # Draw order
 //!
 //! Inside the viewport (painting is clipped to it):
@@ -59,12 +70,14 @@ use bmux_tui::style::Style;
 use bmux_tui::subcell::SubcellRaster;
 
 use super::camera::{DetailLevel, PlaneState};
-use super::connectors::{Connector, ConnectorFlow, ConnectorLayer};
+use super::connectors::{
+    Connector, ConnectorFlow, ConnectorLayer, ConnectorSelection, ConnectorSource,
+};
 use super::geometry::{ItemId, WorldBounds, WorldRect};
 use super::index::PlaneIndex;
 use super::input::ExpandedItem;
-use super::items::{ItemPainter, PlaneItem, PlaneItems, ScreenRect, is_card, screen_i32};
-use super::labels::{LabelPolicy, Occupancy};
+use super::items::{ItemHits, ItemPainter, PlaneItem, PlaneItems, ScreenRect, is_card, screen_i32};
+use super::labels::{LabelFrame, LabelPolicy, LabelScratch, Occupancy};
 use super::live::{ContentFrame, ItemContent, LiveItem, ProjectedPictures, ThumbnailRenderer};
 use super::overview::{OverviewConfig, OverviewItem, OverviewLayout};
 use super::styles::PlaneStyles;
@@ -171,11 +184,44 @@ pub struct PlanePaint {
     pub live: Vec<LiveItem>,
 }
 
-/// One visible item of a frame: its description, detail level and live content.
+/// One visible item of a frame: its description, detail level and live content (its position
+/// in the frame's content table, which holds only the items that have content).
 struct Visible<'i> {
     item: PlaneItem<'i>,
     level: DetailLevel,
-    content: Option<ItemContent<'i>>,
+    content: Option<usize>,
+}
+
+/// Buffers a plane's paint reuses frame after frame.
+///
+/// Keep one beside the [`PlaneState`] and paint with [`Plane::paint_with_scratch`], and a frame
+/// allocates little once they have grown. They hold nothing between frames that the paint
+/// reads: any scratch (a new one included) paints the same frame.
+#[derive(Debug, Default)]
+pub struct PlaneScratch {
+    /// The visible items and their rectangles.
+    visible: Vec<(ItemId, WorldRect)>,
+    /// Positions of the cards, pills and live items, in paint order.
+    order: Vec<usize>,
+    /// Positions of the points.
+    points: Vec<usize>,
+    /// Each live item with how many items had been drawn when its content was.
+    marks: Vec<(usize, usize)>,
+    /// The cells of every item drawn, in paint order.
+    painted: Vec<Rect>,
+    /// The thumbnail renderer's answers by projection class.
+    supported: Vec<(ProjectionClass, bool)>,
+    raster: Option<SubcellRaster>,
+    connectors: ConnectorSelection,
+    occupancy: Option<Occupancy>,
+    labels: LabelScratch,
+}
+
+/// The connectors a frame draws: a slice, or a source asked on demand.
+#[derive(Clone, Copy)]
+enum Connectors<'a> {
+    Slice(&'a [Connector<'a>]),
+    Source(&'a dyn ConnectorSource),
 }
 
 /// Paint `paint` in a child context whose origin is `rect`'s top-left cell, clipped to `rect`.
@@ -233,7 +279,7 @@ fn thumbnail_projection(
 pub struct Plane<'a, S: PlaneItems + ?Sized> {
     items: &'a S,
     index: &'a PlaneIndex,
-    connectors: &'a [Connector<'a>],
+    connectors: Connectors<'a>,
     zones: &'a [Zone<'a>],
     styles: PlaneStyles,
     options: PlaneOptions,
@@ -256,7 +302,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
         Self {
             items,
             index,
-            connectors: &[],
+            connectors: Connectors::Slice(&[]),
             zones: &[],
             styles,
             options: PlaneOptions::DEFAULT,
@@ -291,7 +337,16 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
     /// Return this frame drawing `connectors` under its items.
     #[must_use]
     pub const fn connectors(mut self, connectors: &'a [Connector<'a>]) -> Self {
-        self.connectors = connectors;
+        self.connectors = Connectors::Slice(connectors);
+        self
+    }
+
+    /// Return this frame drawing the connectors of `source` under its items, asking for the
+    /// routes and inks only of those whose bounds touch the viewport (see
+    /// [`ConnectorSource`]). It draws exactly what the same connectors given as a slice draw.
+    #[must_use]
+    pub const fn connector_source(mut self, source: &'a dyn ConnectorSource) -> Self {
+        self.connectors = Connectors::Source(source);
         self
     }
 
@@ -368,11 +423,25 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
         state: &mut PlaneState,
         viewport: Rect,
     ) -> PlanePaint {
+        self.paint_with_scratch(cx, state, viewport, &mut PlaneScratch::default())
+    }
+
+    /// [`Self::paint`], reusing `scratch`'s buffers (keep one with the state): the same frame,
+    /// with fewer allocations.
+    pub fn paint_with_scratch(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        state: &mut PlaneState,
+        viewport: Rect,
+        scratch: &mut PlaneScratch,
+    ) -> PlanePaint {
         let resized = state.viewport() != viewport;
+        // Whether the item was visible in the previous viewport ([`PlaneState::visible`]).
         let kept = self
             .keep_in_view
-            .filter(|id| resized && state.visible(self.index).contains(id))
-            .and_then(|id| self.index.rect(id));
+            .filter(|_| resized)
+            .and_then(|id| self.index.rect(id))
+            .filter(|rect| rect.intersects(&state.visible_world()));
         state.set_viewport(viewport);
         cx.push_hit(
             HitRegion::new(format!("{}.canvas", self.hit_prefix), viewport)
@@ -400,7 +469,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             live: Vec::new(),
         };
         cx.with_child(0, 0, LocalRect::terminal(viewport), |cx| {
-            self.paint_inside(cx, state, viewport, &mut out);
+            self.paint_inside(cx, state, viewport, &mut out, scratch);
         });
         out
     }
@@ -411,6 +480,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
         state: &PlaneState,
         viewport: Rect,
         out: &mut PlanePaint,
+        scratch: &mut PlaneScratch,
     ) {
         let palette = &self.styles.palette;
         let zoom = state.camera().zoom;
@@ -424,39 +494,52 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             zoom,
         };
         zones.bands(cx, self.zones);
-        let painter = ItemPainter {
-            projection: state,
-            palette,
-            viewport,
-            hits: !self.dragging,
-            hit_prefix: self.hit_prefix,
-            expanded: core::cell::Cell::new(None),
-            painted: core::cell::RefCell::new(Vec::new()),
-        };
+        let painter = ItemPainter::new(state, palette, viewport);
+        let mut sink = ItemHits::new(self.hit_prefix, !self.dragging)
+            .with_painted(std::mem::take(&mut scratch.painted));
         // Visible items in index order, with their detail levels.
-        let mut supported: Vec<(ProjectionClass, bool)> = Vec::new();
-        let visible: Vec<Visible<'_>> = state
-            .visible(self.index)
-            .into_iter()
-            .filter_map(|id| self.items.item(id).map(|item| (id, item)))
-            .map(|(id, item)| {
-                let content = self.items.content(id);
-                let level = content.as_ref().map_or_else(
-                    || detail.level(item.rect.width, item.rect.height, zoom),
-                    |content| self.content_level(&painter, &item, content, zoom, &mut supported),
-                );
-                Visible {
-                    item,
-                    level,
-                    content,
+        state.visible_into(self.index, &mut scratch.visible);
+        scratch.supported.clear();
+        let mut contents: Vec<ItemContent<'_>> = Vec::new();
+        let mut visible: Vec<Visible<'_>> = Vec::with_capacity(scratch.visible.len());
+        for &(id, _) in &scratch.visible {
+            let Some(item) = self.items.item(id) else {
+                continue;
+            };
+            let (level, content) = match self.items.content(id) {
+                None => (detail.level(item.rect.width, item.rect.height, zoom), None),
+                Some(content) => {
+                    let level =
+                        self.content_level(&painter, &item, &content, zoom, &mut scratch.supported);
+                    contents.push(content);
+                    (level, Some(contents.len() - 1))
                 }
-            })
-            .collect();
-        self.paint_raster(cx, state, viewport, &painter, &visible);
-        self.paint_items(cx, &painter, &visible, out);
-        out.expanded = painter.expanded.get();
+            };
+            visible.push(Visible {
+                item,
+                level,
+                content,
+            });
+        }
+        match self.connectors {
+            Connectors::Slice(connectors) => {
+                self.paint_raster(cx, state, viewport, &painter, &visible, connectors, scratch);
+            }
+            Connectors::Source(source) => {
+                self.paint_raster(cx, state, viewport, &painter, &visible, source, scratch);
+            }
+        }
+        self.paint_items(cx, &painter, &mut sink, &visible, &contents, out, scratch);
+        out.expanded = sink.expanded;
+        scratch.painted = sink.painted;
         // Labels never cover items, nor each other.
-        let mut occupancy = Occupancy::new(viewport);
+        let occupancy = match scratch.occupancy.as_mut() {
+            Some(occupancy) => {
+                occupancy.reset(viewport);
+                occupancy
+            }
+            None => scratch.occupancy.insert(Occupancy::new(viewport)),
+        };
         for v in &visible {
             let n = v.item.rect;
             let (sx, sy) = state.to_screen(n.x, n.y);
@@ -476,35 +559,53 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             };
             occupancy.block(sx, sy, ex, ey);
         }
-        zones.labels(cx, self.zones, &mut occupancy);
-        let points: Vec<PlaneItem<'_>> = visible
-            .iter()
-            .filter(|v| v.level == DetailLevel::Point)
-            .map(|v| v.item.clone())
-            .collect();
-        if !points.is_empty() {
-            self.options
-                .labels
-                .place(cx, viewport, state, zoom, &points, palette, &mut occupancy);
+        zones.labels(cx, self.zones, occupancy);
+        scratch.points.clear();
+        scratch.points.extend(
+            visible
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.level == DetailLevel::Point)
+                .map(|(k, _)| k),
+        );
+        if !scratch.points.is_empty() {
+            let points = &scratch.points;
+            self.options.labels.place_by(
+                cx,
+                &LabelFrame {
+                    area: viewport,
+                    zoom,
+                    palette,
+                },
+                state,
+                points.len(),
+                |k| &visible[points[k]].item,
+                occupancy,
+                &mut scratch.labels,
+            );
         }
         self.paint_controls(cx, state, viewport, out);
     }
 
     /// Connectors, points and arrowheads, on one raster.
-    fn paint_raster(
+    // Each argument is a distinct input of the frame.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_raster<C: ConnectorSource + ?Sized>(
         &self,
         cx: &mut PaintCx<'_, '_>,
         state: &PlaneState,
         viewport: Rect,
         painter: &ItemPainter<'_, PlaneState>,
         visible: &[Visible<'_>],
+        connectors: &C,
+        scratch: &mut PlaneScratch,
     ) {
         let zoom = state.camera().zoom;
         let detail = state.config.detail;
-        let arrowheads = self
-            .connectors
-            .iter()
-            .any(|c| detail.level(c.target.width, c.target.height, zoom) != DetailLevel::Point);
+        let arrowheads = (0..connectors.connector_count()).any(|index| {
+            let target = connectors.route(index).target;
+            detail.level(target.width, target.height, zoom) != DetailLevel::Point
+        });
         let fade_toward = self
             .styles
             .palette
@@ -515,54 +616,87 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             .flow(self.options.flow)
             .arrowheads(arrowheads)
             .fade_toward(fade_toward);
-        let mut raster: SubcellRaster = layer.raster();
-        layer.draw_strokes(&mut raster, self.connectors);
+        let mut raster = scratch
+            .raster
+            .take()
+            .map_or_else(|| layer.raster(), |raster| layer.reuse_raster(raster));
+        // Connectors whose bounds lie more than three cells off the viewport leave no mark on
+        // it: their snapped ends stay within a cell of their items, and arrowheads within two.
+        let margin = 3.0 / zoom;
+        let near = margin.is_finite().then(|| {
+            let world = state.visible_world();
+            WorldBounds::new(
+                world.min_x - margin,
+                world.min_y - margin,
+                world.max_x + margin,
+                world.max_y + margin,
+            )
+        });
+        let selection = &mut scratch.connectors;
+        selection.select(connectors, near);
+        layer.draw_selected_strokes(&mut raster, connectors, selection);
         for v in visible {
             if v.level == DetailLevel::Point {
                 painter.point(&mut raster, (viewport.x, viewport.y), &v.item);
             }
         }
         if arrowheads {
-            layer.draw_arrowheads(&mut raster, self.connectors);
+            layer.draw_selected_arrowheads(&mut raster, connectors, selection);
         }
         raster.paint(cx, i32::from(viewport.x), i64::from(viewport.y));
+        scratch.raster = Some(raster);
     }
 
     /// Cards, pills and live content, the selection last so it sits on top.
+    // Each argument is a distinct input of the frame.
+    #[allow(clippy::too_many_arguments)]
     fn paint_items(
         &self,
         cx: &mut PaintCx<'_, '_>,
         painter: &ItemPainter<'_, PlaneState>,
+        sink: &mut ItemHits<'_>,
         visible: &[Visible<'_>],
+        contents: &[ItemContent<'_>],
         out: &mut PlanePaint,
+        scratch: &mut PlaneScratch,
     ) {
-        let mut order: Vec<&Visible<'_>> = visible
-            .iter()
-            .filter(|v| v.level != DetailLevel::Point)
-            .collect();
-        order.sort_by_key(|v| (v.item.layer, std::cmp::Reverse(v.item.emphasis.role)));
-        // Each live item with how many items had been drawn when its content was.
-        let mut marks: Vec<(usize, usize)> = Vec::new();
-        for v in order {
+        let order = &mut scratch.order;
+        order.clear();
+        order.extend(
+            visible
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.level != DetailLevel::Point)
+                .map(|(k, _)| k),
+        );
+        // By layer, then least important role first; equal keys keep index order.
+        order.sort_unstable_by_key(|&k| {
+            let item = &visible[k].item;
+            (item.layer, std::cmp::Reverse(item.emphasis.role), k)
+        });
+        let marks = &mut scratch.marks;
+        marks.clear();
+        for &k in order.iter() {
+            let v = &visible[k];
             let item = &v.item;
-            if let Some(content) = &v.content {
+            if let Some(content) = v.content.and_then(|c| contents.get(c)) {
                 let live = out.live.len();
-                self.paint_content(cx, painter, item, v.level, content, out);
+                self.paint_content(cx, painter, sink, item, v.level, content, out);
                 if out.live.len() > live {
-                    marks.push((live, painter.painted.borrow().len()));
+                    marks.push((live, sink.painted.len()));
                 }
             } else if is_card(v.level) {
-                painter.card(cx, item, |interior| {
+                painter.card(cx, sink, item, |interior| {
                     self.items.card_lines(item.id, interior)
                 });
             } else {
-                painter.pill(cx, item);
+                painter.pill(cx, sink, item);
             }
         }
         // What was drawn after a live item's content covers it: those cells show the later
         // item (whose hit region is on top), so input there is not the content's.
-        let drawn = painter.painted.borrow();
-        for (live, mark) in marks {
+        let drawn = &sink.painted;
+        for &(live, mark) in marks.iter() {
             let live = &mut out.live[live];
             live.covered = drawn[mark..]
                 .iter()
@@ -613,10 +747,13 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
 
     /// Paint `item`'s live content at `level`: the component (live or reflowed), its thumbnail,
     /// or its label.
+    // Each argument is a distinct input of the item's paint.
+    #[allow(clippy::too_many_arguments)]
     fn paint_content(
         &self,
         cx: &mut PaintCx<'_, '_>,
         painter: &ItemPainter<'_, PlaneState>,
+        sink: &mut ItemHits<'_>,
         item: &PlaneItem<'_>,
         level: DetailLevel,
         content: &ItemContent<'_>,
@@ -626,7 +763,8 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
         let focused = self.focused == Some(item.id);
         match level {
             DetailLevel::Live | DetailLevel::Reflowed => {
-                let Some((rect, bg)) = painter.frame(cx, item, content.framed, focused) else {
+                let Some((rect, bg)) = painter.frame(cx, sink, item, content.framed, focused)
+                else {
                     return;
                 };
                 let size = rect.size();
@@ -653,7 +791,8 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
                 }
             }
             DetailLevel::Thumbnail => {
-                let Some((rect, bg)) = painter.frame(cx, item, content.framed, focused) else {
+                let Some((rect, bg)) = painter.frame(cx, sink, item, content.framed, focused)
+                else {
                     return;
                 };
                 let frame = ContentFrame {
@@ -695,11 +834,11 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             }
             DetailLevel::Label | DetailLevel::Point => {
                 let Some(paint) = &content.summary else {
-                    painter.pill(cx, item);
+                    painter.pill(cx, sink, item);
                     return;
                 };
                 let row = painter.pill_row(item);
-                painter.pointer_over(cx, item, row);
+                painter.pointer_over(cx, sink, item, row);
                 let frame = ContentFrame {
                     size: row.size(),
                     level: DetailLevel::Label,
@@ -725,14 +864,10 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             if let Some(overview) =
                 OverviewLayout::compute(self.extent(), visible_world, viewport, config)
             {
-                let items = self.index.iter().map(|(id, rect)| {
-                    let emphasis = self
-                        .items
-                        .item(id)
-                        .map(|item| item.emphasis.role.overview_emphasis())
-                        .unwrap_or_default();
-                    OverviewItem::new(rect, emphasis)
-                });
+                let items = self
+                    .index
+                    .iter()
+                    .map(|(id, rect)| OverviewItem::new(rect, self.items.overview_emphasis(id)));
                 overview.paint(cx, items, visible_world, &self.styles.overview);
                 out.overview = Some(overview);
             }

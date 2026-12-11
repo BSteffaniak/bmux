@@ -78,6 +78,17 @@ impl Occupancy {
         }
     }
 
+    /// Make this a free grid over `area`, keeping its storage (a grid reused frame after frame
+    /// allocates only when it grows).
+    pub fn reset(&mut self, area: Rect) {
+        let (width, height) = (usize::from(area.width), usize::from(area.height));
+        self.origin = (i64::from(area.x), i64::from(area.y));
+        self.width = width;
+        self.height = height;
+        self.taken.clear();
+        self.taken.resize(width * height, 0);
+    }
+
     /// Mark the screen rectangle `x0..x1 × y0..y1` (fractional cells, widened outward to whole
     /// cells) as covered by an item.
     pub fn block(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
@@ -169,9 +180,9 @@ impl LabelPolicy {
 
     /// Label `items` (drawn as points, in index order) in `area`, claiming cells of
     /// `occupancy` (which covers `area`), and paint the labels.
-    // Crate-internal: each argument is a distinct input of the frame.
+    // Each argument is a distinct input of the frame.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn place<P: WorldToScreen + ?Sized>(
+    pub fn place<P: WorldToScreen + ?Sized>(
         &self,
         cx: &mut PaintCx<'_, '_>,
         area: Rect,
@@ -181,19 +192,71 @@ impl LabelPolicy {
         palette: &PlanePalette,
         occupancy: &mut Occupancy,
     ) {
-        let mut candidates: Vec<(ItemRole, usize, usize)> = items
-            .iter()
-            .enumerate()
-            .map(|(k, item)| (item.emphasis.role, usize::MAX - item.degree, k))
-            .filter(|(role, _, _)| *role != ItemRole::Other || zoom >= self.other_min_zoom)
-            .collect();
-        candidates.sort_unstable();
+        let mut scratch = LabelScratch::default();
+        let frame = LabelFrame {
+            area,
+            zoom,
+            palette,
+        };
+        self.place_by(
+            cx,
+            &frame,
+            projection,
+            items.len(),
+            |k| &items[k],
+            occupancy,
+            &mut scratch,
+        );
+    }
+
+    /// [`Self::place`] for `count` items (drawn as points, in index order) that `item` lends by
+    /// position, so a caller labels items it holds in its own records without collecting them,
+    /// reusing `scratch` frame after frame.
+    // Each argument is a distinct input of the frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_by<'i, 'p, P: WorldToScreen + ?Sized>(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        frame: &LabelFrame<'_>,
+        projection: &P,
+        count: usize,
+        item: impl Fn(usize) -> &'p PlaneItem<'i>,
+        occupancy: &mut Occupancy,
+        scratch: &mut LabelScratch,
+    ) where
+        'i: 'p,
+    {
+        let LabelFrame {
+            area,
+            zoom,
+            palette,
+        } = *frame;
+        // (role, degree, position) packed most significant first into one key: role in the top
+        // byte, then the degree inverted (better connected first), then the position.
+        let candidates = &mut scratch.candidates;
+        candidates.clear();
+        for k in 0..count {
+            let entry = item(k);
+            let role = entry.emphasis.role;
+            if role == ItemRole::Other && zoom < self.other_min_zoom {
+                continue;
+            }
+            candidates.push((
+                (u128::from(role as u8) << 120)
+                    | (u128::from(u64::MAX - u64::try_from(entry.degree).unwrap_or(u64::MAX))
+                        << 56)
+                    | u128::from(u64::try_from(k).unwrap_or(u64::MAX) & ((1 << 56) - 1)),
+                role,
+                k,
+            ));
+        }
+        candidates.sort_unstable_by_key(|(key, _, _)| *key);
         let mut placed = 0;
-        for (role, _, k) in candidates {
+        for &(_, role, k) in candidates.iter() {
             if placed >= self.max_other && role == ItemRole::Other {
                 break;
             }
-            let item = &items[k];
+            let item = item(k);
             let n = item.rect;
             let (sx, _) = projection.to_screen(n.x, n.y);
             let (ex, cy) = projection.to_screen(n.x + n.width, n.y + n.height / 2.0);
@@ -256,6 +319,23 @@ impl LabelPolicy {
             put_str(cx, x, y, len + 1, &format!(" {text}"), style);
         }
     }
+}
+
+/// What [`LabelPolicy::place_by`] labels in: the area (screen cells), the zoom and the colours.
+#[derive(Debug, Clone, Copy)]
+pub struct LabelFrame<'a> {
+    /// The area labels must lie in.
+    pub area: Rect,
+    /// The camera's zoom (ordinary items are labelled from [`LabelPolicy::other_min_zoom`]).
+    pub zoom: f64,
+    /// The colours.
+    pub palette: &'a PlanePalette,
+}
+
+/// Buffers [`LabelPolicy::place_by`] reuses frame after frame.
+#[derive(Debug, Clone, Default)]
+pub struct LabelScratch {
+    candidates: Vec<(u128, ItemRole, usize)>,
 }
 
 impl Default for LabelPolicy {
