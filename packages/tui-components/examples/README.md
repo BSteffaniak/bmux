@@ -168,3 +168,42 @@ cargo run -p bmux_tui_components --example plane_showcase \
 (`examples/plane_showcase/scene.rs`) and snapshots its key states: the whole
 plane framed, labels, reflowed widgets, thumbnails through a stand-in renderer,
 and a live table before and after a click into it and a key.
+
+## Resampled pictures
+
+`resample_showcase` records a live component (Tab switches between the orders
+table, source code, a chart and styled text) into a picture every frame and
+draws it through a projection you control with
+`PaintCx::draw_picture_resampled`. It demonstrates:
+
+- every projection class: the identity is an integer translation drawn through
+  the exact cells path; `+` / `-` (or the wheel) scale uniformly, `r` / `R`
+  rotate in 15 degree steps, `k` / `K` and `j` / `J` skew along x and y, `p`
+  tilts the picture in perspective, and space spins it slowly; `0` resets,
+  and dragging (or the arrows) pans by whole cells;
+- the resampler's summaries of minified cells: `g` cycles the
+  `GlyphSummary` (auto, representative glyphs, density shades, and Braille,
+  quadrant, sextant and half-block dots), `c` switches `ColorSummary`
+  between dominant and averaged colours;
+- input through the transform: a click is inverse-mapped with the draw's
+  `PictureMapping` into the picture's local cell, which is highlighted, and the
+  click is forwarded to the component there (on the table it selects the
+  row); the HUD shows the projection class, scale, angle, skew, the replay
+  path, and the picture cell under the pointer.
+
+Run it in a terminal:
+
+```sh
+cargo run -p bmux_tui_components --example resample_showcase \
+  --features table,chart,source-viewer,text-view
+```
+
+`tests/resample_showcase_frames.rs` drives the scene
+(`examples/resample_showcase/scene.rs`) and snapshots the identity, half
+scale, a 30 degree rotation, the perspective tilt, and a click through the
+rotation, which selects the same table row as the same click untransformed.
+
+The rendering showcases share `examples/showcase_support/`: sample content, a
+framed `Panel` component with honest revisions, the status lines, and the
+runtime loop (`run.rs`, over a borrowed terminal so a scene can configure it).
+

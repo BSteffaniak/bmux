@@ -1,0 +1,125 @@
+area 0,0 100x30
+[text]
+  0|                                                                                                    |
+  1|                                                                                                    |
+  2|                                                                                                    |
+  3|                                                                                                    |
+  4|                                                                                                    |
+  5|                                                                                                    |
+  6|                                                                                                    |
+  7|                                                                                                    |
+  8|                                  ⣾⣣⡿⠿⠿⣿⣳⣿⠿⠿⠿⠶⢶⣶⣶⡶⠶⠶⠶⠶⠶⢿⣿⣿⣿⡿⠿⠿⠿⠿⠿⠷                                  |
+  9|                                ⣾⣿⣿⣿⠂ ⣼⣿⣿⣉    ⣿⣿⣿⣶⣶⣀⣀   ⢻⣿⣿⣿⡄     ⠘⢷                                |
+ 10|                               ⣿⣿⣿⡿⠃ ⣼⣿⣿⣿⡏   ⢀⣿⣿⣿⣿⣿⣿⡟⠃  ⠘⣿⣿⣿⡟      ⠈⠻                               |
+ 11|                             ⣾⣿⣿⣿⡿⠁ ⣼⣿⣿⣿⣿⣶⡖  ⢸⣿⣿⣿⣿⣿⠉⠁    ⢻⣿⣿⣷⣶⣦      ⠙⣷                             |
+ 12|                            ⣿⣿⣿⣿⡟  ⣼⣿⣿⠇      ⣾⣿⣿⣿⣿⣿ ⣿⣿⣿⣷ ⠘⣿⣿⣿⣇        ⠈⢿                            |
+ 13|                          ⡰1006    dennis    Bronxville   64.40          ⢆                          |
+ 14|                         ⠜1007    margaret   Boston        12.00          ⠣                         |
+ 15|                       ⡠  008      sge         stin           .99           ⢄                       |
+ 16|                      ⠜1        ed    r     Au              99               ⠣                      |
+ 17|                    ⣠⠋100 9    ala n        Wil mslo w      5 .00             ⠙⣄                    |
+ 18|                   ⡔                                                            ⢢                   |
+ 19|                 ⣠⠎10 10     fr an ces     B roo kl yn        31. 75             ⠱⣄                 |
+ 20|                ⡴                                                                  ⢦                |
+ 21|              ⢠⠞1 01 1     j oh n          Pr in ce to n       77 .2 0              ⠳⡄              |
+ 22|             ⡴⠃                                                                      ⠘⢦             |
+ 23|           ⢠⣞⣁⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣈⣳⡄           |
+ 24|          ⠐⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⠂          |
+ 25|                                                                                                    |
+ 26|                                                                                                    |
+ 27| Projective  scale 1.00  angle 0°  skew 0.0/0.0  tilt on  glyphs auto  colours dominant             |
+ 28| sample orders  path resampled  pointer -> picture cell -  selected row 0                           |
+ 29| q quit  Tab sample  +/- wheel scale  r/R rotate  k/K j/J skew  p tilt  space spin  g glyphs  c colo|
+[styles]
+ s0 bg=#101116
+ s1 fg=#505668 bg=#181a22
+ s2 bg=#181a22
+ s3 fg=#6ed28c bg=#181a22
+ s4 plain
+ s5 fg=#505668
+ s6 fg=#dcdee6 bg=#222530
+ s7 fg=#dcdee6 bg=#222530 mod=bold
+ s8 fg=#8c90a0 bg=#222530
+ s9 fg=#8c90a0 bg=#101116
+ s10 fg=#6ec8fa bg=#101116 mod=bold
+[style-runs]
+  0 s0*100
+  1 s0*100
+  2 s0*100
+  3 s0*100
+  4 s0*100
+  5 s0*100
+  6 s0*100
+  7 s0*100
+  8 s0*34 s1*1 s2*1 s3*4 s2*1 s1*25 s0*34
+  9 s0*32 s1*1 s4*33 s5*1 s1*1 s0*32
+ 10 s0*31 s1*1 s4*35 s5*1 s1*1 s0*31
+ 11 s0*29 s1*1 s4*39 s5*1 s1*1 s0*29
+ 12 s0*28 s1*1 s4*41 s5*1 s1*1 s0*28
+ 13 s0*26 s1*1 s4*46 s1*1 s0*26
+ 14 s0*25 s1*1 s4*48 s1*1 s0*25
+ 15 s0*23 s1*1 s4*52 s1*1 s0*23
+ 16 s0*22 s1*1 s4*54 s1*1 s0*22
+ 17 s0*20 s1*2 s4*56 s1*2 s0*20
+ 18 s0*19 s1*1 s4*60 s1*1 s0*19
+ 19 s0*17 s1*2 s4*62 s1*2 s0*17
+ 20 s0*16 s1*1 s4*66 s1*1 s0*16
+ 21 s0*14 s1*2 s4*68 s1*2 s0*14
+ 22 s0*13 s1*2 s4*70 s1*2 s0*13
+ 23 s0*11 s1*78 s0*11
+ 24 s0*10 s1*80 s0*10
+ 25 s0*9 s1*82 s0*9
+ 26 s0*100
+ 27 s6*1 s7*10 s6*2 s8*6 s7*4 s6*2 s8*6 s7*2 s6*2 s8*5 s7*7 s6*2 s8*5 s7*2 s6*2 s8*7 s7*4 s6*2 s8*8 s7*8 s6*13
+ 28 s6*1 s8*7 s7*6 s6*2 s8*5 s7*9 s6*2 s8*24 s7*1 s6*2 s8*13 s7*1 s6*27
+ 29 s9*1 s10*1 s9*7 s10*3 s9*9 s10*9 s9*8 s10*3 s9*9 s10*7 s9*7 s10*1 s9*7 s10*5 s9*7 s10*1 s9*9 s10*1 s9*5
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "sample.table" 33,9 34x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 32,10 36x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 30,11 40x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 29,12 42x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 27,13 46x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 26,14 48x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 24,15 52x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 23,16 54x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 22,17 56x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 20,18 60x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 19,19 62x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 17,20 66x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 16,21 68x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 15,22 70x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table.row.0" 33,9 34x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 50,10 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 32,10 36x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.3" 30,11 40x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.4" 29,12 42x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.5" 27,13 46x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.6" 26,14 48x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 24,15 52x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 23,16 54x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 22,17 56x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 20,18 60x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 19,19 62x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 17,20 66x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 16,21 68x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 15,22 70x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+[semantics]
+ "sample.table.row.0" 32,9 36x1 role="row"
+ "sample.table.row.1" 31,9 38x2 role="row"
+ "sample.table.row.2" 30,10 40x2 role="row"
+ "sample.table.row.3" 29,11 42x2 role="row"
+ "sample.table.row.4" 28,12 44x1 role="row"
+ "sample.table.row.5" 26,13 48x2 role="row"
+ "sample.table.row.6" 24,14 52x2 role="row"
+ "sample.table.row.7" 22,15 56x2 role="row"
+ "sample.table.row.8" 20,16 60x3 role="row"
+ "sample.table.row.9" 17,18 66x3 role="row"
+ "sample.table.row.10" 14,20 72x3 role="row"
+ "sample.table" 14,8 72x15 role="table"
+[damage]
+ 14,8 72x15

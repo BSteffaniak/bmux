@@ -1,0 +1,245 @@
+area 0,0 100x30
+[text]
+  0|                                                                                                    |
+  1|                                     ⣀                                                              |
+  2|                                    ⠎K ord                                                          |
+  3|                                  ⢠⠃1ey  e rs                                                       |
+  4|                                 ⡰1 001    Na⠙⠢⢄⡀                                                   |
+  5|                                ⡴10 02   ad me  ⠉⠒⠤⣀                                                |
+  6|                               ⡜10003   graa       ⠈⠑⠢⢄                                             |
+  7|                              ⠞10054   linuce      City⠉⠒⢤⡀                                         |
+  8|                             ⠎1006    barb s     ALond    ⠈⠑⠢⣄                                      |
+  9|                           ⢠⠋1007    den   ra   Porlinn       ⠉⠒⢤⡀                                  |
+ 10|                          ⣠ 1008    menni      Bo rtlgton     Tot⠈⠑⠢⣄                               |
+ 11|                         ⡰10 09   e drgar     Mur tonnd      42.0al  ⠉⠲⢄⡀                           |
+ 12|                        ⡜10110   al sgeret   Bror ay        17.5 0      ⠈⠑⠦⣀                        |
+ 13|                        ⠉⠲⢄⡀1   fra n       Bostxv iHill   1.25            ⡜                        |
+ 14|                           ⠈⠑⠦⣀johnnces   WAuston  lle    320.0           ⠎                         |
+ 15|                               ⠙⠢⢄⡀      Brilmsn        6 410            ⠋                          |
+ 16|                                  ⠈⠓⠤⣀  Pr ooklow      12 .40          ⣠⠃                           |
+ 17|                                      ⠙⠢⢄⡀ nceyn      99. 00          ⡰                             |
+ 18|                                         ⠈⠓⠤⣀ton     5.0099          ⡴                              |
+ 19|                                             ⠑⠢⢄⡀   71.75           ⡜                               |
+ 20|                                                ⠉⠒⠤⣀7.20           ⠞                                |
+ 21|                                                   ⠈⠑⠢⣄           ⠎                                 |
+ 22|                                                       ⠉⠒⢤⡀     ⢠⠃                                  |
+ 23|                                                          ⠈⠑⠢⣄ ⡰                                    |
+ 24|                                                              ⠉                                     |
+ 25|                                                                                                    |
+ 26|                                                                                                    |
+ 27| Affine  scale 1.00  angle 30°  skew 0.0/0.0  tilt off  glyphs auto  colours dominant               |
+ 28| sample orders  path resampled  pointer -> picture cell 37,9 -> 8,7  selected row 5                 |
+ 29| q quit  Tab sample  +/- wheel scale  r/R rotate  k/K j/J skew  p tilt  space spin  g glyphs  c colo|
+[styles]
+ s0 bg=#101116
+ s1 fg=#505668 bg=#181a22
+ s2 plain
+ s3 fg=#6ed28c bg=#181a22 mod=bold
+ s4 fg=#141414 bg=#fad250 mod=bold
+ s5 fg=#dcdee6 bg=#222530
+ s6 fg=#dcdee6 bg=#222530 mod=bold
+ s7 fg=#8c90a0 bg=#222530
+ s8 fg=#8c90a0 bg=#101116
+ s9 fg=#6ec8fa bg=#101116 mod=bold
+[style-runs]
+  0 s0*100
+  1 s0*37 s1*1 s0*62
+  2 s0*36 s1*1 s2*1 s3*4 s0*58
+  3 s0*34 s1*2 s2*5 s3*4 s0*55
+  4 s0*33 s1*1 s2*11 s1*4 s0*51
+  5 s0*32 s1*1 s2*15 s1*4 s0*48
+  6 s0*31 s1*1 s2*19 s1*4 s0*45
+  7 s0*30 s1*1 s2*24 s1*4 s0*41
+  8 s0*29 s1*1 s2*28 s1*4 s0*38
+  9 s0*27 s1*2 s2*8 s4*1 s2*24 s1*4 s0*34
+ 10 s0*26 s1*1 s2*38 s1*4 s0*31
+ 11 s0*25 s1*1 s2*43 s1*4 s0*27
+ 12 s0*24 s1*1 s2*47 s1*4 s0*24
+ 13 s0*24 s1*4 s2*47 s1*1 s0*24
+ 14 s0*27 s1*4 s2*43 s1*1 s0*25
+ 15 s0*31 s1*4 s2*38 s1*1 s0*26
+ 16 s0*34 s1*4 s2*33 s1*2 s0*27
+ 17 s0*38 s1*4 s2*28 s1*1 s0*29
+ 18 s0*41 s1*4 s2*24 s1*1 s0*30
+ 19 s0*45 s1*4 s2*19 s1*1 s0*31
+ 20 s0*48 s1*4 s2*15 s1*1 s0*32
+ 21 s0*51 s1*4 s2*11 s1*1 s0*33
+ 22 s0*55 s1*4 s2*5 s1*2 s0*34
+ 23 s0*58 s1*4 s2*1 s1*1 s0*36
+ 24 s0*62 s1*1 s0*37
+ 25 s0*100
+ 26 s0*100
+ 27 s5*1 s6*6 s5*2 s7*6 s6*4 s5*2 s7*6 s6*3 s5*2 s7*5 s6*7 s5*2 s7*5 s6*3 s5*2 s7*7 s6*4 s5*2 s7*8 s6*8 s5*15
+ 28 s5*1 s7*7 s6*6 s5*2 s7*5 s6*9 s5*2 s7*24 s6*11 s5*2 s7*13 s6*1 s5*17
+ 29 s8*1 s9*1 s8*7 s9*3 s8*9 s9*9 s8*8 s9*3 s8*9 s9*7 s8*7 s9*1 s8*7 s9*5 s8*7 s9*1 s8*9 s9*1 s8*5
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "sample.table" 37,2 1x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 36,3 5x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 34,4 11x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 33,5 15x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 32,6 19x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 31,7 24x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 30,8 28x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 29,9 33x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 27,10 38x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 26,11 43x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 25,12 47x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 28,13 47x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 31,14 43x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 35,15 38x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 38,16 33x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 42,17 28x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 45,18 24x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 49,19 19x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 52,20 15x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 55,21 11x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 59,22 5x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table" 62,23 1x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "sample.table.row.0" 36,3 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.0" 37,4 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.0" 40,5 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.0" 43,6 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.0" 47,7 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.0" 50,8 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.0" 54,9 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.0" 57,10 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.0" 61,11 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.0" 64,12 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.0" 68,13 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.0" 71,14 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 34,4 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 36,5 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 39,6 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 43,7 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 46,8 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 50,9 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 53,10 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 57,11 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 60,12 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 64,13 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 67,14 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.1" 71,15 2x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 33,5 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 35,6 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 39,7 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 42,8 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 46,9 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 49,10 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 53,11 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 56,12 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 60,13 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 63,14 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 67,15 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.2" 70,16 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.3" 32,6 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.3" 35,7 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.3" 38,8 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.3" 42,9 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.3" 45,10 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.3" 49,11 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.3" 52,12 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.3" 56,13 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.3" 59,14 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.3" 63,15 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.3" 66,16 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.4" 31,7 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.4" 34,8 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.4" 38,9 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.4" 41,10 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.4" 45,11 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.4" 48,12 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.4" 52,13 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.4" 55,14 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.4" 59,15 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.4" 62,16 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.4" 66,17 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.5" 30,8 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.5" 34,9 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.5" 37,10 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.5" 41,11 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.5" 44,12 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.5" 48,13 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.5" 51,14 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.5" 55,15 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.5" 58,16 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.5" 62,17 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.5" 65,18 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.6" 30,9 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.6" 33,10 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.6" 37,11 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.6" 40,12 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.6" 44,13 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.6" 47,14 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.6" 51,15 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.6" 54,16 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.6" 58,17 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.6" 61,18 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.6" 65,19 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 29,9 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 29,10 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 33,11 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 36,12 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 40,13 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 43,14 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 47,15 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 50,16 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 54,17 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 57,18 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 61,19 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.7" 64,20 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 27,10 2x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 29,11 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 32,12 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 36,13 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 39,14 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 43,15 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 46,16 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 50,17 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 53,18 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 57,19 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 60,20 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.8" 63,21 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 26,11 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 28,12 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 32,13 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 35,14 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 39,15 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 42,16 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 46,17 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 49,18 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 53,19 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 56,20 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 59,21 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.9" 63,22 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 25,12 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 28,13 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 31,14 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 35,15 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 38,16 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 42,17 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 45,18 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 49,19 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 52,20 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 55,21 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 59,22 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "sample.table.row.10" 62,23 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+[semantics]
+ "sample.table.row.0" 34,3 41x13 role="row"
+ "sample.table.row.1" 33,4 41x12 role="row"
+ "sample.table.row.2" 32,4 41x13 role="row"
+ "sample.table.row.3" 31,5 41x13 role="row"
+ "sample.table.row.4" 30,6 41x13 role="row"
+ "sample.table.row.5" 29,7 41x13 role="row"
+ "sample.table.row.6" 28,8 41x13 role="row"
+ "sample.table.row.7" 27,9 41x13 role="row"
+ "sample.table.row.8" 26,10 41x12 role="row"
+ "sample.table.row.9" 25,10 41x13 role="row"
+ "sample.table.row.10" 24,11 41x13 role="row"
+ "sample.table" 24,2 52x22 role="table"
+[damage]
+ 24,2 52x22
