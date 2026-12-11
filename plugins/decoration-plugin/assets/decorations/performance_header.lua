@@ -10,30 +10,78 @@ local function format_memory(bytes)
     return string.format("%dM", math.floor(mib + 0.5))
 end
 
+-- The header settings the performance plugin sampled with (chosen in the
+-- performance theme's settings form): whether the header shows, which
+-- figures it shows in which order, and whether CPU is a share of the whole
+-- machine or the raw sum over cores.
+local function header_settings()
+    local settings = latest.theme_header or {}
+    local metrics = {}
+    for _, metric in ipairs(settings.metrics or {}) do
+        table.insert(metrics, metric)
+    end
+    if #metrics == 0 then
+        metrics = { "cpu", "memory", "process_count" }
+    end
+    return {
+        enabled = settings.enabled ~= false,
+        metrics = metrics,
+        raw_cpu = settings.cpu_percent_mode == "raw_core_sum",
+    }
+end
+
+local function header_part(header, metric, metrics)
+    if metric == "cpu" then
+        if not metrics.available then
+            return "CPU --"
+        end
+        local cpu
+        if header.raw_cpu then
+            cpu = math.max(0, metrics.cpu_percent or 0)
+        else
+            cpu = math.max(0, math.min(100, metrics.cpu_normalized_percent or 0))
+        end
+        return string.format("CPU %d%%", math.floor(cpu + 0.5))
+    elseif metric == "memory" then
+        if not metrics.available then
+            return "MEM --"
+        end
+        return "MEM " .. format_memory(metrics.memory_bytes or 0)
+    elseif metric == "process_count" then
+        if not metrics.available then
+            return "P --"
+        end
+        return string.format("P %d", metrics.process_count or 0)
+    end
+    return nil
+end
+
+local function header_parts(header, metrics)
+    local parts = {}
+    for _, metric in ipairs(header.metrics) do
+        local part = header_part(header, metric, metrics)
+        if part ~= nil then
+            table.insert(parts, part)
+        end
+    end
+    return parts
+end
+
 local function render(message)
     local surfaces = {}
     local component = message.component or {}
     local settings = component.settings or {}
     local entrypoint = component.entrypoint or "all"
+    local header = header_settings()
     for _, pane in ipairs(message.panes or {}) do
-        -- Every figure is the pane's process tree: CPU as a share of the whole
-        -- machine (the value the heat color is computed from), resident memory,
-        -- and the number of processes.
+        -- Every figure is the pane's process tree: CPU (the heat color is
+        -- always computed from its share of the whole machine), resident
+        -- memory, and the number of processes.
         local metrics = colors.metrics(latest, pane)
         local heat = colors.heat(latest, pane, settings)
         local r, g, b = colors.color(heat)
         local fg = bmux.rgb(math.floor(r), math.floor(g), math.floor(b))
-        local parts
-        if metrics.available then
-            local cpu = math.max(0, math.min(100, metrics.cpu_normalized_percent or 0))
-            parts = {
-                string.format("CPU %d%%", math.floor(cpu + 0.5)),
-                "MEM " .. format_memory(metrics.memory_bytes or 0),
-                string.format("P %d", metrics.process_count or 0),
-            }
-        else
-            parts = { "CPU --", "MEM --", "P --" }
-        end
+        local parts = header_parts(header, metrics)
         local glyphs, z = "single-line", 11
         if pane.focused or heat >= 80 then
             glyphs, z = "thick", 14
@@ -50,7 +98,7 @@ local function render(message)
                 style = { fg = fg, bold = pane.focused or heat >= 50 },
             })
         end
-        if entrypoint == "all" or entrypoint == "header" then
+        if header.enabled and (entrypoint == "all" or entrypoint == "header") then
             table.insert(cmds, {
                 kind = "text", col = pane.rect.x + 2, row = pane.rect.y, z = z + 1,
                 text = " " .. table.concat(parts, " ") .. " ",

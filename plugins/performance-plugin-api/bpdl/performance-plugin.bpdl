@@ -137,6 +137,10 @@ interface performance-types {
         system: system-metrics-snapshot,
         processes: map<u32, process-metrics-snapshot>,
         panes: map<uuid, pane-metrics-snapshot>,
+        // The performance theme's header settings this sample was taken
+        // with: which metrics the header shows, whether it shows any, and
+        // the CPU mode its figures use.
+        theme_header: theme-header-settings,
     }
 
     variant prompt-form-value {

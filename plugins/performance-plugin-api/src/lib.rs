@@ -143,6 +143,7 @@ impl Default for performance_types::MetricsSnapshot {
             system: performance_types::SystemMetricsSnapshot::default(),
             processes: std::collections::BTreeMap::new(),
             panes: std::collections::BTreeMap::new(),
+            theme_header: performance_types::ThemeHeaderSettings::default(),
         }
     }
 }
@@ -315,6 +316,10 @@ mod tests {
                     available: true,
                 },
             )]),
+            theme_header: ThemeHeaderSettings {
+                metrics: vec![ThemeHeaderMetric::Memory],
+                ..ThemeHeaderSettings::default()
+            },
         };
 
         let encoded = serde_json::to_string(&snapshot).expect("encode snapshot");

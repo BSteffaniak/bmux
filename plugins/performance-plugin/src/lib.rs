@@ -543,6 +543,7 @@ impl PerformancePlugin {
             state.watches.insert(watch.id.clone(), watch);
             state.snapshot.watches = state.watches.values().cloned().collect();
         }
+        self.wake_sampler();
         self.handle_list_watches()
     }
 
@@ -551,6 +552,7 @@ impl PerformancePlugin {
             state.watches.remove(watch_id);
             state.snapshot.watches = state.watches.values().cloned().collect();
         }
+        self.wake_sampler();
     }
 
     fn handle_get_snapshot(&self) -> Result<MetricsSnapshot, PluginCommandError> {
@@ -585,11 +587,28 @@ impl PerformancePlugin {
         let normalized = normalize_theme_header_settings(settings);
         if let Ok(mut state) = self.metrics.lock() {
             state.theme_header_settings = normalized.clone();
+            // The header's watch stands in for the default one: the header's
+            // sample interval paces sampling, slower than the default too.
+            state
+                .watches
+                .remove(bmux_performance_plugin_api::DEFAULT_METRICS_WATCH_ID);
             let watch = watch_from_theme_header_settings(&normalized);
             state.watches.insert(watch.id.clone(), watch);
             state.snapshot.watches = state.watches.values().cloned().collect();
+            state.snapshot.theme_header = normalized.clone();
         }
+        self.wake_sampler();
         normalized
+    }
+
+    /// Sample now rather than at the end of the current period, so changed
+    /// watches (interval, metrics, CPU mode) show without waiting it out.
+    fn wake_sampler(&self) {
+        if let Ok(worker) = self.worker.lock()
+            && let Some(worker) = worker.as_ref()
+        {
+            worker.wake.notify_one();
+        }
     }
 
     fn handle_build_theme_header_settings_form(&self) -> bmux_plugin_sdk::PromptRequest {
@@ -1015,8 +1034,11 @@ async fn sample_and_publish(
     metrics: &Mutex<MetricsState>,
     system: Option<System>,
 ) -> (Option<System>, Result<(), String>) {
-    let watches = match metrics.lock() {
-        Ok(state) => state.watches.values().cloned().collect::<Vec<_>>(),
+    let (watches, theme_header) = match metrics.lock() {
+        Ok(state) => (
+            state.watches.values().cloned().collect::<Vec<_>>(),
+            state.theme_header_settings.clone(),
+        ),
         Err(_) => return (system, Err("metrics lock poisoned".into())),
     };
     let include_processes = !watches.is_empty();
@@ -1033,7 +1055,7 @@ async fn sample_and_publish(
             Some(system) => system,
             None => primed_system(include_processes)?,
         };
-        let snapshot = sample_metrics(&mut system, watches, panes);
+        let snapshot = sample_metrics(&mut system, watches, panes, theme_header);
         Ok::<_, String>((system, snapshot))
     })
     .await;
@@ -1065,6 +1087,7 @@ fn sample_metrics(
     system: &mut System,
     watches: Vec<MetricWatch>,
     pane_identities: Vec<bmux_pane_runtime_state::PaneProcessIdentity>,
+    theme_header: ThemeHeaderSettings,
 ) -> MetricsSnapshot {
     let include_processes = !watches.is_empty() || !pane_identities.is_empty();
     refresh_sampled_metrics(system, include_processes);
@@ -1140,6 +1163,7 @@ fn sample_metrics(
         },
         processes,
         panes,
+        theme_header,
     }
 }
 
@@ -1698,14 +1722,24 @@ mod tests {
             ]
         };
         // The first sample only primes CPU accounting.
-        let _ = sample_metrics(&mut system, Vec::new(), panes());
+        let _ = sample_metrics(
+            &mut system,
+            Vec::new(),
+            panes(),
+            ThemeHeaderSettings::default(),
+        );
         // Sample until the tree is counted and its busy loop has run between
         // two samples; a loaded machine only delays that. CPU usage needs
         // time between samples, so this samples at a sampler's pace.
         let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         let latest = loop {
             std::thread::sleep(Duration::from_millis(250));
-            let latest = sample_metrics(&mut system, Vec::new(), panes());
+            let latest = sample_metrics(
+                &mut system,
+                Vec::new(),
+                panes(),
+                ThemeHeaderSettings::default(),
+            );
             let pane = &latest.panes[&switchy_uuid::Uuid::from_u128(10)];
             if pane.process_count >= 3 && pane.cpu_raw_percent > 0.0 {
                 break latest;

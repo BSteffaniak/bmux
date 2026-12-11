@@ -4666,9 +4666,7 @@ mod tests {
                     .paint_commands
                     .iter()
                     .filter_map(|command| match command {
-                        PaintCommand::Text { text, .. } if text.contains("CPU") => {
-                            Some(text.clone())
-                        }
+                        PaintCommand::Text { text, .. } => Some(text.clone()),
                         _ => None,
                     })
                     .collect()
@@ -4725,6 +4723,43 @@ mod tests {
             .expect("publish metrics");
         bmux_test_support::wait::until("the header to show the published metrics", || {
             header_texts(&plugin, pane) == vec![" CPU 42% MEM 300M P 7 "]
+        });
+
+        // The header settings the sample carries choose the figures, their
+        // order and the CPU mode, and can hide the header.
+        let with_header = |header: serde_json::Value| {
+            let mut value = snapshot(42.0, 300, 7);
+            value["panes"][pane.to_string()]["cpu_percent"] = json!(336.0);
+            value["theme_header"] = header;
+            value
+        };
+        bus.publish_state(
+            &kind,
+            with_header(json!({ "enabled": true, "metrics": ["process_count", "memory"] })),
+        )
+        .expect("publish metrics");
+        bmux_test_support::wait::until("the header to show the selected metrics", || {
+            header_texts(&plugin, pane) == vec![" P 7 MEM 300M "]
+        });
+        bus.publish_state(
+            &kind,
+            with_header(json!({
+                "enabled": true,
+                "metrics": ["cpu"],
+                "cpu_percent_mode": "raw_core_sum"
+            })),
+        )
+        .expect("publish metrics");
+        bmux_test_support::wait::until("the header to show raw core-sum CPU", || {
+            header_texts(&plugin, pane) == vec![" CPU 336% "]
+        });
+        bus.publish_state(
+            &kind,
+            with_header(json!({ "enabled": false, "metrics": ["cpu"] })),
+        )
+        .expect("publish metrics");
+        bmux_test_support::wait::until("a disabled header to be hidden", || {
+            header_texts(&plugin, pane).is_empty()
         });
     }
 
