@@ -1,0 +1,348 @@
+area 0,0 100x30
+[text]
+  0|    Arlington    17│                                                    │1003   linus     Portland  |
+  1|    Portland     8.│                                                 ╭─ orders ─────────────────────|
+  2|a   Boston       12│                                                 │Key    Name      City         |
+  3|    Mu╭─ orders ───────────────────────╮                             │1001   ada       London       |
+  4|──────│Key    Name      City         To│                             │1002   grace     Arlington    |
+  5|      │1001   ada       London       42│           ╭─ clip window ──────────────────────────╮nd     |
+  6|      │1002   grace     Arlington    17│           │·······│Key    Na│1004   barbara   Bosto│       |
+  7|      │1003   linus     Portland     8.│           │·······│1001   ad│1005   ken       Murra│ Hill  |
+  8|      ╭─ orders ───────────────────────╮           │·······│1002   gr╰──────────────────────│───────|
+  9|      │Key    Name      City         To│      ╭─ or│ers ───────────────────────╮tland     8.│       |
+ 10|      │1001   ada       London       42│      │Key │  Name      City         To│ton       12│   ╭─ o|
+ 11|      │1002   grace     Arlington    17│      │1001│  ada       London       42│ray Hill  3.│ ──│Key|
+ 12|      │1003   linus     Portland     8.│      │1002│  grace     Arlington    17│────────────│───────|
+ 13|      │1004   barbara   Boston       12│      │1003│  linus     Portland     8.│r│K│Key    N│me     |
+ 14|      │1005   ken       Murray Hill  3.│      │1004│  barbara   Boston       12│s│1│1001   a│a      |
+ 15|      ╰────────────────────────────────╯      │1005│  ken       Murray Hill  3.│─│1│1002   g│ace    |
+ 16|                                              ╰────│───────────────────────────╯ │1│1003   l│nus    |
+ 17|                                  ╭─ orders ───────│─────╮─────────╮       London│1│1004   b│rbara  |
+ 18|                                  │Key    Name     │   To│       To│ce     Arling│1│1005   k│n      |
+ 19|                                  │1001   ada      ╰────────────────────────────────────────╯─╮─────|
+ 20|───────────────────────╮          │1002   grace     Arlington│Key    Name      City         To│     |
+ 21|me      City         To│          │1003   linus     Portland │1001   ada       London       42│   ╭─|
+ 22|a       London       42│        ╭─ orders ───────────────────│1002   grace     Arlington    17│   │K|
+ 23|ace     Arlington    17│        │Key    Name      City       │1003   linus     Portland     8.│   │1|
+ 24|nus     Portland     8.│        │1001   ada       London     │1004   barbara   Boston       12│   │1|
+ 25|rbara   Boston       12│        │1002   grace     Arlington  │1005   ken       Murray Hill  3.│   │1|
+ 26|n       Murray Hill  3.│        │1003   linus     Portland   ╰────────────────────────────────╯   │1|
+ 27|───────────────────────╯        │1004   barbara   Boston       12│                                │1|
+ 28| stamps 32  replay -  paint -  speed-up -  showing replays  drawn/clipped 22/10  active #0 at -14,-3|
+ 29| q quit  +/- stamps  arrows/drag move  Tab next stamp  m replay/paint  click pick                   |
+[styles]
+ s0 plain
+ s1 fg=#505668 bg=#181a22
+ s2 bg=#101116
+ s3 fg=#6ed28c bg=#181a22 mod=bold
+ s4 fg=#505668 bg=#101116
+ s5 fg=#6ec8fa bg=#101116 mod=bold
+ s6 fg=#505668 bg=#101116 mod=bold
+ s7 fg=#323642 bg=#16181e
+ s8 fg=#dcdee6 bg=#222530
+ s9 fg=#8c90a0 bg=#222530
+ s10 fg=#dcdee6 bg=#222530 mod=bold
+ s11 fg=#8c90a0 bg=#101116
+[style-runs]
+  0 s0*19 s1*1 s2*52 s1*1 s0*27
+  1 s0*19 s1*1 s2*49 s1*2 s3*8 s1*21
+  2 s0*19 s1*1 s2*49 s1*1 s0*30
+  3 s0*6 s1*2 s3*8 s1*24 s2*29 s1*1 s0*30
+  4 s1*7 s0*32 s1*1 s2*29 s1*1 s0*30
+  5 s2*6 s1*1 s0*32 s1*1 s2*11 s4*2 s5*13 s6*3 s4*24 s0*7
+  6 s2*6 s1*1 s0*32 s1*1 s2*11 s4*1 s7*7 s1*1 s0*9 s1*1 s0*22 s4*1 s0*7
+  7 s2*6 s1*1 s0*32 s1*1 s2*11 s4*1 s7*7 s1*1 s0*9 s1*1 s0*22 s4*1 s0*7
+  8 s2*6 s1*2 s3*8 s1*24 s2*11 s4*1 s7*7 s1*1 s0*9 s1*23 s4*1 s1*7
+  9 s2*6 s1*1 s0*32 s1*1 s2*6 s1*2 s3*3 s6*1 s3*4 s1*24 s0*12 s4*1 s2*7
+ 10 s2*6 s1*1 s0*32 s1*1 s2*6 s1*1 s0*4 s4*1 s0*27 s1*1 s0*12 s4*1 s2*3 s1*2 s3*2
+ 11 s2*6 s1*1 s0*32 s1*1 s2*6 s1*1 s0*4 s4*1 s0*27 s1*1 s0*12 s4*1 s3*1 s1*3 s0*3
+ 12 s2*6 s1*1 s0*32 s1*1 s2*6 s1*1 s0*4 s4*1 s0*27 s1*13 s4*1 s1*7
+ 13 s2*6 s1*1 s0*32 s1*1 s2*6 s1*1 s0*4 s4*1 s0*27 s1*1 s0*1 s1*1 s0*1 s1*1 s0*8 s4*1 s0*7
+ 14 s2*6 s1*1 s0*32 s1*1 s2*6 s1*1 s0*4 s4*1 s0*27 s1*1 s0*1 s1*1 s0*1 s1*1 s0*8 s4*1 s0*7
+ 15 s2*6 s1*34 s2*6 s1*1 s0*4 s4*1 s0*27 s1*3 s0*1 s1*1 s0*8 s4*1 s0*7
+ 16 s2*46 s1*5 s4*1 s1*28 s0*1 s1*1 s0*1 s1*1 s0*8 s4*1 s0*7
+ 17 s2*34 s1*2 s3*8 s1*7 s4*1 s1*16 s0*13 s1*1 s0*1 s1*1 s0*8 s4*1 s0*7
+ 18 s2*34 s1*1 s0*16 s4*1 s0*5 s1*1 s0*9 s1*1 s0*13 s1*1 s0*1 s1*1 s0*8 s4*1 s0*7
+ 19 s2*34 s1*1 s0*16 s4*12 s6*8 s4*22 s1*7
+ 20 s1*24 s2*10 s1*1 s0*26 s1*1 s0*32 s1*1 s2*5
+ 21 s0*23 s1*1 s2*10 s1*1 s0*26 s1*1 s0*32 s1*1 s2*3 s1*2
+ 22 s0*23 s1*1 s2*8 s1*2 s3*8 s1*20 s0*32 s1*1 s2*3 s1*1 s0*1
+ 23 s0*23 s1*1 s2*8 s1*1 s0*28 s1*1 s0*32 s1*1 s2*3 s1*1 s0*1
+ 24 s0*23 s1*1 s2*8 s1*1 s0*28 s1*1 s0*32 s1*1 s2*3 s1*1 s0*1
+ 25 s0*23 s1*1 s2*8 s1*1 s0*28 s1*1 s0*32 s1*1 s2*3 s1*1 s0*1
+ 26 s0*23 s1*1 s2*8 s1*1 s0*28 s1*34 s2*3 s1*1 s0*1
+ 27 s1*24 s2*8 s1*1 s0*32 s1*1 s2*32 s1*1 s0*1
+ 28 s8*1 s9*7 s10*2 s8*2 s9*7 s10*1 s8*2 s9*6 s10*1 s8*2 s9*9 s10*1 s8*2 s9*8 s10*7 s8*2 s9*14 s10*5 s8*2 s9*7 s10*12
+ 29 s11*1 s5*1 s11*7 s5*3 s11*9 s5*11 s11*7 s5*3 s11*13 s5*1 s11*15 s5*5 s11*24
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "stamp.table" 0,0 19x4 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.1" 0,0 19x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 0,1 19x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 0,2 19x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 0,3 19x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 7,4 32x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 7,5 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 7,6 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 7,7 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 7,8 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 7,9 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 61,10 31x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 61,11 31x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 61,12 31x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 61,13 31x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 61,14 31x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 61,15 31x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 0,21 23x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 0,22 23x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 0,23 23x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 0,24 23x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 0,25 23x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 0,26 23x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 81,0 19x3 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.2" 81,0 19x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 81,1 19x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 81,2 19x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 40,18 32x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 40,19 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 40,20 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 40,21 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 40,22 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 40,23 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 52,10 8x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 52,11 8x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 52,12 8x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 52,13 8x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 52,14 8x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 52,15 8x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 58,16 32x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 58,17 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 58,18 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 58,19 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 58,20 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 58,21 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 7,9 32x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 7,10 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 7,11 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 7,12 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 7,13 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 7,14 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 35,18 32x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 35,19 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 35,20 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 35,21 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 35,22 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 35,23 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 85,12 15x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 85,13 15x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 85,14 15x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 85,15 15x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 85,16 15x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 85,17 15x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 97,11 3x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 97,12 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 97,13 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 97,14 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 97,15 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 97,16 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 82,13 10x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 82,14 10x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 82,15 10x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 82,16 10x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 82,17 10x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 82,18 10x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 73,0 27x3 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.2" 73,0 27x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 73,1 27x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 73,2 27x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 84,13 16x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 84,14 16x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 84,15 16x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 84,16 16x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 84,17 16x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 84,18 16x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 60,6 32x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 60,7 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 60,8 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 60,9 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 60,10 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 60,11 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 33,23 32x5 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 33,24 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 33,25 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 33,26 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 33,27 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 70,2 30x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 70,3 30x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 70,4 30x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 70,5 30x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 70,6 30x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 70,7 30x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 62,20 32x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 62,21 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 62,22 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 62,23 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 62,24 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 62,25 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 52,18 5x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table" 99,22 1x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 99,23 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 99,24 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 99,25 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 99,26 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 99,27 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table" 47,10 32x6 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "stamp.table.row.0" 47,11 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.1" 47,12 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.2" 47,13 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.3" 47,14 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "stamp.table.row.4" 47,15 32x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+[semantics]
+ "stamp.table.row.1" 0,0 19x1 role="row"
+ "stamp.table.row.2" 0,1 19x1 role="row"
+ "stamp.table.row.3" 0,2 19x1 role="row"
+ "stamp.table.row.4" 0,3 19x1 role="row"
+ "stamp.table" 0,0 19x4 role="table"
+ "stamp.table.row.0" 7,5 32x1 role="row"
+ "stamp.table.row.1" 7,6 32x1 role="row"
+ "stamp.table.row.2" 7,7 32x1 role="row"
+ "stamp.table.row.3" 7,8 32x1 role="row"
+ "stamp.table.row.4" 7,9 32x1 role="row"
+ "stamp.table" 7,4 32x6 role="table"
+ "stamp.table.row.0" 61,11 31x1 role="row"
+ "stamp.table.row.1" 61,12 31x1 role="row"
+ "stamp.table.row.2" 61,13 31x1 role="row"
+ "stamp.table.row.3" 61,14 31x1 role="row"
+ "stamp.table.row.4" 61,15 31x1 role="row"
+ "stamp.table" 61,10 31x6 role="table"
+ "stamp.table.row.0" 0,22 23x1 role="row"
+ "stamp.table.row.1" 0,23 23x1 role="row"
+ "stamp.table.row.2" 0,24 23x1 role="row"
+ "stamp.table.row.3" 0,25 23x1 role="row"
+ "stamp.table.row.4" 0,26 23x1 role="row"
+ "stamp.table" 0,21 23x6 role="table"
+ "stamp.table.row.2" 81,0 19x1 role="row"
+ "stamp.table.row.3" 81,1 19x1 role="row"
+ "stamp.table.row.4" 81,2 19x1 role="row"
+ "stamp.table" 81,0 19x3 role="table"
+ "stamp.table.row.0" 40,19 32x1 role="row"
+ "stamp.table.row.1" 40,20 32x1 role="row"
+ "stamp.table.row.2" 40,21 32x1 role="row"
+ "stamp.table.row.3" 40,22 32x1 role="row"
+ "stamp.table.row.4" 40,23 32x1 role="row"
+ "stamp.table" 40,18 32x6 role="table"
+ "stamp.table.row.0" 52,11 8x1 role="row"
+ "stamp.table.row.1" 52,12 8x1 role="row"
+ "stamp.table.row.2" 52,13 8x1 role="row"
+ "stamp.table.row.3" 52,14 8x1 role="row"
+ "stamp.table.row.4" 52,15 8x1 role="row"
+ "stamp.table" 52,10 8x6 role="table"
+ "stamp.table.row.0" 58,17 32x1 role="row"
+ "stamp.table.row.1" 58,18 32x1 role="row"
+ "stamp.table.row.2" 58,19 32x1 role="row"
+ "stamp.table.row.3" 58,20 32x1 role="row"
+ "stamp.table.row.4" 58,21 32x1 role="row"
+ "stamp.table" 58,16 32x6 role="table"
+ "stamp.table.row.0" 7,10 32x1 role="row"
+ "stamp.table.row.1" 7,11 32x1 role="row"
+ "stamp.table.row.2" 7,12 32x1 role="row"
+ "stamp.table.row.3" 7,13 32x1 role="row"
+ "stamp.table.row.4" 7,14 32x1 role="row"
+ "stamp.table" 7,9 32x6 role="table"
+ "stamp.table.row.0" 35,19 32x1 role="row"
+ "stamp.table.row.1" 35,20 32x1 role="row"
+ "stamp.table.row.2" 35,21 32x1 role="row"
+ "stamp.table.row.3" 35,22 32x1 role="row"
+ "stamp.table.row.4" 35,23 32x1 role="row"
+ "stamp.table" 35,18 32x6 role="table"
+ "stamp.table.row.0" 85,13 15x1 role="row"
+ "stamp.table.row.1" 85,14 15x1 role="row"
+ "stamp.table.row.2" 85,15 15x1 role="row"
+ "stamp.table.row.3" 85,16 15x1 role="row"
+ "stamp.table.row.4" 85,17 15x1 role="row"
+ "stamp.table" 85,12 15x6 role="table"
+ "stamp.table.row.0" 97,12 3x1 role="row"
+ "stamp.table.row.1" 97,13 3x1 role="row"
+ "stamp.table.row.2" 97,14 3x1 role="row"
+ "stamp.table.row.3" 97,15 3x1 role="row"
+ "stamp.table.row.4" 97,16 3x1 role="row"
+ "stamp.table" 97,11 3x6 role="table"
+ "stamp.table.row.0" 82,14 10x1 role="row"
+ "stamp.table.row.1" 82,15 10x1 role="row"
+ "stamp.table.row.2" 82,16 10x1 role="row"
+ "stamp.table.row.3" 82,17 10x1 role="row"
+ "stamp.table.row.4" 82,18 10x1 role="row"
+ "stamp.table" 82,13 10x6 role="table"
+ "stamp.table.row.2" 73,0 27x1 role="row"
+ "stamp.table.row.3" 73,1 27x1 role="row"
+ "stamp.table.row.4" 73,2 27x1 role="row"
+ "stamp.table" 73,0 27x3 role="table"
+ "stamp.table.row.0" 84,14 16x1 role="row"
+ "stamp.table.row.1" 84,15 16x1 role="row"
+ "stamp.table.row.2" 84,16 16x1 role="row"
+ "stamp.table.row.3" 84,17 16x1 role="row"
+ "stamp.table.row.4" 84,18 16x1 role="row"
+ "stamp.table" 84,13 16x6 role="table"
+ "stamp.table.row.0" 60,7 32x1 role="row"
+ "stamp.table.row.1" 60,8 32x1 role="row"
+ "stamp.table.row.2" 60,9 32x1 role="row"
+ "stamp.table.row.3" 60,10 32x1 role="row"
+ "stamp.table.row.4" 60,11 32x1 role="row"
+ "stamp.table" 60,6 32x6 role="table"
+ "stamp.table.row.0" 33,24 32x1 role="row"
+ "stamp.table.row.1" 33,25 32x1 role="row"
+ "stamp.table.row.2" 33,26 32x1 role="row"
+ "stamp.table.row.3" 33,27 32x1 role="row"
+ "stamp.table" 33,23 32x5 role="table"
+ "stamp.table.row.0" 70,3 30x1 role="row"
+ "stamp.table.row.1" 70,4 30x1 role="row"
+ "stamp.table.row.2" 70,5 30x1 role="row"
+ "stamp.table.row.3" 70,6 30x1 role="row"
+ "stamp.table.row.4" 70,7 30x1 role="row"
+ "stamp.table" 70,2 30x6 role="table"
+ "stamp.table.row.0" 62,21 32x1 role="row"
+ "stamp.table.row.1" 62,22 32x1 role="row"
+ "stamp.table.row.2" 62,23 32x1 role="row"
+ "stamp.table.row.3" 62,24 32x1 role="row"
+ "stamp.table.row.4" 62,25 32x1 role="row"
+ "stamp.table" 62,20 32x6 role="table"
+ "stamp.table" 52,18 5x1 role="table"
+ "stamp.table.row.0" 99,23 1x1 role="row"
+ "stamp.table.row.1" 99,24 1x1 role="row"
+ "stamp.table.row.2" 99,25 1x1 role="row"
+ "stamp.table.row.3" 99,26 1x1 role="row"
+ "stamp.table.row.4" 99,27 1x1 role="row"
+ "stamp.table" 99,22 1x6 role="table"
+ "stamp.table.row.0" 47,11 32x1 role="row"
+ "stamp.table.row.1" 47,12 32x1 role="row"
+ "stamp.table.row.2" 47,13 32x1 role="row"
+ "stamp.table.row.3" 47,14 32x1 role="row"
+ "stamp.table.row.4" 47,15 32x1 role="row"
+ "stamp.table" 47,10 32x6 role="table"
+[damage]
+ 0,0 19x4
+ 7,4 32x6
+ 61,10 31x6
+ 0,21 23x6
+ 81,0 19x3
+ 40,18 32x6
+ 52,10 8x6
+ 58,16 32x6
+ 7,9 32x6
+ 35,18 32x6
+ 85,12 15x6
+ 97,11 3x6
+ 82,13 10x6
+ 73,0 27x3
+ 84,13 16x6
+ 60,6 32x6
+ 33,23 32x5
+ 70,2 30x6
+ 62,20 32x6
+ 52,18 5x1
+ 99,22 1x6
+ 47,10 32x6

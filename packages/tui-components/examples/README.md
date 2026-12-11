@@ -241,3 +241,33 @@ checks the counters (hits after warm-up, verification finding no mismatch,
 nothing recorded or drawn while everything changes, the cache turned off and on,
 a click followed by the cache) and snapshots the HUD after warm-up, with
 everything changing, with the cache off, and after a click.
+
+## Picture stamps
+
+`picture_stamp` records one component (the orders table in a frame) into a
+picture once with `PaintCx::record_component` and stamps copies around the
+screen with `PaintCx::draw_picture` at whole-cell offsets: some partly off the
+left, top, right and bottom edges, and every third one under a clip window
+that shows only the part inside it. It demonstrates:
+
+- exact replay: a stamp is the component's cells and metadata (hits,
+  semantics, damage) drawn at an offset, clipped as a paint would be; `m`
+  switches between showing the replays and painting the component at each
+  stamp, and the frames are identical;
+- the cost: every frame also draws all the stamps both ways into an off-screen
+  frame and the HUD compares the two times (replay against painting N times);
+  `+` / `-` (or the wheel) add and remove four stamps at a time, up to 400;
+- moving a stamp: Tab picks the next stamp and the arrows move it; a press on
+  a stamp picks it (the topmost one showing that cell, inside the clip window
+  only for clipped stamps) and dragging moves it.
+
+Run it in a terminal, in release mode for meaningful times:
+
+```sh
+cargo run --release -p bmux_tui_components --example picture_stamp \
+  --features table,chart,source-viewer,text-view
+```
+
+`tests/picture_stamp_frames.rs` checks that the replayed and painted frames are
+identical (cells, styles and every metadata channel) and snapshots the initial
+stamps, a stamp moved by keys and a drag, and 32 stamps.

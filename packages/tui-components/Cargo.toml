@@ -27,6 +27,10 @@ name              = "cache_showcase"
 required-features = ["chart", "source-viewer", "table", "text-view"]
 
 [[example]]
+name              = "picture_stamp"
+required-features = ["chart", "source-viewer", "table", "text-view"]
+
+[[example]]
 name = "plane_showcase"
 required-features = [
     "chart",
@@ -62,6 +66,10 @@ required-features = ["chart", "source-viewer", "table", "text-view"]
 
 [[test]]
 name              = "cache_showcase_frames"
+required-features = ["chart", "source-viewer", "table", "text-view"]
+
+[[test]]
+name              = "picture_stamp_frames"
 required-features = ["chart", "source-viewer", "table", "text-view"]
 
 [[test]]
