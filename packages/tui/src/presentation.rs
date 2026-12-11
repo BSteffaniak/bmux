@@ -829,46 +829,66 @@ struct SpareBuffer(std::sync::Mutex<Option<Spare>>);
 
 /// The picture cache prepared frames are painted with ([`crate::picture::cache`]), or none.
 /// Lent to each prepared frame and taken back after its paint; clones start empty with the same
-/// configuration: the cache is derived, not state.
+/// configuration: the cache is derived, not state. It is built when first lent, so a state whose
+/// frames are never lent it (painted over their committed cells, or never prepared) costs nothing.
 #[derive(Debug)]
 struct PictureCacheSlot {
     config: Option<crate::picture::cache::PictureCacheConfig>,
-    cache: std::sync::Mutex<Option<Box<crate::picture::cache::PictureCache>>>,
+    cache: std::sync::Mutex<CacheState>,
+}
+
+/// Where a [`PictureCacheSlot`]'s cache is.
+#[derive(Debug)]
+enum CacheState {
+    /// Not built yet: no frame was lent it.
+    Unbuilt,
+    /// Here, between frames.
+    Ready(Box<crate::picture::cache::PictureCache>),
+    /// Lent to a frame being painted.
+    Lent,
 }
 
 impl PictureCacheSlot {
-    fn new(config: Option<crate::picture::cache::PictureCacheConfig>) -> Self {
+    const fn new(config: Option<crate::picture::cache::PictureCacheConfig>) -> Self {
         Self {
             config,
-            cache: std::sync::Mutex::new(
-                config.map(|config| {
-                    Box::new(crate::picture::cache::PictureCache::with_config(config))
-                }),
-            ),
+            cache: std::sync::Mutex::new(CacheState::Unbuilt),
         }
     }
 
     fn take(&self) -> Option<Box<crate::picture::cache::PictureCache>> {
-        self.config?;
-        self.cache
+        let config = self.config?;
+        let mut state = self
+            .cache
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match std::mem::replace(&mut *state, CacheState::Lent) {
+            CacheState::Unbuilt => Some(Box::new(
+                crate::picture::cache::PictureCache::with_config(config),
+            )),
+            CacheState::Ready(cache) => Some(cache),
+            CacheState::Lent => None,
+        }
     }
 
     fn put(&self, cache: Box<crate::picture::cache::PictureCache>) {
         *self
             .cache
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cache);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = CacheState::Ready(cache);
     }
 
     fn stats(&self) -> Option<crate::picture::cache::PictureCacheStats> {
-        self.cache
+        self.config?;
+        match &*self
+            .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .map(|cache| cache.stats())
+        {
+            CacheState::Unbuilt => Some(crate::picture::cache::PictureCacheStats::default()),
+            CacheState::Ready(cache) => Some(cache.stats()),
+            CacheState::Lent => None,
+        }
     }
 }
 
