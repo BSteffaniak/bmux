@@ -232,7 +232,8 @@ impl LabelPolicy {
             palette,
         } = *frame;
         // (role, degree, position) packed most significant first into one key: role in the top
-        // byte, then the degree inverted (better connected first), then the position.
+        // byte (its discriminant, which follows its order: asserted below), then the degree
+        // inverted (better connected first), then the position.
         let candidates = &mut scratch.candidates;
         candidates.clear();
         for k in 0..count {
@@ -320,6 +321,27 @@ impl LabelPolicy {
         }
     }
 }
+
+// `LabelPolicy::place_by` sorts candidates by `role as u8` in place of the derived order of
+// `ItemRole`: every role, in declaration (and so `Ord`) order, has a larger discriminant than
+// the one before. The match makes adding a role fail to compile until it is listed here.
+const _: () = {
+    const fn next(role: ItemRole) -> Option<ItemRole> {
+        match role {
+            ItemRole::Selected => Some(ItemRole::Hovered),
+            ItemRole::Hovered => Some(ItemRole::Marked),
+            ItemRole::Marked => Some(ItemRole::Upstream),
+            ItemRole::Upstream => Some(ItemRole::Downstream),
+            ItemRole::Downstream => Some(ItemRole::Other),
+            ItemRole::Other => None,
+        }
+    }
+    let mut role = ItemRole::Selected;
+    while let Some(after) = next(role) {
+        assert!((role as u8) < (after as u8));
+        role = after;
+    }
+};
 
 /// What [`LabelPolicy::place_by`] labels in: the area (screen cells), the zoom and the colours.
 #[derive(Debug, Clone, Copy)]
