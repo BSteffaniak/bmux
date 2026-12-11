@@ -1,0 +1,81 @@
+area 0,0 48x20
+[text]
+  0|  1 fn main() {                                 |
+  1|  2     let rows = 1024;                        |
+  2|  3     // totals                               |
+  3|  4     for r in 0..rows                        |
+  4|  5         sum += r;                           |
+  5|  6     }                                       |
+  6|  7     print("done");                          |
+  7|  8 }                                           |
+  8|                                                |
+  9|                                                |
+ 10|                                                |
+ 11|                                                |
+ 12|                                                |
+ 13|                                                |
+ 14|                                                |
+ 15|                                                |
+ 16|                                                |
+ 17|                                                |
+ 18|                                                |
+ 19|                                                |
+[styles]
+ s0 plain
+ s1 fg=bright-black bg=#101010
+ s2 bg=#101010
+ s3 fg=magenta bg=#101010
+ s4 fg=blue bg=#101010
+ s5 fg=white bg=#101010
+ s6 fg=yellow bg=#101010
+ s7 fg=bright-black bg=#282c50
+ s8 bg=#282c50
+ s9 fg=white bg=#282c50
+ s10 fg=magenta bg=#282c50
+ s11 fg=green bg=#101010
+[style-runs]
+  0 s0*1 s1*2 s2*1 s3*3 s4*4 s5*4 s2*10 s0*23
+  1 s0*1 s1*2 s2*1 s5*4 s3*4 s5*7 s6*4 s5*1 s2*1 s0*23
+  2 s0*1 s1*2 s2*1 s5*4 s1*9 s2*8 s0*23
+  3 s0*1 s7*2 s8*1 s9*4 s10*4 s9*2 s10*3 s9*8 s0*23
+  4 s0*1 s1*2 s2*1 s5*17 s2*4 s0*23
+  5 s0*1 s1*2 s2*1 s5*5 s2*16 s0*23
+  6 s0*1 s1*2 s2*1 s5*4 s4*5 s5*1 s11*6 s5*2 s2*3 s0*23
+  7 s0*1 s1*2 s2*1 s5*1 s2*20 s0*23
+  8 s0*48
+  9 s0*48
+ 10 s0*48
+ 11 s0*48
+ 12 s0*48
+ 13 s0*48
+ 14 s0*48
+ 15 s0*48
+ 16 s0*48
+ 17 s0*48
+ 18 s0*48
+ 19 s0*48
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[written]
+ tracked
+  0 0..27
+  1 0..27
+  2 0..27
+  3 0..27
+  4 0..27
+  5 0..27
+  6 0..27
+  7 0..27
+[painted]
+ tracked
+  0 0..27
+  1 0..27
+  2 0..27
+  3 0..27
+  4 0..27
+  5 0..27
+  6 0..27
+  7 0..27

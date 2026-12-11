@@ -1,0 +1,80 @@
+area 0,0 48x20
+[text]
+  0|⢸ ⠁⠒⠈ ⠁                                         |
+  1|⢸      ⢰⢸⢸⢸⢠                                    |
+  2|⢸   ⢰⢸⢸⢸⢸⢸⢸⢸                                    |
+  3|⢸⣴⣼⣼⣼⣼⣼⣼⣼⣼⣼⣼                                    |
+  4|                                                |
+  5|                                                |
+  6|                                                |
+  7|                                                |
+  8|                                                |
+  9|                                                |
+ 10|                                                |
+ 11|                                                |
+ 12|                                                |
+ 13|                                                |
+ 14|                                                |
+ 15|                                                |
+ 16|                                                |
+ 17|                                                |
+ 18|                                                |
+ 19|                                                |
+[styles]
+ s0 fg=bright-black
+ s1 plain
+ s2 fg=magenta
+ s3 fg=green
+ s4 fg=cyan
+ s5 fg=red
+ s6 fg=yellow
+[style-runs]
+  0 s0*1 s1*1 s2*5 s1*41
+  1 s0*1 s1*6 s3*1 s4*1 s5*1 s6*1 s3*1 s1*36
+  2 s0*1 s1*3 s4*1 s5*1 s6*1 s3*1 s4*1 s5*1 s6*1 s3*1 s1*36
+  3 s0*12 s1*36
+  4 s1*48
+  5 s1*48
+  6 s1*48
+  7 s1*48
+  8 s1*48
+  9 s1*48
+ 10 s1*48
+ 11 s1*48
+ 12 s1*48
+ 13 s1*48
+ 14 s1*48
+ 15 s1*48
+ 16 s1*48
+ 17 s1*48
+ 18 s1*48
+ 19 s1*48
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "bar-0" 1,0 1x3 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 2,0 1x3 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 3,0 1x3 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 4,0 1x3 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 5,0 1x3 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 6,0 1x3 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 7,0 1x3 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 8,0 1x3 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 9,0 1x3 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 10,0 1x3 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 11,0 1x3 layer=0 role=action pointer=auto flags=vp--e tab=0
+[written]
+ tracked
+  0 0..9
+  1 0..14
+  2 0..14
+  3 0..14
+[painted]
+ tracked
+  0 0..9
+  1 0..14
+  2 0..14
+  3 0..14

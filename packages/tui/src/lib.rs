@@ -50,6 +50,7 @@ pub mod pointer;
 pub mod presentation;
 pub mod projection;
 pub mod raised_card;
+pub mod resample;
 pub mod selection;
 pub mod semantic;
 pub mod sensitive_input;

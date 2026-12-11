@@ -1,0 +1,236 @@
+area 0,0 48x20
+[text]
+  0|                                                |
+  1|                                                |
+  2|         ⢸⠁ ⠉⠷⢆⣀  ⢀⣀⠶⠎⠉⠉⠶⢆⡀                     |
+  3|         ⡾     ⠐⠛⠛⠃       ⠈⠛                    |
+  4|        ⢀⡇                     ▂  █             |
+  5|        ⢸⠃                  ▂▂ █▋ █▌ ▇          |
+  6|        ⣾                   ▐▉ ▐▉ ▐▊ ▜▊ ▗▃      |
+  7|       ⢀⡇                 ▇  █  █  █  █  █      |
+  8|       ⢸⠃             ▐▆  █  █  █  █  █  █      |
+  9|       ⣾           ▂▂ ▐█  █  █  █  █▌ █▋ ▜▊     |
+ 10|      ⢀⡇           █▊ ▐█  █  █  █▋ █▊ ▐█  █     |
+ 11|      ⢸⠇        ▆  █▊ ▐█  █  █▌ █▊ ▐█  █  █▌    |
+ 12|      ⣾     ▂▂  █  █▋ ▐█  █  █▋ ▐█  █  █▋ ▜█    |
+ 13|     ⢀⡏     █▉  █  █▋ ▐█  █  █▊ ▐█  █▌ ▜█  █    |
+ 14|     ⢸⠇ ▗▄  █▋ ▐█  █▌ ██  █  █▉  █  █▊  █  █▋   |
+ 15|     ⣾                                          |
+ 16|    ⢀⣿⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶   |
+ 17|                                                |
+ 18|                                                |
+ 19|                                                |
+[styles]
+ s0 plain
+ s1 fg=bright-black
+ s2 fg=magenta
+ s3 fg=cyan
+ s4 fg=red
+ s5 fg=green
+ s6 fg=yellow
+[style-runs]
+  0 s0*48
+  1 s0*48
+  2 s0*9 s1*2 s0*1 s2*16 s0*20
+  3 s0*9 s1*1 s0*2 s2*16 s0*20
+  4 s0*8 s1*2 s0*21 s3*1 s0*2 s4*1 s0*13
+  5 s0*8 s1*2 s0*18 s5*2 s0*1 s3*2 s0*1 s4*2 s0*1 s6*1 s0*2 s5*1 s0*7
+  6 s0*8 s1*1 s0*19 s5*2 s0*1 s3*2 s0*1 s4*2 s0*1 s6*2 s0*1 s5*2 s0*6
+  7 s0*7 s1*2 s0*13 s4*2 s0*2 s6*1 s0*2 s5*1 s0*2 s3*1 s0*2 s4*1 s0*2 s6*1 s0*2 s5*1 s0*6
+  8 s0*7 s1*2 s0*13 s4*2 s0*2 s6*1 s0*2 s5*1 s0*2 s3*1 s0*2 s4*1 s0*2 s6*1 s0*2 s5*1 s0*6
+  9 s0*7 s1*1 s0*11 s3*2 s0*1 s4*2 s0*2 s6*1 s0*2 s5*1 s0*2 s3*1 s0*2 s4*2 s0*1 s6*2 s0*1 s5*2 s0*5
+ 10 s0*6 s1*2 s0*11 s3*2 s0*1 s4*2 s0*2 s6*1 s0*2 s5*1 s0*2 s3*2 s0*1 s4*2 s0*1 s6*2 s0*2 s5*1 s0*5
+ 11 s0*6 s1*2 s0*5 s6*1 s0*2 s5*1 s0*2 s3*2 s0*1 s4*2 s0*2 s6*1 s0*2 s5*2 s0*1 s3*2 s0*1 s4*2 s0*2 s6*1 s0*2 s5*2 s0*4
+ 12 s0*6 s1*1 s0*5 s6*2 s0*2 s5*1 s0*2 s3*2 s0*1 s4*2 s0*2 s6*1 s0*2 s5*2 s0*1 s3*2 s0*2 s4*1 s0*2 s6*2 s0*1 s5*2 s0*4
+ 13 s0*5 s1*2 s0*2 s4*1 s0*2 s6*2 s0*2 s5*1 s0*2 s3*2 s0*1 s4*2 s0*2 s6*1 s0*2 s5*2 s0*1 s3*2 s0*2 s4*2 s0*1 s6*2 s0*2 s5*1 s0*4
+ 14 s0*5 s1*2 s0*1 s4*2 s0*2 s6*2 s0*1 s5*2 s0*2 s3*2 s0*1 s4*2 s0*2 s6*1 s0*2 s5*2 s0*2 s3*1 s0*2 s4*2 s0*2 s6*1 s0*2 s5*2 s0*3
+ 15 s0*5 s1*40 s0*3
+ 16 s0*4 s1*41 s0*3
+ 17 s0*4 s1*42 s0*2
+ 18 s0*48
+ 19 s0*48
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "bar-0" 12,2 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-0" 12,3 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-0" 11,4 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-0" 11,5 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-0" 11,6 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-0" 10,7 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-0" 10,8 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-0" 10,9 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-0" 10,10 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-0" 9,11 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-0" 9,12 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-0" 9,13 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-0" 8,14 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 15,2 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 14,3 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 14,4 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 14,5 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 14,6 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 13,7 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 13,8 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 13,9 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 13,10 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 13,11 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 12,12 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 12,13 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 12,14 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 17,2 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 17,3 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 17,4 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 17,5 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 17,6 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 16,7 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 16,8 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 16,9 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 16,10 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 16,11 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 16,12 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 16,13 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 15,14 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 20,2 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 20,3 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 20,4 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 20,5 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 20,6 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 19,7 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 19,8 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 19,9 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 19,10 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 19,11 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 19,12 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 19,13 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 19,14 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 23,2 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 23,3 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 23,4 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 23,5 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 23,6 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 22,7 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 22,8 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 22,9 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 22,10 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 22,11 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 22,12 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 22,13 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 22,14 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 25,2 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 25,3 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 25,4 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 25,5 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 25,6 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 26,7 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 26,8 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 26,9 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 26,10 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 26,11 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 26,12 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 26,13 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 26,14 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 28,2 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 28,3 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 28,4 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 28,5 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 28,6 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 29,7 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 29,8 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 29,9 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 29,10 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 29,11 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 29,12 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 29,13 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 29,14 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 31,2 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 31,3 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 31,4 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 31,5 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 31,6 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 32,7 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 32,8 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 32,9 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 32,10 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 32,11 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 32,12 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 32,13 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 33,14 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 33,2 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 34,3 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 34,4 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 34,5 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 34,6 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 35,7 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 35,8 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 35,9 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 35,10 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 35,11 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 36,12 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 36,13 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 36,14 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 36,2 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 36,3 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 37,4 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 37,5 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 37,6 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 38,7 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 38,8 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 38,9 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 38,10 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 39,11 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 39,12 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 39,13 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 40,14 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 39,2 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 39,3 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 40,4 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 40,5 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 40,6 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 41,7 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 41,8 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 41,9 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 42,10 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 42,11 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 42,12 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 43,13 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 43,14 2x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+[written]
+ tracked
+  2 8..30
+  3 8..30
+  4 7..37
+  5 7..43
+  6 7..44
+  7 6..44
+  8 6..44
+  9 6..45
+ 10 5..45
+ 11 5..46
+ 12 5..46
+ 13 4..46
+ 14 4..47
+ 15 4..47
+ 16 3..47
+ 17 3..48
+[painted]
+ tracked
+  2 8..30
+  3 8..30
+  4 7..37
+  5 7..43
+  6 7..44
+  7 6..44
+  8 6..44
+  9 6..45
+ 10 5..45
+ 11 5..46
+ 12 5..46
+ 13 4..46
+ 14 4..47
+ 15 4..47
+ 16 3..47
+ 17 3..48

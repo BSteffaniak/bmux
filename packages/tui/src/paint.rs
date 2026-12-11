@@ -1659,6 +1659,7 @@ fn translate_and_clip(origin_x: i32, origin_y: i64, area: LocalRect, clip: Rect)
 }
 
 mod replay;
+mod resample;
 mod retained;
 
 #[cfg(test)]

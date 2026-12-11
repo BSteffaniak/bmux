@@ -1,0 +1,455 @@
+//! The cell resampler: pictures drawn through any projection, and the mapping that routes
+//! pointer input back into them.
+//!
+//! [`crate::paint::PaintCx::draw_picture_resampled`] (and
+//! [`crate::paint::PaintCx::draw_picture_projected`], with the default [`ResampleOptions`]) draws a
+//! [`Picture`] through a [`Projection`] of any class. An integer translation takes the exact replay
+//! path of [`crate::paint::PaintCx::draw_picture`], unchanged. Every other projection resamples
+//! the picture's cells onto the terminal grid:
+//!
+//! - **Sampling.** Each terminal cell inside the projected bounds and the clip is mapped back to the
+//!   picture through the inverse projection at its centre ([`PictureMapping::sample`]); the cell it
+//!   lands in is the cell it shows. Cells landing outside the picture, behind a projective
+//!   horizon, or on cells the picture never wrote (transparent) are left alone.
+//! - **Magnification** (a terminal cell covers at most one picture cell in each axis on an
+//!   axis-aligned grid, or at most one cell of area under rotation, skew or perspective). Text is
+//!   drawn once per source glyph, in the terminal cell whose sample lies closest to the glyph's
+//!   anchor (the centre of its first column; ties go to the upper-left cell); the other cells it
+//!   covers show its background. So text keeps reading normally at scale 1 under any sub-cell
+//!   offset, spaced out at 2x, and is never repeated. A wide glyph is drawn only where the next
+//!   terminal cell samples the same glyph, so it is never split; otherwise its cell shows its
+//!   background. Box drawing on an axis-aligned grid is redrawn from the arms that cross each
+//!   terminal cell's edges (`┌` at 2x is `┌─` over `│ `); on other grids its strokes are sampled
+//!   into Braille dots. Block elements are sampled on an 8x8 grid per terminal cell and redrawn
+//!   with the closest block glyph; Braille patterns are sampled dot by dot; shades repeat.
+//! - **Minification** (a terminal cell covers more than one picture cell). Each terminal cell
+//!   summarizes the picture cells under it from a grid of samples (one or two per dot of the
+//!   chosen glyph set): its background is the dominant (or, with [`ColorSummary::Average`], the
+//!   averaged) background, its foreground the dominant foreground of the inked samples, and its
+//!   glyph is chosen by [`GlyphSummary`]: the most common inked glyph, a density shade, or
+//!   sub-cell structure (Braille, quadrant, sextant or half-block dots set where the picture has
+//!   ink). Summaries never carry links or modifiers.
+//! - **Coverage.** Opaque picture cells replace the frame's; cells the picture drew over are drawn
+//!   over (their style a patch, as painted); restyled cells restyle the frame's; blended cells are
+//!   drawn as the picture's scratch frame blended them (over blank), not blended again. A summary
+//!   takes the most common coverage of its samples, skipping the cell when most are transparent.
+//!
+//! Everything is deterministic: the same picture, projection, clip and options give the same
+//! cells, bit for bit, on every system (IEEE basic operations and fused multiply-adds only, fixed
+//! scan orders, ties broken by position).
+//!
+//! # Metadata through a projection
+//!
+//! The terminal cells a picture region maps to are the cells whose samples land in it, the cells
+//! that show it. Every channel uses that one sampling, so painting and interaction agree:
+//!
+//! | Channel | Through a resampled projection |
+//! | --- | --- |
+//! | Hits and focus geometry | one region per row run (vertically equal runs merged) of the cells sampling the region, with the region's id and properties, in the picture's order; a region no cell samples (minified away) keeps the one cell its centre projects to, so it stays reachable. [`crate::hit::Hit::local`] is relative to the run: forward events with [`PictureMapping::forward_mouse`] instead. |
+//! | Focus scope | the picture's scope is selected after its hits (which keep their own scopes), so later hits and earlier selection scopes see it as painted |
+//! | Semantics | the bounding rectangle of the cells sampling the region (conservative under rotation) |
+//! | Selection scopes | the bounding rectangles of the cells sampling their area and initiation area |
+//! | Selection fragments and text runs | runs become fragments; on an axis-aligned grid each fragment covers exactly the cells sampling it, and a fragment no cell samples is dropped (as a partly clipped fragment is); under rotation, skew or perspective fragments are dropped, the scope stays, and pointer input reaches local cells through the mapping |
+//! | Cursor | the cell showing the cursor's cell, or the cell its centre projects to |
+//! | Occlusions | earlier metadata loses the cells sampling the occluded area |
+//! | Images | not resampled: a cell presenter cannot scale images (presenters that can draw pictures natively arrive with F7); the cells the picture painted under them are drawn, and image declarations are kept |
+//! | Links | registered again; a magnified cell keeps its link, summaries have none |
+//! | Damage | the bounding rectangle of each damaged area's projection (a superset) |
+//! | Metadata availability | the bounding rectangle of the cells sampling the area |
+//! | Scroll hints and moves | dropped: they describe whole-cell motion, which a resampled picture does not have; its written cells are reported |
+//! | Written spans | reported by the writes, as for any paint |
+//!
+//! [`PictureMapping`] is the inverse-mapping API: the same sampling as the paint, for applications
+//! and the plane to forward pointer events into a picture's local coordinates.
+
+pub(crate) mod glyphs;
+
+pub(crate) use glyphs::{
+    Class, DENSITY, Family, best_block_glyph, classify, compose_box, dot_bit, dot_glyph, dots,
+};
+
+use crate::event::MouseEvent;
+use crate::geometry::{Point, Rect, Size};
+use crate::hit::HitRegion;
+use crate::picture::{Picture, PictureError, PictureRecording, ReplayPath};
+use crate::projection::{Projection, ProjectionClass};
+
+/// How a resampled picture summarizes the cells a terminal cell covers when it is minified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum GlyphSummary {
+    /// [`Self::Representative`] while a terminal cell covers at most two picture cells on an
+    /// axis-aligned grid (mild zoom out, still legible), Braille [`Self::Subcell`] structure
+    /// otherwise.
+    #[default]
+    Auto,
+    /// The most common inked glyph under the cell (narrow glyphs only; earlier samples win ties).
+    Representative,
+    /// A shade (`░▒▓█`) for the fraction of samples with ink.
+    Density,
+    /// Sub-cell dots set where the picture has ink.
+    Subcell(SubcellGlyphs),
+}
+
+/// The dot glyphs a [`GlyphSummary::Subcell`] summary draws with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SubcellGlyphs {
+    /// 2x4 Braille patterns.
+    #[default]
+    Braille,
+    /// 2x2 quadrant blocks.
+    Quadrant,
+    /// 2x3 sextants (Symbols for Legacy Computing; not every font has them).
+    Sextant,
+    /// 1x2 half blocks.
+    HalfBlock,
+}
+
+/// How a minified cell's colours are chosen from its samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ColorSummary {
+    /// The most common colour (earlier samples win ties).
+    #[default]
+    Dominant,
+    /// The mean of 24-bit colours when every sample has one, the dominant colour otherwise.
+    Average,
+}
+
+/// How [`crate::paint::PaintCx::draw_picture_resampled`] redraws cells that do not map one to one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ResampleOptions {
+    /// The glyph of a minified cell.
+    pub glyphs: GlyphSummary,
+    /// The colours of a minified cell.
+    pub colors: ColorSummary,
+}
+
+impl ResampleOptions {
+    /// [`GlyphSummary::Auto`] glyphs and [`ColorSummary::Dominant`] colours.
+    pub const DEFAULT: Self = Self {
+        glyphs: GlyphSummary::Auto,
+        colors: ColorSummary::Dominant,
+    };
+
+    /// The defaults.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self::DEFAULT
+    }
+
+    /// Summarize minified glyphs with `glyphs`.
+    #[must_use]
+    pub const fn glyphs(mut self, glyphs: GlyphSummary) -> Self {
+        self.glyphs = glyphs;
+        self
+    }
+
+    /// Summarize minified colours with `colors`.
+    #[must_use]
+    pub const fn colors(mut self, colors: ColorSummary) -> Self {
+        self.colors = colors;
+        self
+    }
+}
+
+/// Where a picture drawn through a projection landed, and how terminal cells map back into it.
+///
+/// [`crate::paint::PaintCx::draw_picture_resampled`] returns the mapping it painted with, and
+/// [`crate::paint::PaintCx::picture_mapping`] computes the same mapping without painting (for an
+/// event handler that recomputes the layout it painted). The paint samples exactly what
+/// [`Self::sample`] returns, so a pointer event resolved through the mapping reaches the picture
+/// cell drawn under it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PictureMapping {
+    projection: Projection,
+    origin: [i64; 2],
+    visible: Rect,
+    bounds: Rect,
+}
+
+impl PictureMapping {
+    /// The mapping of a picture with `bounds` drawn through `projection` from a context whose local
+    /// origin is the terminal cell `origin`, clipped to `clip` (terminal).
+    pub(crate) fn new(bounds: Rect, projection: Projection, origin: [i64; 2], clip: Rect) -> Self {
+        let visible = if bounds.is_empty() {
+            Rect::new(clip.x, clip.y, 0, 0)
+        } else {
+            projected_cells(&projection, bounds, origin).map_or(clip, |cells| {
+                clip_cells(cells, clip).unwrap_or_else(|| Rect::new(clip.x, clip.y, 0, 0))
+            })
+        };
+        Self {
+            projection,
+            origin,
+            visible,
+            bounds,
+        }
+    }
+
+    /// The projection from the picture's local coordinates to the drawing context's.
+    #[must_use]
+    pub const fn projection(&self) -> &Projection {
+        &self.projection
+    }
+
+    /// The terminal cell the drawing context's local origin is at.
+    #[must_use]
+    pub const fn origin(&self) -> [i64; 2] {
+        self.origin
+    }
+
+    /// The terminal cells the picture may cover: its projected bounds inside the clip. Nothing
+    /// outside them is drawn or reachable.
+    #[must_use]
+    pub const fn visible(&self) -> Rect {
+        self.visible
+    }
+
+    /// The picture's local bounds.
+    #[must_use]
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
+    /// The local point (fractional) the terminal point `terminal` maps back to, or `None` behind a
+    /// projective horizon. Not limited to the visible cells or the picture's bounds.
+    #[must_use]
+    pub fn local_point(&self, terminal: [f64; 2]) -> Option<[f64; 2]> {
+        #[allow(clippy::cast_precision_loss)] // Terminal coordinates are far inside 2^52.
+        let origin = [self.origin[0] as f64, self.origin[1] as f64];
+        self.projection
+            .unproject([terminal[0] - origin[0], terminal[1] - origin[1]])
+    }
+
+    /// The local point the centre of terminal cell `(x, y)` samples, whether or not it is visible.
+    #[must_use]
+    pub fn sample(&self, x: i64, y: i64) -> Option<[f64; 2]> {
+        #[allow(clippy::cast_precision_loss)] // Terminal coordinates are far inside 2^52.
+        let point = [x as f64 + 0.5, y as f64 + 0.5];
+        self.local_point(point)
+    }
+
+    /// The local cell terminal cell `terminal` shows: the cell its centre samples, when it is
+    /// visible and inside the picture's bounds. The cell of a wide glyph's continuation is
+    /// returned as itself.
+    #[must_use]
+    pub fn to_local(&self, terminal: Point) -> Option<Point> {
+        if !self.visible.contains(terminal) {
+            return None;
+        }
+        let sample = self.sample(i64::from(terminal.x), i64::from(terminal.y))?;
+        self.local_cell(sample)
+    }
+
+    /// The local cell holding the local point `point`, inside the picture's bounds.
+    pub(crate) fn local_cell(&self, point: [f64; 2]) -> Option<Point> {
+        let x = floor(point[0])?;
+        let y = floor(point[1])?;
+        let cell = Point::new(u16::try_from(x).ok()?, u16::try_from(y).ok()?);
+        self.bounds.contains(cell).then_some(cell)
+    }
+
+    /// The terminal cell showing local cell `local`: among the cells sampling it, the one whose
+    /// sample lies closest to the cell's centre (ties to the upper left), when it is visible.
+    /// `None` when no cell samples it there (minified away, clipped, or behind a horizon).
+    /// `to_local(to_terminal(cell)) == Some(cell)` whenever it is `Some`.
+    #[must_use]
+    pub fn to_terminal(&self, local: Point) -> Option<Point> {
+        if !self.bounds.contains(local) {
+            return None;
+        }
+        let (x, y) = self.anchor_cell([i64::from(local.x), i64::from(local.y)], 1)?;
+        let point = Point::new(u16::try_from(x).ok()?, u16::try_from(y).ok()?);
+        self.visible.contains(point).then_some(point)
+    }
+
+    /// The terminal cell the centre of local cell `local` projects into, when it is visible:
+    /// where a minified cell appears. Unlike [`Self::to_terminal`], it need not show that cell.
+    #[must_use]
+    pub fn project_cell(&self, local: Point) -> Option<Point> {
+        let centre = [f64::from(local.x) + 0.5, f64::from(local.y) + 0.5];
+        let point = self.terminal_cell(centre)?;
+        self.visible.contains(point).then_some(point)
+    }
+
+    /// The terminal cells (`[left, top, right, bottom)`, unclipped) covering the projection of
+    /// the local rectangle `area`, or `None` when a corner is behind a projective horizon.
+    pub(crate) fn projected_cells(&self, area: Rect) -> Option<[i64; 4]> {
+        projected_cells(&self.projection, area, self.origin)
+    }
+
+    /// The terminal cell containing the projection of the local point `point`.
+    pub(crate) fn terminal_cell(&self, point: [f64; 2]) -> Option<Point> {
+        let [x, y] = self.projection.project(point)?;
+        #[allow(clippy::cast_precision_loss)] // Terminal coordinates are far inside 2^52.
+        let (x, y) = (
+            floor(x + self.origin[0] as f64)?,
+            floor(y + self.origin[1] as f64)?,
+        );
+        Some(Point::new(u16::try_from(x).ok()?, u16::try_from(y).ok()?))
+    }
+
+    /// The terminal cell that draws the glyph of `width` columns whose first column is local cell
+    /// `leader`: among the nine cells around the projection of the first column's centre, the one
+    /// whose sample lands in the glyph closest to that centre (ties to the upper left). `None`
+    /// when none of them samples it.
+    pub(crate) fn anchor_cell(&self, leader: [i64; 2], width: u8) -> Option<(i64, i64)> {
+        #[allow(clippy::cast_precision_loss)] // Cell coordinates are far inside 2^52.
+        let anchor = [leader[0] as f64 + 0.5, leader[1] as f64 + 0.5];
+        let [px, py] = self.projection.project(anchor)?;
+        #[allow(clippy::cast_precision_loss)] // Terminal coordinates are far inside 2^52.
+        let (cx, cy) = (
+            floor(px + self.origin[0] as f64)?,
+            floor(py + self.origin[1] as f64)?,
+        );
+        let mut best: Option<((i64, i64), f64)> = None;
+        for y in cy - 1..=cy + 1 {
+            for x in cx - 1..=cx + 1 {
+                let Some(sample) = self.sample(x, y) else {
+                    continue;
+                };
+                let (Some(sx), Some(sy)) = (floor(sample[0]), floor(sample[1])) else {
+                    continue;
+                };
+                if sy != leader[1] || sx < leader[0] || sx >= leader[0] + i64::from(width) {
+                    continue;
+                }
+                let (dx, dy) = (sample[0] - anchor[0], sample[1] - anchor[1]);
+                let distance = dx.mul_add(dx, dy * dy);
+                if best.is_none_or(|(_, closest)| distance < closest) {
+                    best = Some(((x, y), distance));
+                }
+            }
+        }
+        best.map(|(cell, _)| cell)
+    }
+
+    /// The topmost of `picture`'s hit regions under terminal cell `terminal` (as
+    /// [`crate::hit::HitMap::hit_test`] finds it in the picture), with the local cell it was hit
+    /// at. `picture` is the picture this mapping drew.
+    #[must_use]
+    pub fn hit_test<'picture>(
+        &self,
+        picture: &'picture Picture,
+        terminal: Point,
+    ) -> Option<(Point, &'picture HitRegion)> {
+        let local = self.to_local(terminal)?;
+        picture
+            .hits()
+            .hit_test(local)
+            .map(|hit| (local, hit.region))
+    }
+
+    /// `event` with its position moved into the picture's local coordinates, or `None` when it is
+    /// not over a cell of the picture.
+    #[must_use]
+    pub fn forward_mouse(&self, mut event: MouseEvent) -> Option<MouseEvent> {
+        event.position = self.to_local(event.position)?;
+        Some(event)
+    }
+}
+
+/// The result of drawing a picture through a projection.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProjectedDraw {
+    /// How it was drawn: [`ReplayPath::Cells`] or [`ReplayPath::Operations`] for an integer
+    /// translation, [`ReplayPath::Resampled`] otherwise, [`ReplayPath::Clipped`] when nothing was
+    /// visible.
+    pub path: ReplayPath,
+    /// The mapping it was drawn with.
+    pub mapping: PictureMapping,
+}
+
+impl Picture {
+    /// A thumbnail of the picture at exactly `size` cells: the picture drawn through the scale that
+    /// fits its bounds onto `size` (each axis on its own) with `options`, recorded as a new picture
+    /// with bounds at the origin. This is the plane's generic `thumbnail` detail level; it keeps
+    /// every channel the resampler carries (hits, semantics, selection scopes, links where cells
+    /// are magnified). A thumbnail the size of the picture is the picture replayed exactly.
+    ///
+    /// # Errors
+    /// Returns a [`PictureError`] when the thumbnail does not fit the default recording budget.
+    pub fn thumbnail(&self, size: Size, options: ResampleOptions) -> Result<Self, PictureError> {
+        let recording = PictureRecording::new(Rect::new(0, 0, size.width, size.height));
+        let bounds = self.bounds();
+        if bounds.is_empty() || size.is_empty() {
+            return recording.record(|_| {});
+        }
+        let sx = f64::from(size.width) / f64::from(bounds.width);
+        let sy = f64::from(size.height) / f64::from(bounds.height);
+        let projection = Projection::from_affine([
+            sx,
+            0.0,
+            -sx * f64::from(bounds.x),
+            0.0,
+            sy,
+            -sy * f64::from(bounds.y),
+        ]);
+        recording.record(|cx| {
+            if let Ok(projection) = projection {
+                // A translation that does not fit is impossible here: bounds and size are cells.
+                let _ = cx.draw_picture_resampled(self, &projection, options);
+            }
+        })
+    }
+}
+
+/// Whether `projection` keeps rows as rows and columns as columns (no rotation, skew or
+/// perspective; flips allowed).
+// Exact comparisons: only exact zeros keep the axes.
+#[allow(clippy::float_cmp)]
+pub(crate) fn axis_aligned(projection: &Projection) -> bool {
+    let m = projection.matrix();
+    projection.class() != ProjectionClass::Projective && m[1] == 0.0 && m[3] == 0.0
+}
+
+/// The floor of `value` as a whole number, when it is finite and far inside `i64`.
+pub(crate) fn floor(value: f64) -> Option<i64> {
+    let value = value.floor();
+    // Range-checked first: the cast is exact for whole numbers inside it.
+    #[allow(clippy::cast_possible_truncation)]
+    (value.is_finite() && value.abs() < 1.0e15).then_some(value as i64)
+}
+
+/// The terminal cells (as `[left, top, right, bottom)`) covering the projection of `bounds`
+/// drawn from local origin `origin`, or `None` when a corner is behind a projective horizon.
+fn projected_cells(projection: &Projection, bounds: Rect, origin: [i64; 2]) -> Option<[i64; 4]> {
+    let quad = projection.project_cell_rect(bounds)?;
+    let extent = quad.bounds();
+    #[allow(clippy::cast_precision_loss)] // Terminal coordinates are far inside 2^52.
+    let (ox, oy) = (origin[0] as f64, origin[1] as f64);
+    Some([
+        floor(extent.min[0] + ox)?,
+        floor(extent.min[1] + oy)?,
+        floor((extent.max[0] + ox).ceil())?,
+        floor((extent.max[1] + oy).ceil())?,
+    ])
+}
+
+/// `cells` (`[left, top, right, bottom)`) inside `clip`, or `None` when they miss it.
+pub(crate) fn clip_cells(cells: [i64; 4], clip: Rect) -> Option<Rect> {
+    let left = cells[0].max(i64::from(clip.x));
+    let top = cells[1].max(i64::from(clip.y));
+    let right = cells[2].min(i64::from(clip.right()));
+    let bottom = cells[3].min(i64::from(clip.bottom()));
+    if left >= right || top >= bottom {
+        return None;
+    }
+    Some(Rect::new(
+        u16::try_from(left).ok()?,
+        u16::try_from(top).ok()?,
+        u16::try_from(right - left).ok()?,
+        u16::try_from(bottom - top).ok()?,
+    ))
+}
+
+/// The terminal cells covering the projection of the local rectangle `area`, inside `clip`; all
+/// of `clip` when a corner is behind a projective horizon.
+pub(crate) fn projected_area(mapping: &PictureMapping, area: Rect, clip: Rect) -> Option<Rect> {
+    projected_cells(&mapping.projection, area, mapping.origin).map_or_else(
+        || (!clip.is_empty()).then_some(clip),
+        |cells| clip_cells(cells, clip),
+    )
+}
+
+#[cfg(test)]
+mod tests;

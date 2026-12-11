@@ -1,0 +1,1047 @@
+//! Drawing pictures through projections other than integer translations: the cell resampler.
+//! See [`crate::resample`] for the model.
+
+use std::collections::BTreeMap;
+use std::mem::discriminant;
+
+use super::{LocalRect, PaintCx, SizedCell};
+use crate::buffer::CellRef;
+use crate::geometry::{Point, Rect};
+use crate::link::LinkKey;
+use crate::picture::{Coverage, Picture, PictureReplayError, ReplayPath};
+use crate::projection::{Projection, ProjectionClass};
+use crate::resample::{
+    Class, ColorSummary, DENSITY, Family, GlyphSummary, PictureMapping, ProjectedDraw,
+    ResampleOptions, SubcellGlyphs, axis_aligned, best_block_glyph, compose_box, dot_bit,
+    dot_glyph, dots, floor, projected_area,
+};
+use crate::style::{Color, Style};
+use crate::subcell::braille_glyph;
+
+/// Slack for comparisons of footprint sizes, so exact scales are not misread by rounding.
+const EPSILON: f64 = 1.0e-9;
+
+impl PaintCx<'_, '_> {
+    /// The mapping [`Self::draw_picture_resampled`] would draw `picture` through `projection`
+    /// with, here: the same visible cells and the same sampling, for routing pointer input into
+    /// the picture without painting it.
+    #[must_use]
+    pub fn picture_mapping(&self, picture: &Picture, projection: &Projection) -> PictureMapping {
+        PictureMapping::new(
+            picture.bounds(),
+            *projection,
+            [i64::from(self.origin_x), self.origin_y],
+            self.clip,
+        )
+    }
+
+    /// Draw `picture` through `projection` (from its local coordinates to this context's),
+    /// clipped by this context's clip, resampling its cells as [`crate::resample`] describes, and
+    /// return the mapping it was drawn with. An integer translation draws exactly as
+    /// [`Self::draw_picture`].
+    ///
+    /// # Errors
+    /// [`PictureReplayError::OutOfRange`] for an integer translation outside this context's
+    /// coordinates.
+    pub fn draw_picture_resampled(
+        &mut self,
+        picture: &Picture,
+        projection: &Projection,
+        options: ResampleOptions,
+    ) -> Result<ProjectedDraw, PictureReplayError> {
+        let mapping = self.picture_mapping(picture, projection);
+        if projection.class() == ProjectionClass::IntegerTranslate {
+            let [dx, dy] = projection.apply([0.0, 0.0]);
+            let (Some(x), Some(y)) = (super::replay::whole(dx), super::replay::whole(dy)) else {
+                return Err(PictureReplayError::OutOfRange);
+            };
+            let x = i32::try_from(x).map_err(|_| PictureReplayError::OutOfRange)?;
+            let path = self.draw_picture(picture, x, y);
+            return Ok(ProjectedDraw { path, mapping });
+        }
+        if mapping.visible().is_empty() {
+            return Ok(ProjectedDraw {
+                path: ReplayPath::Clipped,
+                mapping,
+            });
+        }
+        let mut cx = PaintCx {
+            frame: &mut *self.frame,
+            origin_x: 0,
+            origin_y: 0,
+            clip: mapping.visible(),
+            inherited_style: Style::new(),
+        };
+        Resampler::new(picture, &mapping, options).draw(&mut cx);
+        Ok(ProjectedDraw {
+            path: ReplayPath::Resampled,
+            mapping,
+        })
+    }
+}
+
+/// A source cell under a sample: its first column, what it draws and how it covers the frame.
+#[derive(Clone, Copy)]
+struct Source<'picture> {
+    x: u16,
+    y: u16,
+    width: u8,
+    cell: CellRef<'picture>,
+    coverage: Coverage,
+    class: Class,
+    /// The sample's position inside the glyph (`0..1` across all its columns).
+    fx: f64,
+    fy: f64,
+}
+
+/// What a terminal cell gets.
+#[derive(Clone, Copy)]
+enum Out<'picture> {
+    /// Left as it is.
+    Skip,
+    /// The continuation of the wide glyph to its left.
+    Continuation,
+    /// Written with `coverage` (opaque, drawn over or restyled).
+    Cell {
+        glyph: Glyph<'picture>,
+        width: u8,
+        style: Style,
+        coverage: Coverage,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum Glyph<'picture> {
+    Source(&'picture str),
+    Char(char),
+}
+
+/// One terminal cell's corners mapped back to the picture: top left, top right, bottom left,
+/// bottom right.
+type Corners = [[f64; 2]; 4];
+
+struct Resampler<'picture, 'mapping> {
+    picture: &'picture Picture,
+    mapping: &'mapping PictureMapping,
+    options: ResampleOptions,
+    axis_aligned: bool,
+    visible: Rect,
+    /// The centre samples of the visible cells, row by row.
+    samples: Vec<Option<[f64; 2]>>,
+    /// The picture's link keys, mapped to the keys this frame gave them.
+    links: BTreeMap<LinkKey, Option<LinkKey>>,
+}
+
+impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
+    fn new(
+        picture: &'picture Picture,
+        mapping: &'mapping PictureMapping,
+        options: ResampleOptions,
+    ) -> Self {
+        let visible = mapping.visible();
+        let mut samples =
+            Vec::with_capacity(usize::from(visible.width) * usize::from(visible.height));
+        for y in visible.y..visible.bottom() {
+            for x in visible.x..visible.right() {
+                samples.push(mapping.sample(i64::from(x), i64::from(y)));
+            }
+        }
+        Self {
+            picture,
+            mapping,
+            options,
+            axis_aligned: axis_aligned(mapping.projection()),
+            visible,
+            samples,
+            links: BTreeMap::new(),
+        }
+    }
+
+    /// The centre sample of visible cell `(x, y)`.
+    fn sample(&self, x: u16, y: u16) -> Option<[f64; 2]> {
+        if !self.visible.contains(Point::new(x, y)) {
+            return None;
+        }
+        let row = usize::from(y - self.visible.y);
+        let column = usize::from(x - self.visible.x);
+        self.samples[row * usize::from(self.visible.width) + column]
+    }
+
+    /// Paint into `cx`, a context whose local coordinates are terminal coordinates, clipped to the
+    /// visible cells (the projected bounds inside the drawing context's clip, as a child's clip is
+    /// its rectangle inside its parent's), with no inherited style (the picture's cells carry
+    /// theirs).
+    fn draw(mut self, cx: &mut PaintCx<'_, '_>) {
+        let picture = self.picture;
+        for (key, link) in picture.links().iter() {
+            let given = cx.link(&link.uri, link.id.as_deref());
+            self.links.insert(key, given);
+        }
+        // Occlusions hide the frame's earlier metadata; the picture's own is already culled.
+        for (_, area) in picture.occlusions() {
+            let rects = if self.axis_aligned {
+                self.clipped(self.axis_cells(*area), self.visible)
+                    .into_iter()
+                    .collect()
+            } else {
+                self.sampled_runs(*area)
+            };
+            for rect in rects {
+                cx.occlude(LocalRect::terminal(rect));
+            }
+        }
+        self.paint_cells(cx);
+        self.metadata(cx);
+    }
+
+    /// Every channel but cells, in the order a paint would leave them.
+    ///
+    /// Geometry is computed without the clip and clipped only as it is registered (as any paint's
+    /// is), so drawing through a clip registers exactly what a recording of the unclipped draw
+    /// replays through it.
+    fn metadata(&self, cx: &mut PaintCx<'_, '_>) {
+        let picture = self.picture;
+        for region in picture.hits().regions() {
+            for rect in self.hit_rects(region.area) {
+                let mut region = region.clone();
+                region.area = rect;
+                cx.push_hit(region);
+            }
+        }
+        if let Some(scope) = picture.focus_scope() {
+            cx.set_focus_scope(Some(scope.clone()));
+        }
+        for region in picture.semantics().regions() {
+            if let Some(area) = self.clipped(self.bounds_of(region.area), cx.clip) {
+                let mut region = region.clone();
+                region.area = area;
+                cx.push_semantic(region);
+            }
+        }
+        let selection = picture.selection();
+        for scope in selection.scopes() {
+            if let Some(area) = self.clipped(self.bounds_of(scope.area), cx.clip) {
+                let mut scope = scope.clone();
+                scope.initiation_area = self
+                    .clipped(self.bounds_of(scope.initiation_area), cx.clip)
+                    .unwrap_or_else(|| Rect::new(area.x, area.y, 0, 0));
+                scope.area = area;
+                cx.push_selection_scope(scope);
+            }
+        }
+        if self.axis_aligned {
+            for fragment in selection.fragments() {
+                // A fragment registers only whole, as a paint registers it.
+                let Some(cells) = self.axis_cells(fragment.area) else {
+                    continue;
+                };
+                let Some(area) = self.clipped(Some(cells), cx.clip) else {
+                    continue;
+                };
+                if [
+                    i64::from(area.x),
+                    i64::from(area.y),
+                    i64::from(area.right()),
+                    i64::from(area.bottom()),
+                ] == cells
+                {
+                    let mut fragment = fragment.clone();
+                    fragment.area = area;
+                    cx.push_selection_fragment(fragment);
+                }
+            }
+        }
+        if let Some(cursor) = picture.cursor() {
+            let local = [i64::from(cursor.position.x), i64::from(cursor.position.y)];
+            let shown = self.mapping.anchor_cell(local, 1).or_else(|| {
+                let centre = [
+                    f64::from(cursor.position.x) + 0.5,
+                    f64::from(cursor.position.y) + 0.5,
+                ];
+                self.mapping
+                    .terminal_cell(centre)
+                    .map(|cell| (i64::from(cell.x), i64::from(cell.y)))
+            });
+            if let Some((x, y)) = shown
+                && let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y))
+            {
+                cx.set_cursor(Point::new(x, y), cursor.visible);
+            }
+        }
+        if picture.images_declared() {
+            cx.declare_images();
+        }
+        for area in picture.damage() {
+            if let Some(area) = projected_area(self.mapping, *area, cx.clip) {
+                cx.push_damage(LocalRect::terminal(area));
+            }
+        }
+        for availability in picture.metadata_availability() {
+            if let Some(area) = self.clipped(self.bounds_of(availability.area), cx.clip) {
+                cx.declare_metadata_availability(
+                    LocalRect::terminal(area),
+                    availability.selection,
+                    availability.semantics,
+                );
+            }
+        }
+    }
+
+    /// The terminal cells whose samples land in the local rectangle `area`, unclipped, as
+    /// `[left, top, right, bottom)`, on an axis-aligned grid (where they form one rectangle).
+    /// `None` when no cell samples it.
+    fn axis_cells(&self, area: Rect) -> Option<[i64; 4]> {
+        if area.is_empty() {
+            return None;
+        }
+        let estimate = self.mapping.projected_cells(area)?;
+        let columns = axis_span(
+            |x| self.mapping.sample(x, 0).map(|sample| sample[0]),
+            (area.x, area.right()),
+            (estimate[0], estimate[2]),
+        )?;
+        let rows = axis_span(
+            |y| self.mapping.sample(0, y).map(|sample| sample[1]),
+            (area.y, area.bottom()),
+            (estimate[1], estimate[3]),
+        )?;
+        Some([columns.0, rows.0, columns.1, rows.1])
+    }
+
+    /// The rectangles a hit region over the local rectangle `area` registers, in terminal cells
+    /// inside the visible ones: on an axis-aligned grid the one rectangle of cells sampling it,
+    /// otherwise a run per row. A region no cell samples anywhere keeps the cell its centre
+    /// projects into, so it stays reachable.
+    fn hit_rects(&self, area: Rect) -> Vec<Rect> {
+        if area.is_empty() {
+            return Vec::new();
+        }
+        if self.axis_aligned {
+            if let Some(cells) = self.axis_cells(area) {
+                return self
+                    .clipped(Some(cells), self.visible)
+                    .into_iter()
+                    .collect();
+            }
+        } else {
+            let runs = self.sampled_runs(area);
+            if !runs.is_empty() || self.sampled_anywhere(area) {
+                return runs;
+            }
+        }
+        let centre = [
+            f64::from(area.x) + f64::from(area.width) / 2.0,
+            f64::from(area.y) + f64::from(area.height) / 2.0,
+        ];
+        self.mapping
+            .terminal_cell(centre)
+            .filter(|cell| self.visible.contains(*cell))
+            .map(|cell| Rect::new(cell.x, cell.y, 1, 1))
+            .into_iter()
+            .collect()
+    }
+
+    /// The visible cells sampling the local rectangle `area`, a run per row.
+    fn sampled_runs(&self, area: Rect) -> Vec<Rect> {
+        let mut runs = Vec::new();
+        let Some(search) = projected_area(self.mapping, area, self.visible) else {
+            return runs;
+        };
+        for y in search.y..search.bottom() {
+            let mut x = search.x;
+            while x < search.right() {
+                if !self.samples_into(x, y, area) {
+                    x += 1;
+                    continue;
+                }
+                let start = x;
+                while x < search.right() && self.samples_into(x, y, area) {
+                    x += 1;
+                }
+                runs.push(Rect::new(start, y, x - start, 1));
+            }
+        }
+        runs
+    }
+
+    /// Whether any cell, visible or not, samples the local rectangle `area`. Only small projected
+    /// areas are searched; a larger one is taken to be sampled.
+    fn sampled_anywhere(&self, area: Rect) -> bool {
+        const SEARCHED: i64 = 4096;
+        let Some([left, top, right, bottom]) = self.mapping.projected_cells(area) else {
+            return true;
+        };
+        if (right - left).saturating_mul(bottom - top) > SEARCHED {
+            return true;
+        }
+        (top..bottom).any(|y| {
+            (left..right).any(|x| {
+                self.mapping
+                    .sample(x, y)
+                    .and_then(|sample| self.mapping.local_cell(sample))
+                    .is_some_and(|cell| area.contains(cell))
+            })
+        })
+    }
+
+    /// The terminal rectangle of cells a region over the local rectangle `area` is bounded by,
+    /// unclipped: the cells sampling it on an axis-aligned grid, otherwise the cells covering its
+    /// projection (a superset of those sampling it).
+    fn bounds_of(&self, area: Rect) -> Option<[i64; 4]> {
+        if area.is_empty() {
+            return None;
+        }
+        if self.axis_aligned {
+            self.axis_cells(area)
+        } else {
+            self.mapping.projected_cells(area)
+        }
+    }
+
+    /// `cells` (`[left, top, right, bottom)`) inside `clip`.
+    #[allow(clippy::unused_self)] // A method for symmetry with the other geometry helpers.
+    fn clipped(&self, cells: Option<[i64; 4]>, clip: Rect) -> Option<Rect> {
+        crate::resample::clip_cells(cells?, clip)
+    }
+
+    /// Whether visible cell `(x, y)` samples a point of the local rectangle `area`.
+    fn samples_into(&self, x: u16, y: u16, area: Rect) -> bool {
+        self.sample(x, y)
+            .and_then(|sample| self.mapping.local_cell(sample))
+            .is_some_and(|cell| area.contains(cell))
+    }
+
+    /// The local corners of each visible cell edge on terminal row `y`: one more than the
+    /// visible width.
+    fn corner_row(&self, y: u16) -> Vec<Option<[f64; 2]>> {
+        let y = i64::from(y);
+        (i64::from(self.visible.x)..=i64::from(self.visible.right()))
+            .map(|x| {
+                #[allow(clippy::cast_precision_loss)] // Terminal coordinates are far inside 2^52.
+                let point = [x as f64, y as f64];
+                self.mapping.local_point(point)
+            })
+            .collect()
+    }
+
+    fn paint_cells(&self, cx: &mut PaintCx<'_, '_>) {
+        let width = usize::from(self.visible.width);
+        let mut top = self.corner_row(self.visible.y);
+        let mut outs = Vec::with_capacity(width);
+        for y in self.visible.y..self.visible.bottom() {
+            let bottom = self.corner_row(y + 1);
+            outs.clear();
+            let mut index = 0;
+            while index < width {
+                let x = self.visible.x + u16::try_from(index).unwrap_or(u16::MAX);
+                let corners = match (top[index], top[index + 1], bottom[index], bottom[index + 1]) {
+                    (Some(top_left), Some(top_right), Some(bottom_left), Some(bottom_right)) => {
+                        Some([top_left, top_right, bottom_left, bottom_right])
+                    }
+                    _ => None,
+                };
+                let out = corners.map_or(Out::Skip, |corners| self.cell(x, y, corners));
+                outs.push(out);
+                index += 1;
+                if matches!(out, Out::Cell { width: 2, .. }) {
+                    outs.push(Out::Continuation);
+                    index += 1;
+                }
+            }
+            self.write_row(cx, y, &outs);
+            top = bottom;
+        }
+    }
+
+    /// Write one row's cells: runs of opaque cells as one row write, the others one by one.
+    fn write_row(&self, cx: &mut PaintCx<'_, '_>, y: u16, outs: &[Out<'picture>]) {
+        let mut text = String::new();
+        let mut run: Vec<(Glyph<'picture>, u8, Style)> = Vec::new();
+        let mut run_start = 0;
+        let flush = |cx: &mut PaintCx<'_, '_>,
+                     run: &mut Vec<(Glyph<'picture>, u8, Style)>,
+                     text: &mut String,
+                     start: u16| {
+            if run.is_empty() {
+                return;
+            }
+            text.clear();
+            let mut ranges = Vec::with_capacity(run.len());
+            for (glyph, _, _) in run.iter() {
+                if let Glyph::Char(glyph) = glyph {
+                    let begin = text.len();
+                    text.push(*glyph);
+                    ranges.push(begin..text.len());
+                } else {
+                    ranges.push(0..0);
+                }
+            }
+            cx.replace_cells(
+                i32::from(start),
+                i64::from(y),
+                run.iter()
+                    .zip(&ranges)
+                    .map(|((glyph, width, style), range)| SizedCell {
+                        symbol: match glyph {
+                            Glyph::Source(symbol) => symbol,
+                            Glyph::Char(_) => &text[range.clone()],
+                        },
+                        width: *width,
+                        style: *style,
+                    }),
+            );
+            run.clear();
+        };
+        for (x, out) in (self.visible.x..).zip(outs) {
+            match *out {
+                Out::Continuation => {}
+                Out::Cell {
+                    glyph,
+                    width,
+                    style,
+                    coverage: Coverage::Opaque,
+                } => {
+                    if run.is_empty() {
+                        run_start = x;
+                    }
+                    run.push((glyph, width, style));
+                }
+                Out::Cell {
+                    glyph,
+                    style,
+                    coverage,
+                    ..
+                } => {
+                    flush(cx, &mut run, &mut text, run_start);
+                    if coverage == Coverage::Restyle {
+                        cx.restyle(LocalRect::new(i32::from(x), i64::from(y), 1, 1), style);
+                    } else {
+                        let mut buffer = [0; 4];
+                        let symbol = match glyph {
+                            Glyph::Source(symbol) => symbol,
+                            Glyph::Char(glyph) => glyph.encode_utf8(&mut buffer),
+                        };
+                        cx.set_cell(i32::from(x), i64::from(y), symbol, style);
+                    }
+                }
+                Out::Skip => flush(cx, &mut run, &mut text, run_start),
+            }
+        }
+        flush(cx, &mut run, &mut text, run_start);
+    }
+
+    /// The source cell under the local point `point`: the first column of the glyph it lands in.
+    fn source(&self, point: [f64; 2]) -> Option<Source<'picture>> {
+        let landed = self.mapping.local_cell(point)?;
+        let inner = self.picture.inner();
+        let raster = &inner.raster;
+        let mut x = landed.x;
+        let mut cell = raster.get(landed)?;
+        while cell.is_wide_continuation() {
+            if x <= inner.bounds.x || landed.x - x >= 3 {
+                return None;
+            }
+            x -= 1;
+            cell = raster.get(Point::new(x, landed.y))?;
+        }
+        let width = cell.width().max(1);
+        Some(Source {
+            x,
+            y: landed.y,
+            width,
+            cell,
+            coverage: coverage_at(self.picture, x, landed.y),
+            class: crate::resample::classify(cell.symbol.as_str()),
+            fx: (point[0] - f64::from(x)) / f64::from(width),
+            fy: point[1] - f64::from(landed.y),
+        })
+    }
+
+    /// `style` naming the links this frame gave.
+    fn relink(&self, mut style: Style) -> Style {
+        if let Some(key) = style.link {
+            style.link = self.links.get(&key).copied().flatten();
+        }
+        style
+    }
+
+    /// What visible cell `(x, y)` gets, given its corners mapped back.
+    fn cell(&self, x: u16, y: u16, corners: Corners) -> Out<'picture> {
+        let Some(sample) = self.sample(x, y) else {
+            return Out::Skip;
+        };
+        let (mut min, mut max) = (corners[0], corners[0]);
+        for corner in &corners[1..] {
+            for axis in 0..2 {
+                min[axis] = min[axis].min(corner[axis]);
+                max[axis] = max[axis].max(corner[axis]);
+            }
+        }
+        let across = max[0] - min[0];
+        let down = max[1] - min[1];
+        let area = footprint_area(&corners);
+        let magnified = if self.axis_aligned {
+            across <= 1.0 + EPSILON && down <= 1.0 + EPSILON
+        } else {
+            area <= 1.0 + EPSILON
+        };
+        if magnified {
+            self.magnify(x, y, sample, &corners)
+        } else {
+            self.minify(&corners, across, down, area)
+        }
+    }
+
+    /// A terminal cell covering at most one picture cell: show the cell it samples.
+    fn magnify(&self, x: u16, y: u16, sample: [f64; 2], corners: &Corners) -> Out<'picture> {
+        let Some(source) = self.source(sample) else {
+            return Out::Skip;
+        };
+        let coverage = match source.coverage {
+            Coverage::Transparent => return Out::Skip,
+            Coverage::Dependent => Coverage::Opaque,
+            coverage => coverage,
+        };
+        let style = self.relink(source.cell.style);
+        let cell = |glyph, width| Out::Cell {
+            glyph,
+            width,
+            style,
+            coverage,
+        };
+        if coverage == Coverage::Restyle {
+            return cell(Glyph::Char(' '), 1);
+        }
+        let glyph = match source.class {
+            Class::Blank => Glyph::Char(' '),
+            Class::Shade(_) => Glyph::Source(source.cell.symbol.as_str()),
+            Class::Text => {
+                let anchor = self
+                    .mapping
+                    .anchor_cell([i64::from(source.x), i64::from(source.y)], source.width);
+                if anchor != Some((i64::from(x), i64::from(y))) {
+                    Glyph::Char(' ')
+                } else if source.width == 1 {
+                    Glyph::Source(source.cell.symbol.as_str())
+                } else if source.width == 2
+                    && x < u16::MAX
+                    && self
+                        .mapping
+                        .sample(i64::from(x) + 1, i64::from(y))
+                        .and_then(|next| self.source(next))
+                        .is_some_and(|next| next.x == source.x && next.y == source.y)
+                {
+                    return cell(Glyph::Source(source.cell.symbol.as_str()), 2);
+                } else {
+                    Glyph::Char(' ')
+                }
+            }
+            Class::Box {
+                family, rounded, ..
+            } if self.axis_aligned => self.box_glyph(&source, corners, family, rounded),
+            Class::Box { .. } | Class::Braille(_) => {
+                let mask = self.dot_mask(corners, SubcellGlyphs::Braille, source.class);
+                if mask == 0 {
+                    Glyph::Char(' ')
+                } else {
+                    Glyph::Char(braille_glyph(mask))
+                }
+            }
+            Class::Block(_) => {
+                let mut occupancy = 0_u64;
+                for row in 0..8_u32 {
+                    for column in 0..8_u32 {
+                        let point = bilinear(
+                            corners,
+                            (f64::from(column) + 0.5) / 8.0,
+                            (f64::from(row) + 0.5) / 8.0,
+                        );
+                        if self.inked_like(point, source.class) {
+                            occupancy |= 1 << (row * 8 + column);
+                        }
+                    }
+                }
+                Glyph::Char(best_block_glyph(occupancy))
+            }
+        };
+        cell(glyph, 1)
+    }
+
+    /// Whether the local point `point` lands on ink of a cell of the same class as `class`.
+    fn inked_like(&self, point: [f64; 2], class: Class) -> bool {
+        self.source(point).is_some_and(|source| {
+            source.coverage != Coverage::Transparent
+                && discriminant(&source.class) == discriminant(&class)
+                && source.class.inked_at(source.fx, source.fy)
+        })
+    }
+
+    /// The dot mask of `glyphs` over a terminal cell, each dot set where it lands on ink of a cell
+    /// of `class`'s kind.
+    fn dot_mask(&self, corners: &Corners, glyphs: SubcellGlyphs, class: Class) -> u8 {
+        let (across, down) = dots(glyphs);
+        let mut mask = 0;
+        for row in 0..down {
+            for column in 0..across {
+                let point = bilinear(
+                    corners,
+                    (f64::from(column) + 0.5) / f64::from(across),
+                    (f64::from(row) + 0.5) / f64::from(down),
+                );
+                if self.inked_like(point, class) {
+                    mask |= dot_bit(glyphs, column, row);
+                }
+            }
+        }
+        mask
+    }
+
+    /// A box-drawing glyph redrawn on an axis-aligned grid: the arms crossing the terminal cell's
+    /// edges, and the joint when the cell holds the sampled glyph's centre lines.
+    // Exact comparisons: a joint on the cell's far edge belongs to it (the tie rule of `holds`).
+    #[allow(clippy::float_cmp)]
+    fn box_glyph(
+        &self,
+        source: &Source<'picture>,
+        corners: &Corners,
+        family: Family,
+        rounded: bool,
+    ) -> Glyph<'picture> {
+        use crate::resample::glyphs::{DOWN, LEFT, RIGHT, UP};
+        let [top_left, top_right, bottom_left, _] = *corners;
+        let centre_x = f64::from(source.x) + 0.5;
+        let centre_y = f64::from(source.y) + 0.5;
+        let Class::Box { arms: own, .. } = source.class else {
+            return Glyph::Char(' ');
+        };
+        let mut arms = 0;
+        // Horizontal stroke: through the row's centre line, when this cell's rows hold it.
+        let (y0, y1) = (top_left[1], bottom_left[1]);
+        if holds(y0, y1, centre_y) {
+            let (x0, x1) = (top_left[0], top_right[0]);
+            let (low, high) = (x0.min(x1), x0.max(x1));
+            let delta = (high - low) * 1.0e-6;
+            let low_side = self.horizontal_stroke(low + delta, source.y);
+            // A joint on the far edge leaves through it only along its own arm.
+            let high_side = if high == centre_x {
+                own & RIGHT != 0
+            } else {
+                self.horizontal_stroke(high - delta, source.y)
+            };
+            let (left, right) = if x0 <= x1 {
+                (low_side, high_side)
+            } else {
+                (high_side, low_side)
+            };
+            arms |= if left { LEFT } else { 0 } | if right { RIGHT } else { 0 };
+        }
+        let (x0, x1) = (top_left[0], top_right[0]);
+        if holds(x0, x1, centre_x) {
+            let (low, high) = (y0.min(y1), y0.max(y1));
+            let delta = (high - low) * 1.0e-6;
+            let low_side = self.vertical_stroke(low + delta, source.x);
+            let high_side = if high == centre_y {
+                own & DOWN != 0
+            } else {
+                self.vertical_stroke(high - delta, source.x)
+            };
+            let (up, down) = if y0 <= y1 {
+                (low_side, high_side)
+            } else {
+                (high_side, low_side)
+            };
+            arms |= if up { UP } else { 0 } | if down { DOWN } else { 0 };
+        }
+        compose_box(arms, family, rounded).map_or(Glyph::Char(' '), Glyph::Char)
+    }
+
+    /// Whether a horizontal box stroke covers local column position `x` on row `row`.
+    fn horizontal_stroke(&self, x: f64, row: u16) -> bool {
+        use crate::resample::glyphs::{LEFT, RIGHT};
+        self.source([x, f64::from(row) + 0.5])
+            .is_some_and(|source| match source.class {
+                Class::Box { arms, .. } if source.coverage != Coverage::Transparent => {
+                    (arms & LEFT != 0 && source.fx <= 0.5)
+                        || (arms & RIGHT != 0 && source.fx >= 0.5)
+                }
+                _ => false,
+            })
+    }
+
+    /// Whether a vertical box stroke covers local row position `y` in column `column`.
+    fn vertical_stroke(&self, y: f64, column: u16) -> bool {
+        use crate::resample::glyphs::{DOWN, UP};
+        self.source([f64::from(column) + 0.5, y])
+            .is_some_and(|source| match source.class {
+                Class::Box { arms, .. } if source.coverage != Coverage::Transparent => {
+                    (arms & UP != 0 && source.fy <= 0.5) || (arms & DOWN != 0 && source.fy >= 0.5)
+                }
+                _ => false,
+            })
+    }
+
+    /// A terminal cell covering several picture cells: summarize them.
+    fn minify(&self, corners: &Corners, across: f64, down: f64, area: f64) -> Out<'picture> {
+        let glyphs = match self.options.glyphs {
+            GlyphSummary::Auto if self.axis_aligned && area <= 2.0 + EPSILON => {
+                GlyphSummary::Representative
+            }
+            GlyphSummary::Auto => GlyphSummary::Subcell(SubcellGlyphs::Braille),
+            glyphs => glyphs,
+        };
+        let (dots_across, dots_down) = match glyphs {
+            GlyphSummary::Subcell(set) => dots(set),
+            _ => (2, 2),
+        };
+        // One sample per picture cell under each dot, up to two per dot each way.
+        let per_dot =
+            if across > f64::from(dots_across) + EPSILON || down > f64::from(dots_down) + EPSILON {
+                2
+            } else {
+                1
+            };
+        let (columns, rows) = (dots_across * per_dot, dots_down * per_dot);
+        let mut summary = Summary::default();
+        for row in 0..rows {
+            for column in 0..columns {
+                let point = bilinear(
+                    corners,
+                    (f64::from(column) + 0.5) / f64::from(columns),
+                    (f64::from(row) + 0.5) / f64::from(rows),
+                );
+                let Some(source) = self.source(point) else {
+                    summary.transparent += 1;
+                    continue;
+                };
+                let inked = source.class.summary_inked_at(source.fx, source.fy);
+                let dot = match glyphs {
+                    GlyphSummary::Subcell(set) => dot_bit(set, column / per_dot, row / per_dot),
+                    _ => 0,
+                };
+                summary.add(source, inked, dot);
+            }
+        }
+        let total = u32::from(columns) * u32::from(rows);
+        if summary.transparent * 2 > total {
+            return Out::Skip;
+        }
+        let coverage = if summary.opaque > 0 {
+            Coverage::Opaque
+        } else if summary.overlay > 0 {
+            Coverage::Overlay
+        } else {
+            Coverage::Restyle
+        };
+        let fg = if summary.inked > 0 {
+            summary.fg.pick(self.options.colors)
+        } else {
+            summary.other_fg.pick(self.options.colors)
+        };
+        let mut style = Style::new();
+        style.fg = fg;
+        style.bg = summary.bg.pick(self.options.colors);
+        let glyph = if coverage == Coverage::Restyle {
+            Glyph::Char(' ')
+        } else {
+            match glyphs {
+                GlyphSummary::Subcell(set) => Glyph::Char(dot_glyph(set, summary.mask)),
+                GlyphSummary::Density => {
+                    let shown = total - summary.transparent;
+                    let level = (summary.inked * 8 + shown) / (2 * shown.max(1));
+                    Glyph::Char(DENSITY[usize::try_from(level.min(4)).unwrap_or(4)])
+                }
+                GlyphSummary::Representative | GlyphSummary::Auto => summary
+                    .symbols
+                    .iter()
+                    .fold(None::<(&str, u32)>, |best, &(symbol, count)| match best {
+                        Some((_, most)) if most >= count => best,
+                        _ => Some((symbol, count)),
+                    })
+                    .map_or(Glyph::Char(' '), |(symbol, _)| Glyph::Source(symbol)),
+            }
+        };
+        Out::Cell {
+            glyph,
+            width: 1,
+            style,
+            coverage,
+        }
+    }
+}
+
+/// What a minified cell's samples hold.
+#[derive(Default)]
+struct Summary<'picture> {
+    transparent: u32,
+    opaque: u32,
+    overlay: u32,
+    inked: u32,
+    mask: u8,
+    bg: Tally,
+    fg: Tally,
+    other_fg: Tally,
+    symbols: Vec<(&'picture str, u32)>,
+}
+
+impl<'picture> Summary<'picture> {
+    fn add(&mut self, source: Source<'picture>, inked: bool, dot: u8) {
+        match source.coverage {
+            Coverage::Transparent => {
+                self.transparent += 1;
+                return;
+            }
+            Coverage::Opaque | Coverage::Dependent => self.opaque += 1,
+            Coverage::Overlay => self.overlay += 1,
+            Coverage::Restyle => {}
+        }
+        let style = source.cell.style;
+        self.bg.add(style.bg);
+        if inked {
+            self.inked += 1;
+            self.mask |= dot;
+            self.fg.add(style.fg);
+            if source.width == 1 && !matches!(source.class, Class::Blank) {
+                let symbol = source.cell.symbol.as_str();
+                if let Some(entry) = self.symbols.iter_mut().find(|(seen, _)| *seen == symbol) {
+                    entry.1 += 1;
+                } else {
+                    self.symbols.push((symbol, 1));
+                }
+            }
+        } else {
+            self.other_fg.add(style.fg);
+        }
+    }
+}
+
+/// Colours counted in sample order.
+#[derive(Default)]
+struct Tally(Vec<(Option<Color>, u32)>);
+
+impl Tally {
+    fn add(&mut self, color: Option<Color>) {
+        if let Some(entry) = self.0.iter_mut().find(|(seen, _)| *seen == color) {
+            entry.1 += 1;
+        } else {
+            self.0.push((color, 1));
+        }
+    }
+
+    /// The colour chosen: `None` when it is unset or nothing was counted.
+    fn pick(&self, summary: ColorSummary) -> Option<Color> {
+        if summary == ColorSummary::Average
+            && let Some(mean) = self.mean()
+        {
+            return Some(mean);
+        }
+        self.0
+            .iter()
+            .fold(
+                None::<(Option<Color>, u32)>,
+                |best, &(color, count)| match best {
+                    Some((_, most)) if most >= count => best,
+                    _ => Some((color, count)),
+                },
+            )
+            .and_then(|(color, _)| color)
+    }
+
+    /// The mean of the counted colours when every one is 24-bit.
+    fn mean(&self) -> Option<Color> {
+        let mut sums = [0_u32; 3];
+        let mut total = 0_u32;
+        for &(color, count) in &self.0 {
+            let Some(Color::Rgb(r, g, b)) = color else {
+                return None;
+            };
+            for (sum, channel) in sums.iter_mut().zip([r, g, b]) {
+                *sum += u32::from(channel) * count;
+            }
+            total += count;
+        }
+        if total == 0 {
+            return None;
+        }
+        let channel = |sum: u32| u8::try_from((sum + total / 2) / total).unwrap_or(u8::MAX);
+        Some(Color::Rgb(
+            channel(sums[0]),
+            channel(sums[1]),
+            channel(sums[2]),
+        ))
+    }
+}
+
+/// The coverage of the picture's local cell `(x, y)`.
+fn coverage_at(picture: &Picture, x: u16, y: u16) -> Coverage {
+    let inner = picture.inner();
+    let row = usize::from(y.saturating_sub(inner.bounds.y));
+    let (Some(start), Some(end)) = (inner.cover_rows.get(row), inner.cover_rows.get(row + 1))
+    else {
+        return Coverage::Transparent;
+    };
+    let runs = &inner.cover_runs[*start as usize..*end as usize];
+    let index = runs.partition_point(|run| run.end <= x);
+    runs.get(index)
+        .filter(|run| run.start <= x)
+        .map_or(Coverage::Transparent, |run| run.coverage)
+}
+
+/// The point at `(u, v)` (fractions across and down) of a terminal cell mapped back.
+fn bilinear(corners: &Corners, across: f64, down: f64) -> [f64; 2] {
+    let [top_left, top_right, bottom_left, bottom_right] = *corners;
+    let lerp = |from: f64, to: f64, t: f64| t.mul_add(to - from, from);
+    let axis = |axis: usize| {
+        lerp(
+            lerp(top_left[axis], top_right[axis], across),
+            lerp(bottom_left[axis], bottom_right[axis], across),
+            down,
+        )
+    };
+    [axis(0), axis(1)]
+}
+
+/// The area, in picture cells, of a terminal cell mapped back (the shoelace formula over its
+/// corners in order).
+fn footprint_area(corners: &Corners) -> f64 {
+    let [top_left, top_right, bottom_left, bottom_right] = *corners;
+    let ring = [top_left, top_right, bottom_right, bottom_left];
+    let mut twice = 0.0_f64;
+    for index in 0..4 {
+        let from = ring[index];
+        let to = ring[(index + 1) % 4];
+        twice = from[0].mul_add(to[1], (-to[0]).mul_add(from[1], twice));
+    }
+    twice.abs() / 2.0
+}
+
+/// Whether the interval between `a` and `b` (either order) holds `value`: above its low end and
+/// at most its high end, so a centre line on the boundary of two cells belongs to the upper or
+/// left one.
+fn holds(a: f64, b: f64, value: f64) -> bool {
+    let (low, high) = (a.min(b), a.max(b));
+    low < value && value <= high
+}
+
+/// The span `[first, last + 1)` of terminal positions whose sample (by `sample`, monotonic in
+/// the position on an axis-aligned grid) lands in local cells `range`, given an estimate of it
+/// from the projection of the range's edges (within a cell of the truth). `None` when none does.
+fn axis_span(
+    sample: impl Fn(i64) -> Option<f64>,
+    range: (u16, u16),
+    estimate: (i64, i64),
+) -> Option<(i64, i64)> {
+    let inside = |position: i64| {
+        sample(position)
+            .and_then(floor)
+            .is_some_and(|cell| cell >= i64::from(range.0) && cell < i64::from(range.1))
+    };
+    let (low, high) = (estimate.0 - 2, estimate.1 + 2);
+    if high - low <= 64 {
+        let first = (low..=high).find(|position| inside(*position))?;
+        let last = (first..=high).rev().find(|position| inside(*position))?;
+        return Some((first, last + 1));
+    }
+    let first = (low..=low + 4).find(|position| inside(*position))?;
+    let last = (high - 4..=high).rev().find(|position| inside(*position))?;
+    Some((first, last + 1))
+}

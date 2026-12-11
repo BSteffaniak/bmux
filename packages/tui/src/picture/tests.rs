@@ -591,8 +591,8 @@ fn components_record_with_their_identity_and_replay_as_painted() {
 }
 
 #[test]
-fn projections_other_than_integer_translation_wait_for_the_resampler() {
-    use crate::projection::{Projection, ProjectionClass};
+fn integer_translations_replay_exactly_and_other_projections_resample() {
+    use crate::projection::Projection;
     let picture = recorded(card, Size::new(12, 4));
     let mut buffer = Buffer::empty(Rect::new(0, 0, 20, 8));
     let mut frame = Frame::new(&mut buffer);
@@ -601,25 +601,28 @@ fn projections_other_than_integer_translation_wait_for_the_resampler() {
         cx.draw_picture_projected(&picture, &Projection::translate(3.0, 2.0).unwrap()),
         Ok(ReplayPath::Cells)
     );
-    assert_eq!(
-        cx.draw_picture_projected(&picture, &Projection::scale(2.0).unwrap()),
-        Err(super::PictureReplayError::UnsupportedProjection(
-            ProjectionClass::UniformScale
-        ))
-    );
-    assert!(matches!(
-        cx.draw_picture_projected(&picture, &Projection::translate(0.5, 0.0).unwrap()),
-        Err(super::PictureReplayError::UnsupportedProjection(_))
-    ));
-    assert!(matches!(
-        cx.draw_picture_projected(&picture, &Projection::rotate(0.3).unwrap()),
-        Err(super::PictureReplayError::UnsupportedProjection(_))
-    ));
     let replayed = frame_snapshot(&frame);
     let mut buffer = Buffer::empty(Rect::new(0, 0, 20, 8));
     let mut frame = Frame::new(&mut buffer);
     PaintCx::new(&mut frame).with_child(3, 2, LocalRect::new(0, 0, 12, 4), card);
     assert_eq!(replayed, frame_snapshot(&frame));
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 20, 8));
+    let mut frame = Frame::new(&mut buffer);
+    let mut cx = PaintCx::new(&mut frame);
+    for projection in [
+        Projection::scale(2.0).unwrap(),
+        Projection::translate(0.5, 0.0).unwrap(),
+        Projection::rotate(0.3).unwrap(),
+    ] {
+        assert_eq!(
+            cx.draw_picture_projected(&picture, &projection),
+            Ok(ReplayPath::Resampled)
+        );
+    }
+    assert_eq!(
+        cx.draw_picture_projected(&picture, &Projection::translate(40.5, 0.0).unwrap()),
+        Ok(ReplayPath::Clipped)
+    );
 }
 
 #[test]

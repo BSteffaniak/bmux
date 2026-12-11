@@ -10,7 +10,7 @@ use crate::picture::{
     CoverRun, Coverage, Effect, Op, OpContext, Picture, PictureError, PictureRecording,
     PictureReplay, PictureReplayError, ReplayPath,
 };
-use crate::projection::{Projection, ProjectionClass};
+use crate::projection::Projection;
 use crate::style::Style;
 use crate::text::Line;
 
@@ -73,27 +73,25 @@ impl<'buffer> PaintCx<'_, 'buffer> {
         self.draw_picture_with(picture, x, y, PictureReplay::Auto)
     }
 
-    /// Draw `picture` through `projection`, which maps its local coordinates to this context's.
+    /// Draw `picture` through `projection`, which maps its local coordinates to this context's:
+    /// [`Self::draw_picture_resampled`] with the default [`crate::resample::ResampleOptions`].
+    /// Integer translations replay exactly; every other projection resamples the picture's cells
+    /// ([`ReplayPath::Resampled`]).
     ///
     /// # Errors
-    /// Only integer translations draw until the cell resampler exists: any other class returns
-    /// [`PictureReplayError::UnsupportedProjection`], and a translation outside this context's
-    /// coordinates [`PictureReplayError::OutOfRange`].
+    /// [`PictureReplayError::OutOfRange`] for an integer translation outside this context's
+    /// coordinates.
     pub fn draw_picture_projected(
         &mut self,
         picture: &Picture,
         projection: &Projection,
     ) -> Result<ReplayPath, PictureReplayError> {
-        let class = projection.class();
-        if class != ProjectionClass::IntegerTranslate {
-            return Err(PictureReplayError::UnsupportedProjection(class));
-        }
-        let [dx, dy] = projection.apply([0.0, 0.0]);
-        let (Some(x), Some(y)) = (whole(dx), whole(dy)) else {
-            return Err(PictureReplayError::OutOfRange);
-        };
-        let x = i32::try_from(x).map_err(|_| PictureReplayError::OutOfRange)?;
-        Ok(self.draw_picture(picture, x, y))
+        self.draw_picture_resampled(
+            picture,
+            projection,
+            crate::resample::ResampleOptions::DEFAULT,
+        )
+        .map(|draw| draw.path)
     }
 
     /// [`Self::draw_picture`], choosing the replay path with `replay`.
@@ -605,7 +603,7 @@ fn remap_line(line: &Line, remap: &LinkRemap) -> Line {
 }
 
 /// `value` as a whole number of cells, when it is one that fits.
-fn whole(value: f64) -> Option<i64> {
+pub(super) fn whole(value: f64) -> Option<i64> {
     // Range-checked first: the cast is exact for whole numbers inside it.
     #[allow(clippy::cast_possible_truncation)]
     (value.is_finite() && value.fract() == 0.0 && value.abs() < 9.0e15).then_some(value as i64)

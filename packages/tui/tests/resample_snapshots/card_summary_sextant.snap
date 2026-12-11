@@ -1,0 +1,91 @@
+area 0,0 48x20
+[text]
+  0|🬕█████████🬕🬧                                    |
+  1|▌🬂🬯🬰🬶🬰🬰🬐   ▐                                    |
+  2|▌ ▐🬕🬀🬁🬀    ▐                                    |
+  3|🬺🬹🬹🬹🬹🬹🬹🬹🬹🬹🬹🬜                                    |
+  4|                                                |
+  5|                                                |
+  6|                                                |
+  7|                                                |
+  8|                                                |
+  9|                                                |
+ 10|                                                |
+ 11|                                                |
+ 12|                                                |
+ 13|                                                |
+ 14|                                                |
+ 15|                                                |
+ 16|                                                |
+ 17|                                                |
+ 18|                                                |
+ 19|                                                |
+[styles]
+ s0 fg=bright-blue bg=#141830
+ s1 fg=white bg=#141830
+ s2 plain
+ s3 fg=yellow bg=#141830
+ s4 fg=green bg=#141830
+ s5 bg=#141830
+ s6 bg=green
+ s7 fg=black bg=green
+ s8 fg=cyan bg=green
+ s9 fg=cyan bg=#141830
+[style-runs]
+  0 s0*1 s1*9 s0*2 s2*36
+  1 s0*1 s3*1 s4*1 s1*1 s4*1 s1*3 s5*3 s0*1 s2*36
+  2 s0*1 s6*1 s7*1 s8*2 s9*2 s5*4 s0*1 s2*36
+  3 s0*12 s2*36
+  4 s2*48
+  5 s2*48
+  6 s2*48
+  7 s2*48
+  8 s2*48
+  9 s2*48
+ 10 s2*48
+ 11 s2*48
+ 12 s2*48
+ 13 s2*48
+ 14 s2*48
+ 15 s2*48
+ 16 s2*48
+ 17 s2*48
+ 18 s2*48
+ 19 s2*48
+[frame]
+ cursor=1,1 visible
+ focus-scope="card"
+ images-declared=false
+ clock=none
+[hits]
+ "card" 0,0 12x4 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "ok" 1,2 4x1 layer=1 role=action pointer=auto flags=vp-fe tab=0
+[semantics]
+ "title" 1,0 9x1 role="heading"
+[selection-scopes]
+ "body" area=0,0 11x1 init=0,0 11x1 capture=disabled order=0 rev=0 autoscroll=off0
+[selection-content]
+ materialized-fragments=9
+ frag "title:0:1:2" scope="body" content="title" 1,0 1x1 order=0 src=1..2 rev=0
+ frag "title:0:3:4" scope="body" content="title" 2,0 1x1 order=0 src=3..4 rev=0
+ frag "title:0:5:6" scope="body" content="title" 3,0 1x1 order=0 src=5..6 rev=0
+ frag "title:0:7:8" scope="body" content="title" 4,0 1x1 order=0 src=7..8 rev=0
+ frag "title:0:9:10" scope="body" content="title" 5,0 1x1 order=0 src=9..10 rev=0
+ frag "title:0:11:12" scope="body" content="title" 6,0 1x1 order=0 src=11..12 rev=0
+ frag "title:0:13:14" scope="body" content="title" 7,0 1x1 order=0 src=13..14 rev=0
+ frag "title:0:15:16" scope="body" content="title" 8,0 1x1 order=0 src=15..16 rev=0
+ frag "title:0:17:18" scope="body" content="title" 9,0 1x1 order=0 src=17..18 rev=0
+[links]
+ 92512c94 "https://example.com/orders"
+[written]
+ tracked
+  0 0..14
+  1 0..14
+  2 0..14
+  3 0..14
+[painted]
+ tracked
+  0 0..14
+  1 0..14
+  2 0..14
+  3 0..14

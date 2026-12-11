@@ -1,0 +1,67 @@
+area 0,0 48x20
+[text]
+  0|⣿⣿⣿⣿⠛⢻                                          |
+  1|⣏⣛⣉⣁⣀⣸                                          |
+  2|                                                |
+  3|                                                |
+  4|                                                |
+  5|                                                |
+  6|                                                |
+  7|                                                |
+  8|                                                |
+  9|                                                |
+ 10|                                                |
+ 11|                                                |
+ 12|                                                |
+ 13|                                                |
+ 14|                                                |
+ 15|                                                |
+ 16|                                                |
+ 17|                                                |
+ 18|                                                |
+ 19|                                                |
+[styles]
+ s0 fg=bright-blue bg=#141830
+ s1 fg=white bg=#141830
+ s2 plain
+[style-runs]
+  0 s0*1 s1*3 s0*2 s2*42
+  1 s0*6 s2*42
+  2 s2*48
+  3 s2*48
+  4 s2*48
+  5 s2*48
+  6 s2*48
+  7 s2*48
+  8 s2*48
+  9 s2*48
+ 10 s2*48
+ 11 s2*48
+ 12 s2*48
+ 13 s2*48
+ 14 s2*48
+ 15 s2*48
+ 16 s2*48
+ 17 s2*48
+ 18 s2*48
+ 19 s2*48
+[frame]
+ cursor=0,0 visible
+ focus-scope="card"
+ images-declared=false
+ clock=none
+[hits]
+ "card" 0,0 6x2 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "ok" 0,1 2x1 layer=1 role=action pointer=auto flags=vp-fe tab=0
+[selection-scopes]
+ "body" area=0,0 6x1 init=0,0 6x1 capture=disabled order=0 rev=0 autoscroll=off0
+[links]
+ 92512c94 "https://example.com/orders"
+[written]
+ tracked
+  0 0..8
+  1 0..8
+[painted]
+ tracked
+  0 0..8
+  1 0..8

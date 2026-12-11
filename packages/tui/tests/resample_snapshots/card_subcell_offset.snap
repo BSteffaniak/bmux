@@ -1,0 +1,111 @@
+area 0,0 48x20
+[text]
+  0| ╭──────────────────────╮                       |
+  1| │ silver/sales/orders  │                       |
+  2| │ 界 rows 1,024        │                       |
+  3| │      ▁▂▄▄▂▁          │                       |
+  4| │     ⣀⣀⣤ ░▒▓          │                       |
+  5| │    OK                │                       |
+  6| │                      │                       |
+  7| ╰──────────────────────╯                       |
+  8|                                                |
+  9|                                                |
+ 10|                                                |
+ 11|                                                |
+ 12|                                                |
+ 13|                                                |
+ 14|                                                |
+ 15|                                                |
+ 16|                                                |
+ 17|                                                |
+ 18|                                                |
+ 19|                                                |
+[cells]
+  2 3:w2"界" 4:cont
+[styles]
+ s0 plain
+ s1 fg=bright-blue bg=#141830
+ s2 bg=#141830
+ s3 fg=white bg=#141830 mod=bold link=92512c94
+ s4 fg=yellow bg=#141830
+ s5 fg=white bg=#141830
+ s6 fg=green bg=#141830
+ s7 fg=cyan bg=#141830
+ s8 bg=green
+ s9 fg=black bg=green
+[style-runs]
+  0 s0*1 s1*24 s0*23
+  1 s0*1 s1*1 s2*1 s3*19 s2*2 s1*1 s0*23
+  2 s0*1 s1*1 s2*1 s4*3 s5*10 s2*8 s1*1 s0*23
+  3 s0*1 s1*1 s2*1 s6*15 s2*6 s1*1 s0*23
+  4 s0*1 s1*1 s2*1 s7*11 s2*10 s1*1 s0*23
+  5 s0*1 s1*1 s2*1 s8*3 s9*2 s8*3 s2*13 s1*1 s0*23
+  6 s0*1 s1*1 s2*22 s1*1 s0*23
+  7 s0*1 s1*24 s0*23
+  8 s0*48
+  9 s0*48
+ 10 s0*48
+ 11 s0*48
+ 12 s0*48
+ 13 s0*48
+ 14 s0*48
+ 15 s0*48
+ 16 s0*48
+ 17 s0*48
+ 18 s0*48
+ 19 s0*48
+[frame]
+ cursor=4,2 visible
+ focus-scope="card"
+ images-declared=false
+ clock=none
+[hits]
+ "card" 1,0 24x8 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "ok" 3,5 8x2 layer=1 role=action pointer=auto flags=vp-fe tab=0
+[semantics]
+ "title" 3,1 19x1 role="heading"
+[selection-scopes]
+ "body" area=2,1 22x2 init=2,1 22x2 capture=disabled order=0 rev=0 autoscroll=off0
+[selection-content]
+ materialized-fragments=19
+ frag "title:0:0:1" scope="body" content="title" 3,1 1x1 order=0 src=0..1 rev=0
+ frag "title:0:1:2" scope="body" content="title" 4,1 1x1 order=0 src=1..2 rev=0
+ frag "title:0:2:3" scope="body" content="title" 5,1 1x1 order=0 src=2..3 rev=0
+ frag "title:0:3:4" scope="body" content="title" 6,1 1x1 order=0 src=3..4 rev=0
+ frag "title:0:4:5" scope="body" content="title" 7,1 1x1 order=0 src=4..5 rev=0
+ frag "title:0:5:6" scope="body" content="title" 8,1 1x1 order=0 src=5..6 rev=0
+ frag "title:0:6:7" scope="body" content="title" 9,1 1x1 order=0 src=6..7 rev=0
+ frag "title:0:7:8" scope="body" content="title" 10,1 1x1 order=0 src=7..8 rev=0
+ frag "title:0:8:9" scope="body" content="title" 11,1 1x1 order=0 src=8..9 rev=0
+ frag "title:0:9:10" scope="body" content="title" 12,1 1x1 order=0 src=9..10 rev=0
+ frag "title:0:10:11" scope="body" content="title" 13,1 1x1 order=0 src=10..11 rev=0
+ frag "title:0:11:12" scope="body" content="title" 14,1 1x1 order=0 src=11..12 rev=0
+ frag "title:0:12:13" scope="body" content="title" 15,1 1x1 order=0 src=12..13 rev=0
+ frag "title:0:13:14" scope="body" content="title" 16,1 1x1 order=0 src=13..14 rev=0
+ frag "title:0:14:15" scope="body" content="title" 17,1 1x1 order=0 src=14..15 rev=0
+ frag "title:0:15:16" scope="body" content="title" 18,1 1x1 order=0 src=15..16 rev=0
+ frag "title:0:16:17" scope="body" content="title" 19,1 1x1 order=0 src=16..17 rev=0
+ frag "title:0:17:18" scope="body" content="title" 20,1 1x1 order=0 src=17..18 rev=0
+ frag "title:0:18:19" scope="body" content="title" 21,1 1x1 order=0 src=18..19 rev=0
+[links]
+ 92512c94 "https://example.com/orders"
+[written]
+ tracked
+  0 0..27
+  1 0..27
+  2 0..27
+  3 0..27
+  4 0..27
+  5 0..27
+  6 0..27
+  7 0..27
+[painted]
+ tracked
+  0 0..27
+  1 0..27
+  2 0..27
+  3 0..27
+  4 0..27
+  5 0..27
+  6 0..27
+  7 0..27

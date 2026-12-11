@@ -1,0 +1,98 @@
+area 0,0 48x20
+[text]
+  0|                                                |
+  1|                                                |
+  2|                                                |
+  3|                                                |
+  4|                                                |
+  5|                                                |
+  6|         ⠰⡒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠲               |
+  7|          ⢱ silver/sales/orders  ⢱              |
+  8|           ⢇ 界 rows 1,024        ⢇             |
+  9|            ⡆ ▁▂▃▄▅▇█▇▆▅▅▄▃▂▁      ⡆            |
+ 10|            ⠸ ⢀⣀⣤⣤⣶⣾⣿ ░▒▓          ⠸            |
+ 11|             ⢱    OK                ⢱           |
+ 12|              ⢇                      ⢇          |
+ 13|               ⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠚⠂         |
+ 14|                                                |
+ 15|                                                |
+ 16|                                                |
+ 17|                                                |
+ 18|                                                |
+ 19|                                                |
+[cells]
+  8 13:w2"界" 14:cont
+[styles]
+ s0 plain
+ s1 fg=bright-blue bg=#141830
+ s2 bg=#141830
+ s3 fg=white bg=#141830 mod=bold link=92512c94
+ s4 fg=yellow bg=#141830
+ s5 fg=white bg=#141830
+ s6 fg=green bg=#141830
+ s7 fg=cyan bg=#141830
+ s8 bg=green
+ s9 fg=black bg=green
+[style-runs]
+  0 s0*48
+  1 s0*48
+  2 s0*48
+  3 s0*48
+  4 s0*48
+  5 s0*48
+  6 s0*9 s1*24 s0*15
+  7 s0*10 s1*1 s2*1 s3*19 s2*2 s1*1 s0*14
+  8 s0*11 s1*1 s2*1 s4*3 s5*10 s2*8 s1*1 s0*13
+  9 s0*12 s1*1 s2*1 s6*15 s2*6 s1*1 s0*12
+ 10 s0*12 s1*1 s2*1 s7*11 s2*10 s1*1 s0*12
+ 11 s0*13 s1*1 s2*1 s8*3 s9*2 s8*3 s2*13 s1*1 s0*11
+ 12 s0*14 s1*1 s2*22 s1*1 s0*10
+ 13 s0*15 s1*24 s0*9
+ 14 s0*48
+ 15 s0*48
+ 16 s0*48
+ 17 s0*48
+ 18 s0*48
+ 19 s0*48
+[frame]
+ cursor=14,8 visible
+ focus-scope="card"
+ images-declared=false
+ clock=none
+[hits]
+ "card" 9,6 24x1 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "card" 10,7 24x1 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "card" 11,8 24x1 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "card" 12,9 24x1 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "card" 12,10 24x1 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "card" 13,11 24x1 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "card" 14,12 24x1 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "card" 15,13 24x1 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "ok" 15,11 8x1 layer=1 role=action pointer=auto flags=vp-fe tab=0
+ "ok" 16,12 8x1 layer=1 role=action pointer=auto flags=vp-fe tab=0
+[semantics]
+ "title" 11,7 21x1 role="heading"
+[selection-scopes]
+ "body" area=10,7 25x2 init=10,7 25x2 capture=disabled order=0 rev=0 autoscroll=off0
+[links]
+ 92512c94 "https://example.com/orders"
+[written]
+ tracked
+  6 8..35
+  7 9..36
+  8 10..37
+  9 11..38
+ 10 11..38
+ 11 12..39
+ 12 13..40
+ 13 14..41
+[painted]
+ tracked
+  6 8..35
+  7 9..36
+  8 10..37
+  9 11..38
+ 10 11..38
+ 11 12..39
+ 12 13..40
+ 13 14..41

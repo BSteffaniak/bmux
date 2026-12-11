@@ -1,0 +1,81 @@
+area 0,0 48x20
+[text]
+  0|│╭─────────────────────────────────│            |
+  1|││ ssillveer/ssaalees//orrdeerss  ││            |
+  2|││    ▃▃▄▅▅▆▇██▇▇▆▅▅▄▃▃           ││            |
+  3|││     O⣴⣶⣶⣾⣿⣿  ▒▒▓▓              ││            |
+  4|││     OOKK                       ││            |
+  5|╰╰─────────────────────────────────╯            |
+  6|                                                |
+  7|                                                |
+  8|                                                |
+  9|                                                |
+ 10|                                                |
+ 11|                                                |
+ 12|                                                |
+ 13|                                                |
+ 14|                                                |
+ 15|                                                |
+ 16|                                                |
+ 17|                                                |
+ 18|                                                |
+ 19|                                                |
+[styles]
+ s0 fg=bright-blue bg=#141830
+ s1 plain
+ s2 bg=#141830
+ s3 fg=white bg=#141830
+ s4 fg=green bg=#141830
+ s5 fg=cyan bg=#141830
+ s6 fg=black bg=#141830
+ s7 bg=green
+ s8 fg=black bg=green
+[style-runs]
+  0 s0*36 s1*12
+  1 s0*2 s2*1 s3*29 s2*2 s0*2 s1*12
+  2 s0*2 s2*1 s4*23 s2*8 s0*2 s1*12
+  3 s0*2 s2*1 s5*4 s6*1 s5*12 s2*14 s0*2 s1*12
+  4 s0*2 s2*1 s7*4 s8*4 s7*4 s2*19 s0*2 s1*12
+  5 s0*36 s1*12
+  6 s1*48
+  7 s1*48
+  8 s1*48
+  9 s1*48
+ 10 s1*48
+ 11 s1*48
+ 12 s1*48
+ 13 s1*48
+ 14 s1*48
+ 15 s1*48
+ 16 s1*48
+ 17 s1*48
+ 18 s1*48
+ 19 s1*48
+[frame]
+ cursor=5,1 visible
+ focus-scope="card"
+ images-declared=false
+ clock=none
+[hits]
+ "card" 0,0 36x6 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "ok" 3,4 12x1 layer=1 role=action pointer=auto flags=vp-fe tab=0
+[selection-scopes]
+ "body" area=1,1 33x1 init=1,1 33x1 capture=disabled order=0 rev=0 autoscroll=off0
+[links]
+ 92512c94 "https://example.com/orders"
+[written]
+ tracked
+  0 0..38
+  1 0..38
+  2 0..38
+  3 0..38
+  4 0..38
+  5 0..38
+[painted]
+ tracked
+  0 0..38
+  1 0..38
+  2 0..38
+  3 0..38
+  4 0..38
+  5 0..38

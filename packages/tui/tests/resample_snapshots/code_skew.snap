@@ -1,0 +1,81 @@
+area 0,0 48x20
+[text]
+  0|                                                |
+  1|                                                |
+  2|                                                |
+  3|                                                |
+  4|                                                |
+  5|                                                |
+  6|          1 fn main() {                         |
+  7|           2     let rows = 1024;               |
+  8|            3     // totals                     |
+  9|             4     for r in 0..rows             |
+ 10|             5         sum += r;                |
+ 11|              6     }                           |
+ 12|               7     print("done");             |
+ 13|                8 }                             |
+ 14|                                                |
+ 15|                                                |
+ 16|                                                |
+ 17|                                                |
+ 18|                                                |
+ 19|                                                |
+[styles]
+ s0 plain
+ s1 fg=bright-black bg=#101010
+ s2 bg=#101010
+ s3 fg=magenta bg=#101010
+ s4 fg=blue bg=#101010
+ s5 fg=white bg=#101010
+ s6 fg=yellow bg=#101010
+ s7 fg=bright-black bg=#282c50
+ s8 bg=#282c50
+ s9 fg=white bg=#282c50
+ s10 fg=magenta bg=#282c50
+ s11 fg=green bg=#101010
+[style-runs]
+  0 s0*48
+  1 s0*48
+  2 s0*48
+  3 s0*48
+  4 s0*48
+  5 s0*48
+  6 s0*9 s1*2 s2*1 s3*3 s4*4 s5*4 s2*10 s0*15
+  7 s0*10 s1*2 s2*1 s5*4 s3*4 s5*7 s6*4 s5*1 s2*1 s0*14
+  8 s0*11 s1*2 s2*1 s5*4 s1*9 s2*8 s0*13
+  9 s0*12 s7*2 s8*1 s9*4 s10*4 s9*2 s10*3 s9*8 s0*12
+ 10 s0*12 s1*2 s2*1 s5*17 s2*4 s0*12
+ 11 s0*13 s1*2 s2*1 s5*5 s2*16 s0*11
+ 12 s0*14 s1*2 s2*1 s5*4 s4*5 s5*1 s11*6 s5*2 s2*3 s0*10
+ 13 s0*15 s1*2 s2*1 s5*1 s2*20 s0*9
+ 14 s0*48
+ 15 s0*48
+ 16 s0*48
+ 17 s0*48
+ 18 s0*48
+ 19 s0*48
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[written]
+ tracked
+  6 8..35
+  7 9..36
+  8 10..37
+  9 11..38
+ 10 11..38
+ 11 12..39
+ 12 13..40
+ 13 14..41
+[painted]
+ tracked
+  6 8..35
+  7 9..36
+  8 10..37
+  9 11..38
+ 10 11..38
+ 11 12..39
+ 12 13..40
+ 13 14..41

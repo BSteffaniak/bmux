@@ -1,0 +1,69 @@
+area 0,0 48x20
+[text]
+  0|⢸⠘⠃⢻⣿⢻⣼⡄⡄⣤⣤⡄                                    |
+  1|⢸  ⢸⣧⢻⢻⡟⣤⣤⣤⡄                                    |
+  2|⢸  ⢠ ⠘⠛⠘⠃⠛                                      |
+  3|⢸⢠ ⠘⠛⠛⠛⠛⠛⠛⠃                                     |
+  4|                                                |
+  5|                                                |
+  6|                                                |
+  7|                                                |
+  8|                                                |
+  9|                                                |
+ 10|                                                |
+ 11|                                                |
+ 12|                                                |
+ 13|                                                |
+ 14|                                                |
+ 15|                                                |
+ 16|                                                |
+ 17|                                                |
+ 18|                                                |
+ 19|                                                |
+[styles]
+ s0 fg=bright-black bg=#101010
+ s1 fg=magenta bg=#101010
+ s2 fg=blue bg=#101010
+ s3 fg=white bg=#101010
+ s4 fg=yellow bg=#101010
+ s5 plain
+ s6 bg=#101010
+ s7 fg=green bg=#101010
+[style-runs]
+  0 s0*1 s1*2 s2*2 s3*4 s4*2 s3*1 s5*36
+  1 s0*1 s6*1 s3*1 s0*1 s1*1 s0*3 s3*4 s5*36
+  2 s0*1 s6*1 s3*8 s6*2 s5*36
+  3 s0*1 s3*2 s2*3 s3*1 s7*3 s3*1 s6*1 s5*36
+  4 s5*48
+  5 s5*48
+  6 s5*48
+  7 s5*48
+  8 s5*48
+  9 s5*48
+ 10 s5*48
+ 11 s5*48
+ 12 s5*48
+ 13 s5*48
+ 14 s5*48
+ 15 s5*48
+ 16 s5*48
+ 17 s5*48
+ 18 s5*48
+ 19 s5*48
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[written]
+ tracked
+  0 0..14
+  1 0..14
+  2 0..14
+  3 0..14
+[painted]
+ tracked
+  0 0..14
+  1 0..14
+  2 0..14
+  3 0..14

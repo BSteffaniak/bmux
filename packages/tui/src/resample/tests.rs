@@ -1,0 +1,850 @@
+//! The resampler: golden frames for every projection class on representative scenes, hit routing
+//! round trips, metadata mapping, recording, determinism and bounds.
+
+use std::path::PathBuf;
+
+use proptest::prelude::*;
+
+use super::{ColorSummary, GlyphSummary, PictureMapping, ResampleOptions, SubcellGlyphs};
+use crate::buffer::Buffer;
+use crate::event::{MouseButton, MouseEvent, MouseEventKind};
+use crate::frame::Frame;
+use crate::geometry::{Point, Rect, Size};
+use crate::hit::HitRegion;
+use crate::paint::{LocalRect, PaintCx, SizedCell};
+use crate::picture::{Picture, PictureRecording, ReplayPath};
+use crate::projection::{Projection, Quad};
+use crate::selection::{SelectionScope, SelectionTextRun};
+use crate::semantic::SemanticRegion;
+use crate::snapshot::{check_picture_replay, check_snapshot, frame_snapshot, track_writes};
+use crate::style::{Color, Modifier, Style};
+use crate::text::{Line, Span};
+
+/// A scene's paint.
+type Paint = fn(&mut PaintCx<'_, '_>);
+
+const SCENE: Size = Size::new(24, 8);
+const FRAME: Size = Size::new(48, 20);
+
+/// A card: a background, a box border, a linked title, text with a wide glyph, block bars,
+/// Braille and shades; a whole-card hit region and a button, a semantic region, a selection scope
+/// with a text run, a focus scope and a cursor.
+fn card(cx: &mut PaintCx<'_, '_>) {
+    let bg = Style::new().bg(Color::Rgb(20, 24, 48));
+    cx.fill(LocalRect::new(0, 0, 24, 8), " ", bg);
+    let border = Style::new().fg(Color::BrightBlue);
+    cx.write_line(
+        LocalRect::new(0, 0, 24, 1),
+        &styled("╭──────────────────────╮", border),
+    );
+    for y in 1..7 {
+        cx.set_cell(0, y, "│", border);
+        cx.set_cell(23, y, "│", border);
+    }
+    cx.write_line(
+        LocalRect::new(0, 7, 24, 1),
+        &styled("╰──────────────────────╯", border),
+    );
+    let link = cx.link("https://example.com/orders", None);
+    let mut title = Style::new().fg(Color::White).add_modifier(Modifier::BOLD);
+    title.link = link;
+    cx.write_line(
+        LocalRect::new(2, 1, 20, 1),
+        &styled("silver/sales/orders", title),
+    );
+    cx.write_line(
+        LocalRect::new(2, 2, 20, 1),
+        &Line::from_spans(vec![
+            Span::styled("界 ", Style::new().fg(Color::Yellow)),
+            Span::styled("rows 1,024", Style::new().fg(Color::White)),
+        ]),
+    );
+    cx.write_line(
+        LocalRect::new(2, 3, 20, 1),
+        &styled("▁▂▃▄▅▆▇█▇▆▅▄▃▂▁", Style::new().fg(Color::Green)),
+    );
+    cx.write_line(
+        LocalRect::new(2, 4, 20, 1),
+        &styled("⣀⣠⣤⣴⣶⣾⣿ ░▒▓", Style::new().fg(Color::Cyan)),
+    );
+    cx.replace_cells(
+        2,
+        5,
+        (0..8).map(|_| SizedCell {
+            symbol: " ",
+            width: 1,
+            style: Style::new().bg(Color::Green),
+        }),
+    );
+    cx.write_line(
+        LocalRect::new(5, 5, 4, 1),
+        &styled("OK", Style::new().fg(Color::Black)),
+    );
+    cx.push_hit(HitRegion::new("card", Rect::new(0, 0, 24, 8)).hoverable(true));
+    cx.push_hit(
+        HitRegion::new("ok", Rect::new(2, 5, 8, 2))
+            .layer(1)
+            .focusable(true),
+    );
+    cx.push_semantic(SemanticRegion::new(
+        "title",
+        Rect::new(2, 1, 19, 1),
+        "heading",
+    ));
+    cx.push_selection_scope(SelectionScope::new("body", Rect::new(1, 1, 22, 2)));
+    cx.push_selection_text_run(SelectionTextRun::painted_text(
+        "body",
+        "title",
+        Rect::new(2, 1, 19, 1),
+        0,
+        "silver/sales/orders",
+        0,
+    ));
+    cx.set_focus_scope(Some("card".into()));
+    cx.set_cursor_local(3, 2, true);
+}
+
+/// A chart: axes, coloured bars in eighths and a Braille line, a hit region per bar.
+fn chart(cx: &mut PaintCx<'_, '_>) {
+    let axis = Style::new().fg(Color::BrightBlack);
+    for y in 0..7 {
+        cx.set_cell(1, y, "│", axis);
+    }
+    cx.write_line(
+        LocalRect::new(1, 7, 23, 1),
+        &styled("└──────────────────────", axis),
+    );
+    let heights = [3_u16, 9, 14, 20, 26, 31, 37, 42, 47, 40, 33, 25];
+    let colors = [Color::Red, Color::Yellow, Color::Green, Color::Cyan];
+    for (index, height) in heights.iter().enumerate() {
+        let x = 3 + i32::try_from(index).unwrap() * 2;
+        let style = Style::new().fg(colors[index % colors.len()]);
+        let mut remaining = *height;
+        for y in (0..7).rev() {
+            let eighths = remaining.min(8);
+            remaining -= eighths;
+            if eighths == 0 {
+                break;
+            }
+            let glyph = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][usize::from(eighths - 1)];
+            cx.set_cell(x, y, glyph, style);
+        }
+        cx.push_hit(HitRegion::new(
+            format!("bar-{index}"),
+            Rect::new(u16::try_from(x).unwrap(), 0, 1, 7),
+        ));
+    }
+    cx.write_line(
+        LocalRect::new(3, 0, 20, 1),
+        &styled("⠉⠒⠤⣀⣀⠤⠒⠉⠉⠒⠤⣀", Style::new().fg(Color::Magenta)),
+    );
+}
+
+/// A code view: line numbers, highlighted tokens, a selected line.
+fn code(cx: &mut PaintCx<'_, '_>) {
+    const KEYWORD: Color = Color::Magenta;
+    const PLAIN: Color = Color::White;
+    let lines: [&[(&str, Color)]; 8] = [
+        &[("fn ", KEYWORD), ("main", Color::Blue), ("() {", PLAIN)],
+        &[
+            ("    ", PLAIN),
+            ("let ", KEYWORD),
+            ("rows = ", PLAIN),
+            ("1024", Color::Yellow),
+            (";", PLAIN),
+        ],
+        &[("    ", PLAIN), ("// totals", Color::BrightBlack)],
+        &[
+            ("    ", PLAIN),
+            ("for ", KEYWORD),
+            ("r ", PLAIN),
+            ("in ", KEYWORD),
+            ("0..rows {", PLAIN),
+        ],
+        &[("        sum += r;", PLAIN)],
+        &[("    }", PLAIN)],
+        &[
+            ("    ", PLAIN),
+            ("print", Color::Blue),
+            ("(", PLAIN),
+            ("\"done\"", Color::Green),
+            (");", PLAIN),
+        ],
+        &[("}", PLAIN)],
+    ];
+    for (y, spans) in (0_i64..).zip(lines) {
+        let bg = if y == 3 {
+            Color::Rgb(40, 44, 80)
+        } else {
+            Color::Rgb(16, 16, 16)
+        };
+        cx.fill(LocalRect::new(0, y, 24, 1), " ", Style::new().bg(bg));
+        cx.write_line(
+            LocalRect::new(0, y, 3, 1),
+            &styled(format!("{:>2}", y + 1), Style::new().fg(Color::BrightBlack)),
+        );
+        cx.write_line(
+            LocalRect::new(3, y, 21, 1),
+            &Line::from_spans(
+                spans
+                    .iter()
+                    .map(|(text, color)| Span::styled(*text, Style::new().fg(*color)))
+                    .collect::<Vec<_>>(),
+            ),
+        );
+    }
+}
+
+/// A line of one span in `style`.
+fn styled(text: impl Into<String>, style: Style) -> Line {
+    Line::from_spans(vec![Span::styled(text, style)])
+}
+
+fn record(paint: Paint) -> Picture {
+    PictureRecording::new(Rect::new(0, 0, SCENE.width, SCENE.height))
+        .record(paint)
+        .unwrap()
+}
+
+/// The projections of the golden frames, by name.
+fn projections() -> Vec<(&'static str, Projection)> {
+    let centre = [f64::from(SCENE.width) / 2.0, f64::from(SCENE.height) / 2.0];
+    let place = |projection: Projection, at: [f64; 2]| {
+        Projection::translate(-centre[0], -centre[1])
+            .unwrap()
+            .then(&projection)
+            .unwrap()
+            .then(&Projection::translate(at[0], at[1]).unwrap())
+            .unwrap()
+    };
+    vec![
+        ("scale_2x", Projection::scale(2.0).unwrap()),
+        ("scale_half", Projection::scale(0.5).unwrap()),
+        ("scale_quarter", Projection::scale(0.25).unwrap()),
+        ("subcell_offset", Projection::translate(1.5, 0.5).unwrap()),
+        ("affine_stretch", Projection::scale_xy(1.5, 0.75).unwrap()),
+        (
+            "rotate",
+            place(Projection::rotate(0.3).unwrap(), [24.0, 10.0]),
+        ),
+        (
+            "skew",
+            place(Projection::skew(0.75, 0.0).unwrap(), [24.0, 10.0]),
+        ),
+        (
+            "projective",
+            Projection::quad_to_quad(
+                Quad::from_cell_rect(Rect::new(0, 0, SCENE.width, SCENE.height)),
+                Quad {
+                    corners: [[8.0, 2.0], [40.0, 2.0], [46.0, 18.0], [2.0, 18.0]],
+                },
+            )
+            .unwrap(),
+        ),
+    ]
+}
+
+fn snapshot_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/resample_snapshots")
+        .join(format!("{name}.snap"))
+}
+
+/// Draw `picture` through `projection` into a blank frame with written spans tracked: the
+/// frame's snapshot and the mapping.
+fn drawn(
+    picture: &Picture,
+    projection: &Projection,
+    options: ResampleOptions,
+) -> (String, PictureMapping) {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+    let mut frame = Frame::new(&mut buffer);
+    track_writes(&mut frame);
+    let draw = PaintCx::new(&mut frame)
+        .draw_picture_resampled(picture, projection, options)
+        .unwrap();
+    (frame_snapshot(&frame), draw.mapping)
+}
+
+#[test]
+fn golden_frames_for_every_projection_class() {
+    let scenes: [(&str, Paint); 3] = [("card", card), ("chart", chart), ("code", code)];
+    for (scene, paint) in scenes {
+        let picture = record(paint);
+        for (name, projection) in projections() {
+            let (snapshot, _) = drawn(&picture, &projection, ResampleOptions::DEFAULT);
+            check_snapshot(&snapshot_path(&format!("{scene}_{name}")), &snapshot);
+        }
+    }
+}
+
+#[test]
+fn golden_frames_for_every_summary() {
+    let picture = record(card);
+    let projection = Projection::scale(0.5).unwrap();
+    let summaries = [
+        ("representative", GlyphSummary::Representative),
+        ("density", GlyphSummary::Density),
+        ("braille", GlyphSummary::Subcell(SubcellGlyphs::Braille)),
+        ("quadrant", GlyphSummary::Subcell(SubcellGlyphs::Quadrant)),
+        ("sextant", GlyphSummary::Subcell(SubcellGlyphs::Sextant)),
+        (
+            "half_block",
+            GlyphSummary::Subcell(SubcellGlyphs::HalfBlock),
+        ),
+    ];
+    for (name, glyphs) in summaries {
+        let options = ResampleOptions::new()
+            .glyphs(glyphs)
+            .colors(ColorSummary::Average);
+        let (snapshot, _) = drawn(&picture, &projection, options);
+        check_snapshot(&snapshot_path(&format!("card_summary_{name}")), &snapshot);
+    }
+}
+
+#[test]
+fn integer_translation_takes_the_exact_path() {
+    let picture = record(card);
+    let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+    let mut frame = Frame::new(&mut buffer);
+    track_writes(&mut frame);
+    let draw = PaintCx::new(&mut frame)
+        .draw_picture_resampled(
+            &picture,
+            &Projection::translate(5.0, 3.0).unwrap(),
+            ResampleOptions::DEFAULT,
+        )
+        .unwrap();
+    // The card writes a wide glyph, so it replays through its operations.
+    assert_eq!(draw.path, ReplayPath::Operations);
+    let replayed = frame_snapshot(&frame);
+    let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+    let mut frame = Frame::new(&mut buffer);
+    track_writes(&mut frame);
+    PaintCx::new(&mut frame).draw_picture(&picture, 5, 3);
+    assert_eq!(replayed, frame_snapshot(&frame));
+    // Its mapping is the translation.
+    assert_eq!(
+        draw.mapping.to_local(Point::new(7, 4)),
+        Some(Point::new(2, 1))
+    );
+    assert_eq!(
+        draw.mapping.to_terminal(Point::new(2, 1)),
+        Some(Point::new(7, 4))
+    );
+}
+
+/// Row `y` of a frame snapshot's text.
+fn text_row(snapshot: &str, y: usize) -> String {
+    snapshot
+        .lines()
+        .skip_while(|line| *line != "[text]")
+        .nth(y + 1)
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn text_stays_legible_at_scale_one_and_two() {
+    let picture = record(code);
+    // A sub-cell offset at scale 1 shows every glyph, once, in order.
+    let (snapshot, _) = drawn(
+        &picture,
+        &Projection::translate(0.5, 0.25).unwrap(),
+        ResampleOptions::DEFAULT,
+    );
+    assert!(
+        text_row(&snapshot, 1).contains("let rows = 1024;"),
+        "{snapshot}"
+    );
+    // 2x spaces glyphs out on the upper rows of their blocks.
+    let (snapshot, _) = drawn(
+        &picture,
+        &Projection::scale(2.0).unwrap(),
+        ResampleOptions::DEFAULT,
+    );
+    assert!(
+        text_row(&snapshot, 2).contains("l e t   r o w s"),
+        "{snapshot}"
+    );
+    assert!(!text_row(&snapshot, 3).contains('l'), "{snapshot}");
+}
+
+/// The symbols of `buffer`'s rows, trailing blanks trimmed.
+fn rows(buffer: &Buffer) -> Vec<String> {
+    let area = buffer.area();
+    (area.y..area.bottom())
+        .map(|y| {
+            (area.x..area.right())
+                .map(|x| buffer.get(Point::new(x, y)).unwrap().symbol.as_str())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn box_drawing_redraws_its_arms_at_any_axis_aligned_scale() {
+    let picture = PictureRecording::new(Rect::new(0, 0, 3, 3))
+        .record(|cx| {
+            cx.write_line(LocalRect::new(0, 0, 3, 1), &Line::from("┌─┐"));
+            cx.write_line(LocalRect::new(0, 1, 3, 1), &Line::from("├─┤"));
+            cx.write_line(LocalRect::new(0, 2, 3, 1), &Line::from("└─┘"));
+        })
+        .unwrap();
+    let text = |projection: Projection| {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 9, 9));
+        let mut frame = Frame::new(&mut buffer);
+        PaintCx::new(&mut frame)
+            .draw_picture_resampled(&picture, &projection, ResampleOptions::DEFAULT)
+            .unwrap();
+        rows(frame.buffer())
+    };
+    assert_eq!(
+        text(Projection::scale(2.0).unwrap())[..6],
+        ["┌───┐", "│   │", "├───┤", "│   │", "└───┘", ""]
+    );
+    // At 3x each joint sits in the middle cell of its block.
+    assert_eq!(
+        text(Projection::scale(3.0).unwrap())[..9],
+        [
+            "",
+            " ┌─────┐",
+            " │     │",
+            " │     │",
+            " ├─────┤",
+            " │     │",
+            " │     │",
+            " └─────┘",
+            ""
+        ]
+    );
+    // Flipped, the arms flip with it.
+    let flipped = Projection::from_affine([-1.0, 0.0, 3.0, 0.0, 1.0, 0.0]).unwrap();
+    assert_eq!(text(flipped)[..3], ["┌─┐", "├─┤", "└─┘"]);
+}
+
+#[test]
+fn wide_glyphs_are_never_split() {
+    let picture = PictureRecording::new(Rect::new(0, 0, 5, 1))
+        .record(|cx| cx.write_line(LocalRect::new(0, 0, 5, 1), &Line::from("界a界")))
+        .unwrap();
+    for projection in [
+        Projection::translate(0.5, 0.0).unwrap(),
+        Projection::translate(0.25, 0.0).unwrap(),
+        Projection::scale(2.0).unwrap(),
+        Projection::scale(1.5).unwrap(),
+        Projection::rotate(0.4).unwrap(),
+        Projection::scale(0.5).unwrap(),
+    ] {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 16, 4));
+        let mut frame = Frame::new(&mut buffer);
+        PaintCx::new(&mut frame)
+            .draw_picture_resampled(&picture, &projection, ResampleOptions::DEFAULT)
+            .unwrap();
+        assert_wide_intact(frame.buffer());
+    }
+    // At a half-cell offset both wide glyphs and the narrow one show.
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 8, 1));
+    let mut frame = Frame::new(&mut buffer);
+    PaintCx::new(&mut frame)
+        .draw_picture_resampled(
+            &picture,
+            &Projection::translate(0.5, 0.0).unwrap(),
+            ResampleOptions::DEFAULT,
+        )
+        .unwrap();
+    assert_eq!(rows(frame.buffer()), ["界a界"]);
+}
+
+/// Every wide leader is followed by its continuation, and every continuation follows a leader.
+fn assert_wide_intact(buffer: &Buffer) {
+    let area = buffer.area();
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            let cell = buffer.get(Point::new(x, y)).unwrap();
+            if cell.is_wide_leader() {
+                assert!(
+                    buffer
+                        .get(Point::new(x + 1, y))
+                        .is_some_and(crate::buffer::CellRef::is_wide_continuation),
+                    "leader without continuation at {x},{y}"
+                );
+            }
+            if cell.is_wide_continuation() {
+                assert!(
+                    x > area.x
+                        && buffer
+                            .get(Point::new(x - 1, y))
+                            .is_some_and(crate::buffer::CellRef::is_wide_leader),
+                    "orphan continuation at {x},{y}"
+                );
+            }
+        }
+    }
+}
+
+/// Every visible terminal cell routes to the picture region drawn there, and every local cell
+/// shown somewhere round-trips through the mapping.
+fn assert_routing(picture: &Picture, projection: &Projection) {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+    let mut frame = Frame::new(&mut buffer);
+    let draw = PaintCx::new(&mut frame)
+        .draw_picture_resampled(picture, projection, ResampleOptions::DEFAULT)
+        .unwrap();
+    let mapping = draw.mapping;
+    let visible = mapping.visible();
+    let sampled = |area: Rect| {
+        (visible.y..visible.bottom()).any(|y| {
+            (visible.x..visible.right()).any(|x| {
+                mapping
+                    .to_local(Point::new(x, y))
+                    .is_some_and(|cell| area.contains(cell))
+            })
+        })
+    };
+    for y in 0..FRAME.height {
+        for x in 0..FRAME.width {
+            let terminal = Point::new(x, y);
+            if !visible.contains(terminal) {
+                assert_eq!(mapping.to_local(terminal), None);
+            }
+            let painted = frame.hits().hit_test(terminal).map(|hit| hit.id().clone());
+            let routed = mapping
+                .hit_test(picture, terminal)
+                .map(|(_, region)| region.id.clone());
+            if painted != routed {
+                // Only a region no cell samples may claim a cell it does not show.
+                let region = picture
+                    .hits()
+                    .regions()
+                    .iter()
+                    .find(|region| Some(&region.id) == painted.as_ref())
+                    .unwrap_or_else(|| {
+                        panic!("{terminal:?}: painted {painted:?}, routed {routed:?}")
+                    });
+                assert!(
+                    !sampled(region.area),
+                    "{terminal:?}: painted {painted:?}, routed {routed:?}"
+                );
+            }
+        }
+    }
+    let bounds = picture.bounds();
+    for y in bounds.y..bounds.bottom() {
+        for x in bounds.x..bounds.right() {
+            let cell = Point::new(x, y);
+            if let Some(terminal) = mapping.to_terminal(cell) {
+                assert_eq!(mapping.to_local(terminal), Some(cell), "{cell:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn clicks_on_projected_cells_reach_their_local_cells() {
+    let picture = record(card);
+    for (name, projection) in projections() {
+        assert_routing(&picture, &projection);
+        let mapping = drawn(&picture, &projection, ResampleOptions::DEFAULT).1;
+        if matches!(name, "scale_2x" | "subcell_offset") {
+            // Magnified on an axis-aligned grid, every local cell is shown and round-trips.
+            for y in 0..SCENE.height {
+                for x in 0..SCENE.width {
+                    let terminal = mapping.to_terminal(Point::new(x, y));
+                    assert!(terminal.is_some(), "{name}: {x},{y} not shown");
+                }
+            }
+        }
+    }
+    // A click on the projected button forwards to the button's local cell.
+    let projection = Projection::scale(2.0).unwrap();
+    let mapping = drawn(&picture, &projection, ResampleOptions::DEFAULT).1;
+    assert_eq!(
+        mapping.to_terminal(Point::new(4, 5)),
+        Some(Point::new(8, 10))
+    );
+    let event = MouseEvent::new(MouseEventKind::Down(MouseButton::Left), Point::new(9, 11));
+    let forwarded = mapping.forward_mouse(event).unwrap();
+    assert_eq!(forwarded.position, Point::new(4, 5));
+    let (local, region) = mapping.hit_test(&picture, Point::new(9, 11)).unwrap();
+    assert_eq!((local, region.id.as_str()), (Point::new(4, 5), "ok"));
+    assert_eq!(
+        mapping.forward_mouse(MouseEvent {
+            position: Point::new(47, 19),
+            ..event
+        }),
+        None
+    );
+}
+
+#[test]
+fn metadata_follows_the_sampling() {
+    let picture = record(card);
+    let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+    let mut frame = Frame::new(&mut buffer);
+    PaintCx::new(&mut frame)
+        .draw_picture_resampled(
+            &picture,
+            &Projection::scale(2.0).unwrap(),
+            ResampleOptions::DEFAULT,
+        )
+        .unwrap();
+    // Regions double, and an axis-aligned region stays one rectangle.
+    let hits = frame.hits().regions();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[1].area, Rect::new(4, 10, 16, 4));
+    assert_eq!(hits[1].focus_scope, picture.hits().regions()[1].focus_scope);
+    assert_eq!(
+        frame.focus_scope().map(crate::hit::HitId::as_str),
+        Some("card")
+    );
+    assert_eq!(frame.semantics().regions()[0].area, Rect::new(4, 2, 38, 2));
+    assert_eq!(frame.selection().scopes()[0].area, Rect::new(2, 2, 44, 4));
+    // Each title unit becomes a fragment over the cells showing it.
+    let fragments = frame.selection().fragments();
+    assert_eq!(fragments.len(), 19);
+    assert_eq!(fragments[0].area, Rect::new(4, 2, 2, 2));
+    assert_eq!(fragments[0].source_range, 0..1);
+    assert_eq!(frame.cursor().unwrap().position, Point::new(6, 4));
+    // The title keeps its link, under the key this frame gave it.
+    let key = frame.links().iter().next().unwrap().0;
+    assert_eq!(
+        frame.buffer().get(Point::new(4, 2)).unwrap().style.link,
+        Some(key)
+    );
+
+    // Rotated, fragments are dropped; the scope, semantics and hits stay.
+    let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+    let mut frame = Frame::new(&mut buffer);
+    PaintCx::new(&mut frame)
+        .draw_picture_resampled(&picture, &projections()[5].1, ResampleOptions::DEFAULT)
+        .unwrap();
+    assert_eq!(frame.selection().fragments(), []);
+    assert_eq!(frame.selection().scopes().len(), 1);
+    assert_eq!(frame.semantics().regions().len(), 1);
+    assert!(
+        frame
+            .hits()
+            .regions()
+            .iter()
+            .any(|region| region.id.as_str() == "ok")
+    );
+
+    // Minified, summaries drop the link and the fragments no cell samples.
+    let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+    let mut frame = Frame::new(&mut buffer);
+    PaintCx::new(&mut frame)
+        .draw_picture_resampled(
+            &picture,
+            &Projection::scale(0.25).unwrap(),
+            ResampleOptions::DEFAULT,
+        )
+        .unwrap();
+    assert!((0..6).all(|x| {
+        frame
+            .buffer()
+            .get(Point::new(x, 0))
+            .unwrap()
+            .style
+            .link
+            .is_none()
+    }));
+    assert!(frame.selection().fragments().len() < 19);
+    // The button stays reachable.
+    assert!(
+        frame
+            .hits()
+            .regions()
+            .iter()
+            .any(|region| region.id.as_str() == "ok")
+    );
+}
+
+#[test]
+fn drawn_over_cells_keep_the_frame_under_them() {
+    // Foreground-only text over nothing: drawn over whatever the frame has.
+    let picture = PictureRecording::new(Rect::new(0, 0, 4, 1))
+        .record(|cx| cx.write_line(LocalRect::new(0, 0, 4, 1), &Line::from("abcd")))
+        .unwrap();
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 10, 2));
+    let mut frame = Frame::new(&mut buffer);
+    let mut cx = PaintCx::new(&mut frame);
+    cx.fill(
+        LocalRect::new(0, 0, 10, 2),
+        "·",
+        Style::new().bg(Color::Blue),
+    );
+    cx.draw_picture_resampled(
+        &picture,
+        &Projection::scale(2.0).unwrap(),
+        ResampleOptions::DEFAULT,
+    )
+    .unwrap();
+    let cell = frame.buffer().get(Point::new(0, 0)).unwrap();
+    assert_eq!(
+        (cell.symbol.as_str(), cell.style.bg),
+        ("a", Some(Color::Blue))
+    );
+    let below = frame.buffer().get(Point::new(0, 1)).unwrap();
+    assert_eq!(below.style.bg, Some(Color::Blue));
+    // Outside the projected bounds nothing changes.
+    assert_eq!(
+        frame
+            .buffer()
+            .get(Point::new(9, 0))
+            .unwrap()
+            .symbol
+            .as_str(),
+        "·"
+    );
+}
+
+#[test]
+fn resampled_draws_record_and_replay_exactly() {
+    let scenes: [(&str, Paint); 2] = [("card", card), ("chart", chart)];
+    for (scene, paint) in scenes {
+        let picture = record(paint);
+        for (name, projection) in projections() {
+            check_picture_replay(&format!("{scene} {name}"), FRAME, |cx| {
+                cx.draw_picture_resampled(&picture, &projection, ResampleOptions::DEFAULT)
+                    .unwrap();
+            });
+        }
+    }
+}
+
+#[test]
+fn mapping_without_painting_matches_the_paint() {
+    let picture = record(card);
+    for (_, projection) in projections() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+        let mut frame = Frame::new(&mut buffer);
+        let mut cx = PaintCx::new(&mut frame);
+        cx.with_child(3, 2, LocalRect::new(0, 0, 40, 16), |cx| {
+            let mapping = cx.picture_mapping(&picture, &projection);
+            let draw = cx
+                .draw_picture_resampled(&picture, &projection, ResampleOptions::DEFAULT)
+                .unwrap();
+            assert_eq!(mapping, draw.mapping);
+            assert_eq!(mapping.origin(), [3, 2]);
+            assert_eq!(
+                Rect::new(3, 2, 40, 16).intersection(mapping.visible()),
+                mapping.visible()
+            );
+        });
+    }
+}
+
+#[test]
+fn thumbnails_fit_their_size_and_keep_the_picture_recognizable() {
+    let picture = record(card);
+    let thumbnail = picture
+        .thumbnail(Size::new(12, 4), ResampleOptions::DEFAULT)
+        .unwrap();
+    assert_eq!(thumbnail.bounds(), Rect::new(0, 0, 12, 4));
+    // Every cell is drawn (the card is opaque), in the card's background.
+    let buffer = thumbnail.buffer();
+    for y in 0..4 {
+        for x in 0..12 {
+            assert_eq!(
+                buffer.get(Point::new(x, y)).unwrap().style.bg,
+                Some(Color::Rgb(20, 24, 48)),
+                "{x},{y}"
+            );
+        }
+    }
+    // The border's corners still show ink.
+    for point in [
+        Point::new(0, 0),
+        Point::new(11, 0),
+        Point::new(0, 3),
+        Point::new(11, 3),
+    ] {
+        assert_ne!(buffer.get(point).unwrap().symbol.as_str(), " ", "{point:?}");
+    }
+    // Hits carry over; a thumbnail of the picture's own size replays it exactly.
+    assert_eq!(thumbnail.hits().regions()[0].area, Rect::new(0, 0, 12, 4));
+    let same = picture.thumbnail(SCENE, ResampleOptions::DEFAULT).unwrap();
+    assert_eq!(same.buffer(), picture.buffer());
+    assert_eq!(same.hits(), picture.hits());
+    let empty = picture
+        .thumbnail(Size::new(0, 3), ResampleOptions::DEFAULT)
+        .unwrap();
+    assert!(empty.bounds().is_empty());
+}
+
+fn arbitrary_projection() -> impl Strategy<Value = Projection> {
+    (
+        0.2_f64..3.0,
+        0.5_f64..2.0,
+        -1.2_f64..1.2,
+        -0.6_f64..0.6,
+        -8.0_f64..30.0,
+        -4.0_f64..14.0,
+        prop::bool::ANY,
+    )
+        .prop_filter_map(
+            "invertible",
+            |(scale, aspect, angle, skew, dx, dy, perspective)| {
+                let linear = Projection::scale_xy(scale, scale * aspect)
+                    .ok()?
+                    .then(&Projection::skew(skew, 0.0).ok()?)
+                    .ok()?
+                    .then(&Projection::rotate(angle).ok()?)
+                    .ok()?
+                    .then(&Projection::translate(dx, dy).ok()?)
+                    .ok()?;
+                if !perspective {
+                    return Some(linear);
+                }
+                let m = linear.matrix();
+                Projection::from_matrix([
+                    m[0],
+                    m[1],
+                    m[2],
+                    m[3],
+                    m[4],
+                    m[5],
+                    0.01 * skew,
+                    0.004 * angle,
+                    1.0,
+                ])
+                .ok()
+            },
+        )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn resampling_is_deterministic_bounded_and_routes_hits(projection in arbitrary_projection()) {
+        let picture = record(card);
+        let paint_over = |buffer: &mut Buffer| -> PictureMapping {
+            let mut frame = Frame::new(buffer);
+            let mut cx = PaintCx::new(&mut frame);
+            cx.fill(LocalRect::new(0, 0, FRAME.width, FRAME.height), "·", Style::new());
+            cx.draw_picture_resampled(&picture, &projection, ResampleOptions::DEFAULT)
+                .unwrap()
+                .mapping
+        };
+        let mut first = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+        let mapping = paint_over(&mut first);
+        let mut second = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
+        paint_over(&mut second);
+        prop_assert!(first == second);
+        let visible = mapping.visible();
+        for y in 0..FRAME.height {
+            for x in 0..FRAME.width {
+                let point = Point::new(x, y);
+                if !visible.contains(point) {
+                    prop_assert_eq!(first.get(point).unwrap().symbol.as_str(), "·");
+                }
+            }
+        }
+        assert_wide_intact(&first);
+        assert_routing(&picture, &projection);
+    }
+}

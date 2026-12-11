@@ -79,7 +79,6 @@ use crate::geometry::{Rect, Size};
 use crate::hit::HitMap;
 use crate::image::ImageContribution;
 use crate::paint::{LocalRect, PaintCx};
-use crate::projection::ProjectionClass;
 use crate::selection::SelectionScene;
 use crate::semantic::SemanticScene;
 use crate::style::Style;
@@ -156,9 +155,6 @@ impl std::error::Error for PictureError {}
 /// Why a picture could not be drawn through a projection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PictureReplayError {
-    /// Only integer translations replay today; scaling, affine and projective projections need
-    /// the cell resampler.
-    UnsupportedProjection(ProjectionClass),
     /// The translation does not fit the painting context's coordinates.
     OutOfRange,
 }
@@ -166,10 +162,6 @@ pub enum PictureReplayError {
 impl std::fmt::Display for PictureReplayError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnsupportedProjection(class) => write!(
-                formatter,
-                "pictures draw through integer translations only until the resampler ({class:?})"
-            ),
             Self::OutOfRange => write!(formatter, "translation out of range"),
         }
     }
@@ -197,6 +189,9 @@ pub enum ReplayPath {
     Cells,
     /// Every recorded operation was issued again.
     Operations,
+    /// Drawn through a projection other than an integer translation: cells resampled onto the
+    /// terminal grid and metadata mapped through the same sampling (see [`crate::resample`]).
+    Resampled,
 }
 
 /// The identity a picture was recorded for: its component and paint revision, the parts of a

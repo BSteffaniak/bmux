@@ -1,0 +1,127 @@
+area 0,0 48x20
+[text]
+  0|╭─────────────────────────────────────────────╮ |
+  1|│                                             │ |
+  2|│   s i l v e r / s a l e s / o r d e r s     │ |
+  3|│                                             │ |
+  4|│   界    r o w s   1 , 0 2 4                 │ |
+  5|│                                             │ |
+  6|│           ▂▂▄▄▆▆██▆▆▄▄▂▂                    │ |
+  7|│   ▂▂▄▄▆▆██████████████████▆▆▄▄▂▂            │ |
+  8|│          ⣤⣤⣤⣤⣿⣿⣿  ░░▒▒▓▓                    │ |
+  9|│   ⣤⣤⣤⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿  ░░▒▒▓▓                    │ |
+ 10|│         O K                                 │ |
+ 11|│                                             │ |
+ 12|│                                             │ |
+ 13|│                                             │ |
+ 14|╰─────────────────────────────────────────────╯ |
+ 15|                                                |
+ 16|                                                |
+ 17|                                                |
+ 18|                                                |
+ 19|                                                |
+[cells]
+  4 4:w2"界" 5:cont
+[styles]
+ s0 fg=bright-blue bg=#141830
+ s1 bg=#141830
+ s2 fg=white bg=#141830 mod=bold link=92512c94
+ s3 fg=yellow bg=#141830
+ s4 fg=white bg=#141830
+ s5 fg=green bg=#141830
+ s6 fg=cyan bg=#141830
+ s7 bg=green
+ s8 fg=black bg=green
+ s9 plain
+[style-runs]
+  0 s0*48
+  1 s0*48
+  2 s0*2 s1*2 s2*38 s1*4 s0*2
+  3 s0*2 s1*2 s2*38 s1*4 s0*2
+  4 s0*2 s1*2 s3*6 s4*20 s1*16 s0*2
+  5 s0*2 s1*2 s3*6 s4*20 s1*16 s0*2
+  6 s0*2 s1*2 s5*30 s1*12 s0*2
+  7 s0*2 s1*2 s5*30 s1*12 s0*2
+  8 s0*2 s1*2 s6*22 s1*20 s0*2
+  9 s0*2 s1*2 s6*22 s1*20 s0*2
+ 10 s0*2 s1*2 s7*6 s8*4 s7*6 s1*26 s0*2
+ 11 s0*2 s1*2 s7*6 s8*4 s7*6 s1*26 s0*2
+ 12 s0*2 s1*44 s0*2
+ 13 s0*2 s1*44 s0*2
+ 14 s0*48
+ 15 s0*48
+ 16 s9*48
+ 17 s9*48
+ 18 s9*48
+ 19 s9*48
+[frame]
+ cursor=6,4 visible
+ focus-scope="card"
+ images-declared=false
+ clock=none
+[hits]
+ "card" 0,0 48x16 layer=0 role=action pointer=auto flags=vph-e tab=0
+ "ok" 4,10 16x4 layer=1 role=action pointer=auto flags=vp-fe tab=0
+[semantics]
+ "title" 4,2 38x2 role="heading"
+[selection-scopes]
+ "body" area=2,2 44x4 init=2,2 44x4 capture=disabled order=0 rev=0 autoscroll=off0
+[selection-content]
+ materialized-fragments=19
+ frag "title:0:0:1" scope="body" content="title" 4,2 2x2 order=0 src=0..1 rev=0
+ frag "title:0:1:2" scope="body" content="title" 6,2 2x2 order=0 src=1..2 rev=0
+ frag "title:0:2:3" scope="body" content="title" 8,2 2x2 order=0 src=2..3 rev=0
+ frag "title:0:3:4" scope="body" content="title" 10,2 2x2 order=0 src=3..4 rev=0
+ frag "title:0:4:5" scope="body" content="title" 12,2 2x2 order=0 src=4..5 rev=0
+ frag "title:0:5:6" scope="body" content="title" 14,2 2x2 order=0 src=5..6 rev=0
+ frag "title:0:6:7" scope="body" content="title" 16,2 2x2 order=0 src=6..7 rev=0
+ frag "title:0:7:8" scope="body" content="title" 18,2 2x2 order=0 src=7..8 rev=0
+ frag "title:0:8:9" scope="body" content="title" 20,2 2x2 order=0 src=8..9 rev=0
+ frag "title:0:9:10" scope="body" content="title" 22,2 2x2 order=0 src=9..10 rev=0
+ frag "title:0:10:11" scope="body" content="title" 24,2 2x2 order=0 src=10..11 rev=0
+ frag "title:0:11:12" scope="body" content="title" 26,2 2x2 order=0 src=11..12 rev=0
+ frag "title:0:12:13" scope="body" content="title" 28,2 2x2 order=0 src=12..13 rev=0
+ frag "title:0:13:14" scope="body" content="title" 30,2 2x2 order=0 src=13..14 rev=0
+ frag "title:0:14:15" scope="body" content="title" 32,2 2x2 order=0 src=14..15 rev=0
+ frag "title:0:15:16" scope="body" content="title" 34,2 2x2 order=0 src=15..16 rev=0
+ frag "title:0:16:17" scope="body" content="title" 36,2 2x2 order=0 src=16..17 rev=0
+ frag "title:0:17:18" scope="body" content="title" 38,2 2x2 order=0 src=17..18 rev=0
+ frag "title:0:18:19" scope="body" content="title" 40,2 2x2 order=0 src=18..19 rev=0
+[links]
+ 92512c94 "https://example.com/orders"
+[written]
+ tracked
+  0 0..48
+  1 0..48
+  2 0..48
+  3 0..48
+  4 0..48
+  5 0..48
+  6 0..48
+  7 0..48
+  8 0..48
+  9 0..48
+ 10 0..48
+ 11 0..48
+ 12 0..48
+ 13 0..48
+ 14 0..48
+ 15 0..48
+[painted]
+ tracked
+  0 0..48
+  1 0..48
+  2 0..48
+  3 0..48
+  4 0..48
+  5 0..48
+  6 0..48
+  7 0..48
+  8 0..48
+  9 0..48
+ 10 0..48
+ 11 0..48
+ 12 0..48
+ 13 0..48
+ 14 0..48
+ 15 0..48

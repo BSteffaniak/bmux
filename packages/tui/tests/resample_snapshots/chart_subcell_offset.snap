@@ -1,0 +1,88 @@
+area 0,0 48x20
+[text]
+  0|  ╷ ⠠⢄⡀   ⢀⡠⠤⢄⡀                                 |
+  1|  │                 ▗                           |
+  2|  │               ▐ ▐ ▗                         |
+  3|  │           ▗ ▐ ▐ ▐ ▐ ▗                       |
+  4|  │         ▐ ▐ ▐ ▐ ▐ ▐ ▐                       |
+  5|  │       ▐ ▐ ▐ ▐ ▐ ▐ ▐ ▐                       |
+  6|  │   ▗ ▐ ▐ ▐ ▐ ▐ ▐ ▐ ▐ ▐                       |
+  7|  └──────────────────────                       |
+  8|                                                |
+  9|                                                |
+ 10|                                                |
+ 11|                                                |
+ 12|                                                |
+ 13|                                                |
+ 14|                                                |
+ 15|                                                |
+ 16|                                                |
+ 17|                                                |
+ 18|                                                |
+ 19|                                                |
+[styles]
+ s0 plain
+ s1 fg=bright-black
+ s2 fg=magenta
+ s3 fg=cyan
+ s4 fg=red
+ s5 fg=green
+ s6 fg=yellow
+[style-runs]
+  0 s0*2 s1*1 s0*1 s2*12 s0*32
+  1 s0*2 s1*1 s0*15 s3*1 s0*1 s4*1 s0*27
+  2 s0*2 s1*1 s0*13 s5*1 s0*1 s3*1 s0*1 s4*1 s0*1 s6*1 s0*1 s5*1 s0*23
+  3 s0*2 s1*1 s0*9 s4*1 s0*1 s6*1 s0*1 s5*1 s0*1 s3*1 s0*1 s4*1 s0*1 s6*1 s0*1 s5*1 s0*23
+  4 s0*2 s1*1 s0*7 s3*1 s0*1 s4*1 s0*1 s6*1 s0*1 s5*1 s0*1 s3*1 s0*1 s4*1 s0*1 s6*1 s0*1 s5*1 s0*23
+  5 s0*2 s1*1 s0*3 s6*1 s0*1 s5*1 s0*1 s3*1 s0*1 s4*1 s0*1 s6*1 s0*1 s5*1 s0*1 s3*1 s0*1 s4*1 s0*1 s6*1 s0*1 s5*1 s0*23
+  6 s0*2 s1*1 s0*1 s4*1 s0*1 s6*1 s0*1 s5*1 s0*1 s3*1 s0*1 s4*1 s0*1 s6*1 s0*1 s5*1 s0*1 s3*1 s0*1 s4*1 s0*1 s6*1 s0*1 s5*1 s0*23
+  7 s0*2 s1*23 s0*23
+  8 s0*48
+  9 s0*48
+ 10 s0*48
+ 11 s0*48
+ 12 s0*48
+ 13 s0*48
+ 14 s0*48
+ 15 s0*48
+ 16 s0*48
+ 17 s0*48
+ 18 s0*48
+ 19 s0*48
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "bar-0" 4,0 1x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-1" 6,0 1x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-2" 8,0 1x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-3" 10,0 1x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-4" 12,0 1x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-5" 14,0 1x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-6" 16,0 1x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-7" 18,0 1x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-8" 20,0 1x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-9" 22,0 1x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "bar-10" 24,0 1x7 layer=0 role=action pointer=auto flags=vp--e tab=0
+[written]
+ tracked
+  0 1..18
+  1 1..23
+  2 1..27
+  3 1..27
+  4 1..27
+  5 1..27
+  6 1..27
+  7 1..27
+[painted]
+ tracked
+  0 1..18
+  1 1..23
+  2 1..27
+  3 1..27
+  4 1..27
+  5 1..27
+  6 1..27
+  7 1..27
