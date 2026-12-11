@@ -50,6 +50,13 @@ controller, each with bdag parity fixtures. Live items have landed too:
 - **Example**: `examples/plane_showcase` (live tables, charts, code viewers and
   text), with frame snapshots of its key states in
   `tests/plane_showcase_frames.rs`.
+- **Rendering showcases** (`packages/tui-components/examples/README.md`):
+  `resample_showcase` (a live component drawn through scale, rotation, skew and
+  perspective, clicks inverse-mapped through `PictureMapping`), `cache_showcase`
+  (a dashboard with `PictureCacheStats` live and the cache toggled),
+  `picture_stamp` (one picture stamped at whole-cell offsets against painting
+  it N times) and `plane_large` (2,400 generated items with pan, zoom, overview
+  and box selection), each with frame snapshots in `tests/<name>_frames.rs`.
 
 ## Vocabulary
 
