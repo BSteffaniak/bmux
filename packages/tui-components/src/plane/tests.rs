@@ -412,6 +412,80 @@ fn index_edits_compaction_and_cached_bounds_match_brute_force() {
 }
 
 #[test]
+// Bounds are exact unions of the items' coordinates: compared exactly on purpose.
+#[allow(clippy::float_cmp)]
+fn index_queries_at_the_bounds_and_cached_bounds_after_moves_are_exact() {
+    let mut rng = Rng(0x0DDB_1A5E_5BAD_5EED);
+    let mut index = PlaneIndex::new(16.0);
+    for id in 0..120 {
+        let rect = WorldRect::new(rng.range(-200.0, 200.0), rng.range(-90.0, 90.0), 7.5, 3.25);
+        assert!(index.insert(ItemId(id), rect));
+    }
+    let all: Vec<ItemId> = index.iter().map(|(id, _)| id).collect();
+    let check = |index: &PlaneIndex, area: WorldBounds| {
+        let found: Vec<ItemId> = index.query(area).iter().map(|(id, _)| *id).collect();
+        assert_eq!(found, brute(index, area), "{area:?}");
+        found
+    };
+    // Exactly the bounds: the whole-plane walk, finding everything.
+    let b = index.bounds();
+    assert_eq!(b, WorldBounds::union_of(index.iter().map(|(_, rect)| rect)));
+    assert_eq!(check(&index, b), all);
+    assert_eq!(index.last_query().examined, index.len());
+    // One ULP in from any side: the bucket path, still touching every item (edges inclusive).
+    let sides = [
+        WorldBounds::new(b.min_x.next_up(), b.min_y, b.max_x, b.max_y),
+        WorldBounds::new(b.min_x, b.min_y.next_up(), b.max_x, b.max_y),
+        WorldBounds::new(b.min_x, b.min_y, b.max_x.next_down(), b.max_y),
+        WorldBounds::new(b.min_x, b.min_y, b.max_x, b.max_y.next_down()),
+    ];
+    for area in sides {
+        assert!(!area.contains(&index.bounds()));
+        assert_eq!(check(&index, area), all);
+    }
+    // A strip ending on the bounds' left edge touches the leftmost item; one ULP short, none.
+    let edge = WorldBounds::new(b.min_x - 10.0, b.min_y, b.min_x, b.max_y);
+    assert_ne!(check(&index, edge), Vec::<ItemId>::new());
+    let short = WorldBounds::new(b.min_x - 10.0, b.min_y, b.min_x.next_down(), b.max_y);
+    assert_eq!(check(&index, short), Vec::<ItemId>::new());
+    // One ULP out on every side: still the whole plane.
+    let grown = WorldBounds::new(
+        b.min_x.next_down(),
+        b.min_y.next_down(),
+        b.max_x.next_up(),
+        b.max_y.next_up(),
+    );
+    assert_eq!(check(&index, grown), all);
+    // Moving the item at each extreme inward shrinks the cached bounds; moving it back grows
+    // them again, and moving it in place keeps them.
+    for side in 0..4 {
+        let b = index.bounds();
+        let (id, rect) = index
+            .iter()
+            .find(|(_, r)| match side {
+                0 => r.x == b.min_x,
+                1 => r.y == b.min_y,
+                2 => r.right() == b.max_x,
+                _ => r.bottom() == b.max_y,
+            })
+            .expect("an item on every edge");
+        assert!(index.insert(id, WorldRect::new(0.0, 0.0, rect.width, rect.height)));
+        let moved = index.bounds();
+        assert_eq!(
+            moved,
+            WorldBounds::union_of(index.iter().map(|(_, rect)| rect))
+        );
+        assert_ne!(moved, b, "side {side}");
+        assert_eq!(check(&index, moved).len(), index.len());
+        assert!(index.insert(id, rect));
+        assert_eq!(index.bounds(), b, "side {side}");
+        assert_eq!(check(&index, b), all);
+        assert!(index.insert(id, rect));
+        assert_eq!(index.bounds(), b);
+    }
+}
+
+#[test]
 fn camera_queries_match_brute_force() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let index = grid_index(40, 60);
