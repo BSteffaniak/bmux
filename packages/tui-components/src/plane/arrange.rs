@@ -76,9 +76,46 @@ pub struct ArrangedConnector {
     pub source: ItemBounds,
     /// The downstream item's rectangle.
     pub target: ItemBounds,
-    /// World bounds of the route and both items ([`ConnectorRoute::bounds`]), kept for
-    /// [`ConnectorSource::bounds`].
-    pub bounds: WorldBounds,
+    /// World bounds of the route and both items, worked out by [`Self::new`].
+    bounds: WorldBounds,
+}
+
+impl ArrangedConnector {
+    /// The route along `points` from `from` (at `source`) to `to` (at `target`), with its world
+    /// bounds worked out once.
+    #[must_use]
+    pub fn new(
+        from: ItemId,
+        to: ItemId,
+        points: Vec<(f64, f64)>,
+        source: ItemBounds,
+        target: ItemBounds,
+    ) -> Self {
+        let bounds = ConnectorRoute {
+            points: &points,
+            source,
+            target,
+        }
+        .bounds();
+        Self {
+            from,
+            to,
+            points,
+            source,
+            target,
+            bounds,
+        }
+    }
+
+    /// World bounds of the route and both items ([`ConnectorRoute::bounds`]) as they were
+    /// when the connector was made ([`ConnectorSource::bounds`] of
+    /// [`ArrangedPlane::connector_source`]). They are not updated when [`Self::points`],
+    /// [`Self::source`] or [`Self::target`] change afterwards: make the connector again with
+    /// [`Self::new`] instead of editing those.
+    #[must_use]
+    pub const fn bounds(&self) -> WorldBounds {
+        self.bounds
+    }
 }
 
 /// An arrangement's routes as a [`ConnectorSource`], inked on demand by a closure (see
@@ -200,20 +237,13 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
             .connectors
             .iter()
             .filter_map(|c| {
-                let (source, target) = (bounds_of(c.from), bounds_of(c.to));
-                Some(ArrangedConnector {
-                    from: placed.get(c.from)?.item,
-                    to: placed.get(c.to)?.item,
-                    bounds: ConnectorRoute {
-                        points: &c.points,
-                        source,
-                        target,
-                    }
-                    .bounds(),
-                    points: c.points.clone(),
-                    source,
-                    target,
-                })
+                Some(ArrangedConnector::new(
+                    placed.get(c.from)?.item,
+                    placed.get(c.to)?.item,
+                    c.points.clone(),
+                    bounds_of(c.from),
+                    bounds_of(c.to),
+                ))
             })
             .collect();
         let regions = arrangement
@@ -344,7 +374,8 @@ mod tests {
 
     use super::ArrangedPlane;
     use crate::plane::{
-        ConnectorFlow, ConnectorInk, ItemId, Plane, PlaneState, PlaneStyles, WorldBounds,
+        ConnectorFlow, ConnectorInk, ConnectorRoute, ConnectorSource, ItemId, Plane, PlaneState,
+        PlaneStyles, WorldBounds,
     };
     use crate::theme::ComponentTheme;
 
@@ -390,6 +421,12 @@ mod tests {
         assert_eq!(plane.routes.len(), arrangement.connectors.len());
         for (route, connector) in plane.routes.iter().zip(&arrangement.connectors) {
             assert_eq!(route.points, connector.points);
+            let whole = ConnectorRoute {
+                points: &route.points,
+                source: route.source,
+                target: route.target,
+            };
+            assert_eq!(route.bounds(), whole.bounds());
             let source = &arrangement.items[connector.from];
             assert_eq!(route.from, ItemId(source.id * 10));
             assert_eq!((route.source.x, route.source.y), (source.x, source.y));
@@ -418,6 +455,12 @@ mod tests {
         let connectors = plane.connectors(|_| ink);
         assert_eq!(connectors.len(), plane.routes.len());
         assert_eq!(connectors[0].points, plane.routes[0].points.as_slice());
+        let source = plane.connector_source(|_| ink);
+        for (index, route) in plane.routes.iter().enumerate() {
+            assert_eq!(source.bounds(index), route.bounds());
+            assert_eq!(source.target(index), route.target);
+            assert_eq!(source.route(index).target, route.target);
+        }
         let zones = plane.zones(|z| z.path.last().copied().unwrap_or_default().into());
         assert_eq!(zones[2].label, "clean");
         assert_eq!(zones[2].depth, 1);
