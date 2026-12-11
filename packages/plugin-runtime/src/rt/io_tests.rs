@@ -668,3 +668,185 @@ async fn dynamic_hand_off_local_pipes_both_ways_through_rust_wakers() {
 async fn dynamic_hand_off_local_pipes_both_ways_through_the_waker_shim() {
     dynamic_hand_off_local_pipes_both_ways(true).await;
 }
+
+// ---- Windows named pipes ----------------------------------------------------
+
+/// A pipe name no other test or process uses.
+fn pipe_name(name: &str) -> String {
+    format!(
+        r"\\.\pipe\prt-{}-{name}-{}",
+        std::process::id(),
+        switchy_uuid::Uuid::new_v4()
+    )
+}
+
+/// Named pipes are declared host IO on every platform: refused without the
+/// grant (the host answers `RT_DENIED` across the boundary), bundled and
+/// through the boundary, before any pipe is touched.
+#[switchy_async::test]
+async fn named_pipes_are_refused_without_the_declared_grant() {
+    use super::net::{NamedPipeListener, NamedPipeStream};
+    let name = pipe_name("denied");
+    // No scope, or a scope granting everything else.
+    assert_eq!(
+        NamedPipeListener::bind(&name).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    let others: HostIoSet = HostIo::ALL
+        .iter()
+        .filter(|io| !matches!(io, HostIo::NamedPipeConnect | HostIo::NamedPipeListen))
+        .collect();
+    {
+        let tasks = BackgroundTasks::new().with_host_io(others);
+        let _scope = tasks.enter();
+        let error = NamedPipeListener::bind(&name).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains("named-pipe-listen"), "{error}");
+        let error = NamedPipeStream::connect(&name).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains("named-pipe-connect"), "{error}");
+    }
+
+    let (host, client) = dynamic(true);
+    host.bind_scope(51, BackgroundTasks::new().with_host_io(others));
+    let route = client.host_io(51);
+    let error = route.named_pipe_bind(&name).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains("named-pipe-listen"), "{error}");
+    let error = route.named_pipe_connect(&name).await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains("named-pipe-connect"), "{error}");
+    // Outside any plugin scope nothing is granted.
+    assert_eq!(
+        client.host_io(0).named_pipe_bind(&name).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(host.io_object_count(), 0);
+    host.unbind_scope(51);
+}
+
+/// Off Windows the granted kinds exist but every open is unsupported, the
+/// same answer bundled and from the host.
+#[cfg(not(windows))]
+#[switchy_async::test]
+async fn named_pipes_are_unsupported_off_windows() {
+    use super::net::{NamedPipeListener, NamedPipeStream};
+    let name = pipe_name("unsupported");
+    {
+        let tasks = BackgroundTasks::new().with_host_io(all());
+        let _scope = tasks.enter();
+        assert_eq!(
+            NamedPipeListener::bind(&name).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            NamedPipeStream::connect(&name).await.unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+
+    let (host, client) = dynamic(false);
+    host.bind_scope(53, BackgroundTasks::new().with_host_io(all()));
+    let route = client.host_io(53);
+    assert_eq!(
+        route.named_pipe_bind(&name).unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(
+        route.named_pipe_connect(&name).await.unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(host.io_object_count(), 0, "nothing was opened");
+    host.unbind_scope(53);
+}
+
+/// A private pipe admits its one client, reports the client's process id,
+/// refuses a second instance and a second accept, and (through the
+/// boundary) closes with its scope.
+#[cfg(windows)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn named_pipes_round_trip_bundled_and_through_the_boundary() {
+    use super::net::{NamedPipeListener, NamedPipeStream};
+    use std::{future::Future as _, task::Poll};
+    async fn exchange(
+        mut listener: NamedPipeListener,
+        connect: impl std::future::Future<Output = io::Result<NamedPipeStream>>,
+    ) -> NamedPipeListener {
+        // The accept waits before any client exists, then on a task of its
+        // own: only the pipe's arrival can wake it.
+        let mut accepting = Box::pin(async move {
+            let accepted = listener.accept().await;
+            (listener, accepted)
+        });
+        let parked =
+            std::future::poll_fn(|cx| Poll::Ready(accepting.as_mut().poll(cx).is_pending())).await;
+        assert!(parked, "no client has connected yet");
+        let acceptor = switchy_async::task::spawn(accepting);
+        let mut client = connect.await.unwrap();
+        let (mut listener, accepted) = switchy_async::time::timeout(HANG_GUARD, acceptor)
+            .await
+            .expect("the client's arrival wakes the pending accept")
+            .unwrap();
+        let mut server = accepted.unwrap();
+        assert_eq!(server.client_pid().unwrap(), std::process::id());
+        assert_eq!(
+            client.client_pid().unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        client.write_all(b"pipe").await.unwrap();
+        let mut buffer = [0; 4];
+        server.read_exact(&mut buffer).await.unwrap();
+        assert_eq!(&buffer, b"pipe");
+        server.write_all(b"back").await.unwrap();
+        client.read_exact(&mut buffer).await.unwrap();
+        assert_eq!(&buffer, b"back");
+        assert_eq!(
+            listener.accept().await.unwrap_err().kind(),
+            io::ErrorKind::NotConnected,
+            "one client per listener"
+        );
+        listener
+    }
+
+    let tasks = BackgroundTasks::new().with_host_io(all());
+    {
+        let _scope = tasks.enter();
+        // Only this machine's pipes: never a file or another machine's pipe.
+        for other in [r"C:\Windows\win.ini", r"\\server\pipe\x", r"\\.\pipe\"] {
+            assert_eq!(
+                NamedPipeStream::connect(other).await.unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                NamedPipeListener::bind(other).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        let name = pipe_name("bundled");
+        let listener = NamedPipeListener::bind(&name).unwrap();
+        assert!(
+            NamedPipeListener::bind(&name).is_err(),
+            "the name is claimed"
+        );
+        drop(exchange(listener, NamedPipeStream::connect(&name)).await);
+    }
+
+    let (host, client) = dynamic(false);
+    host.bind_scope(55, BackgroundTasks::new().with_host_io(all()));
+    let route = client.host_io(55);
+    assert_eq!(
+        route
+            .named_pipe_connect(r"C:\Windows\win.ini")
+            .await
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    let name = pipe_name("dynamic");
+    let listener = route.named_pipe_bind(&name).unwrap();
+    assert!(route.named_pipe_bind(&name).is_err(), "the name is claimed");
+    let _listener = exchange(listener, route.named_pipe_connect(&name)).await;
+    assert!(host.io_object_count() > 0);
+    host.unbind_scope(55);
+    assert_eq!(host.io_object_count(), 0);
+}

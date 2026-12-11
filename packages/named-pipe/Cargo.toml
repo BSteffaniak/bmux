@@ -1,0 +1,38 @@
+[package]
+authors     = { workspace = true }
+categories  = ["os::windows-apis"]
+description = "Windows named pipes private to the current user"
+edition     = { workspace = true }
+keywords    = ["bmux", "ipc", "named-pipe", "windows"]
+license     = { workspace = true }
+name        = "bmux_named_pipe"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+# The tests create pipes with the Win32 calls themselves.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
+
+[features]
+default          = []
+fail-on-warnings = []
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+# Linked by code the simulations run, but not exercised by them: before a simulation runs
+# it, remove this table so the check scans it.
+reason = "Security for Windows named pipes (local IPC and plug-rt named pipes); the simulations call the pane runtime in-process and open no named pipe."
+runs   = false

@@ -1,5 +1,5 @@
-//! TCP, UDP and Unix-domain sockets on the host runtime, the same API in both
-//! packaging modes.
+//! TCP, UDP and Unix-domain sockets and Windows named pipes on the host
+//! runtime, the same API in both packaging modes.
 //!
 //! Bundled builds wrap Tokio's sockets directly (no copy, no indirection
 //! beyond one match). Dynamic builds hold host objects through the plug-rt
@@ -796,6 +796,312 @@ mod unix {
                 #[cfg(not(bmux_plugin_dylib))]
                 Listener::Tcp(_) => Err(io::Error::other("not a Unix listener")),
                 Listener::Remote(object) => Ok(object.info()?.local_path.map(PathBuf::from)),
+            }
+        }
+    }
+}
+
+// ---- Windows named pipes -------------------------------------------------------
+
+pub use named_pipe::{NamedPipeListener, NamedPipeStream};
+
+/// Windows named pipes private to the current user (see [`bmux_named_pipe`]),
+/// declared on every platform so the host IO contract is the same
+/// everywhere: elsewhere every open fails with
+/// [`io::ErrorKind::Unsupported`] (after the grant is checked).
+pub(crate) mod named_pipe {
+    use super::{AsyncRead, AsyncWrite, OpenRequest, Pin, ReadBuf, RemoteObject, Route, fmt, io};
+    use std::{
+        ffi::OsStr,
+        task::{Context, Poll},
+    };
+
+    /// The first instance of `name`, private to the current user and
+    /// rejecting remote clients: what a bundled bind and the host's bind on a
+    /// dynamic plugin's behalf both create.
+    #[cfg(windows)]
+    pub(crate) fn create_native(
+        name: &OsStr,
+    ) -> io::Result<switchy_async::net::windows::named_pipe::NamedPipeServer> {
+        let name = local_pipe_name(name)?;
+        bmux_named_pipe::with_private_attributes(|attributes| {
+            // SAFETY: `attributes` and the descriptor it points to outlive the call.
+            unsafe {
+                switchy_async::net::windows::named_pipe::ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .reject_remote_clients(true)
+                    .create_with_security_attributes_raw(name, attributes)
+            }
+        })
+    }
+
+    /// Open `name`, refused unless the current user owns the pipe: what a
+    /// bundled connect and the host's connect on a dynamic plugin's behalf
+    /// both do.
+    #[cfg(windows)]
+    pub(crate) fn open_native(
+        name: &OsStr,
+    ) -> io::Result<switchy_async::net::windows::named_pipe::NamedPipeClient> {
+        use std::os::windows::io::AsHandle as _;
+        let name = local_pipe_name(name)?;
+        let client = switchy_async::net::windows::named_pipe::ClientOptions::new().open(name)?;
+        bmux_named_pipe::verify_owned_by_current_user(client.as_handle())?;
+        Ok(client)
+    }
+
+    /// `name` when it names a pipe on this machine (`\\.\pipe\...`): a
+    /// named pipe grant never opens a file, a device or another machine's pipe.
+    #[cfg(windows)]
+    fn local_pipe_name(name: &OsStr) -> io::Result<&OsStr> {
+        const PREFIX: &[u8] = br"\\.\pipe\";
+        let bytes = name.as_encoded_bytes();
+        if bytes.len() > PREFIX.len() && bytes[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+            Ok(name)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a named pipe's name must start with \\\\.\\pipe\\",
+            ))
+        }
+    }
+
+    /// Why a named pipe cannot be opened on this platform.
+    #[cfg(not(windows))]
+    pub(crate) fn unsupported() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows named pipes need a Windows host",
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn already_accepted() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::NotConnected,
+            "this named pipe already accepted its client",
+        )
+    }
+
+    enum Stream {
+        #[cfg(all(windows, not(bmux_plugin_dylib)))]
+        Server(switchy_async::net::windows::named_pipe::NamedPipeServer),
+        #[cfg(all(windows, not(bmux_plugin_dylib)))]
+        Client(switchy_async::net::windows::named_pipe::NamedPipeClient),
+        Remote(RemoteObject),
+    }
+
+    /// A connected Windows named pipe: accepted by a [`NamedPipeListener`],
+    /// or opened by [`NamedPipeStream::connect`].
+    pub struct NamedPipeStream {
+        inner: Stream,
+    }
+    impl fmt::Debug for NamedPipeStream {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter
+                .debug_struct("NamedPipeStream")
+                .finish_non_exhaustive()
+        }
+    }
+
+    impl NamedPipeStream {
+        /// Open the pipe `name` (`\\.\pipe\...`), refused with
+        /// [`io::ErrorKind::PermissionDenied`] unless the current user owns
+        /// it, so a pipe another user created first under a predictable name
+        /// is never spoken to. Needs [`crate::rt::io::HostIo::NamedPipeConnect`].
+        ///
+        /// # Errors
+        /// Undeclared use, a name that is not this machine's pipe
+        /// ([`io::ErrorKind::InvalidInput`]), a pipe owned by another user,
+        /// connection failures (every instance busy, say), or a platform
+        /// other than Windows.
+        pub async fn connect(name: impl AsRef<OsStr>) -> io::Result<Self> {
+            Self::connect_via(Route::current()?, name.as_ref()).await
+        }
+
+        pub(crate) async fn connect_via(route: Route, name: &OsStr) -> io::Result<Self> {
+            let inner = match route {
+                #[cfg(not(bmux_plugin_dylib))]
+                Route::Local => {
+                    crate::rt::io::check_local(crate::rt::io::HostIo::NamedPipeConnect)?;
+                    #[cfg(windows)]
+                    {
+                        Stream::Client(open_native(name)?)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        return Err(unsupported());
+                    }
+                }
+                Route::Remote { .. } => Stream::Remote(
+                    route
+                        .open(&OpenRequest::NamedPipeConnect {
+                            name: name.to_owned(),
+                        })
+                        .await?,
+                ),
+            };
+            Ok(Self { inner })
+        }
+
+        /// The process id of the client connected to an accepted stream, as
+        /// Windows reports it for the server's instance.
+        ///
+        /// # Errors
+        /// The pipe is closed, or this stream was opened as a client (only
+        /// the server side reports its peer).
+        pub fn client_pid(&self) -> io::Result<u32> {
+            match &self.inner {
+                #[cfg(all(windows, not(bmux_plugin_dylib)))]
+                Stream::Server(server) => {
+                    use std::os::windows::io::AsHandle as _;
+                    bmux_named_pipe::client_process_id(server.as_handle())
+                }
+                #[cfg(all(windows, not(bmux_plugin_dylib)))]
+                Stream::Client(_) => Err(not_accepted()),
+                Stream::Remote(object) => object.info()?.peer_pid.ok_or_else(not_accepted),
+            }
+        }
+    }
+
+    fn not_accepted() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "only a stream accepted by a named pipe server reports its client",
+        )
+    }
+
+    impl AsyncRead for NamedPipeStream {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            match &mut self.get_mut().inner {
+                #[cfg(all(windows, not(bmux_plugin_dylib)))]
+                Stream::Server(pipe) => Pin::new(pipe).poll_read(cx, buf),
+                #[cfg(all(windows, not(bmux_plugin_dylib)))]
+                Stream::Client(pipe) => Pin::new(pipe).poll_read(cx, buf),
+                Stream::Remote(object) => object.poll_read(cx, buf),
+            }
+        }
+    }
+    impl AsyncWrite for NamedPipeStream {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            data: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            match &mut self.get_mut().inner {
+                #[cfg(all(windows, not(bmux_plugin_dylib)))]
+                Stream::Server(pipe) => Pin::new(pipe).poll_write(cx, data),
+                #[cfg(all(windows, not(bmux_plugin_dylib)))]
+                Stream::Client(pipe) => Pin::new(pipe).poll_write(cx, data),
+                Stream::Remote(object) => object.poll_write(cx, data),
+            }
+        }
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            match &mut self.get_mut().inner {
+                #[cfg(all(windows, not(bmux_plugin_dylib)))]
+                Stream::Server(pipe) => Pin::new(pipe).poll_flush(cx),
+                #[cfg(all(windows, not(bmux_plugin_dylib)))]
+                Stream::Client(pipe) => Pin::new(pipe).poll_flush(cx),
+                Stream::Remote(object) => object.poll_flush(cx),
+            }
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            match &mut self.get_mut().inner {
+                #[cfg(all(windows, not(bmux_plugin_dylib)))]
+                Stream::Server(pipe) => Pin::new(pipe).poll_shutdown(cx),
+                #[cfg(all(windows, not(bmux_plugin_dylib)))]
+                Stream::Client(pipe) => Pin::new(pipe).poll_shutdown(cx),
+                Stream::Remote(object) => object.poll_shutdown(cx),
+            }
+        }
+    }
+
+    enum Listener {
+        #[cfg(all(windows, not(bmux_plugin_dylib)))]
+        Local(Option<switchy_async::net::windows::named_pipe::NamedPipeServer>),
+        Remote(RemoteObject),
+    }
+
+    /// One Windows named pipe server instance, private to the current user:
+    /// the current user owns it and is the only account its protected DACL
+    /// admits, remote clients are rejected, and it is the name's first
+    /// instance (binding a name that already exists fails), so it accepts
+    /// exactly one client and no other instance can appear beside it.
+    pub struct NamedPipeListener {
+        inner: Listener,
+    }
+    impl fmt::Debug for NamedPipeListener {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter
+                .debug_struct("NamedPipeListener")
+                .finish_non_exhaustive()
+        }
+    }
+
+    impl NamedPipeListener {
+        /// Create the first instance of the pipe `name` (`\\.\pipe\...`).
+        /// Needs [`crate::rt::io::HostIo::NamedPipeListen`].
+        ///
+        /// # Errors
+        /// Undeclared use, a name that is not this machine's pipe
+        /// ([`io::ErrorKind::InvalidInput`]), a name that already exists, or
+        /// a platform other than Windows.
+        pub fn bind(name: impl AsRef<OsStr>) -> io::Result<Self> {
+            Self::bind_via(Route::current()?, name.as_ref())
+        }
+
+        pub(crate) fn bind_via(route: Route, name: &OsStr) -> io::Result<Self> {
+            let inner = match route {
+                #[cfg(not(bmux_plugin_dylib))]
+                Route::Local => {
+                    crate::rt::io::check_local(crate::rt::io::HostIo::NamedPipeListen)?;
+                    #[cfg(windows)]
+                    {
+                        Listener::Local(Some(create_native(name)?))
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        return Err(unsupported());
+                    }
+                }
+                Route::Remote { .. } => {
+                    Listener::Remote(route.open_now(&OpenRequest::NamedPipeBind {
+                        name: name.to_owned(),
+                    })?)
+                }
+            };
+            Ok(Self { inner })
+        }
+
+        /// Wait for the client to connect, and take the connected instance.
+        /// Cancelling the wait loses no connection; once a client is taken,
+        /// further calls fail ([`io::ErrorKind::NotConnected`]).
+        ///
+        /// # Errors
+        /// Connection failures, or the client was already accepted.
+        pub async fn accept(&mut self) -> io::Result<NamedPipeStream> {
+            match &mut self.inner {
+                #[cfg(all(windows, not(bmux_plugin_dylib)))]
+                Listener::Local(pending) => {
+                    pending
+                        .as_ref()
+                        .ok_or_else(already_accepted)?
+                        .connect()
+                        .await?;
+                    let server = pending.take().ok_or_else(already_accepted)?;
+                    Ok(NamedPipeStream {
+                        inner: Stream::Server(server),
+                    })
+                }
+                Listener::Remote(object) => {
+                    let stream = std::future::poll_fn(|cx| object.poll_accept(cx)).await?;
+                    Ok(NamedPipeStream {
+                        inner: Stream::Remote(stream),
+                    })
+                }
             }
         }
     }

@@ -2050,32 +2050,43 @@ fn resolve_frame_codec_from_capabilities(
 }
 
 /// Open the local endpoint. Inside a dynamic plugin library this process's
-/// runtime is the host's, reached through plug-rt: the host connects the
-/// socket on the plugin's behalf (the plugin declares `unix-connect` host IO)
-/// and reports the peer's credentials, which are checked exactly as a direct
-/// connection checks them.
+/// runtime is the host's, reached through plug-rt: the host connects on the
+/// plugin's behalf (the plugin declares `unix-connect` and
+/// `named-pipe-connect` host IO). A Unix socket's peer credentials are
+/// reported and checked exactly as a direct connection checks them; a named
+/// pipe is refused unless the current user owns it, as a direct connection
+/// refuses it.
 async fn connect_local(endpoint: &IpcEndpoint) -> Result<ClientStream> {
     if !bmux_plugin_sdk::rt::is_dynamic_build() {
         return Ok(ClientStream::Local(
             LocalIpcStream::connect(endpoint).await?,
         ));
     }
-    #[cfg(unix)]
-    if let IpcEndpoint::UnixSocket(path) = endpoint {
-        let stream = bmux_plugin_sdk::rt::net::UnixStream::connect(path)
-            .await
-            .map_err(IpcTransportError::Io)?;
-        let peer = stream.peer_uid().map_err(IpcTransportError::Io)?;
-        bmux_ipc::transport::verify_peer_uid(
-            peer,
-            bmux_ipc::transport::IdentityPolicy::EffectiveUser,
-        )?;
-        return Ok(ClientStream::Bridge(ErasedIpcStream::new(Box::new(stream))));
+    match endpoint {
+        #[cfg(unix)]
+        IpcEndpoint::UnixSocket(path) => {
+            let stream = bmux_plugin_sdk::rt::net::UnixStream::connect(path)
+                .await
+                .map_err(IpcTransportError::Io)?;
+            let peer = stream.peer_uid().map_err(IpcTransportError::Io)?;
+            bmux_ipc::transport::verify_peer_uid(
+                peer,
+                bmux_ipc::transport::IdentityPolicy::EffectiveUser,
+            )?;
+            Ok(ClientStream::Bridge(ErasedIpcStream::new(Box::new(stream))))
+        }
+        #[cfg(windows)]
+        IpcEndpoint::WindowsNamedPipe(name) => {
+            let stream = bmux_plugin_sdk::rt::net::NamedPipeStream::connect(name)
+                .await
+                .map_err(IpcTransportError::Io)?;
+            Ok(ClientStream::Bridge(ErasedIpcStream::new(Box::new(stream))))
+        }
+        // The other platform's endpoint, refused as a direct connection refuses it.
+        _ => Err(ClientError::Transport(
+            IpcTransportError::UnsupportedEndpoint,
+        )),
     }
-    // plug-rt serves no named pipes: a dynamic plugin reaches only Unix-domain endpoints.
-    Err(ClientError::Transport(
-        IpcTransportError::UnsupportedEndpoint,
-    ))
 }
 
 fn endpoint_from_paths(paths: &ConfigPaths) -> IpcEndpoint {

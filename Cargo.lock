@@ -5863,6 +5863,7 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_codec",
+ "bmux_named_pipe",
  "bmux_performance_state",
  "bmux_recording_protocol",
  "bmux_socket_path",
@@ -5876,7 +5877,6 @@ dependencies = [
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_error_derive",
  "switchy_uuid",
- "windows-sys 0.61.2",
  "zstd 0.14.4",
 ]
 
@@ -5969,6 +5969,13 @@ dependencies = [
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid",
  "uniffi",
+]
+
+[[package]]
+name = "bmux_named_pipe"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6287,6 +6294,7 @@ name = "bmux_plugin_runtime"
 version = "0.0.1-alpha.4"
 dependencies = [
  "async-trait",
+ "bmux_named_pipe",
  "bmux_socket_path",
  "bmux_test_support",
  "iroh-base",

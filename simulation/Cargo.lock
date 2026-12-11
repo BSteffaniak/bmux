@@ -503,6 +503,7 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_codec",
+ "bmux_named_pipe",
  "bmux_socket_path",
  "libc",
  "serde",
@@ -510,7 +511,6 @@ dependencies = [
  "switchy_async",
  "switchy_error_derive",
  "switchy_uuid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -528,6 +528,13 @@ dependencies = [
  "bmux_error",
  "bmux_pty",
  "switchy_async",
+]
+
+[[package]]
+name = "bmux_named_pipe"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -653,6 +660,7 @@ dependencies = [
 name = "bmux_plugin_runtime"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_named_pipe",
  "bmux_socket_path",
  "log",
  "serde",

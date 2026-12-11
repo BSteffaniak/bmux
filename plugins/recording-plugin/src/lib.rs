@@ -335,8 +335,10 @@ impl Plugin for RecordingPlugin {
             .provide::<dyn provides::recording_process_environment_v1::v1::RecordingProcessEnvironmentV1>()
             .commands::<dyn declaration::Commands>()
             // `record` and `recording process` reach their dedicated runtime's
-            // socket and stop on the caller's terminal signals.
+            // socket (a named pipe on Windows) and stop on the caller's
+            // terminal signals.
             .host_io(rt::io::HostIo::UnixConnect)
+            .host_io(rt::io::HostIo::NamedPipeConnect)
             .host_io(rt::io::HostIo::Signal);
     }
 

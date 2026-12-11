@@ -9,7 +9,6 @@ use std::{
     path::{Path, PathBuf},
     ptr::null_mut,
 };
-use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
 use windows_sys::Win32::{
     Foundation::{GENERIC_READ, GENERIC_WRITE},
     Storage::FileSystem::{
@@ -159,41 +158,21 @@ pub(crate) fn publish(source: &Path, target: &Path) -> io::Result<()> {
 }
 
 pub(crate) struct ObserverListener {
-    server: Option<tokio::net::windows::named_pipe::NamedPipeServer>,
+    listener: bmux_plugin_sdk::rt::net::NamedPipeListener,
     endpoint: PathBuf,
 }
 impl ObserverListener {
-    /// A private named pipe that only the observer child may connect to.
-    ///
-    /// plug-rt serves no named pipes to dynamic plugins (as for the BMUX
-    /// client), so on Windows only the bundled plugin observes terminals.
+    /// A private named pipe that only the observer child may connect to: the
+    /// name's only instance, owned by and granted to the current user alone,
+    /// rejecting remote clients (`rt::net::NamedPipeListener`), and its one
+    /// client must be the observer child.
     pub(crate) fn bind() -> io::Result<Self> {
-        if bmux_plugin_sdk::rt::is_dynamic_build() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "terminal observers on Windows need the bundled broadcast plugin",
-            ));
-        }
         let endpoint = PathBuf::from(format!(
             r"\\.\pipe\bmux-broadcast-{}",
             switchy_uuid::Uuid::new_v4()
         ));
-        let security = Security::current_user()?;
-        let mut attributes = security.attributes();
-        // SAFETY: the descriptor remains live through pipe creation and is copied by Windows.
-        let server = unsafe {
-            tokio::net::windows::named_pipe::ServerOptions::new()
-                .first_pipe_instance(true)
-                .reject_remote_clients(true)
-                .create_with_security_attributes_raw(
-                    &endpoint,
-                    std::ptr::from_mut(&mut attributes).cast(),
-                )
-        }?;
-        Ok(Self {
-            server: Some(server),
-            endpoint,
-        })
+        let listener = bmux_plugin_sdk::rt::net::NamedPipeListener::bind(&endpoint)?;
+        Ok(Self { listener, endpoint })
     }
     pub(crate) fn endpoint(&self) -> &Path {
         &self.endpoint
@@ -201,24 +180,15 @@ impl ObserverListener {
     pub(crate) async fn accept(
         &mut self,
         child: u32,
-    ) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
-        let server = self
-            .server
-            .take()
-            .ok_or_else(|| io::Error::other("observer already accepted"))?;
-        server.connect().await?;
-        let mut peer = 0;
-        // SAFETY: connected pipe handle and output PID pointer are valid.
-        if unsafe { GetNamedPipeClientProcessId(server.as_raw_handle(), &mut peer) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if peer != child {
+    ) -> io::Result<bmux_plugin_sdk::rt::net::NamedPipeStream> {
+        let stream = self.listener.accept().await?;
+        if stream.client_pid()? != child {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "observer child identity mismatch",
             ));
         }
-        Ok(server)
+        Ok(stream)
     }
 }
 
@@ -228,19 +198,26 @@ mod tests {
 
     #[tokio::test]
     async fn observer_accepts_only_the_owned_child_identity() {
-        use tokio::net::windows::named_pipe::ClientOptions;
-        let mut listener = ObserverListener::bind().unwrap();
-        let client = ClientOptions::new().open(listener.endpoint()).unwrap();
-        // The test process is the connecting peer; claiming any other PID fails.
-        let wrong = std::process::id().wrapping_add(1);
-        assert!(listener.accept(wrong).await.is_err());
-        drop(client);
+        use bmux_plugin_sdk::rt::net::NamedPipeStream;
+        crate::host_io_scope(async {
+            let mut listener = ObserverListener::bind().unwrap();
+            assert!(
+                bmux_plugin_sdk::rt::net::NamedPipeListener::bind(listener.endpoint()).is_err(),
+                "no second instance beside the observer's"
+            );
+            let client = NamedPipeStream::connect(listener.endpoint()).await.unwrap();
+            // The test process is the connecting peer; claiming any other PID fails.
+            let wrong = std::process::id().wrapping_add(1);
+            assert!(listener.accept(wrong).await.is_err());
+            drop(client);
 
-        let mut listener = ObserverListener::bind().unwrap();
-        let client = ClientOptions::new().open(listener.endpoint()).unwrap();
-        let server = listener.accept(std::process::id()).await.unwrap();
-        drop(server);
-        drop(client);
+            let mut listener = ObserverListener::bind().unwrap();
+            let client = NamedPipeStream::connect(listener.endpoint()).await.unwrap();
+            let server = listener.accept(std::process::id()).await.unwrap();
+            drop(server);
+            drop(client);
+        })
+        .await;
     }
 
     #[test]

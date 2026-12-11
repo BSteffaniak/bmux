@@ -108,6 +108,7 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_codec",
+ "bmux_named_pipe",
  "bmux_socket_path",
  "libc",
  "serde",
@@ -115,7 +116,6 @@ dependencies = [
  "switchy_async",
  "switchy_error_derive",
  "switchy_uuid",
- "windows-sys",
 ]
 
 [[package]]
@@ -123,6 +123,13 @@ name = "bmux_keyboard"
 version = "0.0.1-alpha.4"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "bmux_named_pipe"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]
@@ -137,6 +144,7 @@ dependencies = [
 name = "bmux_plugin_runtime"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_named_pipe",
  "bmux_socket_path",
  "log",
  "serde",

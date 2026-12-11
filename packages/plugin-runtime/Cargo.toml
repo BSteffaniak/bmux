@@ -96,6 +96,10 @@ log          = { workspace = true }
 switchy_log  = { workspace = true, features = ["log", "tracing"] }
 tracing-core = { workspace = true, features = ["std"] }
 
+# Named pipes private to the current user (`rt::net::NamedPipeListener`/`NamedPipeStream`).
+[target.'cfg(windows)'.dependencies]
+bmux_named_pipe = { workspace = true }
+
 # Windows hosts keep Tokio (dynamic plugins never: see above).
 [target.'cfg(all(windows, not(bmux_plugin_dylib)))'.dependencies]
 switchy_async = { workspace = true, features = ["test-util", "tokio"] }

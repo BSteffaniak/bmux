@@ -105,6 +105,7 @@ members = [
     "packages/snapshot-runtime",
     "packages/sandbox-harness",
     "packages/socket-path",
+    "packages/named-pipe",
     "packages/scene-protocol",
     "packages/scene-protocol-render",
     "packages/simvar-tui",
@@ -342,6 +343,7 @@ bmux_markdown = { version = "0.0.1-alpha.4", default-features = false, path = "p
 bmux_mermaid_render = { version = "0.0.1-alpha.4", default-features = false, path = "packages/mermaid-render" }
 bmux_mobile_core = { version = "0.0.1-alpha.4", default-features = false, path = "packages/mobile-core" }
 bmux_mobile_ffi = { version = "0.0.1-alpha.4", default-features = false, path = "packages/mobile-ffi" }
+bmux_named_pipe = { version = "0.0.1-alpha.4", default-features = false, path = "packages/named-pipe" }
 bmux_pane_runtime_state = { version = "0.0.1-alpha.4", default-features = false, path = "packages/pane-runtime-state" }
 bmux_perf_telemetry = { version = "0.0.1-alpha.4", default-features = false, path = "packages/perf-telemetry" }
 bmux_performance_state = { version = "0.0.1-alpha.4", default-features = false, path = "packages/performance-state" }

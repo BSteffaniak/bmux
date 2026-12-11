@@ -523,6 +523,22 @@ impl HostIoRoute {
         super::net::UnixListener::bind_via(self.0, path.as_ref())
     }
     /// # Errors
+    /// As [`super::net::NamedPipeStream::connect`].
+    pub async fn named_pipe_connect(
+        self,
+        name: impl AsRef<std::ffi::OsStr>,
+    ) -> io::Result<super::net::NamedPipeStream> {
+        super::net::NamedPipeStream::connect_via(self.0, name.as_ref()).await
+    }
+    /// # Errors
+    /// As [`super::net::NamedPipeListener::bind`].
+    pub fn named_pipe_bind(
+        self,
+        name: impl AsRef<std::ffi::OsStr>,
+    ) -> io::Result<super::net::NamedPipeListener> {
+        super::net::NamedPipeListener::bind_via(self.0, name.as_ref())
+    }
+    /// # Errors
     /// As [`Command::spawn`].
     pub fn spawn(self, command: &Command) -> io::Result<Child> {
         Command::spawn_request(self.0, &command.request)

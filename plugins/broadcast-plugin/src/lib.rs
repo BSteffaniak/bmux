@@ -200,12 +200,15 @@ impl Plugin for BroadcastPlugin {
             .provide::<dyn broadcast_diagnostics_v1::v1::BroadcastDiagnosticsV1>()
             .commands::<dyn declaration::Commands>()
             // The relay and the doctor connect out; commands reach the local
-            // server over its Unix socket; terminal observers and the deploy
-            // installer are child processes, and observers hand their output
-            // back through a private Unix rendezvous.
+            // server over its Unix socket (a named pipe on Windows); terminal
+            // observers and the deploy installer are child processes, and
+            // observers hand their output back through a private Unix socket
+            // (a private named pipe on Windows).
             .host_io(HostIo::TcpConnect)
             .host_io(HostIo::UnixConnect)
             .host_io(HostIo::UnixListen)
+            .host_io(HostIo::NamedPipeConnect)
+            .host_io(HostIo::NamedPipeListen)
             .host_io(HostIo::Process);
     }
 
@@ -445,6 +448,8 @@ pub(crate) fn host_io_scope<F: Future>(future: F) -> impl Future<Output = F::Out
                 HostIo::TcpConnect,
                 HostIo::UnixConnect,
                 HostIo::UnixListen,
+                HostIo::NamedPipeConnect,
+                HostIo::NamedPipeListen,
                 HostIo::Process,
             ]
             .iter()

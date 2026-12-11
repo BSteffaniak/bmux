@@ -44,6 +44,7 @@ default = []
 fail-on-warnings = [
     "bmux_attach_image_protocol/fail-on-warnings",
     "bmux_codec/fail-on-warnings",
+    "bmux_named_pipe/fail-on-warnings",
     "bmux_socket_path/fail-on-warnings",
 ]
 
@@ -72,10 +73,5 @@ runs   = false
 switchy_async = { workspace = true, features = ["native"] }
 
 [target.'cfg(windows)'.dependencies]
-switchy_async = { workspace = true, features = ["test-util", "tokio"] }
-windows-sys = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_System_Threading",
-] }
+bmux_named_pipe = { workspace = true }
+switchy_async   = { workspace = true, features = ["test-util", "tokio"] }

@@ -29,6 +29,38 @@ use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 type Opening = Pin<Box<dyn Future<Output = io::Result<Object>> + Send>>;
 
+/// A named pipe server instance waiting for its client.
+///
+/// The connect future lives as long as the wait: dropping Tokio's
+/// `NamedPipeServer::connect` future unregisters the waker it parked, so a
+/// future rebuilt on every poll would never be woken by the client's arrival.
+#[cfg(windows)]
+struct PendingPipe {
+    server: Arc<switchy_async::net::windows::named_pipe::NamedPipeServer>,
+    connecting: Pin<Box<dyn Future<Output = io::Result<()>> + Send>>,
+}
+
+#[cfg(windows)]
+impl PendingPipe {
+    fn new(server: switchy_async::net::windows::named_pipe::NamedPipeServer) -> Self {
+        let server = Arc::new(server);
+        let connecting = {
+            let server = Arc::clone(&server);
+            Box::pin(async move { server.connect().await })
+        };
+        Self { server, connecting }
+    }
+
+    /// The connected instance, once the client has arrived.
+    fn into_connected(
+        self,
+    ) -> io::Result<switchy_async::net::windows::named_pipe::NamedPipeServer> {
+        drop(self.connecting);
+        Arc::try_unwrap(self.server)
+            .map_err(|_| io::Error::other("the named pipe's connect future still holds it"))
+    }
+}
+
 #[cfg(bmux_quic_local)]
 #[path = "host_quic.rs"]
 mod quic;
@@ -49,6 +81,9 @@ enum Object {
     TcpListener(switchy_async::net::TcpListener),
     #[cfg(unix)]
     UnixListener(switchy_async::net::UnixListener),
+    /// A named pipe's one server instance until its client is accepted.
+    #[cfg(windows)]
+    NamedPipeListener(Option<PendingPipe>),
     // A Windows process child dwarfs the stream variants.
     Child(Box<Child>),
     /// The JSON outcome of a settled operation (see `quic_wire::QuicInfo`).
@@ -69,6 +104,11 @@ enum Stream {
     Tcp(switchy_async::net::TcpStream),
     #[cfg(unix)]
     Unix(switchy_async::net::UnixStream),
+    /// A named pipe server instance with its client connected.
+    #[cfg(windows)]
+    NamedPipeServer(switchy_async::net::windows::named_pipe::NamedPipeServer),
+    #[cfg(windows)]
+    NamedPipeClient(switchy_async::net::windows::named_pipe::NamedPipeClient),
     Stdin(switchy_async::os::process::ChildStdin),
     Stdout(switchy_async::os::process::ChildStdout),
     Stderr(switchy_async::os::process::ChildStderr),
@@ -142,6 +182,10 @@ impl Stream {
             Self::Tcp(stream) => Pin::new(stream).poll_read(cx, buf),
             #[cfg(unix)]
             Self::Unix(stream) => Pin::new(stream).poll_read(cx, buf),
+            #[cfg(windows)]
+            Self::NamedPipeServer(pipe) => Pin::new(pipe).poll_read(cx, buf),
+            #[cfg(windows)]
+            Self::NamedPipeClient(pipe) => Pin::new(pipe).poll_read(cx, buf),
             Self::Stdout(pipe) => Pin::new(pipe).poll_read(cx, buf),
             Self::Stderr(pipe) => Pin::new(pipe).poll_read(cx, buf),
             #[cfg(bmux_quic_local)]
@@ -173,6 +217,10 @@ impl Stream {
             Self::Tcp(stream) => Pin::new(stream).poll_write(cx, data),
             #[cfg(unix)]
             Self::Unix(stream) => Pin::new(stream).poll_write(cx, data),
+            #[cfg(windows)]
+            Self::NamedPipeServer(pipe) => Pin::new(pipe).poll_write(cx, data),
+            #[cfg(windows)]
+            Self::NamedPipeClient(pipe) => Pin::new(pipe).poll_write(cx, data),
             Self::Stdin(pipe) => Pin::new(pipe).poll_write(cx, data),
             Self::Udp(socket) => socket.poll_send(cx, data),
             Self::UdpBound(socket) => socket.poll_write(cx, data),
@@ -195,6 +243,10 @@ impl Stream {
             Self::Tcp(stream) => Pin::new(stream).poll_flush(cx),
             #[cfg(unix)]
             Self::Unix(stream) => Pin::new(stream).poll_flush(cx),
+            #[cfg(windows)]
+            Self::NamedPipeServer(pipe) => Pin::new(pipe).poll_flush(cx),
+            #[cfg(windows)]
+            Self::NamedPipeClient(pipe) => Pin::new(pipe).poll_flush(cx),
             Self::Stdin(pipe) => Pin::new(pipe).poll_flush(cx),
             Self::PipeWrite(half) => Pin::new(half).poll_flush(cx),
             Self::PipeRead(_) => Poll::Ready(Err(unsupported("writing"))),
@@ -217,6 +269,10 @@ impl Stream {
             Self::Tcp(stream) => Pin::new(stream).poll_shutdown(cx),
             #[cfg(unix)]
             Self::Unix(stream) => Pin::new(stream).poll_shutdown(cx),
+            #[cfg(windows)]
+            Self::NamedPipeServer(pipe) => Pin::new(pipe).poll_shutdown(cx),
+            #[cfg(windows)]
+            Self::NamedPipeClient(pipe) => Pin::new(pipe).poll_shutdown(cx),
             Self::Stdin(pipe) => Pin::new(pipe).poll_shutdown(cx),
             Self::PipeWrite(half) => Pin::new(half).poll_shutdown(cx),
             Self::PipeRead(_) => Poll::Ready(Err(unsupported("writing"))),
@@ -266,6 +322,14 @@ impl Object {
                 peer_uid: stream.peer_cred().ok().map(|credentials| credentials.uid()),
                 ..ObjectInfo::default()
             },
+            #[cfg(windows)]
+            Self::Stream(Stream::NamedPipeServer(pipe)) => ObjectInfo {
+                peer_pid: {
+                    use std::os::windows::io::AsHandle as _;
+                    bmux_named_pipe::client_process_id(pipe.as_handle()).ok()
+                },
+                ..ObjectInfo::default()
+            },
             Self::Stream(Stream::Udp(socket)) => ObjectInfo {
                 local: text(socket.local_addr()),
                 peer: text(socket.peer_addr()),
@@ -285,6 +349,8 @@ impl Object {
                 local_path: listener.local_addr().ok().as_ref().and_then(unix_path),
                 ..ObjectInfo::default()
             },
+            #[cfg(windows)]
+            Self::NamedPipeListener(_) => ObjectInfo::default(),
             Self::Child(child) => ObjectInfo {
                 pid: child.pid,
                 stdin: child.stdin,
@@ -454,6 +520,34 @@ impl PlugRtHost {
                     io::ErrorKind::Unsupported,
                     "Unix-domain sockets need a Unix host",
                 )))
+            }
+            #[cfg(windows)]
+            OpenRequest::NamedPipeConnect { name } => {
+                let client = net::named_pipe::open_native(&name).map_err(io_error)?;
+                Ok((
+                    self.insert_io(
+                        scope,
+                        State::Open(Box::new(Object::Stream(Stream::NamedPipeClient(client)))),
+                    ),
+                    true,
+                ))
+            }
+            #[cfg(windows)]
+            OpenRequest::NamedPipeBind { name } => {
+                let server = net::named_pipe::create_native(&name).map_err(io_error)?;
+                Ok((
+                    self.insert_io(
+                        scope,
+                        State::Open(Box::new(Object::NamedPipeListener(Some(PendingPipe::new(
+                            server,
+                        ))))),
+                    ),
+                    true,
+                ))
+            }
+            #[cfg(not(windows))]
+            OpenRequest::NamedPipeConnect { .. } | OpenRequest::NamedPipeBind { .. } => {
+                Err(io_error(net::named_pipe::unsupported()))
             }
             OpenRequest::Signal { kind } => {
                 let signal = NativeSignal::new(kind).map_err(io_error)?;
@@ -839,6 +933,19 @@ pub(crate) unsafe extern "C" fn host_io_accept(
                     Object::UnixListener(listener) => listener
                         .poll_accept(cx)
                         .map_ok(|(stream, _)| Stream::Unix(stream)),
+                    // The pending pipe keeps its connect future across polls;
+                    // a settled one is taken, so it is never polled again.
+                    #[cfg(windows)]
+                    Object::NamedPipeListener(pending) => match pending.as_mut() {
+                        Some(pipe) => pipe.connecting.as_mut().poll(cx).map(|connected| {
+                            let pipe = pending
+                                .take()
+                                .ok_or_else(net::named_pipe::already_accepted)?;
+                            connected?;
+                            pipe.into_connected().map(Stream::NamedPipeServer)
+                        }),
+                        None => Poll::Ready(Err(net::named_pipe::already_accepted())),
+                    },
                     _ => Poll::Ready(Err(unsupported("accept"))),
                 };
                 accepted.map_ok(|stream| {

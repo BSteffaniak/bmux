@@ -459,12 +459,13 @@ Plugins never build a runtime or reach Tokio's runtime-bound APIs
 (`bmux_plugin_sdk::rt`), one API
 in both packaging modes:
 
-| Module           | Types                                                                                                                                                                                                                                                                                                                | Capability                         |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| `rt::net`        | `TcpStream::connect`, `TcpListener::bind`/`accept`/`poll_accept`, `UdpSocket::bind`/`connect` (`send`/`recv`, `send_to`/`recv_from`), `local_addr`, `peer_addr`                                                                                                                                                      | `tcp-connect`, `tcp-listen`, `udp` |
-| `rt::net` (Unix) | `UnixStream::connect`, `UnixListener::bind`/`accept`, paths as `Option<PathBuf>`, `UnixStream::peer_uid`                                                                                                                                                                                                             | `unix-connect`, `unix-listen`      |
-| `rt::process`    | `Command` (`args`, `env*`, `current_dir`, `stdin`/`stdout`/`stderr`, `kill_on_drop`, `spawn`, `output`, `status`, `get_program`/`get_args`/`get_envs`), `Child` (`stdin`/`stdout`/`stderr` fields, `id`, `wait`, `try_wait`, `start_kill`, `kill`, `wait_with_output`), `Stdio` (`inherit`, `piped`, `null`, `file`) | `process`                          |
-| `rt::signal`     | `Signal::new(SignalKind)`, `recv`/`poll_recv`, `ctrl_c()` (interrupt, terminate, hangup, Unix suspend, Windows logoff and shutdown)                                                                                                                                                                                  | `signal`                           |
+| Module              | Types                                                                                                                                                                                                                                                                                                                                              | Capability                                |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `rt::net`           | `TcpStream::connect`, `TcpListener::bind`/`accept`/`poll_accept`, `UdpSocket::bind`/`connect` (`send`/`recv`, `send_to`/`recv_from`), `local_addr`, `peer_addr`                                                                                                                                                                                    | `tcp-connect`, `tcp-listen`, `udp`        |
+| `rt::net` (Unix)    | `UnixStream::connect`, `UnixListener::bind`/`accept`, paths as `Option<PathBuf>`, `UnixStream::peer_uid`                                                                                                                                                                                                                                           | `unix-connect`, `unix-listen`             |
+| `rt::net` (Windows) | `NamedPipeStream::connect` (only `\\.\pipe\` names; refused unless the current user owns the pipe), `NamedPipeListener::bind` (the first instance of a name, owned by and granted to the current user only, rejecting remote clients) and `accept` (its one client), `NamedPipeStream::client_pid`; on other platforms every open is `Unsupported` | `named-pipe-connect`, `named-pipe-listen` |
+| `rt::process`       | `Command` (`args`, `env*`, `current_dir`, `stdin`/`stdout`/`stderr`, `kill_on_drop`, `spawn`, `output`, `status`, `get_program`/`get_args`/`get_envs`), `Child` (`stdin`/`stdout`/`stderr` fields, `id`, `wait`, `try_wait`, `start_kill`, `kill`, `wait_with_output`), `Stdio` (`inherit`, `piped`, `null`, `file`)                               | `process`                                 |
+| `rt::signal`        | `Signal::new(SignalKind)`, `recv`/`poll_recv`, `ctrl_c()` (interrupt, terminate, hangup, Unix suspend, Windows logoff and shutdown)                                                                                                                                                                                                                | `signal`                                  |
 
 Streams and pipes implement Tokio's runtime-agnostic `AsyncRead` and
 `AsyncWrite`, so `tokio::io::{split, copy, AsyncReadExt, AsyncWriteExt}`,
@@ -505,7 +506,6 @@ to their listener's or child's grant.
 `Child::wait` closes stdin first, as Tokio does. `UdpSocket` is proxied for
 datagrams a plugin relays itself (forwarded UDP apps). Iroh endpoints are
 served separately through `rt::quic` (the host owns and drives each one).
-Windows named pipes are not proxied.
 
 ### Libraries linked into plugins
 
@@ -772,10 +772,6 @@ component roles from the same package.
   dylib's table is bound once per process to TestHost's shared multi-thread
   host runtime. Virtualizing it means wrapper time types in bundled builds
   and a clock indirection behind the host table's `now_ns`/timer entries.
-- plug-rt serves no named pipes to dynamic plugins. On Windows a dynamic
-  broadcast plugin therefore refuses terminal observers (their output
-  rendezvous is a private named pipe that admits only the observer child),
-  as the BMUX client refuses named-pipe endpoints inside a dylib.
 - `block_in_place` and private executors have no plug-rt equivalent by
   design: synchronous work goes to `rt::spawn_blocking` (or
   `HostAsyncHandle::run_blocking`), and bodies awaiting it become async.

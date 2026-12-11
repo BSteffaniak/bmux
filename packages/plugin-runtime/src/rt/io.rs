@@ -36,9 +36,15 @@ pub enum HostIo {
     Signal,
     /// UDP sockets, bound or connected ([`super::net::UdpSocket`]).
     Udp,
+    /// Outgoing connections to Windows named pipes the current user owns
+    /// ([`super::net::NamedPipeStream::connect`]).
+    NamedPipeConnect,
+    /// Windows named pipe servers private to the current user
+    /// ([`super::net::NamedPipeListener::bind`]).
+    NamedPipeListen,
 }
 impl HostIo {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::TcpConnect,
         Self::TcpListen,
         Self::UnixConnect,
@@ -47,6 +53,8 @@ impl HostIo {
         Self::Quic,
         Self::Signal,
         Self::Udp,
+        Self::NamedPipeConnect,
+        Self::NamedPipeListen,
     ];
     const fn bit(self) -> u32 {
         1 << (self as u32)
@@ -62,6 +70,8 @@ impl HostIo {
             Self::Quic => "quic",
             Self::Signal => "signal",
             Self::Udp => "udp",
+            Self::NamedPipeConnect => "named-pipe-connect",
+            Self::NamedPipeListen => "named-pipe-listen",
         }
     }
 }
@@ -184,6 +194,16 @@ pub(crate) enum OpenRequest {
     UnixBind {
         path: OsString,
     },
+    /// Open the Windows named pipe `name`, refused unless the current user
+    /// owns it (as `bmux_named_pipe::verify_owned_by_current_user` checks).
+    NamedPipeConnect {
+        name: OsString,
+    },
+    /// Create the first instance of the Windows named pipe `name`, private to
+    /// the current user and rejecting remote clients; it accepts one client.
+    NamedPipeBind {
+        name: OsString,
+    },
     /// A socket bound to `addr`, receiving from and sending to anyone.
     UdpBind {
         addr: String,
@@ -294,6 +314,8 @@ impl OpenRequest {
             Self::TcpBind { .. } => HostIo::TcpListen,
             Self::UnixConnect { .. } => HostIo::UnixConnect,
             Self::UnixBind { .. } => HostIo::UnixListen,
+            Self::NamedPipeConnect { .. } => HostIo::NamedPipeConnect,
+            Self::NamedPipeBind { .. } => HostIo::NamedPipeListen,
             Self::UdpBind { .. } | Self::UdpConnect { .. } => HostIo::Udp,
             Self::Spawn(_) => HostIo::Process,
             Self::QuicBind(_)
@@ -551,6 +573,9 @@ pub(crate) struct ObjectInfo {
     /// The effective user id of a Unix-domain stream's peer.
     #[serde(default)]
     pub(crate) peer_uid: Option<u32>,
+    /// The process id of the client connected to a named pipe server.
+    #[serde(default)]
+    pub(crate) peer_pid: Option<u32>,
     pub(crate) pid: Option<u32>,
     pub(crate) stdin: Option<u64>,
     pub(crate) stdout: Option<u64>,
@@ -656,5 +681,11 @@ mod tests {
             serde_json::to_string(&HostIo::UnixListen).unwrap(),
             "\"unix-listen\""
         );
+        // Every kind has its own bit and its serde name is its display name.
+        let every: HostIoSet = HostIo::ALL.iter().collect();
+        assert_eq!(every.iter().count(), HostIo::ALL.len());
+        for io in HostIo::ALL {
+            assert_eq!(serde_json::to_string(&io).unwrap(), format!("\"{io}\""));
+        }
     }
 }
