@@ -32,7 +32,7 @@ struct Authority {
     cancellation: ServiceCancellation,
     entry: Mutex<Option<EntryRecord>>,
     /// The projected operation's own invocation ports, for calls made outside
-    /// a live author entry (an async handler body). Weak: the projection never
+    /// a live author entry (an activation's retained services). Weak: the projection never
     /// extends the operation's ports past the operation that owns them.
     operation: std::sync::Weak<InvocationPorts>,
     subscriptions: Mutex<Vec<SubscriptionRecord>>,
@@ -234,17 +234,24 @@ impl PluginCallbackAuthoritySource for Arc<Authority> {
         if lease == 0 {
             return Err(failure(INVALID_ARGUMENT));
         }
-        if let Err(error) = self.bind(lease) {
-            if let Ok(mut slot) = self.entry.lock()
-                && let Some(entry) = slot.as_mut()
-            {
-                entry.retiring = true;
+        let ports = match self.bind(lease) {
+            Ok(ports) => ports,
+            Err(error) => {
+                if let Ok(mut slot) = self.entry.lock()
+                    && let Some(entry) = slot.as_mut()
+                {
+                    entry.retiring = true;
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
+        };
+        // Synchronous work inside this entry names its host port
+        // ([`entered_port`]), on whichever thread it runs.
+        let port = ports.handle();
         Ok(PluginCallbackEntryGuard::from_host(Entry {
             owner: Self::clone(self),
-        }))
+        })
+        .with_thread_context(Arc::new(move || Box::new(EnteredPort::enter(port)))))
     }
     fn cancelled(&self) -> PluginCallbackSettlement {
         let owner = Self::clone(self);

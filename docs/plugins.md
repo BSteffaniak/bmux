@@ -1120,8 +1120,9 @@ The bundled in-process command path implements version 1 through
 captures the route installed on the issuing thread when the command call
 begins and carries it on the invocation's callback binding, so the command's
 callback entries (a blocking body, or `cx.blocking_entered` inside an async
-generated handler running as a host task) see it on whichever thread they
-run. Capture must occur inside such an entry before spawning; the captured
+command body, which holds its entry as a host task) see it on whichever
+thread they run. Capture must occur inside such an entry before spawning; the
+captured
 handle survives scope exit.
 Unsupported versions and absent routes fail explicitly. Dynamic-plugin wire
 negotiation is not implemented by this in-process capture mechanism.

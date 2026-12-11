@@ -4321,16 +4321,12 @@ enabled_by_default = false
                     .expect("selected command must carry callback authority");
                 let ports = [call.host_services, context.host_service_port]
                     .map(|port| port.expect("selected command must have owned host services"));
-                // Outside the author entry a call takes this command's own
-                // selected dispatch (declaration, capability checks and
-                // authority), never an ambient fallback: the undeclared
-                // capability is refused there.
+                // Command bodies hold their callback entry; a call made
+                // outside it reaches no dispatch at all, never an ambient
+                // fallback.
                 for port in &ports {
                     let error = probe(port);
-                    assert!(
-                        error.contains("capability not declared by caller"),
-                        "{error}"
-                    );
+                    assert!(error.contains("no live author entry"), "{error}");
                 }
                 let entry = execution
                     .enter_adapter_entry(self.1)

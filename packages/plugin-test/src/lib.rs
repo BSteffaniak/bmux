@@ -15,6 +15,11 @@
 //!   [`TestHost::remote`]) goes through the host as checked frames,
 //!   attributed to the caller and checked against its granted
 //!   capabilities;
+//! - [`TestHost::command`] runs a command inside a callback entry of its
+//!   own invocation, as a server does: the body's host calls go through
+//!   that entry (a call outside it is refused), nested plugin commands
+//!   (`plugin_command_run`) run as the entry's children, and
+//!   [`TestHost::calls`] lists every call plugins made, as attributed;
 //! - [`TestHost::client`] uses the bundled direct fast path (no
 //!   serialization) in [`Mode::Bundled`] and the codec in [`Mode::Dylib`];
 //! - [`TestHost::subscribe`] records a plugin's contract events from the
@@ -61,10 +66,8 @@ use bmux_plugin_sdk::author::{
     self, ContractEvent, EventClient, ExtensionPoint, Provides, ServiceClient, Subscription,
 };
 use bmux_plugin_sdk::definition::{ComponentRole, PluginHostServices};
-use bmux_plugin_sdk::{
-    NativeCommandContext, NativeLifecycleContext, PluginInvocationId, TypedServiceRegistry,
-};
-pub use routes::HostCallDeadline;
+use bmux_plugin_sdk::{NativeLifecycleContext, PluginInvocationId, TypedServiceRegistry};
+pub use routes::{CallRecord, HostCallDeadline};
 use routes::{Dispatch, Routes, settle};
 
 /// Result of test-host operations: the author error type, so test bodies
@@ -437,6 +440,7 @@ impl TestHost {
             granted: granted.clone(),
             routes: Arc::clone(&self.routes),
             client: None,
+            parent: None,
         }))?;
         self.routes.add_plugin(
             &metadata.plugin_id,
@@ -663,36 +667,18 @@ impl TestHost {
         arguments: &[&str],
         invocation_source: bmux_plugin_sdk::NativeCommandInvocationSource,
     ) -> Result<i32> {
-        let plugin = self.plugin(plugin_id)?;
-        let context = NativeCommandContext {
-            plugin_id: plugin_id.to_owned(),
-            command: command.to_owned(),
-            arguments: arguments
+        self.plugin(plugin_id)?;
+        let context = routes::command_context(
+            plugin_id,
+            command,
+            arguments
                 .iter()
                 .map(|argument| (*argument).to_owned())
                 .collect(),
-            required_capabilities: vec![],
-            provided_capabilities: vec![],
-            services: vec![],
-            available_capabilities: vec![],
-            enabled_plugins: vec![],
-            plugin_search_roots: vec![],
-            registered_plugins: vec![],
-            active_keybindings: vec![],
-            host: routes::host_metadata(),
-            connection: self.routes.connection(),
-            settings: None,
-            plugin_settings_map: std::collections::BTreeMap::new(),
-            caller_client_id: None,
             invocation_source,
-            host_service_port: None,
-            host_kernel_bridge: None,
-        };
-        let id = plugin.execution.begin(NativeOperation::Command {
-            invocation_id: PluginInvocationId::new(),
-            context,
-        })?;
-        match settle(&plugin.execution, id).await? {
+            self.routes.connection(),
+        );
+        match self.routes.run_command(plugin_id, context, None).await? {
             NativeOutcome::Command(outcome) => match outcome.error {
                 Some(error) => Err(author::Error::new(outcome.exit_code, error)),
                 None => Ok(outcome.exit_code),
@@ -700,6 +686,15 @@ impl TestHost {
             NativeOutcome::Error { message, .. } => Err(fail(message)),
             other => Err(fail(format!("unexpected command outcome {other:?}"))),
         }
+    }
+
+    /// Every call the loaded plugins made through the host so far, in
+    /// order, as the host attributed each one.
+    ///
+    /// # Errors
+    /// The host's routes are poisoned.
+    pub fn calls(&self) -> Result<Vec<CallRecord>> {
+        Ok(self.routes.calls()?)
     }
 
     /// Start the host as a server does once its plugins are active: run

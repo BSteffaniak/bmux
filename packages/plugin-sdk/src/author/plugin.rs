@@ -360,9 +360,8 @@ impl<P: Send + Sync + 'static> Declarations<P> {
     /// commands take their generated `*Args`, BPDL `cli-command`s take
     /// the raw [`NativeCommandContext`]. It does not compile unless `P`
     /// implements every handler. Handlers run on this instance (not a fresh
-    /// CLI instance), like `native_command` bodies outside an author callback
-    /// entry (their host calls take the command's own selected dispatch), and
-    /// record outcome metadata with [`Call::record_outcome`].
+    /// CLI instance) holding the command's callback entry for their whole
+    /// run, and record outcome metadata with [`Call::record_outcome`].
     pub fn commands<C: ?Sized + HandlesCommands<P>>(&mut self) -> &mut Self {
         for name in C::NAMES {
             self.commands.push(Command {
@@ -938,26 +937,6 @@ impl<P: Plugin> DeclaredInstance<P> {
             .with_bound_host(host)
     }
 
-    /// Run an async author body while holding this invocation's callback
-    /// entry, as synchronous bodies do: onward host calls (services, kernel
-    /// requests, nested commands) carry the entry as their call-chain parent,
-    /// so same-instance re-entry is detected exactly as for a blocking body
-    /// (`@reentrant` queries admitted, other recursion refused). Without a
-    /// host execution authority (tests, detached calls) the body runs as is.
-    async fn within_entry<T>(
-        &self,
-        execution: Option<&PluginCallbackContext>,
-        body: impl Future<Output = Result<T>>,
-    ) -> Result<T> {
-        let entry = match (execution, self.instance) {
-            (Some(execution), Some(instance)) => Some(execution.enter_adapter_entry(instance)?),
-            _ => None,
-        };
-        let result = body.await;
-        drop(entry);
-        result
-    }
-
     fn provided(&self, interface: &str) -> Option<&Provided<P>> {
         self.declarations
             .provided
@@ -1039,37 +1018,70 @@ impl<P: Plugin> DeclaredInstance<P> {
     }
 
     /// Run one instance-bound async command with an outcome sink and return
-    /// its outcome with the recorded metadata.
-    ///
-    /// Async command bodies run outside an author callback entry: their host
-    /// calls take the command's own selected dispatch. (Holding an entry
-    /// across a packaged plugin's command body stalled its nested host
-    /// calls in the native plugin identity integration test.)
+    /// its outcome with the recorded metadata. The body holds the command's
+    /// callback entry throughout, as provider bodies do.
     async fn run_command<'a>(
         &'a self,
         call: PluginCallContext,
         run: impl FnOnce(&'a P, Call) -> BoxFuture<'a, Result<i32>>,
     ) -> CommandOutcome {
+        let execution = call.callback_execution.clone();
         let cx = Call::from_invocation(call)
             .with_events(self.emitter())
-            .with_outcome()
-            .with_instance(self.instance);
-        let result = run(&self.plugin, cx.clone()).await;
+            .with_outcome();
+        let result = within_entry(execution.as_ref(), self.instance, cx.clone(), |cx| {
+            run(&self.plugin, cx)
+        })
+        .await;
         let mut outcome = CommandOutcome::from(result);
         outcome.metadata = cx.outcome_metadata();
         outcome
     }
 }
 
+/// Run an async author body while holding this invocation's callback entry,
+/// as synchronous bodies do: onward host calls (services, kernel requests,
+/// nested plugin commands) carry the entry as their call-chain parent, so
+/// same-instance re-entry is detected exactly as for a blocking body
+/// (`@reentrant` queries admitted, other recursion refused). Without a host
+/// execution authority or a bound instance (tests, detached calls) the body
+/// runs as is. The body's `Call` reaches the held entry
+/// ([`Call::blocking_entered`]) only while it is held.
+async fn within_entry<T, F: Future<Output = Result<T>>>(
+    execution: Option<&PluginCallbackContext>,
+    instance: Option<LoadedInstanceId>,
+    cx: Call,
+    body: impl FnOnce(Call) -> F,
+) -> Result<T> {
+    let entry = match (execution, instance) {
+        (Some(execution), Some(instance)) => Some(execution.enter_adapter_entry(instance)?),
+        _ => None,
+    };
+    let held = entry
+        .as_ref()
+        .map(|guard| Arc::new(super::HeldEntry::new(guard)));
+    let result = body(cx.with_entry(held.as_ref())).await;
+    drop(held);
+    drop(entry);
+    result
+}
+
 /// Run a CLI-scoped BPDL command and return its outcome with the metadata
-/// it recorded through [`Call::record_outcome`].
+/// it recorded through [`Call::record_outcome`]. The body holds the
+/// command's callback entry on `instance` throughout.
 async fn run_cli(
     run: &CliCommand,
+    instance: Option<LoadedInstanceId>,
     call: PluginCallContext,
     context: NativeCommandContext,
 ) -> CommandOutcome {
+    let execution = call.callback_execution.clone();
     let cx = Call::from_invocation(call).with_outcome();
-    let mut outcome = CommandOutcome::from(run(cx.clone(), context).await);
+    let result = within_entry(execution.as_ref(), instance, cx.clone(), |cx| {
+        run(cx, context)
+    })
+    .await;
+    let mut outcome = CommandOutcome::from(result);
     outcome.metadata = cx.outcome_metadata();
     outcome
 }
@@ -1119,7 +1131,7 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
                 return Err(crate::PluginCommandError::unknown_command(&context.command)).into();
             };
             match &command.run {
-                CommandRun::Cli(run) => run_cli(run, call, context).await,
+                CommandRun::Cli(run) => run_cli(run, self.instance, call, context).await,
                 CommandRun::Async(run) => {
                     self.run_command(call, |plugin, cx| run(plugin, cx, context))
                         .await
@@ -1154,12 +1166,10 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
                 if entry.with_context {
                     cx = cx.with_service_context(Arc::new(context.clone()));
                 }
-                return self
-                    .within_entry(
-                        execution.as_ref(),
-                        (entry.dispatch)(&self.plugin, cx, context),
-                    )
-                    .await;
+                return within_entry(execution.as_ref(), self.instance, cx, |cx| {
+                    (entry.dispatch)(&self.plugin, cx, context)
+                })
+                .await;
             }
             Ok(unsupported_interface(&interface))
         })
@@ -1178,12 +1188,10 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
                 if entry.with_context {
                     cx = cx.with_service_context(Arc::new(context.service.clone()));
                 }
-                return self
-                    .within_entry(
-                        execution.as_ref(),
-                        (entry.dispatch_streaming)(&self.plugin, cx, context),
-                    )
-                    .await;
+                return within_entry(execution.as_ref(), self.instance, cx, |cx| {
+                    (entry.dispatch_streaming)(&self.plugin, cx, context)
+                })
+                .await;
             }
             Ok(unsupported_interface(&interface))
         })
@@ -1312,6 +1320,7 @@ impl PluginCrate {
 struct CliInstance {
     name: &'static str,
     run: CliCommand,
+    instance: LoadedInstanceId,
 }
 
 impl PluginInstance for CliInstance {
@@ -1324,7 +1333,7 @@ impl PluginInstance for CliInstance {
             if context.command != self.name {
                 return Err(Error::unknown_command(&context.command)).into();
             }
-            run_cli(&self.run, call, context).await
+            run_cli(&self.run, Some(self.instance), call, context).await
         })
     }
 }
@@ -1358,6 +1367,7 @@ pub fn definition<P: Plugin>(
                     return Ok(Arc::new(CliInstance {
                         name: entry.name,
                         run,
+                        instance: scope.instance,
                     }) as Arc<dyn PluginInstance>);
                 }
                 // Legacy instance-bound commands retain their existing lifecycle.

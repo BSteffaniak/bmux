@@ -174,23 +174,17 @@ impl KernelServices {
             .any(|capability| capability.as_str() == requested)
     }
 
-    /// Host dispatch for one command operation bound to `binding`.
-    ///
-    /// An async command body (and blocking work it awaits) runs outside the
-    /// author's callback entry. Such calls take this command's own selected
-    /// dispatch: the same declaration, capability checks, authority and
-    /// issuing route, only without entry ancestry (so nested plugin commands
-    /// still require a live entry). Calls made inside the entry keep the
-    /// entry route.
+    /// Host dispatch for one command operation bound to `binding`. Command
+    /// bodies hold their callback entry for their whole run, so every call
+    /// goes through that entry and carries it as its call-chain parent; a
+    /// call outside it is refused.
     fn command_dispatch(
         self,
         binding: &bmux_plugin::CallbackBinding,
     ) -> Arc<dyn bmux_plugin_sdk::HostServiceDispatch> {
-        let instance = Arc::new(self.clone());
-        binding.entry_or_instance_dispatch(
-            Arc::new(move |entry| Ok(Arc::new(self.with_callback_parent(entry)))),
-            instance,
-        )
+        binding.host_dispatch(Arc::new(move |entry| {
+            Ok(Arc::new(self.with_callback_parent(entry)))
+        }))
     }
     fn with_callback_parent(&self, entry: &bmux_plugin::CallbackEntryLease) -> Self {
         Self {

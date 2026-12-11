@@ -75,7 +75,7 @@ pub mod callback_execution;
 pub use callback_execution::{
     PluginBlockingCallback, PluginCallbackAuthority, PluginCallbackAuthoritySource,
     PluginCallbackContext, PluginCallbackEntryGuard, PluginCallbackExecution,
-    PluginCallbackExecutor, PluginCallbackSettlement,
+    PluginCallbackExecutor, PluginCallbackSettlement, PluginEntryThreadContext,
 };
 mod cancellation;
 mod capability;

@@ -5,16 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
-use bmux_plugin::LoadedExecution;
+use bmux_plugin::{CallbackEntryLease, LoadedExecution, WeakCallbackEntryLease};
 use bmux_plugin_sdk::abi::{NativeOperation, NativeOutcome};
 use bmux_plugin_sdk::definition::PluginFuture;
 use bmux_plugin_sdk::{
     ApiVersion, CancellationToken, HostConnectionInfo, HostMetadata, HostScope,
-    HostServiceDispatch, HostServiceOwnedRequest, HostServiceRequest, NativeServiceContext,
-    NativeStreamingServiceContext, PluginError, PluginInvocationId, PortableServiceProvider,
-    ProviderId, RegisteredService, ServiceEvent, ServiceEventSink, ServiceEventSinkHandle,
-    ServiceKind, ServiceRequest, ServiceStreamContext, StorageGetRequest, StorageGetResponse,
-    StorageSetRequest,
+    HostServiceDispatch, HostServiceOwnedRequest, HostServiceRequest, NativeCommandContext,
+    NativeCommandInvocationSource, NativeServiceContext, NativeStreamingServiceContext,
+    PluginCliCommandRequest, PluginCliCommandResponse, PluginError, PluginInvocationId,
+    PortableServiceProvider, ProviderId, RegisteredService, ServiceCancellation, ServiceEvent,
+    ServiceEventSink, ServiceEventSinkHandle, ServiceKind, ServiceRequest, ServiceStreamContext,
+    StorageGetRequest, StorageGetResponse, StorageSetRequest,
 };
 
 pub fn failure(details: impl Into<String>) -> PluginError {
@@ -48,6 +49,66 @@ pub fn connection(data_dir: &std::path::Path) -> HostConnectionInfo {
 
 /// The capability of the host's key-value storage primitive.
 const STORAGE_CAPABILITY: &str = "bmux.storage";
+
+/// One call a loaded plugin made through the host, as the host attributed
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallRecord {
+    /// The plugin the host attributed the call to.
+    pub caller: String,
+    /// The called interface.
+    pub interface: String,
+    /// The called operation.
+    pub operation: String,
+    /// Whether the call carried the caller's live callback entry as its
+    /// call-chain parent (made while the caller's body held its entry).
+    pub entered: bool,
+}
+
+/// The command context a host hands `plugin_id`'s `command`.
+pub fn command_context(
+    plugin_id: &str,
+    command: &str,
+    arguments: Vec<String>,
+    invocation_source: NativeCommandInvocationSource,
+    connection: HostConnectionInfo,
+) -> NativeCommandContext {
+    NativeCommandContext {
+        plugin_id: plugin_id.to_owned(),
+        command: command.to_owned(),
+        arguments,
+        required_capabilities: vec![],
+        provided_capabilities: vec![],
+        services: vec![],
+        available_capabilities: vec![],
+        enabled_plugins: vec![],
+        plugin_search_roots: vec![],
+        registered_plugins: vec![],
+        active_keybindings: vec![],
+        host: host_metadata(),
+        connection,
+        settings: None,
+        plugin_settings_map: BTreeMap::new(),
+        caller_client_id: None,
+        invocation_source,
+        host_service_port: None,
+        host_kernel_bridge: None,
+    }
+}
+
+/// Close an invocation scope whose operation never started.
+fn abandon_unstarted(
+    invocation: &bmux_plugin_runtime::InvocationScope,
+    error: PluginError,
+) -> PluginError {
+    if let Err(cleanup) = invocation.close() {
+        return failure(format!("{error}; scope close failed: {cleanup}"));
+    }
+    if let Err(cleanup) = invocation.finish() {
+        return failure(format!("{error}; scope cleanup retained: {cleanup}"));
+    }
+    error
+}
 
 /// Await one operation through its waker (no repolling), then acknowledge it.
 pub async fn settle(
@@ -115,6 +176,10 @@ pub struct Routes {
     /// The deadline each host-service call arrived with, by `(caller,
     /// interface)`, in arrival order.
     deadlines: Mutex<Vec<HostCallDeadline>>,
+    /// Each loaded plugin's instance, for the commands it runs.
+    executions: Mutex<BTreeMap<String, Weak<LoadedExecution>>>,
+    /// Every call a loaded plugin made through the host, in order.
+    calls: Mutex<Vec<CallRecord>>,
     data_dir: PathBuf,
 }
 
@@ -137,6 +202,8 @@ impl Routes {
             storage: Mutex::default(),
             grants: Mutex::default(),
             deadlines: Mutex::default(),
+            executions: Mutex::default(),
+            calls: Mutex::default(),
             data_dir,
         }
     }
@@ -219,6 +286,10 @@ impl Routes {
             .lock()
             .map_err(|_| failure("routes poisoned"))?
             .insert(id.to_owned(), granted);
+        self.executions
+            .lock()
+            .map_err(|_| failure("routes poisoned"))?
+            .insert(id.to_owned(), Arc::downgrade(execution));
         let mut providers = self
             .providers
             .lock()
@@ -261,6 +332,156 @@ impl Routes {
         providers.insert(interface, Provider::Fake(provider));
         drop(providers);
         Ok(())
+    }
+
+    /// Every call loaded plugins made through the host so far, in order.
+    pub fn calls(&self) -> bmux_plugin_sdk::Result<Vec<CallRecord>> {
+        Ok(self
+            .calls
+            .lock()
+            .map_err(|_| failure("routes poisoned"))?
+            .clone())
+    }
+
+    fn record(&self, record: CallRecord) -> bmux_plugin_sdk::Result<()> {
+        self.calls
+            .lock()
+            .map_err(|_| failure("routes poisoned"))?
+            .push(record);
+        Ok(())
+    }
+
+    fn grants_of(&self, plugin_id: &str) -> bmux_plugin_sdk::Result<BTreeSet<String>> {
+        Ok(self
+            .grants
+            .lock()
+            .map_err(|_| failure("routes poisoned"))?
+            .get(plugin_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn execution(&self, plugin_id: &str) -> bmux_plugin_sdk::Result<Arc<LoadedExecution>> {
+        self.executions
+            .lock()
+            .map_err(|_| failure("routes poisoned"))?
+            .get(plugin_id)
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| failure(format!("plugin '{plugin_id}' is not loaded")))
+    }
+
+    /// Run `context.command` on `plugin_id`'s instance, as a server runs a
+    /// command: inside a callback entry of its own invocation (a child of
+    /// `parent` for a nested plugin command, so the call chain's ancestry
+    /// holds), with host dispatch bound to that entry and attributed to the
+    /// plugin. A call the body makes outside its entry is refused.
+    ///
+    /// Every command runs on the plugin's loaded instance (the test host
+    /// keeps no separate CLI instances), so a nested command back into a
+    /// plugin already on the call chain is refused as recursion.
+    pub async fn run_command(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        context: NativeCommandContext,
+        parent: Option<&CallbackEntryLease>,
+    ) -> bmux_plugin_sdk::Result<NativeOutcome> {
+        let execution = self.execution(plugin_id)?;
+        let invocation = execution.begin_invocation_scope()?;
+        let binding = parent
+            .map_or_else(
+                || execution.bind_root_callback(invocation.clone(), ServiceCancellation::new()),
+                |parent| {
+                    execution.bind_child_callback(
+                        parent,
+                        invocation.clone(),
+                        ServiceCancellation::new(),
+                    )
+                },
+            )
+            .map_err(|error| abandon_unstarted(&invocation, error))?;
+        let routes = Arc::clone(self);
+        let caller = plugin_id.to_owned();
+        let granted = self.grants_of(plugin_id)?;
+        let dispatch = binding.host_dispatch(Arc::new(move |entry| {
+            Ok(Arc::new(Dispatch {
+                caller: caller.clone(),
+                granted: granted.clone(),
+                routes: Arc::clone(&routes),
+                client: None,
+                parent: Some(entry.downgrade()),
+            }))
+        }));
+        let id = execution
+            .begin_with_callback_dispatch(
+                NativeOperation::Command {
+                    invocation_id: PluginInvocationId::new(),
+                    context,
+                },
+                binding,
+                Some(dispatch),
+                None,
+            )
+            .map_err(|error| abandon_unstarted(&invocation, error))?;
+        settle(&execution, id).await
+    }
+
+    /// Serve a nested plugin command (`plugin_command_run`) from `caller`,
+    /// whose live callback entry `parent` the nested command runs under.
+    async fn nested_command(
+        self: Arc<Self>,
+        caller: String,
+        parent: Option<WeakCallbackEntryLease>,
+        payload: Vec<u8>,
+    ) -> bmux_plugin_sdk::Result<Vec<u8>> {
+        // A generated client sends a checked frame and expects an accepted
+        // one back; a legacy `plugin_command_run` sends the bare message.
+        let checked = bmux_plugin_sdk::service_contract::is_checked(&payload);
+        let message = if checked {
+            bmux_plugin_sdk::service_contract::decode_for(
+                bmux_plugin_sdk::cli_bridge::cli_command::INTERFACE_ID.as_str(),
+                bmux_plugin_sdk::cli_bridge::cli_command::SERVICE_CONTRACT,
+                &payload,
+            )?
+        } else {
+            &payload
+        };
+        let request: PluginCliCommandRequest = bmux_plugin_sdk::decode_service_message(message)?;
+        if request.protocol_version != bmux_plugin_sdk::CORE_CLI_BRIDGE_PROTOCOL_V1 {
+            return Err(failure("unsupported plugin command protocol version"));
+        }
+        let parent = parent
+            .as_ref()
+            .and_then(WeakCallbackEntryLease::upgrade)
+            .ok_or_else(|| {
+                failure(format!(
+                    "'{caller}': nested plugin command requires live callback dependency"
+                ))
+            })?;
+        let context = command_context(
+            &request.plugin_id,
+            &request.command_name,
+            request.arguments,
+            NativeCommandInvocationSource::default(),
+            self.connection(),
+        );
+        let outcome = self
+            .run_command(&request.plugin_id, context, Some(&parent))
+            .await;
+        drop(parent);
+        let response = match outcome? {
+            NativeOutcome::Command(outcome) => match outcome.error {
+                Some(error) => PluginCliCommandResponse::failed(outcome.exit_code, error),
+                None => PluginCliCommandResponse::new(outcome.exit_code),
+            },
+            NativeOutcome::Error { message, .. } => return Err(failure(message)),
+            other => return Err(failure(format!("unexpected command outcome {other:?}"))),
+        };
+        let response = bmux_plugin_sdk::encode_service_message(&response)?;
+        Ok(if checked {
+            bmux_plugin_sdk::service_contract::encode_response(&response)
+        } else {
+            response
+        })
     }
 
     /// Whether a loaded plugin or a fake serves `interface`.
@@ -361,6 +582,7 @@ impl Routes {
                                 .unwrap_or_default(),
                             routes: Arc::clone(&routes),
                             client: Some(client),
+                            parent: None,
                         })),
                         None => None,
                     };
@@ -540,6 +762,26 @@ pub struct Dispatch {
     pub routes: Arc<Routes>,
     /// The client the dispatching invocation acts for, if any.
     pub client: Option<switchy_uuid::Uuid>,
+    /// The callback entry the dispatching invocation's body holds, for calls
+    /// made inside it: the call-chain parent of a nested plugin command.
+    pub parent: Option<WeakCallbackEntryLease>,
+}
+
+impl Dispatch {
+    fn entered(&self) -> bool {
+        self.parent
+            .as_ref()
+            .and_then(WeakCallbackEntryLease::upgrade)
+            .is_some()
+    }
+}
+
+/// Whether `request` runs a plugin command (`plugin_command_run`).
+fn is_nested_command(request: &HostServiceOwnedRequest) -> bool {
+    request.capability == bmux_plugin_sdk::CORE_CLI_COMMAND_CAPABILITY
+        && request.kind == ServiceKind::Command
+        && request.interface == bmux_plugin_sdk::CORE_CLI_COMMAND_INTERFACE_V1
+        && request.operation == bmux_plugin_sdk::CORE_CLI_COMMAND_RUN_PLUGIN_OPERATION_V1
 }
 
 impl HostServiceDispatch for Dispatch {
@@ -597,11 +839,36 @@ impl HostServiceDispatch for Dispatch {
         Box::pin(async move { answer })
     }
 
+    /// Plugin services, and nested plugin commands (run under the caller's
+    /// live entry), served asynchronously; each call is recorded as the host
+    /// attributed it.
     fn invoke_async(
         &self,
         _: &bmux_plugin_runtime::InvocationScope,
         request: HostServiceOwnedRequest,
     ) -> PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
+        if let Err(error) = self.routes.record(CallRecord {
+            caller: self.caller.clone(),
+            interface: request.interface.clone(),
+            operation: request.operation.clone(),
+            entered: self.entered(),
+        }) {
+            return Box::pin(async move { Err(error) });
+        }
+        if is_nested_command(&request) {
+            if !self.granted.contains(request.capability.as_str()) {
+                let error = failure(format!(
+                    "'{}' does not hold capability '{}'",
+                    self.caller, request.capability
+                ));
+                return Box::pin(async move { Err(error) });
+            }
+            return Box::pin(Arc::clone(&self.routes).nested_command(
+                self.caller.clone(),
+                self.parent.clone(),
+                request.payload,
+            ));
+        }
         self.routes
             .call_from(&self.caller, self.client, Some(&self.granted), request)
     }
@@ -612,6 +879,14 @@ impl HostServiceDispatch for Dispatch {
         request: HostServiceOwnedRequest,
         stream: ServiceStreamContext,
     ) -> PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
+        if let Err(error) = self.routes.record(CallRecord {
+            caller: self.caller.clone(),
+            interface: request.interface.clone(),
+            operation: request.operation.clone(),
+            entered: self.entered(),
+        }) {
+            return Box::pin(async move { Err(error) });
+        }
         self.routes
             .stream(&self.caller, Some(&self.granted), request, stream)
     }

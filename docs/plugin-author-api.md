@@ -198,13 +198,16 @@ impl Plugin for Sessions {
   `Declarations::validate`'s "commands are exactly the manifest's" check
   holds by construction. A typed command's arguments are parsed with its
   generated `CommandArgs` first; a parse failure is the command's error.
-- Handlers run on the plugin instance (unlike `command(decl, free_fn)`,
-  which runs in a fresh CLI instance with no provider state), outside an
-  author callback entry like `native_command` bodies: their host calls take
-  the command's own selected dispatch. Holding an entry across a packaged
-  plugin's command body stalled its nested host calls, so commands do not;
-  a nested plugin command (`plugin_command_run`) still needs a blocking
-  body's entry.
+- Handlers run on the plugin instance. `command(decl, free_fn)` bodies do
+  not: they are free functions with no provider receiver, so the host loads
+  a fresh CLI instance for the command (`PluginCreateContext::cli_command`)
+  that holds only that command. By design it does not construct the plugin
+  value, run `activate`, or register its providers; the body reaches
+  providers (its own plugin's included) through the host like any other
+  consumer, as the counter's `bump` does.
+- Every command body (`command`, `commands`, `native_command`) holds its
+  invocation's callback entry for its whole run, like provider bodies (see
+  [Async bodies and the callback entry](#async-bodies-and-the-callback-entry)).
 - **Outcome metadata.** The thread-local `record_command_outcome_metadata`
   capture does not survive an `.await`, so async handlers record through
   their `Call`: `cx.record_outcome(key, value)` and
@@ -218,20 +221,35 @@ impl Plugin for Sessions {
 
 ## Async bodies and the callback entry
 
-Generated provider bodies (`provide::<dyn I>()`) hold the invocation's
-callback entry for the whole async body, as `blocking_*` bodies do on the
-blocking pool. Onward calls through `cx.host()` (services, kernel requests run
-with
-`author::blocking`, nested plugin commands) therefore carry the entry as
-their call-chain parent: a same-instance re-entry is admitted only for a
-provider query its BPDL marks `@reentrant`, and any other recursion is
-refused, exactly as for the blocking bodies they replace. Host calls made
-from detached work (spawned tasks) do not carry it. The legacy async forms
-(`native_command`, `on_event`) keep running without an
-entry, and so do generated command handlers (see above). A command handler
-whose synchronous work needs the entry (a nested plugin command through
-`plugin_command_run`) runs it with `cx.blocking_entered(name, work)`, on the
-blocking pool inside the command's entry.
+Author bodies the host invokes hold the invocation's callback entry for
+their whole async run, across every await, as `blocking_*` bodies do on the
+blocking pool: generated provider bodies (`provide::<dyn I>()`) and every
+command body (`command(decl, free_fn)`, `commands::<dyn Commands>()`,
+`native_command`), in both packaging modes. Onward calls through
+`cx.host()` or the command context (services, kernel requests, nested
+plugin commands through `plugin_command_run` or the generated
+`cli_command` client, synchronous calls from `author::blocking` work)
+therefore carry the entry as their call-chain parent and the invocation's
+attribution: a same-instance re-entry is admitted only for a provider query
+its BPDL marks `@reentrant`, any other recursion is refused, and a nested
+plugin command runs as the entry's child. A call made after the body
+returned (from work it spawned) has no entry and is refused. The legacy
+`on_event` form keeps running without an entry.
+
+Synchronous work that needs the entry's thread context (capturing the
+issuing command's async route with `capture_async_command_route`, say)
+runs with `cx.blocking_entered(name, work)`: on the blocking pool, inside the
+entry the body holds.
+
+`examples/watcher-plugin/tests/both_modes.rs` checks it in both modes: the
+watcher's CLI-scoped `relay` body suspends, then runs the counter's `bump`
+as a nested plugin command and calls the counter; both calls are attributed
+to the watcher and carry its entry, and a nested command back into the
+watcher is refused as recursion.
+
+Inside a dylib, `PluginHostServices::call_service_async` runs each call as a
+host task owned by the instance's scope (plug-rt `rt::services`), awaited
+with real wakers; dropping the future cancels the call on the host.
 
 The provider-bound base call that registered typed handles use (the
 bundled direct fast path, `Client::from_handle`) carries the activation's
@@ -732,20 +750,6 @@ component roles from the same package.
 
 ## Known gaps
 
-- Inside a dylib, `PluginHostServices::call_service_async` runs each call as
-  a host task owned by the instance's scope (plug-rt `rt::services`), awaited
-  with real wakers; dropping the future cancels the call on the host. The
-  watcher example uses `Client::remote(host)` from its server-side
-  activation and its async `watch` command body. Loading a fresh CLI instance
-  for a BPDL command does not construct or activate the service provider. A CLI-scoped command body (`command(decl, free_fn)`) runs outside
-  an author callback entry; its calls take the host's selected dispatch
-  for that command's own invocation (same plugin attribution, declared
-  capability checks and issuing route), and calls made while an entry is
-  held keep the entry's ancestry. Generated provider bodies hold their
-  entry (see [Async bodies and the callback entry](#async-bodies-and-the-callback-entry));
-  generated command handlers do not. A nested plugin command
-  (`plugin_command_run`) still needs a live entry, and an entry cannot be
-  held across an await.
 - Contribution data lives in `declare()`, and hosts read it from an
   instance's registrations once the instance is activated. BPDL
   `contribute alias.point@N { .. }` is also written into the generated

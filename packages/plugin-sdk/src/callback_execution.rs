@@ -45,6 +45,15 @@ pub trait PluginCallbackAuthoritySource: Send + Sync {
     fn cancelled(&self) -> PluginCallbackSettlement;
 }
 
+/// Installs a held entry's host context on the calling thread.
+///
+/// Synchronous work inside the entry relies on it (the issuing command's
+/// async route, say). The returned value restores the thread when dropped,
+/// on the same thread.
+/// It grants nothing: host calls are still admitted only while the entry is
+/// held.
+pub type PluginEntryThreadContext = Arc<dyn Fn() -> Box<dyn Any> + Send + Sync>;
+
 /// Non-cloneable owned host dependency retained through callback settlement.
 ///
 /// Dropping this guard releases that dependency; it does not acknowledge an
@@ -54,6 +63,7 @@ pub struct PluginCallbackEntryGuard {
     owner: Box<dyn Any + Send>,
     binding: Option<(Arc<dyn PluginCallbackAuthoritySource>, PluginInstanceId)>,
     reentrant: bool,
+    thread_context: Option<PluginEntryThreadContext>,
 }
 
 impl PluginCallbackEntryGuard {
@@ -63,7 +73,19 @@ impl PluginCallbackEntryGuard {
             owner: Box::new(guard),
             binding: None,
             reentrant: false,
+            thread_context: None,
         }
+    }
+    /// Attach the thread context synchronous work inside this entry needs
+    /// (see [`PluginEntryThreadContext`]).
+    pub fn with_thread_context(mut self, context: PluginEntryThreadContext) -> Self {
+        self.thread_context = Some(context);
+        self
+    }
+    /// The thread context the host attached to this entry, if any.
+    #[must_use]
+    pub const fn thread_context(&self) -> Option<&PluginEntryThreadContext> {
+        self.thread_context.as_ref()
     }
     /// Mark this entry as a contract-approved re-entry of an instance that
     /// already has a live entry on the same call chain.

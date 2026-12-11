@@ -66,9 +66,9 @@ pub struct Call {
     bound_host: Option<PluginHostServices>,
     /// Command-outcome metadata recorded by a command handler.
     outcome: Option<Arc<std::sync::Mutex<CommandMetadata>>>,
-    /// The instance a command handler runs on, so synchronous work can enter
-    /// the command's callback entry ([`Call::blocking_entered`]).
-    instance: Option<crate::LoadedInstanceId>,
+    /// The callback entry the body of this call holds, while it holds it, so
+    /// synchronous work can run inside it ([`Call::blocking_entered`]).
+    entry: Option<std::sync::Weak<HeldEntry>>,
     /// The host's own context of a service invocation, for providers that
     /// declared they check it ([`Call::service_context`]).
     service: Option<Arc<NativeServiceContext>>,
@@ -89,9 +89,23 @@ impl std::fmt::Debug for Call {
             .field("events", &self.events.is_some())
             .field("bound_host", &self.bound_host.is_some())
             .field("outcome", &self.outcome.is_some())
-            .field("instance", &self.instance)
+            .field("entry", &self.entry.is_some())
             .field("service", &self.service.is_some())
             .finish()
+    }
+}
+
+/// The callback entry an author body holds for its whole run, as
+/// [`Call::blocking_entered`] reaches it.
+pub(crate) struct HeldEntry {
+    thread_context: Option<crate::PluginEntryThreadContext>,
+}
+
+impl HeldEntry {
+    pub(crate) fn new(guard: &crate::PluginCallbackEntryGuard) -> Self {
+        Self {
+            thread_context: guard.thread_context().cloned(),
+        }
     }
 }
 
@@ -161,10 +175,12 @@ impl Call {
         self.service.as_ref()
     }
 
-    /// Bind the instance this call runs on, for [`Self::blocking_entered`].
+    /// Bind the callback entry the body of this call holds, for
+    /// [`Self::blocking_entered`]. Only a weak view: a clone of this call
+    /// that outlives the body never extends the entry.
     #[must_use]
-    pub const fn with_instance(mut self, instance: Option<crate::LoadedInstanceId>) -> Self {
-        self.instance = instance;
+    pub(crate) fn with_entry(mut self, entry: Option<&Arc<HeldEntry>>) -> Self {
+        self.entry = entry.map(Arc::downgrade);
         self
     }
 
@@ -223,51 +239,35 @@ impl Call {
         Ok(value)
     }
 
-    /// Run synchronous work on the host's blocking pool inside this call's
-    /// callback entry, keeping the outcome metadata it records. Generated command handlers run outside an entry;
-    /// use this for work that needs one, such as starting a nested plugin
-    /// command (`plugin_command_run`). Without a host execution authority
-    /// (tests, detached calls) it runs like [`Self::blocking_captured`].
+    /// Run synchronous work on the host's blocking pool inside the callback
+    /// entry this call's body holds, keeping the outcome metadata it records.
+    /// Use it for synchronous work that needs the entry's thread context,
+    /// such as capturing the issuing command's async route; host calls made
+    /// from any thread while the body holds its entry (plain
+    /// [`blocking`] work included) carry the entry already. Without a host
+    /// execution authority (tests, detached calls) it runs like
+    /// [`Self::blocking_captured`].
     ///
     /// # Errors
-    /// The entry could not be entered, or the host could not run `work`.
+    /// The body no longer holds its entry, or the host could not run `work`.
     pub async fn blocking_entered<T: Send + 'static>(
         &self,
         name: &str,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T> {
-        let execution = self
-            .invocation
-            .as_ref()
-            .and_then(|call| call.callback_execution.clone());
-        let (Some(execution), Some(instance)) = (execution, self.instance) else {
+        let Some(entry) = &self.entry else {
             return self.blocking_captured(name, work).await;
         };
-        let entry = execution.enter_adapter_entry(instance)?;
-        let output = Arc::new(std::sync::Mutex::new(None));
-        let writer = output.clone();
-        execution
-            .execute_entered(
-                instance,
-                entry,
-                Box::new(move || {
-                    let captured = crate::host_services::capture_command_outcome_metadata(work);
-                    *writer
-                        .lock()
-                        .map_err(|_| Error::failed("callback result poisoned"))? = Some(captured);
-                    Ok(())
-                }),
-            )
-            .await?;
-        let (value, metadata) = output
-            .lock()
-            .map_err(|_| Error::failed("callback result poisoned"))?
-            .take()
-            .ok_or_else(|| Error::failed("callback settled without result"))?;
-        for (key, value) in metadata {
-            self.record_outcome(key, value);
-        }
-        Ok(value)
+        let context = entry
+            .upgrade()
+            .ok_or_else(|| Error::unavailable(format!("{name}: the callback entry has ended")))?
+            .thread_context
+            .clone();
+        self.blocking_captured(name, move || {
+            let _thread = context.as_ref().map(|enter| enter());
+            work()
+        })
+        .await
     }
 
     /// The metadata recorded so far.

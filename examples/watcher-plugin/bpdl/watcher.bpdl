@@ -22,7 +22,12 @@ command watch(by: u64?) title "Bump the counter and read it back";
 /// every streamed value arrives, in order, before the final one.
 command tally(to: u64) title "Stream the counter up to a value";
 
+/// After suspending, run another plugin's command as a nested plugin
+/// command, then bump the counter by `by` through its service.
+command relay(target: string, name: string, by: u64) title "Run a nested plugin command, then bump the counter";
+
 world watcher {
+    require capability bmux.commands;
     provide watcher-state;
     require counter.counter-commands;
     require counter.counter-state;

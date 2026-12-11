@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::{PluginCommandError, PluginHostServices, TypedDispatchClient};
-use declaration::commands::{TALLY, TallyArgs, WATCH, WatchArgs};
+use declaration::commands::{RELAY, RelayArgs, TALLY, TallyArgs, WATCH, WatchArgs};
 use declaration::provides::watcher_state;
 use declaration::requires::{counter_commands, counter_events, counter_state};
 
@@ -161,6 +161,35 @@ async fn tally_command(cx: &Call, args: TallyArgs) -> author::Result<()> {
     Ok(())
 }
 
+/// A CLI-scoped async body that suspends, then runs another plugin's command
+/// as a nested plugin command and calls the counter: the body holds this
+/// command's callback entry throughout, so both calls carry it (the nested
+/// command runs as its child).
+async fn relay_command(cx: &Call, args: RelayArgs) -> author::Result<()> {
+    let host = cx
+        .host()
+        .ok_or_else(|| PluginCommandError::unavailable("relay needs host services"))?;
+    bmux_plugin_sdk::rt::time::sleep(std::time::Duration::from_millis(1)).await;
+    let nested = bmux_plugin_sdk::cli_bridge::cli_command::v1::Client::remote(host.clone())
+        .run_plugin(
+            bmux_plugin_sdk::CORE_CLI_BRIDGE_PROTOCOL_V1,
+            args.target.clone(),
+            args.name.clone(),
+            Vec::new(),
+        )
+        .await?;
+    if let Some(error) = nested.error {
+        return Err(PluginCommandError::new(nested.exit_code, error));
+    }
+    let (commands, _) = clients(host);
+    let bumped = commands.incr(args.by).await?;
+    println!(
+        "watcher: ran {} {} (exit {}), then bumped to {bumped}",
+        args.target, args.name, nested.exit_code
+    );
+    Ok(())
+}
+
 impl Plugin for Watcher {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn watcher_state::v1::WatcherState>()
@@ -168,7 +197,8 @@ impl Plugin for Watcher {
             .require::<counter_state::v1::Client>()
             .subscribe::<counter_events::v1::Client>()
             .command(WATCH, watch_command)
-            .command(TALLY, tally_command);
+            .command(TALLY, tally_command)
+            .command(RELAY, relay_command);
     }
 
     /// Follow the counter's changes for the activation's lifetime, then

@@ -221,13 +221,13 @@ fn recovery_v2_opens_lookup_capable_owner_through_bound_decorators() {
     drop(entry);
     binding.invocation().close().unwrap();
     assert!(services.open_retained_host_v2().is_err());
-    let request = bmux_plugin_sdk::HostServiceRequest::new(
-        "example.read",
-        bmux_plugin_sdk::ServiceKind::Query,
-        "example/v1",
-        "read",
-        b"original",
-    );
+    let request = bmux_plugin_sdk::HostServiceRequest {
+        capability: "example.read",
+        kind: bmux_plugin_sdk::ServiceKind::Query,
+        interface: "example/v1",
+        operation: "read",
+        payload: b"original",
+    };
     let reservation = NativeRetainedReservationV1 {
         size: u32::try_from(std::mem::size_of::<NativeRetainedReservationV1>()).unwrap(),
         version: 1,
@@ -538,14 +538,12 @@ fn activation_dispatch_routes_by_admitted_invocation_and_live_entry() {
             Ok(vec![self.0])
         }
     }
-    let request = || {
-        bmux_plugin_sdk::HostServiceRequest::new(
-            "test",
-            bmux_plugin_sdk::ServiceKind::Query,
-            "test/v1",
-            "read",
-            &[],
-        )
+    let request = || bmux_plugin_sdk::HostServiceRequest {
+        capability: "test",
+        kind: bmux_plugin_sdk::ServiceKind::Query,
+        interface: "test/v1",
+        operation: "read",
+        payload: &[],
     };
     let execution = crate::loader::scoped::tests::fixture();
     let root = binding(&execution);
@@ -566,53 +564,6 @@ fn activation_dispatch_routes_by_admitted_invocation_and_live_entry() {
     let unbound = root.activation_dispatch(Arc::new(Tagged(1)), None);
     assert!(unbound.invoke(&fresh, request()).is_err());
     assert!(unbound.invoke(&own, request()).is_err());
-}
-/// An operation body running outside its callback entry (an async command
-/// body) reaches the host through the host's instance dispatch for that
-/// invocation; while the author holds the entry, the entry-bound selection
-/// runs with that exact entry.
-#[test]
-fn entry_or_instance_dispatch_routes_entry_less_calls_to_the_instance_dispatch() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    struct Tagged(u8);
-    impl bmux_plugin_sdk::HostServiceDispatch for Tagged {
-        fn invoke(
-            &self,
-            _: &InvocationScope,
-            _: bmux_plugin_sdk::HostServiceRequest<'_>,
-        ) -> super::super::Result<Vec<u8>> {
-            Ok(vec![self.0])
-        }
-    }
-    let request = || {
-        bmux_plugin_sdk::HostServiceRequest::new(
-            "test",
-            bmux_plugin_sdk::ServiceKind::Query,
-            "test/v1",
-            "read",
-            &[],
-        )
-    };
-    let execution = crate::loader::scoped::tests::fixture();
-    let root = binding(&execution);
-    let own = root.invocation().clone();
-    let selections = Arc::new(AtomicUsize::new(0));
-    let observed = selections.clone();
-    let dispatch = root.entry_or_instance_dispatch(
-        Arc::new(move |_entry| {
-            observed.fetch_add(1, Ordering::AcqRel);
-            Ok(Arc::new(Tagged(1)))
-        }),
-        Arc::new(Tagged(2)),
-    );
-    assert_eq!(dispatch.invoke(&own, request()).unwrap(), vec![2]);
-    assert_eq!(selections.load(Ordering::Acquire), 0);
-    let entry = root.enter().unwrap();
-    assert_eq!(dispatch.invoke(&own, request()).unwrap(), vec![1]);
-    assert_eq!(selections.load(Ordering::Acquire), 1);
-    drop(entry);
-    assert_eq!(dispatch.invoke(&own, request()).unwrap(), vec![2]);
-    assert_eq!(selections.load(Ordering::Acquire), 1);
 }
 /// Deterministic interleaving of the race between background work using the
 /// activation services and the author leaving `activate`: the author entry
@@ -647,13 +598,13 @@ fn activation_dispatch_keeps_the_chosen_entry_route_when_the_author_leaves() {
         author: Mutex::new(Some(author)),
     });
     let dispatch = root.activation_dispatch(entered, None);
-    let request = bmux_plugin_sdk::HostServiceRequest::new(
-        "test",
-        bmux_plugin_sdk::ServiceKind::Query,
-        "test/v1",
-        "read",
-        &[],
-    );
+    let request = bmux_plugin_sdk::HostServiceRequest {
+        capability: "test",
+        kind: bmux_plugin_sdk::ServiceKind::Query,
+        interface: "test/v1",
+        operation: "read",
+        payload: &[],
+    };
     assert_eq!(dispatch.invoke(&own, request).unwrap(), vec![1]);
     // Once that call returned, the entry is gone: later calls route outside it.
     assert!(root.active_entry().is_err());

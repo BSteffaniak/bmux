@@ -1,5 +1,6 @@
 //! Generated command handler sets (`commands::<dyn Commands>()`): typed and
-//! `cli-command`s and outcome metadata.
+//! `cli-command`s, outcome metadata, and the callback entry their bodies
+//! hold.
 use super::{
     BoxFuture, Call, CommandArgParser, CommandArgs, CommandSet, Declarations, DeclaredInstance,
     HandlesCommands, Plugin, Result,
@@ -26,10 +27,24 @@ name = "greet"
 name = "status"
 "#;
 
-/// Counts live author entries.
+/// Counts live author entries; refuses entry when `refuse`.
 #[derive(Default)]
 struct Authority {
     live: Arc<AtomicUsize>,
+    refuse: bool,
+}
+
+std::thread_local! {
+    /// Set on a thread while the entry's thread context is installed there.
+    static IN_ENTRY_CONTEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Restores [`IN_ENTRY_CONTEXT`] when dropped.
+struct EntryContext(bool);
+impl Drop for EntryContext {
+    fn drop(&mut self) {
+        IN_ENTRY_CONTEXT.with(|slot| slot.set(self.0));
+    }
 }
 
 struct Live(Arc<AtomicUsize>);
@@ -44,8 +59,21 @@ impl PluginCallbackAuthoritySource for Authority {
         Ok(())
     }
     fn enter_adapter_entry(&self, _: LoadedInstanceId) -> PluginResult<PluginCallbackEntryGuard> {
+        if self.refuse {
+            return Err(PluginCommandError::unavailable(
+                "recursive callback dependency rejected",
+            ));
+        }
         self.live.fetch_add(1, Ordering::SeqCst);
-        Ok(PluginCallbackEntryGuard::from_host(Live(self.live.clone())))
+        Ok(
+            PluginCallbackEntryGuard::from_host(Live(self.live.clone())).with_thread_context(
+                Arc::new(|| {
+                    Box::new(EntryContext(
+                        IN_ENTRY_CONTEXT.with(|slot| slot.replace(true)),
+                    ))
+                }),
+            ),
+        )
     }
     fn cancelled(&self) -> PluginCallbackSettlement {
         Box::pin(std::future::pending())
@@ -157,6 +185,11 @@ impl Commands for Handlers {
         cx.capture_outcome(|| {
             crate::record_command_outcome_metadata("legacy", serde_json::json!(context.command));
         });
+        // Synchronous work runs inside the held entry's thread context.
+        let entered = cx
+            .blocking_entered("probe", || IN_ENTRY_CONTEXT.with(std::cell::Cell::get))
+            .await?;
+        cx.record_outcome("entered", serde_json::json!(entered));
         Ok(3)
     }
 }
@@ -217,10 +250,13 @@ fn a_handler_set_declares_every_manifest_command() {
 }
 
 #[switchy_async::test]
-async fn typed_handler_parses_arguments_and_records_outcome_metadata_outside_an_entry() {
+async fn typed_handler_parses_arguments_and_records_outcome_metadata_inside_its_entry() {
     let live = Arc::new(AtomicUsize::new(0));
     let instance = instance(live.clone());
-    let authority = Authority { live: live.clone() };
+    let authority = Authority {
+        live: live.clone(),
+        refuse: false,
+    };
     let outcome = instance
         .command(
             call(Some(execution(authority))),
@@ -234,8 +270,9 @@ async fn typed_handler_parses_arguments_and_records_outcome_metadata_outside_an_
             .get(crate::COMMAND_OUTCOME_STATUS_MESSAGE_KEY),
         Some(&serde_json::json!("hello ada"))
     );
-    // Like `native_command` bodies, handlers hold no author entry.
-    assert_eq!(instance.plugin().seen.load(Ordering::SeqCst), 0);
+    // The body held its entry across its await, and released it after.
+    assert_eq!(instance.plugin().seen.load(Ordering::SeqCst), 1);
+    assert_eq!(live.load(Ordering::SeqCst), 0);
 
     let invalid = instance
         .command(call(None), command("greet", &["--nope", "x"]))
@@ -254,4 +291,49 @@ async fn hand_declared_handler_returns_its_exit_code_and_captured_metadata() {
         outcome.metadata.get("legacy"),
         Some(&serde_json::json!("status"))
     );
+    // No host execution authority: the work runs without an entry.
+    assert_eq!(
+        outcome.metadata.get("entered"),
+        Some(&serde_json::json!(false))
+    );
+}
+
+#[switchy_async::test(flavor = "multi_thread")]
+async fn blocking_work_runs_in_the_held_entrys_thread_context() {
+    let live = Arc::new(AtomicUsize::new(0));
+    let outcome = instance(live.clone())
+        .command(
+            call(Some(execution(Authority {
+                live: live.clone(),
+                refuse: false,
+            }))),
+            command("status", &[]),
+        )
+        .await;
+    assert_eq!(outcome.exit_code, 3, "{outcome:?}");
+    assert_eq!(
+        outcome.metadata.get("entered"),
+        Some(&serde_json::json!(true))
+    );
+    assert_eq!(live.load(Ordering::SeqCst), 0);
+}
+
+#[switchy_async::test]
+async fn a_refused_entry_fails_the_command_without_running_it() {
+    let live = Arc::new(AtomicUsize::new(0));
+    let instance = instance(live.clone());
+    let outcome = instance
+        .command(
+            call(Some(execution(Authority { live, refuse: true }))),
+            command("greet", &["--name", "ada"]),
+        )
+        .await;
+    assert_ne!(outcome.exit_code, 0);
+    assert!(
+        outcome
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("recursive callback dependency rejected"))
+    );
+    assert_eq!(instance.plugin().seen.load(Ordering::SeqCst), usize::MAX);
 }

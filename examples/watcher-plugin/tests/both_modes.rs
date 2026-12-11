@@ -14,7 +14,7 @@ use bmux_example_counter_plugin_api::{counter_commands, counter_events, counter_
 use bmux_example_watcher_plugin::declaration::commands::WatchArgs;
 use bmux_example_watcher_plugin::declaration::provides::watcher_state;
 use bmux_plugin_sdk::author::{self, Call, CommandArgs};
-use bmux_plugin_test::{Mode, TestHost, both_modes};
+use bmux_plugin_test::{CallRecord, Mode, TestHost, both_modes};
 
 /// Wait (bounded) until the watcher's subscription delivered `value`.
 async fn observed(host: &TestHost, value: u64) -> author::Result<()> {
@@ -111,6 +111,92 @@ async fn contract(mode: Mode) -> author::Result<()> {
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn watcher_contract_holds_bundled_and_as_dylibs() {
     both_modes(contract).await.unwrap();
+}
+
+fn call(caller: &str, interface: &str, operation: &str) -> CallRecord {
+    CallRecord {
+        caller: caller.to_owned(),
+        interface: interface.to_owned(),
+        operation: operation.to_owned(),
+        entered: true,
+    }
+}
+
+/// A CLI-scoped async command body (`command(decl, free_fn)`) holds its
+/// callback entry across its awaits: after suspending, its nested plugin
+/// command and its service call both carry the entry (the test host refuses
+/// a command body's call made outside it), are attributed to the watcher,
+/// and the nested command runs as the entry's child, so a nested command
+/// back into the watcher is refused as recursion.
+async fn relay(mode: Mode) -> author::Result<()> {
+    let host = TestHost::new(mode)
+        .load(bmux_example_counter_plugin::plugin_crate())
+        .await?
+        .load(bmux_example_watcher_plugin::plugin_crate())
+        .await?;
+    let state = host.client::<counter_state::v1::Client>();
+    let before = state.get().await?;
+    let recorded = host.calls()?.len();
+    assert_eq!(
+        host.command(
+            "example.watcher",
+            "relay",
+            &["--target", "example.counter", "--name", "bump", "--by", "2"],
+        )
+        .await?,
+        0
+    );
+    // The nested `bump` added 1, the watcher's own call 2.
+    assert_eq!(state.get().await?, before + 3);
+    assert_eq!(
+        host.calls()?[recorded..],
+        [
+            call("example.watcher", "cli-command/v1", "run_plugin"),
+            // The nested command's own body holds its (child) entry too.
+            call("example.counter", "counter-commands/v1", "incr"),
+            call("example.watcher", "counter-commands/v1", "incr"),
+        ]
+    );
+
+    // The nested command is a child of the relay's entry: entering the
+    // watcher again on that call chain is refused, and the relay stops
+    // before its counter call.
+    let recorded = host.calls()?.len();
+    let error = host
+        .command(
+            "example.watcher",
+            "relay",
+            &[
+                "--target",
+                "example.watcher",
+                "--name",
+                "watch",
+                "--by",
+                "5",
+            ],
+        )
+        .await
+        .expect_err("a nested command back into the watcher is recursion");
+    // A dylib reports the refused native entry by status only.
+    if mode == Mode::Bundled {
+        assert!(
+            error
+                .message
+                .contains("recursive callback dependency rejected"),
+            "{error:?}"
+        );
+    }
+    assert_eq!(
+        host.calls()?[recorded..],
+        [call("example.watcher", "cli-command/v1", "run_plugin")]
+    );
+    assert_eq!(state.get().await?, before + 3);
+    host.shutdown().await
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn command_bodies_hold_their_entry_across_awaits_in_both_modes() {
+    both_modes(relay).await.unwrap();
 }
 
 /// A fake counter the test serves in place of the counter plugin.
