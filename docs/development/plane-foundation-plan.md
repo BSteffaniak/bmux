@@ -874,7 +874,13 @@ scratch frame blended them over blank (a resampled cell cannot be blended again 
 
 Cells are written through `PaintCx` (opaque runs with `replace_cells`, drawn-over cells with
 `set_cell`, restyles with `restyle`) in a context clipped to the visible cells with no inherited
-style, so write tracking, wide-grapheme repair and recording behave as for any paint.
+style, so write tracking, wide-grapheme repair and recording behave as for any paint. Every call,
+cells and metadata, is issued in the drawing context's local coordinates (the resampler reaches
+the context only through a wrapper that translates its terminal geometry), so a resampled draw
+records the same operations wherever it is drawn: a picture recorded through the frame at an offset
+equals the scratch recording, and the picture cache confirms a component drawing resampled content
+while it moves (`resampled_draws_record_the_same_at_any_offset`,
+`a_component_drawing_resampled_content_is_cached_while_it_moves`).
 
 ### Metadata
 

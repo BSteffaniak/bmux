@@ -65,18 +65,167 @@ impl PaintCx<'_, '_> {
                 mapping,
             });
         }
-        let mut cx = PaintCx {
-            frame: &mut *self.frame,
-            origin_x: 0,
-            origin_y: 0,
-            clip: mapping.visible(),
-            inherited_style: Style::new(),
-        };
-        Resampler::new(picture, &mapping, options).draw(&mut cx);
+        let mut target = Target::new(self, mapping.visible());
+        Resampler::new(picture, &mapping, options).draw(&mut target);
         Ok(ProjectedDraw {
             path: ReplayPath::Resampled,
             mapping,
         })
+    }
+}
+
+/// The context a resampled draw paints into, addressed in terminal cells (the resampler's
+/// geometry is the mapping's, in terminal cells) and clipped to the visible cells, with no
+/// inherited style (the picture's cells carry theirs).
+///
+/// Every call is translated into the drawing context's local coordinates before it reaches the
+/// [`PaintCx`], so a resampled draw is recorded as any paint is: relative to its context. A
+/// picture recorded through the frame at an offset then holds the same operations as one recorded
+/// from scratch at the origin, and the picture cache confirms a component drawing resampled
+/// content wherever it moves. The resampler only reaches the context through this type, so no
+/// call can bypass the translation.
+struct Target<'frame, 'buffer> {
+    cx: PaintCx<'frame, 'buffer>,
+}
+
+impl<'frame, 'buffer> Target<'frame, 'buffer> {
+    /// A context over `parent`'s frame with `parent`'s origin, clipped to `visible` (terminal
+    /// cells inside `parent`'s clip). When a visible cell has no local coordinate in `parent`
+    /// (left of or above its origin, or beyond `u16` cells from it; only a context whose clip
+    /// reaches outside its own area has such cells), the context's origin is the terminal's
+    /// instead: the draw is the same, recorded relative to the terminal.
+    fn new(parent: &'frame mut PaintCx<'_, 'buffer>, visible: Rect) -> Self {
+        let fits = |start: u16, end: u16, origin: i64| {
+            i64::from(start) >= origin && i64::from(end) - origin <= i64::from(u16::MAX)
+        };
+        let local = fits(visible.x, visible.right(), i64::from(parent.origin_x))
+            && fits(visible.y, visible.bottom(), parent.origin_y);
+        let (origin_x, origin_y) = if local {
+            (parent.origin_x, parent.origin_y)
+        } else {
+            (0, 0)
+        };
+        Self {
+            cx: PaintCx {
+                frame: &mut *parent.frame,
+                origin_x,
+                origin_y,
+                clip: visible,
+                inherited_style: Style::new(),
+            },
+        }
+    }
+
+    /// The visible cells, in terminal cells.
+    const fn clip(&self) -> Rect {
+        self.cx.clip
+    }
+
+    /// The local column of terminal column `x`.
+    fn x(&self, x: u16) -> i32 {
+        i32::try_from(i64::from(x) - i64::from(self.cx.origin_x)).unwrap_or(i32::MAX)
+    }
+
+    /// The local row of terminal row `y`.
+    fn y(&self, y: u16) -> i64 {
+        i64::from(y) - self.cx.origin_y
+    }
+
+    /// The local rectangle of terminal rectangle `rect`, a rectangle of visible cells (every
+    /// visible cell has a local coordinate, see [`Self::new`]).
+    fn rect(&self, rect: Rect) -> Rect {
+        debug_assert!(
+            rect.is_empty() || self.cx.clip.intersection(rect) == rect,
+            "the resampler registers only visible cells: {rect:?} outside {:?}",
+            self.cx.clip
+        );
+        let x = u16::try_from(self.x(rect.x)).unwrap_or(u16::MAX);
+        let y = u16::try_from(self.y(rect.y)).unwrap_or(u16::MAX);
+        Rect::new(x, y, rect.width, rect.height)
+    }
+
+    /// [`Self::rect`] as a [`LocalRect`].
+    fn local(&self, rect: Rect) -> LocalRect {
+        LocalRect::terminal(self.rect(rect))
+    }
+
+    fn link(&mut self, uri: &str, id: Option<&str>) -> Option<LinkKey> {
+        self.cx.link(uri, id)
+    }
+
+    fn occlude(&mut self, area: Rect) {
+        let area = self.local(area);
+        self.cx.occlude(area);
+    }
+
+    fn push_hit(&mut self, mut region: crate::hit::HitRegion) {
+        region.area = self.rect(region.area);
+        self.cx.push_hit(region);
+    }
+
+    fn set_focus_scope(&mut self, scope: Option<crate::focus::FocusScopeId>) {
+        self.cx.set_focus_scope(scope);
+    }
+
+    fn push_semantic(&mut self, mut region: crate::semantic::SemanticRegion) {
+        region.area = self.rect(region.area);
+        self.cx.push_semantic(region);
+    }
+
+    fn push_selection_scope(&mut self, mut scope: crate::selection::SelectionScope) {
+        scope.area = self.rect(scope.area);
+        scope.initiation_area = self.rect(scope.initiation_area);
+        self.cx.push_selection_scope(scope);
+    }
+
+    fn push_selection_fragment(&mut self, mut fragment: crate::selection::SelectionFragment) {
+        fragment.area = self.rect(fragment.area);
+        self.cx.push_selection_fragment(fragment);
+    }
+
+    /// A cursor at terminal cell `position`; none outside the visible cells, as the context's clip
+    /// would leave none.
+    fn set_cursor(&mut self, position: Point, visible: bool) {
+        if !self.cx.clip.contains(position) {
+            return;
+        }
+        let local = self.rect(Rect::new(position.x, position.y, 1, 1));
+        self.cx.set_cursor(Point::new(local.x, local.y), visible);
+    }
+
+    fn declare_images(&mut self) {
+        self.cx.declare_images();
+    }
+
+    fn push_damage(&mut self, area: Rect) {
+        let area = self.local(area);
+        self.cx.push_damage(area);
+    }
+
+    fn declare_metadata_availability(&mut self, area: Rect, selection: bool, semantics: bool) {
+        let area = self.local(area);
+        self.cx
+            .declare_metadata_availability(area, selection, semantics);
+    }
+
+    fn replace_cells<'symbol>(
+        &mut self,
+        x: u16,
+        y: u16,
+        cells: impl IntoIterator<Item = SizedCell<'symbol>>,
+    ) {
+        let (x, y) = (self.x(x), self.y(y));
+        self.cx.replace_cells(x, y, cells);
+    }
+
+    fn restyle(&mut self, x: u16, y: u16, style: Style) {
+        let area = LocalRect::new(self.x(x), self.y(y), 1, 1);
+        self.cx.restyle(area, style);
+    }
+
+    fn set_cell(&mut self, x: u16, y: u16, symbol: &str, style: Style) {
+        let (x, y) = (self.x(x), self.y(y));
+        self.cx.set_cell(x, y, symbol, style);
     }
 }
 
@@ -276,11 +425,10 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
         self.samples[row * usize::from(self.visible.width) + column]
     }
 
-    /// Paint into `cx`, a context whose local coordinates are terminal coordinates, clipped to the
-    /// visible cells (the projected bounds inside the drawing context's clip, as a child's clip is
-    /// its rectangle inside its parent's), with no inherited style (the picture's cells carry
-    /// theirs).
-    fn draw(mut self, cx: &mut PaintCx<'_, '_>) {
+    /// Paint into `cx`, addressed in terminal cells and clipped to the visible cells (the
+    /// projected bounds inside the drawing context's clip, as a child's clip is its rectangle
+    /// inside its parent's).
+    fn draw(mut self, cx: &mut Target<'_, '_>) {
         let picture = self.picture;
         for (key, link) in picture.links().iter() {
             let given = cx.link(&link.uri, link.id.as_deref());
@@ -296,7 +444,7 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
                 self.sampled_runs(*area)
             };
             for rect in rects {
-                cx.occlude(LocalRect::terminal(rect));
+                cx.occlude(rect);
             }
         }
         self.paint_cells(cx);
@@ -308,7 +456,7 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
     /// Geometry is computed without the clip and clipped only as it is registered (as any paint's
     /// is), so drawing through a clip registers exactly what a recording of the unclipped draw
     /// replays through it.
-    fn metadata(&self, cx: &mut PaintCx<'_, '_>) {
+    fn metadata(&self, cx: &mut Target<'_, '_>) {
         let picture = self.picture;
         for region in picture.hits().regions() {
             for rect in self.hit_rects(region.area) {
@@ -321,7 +469,7 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
             cx.set_focus_scope(Some(scope.clone()));
         }
         for region in picture.semantics().regions() {
-            if let Some(area) = self.clipped(self.bounds_of(region.area), cx.clip) {
+            if let Some(area) = self.clipped(self.bounds_of(region.area), cx.clip()) {
                 let mut region = region.clone();
                 region.area = area;
                 cx.push_semantic(region);
@@ -329,10 +477,10 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
         }
         let selection = picture.selection();
         for scope in selection.scopes() {
-            if let Some(area) = self.clipped(self.bounds_of(scope.area), cx.clip) {
+            if let Some(area) = self.clipped(self.bounds_of(scope.area), cx.clip()) {
                 let mut scope = scope.clone();
                 scope.initiation_area = self
-                    .clipped(self.bounds_of(scope.initiation_area), cx.clip)
+                    .clipped(self.bounds_of(scope.initiation_area), cx.clip())
                     .unwrap_or_else(|| Rect::new(area.x, area.y, 0, 0));
                 scope.area = area;
                 cx.push_selection_scope(scope);
@@ -344,7 +492,7 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
                 let Some(cells) = self.axis_cells(fragment.area) else {
                     continue;
                 };
-                let Some(area) = self.clipped(Some(cells), cx.clip) else {
+                let Some(area) = self.clipped(Some(cells), cx.clip()) else {
                     continue;
                 };
                 if [
@@ -381,14 +529,14 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
             cx.declare_images();
         }
         for area in picture.damage() {
-            if let Some(area) = projected_area(self.mapping, *area, cx.clip) {
-                cx.push_damage(LocalRect::terminal(area));
+            if let Some(area) = projected_area(self.mapping, *area, cx.clip()) {
+                cx.push_damage(area);
             }
         }
         for availability in picture.metadata_availability() {
-            if let Some(area) = self.clipped(self.bounds_of(availability.area), cx.clip) {
+            if let Some(area) = self.clipped(self.bounds_of(availability.area), cx.clip()) {
                 cx.declare_metadata_availability(
-                    LocalRect::terminal(area),
+                    area,
                     availability.selection,
                     availability.semantics,
                 );
@@ -533,7 +681,7 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
             .collect()
     }
 
-    fn paint_cells(&self, cx: &mut PaintCx<'_, '_>) {
+    fn paint_cells(&self, cx: &mut Target<'_, '_>) {
         let width = usize::from(self.visible.width);
         let mut top = self.corner_row(self.visible.y);
         let mut outs = Vec::with_capacity(width);
@@ -563,11 +711,11 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
     }
 
     /// Write one row's cells: runs of opaque cells as one row write, the others one by one.
-    fn write_row(&self, cx: &mut PaintCx<'_, '_>, y: u16, outs: &[Out<'picture>]) {
+    fn write_row(&self, cx: &mut Target<'_, '_>, y: u16, outs: &[Out<'picture>]) {
         let mut text = String::new();
         let mut run: Vec<(Glyph<'picture>, u8, Style)> = Vec::new();
         let mut run_start = 0;
-        let flush = |cx: &mut PaintCx<'_, '_>,
+        let flush = |cx: &mut Target<'_, '_>,
                      run: &mut Vec<(Glyph<'picture>, u8, Style)>,
                      text: &mut String,
                      start: u16| {
@@ -586,8 +734,8 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
                 }
             }
             cx.replace_cells(
-                i32::from(start),
-                i64::from(y),
+                start,
+                y,
                 run.iter()
                     .zip(&ranges)
                     .map(|((glyph, width, style), range)| SizedCell {
@@ -623,14 +771,14 @@ impl<'picture, 'mapping> Resampler<'picture, 'mapping> {
                 } => {
                     flush(cx, &mut run, &mut text, run_start);
                     if coverage == Coverage::Restyle {
-                        cx.restyle(LocalRect::new(i32::from(x), i64::from(y), 1, 1), style);
+                        cx.restyle(x, y, style);
                     } else {
                         let mut buffer = [0; 4];
                         let symbol = match glyph {
                             Glyph::Source(symbol) => symbol,
                             Glyph::Char(glyph) => glyph.encode_utf8(&mut buffer),
                         };
-                        cx.set_cell(i32::from(x), i64::from(y), symbol, style);
+                        cx.set_cell(x, y, symbol, style);
                     }
                 }
                 Out::Skip => flush(cx, &mut run, &mut text, run_start),

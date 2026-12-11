@@ -803,6 +803,66 @@ fn resampled_draws_record_and_replay_exactly() {
     }
 }
 
+/// The resampler issues its calls in its context's local coordinates, as every paint does, so a
+/// resampled draw recorded through a frame holds the same operations wherever the frame has it:
+/// the picture cache confirms a moving component by comparing two such recordings.
+#[test]
+fn resampled_draws_record_the_same_at_any_offset() {
+    use crate::picture::PictureBudget;
+
+    let scenes: [(&str, Paint); 2] = [("card", card), ("chart", chart)];
+    let bounds = Rect::new(0, 0, FRAME.width, FRAME.height);
+    let mut compared = 0;
+    let mut with_metadata = 0;
+    for (scene, paint) in scenes {
+        let picture = record(paint);
+        for (name, projection) in projections() {
+            let draw = |cx: &mut PaintCx<'_, '_>| {
+                cx.draw_picture_resampled(&picture, &projection, ResampleOptions::DEFAULT)
+                    .unwrap();
+            };
+            let scratch = PictureRecording::new(bounds)
+                .cells_only()
+                .record(draw)
+                .unwrap();
+            let through = |x: i32, y: i64| {
+                let mut buffer =
+                    Buffer::empty(Rect::new(0, 0, FRAME.width + 16, FRAME.height + 12));
+                let mut frame = Frame::new(&mut buffer);
+                PaintCx::new(&mut frame)
+                    .paint_through(x, y, bounds, PictureBudget::DEFAULT, draw)
+                    .expect("a whole child in a plain frame records")
+                    .ok()
+            };
+            let (Some(near), Some(far)) = (through(3, 2), through(13, 9)) else {
+                assert!(
+                    scratch.cell_replay_blocker().is_some(),
+                    "{scene} {name}: a draw replaying through its cells keeps a picture"
+                );
+                continue;
+            };
+            assert!(
+                near.same_paint(&far),
+                "{scene} {name}: recorded differently at another offset"
+            );
+            assert!(
+                near.same_paint(&scratch),
+                "{scene} {name}: recorded through the frame differently from scratch"
+            );
+            compared += 1;
+            // A picture recorded through the frame keeps only its metadata operations.
+            if near.operations() > 0 {
+                with_metadata += 1;
+            }
+        }
+    }
+    assert!(compared >= 8, "only {compared} draws kept a picture");
+    assert!(
+        with_metadata >= 8,
+        "only {with_metadata} kept pictures carry metadata"
+    );
+}
+
 #[test]
 fn mapping_without_painting_matches_the_paint() {
     let picture = record(card);

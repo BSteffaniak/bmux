@@ -602,3 +602,67 @@ fn verifying_backs_off_as_drawing_would() {
         );
     }
 }
+
+/// A component drawing a picture through a scale: the resampler's calls, like any paint's, are
+/// recorded relative to the component, so its picture is the same wherever it is placed.
+struct Scaled(crate::picture::Picture);
+
+impl Component for Scaled {
+    fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+        LayoutNode::leaf(
+            LayoutId::new("scaled"),
+            constraints.constrain(LogicalSize::new(8, 2)),
+        )
+    }
+
+    fn paint(&self, _layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        cx.draw_picture_resampled(
+            &self.0,
+            &crate::projection::Projection::scale(0.5).unwrap(),
+            crate::resample::ResampleOptions::DEFAULT,
+        )
+        .unwrap();
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        ComponentRevision::new(0, 0)
+    }
+}
+
+#[test]
+fn a_component_drawing_resampled_content_is_cached_while_it_moves() {
+    let picture = crate::picture::PictureRecording::new(Rect::new(0, 0, 16, 4))
+        .record(|cx| {
+            cx.fill(
+                LocalRect::new(0, 0, 16, 4),
+                " ",
+                Style::new().bg(Color::Blue),
+            );
+            cx.write_line(LocalRect::new(0, 0, 16, 1), &Line::from("silver/sales"));
+            cx.write_line(LocalRect::new(0, 2, 16, 1), &Line::from("orders 1,024"));
+            cx.push_hit(HitRegion::new("orders", Rect::new(0, 0, 16, 4)));
+            cx.push_hit(HitRegion::new("button", Rect::new(4, 2, 6, 2)).layer(1));
+        })
+        .unwrap();
+    let scaled = Scaled(picture);
+    let mut cache = Box::new(PictureCache::with_config(config()));
+    // A panning plane: a new position every frame.
+    for (x, y) in [
+        (0, 0),
+        (3, 1),
+        (1, 2),
+        (4, 0),
+        (2, 1),
+        (0, 2),
+        (4, 2),
+        (1, 0),
+    ] {
+        run(&mut cache, 1, &|cx: &mut PaintCx<'_, '_>| {
+            cx.paint_component(&scaled, Rect::new(x, y, 8, 2));
+        });
+    }
+    let stats = cache.stats();
+    assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+    assert_eq!(stats.confirmed, 1, "{stats:?}");
+    assert!(stats.hits >= 4, "{stats:?}");
+}
