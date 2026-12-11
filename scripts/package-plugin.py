@@ -33,7 +33,8 @@ CAPABILITIES_BY_ABI = {2: 15, 3: 31}
 # 2047 adds callback authority, which the SDK descriptor advertises and the
 # host requires for selected lifecycle activation. 4095 adds host wake v1
 # (bit 2048), which requires the size-checked `read_wake` descriptor tail.
-SUPPORTED_CAPABILITIES_BY_ABI = {2: frozenset({15}), 3: frozenset({31, 127, 255, 511, 1023, 2047, 4095})}
+# 8191 adds stream refusal v1 (bit 4096), the SDK's DESCRIPTOR_CAPABILITIES.
+SUPPORTED_CAPABILITIES_BY_ABI = {2: frozenset({15}), 3: frozenset({31, 127, 255, 511, 1023, 2047, 4095, 8191})}
 CAP_HOST_WAKE_V1 = 2048
 REQUIRED_CAPABILITIES = CAPABILITIES_BY_ABI[ABI_VERSION]
 

@@ -91,7 +91,7 @@ class DescriptorTests(unittest.TestCase):
                     artifact_acceptance.inspect_artifact("bcode.filesystem", Path(__file__), 2)
 
     def test_supported_v3_profiles_preserve_observed_capabilities(self):
-        for capabilities in (31, 127, 255, 511, 1023, 2047, 4095):
+        for capabilities in (31, 127, 255, 511, 1023, 2047, 4095, 8191):
             with self.subTest(capabilities=capabilities):
                 library, table, callback = self.descriptor(version=3, capabilities=capabilities)
                 with patch.object(pack.ctypes, "CDLL", return_value=library):
@@ -119,7 +119,7 @@ class DescriptorTests(unittest.TestCase):
                           {"version": 3, "capabilities": 15}, {"version": 3, "capabilities": 63},
                           {"version": 3, "capabilities": 1024}, {"version": 3, "capabilities": 3071},
                           {"version": 3, "capabilities": 2048}, {"version": 3, "capabilities": 6143},
-                          {"version": 3, "capabilities": 8191}, {"version": 2, "capabilities": 2063},
+                          {"version": 3, "capabilities": 16383}, {"version": 2, "capabilities": 2063},
                           {"version": 3, "capabilities": 4095, "size": 88},
                           {"version": 3, "capabilities": 31, "size": 80}):
             with self.subTest(arguments=arguments):

@@ -30,8 +30,9 @@ BUFFER_TOO_SMALL = 3
 # activation registrations=8. These bits describe support, not authorization.
 # Keep in sync with SUPPORTED_CAPABILITIES_BY_ABI in package-plugin.py: v3 adds
 # profiles up to callback authority (2047) and host wake v1 (4095, bit 2048),
-# which requires the size-checked `read_wake` descriptor tail.
-SCOPED_CAPABILITIES = {2: frozenset({15}), 3: frozenset({31, 127, 255, 511, 1023, 2047, 4095})}
+# which requires the size-checked `read_wake` descriptor tail, and stream
+# refusal v1 (8191, bit 4096).
+SCOPED_CAPABILITIES = {2: frozenset({15}), 3: frozenset({31, 127, 255, 511, 1023, 2047, 4095, 8191})}
 CAP_HOST_WAKE_V1 = 2048
 
 MetadataFn = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.c_size_t,
