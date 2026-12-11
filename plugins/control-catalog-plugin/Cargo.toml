@@ -30,7 +30,6 @@ switchy_async = { workspace = true, features = [
     "time",
     "util",
 ] }
-switchy_log = { workspace = true }
 
 [dev-dependencies]
 
