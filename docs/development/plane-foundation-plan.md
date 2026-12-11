@@ -57,6 +57,9 @@ controller, each with bdag parity fixtures. Live items have landed too:
   `picture_stamp` (one picture stamped at whole-cell offsets against painting
   it N times) and `plane_large` (2,400 generated items with pan, zoom, overview
   and box selection), each with frame snapshots in `tests/<name>_frames.rs`.
+- **Large-plane paint**: the composed paint is at least as fast as bdag's hand-written canvas
+  for a bdag-sized graph, and allocates a fraction of its bytes; see
+  [Plane paint performance](#plane-paint-performance).
 
 ## Vocabulary
 
@@ -991,3 +994,79 @@ thumbnails cached as pictures (F4), which replay at F3's cost.
 - Changed: `PaintCx::draw_picture_projected` resamples every class other than integer translation
   instead of refusing it.
 - Removed: `PictureReplayError::UnsupportedProjection` (nothing returns it).
+
+## Plane paint performance
+
+bdag drew its 3000-asset graph (about 5,400 connectors) through the composed `Plane` paint
+byte for byte, but frames were 20–50% slower in release than its own canvas and allocated 1.4–4.6
+times the bytes. Five causes were removed, with no change in any output: every frame snapshot,
+plane parity fixture (camera, drawing, interaction, connectors) and resampler test is unchanged.
+
+- **Sub-cell raster** (`bmux_tui::subcell`): a cell was its mask and an `Option<SubcellInk>`
+  holding a whole `Style`, copied on every dot, and each dot recomputed the extents and matched
+  on the mode; painting built a `String` per cell. Cells are now eight bytes (mask, priority, ink
+  index). Each primitive interns its style once in a per-raster table (open-addressed over a fixed
+  FNV hash, last style first; indexes are never observable: rasters compare, read and paint by
+  resolved style). Dot positions come from shifts and masks worked out once per raster, a stroke
+  applies its dots a cell at a time (equal to dot by dot: one ink per stroke, cells independent),
+  and `PaintCx::rasterize_chars` writes glyphs without a string per cell (the same cells, order
+  and write tracking as `rasterize`). `SubcellRaster::reset` reuses storage.
+- **Spatial index** (`PlaneIndex`): queries cloned the wide set into a `BTreeSet` of every
+  candidate and looked each up in a `BTreeMap`. Entries now live in a vector by order (holes
+  compacted once they outnumber items), buckets are sorted vectors, candidates are deduplicated
+  by sorting or, when many, a bitmap (both buffers reused), and a query holding the cached index
+  bounds walks the items in order, reporting the same stats as gathering every bucket.
+  `query_into`, `query_where_into` and `PlaneState::visible_into` fill a caller's vector;
+  `visible_by_distance` uses them.
+- **Connectors**: `&[Connector]` made callers build every connector and compute every ink each
+  frame. A `ConnectorSource` (count, bounds, route, ink by index; slices are one, and
+  `ArrangedPlane::connector_source` keeps bounds beside its routes) is drawn through a
+  `ConnectorSelection` that asks for routes and inks only where bounds touch the viewport grown by
+  three cells (a connector farther off leaves no mark: snapped ends stay within a cell of their
+  items, arrowheads within two). `Plane::connector_source` takes one; the slice API remains.
+- **Composed paint**: visible items went into an unsized vector of item and content (about 400
+  bytes each) and points were cloned again for labels. The visible list is now sized once, content
+  sits in a side table for the items that have it, labels take points by position
+  (`LabelPolicy::place_by`), and `Plane::paint_with_scratch` reuses a caller-owned `PlaneScratch`
+  (visible items, orders, raster, connector selection, occupancy, label candidates).
+  `PlaneItems::overview_emphasis` spares the overview from building every item.
+- **Building blocks**: `ZonePainter`, `LabelPolicy::place`/`place_by` and `ItemPainter` (cards,
+  pills and points, reporting drawn cells and the widened hovered item to an `ItemSink`;
+  `ItemHits` is the plane's own) are public for applications composing their own paint.
+
+### Plane paint measurements
+
+`plane_bench` (`cargo test --release -p bmux_tui_components --features all --lib
+plane_bench::plane_metrics -- --ignored --nocapture`): 3000 items of 30 x 4 in four outer zones of
+five inner zones (24 zones), 5,371 S-curve connectors (arrowheads from zoom 0.1), one item
+selected, arranged by `bmux_arrange` with bdag's graph generator; 200 x 60 frames, the camera on
+the plane's centre. A frame is what a caller does every frame: describe the connectors and paint.
+*Slice* builds every connector with its ink and calls `paint`; *source* uses
+`ArrangedPlane::connector_source` and `paint_with_scratch`. Times are the median (and fastest) of
+60 frames; allocations and bytes are per frame on the painting thread. Apple M5 Pro shared with
+other builds (load average 13–20); master, this change and bdag ran alternately three times, and
+the middle round is shown (master and this change agree within about 10% across rounds). bdag's
+column is its own `graph_perf` test (`--release`, the fastest of three whole-app frames: canvas,
+chrome and panels), with its range over the three rounds.
+
+| Zoom | Master (slice) | Slice | Source | bdag's canvas |
+| --- | ---: | ---: | ---: | ---: |
+| 0.01 | 1.72 ms (1.53) | 1.53 ms (1.28) | 1.34 ms (1.20) | 2.06 ms (1.55–2.06) |
+| 0.1 | 3.14 ms (2.99) | 2.71 ms (2.40) | 2.63 ms (2.32) | 2.94 ms (2.55–2.94) |
+| 0.3 | 3.36 ms (2.98) | 2.77 ms (2.44) | 2.65 ms (2.45) | 3.13 ms (2.80–3.13) |
+| 1.0 | 1.59 ms (1.43) | 1.17 ms (1.05) | 1.17 ms (1.01) | 1.73 ms (1.73–1.98) |
+
+| Zoom | Master bytes (allocations) | Slice | Source | bdag's canvas |
+| --- | ---: | ---: | ---: | ---: |
+| 0.01 | 4,275,026 (699) | 1,732,482 (118) | 483,962 (78) | 923,918 (10,941) |
+| 0.1 | 1,857,837 (4,307) | 1,159,139 (1,253) | 143,163 (1,203) | 935,335 (11,626) |
+| 0.3 | 1,374,912 (6,756) | 1,069,659 (2,287) | 166,411 (2,242) | 965,597 (12,534) |
+| 1.0 | 1,017,773 (4,661) | 764,282 (301) | 24,370 (267) | 904,713 (11,623) |
+
+Most of a frame is now stroking the connectors' visible dots (about 0.3 million line steps at
+zoom 0.01 and 0.8 million at 0.1 and 0.3, the same algorithm and work as bdag's canvas). The slice
+path's bytes are mostly the caller's 5,371 connectors (about 0.5 MB) and buffers a scratch would
+keep; the source path's are mostly the visible items' descriptions (about 150 bytes each). Each
+frame digest (`frame_snapshot`) is identical between master and this change at every zoom, and
+`every_path_paints_the_same_frames` checks the source path against the slice at four camera
+positions per zoom.
