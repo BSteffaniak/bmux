@@ -369,19 +369,45 @@ fn reflowed_items_repaint_at_the_size_they_get_and_offscreen_parts_register_noth
 }
 
 #[test]
-fn thumbnails_fall_back_to_labels_until_the_framework_scales_pictures() {
+fn thumbnails_draw_through_the_framework_resampler_by_default() {
     let items = Items::new();
     let mut state = state_at(15.0, 5.0, 0.4);
-    // The framework refuses scaling projections today.
-    assert!(!ProjectedPictures.supports(&Projection::scale(0.5).expect("scale")));
+    // The framework resamples pictures through scaling projections.
+    assert!(ProjectedPictures.supports(&Projection::scale(0.5).expect("scale")));
     assert!(ProjectedPictures.supports(&Projection::translate(3.0, 1.0).expect("translate")));
     let painted = paint(&items, &mut state);
+    assert_eq!(painted.paint.live.len(), 0, "thumbnails are not live");
+    let out = text(&painted.buffer);
+    // A framed thumbnail of the component, not the label fallback.
+    assert!(out.contains('╭'), "{out}");
+    assert!(!out.contains("▎live_1"), "{out}");
+    let ids: Vec<&str> = painted.hits.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids[..2], ["plane.canvas", "plane.item.1"]);
+}
+
+#[test]
+fn thumbnails_fall_back_to_labels_when_the_renderer_refuses_the_projection() {
+    struct Refuses;
+    impl ThumbnailRenderer for Refuses {
+        fn supports(&self, _: &Projection) -> bool {
+            false
+        }
+        fn draw(
+            &self,
+            _: &mut PaintCx<'_, '_>,
+            _: &Picture,
+            _: &Projection,
+        ) -> Result<ReplayPath, PictureReplayError> {
+            unreachable!("never asked to draw an unsupported projection")
+        }
+    }
+    let items = Items::new();
+    let mut state = state_at(15.0, 5.0, 0.4);
+    let painted = paint_with(&items, &mut state, |plane| plane.thumbnails(&Refuses));
     assert_eq!(painted.paint.live.len(), 0);
     let out = text(&painted.buffer);
     assert!(out.contains("▎live_1"), "{out}");
     assert!(!out.contains('╭'), "{out}");
-    assert!(!out.contains("·"), "{out}");
-    // The label registers the item's region only.
     let ids: Vec<&str> = painted.hits.iter().map(|(id, _)| id.as_str()).collect();
     assert_eq!(ids, ["plane.canvas", "plane.item.1", "plane.item.2"]);
 }

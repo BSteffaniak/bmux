@@ -11,10 +11,10 @@ area 0,0 100x30
   8|                                                                                                    |
   9|                                                                                                    |
  10|               ingest                                           serve                               |
- 11|            ⠗▎orders   ▌⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⢢     compute      ⠗revenue ▇▄▄▅⢦                          |
- 12|          ⢀⠜                              ⠱⡀              ⢀⠜             ⠈⢆                         |
- 13|  ▎raw_e…▌⠪⢄                              ⢠⠗▎pipeline.rs ▌⠪⢄              ⠘⡄                        |
- 14|           ⠈⠗▎customers▌⠒⠒⠗▎transform.rs▌⠊⠁                ⠈⠗latency ▅▇▃▇⠒⠒⠗▎report   ▌⠒⠒⠗▎archi…▌  |
+ 11|            ⠗▎orders   ▌⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⢢  ╭  compute  ─╮  ⠗revenue ▇▄▄▅⢦                          |
+ 12|          ⢀⠜                              ⠱⡀│⢸⣿⠛⠿⣯⣭⣉⣉⣉⣉⡉⢹│⢀⠜             ⠈⢆                         |
+ 13|  ▎raw_e…▌⠪⢄                              ⢠⠗│⢸⣿⣷⣶⣿⣷⣶⣶⣶⣶⣶⣾│⠪⢄              ⠘⡄                        |
+ 14|           ⠈⠗▎customers▌⠒⠒⠗▎transform.rs▌⠊⠁ ╰────────────╯ ⠈⠗latency ▅▇▃▇⠒⠒⠗▎report   ▌⠒⠒⠗▎archi…▌  |
  15|                                                                          ⡸                         |
  16|                                                                         ⢠⠃                         |
  17|                                                                        ⢀⡇                          |
@@ -40,18 +40,20 @@ area 0,0 100x30
  s6 fg=#6ed28c bg=#18181b
  s7 fg=bright-white bg=#18181b
  s8 fg=#18181b bg=#000e0e
- s9 fg=#f07896 bg=#18181b
- s10 fg=#78b4ff bg=#18181b
- s11 fg=#606478 bg=#000e0e
- s12 fg=#e6b45a bg=#18181b
- s13 fg=#606478 bg=#000e00
- s14 fg=#b48cfa bg=#18181b
- s15 fg=#a0a0aa bg=#18181b
- s16 fg=#18181b bg=#000e00
- s17 fg=bright-black bg=black
- s18 fg=cyan bg=black
- s19 fg=bright-white bg=black
- s20 fg=black bg=cyan mod=bold
+ s9 fg=bright-black bg=#18181b
+ s10 fg=#f07896 bg=#18181b
+ s11 bg=#18181b
+ s12 fg=#78b4ff bg=#18181b
+ s13 fg=#606478 bg=#000e0e
+ s14 fg=#606478 bg=#000e00
+ s15 fg=#e6b45a bg=#18181b
+ s16 fg=#b48cfa bg=#18181b
+ s17 fg=#a0a0aa bg=#18181b
+ s18 fg=#18181b bg=#000e00
+ s19 fg=bright-black bg=black
+ s20 fg=cyan bg=black
+ s21 fg=bright-white bg=black
+ s22 fg=black bg=cyan mod=bold
 [style-runs]
   0 s0*100
   1 s0*100
@@ -64,14 +66,14 @@ area 0,0 100x30
   8 s0*100
   9 s0*13 s1*11 s0*37 s2*12 s0*27
  10 s0*13 s1*1 s3*8 s1*2 s0*37 s2*2 s4*7 s2*3 s0*27
- 11 s0*12 s5*1 s6*1 s7*9 s8*1 s5*18 s0*2 s1*2 s3*9 s1*3 s0*2 s5*1 s7*8 s9*4 s5*1 s0*26
- 12 s0*2 s1*8 s5*2 s0*1 s1*11 s0*18 s5*2 s1*14 s5*2 s0*1 s2*12 s5*2 s0*25
- 13 s0*2 s10*1 s7*6 s8*1 s11*2 s1*12 s0*3 s1*15 s11*2 s12*1 s7*12 s8*1 s5*2 s0*1 s2*13 s13*2 s2*11 s0*13
- 14 s0*11 s5*2 s6*1 s7*9 s8*1 s5*3 s12*1 s7*12 s8*1 s11*2 s1*15 s0*1 s5*2 s7*8 s14*4 s13*3 s15*1 s7*9 s16*1 s13*3 s10*1 s7*6 s16*1 s0*2
- 15 s0*13 s1*11 s0*3 s1*14 s0*3 s1*14 s0*3 s2*13 s13*1 s2*12 s0*3 s2*8 s0*2
+ 11 s0*12 s5*1 s6*1 s7*9 s8*1 s5*18 s0*2 s9*1 s7*1 s3*9 s7*1 s9*2 s0*2 s5*1 s7*8 s10*4 s5*1 s0*26
+ 12 s0*2 s1*8 s5*2 s0*1 s1*11 s0*18 s5*2 s9*3 s11*9 s9*2 s5*2 s0*1 s2*12 s5*2 s0*25
+ 13 s0*2 s12*1 s7*6 s8*1 s13*2 s1*12 s0*3 s1*15 s13*2 s9*3 s11*9 s9*2 s5*2 s0*1 s2*13 s14*2 s2*11 s0*13
+ 14 s0*11 s5*2 s6*1 s7*9 s8*1 s5*3 s15*1 s7*12 s8*1 s13*2 s1*1 s9*14 s0*1 s5*2 s7*8 s16*4 s14*3 s17*1 s7*9 s18*1 s14*3 s12*1 s7*6 s18*1 s0*2
+ 15 s0*13 s1*11 s0*3 s1*14 s0*3 s1*14 s0*3 s2*13 s14*1 s2*12 s0*3 s2*8 s0*2
  16 s0*27 s1*14 s0*20 s2*12 s5*2 s0*25
- 17 s0*61 s2*11 s13*1 s5*1 s0*26
- 18 s0*61 s15*1 s7*9 s16*1 s13*1 s0*27
+ 17 s0*61 s2*11 s14*1 s5*1 s0*26
+ 18 s0*61 s17*1 s7*9 s18*1 s14*1 s0*27
  19 s0*61 s2*12 s0*27
  20 s0*100
  21 s0*100
@@ -81,8 +83,8 @@ area 0,0 100x30
  25 s0*100
  26 s0*100
  27 s0*100
- 28 s0*76 s17*2 s18*9 s17*7 s19*5 s0*1
- 29 s20*90 s0*10
+ 28 s0*76 s19*2 s20*9 s19*7 s21*5 s0*1
+ 29 s22*90 s0*10
 [frame]
  cursor=none
  focus-scope=none
@@ -93,7 +95,7 @@ area 0,0 100x30
  "plane.item.1" 2,13 8x1 layer=0 role=action pointer=auto flags=vp--e tab=0
  "plane.item.2" 13,11 11x1 layer=0 role=action pointer=auto flags=vp--e tab=0
  "plane.item.3" 13,14 11x1 layer=0 role=action pointer=auto flags=vp--e tab=0
- "plane.item.4" 44,13 14x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "plane.item.4" 44,11 14x4 layer=0 role=action pointer=auto flags=vp--e tab=0
  "plane.item.5" 27,14 14x1 layer=0 role=action pointer=auto flags=vp--e tab=0
  "plane.item.6" 61,11 12x1 layer=0 role=action pointer=auto flags=vp--e tab=0
  "plane.item.7" 61,14 12x1 layer=0 role=action pointer=auto flags=vp--e tab=0
