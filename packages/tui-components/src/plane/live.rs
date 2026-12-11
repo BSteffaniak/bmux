@@ -32,9 +32,10 @@
 //! A thumbnail is the component recorded into a [`Picture`] at its natural size (the content
 //! rectangle at zoom 1) and drawn through a uniform-per-axis scale and a translation onto the
 //! content rectangle by the plane's [`ThumbnailRenderer`]. The default, [`ProjectedPictures`],
-//! calls [`PaintCx::draw_picture_projected`]: until the cell resampler exists it refuses scaling
-//! projections, and the plane then draws the item at the `Label` level instead (it asks
-//! [`ThumbnailRenderer::supports`] before painting anything, so no picture is recorded in vain).
+//! calls [`PaintCx::draw_picture_projected`], which resamples the picture's cells through the
+//! scale. A renderer that refuses a projection makes the plane draw the item at the `Label` level
+//! instead (it asks [`ThumbnailRenderer::supports`] before painting anything, so no picture is
+//! recorded in vain).
 //! [`LiveInput`] routes nothing to thumbnails; the metadata a renderer draws with a picture (the
 //! resampler's transformed hit regions) is the renderer's.
 //!
