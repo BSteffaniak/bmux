@@ -97,6 +97,10 @@ impl<F: Fn(&ArrangedConnector) -> ConnectorInk> ConnectorSource for ArrangedConn
         self.routes[index].bounds
     }
 
+    fn target(&self, index: usize) -> ItemBounds {
+        self.routes[index].target
+    }
+
     fn route(&self, index: usize) -> ConnectorRoute<'_> {
         let route = &self.routes[index];
         ConnectorRoute {

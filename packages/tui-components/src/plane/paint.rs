@@ -7,12 +7,13 @@
 //! # Large planes
 //!
 //! A frame's work follows what is near the viewport. [`Plane::connector_source`] takes the
-//! connectors as a [`ConnectorSource`], whose routes and inks are asked for only where a
-//! connector's bounds touch the viewport (grown by three cells, more than any mark of a
-//! connector outside it reaches). [`Plane::paint_with_scratch`] reuses a caller-owned
-//! [`PlaneScratch`] for the frame's buffers. Both paint exactly what [`Plane::paint`] with a
-//! slice paints. Applications composing their own paint can use the same pieces:
-//! [`ZonePainter`], [`LabelPolicy::place_by`] and [`ItemPainter`] with an
+//! connectors as a [`ConnectorSource`]: each frame asks for every connector's bounds, for
+//! targets until one is drawn larger than a point (deciding arrowheads), and for the route and
+//! ink, at most once each, only of connectors whose bounds touch the viewport (grown by three
+//! cells, more than any mark of a connector outside it reaches). [`Plane::paint_with_scratch`]
+//! reuses a caller-owned [`PlaneScratch`] for the frame's buffers. Both paint exactly what
+//! [`Plane::paint`] with a slice paints. Applications composing their own paint can use the
+//! same pieces: [`ZonePainter`], [`LabelPolicy::place_by`] and [`ItemPainter`] with an
 //! [`ItemSink`](super::items::ItemSink).
 //!
 //! # Draw order
@@ -342,7 +343,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
     }
 
     /// Return this frame drawing the connectors of `source` under its items, asking for the
-    /// routes and inks only of those whose bounds touch the viewport (see
+    /// routes and inks only of those whose bounds touch the viewport, once each (see
     /// [`ConnectorSource`]). It draws exactly what the same connectors given as a slice draw.
     #[must_use]
     pub const fn connector_source(mut self, source: &'a dyn ConnectorSource) -> Self {
@@ -603,7 +604,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
         let zoom = state.camera().zoom;
         let detail = state.config.detail;
         let arrowheads = (0..connectors.connector_count()).any(|index| {
-            let target = connectors.route(index).target;
+            let target = connectors.target(index);
             detail.level(target.width, target.height, zoom) != DetailLevel::Point
         });
         let fade_toward = self

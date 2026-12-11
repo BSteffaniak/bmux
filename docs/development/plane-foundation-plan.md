@@ -1019,11 +1019,13 @@ plane parity fixture (camera, drawing, interaction, connectors) and resampler te
   `query_into`, `query_where_into` and `PlaneState::visible_into` fill a caller's vector;
   `visible_by_distance` uses them.
 - **Connectors**: `&[Connector]` made callers build every connector and compute every ink each
-  frame. A `ConnectorSource` (count, bounds, route, ink by index; slices are one, and
+  frame. A `ConnectorSource` (count, bounds, route, target, ink by index; slices are one, and
   `ArrangedPlane::connector_source` keeps bounds beside its routes) is drawn through a
-  `ConnectorSelection` that asks for routes and inks only where bounds touch the viewport grown by
-  three cells (a connector farther off leaves no mark: snapped ends stay within a cell of their
-  items, arrowheads within two). `Plane::connector_source` takes one; the slice API remains.
+  `ConnectorSelection`. Each frame asks for every connector's bounds, for targets until one is
+  drawn larger than a point (deciding arrowheads), and for the route and ink, at most once each,
+  only where bounds touch the viewport grown by three cells (a connector farther off leaves no
+  mark: snapped ends stay within a cell of their items, arrowheads within two); a test counts the
+  calls. `Plane::connector_source` takes one; the slice API remains.
 - **Composed paint**: visible items went into an unsized vector of item and content (about 400
   bytes each) and points were cloned again for labels. The visible list is now sized once, content
   sits in a side table for the items that have it, labels take points by position

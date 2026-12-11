@@ -745,11 +745,14 @@ cell for cell; the module docs give the camera formula that parity needs.
 
 A slice of connectors is the simple form. A large plane describes its
 connectors through a `plane::ConnectorSource` instead (a count, and per index
-the world bounds, the route and the ink; `ArrangedPlane::connector_source` is
-one over an arrangement's routes, with bounds kept beside them): a
-`ConnectorSelection` asks for the routes and inks only of connectors whose
-bounds touch the viewport, and reuses its buffers frame after frame. Drawing a
-selection draws exactly what the whole set draws.
+the world bounds, the route, the target and the ink;
+`ArrangedPlane::connector_source` is one over an arrangement's routes, with
+bounds kept beside them). Each frame a plane asks for every connector's bounds,
+for targets until one is drawn larger than a point (deciding arrowheads), and
+for the route and ink, at most once each, only of connectors whose bounds touch
+the viewport grown by three cells. A `ConnectorSelection` holds those and
+reuses its buffers frame after frame. Drawing a selection draws exactly what
+the whole set draws.
 
 The raster interns each stroke's style once (cells are eight bytes: dots,
 priority and an ink index), plots a stroke's dots a cell at a time, and paints

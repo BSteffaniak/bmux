@@ -57,12 +57,13 @@
 //! # Sources
 //!
 //! Connectors can be described on demand through a [`ConnectorSource`] (a slice of
-//! [`Connector`]s is one): its count, each connector's world bounds, route and ink. A
-//! [`ConnectorSelection`] asks for the routes and inks only of connectors whose bounds touch a
-//! world region (the viewport, grown enough to hold every mark a connector outside it could
-//! leave on the layer), so a frame of a large plane evaluates the inks of what is near the
-//! viewport rather than of every connector, and reuses its buffers frame after frame. The
-//! layer draws a selection exactly as it draws the whole set: the order, culling, ports and
+//! [`Connector`]s is one): its count, each connector's world bounds, route, target and ink. A
+//! [`ConnectorSelection`] asks for the inks only of connectors whose bounds touch a world region
+//! (the viewport, grown enough to hold every mark a connector outside it could leave on the
+//! layer), so a frame of a large plane evaluates the inks of what is near the viewport rather
+//! than of every connector, and reuses its buffers frame after frame. Drawing a selection's
+//! strokes asks for each selected route once, and drawing its arrowheads asks only for targets.
+//! The layer draws a selection exactly as it draws the whole set: the order, culling, ports and
 //! arrowheads are unchanged.
 //!
 //! # Parity
@@ -229,10 +230,13 @@ impl ConnectorRoute<'_> {
 
 /// Connectors described on demand, by index. See the [module docs](self#sources).
 ///
-/// A plane asks for the bounds of every connector each frame, and for the route and ink only of
-/// those whose bounds touch the viewport (each at most once a frame), so a source can keep
-/// routes and bounds and compute inks from its own state as they are asked for. Indexes are
-/// the drawing order among connectors of equal priority, as positions in a slice are.
+/// Each frame a plane asks for the bounds of every connector, for targets to decide whether
+/// connectors draw arrowheads (every connector's when none of them gets one, as when items are
+/// points), and for the route and ink of each connector whose bounds touch the viewport (grown
+/// by three cells), at most once each. So a source can keep routes, bounds and targets and
+/// compute inks from its own state as they are asked for. The default [`Self::bounds`] and
+/// [`Self::target`] ask for the route: override them unless routes are cheap. Indexes are the
+/// drawing order among connectors of equal priority, as positions in a slice are.
 pub trait ConnectorSource {
     /// How many connectors there are.
     fn connector_count(&self) -> usize;
@@ -246,6 +250,12 @@ pub trait ConnectorSource {
 
     /// Connector `index`'s route and items.
     fn route(&self, index: usize) -> ConnectorRoute<'_>;
+
+    /// The item connector `index` enters ([`ConnectorRoute::target`]). Keep it with the routes:
+    /// it may be asked for every frame.
+    fn target(&self, index: usize) -> ItemBounds {
+        self.route(index).target
+    }
 
     /// Connector `index`'s ink.
     fn ink(&self, index: usize) -> ConnectorInk;
@@ -263,6 +273,10 @@ impl ConnectorSource for [Connector<'_>] {
             source: connector.source,
             target: connector.target,
         }
+    }
+
+    fn target(&self, index: usize) -> ItemBounds {
+        self[index].target
     }
 
     fn ink(&self, index: usize) -> ConnectorInk {
@@ -442,7 +456,7 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
     }
 
     /// [`Self::draw_strokes`] for the connectors of `source` that `selection` selected (with
-    /// their inks), lowest priority first, then lowest index.
+    /// their inks), lowest priority first, then lowest index, asking for each one's route once.
     pub fn draw_selected_strokes<S: ConnectorSource + ?Sized>(
         &self,
         raster: &mut SubcellRaster,
@@ -528,7 +542,7 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
     }
 
     /// [`Self::draw_arrowheads`] for the connectors of `source` that `selection` selected (with
-    /// their inks), in index order.
+    /// their inks), in index order, asking only for their targets ([`ConnectorSource::target`]).
     pub fn draw_selected_arrowheads<S: ConnectorSource + ?Sized>(
         &self,
         raster: &mut SubcellRaster,
@@ -539,7 +553,7 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
         let (across, down) = mode.dots_per_cell();
         let (across, down) = (i64::from(across), i64::from(down));
         for &(index, ink) in &selection.selected {
-            let target = source.route(index).target;
+            let target = source.target(index);
             let (column, row, direction) = match self.flow {
                 ConnectorFlow::LeftToRight => {
                     let (sx, _) = self
