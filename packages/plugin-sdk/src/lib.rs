@@ -119,6 +119,10 @@ pub mod host_points {
     include!(concat!(env!("OUT_DIR"), "/host.rs"));
 }
 
+// `export_host_schema!`: the host extension points' BPDL source, imported by
+// a plugin package that contributes to them (`import host = bmux.host;`).
+include!(concat!(env!("OUT_DIR"), "/host_export.rs"));
+
 pub mod service_contract;
 mod stateful_plugin;
 pub mod typed_dispatch;
