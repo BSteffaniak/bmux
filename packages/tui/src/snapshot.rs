@@ -145,6 +145,74 @@ pub fn check_picture_replay(
     check_picture_replay_counts(name, size, paint).cells
 }
 
+/// Snapshot `frames` frames of `size` painted with one picture cache.
+///
+/// Each frame tracks its written spans and is lent the same cache, configured by `config`, as a
+/// frame driver keeps one; `paint` gets the frame's index. Returns each frame's
+/// [`frame_snapshot`] and the cache's counters after the last frame.
+pub fn cached_frame_snapshots(
+    size: crate::geometry::Size,
+    config: crate::picture::cache::PictureCacheConfig,
+    frames: usize,
+    mut paint: impl FnMut(usize, &mut crate::paint::PaintCx<'_, '_>),
+) -> (Vec<String>, crate::picture::cache::PictureCacheStats) {
+    let area = Rect::new(0, 0, size.width, size.height);
+    let mut cache = Box::new(crate::picture::cache::PictureCache::with_config(config));
+    let snapshots = (0..frames)
+        .map(|index| {
+            let mut buffer = Buffer::empty(area);
+            let mut frame = Frame::new(&mut buffer);
+            track_writes(&mut frame);
+            frame.lend_picture_cache(std::mem::take(&mut cache));
+            paint(index, &mut crate::paint::PaintCx::new(&mut frame));
+            cache = frame.take_picture_cache().unwrap_or_default();
+            frame_snapshot(&frame)
+        })
+        .collect();
+    (snapshots, cache.stats())
+}
+
+/// Check that a picture cache never changes what `paint` paints.
+///
+/// Six frames of `size` are painted with a cache drawing from it, and six with one verifying
+/// instead ([`crate::picture::cache`]): each must snapshot exactly (cells, metadata and write
+/// tracking) as a frame painted without a cache, and no component's revision may be caught
+/// incomplete.
+///
+/// # Panics
+/// Panics when a frame differs, showing both snapshots, or a revision mismatch is counted.
+pub fn check_picture_cache(
+    name: &str,
+    size: crate::geometry::Size,
+    mut paint: impl FnMut(&mut crate::paint::PaintCx<'_, '_>),
+) {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, size.width, size.height));
+    let expected = {
+        let mut frame = Frame::new(&mut buffer);
+        track_writes(&mut frame);
+        paint(&mut crate::paint::PaintCx::new(&mut frame));
+        frame_snapshot(&frame)
+    };
+    for verify in [false, true] {
+        let config = crate::picture::cache::PictureCacheConfig {
+            verify,
+            ..crate::picture::cache::PictureCacheConfig::DEFAULT
+        };
+        let (snapshots, stats) = cached_frame_snapshots(size, config, 6, |_, cx| paint(cx));
+        for (index, cached) in snapshots.iter().enumerate() {
+            assert!(
+                *cached == expected,
+                "{name}: frame {index} painted with a picture cache (verify {verify}) \
+                 differs:\n{cached}\n--- expected\n{expected}"
+            );
+        }
+        assert_eq!(
+            stats.revision_mismatches, 0,
+            "{name} (verify {verify}): {stats:?}"
+        );
+    }
+}
+
 /// How many draws of [`check_picture_replay_counts`] took the cells path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplayCounts {

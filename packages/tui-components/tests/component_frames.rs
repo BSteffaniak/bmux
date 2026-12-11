@@ -716,19 +716,18 @@ fn scroll_view_offset() {
 /// A container's children are drawn from the picture cache on their own: a body that changes
 /// every frame changes the modal frame's key, while its title's picture is drawn, and every
 /// frame is exactly the plain paint.
+/// A container's children are drawn from the picture cache on their own: a body that changes
+/// every frame changes the modal frame's key, while its title's picture is drawn, and every
+/// frame is exactly the plain paint.
 #[test]
 fn a_static_child_of_a_changing_container_is_drawn_from_the_picture_cache() {
-    use bmux_tui::picture::cache::{PictureCache, PictureCacheConfig};
+    use bmux_tui::picture::cache::PictureCacheConfig;
+    use bmux_tui::snapshot::cached_frame_snapshots;
     use bmux_tui_components::modal_frame::{
         ModalFrame, ModalFrameComponent, ModalSizing, ModalTheme,
     };
-    let mut cache = Box::new(PictureCache::with_config(PictureCacheConfig {
-        verify: false,
-        ..PictureCacheConfig::DEFAULT
-    }));
-    let area = Rect::new(0, 0, 20, 9);
-    for frame_number in 0..12 {
-        let component = ModalFrameComponent::new(
+    let modal = |frame_number: usize| {
+        ModalFrameComponent::new(
             "modal",
             ModalFrame::new(
                 ModalSizing::fixed(Size::new(18, 7), Insets::all(0)),
@@ -736,23 +735,23 @@ fn a_static_child_of_a_changing_container_is_drawn_from_the_picture_cache() {
             )
             .title("Modal"),
             TextBlock::new(format!("body\nframe {frame_number}")).id("body"),
-        );
-        let paint = |cache: Option<&mut Box<PictureCache>>| {
-            let mut buffer = Buffer::empty(area);
-            let mut frame = Frame::new(&mut buffer);
-            track_writes(&mut frame);
-            if let Some(cache) = cache {
-                frame.lend_picture_cache(std::mem::take(cache));
-                place(&mut PaintCx::new(&mut frame), &component, area);
-                *cache = frame.take_picture_cache().expect("the cache comes back");
-            } else {
-                place(&mut PaintCx::new(&mut frame), &component, area);
-            }
-            frame_snapshot(&frame)
-        };
-        assert_eq!(paint(Some(&mut cache)), paint(None), "frame {frame_number}");
+        )
+    };
+    let area = Rect::new(0, 0, 20, 9);
+    let config = PictureCacheConfig {
+        verify: false,
+        ..PictureCacheConfig::DEFAULT
+    };
+    let (cached, stats) = cached_frame_snapshots(area.size(), config, 12, |index, cx| {
+        place(cx, &modal(index), area);
+    });
+    for (index, cached) in cached.iter().enumerate() {
+        let mut buffer = Buffer::empty(area);
+        let mut frame = Frame::new(&mut buffer);
+        track_writes(&mut frame);
+        place(&mut PaintCx::new(&mut frame), &modal(index), area);
+        assert_eq!(*cached, frame_snapshot(&frame), "frame {index}");
     }
-    let stats = cache.stats();
     assert!(stats.hits >= 6, "{stats:?}");
     assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
 }

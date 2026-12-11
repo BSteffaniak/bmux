@@ -12,12 +12,12 @@
 
 use std::path::Path;
 
-use bmux_tui::buffer::Buffer;
 use bmux_tui::frame::Frame;
-use bmux_tui::geometry::{Rect, Size};
+use bmux_tui::geometry::Size;
 use bmux_tui::paint::PaintCx;
-use bmux_tui::picture::cache::{PictureCache, PictureCacheConfig};
-use bmux_tui::snapshot::{check_picture_replay, check_snapshot, frame_snapshot, track_writes};
+use bmux_tui::snapshot::{
+    check_picture_cache, check_picture_replay, check_snapshot, frame_snapshot,
+};
 
 /// Check `frame` against `tests/frame_snapshots/{name}.snap`.
 pub fn check(name: &str, frame: &Frame<'_>) {
@@ -45,43 +45,7 @@ pub fn check_replay(
 }
 
 /// Check that the scene `paint` paints the same frame, cells, metadata and write tracking, on
-/// every one of several frames painted with a picture cache lent to them (drawing from it, and
-/// verifying instead), and that no revision is caught incomplete.
-pub fn check_cached(
-    name: &str,
-    width: u16,
-    height: u16,
-    mut paint: impl FnMut(&mut PaintCx<'_, '_>),
-) {
-    let area = Rect::new(0, 0, width, height);
-    let snapshot = |cache: Option<&mut Box<PictureCache>>,
-                    paint: &mut dyn FnMut(&mut PaintCx<'_, '_>)| {
-        let mut buffer = Buffer::empty(area);
-        let mut frame = Frame::new(&mut buffer);
-        track_writes(&mut frame);
-        if let Some(cache) = cache {
-            frame.lend_picture_cache(std::mem::take(cache));
-            paint(&mut PaintCx::new(&mut frame));
-            *cache = frame.take_picture_cache().expect("the cache comes back");
-        } else {
-            paint(&mut PaintCx::new(&mut frame));
-        }
-        frame_snapshot(&frame)
-    };
-    let expected = snapshot(None, &mut paint);
-    for verify in [false, true] {
-        let mut cache = Box::new(PictureCache::with_config(PictureCacheConfig {
-            verify,
-            ..PictureCacheConfig::DEFAULT
-        }));
-        for index in 0..6 {
-            let cached = snapshot(Some(&mut cache), &mut paint);
-            assert!(
-                cached == expected,
-                "{name}: frame {index} painted with a picture cache (verify {verify}) differs:\n{cached}\n--- expected\n{expected}"
-            );
-        }
-        let stats = cache.stats();
-        assert_eq!(stats.revision_mismatches, 0, "{name} (verify {verify}): {stats:?}");
-    }
+/// every one of several frames painted with a picture cache ([`check_picture_cache`]).
+pub fn check_cached(name: &str, width: u16, height: u16, paint: impl FnMut(&mut PaintCx<'_, '_>)) {
+    check_picture_cache(name, Size::new(width, height), paint);
 }

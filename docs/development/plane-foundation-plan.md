@@ -701,7 +701,10 @@ and line caches in the TUI layers and any use of `PictureCache`, `lend_picture_c
   `PictureCache::MAX_BACKOFF`,
   `PresentationState::{set_picture_cache, picture_cache_stats}`,
   `Terminal::{set_picture_cache, picture_cache_stats}`, `ComponentRevision::is_declared`,
-  `snapshot::{check_picture_replay_counts, ReplayCounts}`.
+  `snapshot::{check_picture_replay_counts, ReplayCounts, check_picture_cache,
+  cached_frame_snapshots}` (the frame snapshot suite runs every scene through
+  `check_picture_cache`: six frames drawing from a cache and six verifying must each snapshot
+  exactly as the plain paint, with no revision mismatch).
 - Changed: `ComponentRevision` has a private field (construct it with `new`); `PaintCx::{clock,
   layout_cx, clip, cursor, selection, focus_scope}` are no longer `const` (they note the read);
   `PaintCx::paint_component` (when the layout is exactly the area), composition children and the

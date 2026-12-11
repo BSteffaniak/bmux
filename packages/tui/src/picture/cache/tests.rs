@@ -471,7 +471,8 @@ fn paint_component_clips_a_layout_that_ignored_its_constraints_to_its_area() {
         // What painting it clipped to `area` produces, with and without a cache.
         let expected = frame(None, false, &|cx: &mut PaintCx<'_, '_>| {
             cx.with_child(1, 1, LocalRect::new(0, 0, 3, 1), |cx| {
-                let layout = component.layout(Constraints::tight(area.size()), &mut LayoutCx::new());
+                let layout =
+                    component.layout(Constraints::tight(area.size()), &mut LayoutCx::new());
                 component.paint(&layout, cx);
             });
         });
@@ -529,11 +530,20 @@ fn a_paint_reading_an_absent_clock_is_not_drawn_once_a_clock_appears() {
     };
     for _ in 0..6 {
         let buffer = paint_with(&mut cache, false);
-        assert_eq!(buffer.get(crate::geometry::Point::new(0, 0)).map(|cell| cell.symbol.to_string()).as_deref(), Some("s"));
+        assert_eq!(
+            buffer
+                .get(crate::geometry::Point::new(0, 0))
+                .map(|cell| cell.symbol.to_string())
+                .as_deref(),
+            Some("s")
+        );
     }
     let buffer = paint_with(&mut cache, true);
     assert_eq!(
-        buffer.get(crate::geometry::Point::new(0, 0)).map(|cell| cell.symbol.to_string()).as_deref(),
+        buffer
+            .get(crate::geometry::Point::new(0, 0))
+            .map(|cell| cell.symbol.to_string())
+            .as_deref(),
         Some("A")
     );
     let stats = cache.stats();
@@ -585,6 +595,10 @@ fn verifying_backs_off_as_drawing_would() {
         assert!(wasted > 0, "verify {verify}");
         let label = Label::new("label", "settled", Some(u64::MAX));
         run(&mut cache, 40, &place(&label, Rect::new(0, 0, 8, 2)));
-        assert_eq!(cache.entries[&LayoutId::new("label")].wasted, 0, "verify {verify}");
+        assert_eq!(
+            cache.entries[&LayoutId::new("label")].wasted,
+            0,
+            "verify {verify}"
+        );
     }
 }

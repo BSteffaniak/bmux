@@ -516,7 +516,12 @@ impl Component for ModalChrome<'_> {
             cx.paint_retained(&self.panel, panel);
         }
         if let (Some(title), Some(node)) = (&self.title, layout.children.get(1)) {
-            cx.paint_retained_at(title, i32::try_from(node.x).unwrap_or(i32::MAX), 0, &node.node);
+            cx.paint_retained_at(
+                title,
+                i32::try_from(node.x).unwrap_or(i32::MAX),
+                0,
+                &node.node,
+            );
         }
     }
 

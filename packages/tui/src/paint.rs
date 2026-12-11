@@ -339,12 +339,9 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
         } else {
             // A layout that ignored the tight constraints still paints clipped to `area`, as
             // it always has; only a layout of exactly `area` is painted from its size.
-            self.with_child(
-                x,
-                y,
-                LocalRect::new(0, 0, area.width, area.height),
-                |cx| component.paint(&layout, cx),
-            );
+            self.with_child(x, y, LocalRect::new(0, 0, area.width, area.height), |cx| {
+                component.paint(&layout, cx);
+            });
         }
     }
 

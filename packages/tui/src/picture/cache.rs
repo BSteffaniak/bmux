@@ -484,7 +484,12 @@ impl PictureCache {
             if whole
                 && !entry.declined
                 && entry.layout.is_some()
-                && entry.streak >= self.config.warmup_frames.max(1).saturating_mul(1 << entry.wasted)
+                && entry.streak
+                    >= self
+                        .config
+                        .warmup_frames
+                        .max(1)
+                        .saturating_mul(1 << entry.wasted)
             {
                 CacheAction::Record
             } else {
