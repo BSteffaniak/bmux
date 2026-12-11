@@ -140,9 +140,11 @@ immutable and cloned by `Arc`.
   replay as memory copies of cell runs (a cleared frame adopts the picture's
   tables) with their metadata operations reissued; the rest reissue every
   operation. `draw_picture_with` forces the operations; `ReplayPath` reports
-  the path taken. `draw_picture_projected` takes any `Projection` and returns
-  `PictureReplayError::UnsupportedProjection` for classes other than integer
-  translation until the cell resampler exists.
+  the path taken.
+- `PaintCx::draw_picture_resampled(picture, projection, options)` (and
+  `draw_picture_projected`, with the default `ResampleOptions`) draws through
+  any `Projection`. An integer translation takes the exact path above; every
+  other class resamples (`ReplayPath::Resampled`, see below).
 - A picture keeps the inherited style it was recorded under. A paint that reads
   frame state it did not produce (`cursor`, `selection`, `focus_scope`) or
   decides output from its clip (`area`) is recorded as it painted at the
@@ -159,6 +161,48 @@ immutable and cloned by `Arc`.
 The design, the replay of each channel and the measurements are in
 `docs/development/plane-foundation-plan.md` (F3). Pictures are not yet cached
 between frames; the picture cache and its invariant arrive with F4.
+
+### Resampling
+
+`bmux_tui::resample` draws pictures through scaling, affine (rotation, skew,
+flips) and projective projections onto the cell grid:
+
+- Each terminal cell inside the projected bounds and the clip maps back
+  through the inverse projection at its centre; the picture cell it lands in
+  is the one it shows. Transparent cells, cells outside the picture and cells
+  behind a projective horizon are left alone; opaque, drawn-over and restyled
+  cells keep their coverage.
+- Magnified (at most one picture cell per terminal cell), text is drawn once
+  per glyph, in the terminal cell whose sample is closest to the glyph's first
+  column centre, so it reads normally at scale 1 under any sub-cell offset and
+  spaced out at 2x; wide glyphs are drawn only where both columns sample them,
+  so they are never split. Box drawing on axis-aligned grids is redrawn from
+  the arms crossing each cell, and sampled into Braille under rotation; block
+  elements are resampled on an 8x8 grid per cell and redrawn with the closest
+  block glyph; Braille is resampled dot by dot.
+- Minified, each terminal cell summarizes the cells under it
+  (`ResampleOptions`): dominant or averaged colours, and a representative
+  glyph, a density shade, or Braille, quadrant, sextant or half-block dots
+  (`GlyphSummary::Auto` keeps the representative glyph down to two cells per
+  cell, then switches to Braille).
+- Every metadata channel maps through the same sampling: hit regions become
+  the cells sampling them (one rectangle on axis-aligned grids, row runs
+  otherwise, and a region too small to be sampled keeps one cell), semantics
+  and selection scopes their bounding cells, fragments the exact cells on
+  axis-aligned grids (dropped otherwise), the cursor the cell showing it.
+  Images are not resampled; links survive on magnified cells. Geometry is
+  computed independently of the clip, so a recorded resampled draw replays
+  exactly.
+- `PictureMapping` (returned by the draw, or `PaintCx::picture_mapping`
+  without drawing) is the inverse mapping for input: `to_local`,
+  `forward_mouse` and `hit_test` take a terminal cell to the picture cell drawn
+  there, and `to_terminal` takes a picture cell to the cell showing it.
+- `Picture::thumbnail(size, options)` records a picture fitted to a target
+  cell size: the plane's `thumbnail` detail level.
+- Results are deterministic: IEEE basic operations and fused multiply-adds
+  only, fixed scan orders, ties broken by position.
+
+The channel-by-channel rules and the measurements are in the plan (F5).
 
 ## Composition primitives
 
