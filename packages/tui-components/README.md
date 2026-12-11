@@ -814,6 +814,60 @@ the controller reproduces bdag's graph canvas input event for event;
 `tests/plane_interaction_parity.rs` replays sessions recorded from bdag's own
 code.
 
+## Plane live items
+
+An item whose `PlaneItems::content` returns a `plane::ItemContent` embeds any
+bmux component (`ItemContent::component`, `ItemContent::element`) or a paint
+closure (`ItemContent::paint`). The plane paints it live, at full detail, inside
+the item's projected rectangle, framed by default like a card (border coloured
+by emphasis, heavy when selected or focused, a title with a `●` in the item's
+tone), under an inherited style carrying the card background. Items without
+content keep the card, pill and point drawing unchanged (bdag parity holds).
+
+As the camera zooms out, embedded content steps down a ladder chosen by
+`DetailThresholds::content_level` with `plane::ContentThresholds`, so almost no
+component needs a custom renderer:
+
+* `Live` at zoom 1 (within `DetailThresholds::live`), and `Reflowed` while the
+  content rectangle is at least `ContentThresholds::reflowed` (16 x 4 by
+  default, or the item's `ItemContent::readable`): the component is laid out
+  and painted at the size it gets, as components paint into whatever rectangle
+  they get;
+* `Thumbnail` while it is at least `ContentThresholds::thumbnail`: the
+  component recorded into a picture at its natural size and drawn scaled by a
+  `plane::ThumbnailRenderer` (`Plane::thumbnails`); the default,
+  `ProjectedPictures`, uses `PaintCx::draw_picture_projected`, and until the
+  framework scales pictures the plane draws the label instead (it asks
+  `ThumbnailRenderer::supports` first, so no picture is recorded in vain);
+* `Label` (the pill) and `Point` (a dot), as for any item.
+
+`ItemContent::thumbnail` and `ItemContent::summary` override the thumbnail and
+label levels per item (a chart can show a sparkline as its label).
+
+Live and reflowed items are laid out once per paint, painted from that layout
+in a child context clipped to their visible cells, and reported in
+`PlanePaint::live` (`plane::LiveItem`: layout, origin, visible cells). The
+caller-owned `plane::LiveInput` routes events through exactly those layouts,
+transforms and clips: a press inside a live item focuses it (and captures the
+pointer when the component consumes it), drags and releases follow the capture,
+pointer moves go to the item under the pointer, the wheel goes to it only when
+it has the keyboard, and keys and paste go to the focused item while it is live.
+Route events through `LiveInput::route` before the `PlaneController` (unless the
+controller has a press in progress) and hand on whatever it does not consume.
+Offscreen items are neither painted nor reported and receive nothing.
+
+## Plane arrangements
+
+`plane::ArrangedPlane` (feature `plane-arrange`) builds a plane from a
+`bmux_arrange` arrangement in one call: `ArrangedPlane::arrange(&input,
+item_id)` arranges an `Input` and converts placements into a `PlaneIndex`, links
+into connector routes and regions into zone spans, keyed by the caller's
+`ItemId`s. `items`, `connectors` and `zones` build the `PlaneItem`s (degree and
+folded flag filled in), `Connector`s and `Zone`s with the caller's labels and
+inks, and `options` carries the arrangement's direction as the connector flow
+and its layer gap as the zones' bridge gap. `examples/plane_showcase` puts live
+tables, charts, code viewers and text on such a plane.
+
 ## Component conventions
 
 Interactive components should follow the same shape as the existing text input

@@ -18,7 +18,36 @@ change any invariant yet.
   [F3: pictures](#f3-pictures)). F4 is complete (the picture cache, on by
   default; see [F4: picture cache](#f4-picture-cache)), and F5 is complete (the cell
   resampler; see [F5: the cell resampler](#f5-the-cell-resampler)). F2 and F6 to F8
-  are not started.
+  are not started as phases, but parts of F6 have landed ahead of them (see
+  [Plane progress](#plane-progress)).
+
+## Plane progress
+
+The `plane` feature already holds the camera, spatial index, overview, zoom
+control, connectors, items, labels, zones, the composed paint and the input
+controller, each with bdag parity fixtures. Live items have landed too:
+
+- **Live items** (`plane::live`): an item's `PlaneItems::content` embeds any
+  component or paint closure, painted live inside the item and laid out once per
+  paint; `PlanePaint::live` reports the layouts and `LiveInput` routes pointer,
+  wheel and keyboard input through them (focus and capture are caller-owned).
+- **Smart detail ladder**: `DetailThresholds::content_level` with
+  `ContentThresholds` steps content from live to reflowed (repainted at the size
+  it gets while readable), thumbnail, label and point, each level overridable per
+  item. Items without content draw exactly as before; every parity fixture and
+  frame snapshot is unchanged.
+- **Thumbnails** are pictures of the component's paint at its natural size drawn
+  through `ThumbnailRenderer` (default `ProjectedPictures`, i.e.
+  `PaintCx::draw_picture_projected`). With F5's resampler they draw at any scale
+  (`ProjectedPictures::supports` probes the framework; a projection it refuses
+  falls back to the label). Thumbnails are still recorded every frame; caching
+  them through F4's picture cache is follow-up work.
+- **`plane-arrange`**: `ArrangedPlane` converts a `bmux_arrange` arrangement into
+  items, connectors and zones with one call, its direction and layer gap flowing
+  into the plane options.
+- **Example**: `examples/plane_showcase` (live tables, charts, code viewers and
+  text), with frame snapshots of its key states in
+  `tests/plane_showcase_frames.rs`.
 
 ## Vocabulary
 
