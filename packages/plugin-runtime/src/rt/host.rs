@@ -80,6 +80,7 @@ pub struct PlugRtHost {
     calls: Mutex<HashMap<u64, Arc<Mutex<CallSlot>>>>,
     pub(crate) io: Mutex<HashMap<u64, Arc<super::host_io::IoEntry>>>,
     streams: Mutex<HashMap<u64, Arc<Mutex<StreamSlot>>>>,
+    pub(crate) log_spans: super::log::HostSpans,
     next: AtomicU64,
 }
 impl std::fmt::Debug for PlugRtHost {
@@ -143,6 +144,12 @@ impl PlugRtHost {
                 scope_events_bound: host_scope_events_bound,
                 log_enabled: host_log_enabled,
                 log_event: host_log_event,
+                log_watch: host_log_watch,
+                log_span_new: host_log_span_new,
+                log_span_record: host_log_span_record,
+                log_span_enter: host_log_span_enter,
+                log_span_exit: host_log_span_exit,
+                log_span_close: host_log_span_close,
             },
             label: label.into(),
             runtime,
@@ -157,6 +164,7 @@ impl PlugRtHost {
             calls: Mutex::new(HashMap::new()),
             io: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
+            log_spans: super::log::HostSpans::default(),
             next: AtomicU64::new(1),
         }));
         host.table.host = std::ptr::from_ref::<Self>(host).cast();
@@ -229,6 +237,9 @@ impl PlugRtHost {
             guest.build_fingerprint == BUILD_FINGERPRINT,
             Ordering::Release,
         );
+        // The new library heard the host's maximum level when it registered;
+        // bring the others up to date with it too.
+        super::log::refresh();
         Ok(())
     }
 
@@ -1161,6 +1172,63 @@ unsafe extern "C" fn host_log_event(host: *const c_void, bytes: *const u8, len: 
         }
         let host = unsafe { host_ref(host) };
         let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
-        super::log::host_event(&host.label, bytes);
+        host.log_spans.event(&host.label, bytes);
+    }));
+}
+
+unsafe extern "C" fn host_log_watch(
+    _host: *const c_void,
+    watcher: super::abi::RtLevelWatcher,
+) -> RtStatus {
+    catch_unwind(AssertUnwindSafe(|| {
+        super::log::host_watch(watcher);
+        RT_READY
+    }))
+    .unwrap_or(RT_PANICKED)
+}
+
+unsafe extern "C" fn host_log_span_new(host: *const c_void, bytes: *const u8, len: usize) -> u64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if bytes.is_null() {
+            return 0;
+        }
+        let host = unsafe { host_ref(host) };
+        let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+        host.log_spans.open(&host.label, bytes)
+    }))
+    .unwrap_or(0)
+}
+
+unsafe extern "C" fn host_log_span_record(
+    host: *const c_void,
+    id: u64,
+    bytes: *const u8,
+    len: usize,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if bytes.is_null() {
+            return;
+        }
+        let host = unsafe { host_ref(host) };
+        let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+        host.log_spans.record(id, bytes);
+    }));
+}
+
+unsafe extern "C" fn host_log_span_enter(host: *const c_void, id: u64) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        unsafe { host_ref(host) }.log_spans.enter(id);
+    }));
+}
+
+unsafe extern "C" fn host_log_span_exit(host: *const c_void, id: u64) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        unsafe { host_ref(host) }.log_spans.exit(id);
+    }));
+}
+
+unsafe extern "C" fn host_log_span_close(host: *const c_void, id: u64) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        unsafe { host_ref(host) }.log_spans.close(id);
     }));
 }

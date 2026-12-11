@@ -89,6 +89,12 @@ switchy_p2p = { workspace = true, optional = true, features = [
 # with it would be switched off its own runtime.
 [target.'cfg(bmux_plugin_dylib)'.dependencies]
 switchy_async = { workspace = true, features = ["injected"] }
+# The library's own `log` and `tracing` crates, bridged into its `switchy_log`
+# (and so to the host's logger: `rt::log`). Only dynamic builds: a host
+# installs its own bridges.
+log          = { workspace = true }
+switchy_log  = { workspace = true, features = ["log", "tracing"] }
+tracing-core = { workspace = true, features = ["std"] }
 
 # Windows hosts keep Tokio (dynamic plugins never: see above).
 [target.'cfg(all(windows, not(bmux_plugin_dylib)))'.dependencies]

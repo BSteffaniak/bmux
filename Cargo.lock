@@ -5699,11 +5699,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_example_traced_library"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "log 0.4.35",
+ "tracing",
+]
+
+[[package]]
 name = "bmux_example_watcher_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_example_counter_plugin",
  "bmux_example_counter_plugin_api",
+ "bmux_example_traced_library",
  "bmux_ipc",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
@@ -6281,6 +6290,7 @@ dependencies = [
  "bmux_socket_path",
  "bmux_test_support",
  "iroh-base",
+ "log 0.4.35",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -6288,6 +6298,7 @@ dependencies = [
  "switchy_log",
  "switchy_p2p",
  "switchy_uuid",
+ "tracing-core",
 ]
 
 [[package]]

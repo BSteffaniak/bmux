@@ -81,9 +81,10 @@ pub unsafe fn install(table: *const PlugRtV1, guest: *mut PlugRtGuestV1) -> RtSt
         };
         let installed = INSTALLED.get_or_init(|| client.clone());
         if std::ptr::eq(installed.table, client.table) {
-            // This image's records go to the host's logger. Another
+            // This image's records (`switchy_log`'s, and in dynamic builds
+            // `log`'s and `tracing`'s) go to the host's logger. Another
             // subscriber installed first (by the library itself) keeps them.
-            let _ = switchy_log::set_global_default(super::log::HostLog { client: installed });
+            super::log::install(installed);
             // `switchy_async` used directly (not through plug-rt) runs on the
             // host's runtime too, through the same table.
             #[cfg(bmux_plugin_dylib)]
@@ -343,6 +344,37 @@ impl Client {
     /// Write one encoded record through the host's logger.
     pub fn log_event(&'static self, record: &[u8]) {
         unsafe { (self.table.log_event)(self.table.host, record.as_ptr(), record.len()) };
+    }
+
+    /// Register this image's level watcher (see [`super::log`]).
+    pub fn log_watch(&'static self, watcher: super::abi::RtLevelWatcher) {
+        unsafe { (self.table.log_watch)(self.table.host, watcher) };
+    }
+
+    /// Open a host span from an encoded `LogSpan`; its id, or 0.
+    #[must_use]
+    pub fn log_span_new(&'static self, span: &[u8]) -> u64 {
+        unsafe { (self.table.log_span_new)(self.table.host, span.as_ptr(), span.len()) }
+    }
+
+    /// Record encoded fields on host span `id`.
+    pub fn log_span_record(&'static self, id: u64, fields: &[u8]) {
+        unsafe { (self.table.log_span_record)(self.table.host, id, fields.as_ptr(), fields.len()) };
+    }
+
+    /// Host span `id` became the calling thread's current span.
+    pub fn log_span_enter(&'static self, id: u64) {
+        unsafe { (self.table.log_span_enter)(self.table.host, id) };
+    }
+
+    /// Host span `id` stopped being the calling thread's current span.
+    pub fn log_span_exit(&'static self, id: u64) {
+        unsafe { (self.table.log_span_exit)(self.table.host, id) };
+    }
+
+    /// Release host span `id`.
+    pub fn log_span_close(&'static self, id: u64) {
+        unsafe { (self.table.log_span_close)(self.table.host, id) };
     }
 
     /// Whether the activation of instance scope `scope` serves `name`.

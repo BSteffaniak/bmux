@@ -187,6 +187,9 @@ impl Plugin for Watcher {
                     // packaging mode, filtered by the host's directives.
                     switchy_log::info!(bumped, by, "watcher.activation.bumped");
                     switchy_log::trace!(bumped, "watcher.activation.traced");
+                    // So do the `log` and `tracing` records (and spans) of
+                    // a library the plugin links.
+                    bmux_example_traced_library::traced_work(bumped);
                 }
                 Err(error) => eprintln!("watcher: activation call failed: {}", error.message),
             }

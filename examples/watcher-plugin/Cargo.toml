@@ -15,6 +15,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 bmux_example_counter_plugin_api = { workspace = true }
+bmux_example_traced_library     = { workspace = true }
 bmux_ipc                        = { workspace = true }
 bmux_plugin_schema_macros       = { workspace = true }
 bmux_plugin_sdk                 = { workspace = true }
@@ -26,7 +27,8 @@ ignored = ["bmux_ipc"]
 
 [dev-dependencies]
 bmux_example_counter_plugin = { workspace = true }
-bmux_plugin_test = { workspace = true }
+bmux_plugin_test            = { workspace = true }
+# The host's `log` and `tracing` bridges, as the BMUX host installs them.
 switchy_async = { workspace = true, features = [
     "io",
     "macros",
@@ -39,6 +41,7 @@ switchy_async = { workspace = true, features = [
     "time",
     "util",
 ] }
+switchy_log = { workspace = true, features = ["log", "tracing"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -47,6 +50,7 @@ dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
     "bmux_example_counter_plugin_api/fail-on-warnings",
+    "bmux_example_traced_library/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",

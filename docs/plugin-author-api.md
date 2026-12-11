@@ -584,17 +584,45 @@ another is a typed BPDL service of its owner (for example
 
 ## Logging
 
-`switchy_log` records a dynamic library makes reach the host's logger. When
-the host installs its plug-rt table, the library's `switchy_log` gets a
-subscriber that asks the host's subscriber whether each record is wanted
-(with the record's own level, target and module path, so `BMUX_LOG_LEVEL`
-and target directives filter it as a bundled plugin's record) and hands it
-over; the host writes it with the same metadata and typed fields, plus
-`plugin_id` (the plugin of the library whose table carried it). The host
-interns field names, at most 4096 distinct names of at most 128 bytes in a
-process; a field beyond that is written as `name=value` text under
-`dylib.field`. Spans opened inside a library are not forwarded: its events
-are written in the host's current span.
+A dynamic library's `switchy_log`, `log` and `tracing` records, and its
+spans, reach the host's logger as a bundled plugin's do. A dynamic library has
+its own copy of each of those crates, so when the host installs its plug-rt
+table the library's `switchy_log` gets a subscriber that forwards to the host,
+and its `log` and `tracing` crates get `switchy_log`'s bridges into it: a
+library the plugin links that logs through `log` or `tracing` needs nothing.
+Bundled plugins share the host's crates, so they use the host's logger,
+subscriber and bridges directly.
+
+- **Events** are offered with their own level, target and module path, so
+  `BMUX_LOG_LEVEL` and target directives filter them as a bundled plugin's,
+  and written with the same metadata (file, line) and typed fields (a `log`
+  record's message and `log.*` fields, as `switchy_log`'s bridge writes them),
+  plus `plugin_id` (the plugin of the library whose table carried it).
+- **Spans** (`switchy_log`'s and `tracing`'s) become host spans with the same
+  name, target, level, location and fields, plus `plugin_id`. A span's parent
+  is the library span it was opened in (the host's current span when there is
+  none); fields recorded later are recorded on the host span; entering and
+  exiting it enters and exits the host span on the same thread, so the host's
+  span stack holds host and library spans in the order they were entered; and
+  the host span is released when the library drops its last handle. An event
+  is written in the library span it happened in (the host's current span when
+  there is none), so subscribers, span-aware filter directives and layers see
+  the same structure as for a bundled plugin.
+- **Level filters** apply inside the library: it keeps the host logger's
+  maximum level, so a record above it is refused without crossing into the
+  host (the `log` crate's maximum level and `tracing`'s call-site interest
+  are rebuilt from it). The host tells libraries its maximum when it installs
+  a table and whenever a forwarded record finds it changed; a host that
+  changes its logger after loading libraries (installs a subscriber, or
+  enters a scoped one) calls `bmux_plugin_runtime::rt::log::refresh()`.
+  Records within the maximum ask the host's subscriber each time, so a filter
+  the host changes at run time applies at once.
+
+The host interns field names, at most 4096 distinct names of at most 128
+bytes in a process; a field beyond that is written as `name=value` text under
+`dylib.field`. It interns span call sites too, at most 4096; a span of a call
+site beyond that is not opened on the host, and its events are written in its
+nearest forwarded ancestor.
 
 ## Streaming service calls
 
@@ -740,9 +768,6 @@ component roles from the same package.
   broadcast plugin therefore refuses terminal observers (their output
   rendezvous is a private named pipe that admits only the observer child),
   as the BMUX client refuses named-pipe endpoints inside a dylib.
-- `log` and `tracing` crate records made inside a dynamic library by
-  libraries it links are not forwarded (only `switchy_log`'s), nor are its
-  spans (see [Logging](#logging)).
 - `block_in_place` and private executors have no plug-rt equivalent by
   design: synchronous work goes to `rt::spawn_blocking` (or
   `HostAsyncHandle::run_blocking`), and bodies awaiting it become async.

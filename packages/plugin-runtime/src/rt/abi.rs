@@ -336,6 +336,23 @@ pub struct PlugRtV1 {
     /// Write one encoded `rt::log::LogRecord` through the host's logger,
     /// attributed to this table's plugin.
     pub log_event: unsafe extern "C" fn(*const c_void, *const u8, usize),
+    /// Register the library's level watcher (see `rt::log`). The host calls
+    /// it once with its logger's current maximum level code (0 nothing,
+    /// 1 error .. 5 trace) before returning, then, from any thread, with
+    /// each new maximum. Answers `RT_READY`.
+    pub log_watch: unsafe extern "C" fn(*const c_void, RtLevelWatcher) -> RtStatus,
+    /// Open a host span from one encoded `rt::log::LogSpan`, attributed to
+    /// this table's plugin. Answers its id, or 0 when the host's logger does
+    /// not want it.
+    pub log_span_new: unsafe extern "C" fn(*const c_void, *const u8, usize) -> u64,
+    /// Record encoded `rt::log` fields on span `id`.
+    pub log_span_record: unsafe extern "C" fn(*const c_void, u64, *const u8, usize),
+    /// Span `id` became the calling thread's current span.
+    pub log_span_enter: unsafe extern "C" fn(*const c_void, u64),
+    /// Span `id` stopped being the calling thread's current span.
+    pub log_span_exit: unsafe extern "C" fn(*const c_void, u64),
+    /// The library dropped its last handle to span `id`.
+    pub log_span_close: unsafe extern "C" fn(*const c_void, u64),
 }
 // SAFETY: the table is immutable after installation and its functions are
 // thread-safe; `host` is only interpreted by the host.
@@ -352,6 +369,10 @@ pub struct PlugRtGuestV1 {
     /// 1 when the library was built with `panic = "unwind"`.
     pub panic_unwind: u32,
 }
+
+/// A library's level watcher (`PlugRtV1::log_watch`): told the host
+/// logger's maximum level code.
+pub type RtLevelWatcher = unsafe extern "C" fn(u32);
 
 pub type PlugRtInstallV1 = unsafe extern "C" fn(*const PlugRtV1, *mut PlugRtGuestV1) -> RtStatus;
 

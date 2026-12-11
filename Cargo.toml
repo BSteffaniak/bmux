@@ -17,6 +17,7 @@ members = [
     "examples/tui-components-inputs",
     "examples/tui-components-navigation",
     "examples/tui-components-layout-playground",
+    "examples/traced-library",
     "examples/watcher-plugin",
     "packages/attach-image-protocol",
     "packages/attach-input-protocol",
@@ -326,6 +327,7 @@ bmux_event_models = { version = "0.0.1-alpha.4", default-features = false, path 
 bmux_example_counter_plugin = { version = "0.0.1-alpha.4", default-features = false, path = "examples/counter-plugin" }
 bmux_example_counter_plugin_api = { version = "0.0.1-alpha.4", default-features = false, path = "examples/counter-plugin-api" }
 bmux_example_native_plugin = { version = "0.0.1-alpha.4", default-features = false, path = "examples/native-plugin" }
+bmux_example_traced_library = { version = "0.0.1-alpha.4", default-features = false, path = "examples/traced-library" }
 bmux_example_watcher_plugin = { version = "0.0.1-alpha.4", default-features = false, path = "examples/watcher-plugin" }
 bmux_fonts = { version = "0.0.1-alpha.4", default-features = false, path = "packages/fonts" }
 bmux_html = { version = "0.0.1-alpha.4", default-features = false, path = "packages/html" }
@@ -582,6 +584,7 @@ sysinfo = { version = "0.40.4" }
 time = { version = "0.3.55", default-features = false }
 tokio = { version = "1.54.1", default-features = false }
 tracing = { version = "0.1.44", default-features = false }
+tracing-core = { version = "0.1.36", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }
 trybuild = { version = "1.0.125" }
 ttf-parser = { version = "0.25.1", default-features = true }

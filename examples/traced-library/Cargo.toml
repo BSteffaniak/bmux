@@ -1,0 +1,19 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Reference library a plugin links that logs through the log and tracing crates"
+edition     = { workspace = true }
+keywords    = ["bmux", "example", "logging", "tracing"]
+license     = { workspace = true }
+name        = "bmux_example_traced_library"
+publish     = false
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+log     = { workspace = true }
+tracing = { workspace = true, features = ["std"] }
+
+[features]
+default          = []
+fail-on-warnings = []
