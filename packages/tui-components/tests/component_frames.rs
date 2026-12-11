@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use bmux_tui::buffer::Buffer;
-use bmux_tui::component::{Component, Constraints, LayoutCx, LogicalSize};
+use bmux_tui::component::{Component, LogicalSize};
 use bmux_tui::composition::TextBlock;
 use bmux_tui::frame::Frame;
 use bmux_tui::geometry::{Insets, Rect, Size};
@@ -60,15 +60,10 @@ fn scene(name: &str, width: u16, height: u16, mut paint: impl FnMut(&mut PaintCx
     frame_snapshot_support::check_replay(name, width, height, paint);
 }
 
-/// Lay `component` out tightly in `area` and paint it there.
+/// Lay `component` out tightly in `area` and paint it there (through the frame's picture cache,
+/// when one is lent to it).
 fn place(cx: &mut PaintCx<'_, '_>, component: &(impl Component + ?Sized), area: Rect) {
-    let layout = component.layout(Constraints::tight(area.size()), &mut LayoutCx::new());
-    cx.with_child(
-        i32::from(area.x),
-        i64::from(area.y),
-        LocalRect::new(0, 0, area.width, area.height),
-        |cx| component.paint(&layout, cx),
-    );
+    cx.paint_component(component, area);
 }
 
 /// A scene holding only `component`, filling it.
@@ -716,6 +711,50 @@ fn scroll_view_offset() {
         TextBlock::new("one\ntwo\nthree\nfour\nfive"),
     );
     component_scene("scroll_view_offset", 8, 3, &component);
+}
+
+/// A container's children are drawn from the picture cache on their own: a body that changes
+/// every frame changes the modal frame's key, while its title's picture is drawn, and every
+/// frame is exactly the plain paint.
+#[test]
+fn a_static_child_of_a_changing_container_is_drawn_from_the_picture_cache() {
+    use bmux_tui::picture::cache::{PictureCache, PictureCacheConfig};
+    use bmux_tui_components::modal_frame::{
+        ModalFrame, ModalFrameComponent, ModalSizing, ModalTheme,
+    };
+    let mut cache = Box::new(PictureCache::with_config(PictureCacheConfig {
+        verify: false,
+        ..PictureCacheConfig::DEFAULT
+    }));
+    let area = Rect::new(0, 0, 20, 9);
+    for frame_number in 0..12 {
+        let component = ModalFrameComponent::new(
+            "modal",
+            ModalFrame::new(
+                ModalSizing::fixed(Size::new(18, 7), Insets::all(0)),
+                ModalTheme::dark(Color::Cyan),
+            )
+            .title("Modal"),
+            TextBlock::new(format!("body\nframe {frame_number}")).id("body"),
+        );
+        let paint = |cache: Option<&mut Box<PictureCache>>| {
+            let mut buffer = Buffer::empty(area);
+            let mut frame = Frame::new(&mut buffer);
+            track_writes(&mut frame);
+            if let Some(cache) = cache {
+                frame.lend_picture_cache(std::mem::take(cache));
+                place(&mut PaintCx::new(&mut frame), &component, area);
+                *cache = frame.take_picture_cache().expect("the cache comes back");
+            } else {
+                place(&mut PaintCx::new(&mut frame), &component, area);
+            }
+            frame_snapshot(&frame)
+        };
+        assert_eq!(paint(Some(&mut cache)), paint(None), "frame {frame_number}");
+    }
+    let stats = cache.stats();
+    assert!(stats.hits >= 6, "{stats:?}");
+    assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
 }
 
 #[test]

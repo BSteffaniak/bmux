@@ -1147,11 +1147,12 @@ impl PaneComponent<'_, '_> {
         let title_row = match (&self.title, title_node) {
             (Some(title), Some(node)) => {
                 let width = u16::try_from(node.node.size.width).unwrap_or(u16::MAX);
-                cx.with_child(
+                // The title is laid out one row high on the title row.
+                cx.paint_retained_at(
+                    title,
                     i32::try_from(node.x).unwrap_or(i32::MAX),
                     0,
-                    LocalRect::new(0, 0, width, 1),
-                    |cx| title.paint(&node.node, cx),
+                    &node.node,
                 );
                 self.pane.title_layout_for(size, Some(width))
             }
@@ -1307,7 +1308,7 @@ impl Component for PaneComponent<'_, '_> {
         let Some(surface) = layout.children.first() else {
             return;
         };
-        self.surface().paint(&surface.node, cx);
+        cx.paint_retained(&self.surface(), surface);
         let state = self.state.get();
         let size = Rect::new(
             0,

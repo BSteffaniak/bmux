@@ -497,17 +497,7 @@ impl<'a> PickerFrameComponent<'a> {
                 for child in &panel.node.children {
                     if let Some(name) = child.node.id.as_str().strip_prefix(&prefix) {
                         let component = self.chrome_component(name);
-                        cx.with_child(
-                            i32::try_from(child.x).unwrap_or(i32::MAX),
-                            i64::try_from(child.y).unwrap_or(i64::MAX),
-                            LocalRect::new(
-                                0,
-                                0,
-                                child.node.size.width.try_into().unwrap_or(u16::MAX),
-                                u16::try_from(child.node.size.height).unwrap_or(u16::MAX),
-                            ),
-                            |cx| component.paint(&child.node, cx),
-                        );
+                        cx.paint_retained(&component, child);
                     }
                 }
             },
@@ -672,16 +662,11 @@ impl Component for PickerFrameComponent<'_> {
             let Some(component) = components.next() else {
                 break;
             };
-            cx.with_child(
+            cx.paint_retained_at(
+                component,
                 i32::try_from(panel.x.saturating_add(child.x)).unwrap_or(i32::MAX),
                 i64::try_from(panel.y.saturating_add(child.y)).unwrap_or(i64::MAX),
-                LocalRect::new(
-                    0,
-                    0,
-                    child.node.size.width.try_into().unwrap_or(u16::MAX),
-                    u16::try_from(child.node.size.height).unwrap_or(u16::MAX),
-                ),
-                |cx| component.paint(&child.node, cx),
+                &child.node,
             );
         }
     }

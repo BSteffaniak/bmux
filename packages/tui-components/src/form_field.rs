@@ -159,12 +159,7 @@ impl Component for FormFieldComponent<'_> {
         let Some(child) = layout.children.first() else {
             return;
         };
-        cx.with_child_size(
-            i32::try_from(child.x).unwrap_or(i32::MAX),
-            i64::try_from(child.y).unwrap_or(i64::MAX),
-            child.node.size,
-            |cx| self.control.paint(&child.node, cx),
-        );
+        cx.paint_retained(&self.control, child);
         let mut row = child.node.size.height.saturating_add(1);
         if let Some(help) = self.field.help
             && row < layout.size.height

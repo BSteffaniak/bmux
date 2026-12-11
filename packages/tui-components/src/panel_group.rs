@@ -892,17 +892,7 @@ impl Component for PanelGroupComponent<'_> {
 
     fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
         for (_, child, component) in self.laid_out(layout) {
-            cx.with_child(
-                i32::try_from(child.x).unwrap_or(i32::MAX),
-                i64::try_from(child.y).unwrap_or(i64::MAX),
-                LocalRect::new(
-                    0,
-                    0,
-                    child.node.size.width.try_into().unwrap_or(u16::MAX),
-                    u16::try_from(child.node.size.height).unwrap_or(u16::MAX),
-                ),
-                |cx| component.paint(&child.node, cx),
-            );
+            cx.paint_retained(component, child);
         }
         self.paint_interaction(layout, cx);
     }

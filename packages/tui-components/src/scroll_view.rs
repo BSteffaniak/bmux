@@ -675,9 +675,7 @@ impl Component for ScrollViewComponent<'_> {
                     viewport.height,
                 ),
                 |cx| {
-                    cx.with_child_size(0, 0, child.node.size, |cx| {
-                        self.child.paint(&child.node, cx);
-                    });
+                    cx.paint_retained_at(&self.child, 0, 0, &child.node);
                 },
             );
         });

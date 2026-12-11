@@ -377,17 +377,7 @@ impl Component for ModalPlacementComponent<'_> {
         let Some(child) = layout.children.first() else {
             return;
         };
-        cx.with_child(
-            i32::try_from(child.x).unwrap_or(i32::MAX),
-            i64::try_from(child.y).unwrap_or(i64::MAX),
-            bmux_tui::paint::LocalRect::new(
-                0,
-                0,
-                child.node.size.width.try_into().unwrap_or(u16::MAX),
-                u16::try_from(child.node.size.height).unwrap_or(u16::MAX),
-            ),
-            |cx| self.child.paint(&child.node, cx),
-        );
+        cx.paint_retained(&self.child, child);
     }
 
     fn event(&self, event: &Event, layout: &LayoutNode, cx: &mut EventCx<'_>) -> EventOutcome {
@@ -523,17 +513,10 @@ impl Component for ModalChrome<'_> {
 
     fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
         if let Some(panel) = layout.children.first() {
-            self.panel.paint(&panel.node, cx);
+            cx.paint_retained(&self.panel, panel);
         }
         if let (Some(title), Some(node)) = (&self.title, layout.children.get(1)) {
-            cx.with_child_size(
-                i32::try_from(node.x).unwrap_or(i32::MAX),
-                0,
-                node.node.size,
-                |cx| {
-                    title.paint(&node.node, cx);
-                },
-            );
+            cx.paint_retained_at(title, i32::try_from(node.x).unwrap_or(i32::MAX), 0, &node.node);
         }
     }
 
