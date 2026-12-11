@@ -673,13 +673,13 @@ mod tests {
                         .host_services
                         .as_ref()
                         .expect("host services bound")
-                        .call_service_async(bmux_plugin_sdk::HostServiceOwnedRequest {
-                            capability: "example.downstream".into(),
-                            kind: ServiceKind::Query,
-                            interface: "downstream/v1".into(),
-                            operation: "read".into(),
-                            payload: context.request.payload,
-                        })
+                        .call_service_async(bmux_plugin_sdk::HostServiceOwnedRequest::new(
+                            "example.downstream",
+                            ServiceKind::Query,
+                            "downstream/v1",
+                            "read",
+                            context.request.payload,
+                        ))
                         .await
                         .map_err(|err| {
                             bmux_plugin_sdk::PluginCommandError::new(1, err.to_string())
