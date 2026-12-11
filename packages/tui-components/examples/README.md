@@ -207,3 +207,37 @@ The rendering showcases share `examples/showcase_support/`: sample content, a
 framed `Panel` component with honest revisions, the status lines, and the
 runtime loop (`run.rs`, over a borrowed terminal so a scene can configure it).
 
+## Picture cache dashboard
+
+`cache_showcase` paints a busy dashboard of panels (tables, charts, source code,
+styled text and a ticking clock) through the terminal's picture cache, with the
+cache's counters (`Terminal::picture_cache_stats`: hits, misses, recordings,
+confirmations, declines, revision mismatches, evictions, entries and bytes,
+each with its change over the last frame) and the frame's paint and draw times
+live in a HUD. It demonstrates:
+
+- honest `ComponentRevision`s: every panel's revision covers what its paint
+  reads, so after warm-up only the clock (and the first chart, which gains a
+  point every two seconds) is painted each tick and the rest is drawn from
+  pictures, with no revision mismatch;
+- `c` turns the cache off and on (`Terminal::set_picture_cache`), so the paint
+  time difference is visible; `v` verifies every reuse instead of drawing it
+  (the default in debug builds; the showcase starts with it off);
+- `e` makes every panel change on every tick: the cache steps aside, recording
+  nothing and drawing nothing;
+- a click on a table selects its row (its revision changes, so it is painted
+  again, then cached again); the wheel scrolls the text panels; space pauses
+  the clock.
+
+Run it in a terminal, in release mode for meaningful times:
+
+```sh
+cargo run --release -p bmux_tui_components --example cache_showcase \
+  --features table,chart,source-viewer,text-view
+```
+
+`tests/cache_showcase_frames.rs` draws the dashboard on a real `Terminal` and
+checks the counters (hits after warm-up, verification finding no mismatch,
+nothing recorded or drawn while everything changes, the cache turned off and on,
+a click followed by the cache) and snapshots the HUD after warm-up, with
+everything changing, with the cache off, and after a click.

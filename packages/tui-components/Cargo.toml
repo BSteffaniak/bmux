@@ -23,6 +23,10 @@ name              = "resample_showcase"
 required-features = ["chart", "source-viewer", "table", "text-view"]
 
 [[example]]
+name              = "cache_showcase"
+required-features = ["chart", "source-viewer", "table", "text-view"]
+
+[[example]]
 name = "plane_showcase"
 required-features = [
     "chart",
@@ -54,6 +58,10 @@ required-features = ["plane"]
 
 [[test]]
 name              = "resample_showcase_frames"
+required-features = ["chart", "source-viewer", "table", "text-view"]
+
+[[test]]
+name              = "cache_showcase_frames"
 required-features = ["chart", "source-viewer", "table", "text-view"]
 
 [[test]]

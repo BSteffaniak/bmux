@@ -1,0 +1,175 @@
+area 0,0 120x34
+[text]
+  0|╭─ clock ──────────────╮                                                                                                |
+  1|│⣾ 00:00:00.8          │  only the clock changes every tick; the first chart every 2 s                                  |
+  2|╰──────────────────────╯                                                                                                |
+  3|╭─ orders #0 ────────────────╮╭─ revenue #1 ───────────────╮╭─ pipeline.rs #2 ───────────╮╭─ notes #3 ─────────────────╮|
+  4|│Key    Name      City       ││  •••                       ││  ┌────────────────────────┐││Release notes               │|
+  5|│1001   ada       London     ││ •   ••         •••         ││  │  1 │ pub fn revenue(or │││                            │|
+  6|│1002   grace     Arlington  ││•      ••      •   •••  ••••││  │    │ ders: &[Order]) - │││+ pictures replay recorded  │|
+  7|│1003   linus     Portland   ││        •••••••       •••   ││  │    │ > Money {         │││paints                      │|
+  8|│1004   barbara   Boston     ││          •                 ││  │  2 │     orders        │││+ resampler draws them at   │|
+  9|│1005   ken       Murray Hill││                            ││  │  3 │         .iter()   │││any scale                   │|
+ 10|│1006   dennis    Bronxville ││                            ││  │  4 │         .filter(| │││- row caches are gone       │|
+ 11|╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯|
+ 12|╭─ revenue #4 ───────────────╮╭─ orders #5 ────────────────╮╭─ notes #6 ─────────────────╮╭─ revenue #7 ───────────────╮|
+ 13|│               •••          ││Key    Name      City       ││Release notes               ││  ••                        │|
+ 14|│ •••        •••• ••         ││1001   ada       London     ││                            ││ •  ••          •••••       │|
+ 15|│•• •••      •      •       •││1002   grace     Arlington  ││+ pictures replay recorded  ││•     •        •     •      │|
+ 16|│      ••••••        ••    • ││1003   linus     Portland   ││paints                      ││       ••    ••       ••  ••│|
+ 17|│          •          •• ••  ││1004   barbara   Boston     ││+ resampler draws them at   ││        ••  •           ••  │|
+ 18|│                       ••   ││1005   ken       Murray Hill││any scale                   ││          ••                │|
+ 19|│                            ││1006   dennis    Bronxville ││- row caches are gone       ││                            │|
+ 20|╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯|
+ 21|╭─ pipeline.rs #8 ───────────╮╭─ orders #9 ────────────────╮╭─ orders #10 ───────────────╮╭─ revenue #11 ──────────────╮|
+ 22|│  ┌────────────────────────┐││Key    Name      City       ││Key    Name      City       ││                         •••│|
+ 23|│  │  1 │ pub fn revenue(or │││1004   barbara   Boston     ││1005   ken       Murray Hill││            ••          •   │|
+ 24|│  │    │ ders: &[Order]) - │││1005   ken       Murray Hill││1006   dennis    Bronxville ││••      ••••  •        ••   │|
+ 25|│  │    │ > Money {         │││1006   dennis    Bronxville ││1007   margaret  Boston     ││  •••••••      •     ••     │|
+ 26|│  │  2 │     orders        │││1007   margaret  Boston     ││1008   edsger    Austin     ││      •         •••  •      │|
+ 27|│  │  3 │         .iter()   │││1008   edsger    Austin     ││1009   alan      Wilmslow   ││                   ••       │|
+ 28|│  │  4 │         .filter(| │││1009   alan      Wilmslow   ││1010   frances   Brooklyn   ││                            │|
+ 29|│  │    │ order| order.paid │││1010   frances   Brooklyn   ││1011   john      Princeton  ││                            │|
+ 30|╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯|
+ 31| cache on  hits 58 +12  misses 60 +1  recorded 12 +0  confirmed 12 +0  declined 0 +0                                    |
+ 32| mismatches 0 +0  evicted 0 +0  pictures 81 KiB in 21  paint -  avg -  draw -  panels 12                                |
+ 33| q quit  c cache on/off  v verify  e everything changes  space pause clock  click select a row                          |
+[styles]
+ s0 fg=#505668 bg=#181a22
+ s1 fg=#fad250 bg=#181a22 mod=bold
+ s2 bg=#101116
+ s3 bg=#181a22
+ s4 fg=#dcdee6 bg=#222530
+ s5 fg=#dcdee6 bg=#222530 mod=bold
+ s6 fg=#6ed28c bg=#181a22 mod=bold
+ s7 fg=#f07896 bg=#181a22 mod=bold
+ s8 fg=#e6b45a bg=#181a22 mod=bold
+ s9 fg=#b48cfa bg=#181a22 mod=bold
+ s10 plain
+ s11 fg=#f07896 bg=#181a22
+ s12 fg=bright-black bg=#181a22
+ s13 fg=#fac85a mod=bold+underline
+ s14 fg=#6ed28c
+ s15 fg=#fac85a mod=bold
+ s16 fg=#d2d4dc
+ s17 fg=#f06e78
+ s18 fg=#fac85a mod=bold+crossed-out
+ s19 fg=#6ec8fa bg=#181a22 mod=bold
+ s20 fg=#6ec8fa bg=#181a22
+ s21 fg=#e6b45a bg=#181a22
+ s22 fg=#8c90a0 bg=#222530
+ s23 fg=#8c90a0 bg=#101116
+ s24 fg=#6ec8fa bg=#101116 mod=bold
+[style-runs]
+  0 s0*2 s1*7 s0*15 s2*96
+  1 s0*1 s1*12 s3*10 s0*1 s2*1 s4*1 s5*60 s4*34
+  2 s0*24 s2*96
+  3 s0*2 s6*11 s0*19 s7*12 s0*18 s8*16 s0*14 s9*10 s0*18
+  4 s0*1 s10*28 s0*2 s3*2 s11*3 s3*23 s0*2 s12*28 s0*2 s13*13 s10*15 s0*1
+  5 s0*1 s10*28 s0*2 s3*1 s11*1 s3*3 s11*2 s3*9 s11*3 s3*9 s0*2 s12*9 s3*17 s12*2 s0*2 s10*28 s0*1
+  6 s0*1 s10*28 s0*2 s11*1 s3*6 s11*2 s3*6 s11*1 s3*3 s11*3 s3*2 s11*4 s0*2 s12*9 s3*17 s12*2 s0*2 s14*2 s15*8 s16*16 s10*2 s0*1
+  7 s0*1 s10*28 s0*2 s3*8 s11*7 s3*7 s11*3 s3*3 s0*2 s12*9 s3*17 s12*2 s0*2 s16*6 s10*22 s0*1
+  8 s0*1 s10*28 s0*2 s3*10 s11*1 s3*17 s0*2 s12*9 s3*17 s12*2 s0*2 s14*2 s15*9 s16*14 s10*3 s0*1
+  9 s0*1 s10*28 s0*2 s3*28 s0*2 s12*9 s3*17 s12*2 s0*2 s16*9 s10*19 s0*1
+ 10 s0*1 s10*28 s0*2 s3*28 s0*2 s12*9 s3*17 s12*2 s0*2 s17*2 s18*10 s16*9 s10*7 s0*1
+ 11 s0*120
+ 12 s0*2 s19*12 s0*18 s6*11 s0*19 s7*10 s0*20 s8*12 s0*16
+ 13 s0*1 s3*15 s20*3 s3*10 s0*2 s10*28 s0*2 s13*13 s10*15 s0*2 s3*2 s21*2 s3*24 s0*1
+ 14 s0*1 s3*1 s20*3 s3*8 s20*4 s3*1 s20*2 s3*9 s0*2 s10*28 s0*2 s10*28 s0*2 s3*1 s21*1 s3*2 s21*2 s3*10 s21*5 s3*7 s0*1
+ 15 s0*1 s20*2 s3*1 s20*3 s3*6 s20*1 s3*6 s20*1 s3*7 s20*1 s0*2 s10*28 s0*2 s14*2 s15*8 s16*16 s10*2 s0*2 s21*1 s3*5 s21*1 s3*8 s21*1 s3*5 s21*1 s3*6 s0*1
+ 16 s0*1 s3*6 s20*6 s3*8 s20*2 s3*4 s20*1 s3*1 s0*2 s10*28 s0*2 s16*6 s10*22 s0*2 s3*7 s21*2 s3*4 s21*2 s3*7 s21*2 s3*2 s21*2 s0*1
+ 17 s0*1 s3*10 s20*1 s3*10 s20*2 s3*1 s20*2 s3*2 s0*2 s10*28 s0*2 s14*2 s15*9 s16*14 s10*3 s0*2 s3*8 s21*2 s3*2 s21*1 s3*11 s21*2 s3*2 s0*1
+ 18 s0*1 s3*23 s20*2 s3*3 s0*2 s10*28 s0*2 s16*9 s10*19 s0*2 s3*10 s21*2 s3*16 s0*1
+ 19 s0*1 s3*28 s0*2 s10*28 s0*2 s17*2 s18*10 s16*9 s10*7 s0*2 s3*28 s0*1
+ 20 s0*120
+ 21 s0*2 s9*16 s0*14 s19*11 s0*19 s6*12 s0*18 s7*13 s0*15
+ 22 s0*1 s12*28 s0*2 s10*28 s0*2 s10*28 s0*2 s3*25 s11*3 s0*1
+ 23 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s3*12 s11*2 s3*10 s11*1 s3*3 s0*1
+ 24 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s11*2 s3*6 s11*4 s3*2 s11*1 s3*8 s11*2 s3*3 s0*1
+ 25 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s3*2 s11*7 s3*6 s11*1 s3*5 s11*2 s3*5 s0*1
+ 26 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s3*6 s11*1 s3*9 s11*3 s3*2 s11*1 s3*6 s0*1
+ 27 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s3*19 s11*2 s3*7 s0*1
+ 28 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s3*28 s0*1
+ 29 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s3*28 s0*1
+ 30 s0*120
+ 31 s4*1 s5*8 s4*2 s22*5 s5*6 s4*2 s22*7 s5*5 s4*2 s22*9 s5*5 s4*2 s22*10 s5*5 s4*2 s22*9 s5*4 s4*36
+ 32 s4*1 s22*11 s5*4 s4*2 s22*8 s5*4 s4*2 s22*9 s5*12 s4*2 s22*6 s5*1 s4*2 s22*4 s5*1 s4*2 s22*5 s5*1 s4*2 s22*7 s5*2 s4*32
+ 33 s23*1 s24*1 s23*7 s24*1 s23*15 s24*1 s23*9 s24*1 s23*21 s24*5 s23*14 s24*5 s23*39
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "tile0.table" 1,4 28x7 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "tile0.table.row.0" 1,5 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile0.table.row.1" 1,6 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile0.table.row.2" 1,7 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile0.table.row.3" 1,8 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile0.table.row.4" 1,9 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile0.table.row.5" 1,10 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile3.text" 91,4 28x7 layer=0 role=scroll pointer=Text flags=vp-fe tab=0
+ "tile5.table" 31,13 28x7 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "tile5.table.row.0" 31,14 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile5.table.row.1" 31,15 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile5.table.row.2" 31,16 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile5.table.row.3" 31,17 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile5.table.row.4" 31,18 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile5.table.row.5" 31,19 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile6.text" 61,13 28x7 layer=0 role=scroll pointer=Text flags=vp-fe tab=0
+ "tile9.table" 31,22 28x8 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "tile9.table.row.3" 31,23 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile9.table.row.4" 31,24 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile9.table.row.5" 31,25 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile9.table.row.6" 31,26 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile9.table.row.7" 31,27 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile9.table.row.8" 31,28 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile9.table.row.9" 31,29 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile10.table" 61,22 28x8 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "tile10.table.row.4" 61,23 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile10.table.row.5" 61,24 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile10.table.row.6" 61,25 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile10.table.row.7" 61,26 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile10.table.row.8" 61,27 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile10.table.row.9" 61,28 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "tile10.table.row.10" 61,29 28x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+[semantics]
+ "tile0.table.row.0" 1,5 28x1 role="row"
+ "tile0.table.row.1" 1,6 28x1 role="row"
+ "tile0.table.row.2" 1,7 28x1 role="row"
+ "tile0.table.row.3" 1,8 28x1 role="row"
+ "tile0.table.row.4" 1,9 28x1 role="row"
+ "tile0.table.row.5" 1,10 28x1 role="row"
+ "tile0.table" 1,4 28x7 role="table"
+ "tile3.text" 91,4 28x7 role="scroll"
+ "tile5.table.row.0" 31,14 28x1 role="row"
+ "tile5.table.row.1" 31,15 28x1 role="row"
+ "tile5.table.row.2" 31,16 28x1 role="row"
+ "tile5.table.row.3" 31,17 28x1 role="row"
+ "tile5.table.row.4" 31,18 28x1 role="row"
+ "tile5.table.row.5" 31,19 28x1 role="row"
+ "tile5.table" 31,13 28x7 role="table"
+ "tile6.text" 61,13 28x7 role="scroll"
+ "tile9.table.row.3" 31,23 28x1 role="row"
+ "tile9.table.row.4" 31,24 28x1 role="row"
+ "tile9.table.row.5" 31,25 28x1 role="row"
+ "tile9.table.row.6" 31,26 28x1 role="row"
+ "tile9.table.row.7" 31,27 28x1 role="row"
+ "tile9.table.row.8" 31,28 28x1 role="row"
+ "tile9.table.row.9" 31,29 28x1 role="row"
+ "tile9.table" 31,22 28x8 role="table"
+ "tile10.table.row.4" 61,23 28x1 role="row"
+ "tile10.table.row.5" 61,24 28x1 role="row"
+ "tile10.table.row.6" 61,25 28x1 role="row"
+ "tile10.table.row.7" 61,26 28x1 role="row"
+ "tile10.table.row.8" 61,27 28x1 role="row"
+ "tile10.table.row.9" 61,28 28x1 role="row"
+ "tile10.table.row.10" 61,29 28x1 role="row"
+ "tile10.table" 61,22 28x8 role="table"
+[damage]
+ 1,4 28x7
+ 91,4 28x7
+ 31,13 28x7
+ 61,13 28x7
+ 31,22 28x8
+ 61,22 28x8
