@@ -873,8 +873,15 @@ impl PlaneState {
     /// Items whose rectangles touch the viewport with the drawn camera, in index order.
     #[must_use]
     pub fn visible(&self, index: &PlaneIndex) -> Vec<ItemId> {
-        let area = self.visible_world();
-        index.query(area).into_iter().map(|(id, _)| id).collect()
+        let mut found = Vec::new();
+        self.visible_into(index, &mut found);
+        found.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// [`Self::visible`] with each item's rectangle, into `found` (cleared first), so a caller
+    /// asking every frame reuses one vector.
+    pub fn visible_into(&self, index: &PlaneIndex, found: &mut Vec<(ItemId, WorldRect)>) {
+        index.query_into(self.visible_world(), found);
     }
 
     /// Visible items ordered by visual distance from the camera center
@@ -884,12 +891,15 @@ impl PlaneState {
         let area = self.visible_world();
         let (cx, cy) = (self.camera.x, self.camera.y);
         let aspect = self.config.navigation.row_aspect;
-        let mut visible = index.query(area);
-        visible.sort_by(|a, b| {
-            visual_distance_squared(a.1.center(), cx, cy, aspect)
-                .total_cmp(&visual_distance_squared(b.1.center(), cx, cy, aspect))
-        });
-        visible.into_iter().map(|(id, _)| id).collect()
+        let mut visible = Vec::new();
+        index.query_into(area, &mut visible);
+        // Each distance once, then a stable sort by it: equal distances keep index order.
+        let mut keyed: Vec<(f64, ItemId)> = visible
+            .iter()
+            .map(|(id, rect)| (visual_distance_squared(rect.center(), cx, cy, aspect), *id))
+            .collect();
+        keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        keyed.into_iter().map(|(_, id)| id).collect()
     }
 
     /// The visible item nearest the camera center (where keyboard navigation starts when

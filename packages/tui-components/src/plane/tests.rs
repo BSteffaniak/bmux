@@ -343,6 +343,75 @@ fn index_queries_match_brute_force() {
 }
 
 #[test]
+fn index_edits_compaction_and_cached_bounds_match_brute_force() {
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut index = PlaneIndex::new(16.0);
+    for id in 0..400 {
+        let rect = WorldRect::new(rng.range(-300.0, 300.0), rng.range(-200.0, 200.0), 8.0, 3.0);
+        assert!(index.insert(ItemId(id), rect));
+    }
+    // Remove most items (compacting the orders), move some survivors, add new ones on top.
+    for id in (0..400).filter(|id| id % 5 != 0) {
+        assert!(index.remove(ItemId(id)).is_some());
+    }
+    for id in (0..400).step_by(15) {
+        index.insert(
+            ItemId(id),
+            WorldRect::new(rng.range(-600.0, 600.0), 0.0, 2.0, 2.0),
+        );
+    }
+    for id in 1000..1040 {
+        index.insert(
+            ItemId(id),
+            WorldRect::new(rng.range(-50.0, 50.0), 1.0, 4.0, 4.0),
+        );
+    }
+    let expected: Vec<ItemId> = (0..400)
+        .filter(|id| id % 5 == 0)
+        .chain(1000..1040)
+        .map(ItemId)
+        .collect();
+    assert_eq!(index.iter().map(|(id, _)| id).collect::<Vec<_>>(), expected);
+    assert_eq!(index.len(), expected.len());
+    assert_eq!(
+        index.bounds(),
+        WorldBounds::union_of(index.iter().map(|(_, rect)| rect))
+    );
+    let mut found = Vec::new();
+    for _ in 0..300 {
+        let (x, y) = (rng.range(-700.0, 700.0), rng.range(-300.0, 300.0));
+        let area = WorldBounds::new(x, y, x + rng.range(0.0, 900.0), y + rng.range(0.0, 400.0));
+        index.query_into(area, &mut found);
+        let ids: Vec<ItemId> = found.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, brute(&index, area));
+        assert_eq!(found, index.query(area));
+    }
+    // An area holding every item examines every item and visits every bucket, as gathering
+    // the buckets would.
+    let all = WorldBounds::new(-1e6, -1e6, 1e6, 1e6);
+    index.query_into(all, &mut found);
+    let stats = index.last_query();
+    assert_eq!(found.len(), index.len());
+    assert_eq!(
+        (stats.buckets, stats.examined, stats.matched),
+        (index.bucket_count(), index.len(), index.len())
+    );
+    // A nested query (from inside `accept`) sees its own results.
+    let nested = index.query_where(all, |rect| {
+        index.query(all).len() == index.len() && rect.x > 0.0
+    });
+    let positive: Vec<ItemId> = index
+        .iter()
+        .filter(|(_, rect)| rect.x > 0.0)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(
+        nested.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        positive
+    );
+}
+
+#[test]
 fn camera_queries_match_brute_force() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let index = grid_index(40, 60);
