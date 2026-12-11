@@ -517,6 +517,17 @@ fn report_held_back(host: &crate::runtime::PaneRuntimeHost, client: Uuid, held: 
     }
 }
 
+/// `client` has paced frames waiting that its window does not let through: mark it held back,
+/// telling the host when it was not already.
+fn note_held_back(host: &crate::runtime::PaneRuntimeHost, client: Uuid) {
+    let report = frame_subscriptions(host)
+        .get_mut(&client)
+        .is_some_and(|subscription| !std::mem::replace(&mut subscription.held_back, true));
+    if report {
+        report_held_back(host, client, true);
+    }
+}
+
 fn wake(host: &crate::runtime::PaneRuntimeHost, client: Uuid) -> bool {
     let woken = sink(host).is_some_and(|sink| sink.wake(client).is_ok());
     if !woken {
@@ -704,11 +715,8 @@ where
             Some(pacing) if !pacing.has_credit() => {
                 // Without window nothing is built: the client's report of a push applied wakes
                 // it. It was woken for frames it is waiting for: data held back for it.
-                let report = !std::mem::replace(&mut subscription.held_back, true);
                 drop(subscriptions);
-                if report {
-                    report_held_back(host, client, true);
-                }
+                note_held_back(host, client);
                 return None;
             }
             Some(pacing) => pacing.should_reserve_last_credit_for_focused(),
@@ -764,13 +772,18 @@ where
         // More than one message's worth: build the rest once this one is queued.
         wake(host, client);
     }
+    if frames.is_empty() && deferred_unfocused {
+        // The last credit is the focused pane's, and it has nothing: the client was woken for
+        // frames of the panes deferred until a push is applied, held back for it as surely as
+        // with no window at all. (A pane flooding beside the focused one is held back this way
+        // between every push, never by a window run out.)
+        note_held_back(host, client);
+        return None;
+    }
     if frames.is_empty() {
         // Caught up: nothing is held back for it any more. (While frames keep coming it stays
         // held back between pushes: it has more than its window lets through.)
-        // When unfocused panes were deferred to preserve the last pacing credit for the focused
-        // pane, do not falsely clear `held_back`.
         let caught_up = paced
-            && !deferred_unfocused
             && frame_subscriptions(host)
                 .get_mut(&client)
                 .is_some_and(|subscription| std::mem::take(&mut subscription.held_back));
@@ -855,7 +868,10 @@ mod tests {
     fn a_window_is_kept_within_bounds() {
         assert_eq!(FramePacing::new(1, 0).window(), 1);
         assert_eq!(FramePacing::new(1, 2).window(), 2);
-        assert_eq!(FramePacing::new(1, u32::MAX).window(), FramePacing::MAX_WINDOW);
+        assert_eq!(
+            FramePacing::new(1, u32::MAX).window(),
+            FramePacing::MAX_WINDOW
+        );
     }
 
     #[test]
@@ -904,9 +920,15 @@ mod tests {
     fn a_report_that_frees_window_wakes_the_client() {
         let (host, sink) = host();
         let client = Uuid::from_u128(1);
-        let started =
-            subscribe_paced_frames(&host, client, Uuid::from_u128(9), vec![Uuid::from_u128(5)], 0, 2)
-                .expect("paced");
+        let started = subscribe_paced_frames(
+            &host,
+            client,
+            Uuid::from_u128(9),
+            vec![Uuid::from_u128(5)],
+            0,
+            2,
+        )
+        .expect("paced");
         assert_eq!(started.window(), 2);
         assert_eq!(sink.take_wakes(), vec![client]);
         let stream = started.stream();
@@ -966,8 +988,15 @@ mod tests {
     fn starting_replicas_over_wakes_only_a_pushed_client() {
         let (host, sink) = host();
         let (pushed, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        subscribe_paced_frames(&host, pushed, Uuid::from_u128(9), vec![Uuid::from_u128(5)], 0, 2)
-            .unwrap();
+        subscribe_paced_frames(
+            &host,
+            pushed,
+            Uuid::from_u128(9),
+            vec![Uuid::from_u128(5)],
+            0,
+            2,
+        )
+        .unwrap();
         sink.take_wakes();
         frames_reset(&host, pushed);
         frames_reset(&host, other);
@@ -979,13 +1008,13 @@ mod tests {
         let (host, _sink) = host();
         let client = Uuid::from_u128(1);
         let session = Uuid::from_u128(9);
-        let first = subscribe_paced_frames(&host, client, session, vec![Uuid::from_u128(5)], 0, 1)
-            .unwrap();
+        let first =
+            subscribe_paced_frames(&host, client, session, vec![Uuid::from_u128(5)], 0, 1).unwrap();
         count_paced_push(&host, client);
         assert!(!pacing(&host, client).unwrap().has_credit());
         // Its pushes were lost with the replicas: the client starts over.
-        let second = subscribe_paced_frames(&host, client, session, vec![Uuid::from_u128(5)], 0, 1)
-            .unwrap();
+        let second =
+            subscribe_paced_frames(&host, client, session, vec![Uuid::from_u128(5)], 0, 1).unwrap();
         assert!(second.stream() > first.stream());
         assert!(pacing(&host, client).unwrap().has_credit());
         // The old stream's late report is ignored.
@@ -1142,6 +1171,56 @@ mod tests {
         paced_frames_applied(&host, client, stream, 2).unwrap();
         let sent3 = pull_with_dirty(&[unfocused]).expect("unfocused resumes after ack");
         assert_eq!(sent3, vec![unfocused]);
+    }
+
+    #[test]
+    fn unfocused_frames_deferred_for_the_focused_pane_are_reported_held_back() {
+        let (host, sink) = host();
+        let client = Uuid::from_u128(1);
+        let session = Uuid::from_u128(9);
+        let unfocused = Uuid::from_u128(10);
+        let focused = Uuid::from_u128(20);
+        update_focused_panes(&host, BTreeMap::from([(session, focused)]));
+        let stream = subscribe_paced_frames(&host, client, session, vec![unfocused, focused], 0, 2)
+            .unwrap()
+            .stream();
+        // Only the unfocused pane has output, as beside a focused shell while another floods.
+        let pull = || {
+            build_frames_with(
+                &host,
+                client,
+                true,
+                || Some(()),
+                |(), sid| focused_panes(&host).get(&sid).copied(),
+                |(), _, _| Ok((Vec::new(), false)),
+                |(), _sid, pane_ids, _| {
+                    let built = pane_ids
+                        .iter()
+                        .copied()
+                        .filter(|id| *id == unfocused)
+                        .map(dummy_frame)
+                        .collect();
+                    Ok((built, false))
+                },
+            )
+            .map(|(frames, _)| {
+                count_paced_push(&host, client);
+                frames
+            })
+        };
+
+        assert!(pull().is_some());
+        assert_eq!(sink.take_held_back(), Vec::new());
+        // One push in flight, the last credit the focused pane's: the flood waits, held back,
+        // though the window has not run out.
+        assert!(pull().is_none());
+        assert!(pull().is_none());
+        assert_eq!(sink.take_held_back(), vec![(client, true)]);
+        // Applied: the flood is sent again, and stays held back between pushes.
+        paced_frames_applied(&host, client, stream, 1).unwrap();
+        assert!(pull().is_some());
+        assert!(pull().is_none());
+        assert_eq!(sink.take_held_back(), Vec::new());
     }
 
     #[test]
