@@ -614,7 +614,8 @@ A picture recorded this way is kept only when its cells path is exact anywhere:
   check); a component writing text over a parent's fill keeps no picture of its own, and is
   cached as part of its parent;
 - its paint read no metadata other paints staged (`cursor`, `logical_cursor`, `selection`,
-  `focus_scope`) and no presentation clock the frame has (`clock`, `layout_cx`). These accessors
+  `focus_scope`) and no presentation clock (`clock`, `layout_cx`), whether or not the frame has
+  one: a paint that saw no clock must not be drawn once a clock appears. These accessors
   now note the read on the frame (and are no longer `const`); a paint that read its clip (`area`,
   `clip`, `project_raster_rect`) is kept but reused only where it is wholly visible, as recorded.
 
@@ -635,8 +636,14 @@ recordings replay through operations.
 
 `bmux_tui::picture::cache::PictureCache`, lent to a frame with `Frame::lend_picture_cache` and
 taken back after its paint (one lending is one frame of the cache). `PaintCx::paint_retained`
-consults it; composition containers paint every child through it and `PaintCx::paint_component`
-paints through it.
+(and `paint_retained_at`, for a child placed other than by one of its parent's `ChildLayout`s)
+consults it. Composition containers paint every child through it, and so do the
+`bmux_tui_components` containers that place children (`Dialog`, `FormField`, `ModalFrame` panel,
+child and title, `PanelGroup`, `PickerFrame` chrome and content, `Pane` surface and title,
+`ScrollView` content). `PaintCx::paint_component` paints through it when the component's layout is
+exactly the requested area; a layout of another size (one that ignored its tight constraints) is
+painted directly clipped to the area, as before F4. Components that paint their own pieces
+directly (surfaces, rows, glyphs) are cached as part of whatever paints them through the cache.
 
 - **Key.** An entry is found by `LayoutId` and matches only when the component's
   `ComponentRevision` (layout and paint), a fingerprint of the resolved `LayoutNode` (identity,
@@ -652,7 +659,14 @@ paints through it.
   cached again while its entry lives (`revision_mismatches`). With `verify` (the default in debug
   builds) every reuse is such a confirmation and nothing is drawn from the cache, so debug runs
   and tests report dishonest revisions instead of showing stale frames. Content that changes every
-  frame never records and never fingerprints its layout.
+  frame never records and never fingerprints its layout. Content that changes every few frames
+  would be recorded on most repeat frames and seldom drawn, so the warm-up backs off: each time a
+  key changes before its picture was drawn as often as it was recorded (recording plus
+  confirmations), or a recording keeps no picture, the streak the identity's next recording needs
+  doubles, up to `PictureCache::MAX_BACKOFF` (6) doublings; drawing a picture as often as it was
+  recorded resets it (verifying, a confirmation that stands for a draw counts as one). Content
+  changing every 2, 3 or 4 frames stops recording after a few periods; content that settles is
+  still cached within `warmup_frames << 6` frames.
 - **Drawing.** Only through the exact cells path (`draw_picture_cells`); where it would not be
   exact (a frame painting over its committed cells, wide graphemes under drawn-over cells, link
   keys the frame gives differently) the component paints and the decline is counted. Inside
@@ -683,13 +697,15 @@ and line caches in the TUI layers and any use of `PictureCache`, `lend_picture_c
 ### F4 API changes
 
 - Added: `bmux_tui::picture::cache` (`PictureCache`, `PictureCacheConfig`, `PictureCacheStats`),
-  `PaintCx::paint_retained`, `Frame::{lend_picture_cache, take_picture_cache}`,
+  `PaintCx::{paint_retained, paint_retained_at}`, `Frame::{lend_picture_cache, take_picture_cache}`,
+  `PictureCache::MAX_BACKOFF`,
   `PresentationState::{set_picture_cache, picture_cache_stats}`,
   `Terminal::{set_picture_cache, picture_cache_stats}`, `ComponentRevision::is_declared`,
   `snapshot::{check_picture_replay_counts, ReplayCounts}`.
 - Changed: `ComponentRevision` has a private field (construct it with `new`); `PaintCx::{clock,
   layout_cx, clip, cursor, selection, focus_scope}` are no longer `const` (they note the read);
-  `PaintCx::paint_component` and composition children paint through `paint_retained`.
+  `PaintCx::paint_component` (when the layout is exactly the area), composition children and the
+  child-placing `bmux_tui_components` containers paint through `paint_retained`.
 
 ### F4 measurements
 
@@ -730,6 +746,8 @@ frame:
 | --- | ---: | ---: | ---: |
 | `components/static-ticker` | 9,471,868 instr, 9,881 allocs | 8,512,899 instr, 8,605 allocs | −10.1% instr, −12.9% allocs |
 | `components/all-change` | 11,337,122 instr, 9,882 allocs | 11,474,077 instr, 9,882 allocs | +1.2% instr |
+| `components/period-2` (every row changes every second frame) | 10,416,731 instr | 10,559,253 instr | +1.4% instr |
+| `components/period-3` (every row changes every third frame) | 10,112,890 instr | 10,252,545 instr | +1.4% instr |
 | `components/plane-pan` | 7,583,508 instr, 733 allocs | 5,633,013 instr, 579 allocs | −25.7% instr, −21% allocs |
 
 Paint is only part of these frames: the application builds 59 text blocks and lays them out
@@ -738,7 +756,12 @@ change. The cached and uncached frames write the same bytes (tested).
 
 Units of work (coverage counts, exact on any machine) per frame for the same scenarios:
 static ticker 677,485 to 574,297 (−15.2%), all changing 1,128,241 to 1,131,701 (+0.31%), plane
-panning 1,341,816 to 1,059,749 (−21.0%). Both reports are committed as the components baselines
+panning 1,341,816 to 1,059,749 (−21.0%), period 2 903,125 to 907,644 (+0.50%), period 3
+828,048 to 835,264 (+0.87%). The periodic scenarios are the warm-up's worst case: without the
+back-off a key changing every other frame was recorded on every repeat frame and never drawn;
+with it, each row is recorded a few times while the streak it needs doubles, then never
+(`periodic_content_stops_recording` checks no recording happens after the warm-up frames), and
+what remains is the layout fingerprint on repeat frames. Both reports are committed as the components baselines
 (`docs/perf-baselines/render/components-macos.json`, `work-components-macos.json`), so the gate
 now also holds the cached scenarios to these numbers.
 

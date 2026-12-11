@@ -69,8 +69,10 @@ a toast stack grows or empties (`surfaces/toasts`).
 Component frames run at 200×60 through the terminal presenter's path: 58 rows of
 styled text and a ticker row that changes every frame
 (`components/static-ticker`), the same rows all changing every frame
-(`components/all-change`), and 120 boxed cards on a plane that pans a column a
-frame (`components/plane-pan`); each also without the picture cache
+(`components/all-change`), the same rows changing every second and every third
+frame (`components/period-2`, `components/period-3`: the cache's warm-up worst
+case), and 120 boxed cards on a plane that pans a column a frame
+(`components/plane-pan`); each also without the picture cache
 (`/no-cache`). The cached and uncached runs must write the same bytes.
 
 `pipeline_soak` and `ingest_soak` replay workloads ten times over and fail when

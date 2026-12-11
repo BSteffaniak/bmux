@@ -1899,8 +1899,10 @@ picture cache lent to the frame, on by default; `set_picture_cache(None)` opts
 out and `picture_cache_stats()` reports its counters (hits, misses, recordings,
 declined recordings, replay declines, confirmations, revision mismatches,
 evictions, entries and bytes). Components painted through
-`PaintCx::paint_retained` (every composition child, and `paint_component`) are
-drawn from a recording of their last paint while all of these are unchanged:
+`PaintCx::paint_retained` or `paint_retained_at` (every composition child, the
+children the `bmux_tui_components` containers place, and `paint_component`
+when the layout is exactly its area; a layout of another size is painted
+directly, clipped to the area) are drawn from a recording of their last paint while all of these are unchanged:
 
 - the `LayoutId` and the component's `ComponentRevision`, which must be
   declared (made with `ComponentRevision::new`; the default revision, and any
@@ -1910,12 +1912,14 @@ drawn from a recording of their last paint while all of these are unchanged:
 - the size, and the inherited style.
 
 Frame state a paint reads is checked when it records: a paint that read the
-cursor, selection or focus scope other paints staged, or a presentation clock
-the frame has, keeps no picture; one that read its clip (`area`, `clip`,
+cursor, selection or focus scope other paints staged, or the presentation
+clock (present or not), keeps no picture; one that read its clip (`area`, `clip`,
 `project_raster_rect`) is drawn only where it is wholly visible. Pictures are
 recorded while the component paints into the frame (no scratch frame: the
 covered cells are copied out afterwards, with the cells under them for the cells
-it only drew over, which must have been blank) and only once a key repeats; a
+it only drew over, which must have been blank) and only once a key repeats
+(backing off, by doubling the streak needed, for an identity whose pictures
+change before they are drawn as often as they were recorded); a
 recording must be reproduced exactly by a second one before it is drawn, and a
 difference marks the identity's revisions incomplete. Debug builds verify every
 reuse instead of drawing. Pictures are bounded by bytes (32 MiB by default);

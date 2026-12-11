@@ -13,6 +13,9 @@
 //! - `components/static-ticker`: a screen of 58 styled text rows and a panel of cards that do
 //!   not change, and one ticker row that changes every frame: the mostly static screen.
 //! - `components/all-change`: every row changes every frame: nothing repeats.
+//! - `components/period-2` and `components/period-3`: every row changes every second (third)
+//!   frame, as when two damage sources take turns: the worst case for the cache's warm-up,
+//!   which must back off rather than record content it never gets to draw.
 //! - `components/plane-pan`: 120 cards placed on a plane that pans by one column each frame,
 //!   cards cut by the frame's edges included: the same content at new places.
 //!
@@ -52,13 +55,17 @@ enum Change {
     Ticker,
     /// Every row.
     All,
+    /// Every row, every this many frames.
+    Period(usize),
     /// Where the cards are.
     Pan,
 }
 
-const SCENARIOS: [(&str, Change); 3] = [
+const SCENARIOS: [(&str, Change); 5] = [
     ("components/static-ticker", Change::Ticker),
     ("components/all-change", Change::All),
+    ("components/period-2", Change::Period(2)),
+    ("components/period-3", Change::Period(3)),
     ("components/plane-pan", Change::Pan),
 ];
 
@@ -161,13 +168,13 @@ impl Bench {
         let change = self.change;
         let area = Rect::new(0, 0, COLS, ROWS);
         let render = |cx: &mut PaintCx<'_, '_>| match change {
-            Change::Ticker | Change::All => {
+            Change::Ticker | Change::All | Change::Period(_) => {
                 let mut rows = Column::new().id("rows");
                 for row in 0..usize::from(ROWS) - 2 {
-                    let seed = if matches!(change, Change::All) {
-                        frame
-                    } else {
-                        0
+                    let seed = match change {
+                        Change::All => frame,
+                        Change::Period(period) => frame / period,
+                        Change::Ticker | Change::Pan => 0,
                     };
                     rows = rows.child(TextBlock::new(text_row(row, seed)).id(format!("row/{row}")));
                 }
@@ -188,7 +195,7 @@ impl Bench {
                     let row = u16::try_from(index / 12).unwrap_or(0) * 6;
                     match u16::try_from(column) {
                         Ok(x) if x < COLS => {
-                            cx.paint_component(&card, Rect::new(x, row, 20.min(COLS - x), 5))
+                            cx.paint_component(&card, Rect::new(x, row, 20.min(COLS - x), 5));
                         }
                         _ => {}
                     }
@@ -289,6 +296,28 @@ fn component_metrics() {
     report.write_and_check();
 }
 
+/// Content that changes every two or three frames is recorded a few times while the warm-up
+/// backs off, then not at all: it never pays a recording on most of its repeat frames.
+#[test]
+fn periodic_content_stops_recording() {
+    for period in [2, 3] {
+        let mut bench = Bench::new(Change::Period(period), true);
+        for frame in 0..WARMUP {
+            bench.render(frame);
+        }
+        let warm = bench.terminal.picture_cache_stats().expect("a cache");
+        for frame in WARMUP..WARMUP * 4 {
+            bench.render(frame);
+        }
+        let stats = bench.terminal.picture_cache_stats().expect("a cache");
+        assert_eq!(
+            (stats.recorded, stats.confirmed, stats.declined),
+            (warm.recorded, warm.confirmed, warm.declined),
+            "period {period}: {warm:?} then {stats:?}"
+        );
+    }
+}
+
 /// The cached and uncached runs of every scenario write the same bytes: the cache changes the
 /// cost of a frame, never what it shows.
 #[test]
@@ -307,10 +336,12 @@ fn cached_and_uncached_frames_write_the_same_bytes() {
         }
         let stats = cached.terminal.picture_cache_stats().expect("a cache");
         // Content that changes every frame is never drawn from a picture, nor recorded.
-        if matches!(change, Change::All) {
-            assert_eq!((stats.hits, stats.recorded), (0, 0), "{name}: {stats:?}");
-        } else {
-            assert!(stats.hits > 0, "{name}: {stats:?}");
+        match change {
+            Change::All => {
+                assert_eq!((stats.hits, stats.recorded), (0, 0), "{name}: {stats:?}");
+            }
+            Change::Period(_) => {}
+            Change::Ticker | Change::Pan => assert!(stats.hits > 0, "{name}: {stats:?}"),
         }
         assert_eq!(stats.revision_mismatches, 0, "{name}: {stats:?}");
     }
