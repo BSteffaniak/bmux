@@ -150,6 +150,23 @@ impl WorldBounds {
         )
     }
 
+    /// Whether these bounds and `other` touch or overlap (edges inclusive).
+    #[must_use]
+    pub fn intersects(&self, other: &Self) -> bool {
+        self.max_x >= other.min_x
+            && self.min_x <= other.max_x
+            && self.max_y >= other.min_y
+            && self.min_y <= other.max_y
+    }
+
+    /// Grow these bounds to hold the point `(x, y)`.
+    pub const fn include_point(&mut self, x: f64, y: f64) {
+        self.min_x = self.min_x.min(x);
+        self.min_y = self.min_y.min(y);
+        self.max_x = self.max_x.max(x);
+        self.max_y = self.max_y.max(y);
+    }
+
     /// Whether these bounds hold all of `other` (edges inclusive).
     #[must_use]
     pub fn contains(&self, other: &Self) -> bool {

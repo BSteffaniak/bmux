@@ -80,13 +80,16 @@ pub mod zones;
 mod zoom_control;
 
 #[cfg(feature = "plane-arrange")]
-pub use arrange::{ArrangedConnector, ArrangedItem, ArrangedPlane, ArrangedZone};
+pub use arrange::{
+    ArrangedConnector, ArrangedConnectors, ArrangedItem, ArrangedPlane, ArrangedZone,
+};
 pub use camera::{
     ContentThresholds, DetailLevel, DetailThresholds, FitMargin, NavigationScoring, PlaneCamera,
     PlaneConfig, PlaneMotion, PlaneState, ScreenSize, ZoomLimits, visual_distance_squared,
 };
 pub use connectors::{
-    Connector, ConnectorFlow, ConnectorInk, ConnectorLayer, ItemBounds, WorldToScreen,
+    Connector, ConnectorFlow, ConnectorInk, ConnectorLayer, ConnectorRoute, ConnectorSelection,
+    ConnectorSource, ItemBounds, WorldToScreen,
 };
 pub use geometry::{Heading, ItemId, WorldBounds, WorldRect};
 pub use index::{PlaneIndex, PlaneQueryStats};

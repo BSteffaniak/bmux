@@ -54,6 +54,17 @@
 //! skipped; the raster clips the rest, so a connector mostly off screen costs only its visible
 //! part.
 //!
+//! # Sources
+//!
+//! Connectors can be described on demand through a [`ConnectorSource`] (a slice of
+//! [`Connector`]s is one): its count, each connector's world bounds, route and ink. A
+//! [`ConnectorSelection`] asks for the routes and inks only of connectors whose bounds touch a
+//! world region (the viewport, grown enough to hold every mark a connector outside it could
+//! leave on the layer), so a frame of a large plane evaluates the inks of what is near the
+//! viewport rather than of every connector, and reuses its buffers frame after frame. The
+//! layer draws a selection exactly as it draws the whole set: the order, culling, ports and
+//! arrowheads are unchanged.
+//!
 //! # Parity
 //!
 //! On [`ConnectorLayer::raster`]'s raster (Braille, sampling clipped strokes with
@@ -74,9 +85,10 @@ use bmux_tui::geometry::Rect;
 use bmux_tui::paint::PaintCx;
 use bmux_tui::style::{Color, Style};
 use bmux_tui::subcell::{
-    SubcellDirection, SubcellInk, SubcellLineClip, SubcellMode, SubcellRaster,
+    BlockSubstitution, SubcellDirection, SubcellInk, SubcellLineClip, SubcellMode, SubcellRaster,
 };
 
+use super::geometry::{WorldBounds, WorldRect};
 use super::styles::mix;
 
 /// Maps world coordinates to screen cells (fractional), in the frame the layer's area is in.
@@ -188,6 +200,137 @@ impl<'a> Connector<'a> {
     }
 }
 
+/// A connector's route and the items it joins: everything but its ink.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConnectorRoute<'a> {
+    /// The route: alternating gap (curved) and layer (straight) segments.
+    pub points: &'a [(f64, f64)],
+    /// The item the route leaves.
+    pub source: ItemBounds,
+    /// The item the route enters (and its arrowhead points at).
+    pub target: ItemBounds,
+}
+
+impl ConnectorRoute<'_> {
+    /// World bounds holding every point of the route and both items' rectangles: what
+    /// [`ConnectorSource::bounds`] must at least cover.
+    #[must_use]
+    pub fn bounds(&self) -> WorldBounds {
+        let mut bounds = WorldBounds::EMPTY;
+        for item in [self.source, self.target] {
+            bounds.include(&WorldRect::new(item.x, item.y, item.width, item.height));
+        }
+        for &(x, y) in self.points {
+            bounds.include_point(x, y);
+        }
+        bounds
+    }
+}
+
+/// Connectors described on demand, by index. See the [module docs](self#sources).
+///
+/// A plane asks for the bounds of every connector each frame, and for the route and ink only of
+/// those whose bounds touch the viewport (each at most once a frame), so a source can keep
+/// routes and bounds and compute inks from its own state as they are asked for. Indexes are
+/// the drawing order among connectors of equal priority, as positions in a slice are.
+pub trait ConnectorSource {
+    /// How many connectors there are.
+    fn connector_count(&self) -> usize;
+
+    /// World bounds holding connector `index`'s route points and both its items' rectangles
+    /// ([`ConnectorRoute::bounds`]); larger bounds are allowed, smaller ones are not. Keep them
+    /// with the routes: they are asked for every frame.
+    fn bounds(&self, index: usize) -> WorldBounds {
+        self.route(index).bounds()
+    }
+
+    /// Connector `index`'s route and items.
+    fn route(&self, index: usize) -> ConnectorRoute<'_>;
+
+    /// Connector `index`'s ink.
+    fn ink(&self, index: usize) -> ConnectorInk;
+}
+
+impl ConnectorSource for [Connector<'_>] {
+    fn connector_count(&self) -> usize {
+        self.len()
+    }
+
+    fn route(&self, index: usize) -> ConnectorRoute<'_> {
+        let connector = &self[index];
+        ConnectorRoute {
+            points: connector.points,
+            source: connector.source,
+            target: connector.target,
+        }
+    }
+
+    fn ink(&self, index: usize) -> ConnectorInk {
+        self[index].ink
+    }
+}
+
+/// The connectors of a frame a layer draws, with their inks, and the buffers drawing them uses;
+/// reuse one frame after frame so drawing allocates nothing once its buffers have grown.
+#[derive(Debug, Clone, Default)]
+pub struct ConnectorSelection {
+    /// Selected connectors in index order, with their inks.
+    selected: Vec<(usize, ConnectorInk)>,
+    /// `(priority, position in selected)`, sorted: the stroke order.
+    order: Vec<(u8, u32)>,
+    /// One route's points in raster dots.
+    points: Vec<(f64, f64)>,
+}
+
+impl ConnectorSelection {
+    /// An empty selection.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            selected: Vec::new(),
+            order: Vec::new(),
+            points: Vec::new(),
+        }
+    }
+
+    /// Select the connectors of `source` whose bounds touch `near` (every connector when it is
+    /// `None`), asking for the ink of each selected one.
+    ///
+    /// To draw exactly what the whole set draws, `near` must hold every world point that
+    /// projects onto the layer's area or within two cells of it (ports snap route ends by less
+    /// than a cell, and arrowheads sit within two cells of their targets).
+    pub fn select<S: ConnectorSource + ?Sized>(&mut self, source: &S, near: Option<WorldBounds>) {
+        self.selected.clear();
+        let count = source.connector_count();
+        match near {
+            None => {
+                self.selected.reserve(count);
+                self.selected
+                    .extend((0..count).map(|index| (index, source.ink(index))));
+            }
+            Some(near) => {
+                for index in 0..count {
+                    if source.bounds(index).intersects(&near) {
+                        self.selected.push((index, source.ink(index)));
+                    }
+                }
+            }
+        }
+    }
+
+    /// How many connectors are selected.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.selected.len()
+    }
+
+    /// Whether no connector is selected.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.selected.is_empty()
+    }
+}
+
 /// Draws connectors through a projection onto a sub-cell raster covering `area`.
 ///
 /// `area` is in the projection's screen frame, and is where [`Self::paint`] puts the raster in
@@ -250,6 +393,16 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
             .line_clip(SubcellLineClip::Parametric)
     }
 
+    /// [`Self::raster`] reusing `raster`'s storage: blank, covering the layer's area, Braille,
+    /// with parametric line clipping.
+    #[must_use]
+    pub fn reuse_raster(&self, mut raster: SubcellRaster) -> SubcellRaster {
+        raster.reset(self.area.width, self.area.height, SubcellMode::Braille);
+        raster
+            .substitution(BlockSubstitution::None)
+            .line_clip(SubcellLineClip::Parametric)
+    }
+
     /// Draw `connectors` into a new raster and paint it with its top-left cell at the area's
     /// origin, in `cx`'s local frame. Paint items afterwards: connectors go under them.
     pub fn paint(&self, cx: &mut PaintCx<'_, '_>, connectors: &[Connector<'_>]) {
@@ -264,39 +417,70 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
     /// Any raster mode works (coordinates scale by its dots per cell); bdag's look and parity
     /// need a raster like [`Self::raster`]'s: Braille, with parametric line clipping.
     pub fn draw(&self, raster: &mut SubcellRaster, connectors: &[Connector<'_>]) {
-        self.draw_strokes(raster, connectors);
+        let mut selection = ConnectorSelection::new();
+        selection.select(connectors, None);
+        self.draw_selected_strokes(raster, connectors, &mut selection);
         if self.arrowheads {
-            self.draw_arrowheads(raster, connectors);
+            self.draw_selected_arrowheads(raster, connectors, &selection);
         }
     }
 
     /// Draw the strokes of `connectors`, lowest priority first; when the layer has arrowheads,
     /// route ends snap to their items' ports.
     pub fn draw_strokes(&self, raster: &mut SubcellRaster, connectors: &[Connector<'_>]) {
+        let mut selection = ConnectorSelection::new();
+        selection.select(connectors, None);
+        self.draw_selected_strokes(raster, connectors, &mut selection);
+    }
+
+    /// Draw the arrowheads of `connectors`, in input order (a later arrowhead on the same cell
+    /// wins). Each clears its cell first; see the [module docs](self#ports-and-arrowheads).
+    pub fn draw_arrowheads(&self, raster: &mut SubcellRaster, connectors: &[Connector<'_>]) {
+        let mut selection = ConnectorSelection::new();
+        selection.select(connectors, None);
+        self.draw_selected_arrowheads(raster, connectors, &selection);
+    }
+
+    /// [`Self::draw_strokes`] for the connectors of `source` that `selection` selected (with
+    /// their inks), lowest priority first, then lowest index.
+    pub fn draw_selected_strokes<S: ConnectorSource + ?Sized>(
+        &self,
+        raster: &mut SubcellRaster,
+        source: &S,
+        selection: &mut ConnectorSelection,
+    ) {
         let (across, down) = dots_per_cell(raster.mode());
         let (ox, oy) = (f64::from(self.area.x), f64::from(self.area.y));
         let (w, h) = (f64::from(self.area.width), f64::from(self.area.height));
-        let mut order: Vec<(u8, usize)> = connectors
-            .iter()
-            .enumerate()
-            .map(|(i, connector)| (connector.ink.priority, i))
-            .collect();
+        let ConnectorSelection {
+            selected,
+            order,
+            points,
+        } = selection;
+        order.clear();
+        // Selections hold far fewer than 2^32 connectors (each is a world route in memory).
+        order.extend(
+            (0_u32..)
+                .zip(selected.iter())
+                .map(|(position, (_, ink))| (ink.priority, position)),
+        );
+        // Positions follow indexes, so this is (priority, index) order.
         order.sort_unstable();
-        let mut points = Vec::new();
-        for (_, i) in order {
-            let connector = &connectors[i];
-            if connector.points.len() < 2 {
+        for &(_, position) in order.iter() {
+            let (index, ink) = selected[position as usize];
+            let route = source.route(index);
+            if route.points.len() < 2 {
                 continue;
             }
             points.clear();
-            points.extend(connector.points.iter().map(|&(x, y)| {
+            points.extend(route.points.iter().map(|&(x, y)| {
                 let (sx, sy) = self.projection.to_screen(x, y);
                 ((sx - ox) * across, (sy - oy) * down)
             }));
             if self.arrowheads {
                 let last = points.len() - 1;
-                let source = self.port_dot(connector.source, raster.mode());
-                let target = self.port_dot(connector.target, raster.mode());
+                let source = self.port_dot(route.source, raster.mode());
+                let target = self.port_dot(route.target, raster.mode());
                 match self.flow {
                     ConnectorFlow::LeftToRight => {
                         points[0].1 = source;
@@ -310,7 +494,7 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
             }
             // Cull connectors entirely off the area.
             let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-            for &(x, y) in &points {
+            for &(x, y) in points.iter() {
                 x0 = x0.min(x);
                 y0 = y0.min(y);
                 x1 = x1.max(x);
@@ -319,7 +503,7 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
             if x1 < 0.0 || y1 < 0.0 || x0 > w * across || y0 > h * down {
                 continue;
             }
-            let ink = self.ink(connector.ink);
+            let ink = self.ink(ink);
             for (segment, pair) in points.windows(2).enumerate() {
                 let ((ax, ay), (bx, by)) = (pair[0], pair[1]);
                 if segment % 2 == 0 {
@@ -343,14 +527,19 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
         }
     }
 
-    /// Draw the arrowheads of `connectors`, in input order (a later arrowhead on the same cell
-    /// wins). Each clears its cell first; see the [module docs](self#ports-and-arrowheads).
-    pub fn draw_arrowheads(&self, raster: &mut SubcellRaster, connectors: &[Connector<'_>]) {
+    /// [`Self::draw_arrowheads`] for the connectors of `source` that `selection` selected (with
+    /// their inks), in index order.
+    pub fn draw_selected_arrowheads<S: ConnectorSource + ?Sized>(
+        &self,
+        raster: &mut SubcellRaster,
+        source: &S,
+        selection: &ConnectorSelection,
+    ) {
         let mode = raster.mode();
         let (across, down) = mode.dots_per_cell();
         let (across, down) = (i64::from(across), i64::from(down));
-        for connector in connectors {
-            let target = connector.target;
+        for &(index, ink) in &selection.selected {
+            let target = source.route(index).target;
             let (column, row, direction) = match self.flow {
                 ConnectorFlow::LeftToRight => {
                     let (sx, _) = self
@@ -398,7 +587,7 @@ impl<'a, P: WorldToScreen + ?Sized> ConnectorLayer<'a, P> {
             // inside the cleared cell: a downward tip sits on dot column 0, so the left dot of
             // its base would otherwise land in the neighbouring cell at the highest priority,
             // adding a dot to whatever is drawn there and taking over its colour.
-            let ink = self.ink(connector.ink).priority(u8::MAX);
+            let ink = self.ink(ink).priority(u8::MAX);
             let cell_x = column * across..(column + 1) * across;
             let cell_y = row * down..(row + 1) * down;
             for k in 0..2_i64 {

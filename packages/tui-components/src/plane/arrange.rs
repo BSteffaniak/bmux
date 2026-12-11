@@ -37,7 +37,9 @@ use std::collections::BTreeMap;
 
 use bmux_arrange::{Arrangement, Direction, Input};
 
-use super::connectors::{Connector, ConnectorFlow, ConnectorInk, ItemBounds};
+use super::connectors::{
+    Connector, ConnectorFlow, ConnectorInk, ConnectorRoute, ConnectorSource, ItemBounds,
+};
 use super::geometry::{ItemId, WorldBounds, WorldRect};
 use super::index::PlaneIndex;
 use super::items::PlaneItem;
@@ -74,6 +76,39 @@ pub struct ArrangedConnector {
     pub source: ItemBounds,
     /// The downstream item's rectangle.
     pub target: ItemBounds,
+    /// World bounds of the route and both items ([`ConnectorRoute::bounds`]), kept for
+    /// [`ConnectorSource::bounds`].
+    pub bounds: WorldBounds,
+}
+
+/// An arrangement's routes as a [`ConnectorSource`], inked on demand by a closure (see
+/// [`ArrangedPlane::connector_source`]).
+pub struct ArrangedConnectors<'a, F> {
+    routes: &'a [ArrangedConnector],
+    ink: F,
+}
+
+impl<F: Fn(&ArrangedConnector) -> ConnectorInk> ConnectorSource for ArrangedConnectors<'_, F> {
+    fn connector_count(&self) -> usize {
+        self.routes.len()
+    }
+
+    fn bounds(&self, index: usize) -> WorldBounds {
+        self.routes[index].bounds
+    }
+
+    fn route(&self, index: usize) -> ConnectorRoute<'_> {
+        let route = &self.routes[index];
+        ConnectorRoute {
+            points: &route.points,
+            source: route.source,
+            target: route.target,
+        }
+    }
+
+    fn ink(&self, index: usize) -> ConnectorInk {
+        (self.ink)(&self.routes[index])
+    }
 }
 
 /// A region of an arrangement, as a plane zone's spans.
@@ -161,12 +196,19 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
             .connectors
             .iter()
             .filter_map(|c| {
+                let (source, target) = (bounds_of(c.from), bounds_of(c.to));
                 Some(ArrangedConnector {
                     from: placed.get(c.from)?.item,
                     to: placed.get(c.to)?.item,
+                    bounds: ConnectorRoute {
+                        points: &c.points,
+                        source,
+                        target,
+                    }
+                    .bounds(),
                     points: c.points.clone(),
-                    source: bounds_of(c.from),
-                    target: bounds_of(c.to),
+                    source,
+                    target,
                 })
             })
             .collect();
@@ -240,6 +282,19 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
             .iter()
             .map(|r| Connector::new(&r.points, r.source, r.target, ink(r)))
             .collect()
+    }
+
+    /// Every route as a [`ConnectorSource`] inked by `ink`, which a plane calls only for the
+    /// connectors near its viewport ([`Plane::connector_source`](super::Plane::connector_source)).
+    #[must_use]
+    pub fn connector_source<F: Fn(&ArrangedConnector) -> ConnectorInk>(
+        &self,
+        ink: F,
+    ) -> ArrangedConnectors<'_, F> {
+        ArrangedConnectors {
+            routes: &self.routes,
+            ink,
+        }
     }
 
     /// Zones for every region, labelled by `label`.
