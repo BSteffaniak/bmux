@@ -1,6 +1,7 @@
 // Public, typed contract of the permissions plugin.
 
 plugin bmux.permissions version 1;
+import host = bmux.host;
 
 capability PERMISSIONS_READ = bmux.permissions.read;
 capability PERMISSIONS_WRITE = bmux.permissions.write;
@@ -262,3 +263,7 @@ cli-help "session revoke" { order 13; }
 cli-help "session revoke-hot-path-override" { order 15; }
 
 keybinding runtime "shift+p" = permissions-current;
+
+// The host asks remote roles about every request on an admitted stream,
+// in either packaging mode.
+contribute host.remote-access@1 { id: "remote-roles" }

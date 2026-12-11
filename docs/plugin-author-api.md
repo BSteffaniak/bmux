@@ -139,7 +139,7 @@ markers; nothing in it is product specific:
 | `command(decl, handler)`                  | A BPDL command with typed arguments; `handler` is a free `async fn(&Call, Args) -> Result<()>`, with no provider receiver.                                     |
 | `commands::<dyn declaration::Commands>()` | Every manifest command through the generated handler trait (see below): one `async fn(&self, ..)` per command, on this instance.                               |
 | `native_command(name, handler)`           | A BPDL `cli-command` (raw argv), handled with the raw `NativeCommandContext` (`native-plugin` uses it).                                                        |
-| `extend::<E>(data)`                       | A contribution to extension point `E` with `P` implementing its `Behavior`.                                                                                    |
+| `extend::<E>()`                           | A contribution to extension point `E` with `P` implementing its `Behavior`; its data is the package's BPDL `contribute` for `E`.                               |
 | `emits::<E>()`                            | A contract event `P` publishes: its channel is registered for the activation before `activate` runs.                                                           |
 | `subscribe::<C>()`                        | An events interface `P` follows; `Activation::events::<C>()` refuses undeclared subscriptions.                                                                 |
 | `on_event(handler)`                       | Host events delivered to the plugin.                                                                                                                           |
@@ -149,8 +149,12 @@ markers; nothing in it is product specific:
 `DeclaredInstance::new` validates the declarations against the generated
 manifest before any instance runs: every interface the world provides with
 generated bindings (`SERVICE_CONTRACTS`) is provided exactly once and nothing
-else, every `require` names a capability the world requires, and the handled
-commands are exactly the manifest's. Paths make most mistakes compile errors
+else, every `require` names a capability the world requires, the handled
+commands are exactly the manifest's, and the `extend` contributions are
+exactly the manifest's `[[extensions]]` (BPDL `contribute`): the same
+extension point ids (name and version), each taking its entry's data, which
+must decode as the point's `Data`.
+Paths make most mistakes compile errors
 already: an author can only spell
 `declaration::provides::counter_commands::v1::CounterCommands`, and
 `provide::<dyn I>()` for a type that does not implement `I` does not compile
@@ -417,9 +421,16 @@ async fn watcher_contract() {
 
 The framework lets a host program declare extension points and plugins
 contribute to them in
-`declare()` (`Declarations::extend::<Point>(data)`, implementing the point's
+`declare()` (`Declarations::extend::<Point>()`, implementing the point's
 generated
-`Behavior`). BMUX itself declares none: status-line segments are contributed
+`Behavior`, with the data of the package's BPDL `contribute`). Contribution data
+lives only in BPDL: the generated manifest's `[[extensions]]` carries it
+(encoded as the runtime encodes the generated `Data`), so a host can read
+contributions without creating an instance, and an instance registers that
+same data for each `extend`;
+`author::manifest_contribution::<Point>(PLUGIN_MANIFEST)` decodes it for a
+plugin's own checks. BMUX itself declares none: status-line segments are
+contributed
 through the tab
 bar's `status-items` service (`set-status-item`, see `examples/native-plugin`),
 its one status
@@ -750,13 +761,6 @@ component roles from the same package.
 
 ## Known gaps
 
-- Contribution data lives in `declare()`, and hosts read it from an
-  instance's registrations once the instance is activated. BPDL
-  `contribute alias.point@N { .. }` is also written into the generated
-  manifest's `[[extensions]]` (encoded as the runtime encodes the generated
-  `Data`), so a host can read contributions without creating an instance.
-  Deferred: `Declarations::validate` does not yet match `extend` against
-  the manifest's contributions, as it does for commands.
 - The BMUX server declares no extension points and consumes no
   `ExtensionSet`; only `TestHost` hosts them. The surface, layout, attach and
   prompt contracts live in `packages/plugin`.

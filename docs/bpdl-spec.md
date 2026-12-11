@@ -682,10 +682,15 @@ record every contribution supplies (readable before activation) and an
 optional `interface` of operations contributing plugins implement. Its id
 is `<package>.<name>/v<version>` and it has its own contract identity.
 `contribute name@N { field: literal, ... }` supplies data; validation
-checks field names, literal types and required (non-optional) fields. The
+checks field names, literal types and required (non-optional) fields. A
+literal is a string, integer, `true`/`false`, a `[..]` list, or a bare
+name: a case of the field's `enum` (declared in an interface of the
+extension point's package, `shutdown: release`). The
 generated manifest lists each contribution under `[[extensions]]`: the
 extension point id and the data encoded exactly as the runtime encodes the
-generated `Data` value (typed-stable `bmux_codec`).
+generated `Data` value (typed-stable `bmux_codec`). `Declarations::validate`
+requires a plugin's `extend` calls to match these entries exactly, and each
+contribution takes its entry's data.
 
 ## Canonical IR and contract identity
 

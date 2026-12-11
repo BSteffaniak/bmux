@@ -1,6 +1,7 @@
 // Public, typed contract of the snapshot plugin.
 
 plugin bmux.snapshot version 1;
+import host = bmux.host;
 
 capability SNAPSHOT_READ = bmux.snapshot.read;
 capability SNAPSHOT_WRITE = bmux.snapshot.write;
@@ -163,3 +164,7 @@ cli-command restore "Validate persisted snapshot without applying restore" {
 
 cli-help "server restore" { order 4; }
 cli-help "server save" { order 3; }
+
+// The host restores before it reports ready and saves the final snapshot
+// before releasing resources, in either packaging mode.
+contribute host.lifecycle@1 { startup: true, shutdown: persist }

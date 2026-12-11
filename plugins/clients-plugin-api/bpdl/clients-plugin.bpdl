@@ -11,6 +11,8 @@
 // - `clients-events` — lifecycle event stream.
 
 plugin bmux.clients version 1;
+import snapshot = bmux.snapshot;
+import host = bmux.host;
 
 capability CLIENTS_READ = bmux.clients.read;
 capability CLIENTS_WRITE = bmux.clients.write;
@@ -348,3 +350,10 @@ cli-help "session clients" { order 2; }
 cli-help "session follow" { order 7; }
 cli-help "session unfollow" { order 8; }
 cli-help "unfollow" { order 17; }
+
+// The snapshot plugin saves and restores this state through its
+// participant point, in either packaging mode.
+contribute snapshot.participant@1 { participants: ["bmux.clients/follow-state"] }
+
+// The host's connection events this plugin answers, in either packaging mode.
+contribute host.connections@1 { connected: true, disconnected: true, attachments: true }

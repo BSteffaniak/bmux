@@ -1,5 +1,6 @@
 // Public typed contract for named workspace metadata above tabs.
 plugin bmux.workspaces version 1;
+import snapshot = bmux.snapshot;
 
 capability WORKSPACES_READ = bmux.workspaces.read;
 capability WORKSPACES_WRITE = bmux.workspaces.write;
@@ -184,3 +185,7 @@ cli-command prev-workspace "Select the previous workspace" {
 cli-command last-workspace "Return to the previous workspace" {
     path workspace last;
 }
+
+// The snapshot plugin saves and restores this state through its
+// participant point, in either packaging mode.
+contribute snapshot.participant@1 { participants: ["bmux.workspaces/catalog"] }

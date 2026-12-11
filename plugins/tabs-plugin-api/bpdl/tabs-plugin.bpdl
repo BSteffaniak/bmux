@@ -10,6 +10,7 @@
 //   tab list for tab-bar rendering + positional navigation.
 
 plugin bmux.tabs version 1;
+import snapshot = bmux.snapshot;
 
 capability TABS_READ = bmux.tabs.read;
 capability TABS_WRITE = bmux.tabs.write;
@@ -1288,3 +1289,7 @@ keybinding runtime "alt+shift+h" = resize-active-floating-pane "--direction left
 keybinding runtime "alt+shift+j" = resize-active-floating-pane "--direction down";
 keybinding runtime "alt+shift+k" = resize-active-floating-pane "--direction up";
 keybinding runtime "alt+shift+l" = resize-active-floating-pane "--direction right";
+
+// The snapshot plugin saves and restores this state through its
+// participant point, in either packaging mode.
+contribute snapshot.participant@1 { participants: ["bmux.tabs/arrangements", "bmux.tabs/personal-views"] }

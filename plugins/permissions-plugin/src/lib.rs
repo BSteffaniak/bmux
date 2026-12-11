@@ -9,6 +9,12 @@ pub mod declaration {
             schema: ::bmux_permissions_plugin_api::export_schema,
             crate_path: ::bmux_permissions_plugin_api,
         },
+        imports: {
+            host: {
+                schema: ::bmux_plugin_sdk::export_host_schema,
+                crate_path: ::bmux_plugin_sdk::host_points,
+            },
+        },
     }
 }
 
@@ -178,9 +184,7 @@ impl Plugin for PermissionsPlugin {
             .commands::<dyn declaration::Commands>()
             // The host asks remote roles about every request on an admitted
             // stream, in either packaging mode.
-            .extend::<remote_access::Point>(remote_access::Data {
-                id: "remote-roles".into(),
-            });
+            .extend::<remote_access::Point>();
     }
 
     /// Load persisted remote roles and session permissions (synchronous

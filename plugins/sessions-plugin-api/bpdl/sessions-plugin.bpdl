@@ -8,6 +8,8 @@
 // - `sessions-events` — lifecycle event stream.
 
 plugin bmux.sessions version 1;
+import snapshot = bmux.snapshot;
+import host = bmux.host;
 
 capability SESSIONS_PROGRAM_V1 = bmux.sessions.program.v1;
 capability SESSIONS_READ = bmux.sessions.read;
@@ -277,3 +279,13 @@ cli-help "session kill" { order 3; }
 cli-help "session kill-all" { order 4; }
 cli-help "session list" { order 1; }
 cli-help "session new" { order 0; }
+
+// The snapshot plugin saves and restores this state through its
+// participant point, in either packaging mode.
+contribute snapshot.participant@1 { participants: ["bmux.sessions/session-manager"] }
+
+// The host's connection events this plugin answers, in either packaging mode.
+contribute host.connections@1 { connected: false, disconnected: true, attachments: false }
+
+// The host lifecycle steps this plugin runs, in either packaging mode.
+contribute host.lifecycle@1 { startup: false, shutdown: clear }

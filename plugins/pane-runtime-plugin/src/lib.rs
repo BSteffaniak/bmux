@@ -13,6 +13,16 @@ pub mod declaration {
             schema: ::bmux_pane_runtime_plugin_api::export_schema,
             crate_path: ::bmux_pane_runtime_plugin_api,
         },
+        imports: {
+            snapshot: {
+                schema: ::bmux_snapshot_plugin_api::export_schema,
+                crate_path: ::bmux_snapshot_plugin_api,
+            },
+            host: {
+                schema: ::bmux_plugin_sdk::export_host_schema,
+                crate_path: ::bmux_plugin_sdk::host_points,
+            },
+        },
     }
 }
 
@@ -290,25 +300,12 @@ impl Plugin for PaneRuntimePlugin {
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_paced_frames_v1::v1::AttachPacedFramesV1>()
             // The snapshot plugin saves and restores the pane runtime through
             // its participant point.
-            .extend::<participant::Point>(participant::Data {
-                participants: vec![
-                    snapshot::PANE_RUNTIME_PLUGIN_SNAPSHOT_ID
-                        .as_str()
-                        .to_owned(),
-                ],
-            })
+            .extend::<participant::Point>()
             // The host tells it of every connection and its end: a connection
             // that ends ends its attach stream.
-            .extend::<connections::Point>(connections::Data {
-                connected: true,
-                disconnected: true,
-                attachments: false,
-            })
+            .extend::<connections::Point>()
             // The host releases every pane in its release shutdown phase.
-            .extend::<lifecycle::Point>(lifecycle::Data {
-                startup: false,
-                shutdown: Some(ShutdownPhase::Release),
-            });
+            .extend::<lifecycle::Point>();
     }
 }
 
@@ -577,5 +574,25 @@ mod definition_contract_tests {
                 service.interface_id
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod participant_contribution_tests {
+    use super::participant;
+
+    /// The package's BPDL `contribute snapshot.participant@1` names the
+    /// participants this plugin serves, so the snapshot plugin routes their
+    /// payloads back to it.
+    #[test]
+    fn the_bpdl_contribution_names_the_served_participants() {
+        let data = bmux_plugin_sdk::author::manifest_contribution::<participant::Point>(
+            crate::declaration::PLUGIN_MANIFEST,
+        )
+        .expect("participant contribution");
+        assert_eq!(
+            data.participants,
+            [crate::snapshot::PANE_RUNTIME_PLUGIN_SNAPSHOT_ID.as_str()]
+        );
     }
 }

@@ -10,6 +10,8 @@
 // - `contexts-events` — lifecycle event stream.
 
 plugin bmux.contexts version 1;
+import snapshot = bmux.snapshot;
+import host = bmux.host;
 
 capability CONTEXTS_READ = bmux.contexts.read;
 capability CONTEXTS_WRITE = bmux.contexts.write;
@@ -340,3 +342,10 @@ component {
     roles backend;
     execution native-fast;
 }
+
+// The snapshot plugin saves and restores this state through its
+// participant point, in either packaging mode.
+contribute snapshot.participant@1 { participants: ["bmux.contexts/context-state"] }
+
+// The host's connection events this plugin answers, in either packaging mode.
+contribute host.connections@1 { connected: false, disconnected: true, attachments: false }

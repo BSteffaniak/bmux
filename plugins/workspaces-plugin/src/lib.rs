@@ -11,6 +11,12 @@ pub mod declaration {
             schema: ::bmux_workspaces_plugin_api::export_schema,
             crate_path: ::bmux_workspaces_plugin_api,
         },
+        imports: {
+            snapshot: {
+                schema: ::bmux_snapshot_plugin_api::export_schema,
+                crate_path: ::bmux_snapshot_plugin_api,
+            },
+        },
     }
 }
 
@@ -328,9 +334,7 @@ impl Plugin for WorkspacesPlugin {
             .commands::<dyn declaration::Commands>()
             // The snapshot plugin saves and restores the workspace catalog
             // through its participant point, in either packaging mode.
-            .extend::<participant::Point>(participant::Data {
-                participants: vec![snapshot::ID.as_str().to_owned()],
-            });
+            .extend::<participant::Point>();
     }
 
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
@@ -2458,5 +2462,22 @@ mod definition_contract_tests {
                 .expect("every retained route requires explicit compatibility metadata");
             assert_eq!((contract.major, contract.minor), (1, 0));
         }
+    }
+}
+
+#[cfg(test)]
+mod participant_contribution_tests {
+    use super::participant;
+
+    /// The package's BPDL `contribute snapshot.participant@1` names the
+    /// participants this plugin serves, so the snapshot plugin routes their
+    /// payloads back to it.
+    #[test]
+    fn the_bpdl_contribution_names_the_served_participants() {
+        let data = bmux_plugin_sdk::author::manifest_contribution::<participant::Point>(
+            crate::declaration::PLUGIN_MANIFEST,
+        )
+        .expect("participant contribution");
+        assert_eq!(data.participants, [crate::snapshot::ID.as_str()]);
     }
 }

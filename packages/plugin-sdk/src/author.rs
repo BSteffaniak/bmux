@@ -27,11 +27,13 @@ use std::sync::Arc;
 
 #[cfg(test)]
 mod commands_tests;
+#[cfg(test)]
+mod contributions_tests;
 mod plugin;
 pub use plugin::{
     Activation, CommandHandler, Deactivation, Declarations, DeclaredInstance, EventHandler,
     NativeCommandHandler, Plugin, PluginCrate, RegistrationsFn, ServiceClient, TypedServicesFn,
-    definition, packaged,
+    definition, manifest_contribution, packaged,
 };
 
 use crate::definition::{PluginCallContext, PluginHostServices};

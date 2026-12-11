@@ -20,6 +20,16 @@ pub mod declaration {
             schema: ::bmux_sessions_plugin_api::export_schema,
             crate_path: ::bmux_sessions_plugin_api,
         },
+        imports: {
+            snapshot: {
+                schema: ::bmux_snapshot_plugin_api::export_schema,
+                crate_path: ::bmux_snapshot_plugin_api,
+            },
+            host: {
+                schema: ::bmux_plugin_sdk::export_host_schema,
+                crate_path: ::bmux_plugin_sdk::host_points,
+            },
+        },
     }
 }
 
@@ -279,22 +289,13 @@ impl Plugin for SessionsPlugin {
             .commands::<dyn declaration::Commands>()
             // The snapshot plugin saves and restores this state through its
             // participant point, in either packaging mode.
-            .extend::<participant::Point>(participant::Data {
-                participants: vec![SESSIONS_STATEFUL_ID.as_str().to_owned()],
-            })
+            .extend::<participant::Point>()
             // A client whose connection ended leaves every session, in
             // either packaging mode.
-            .extend::<connections::Point>(connections::Data {
-                connected: false,
-                disconnected: true,
-                attachments: false,
-            })
+            .extend::<connections::Point>()
             // The host clears the session records once resources are
             // released, in either packaging mode.
-            .extend::<lifecycle::Point>(lifecycle::Data {
-                startup: false,
-                shutdown: Some(ShutdownPhase::Clear),
-            });
+            .extend::<lifecycle::Point>();
     }
 
     // Activation only creates state and channels; nothing to await.
@@ -1595,5 +1596,22 @@ mod definition_contract_tests {
                 .expect("every retained route requires explicit compatibility metadata");
             assert_eq!((contract.major, contract.minor), (1, 0));
         }
+    }
+}
+
+#[cfg(test)]
+mod participant_contribution_tests {
+    use super::participant;
+
+    /// The package's BPDL `contribute snapshot.participant@1` names the
+    /// participants this plugin serves, so the snapshot plugin routes their
+    /// payloads back to it.
+    #[test]
+    fn the_bpdl_contribution_names_the_served_participants() {
+        let data = bmux_plugin_sdk::author::manifest_contribution::<participant::Point>(
+            crate::declaration::PLUGIN_MANIFEST,
+        )
+        .expect("participant contribution");
+        assert_eq!(data.participants, [super::SESSIONS_STATEFUL_ID.as_str()]);
     }
 }

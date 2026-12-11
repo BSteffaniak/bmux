@@ -24,6 +24,12 @@ pub mod declaration {
             schema: ::bmux_snapshot_plugin_api::export_schema,
             crate_path: ::bmux_snapshot_plugin_api,
         },
+        imports: {
+            host: {
+                schema: ::bmux_plugin_sdk::export_host_schema,
+                crate_path: ::bmux_plugin_sdk::host_points,
+            },
+        },
     }
 }
 
@@ -218,10 +224,7 @@ impl Plugin for SnapshotPlugin {
             .commands::<dyn declaration::Commands>()
             // The host restores before it reports ready and saves the final
             // snapshot before releasing resources, in either packaging mode.
-            .extend::<lifecycle::Point>(lifecycle::Data {
-                startup: true,
-                shutdown: Some(ShutdownPhase::Persist),
-            });
+            .extend::<lifecycle::Point>();
     }
 
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {

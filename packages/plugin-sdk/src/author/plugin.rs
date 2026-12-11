@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use super::{
     BoxFuture, Call, CommandArgs, CommandDecl, ContractEvent, Error, EventClient, EventDelivery,
-    EventEmitter, Extends, HandlesCommands, Provides, ProvidesScoped, RequiredInterface, Result,
+    EventEmitter, Extends, ExtensionPoint, HandlesCommands, Provides, ProvidesScoped,
+    RequiredInterface, Result,
 };
 use crate::definition::{
     CommandOutcome, LoadedInstanceId, PluginCallContext, PluginCreateContext, PluginFuture,
@@ -206,8 +207,52 @@ struct Command<P> {
 
 struct Contribution<P> {
     id: &'static str,
-    data: std::result::Result<Vec<u8>, String>,
+    /// Whether a payload decodes as the point's `Data`.
+    decodes: fn(&[u8]) -> std::result::Result<(), String>,
+    /// The manifest's encoded data (BPDL `contribute`), bound by
+    /// [`Declarations::validate`].
+    data: Vec<u8>,
     dispatch: ExtensionDispatch<P>,
+}
+
+/// One `[[extensions]]` entry of a generated manifest (BPDL `contribute`).
+#[derive(serde::Deserialize)]
+struct ManifestExtension {
+    extension_point: String,
+    payload: Vec<u8>,
+}
+
+#[derive(serde::Deserialize)]
+struct ManifestExtensions {
+    #[serde(default)]
+    extensions: Vec<ManifestExtension>,
+}
+
+/// The data `manifest` (a generated plugin manifest) contributes to
+/// extension point `E`: its BPDL `contribute` statement, decoded.
+///
+/// # Errors
+/// Fails when the manifest does not parse, does not contribute to `E`, or
+/// its data does not decode as `E::Data`.
+pub fn manifest_contribution<E: ExtensionPoint>(manifest: &str) -> Result<E::Data> {
+    let manifest: ManifestExtensions =
+        bmux_toml::from_str(manifest).map_err(|error| Error::failed(error.to_string()))?;
+    let entry = manifest
+        .extensions
+        .into_iter()
+        .find(|entry| entry.extension_point == E::ID)
+        .ok_or_else(|| {
+            Error::failed(format!(
+                "extension point '{}' is not contributed to by the manifest",
+                E::ID
+            ))
+        })?;
+    crate::decode_service_message(&entry.payload).map_err(|error| {
+        Error::failed(format!(
+            "contribution data for '{}' does not decode: {error}",
+            E::ID
+        ))
+    })
 }
 
 /// What a plugin declares in [`Plugin::declare`].
@@ -387,14 +432,19 @@ impl<P: Send + Sync + 'static> Declarations<P> {
         self
     }
 
-    /// Contribute to an extension point: its declarative data, with `P`
-    /// implementing the point's `Behavior`.
-    // The data is handed off to the declaration, mirroring `d.extend(data)`.
-    #[allow(clippy::needless_pass_by_value)]
-    pub fn extend<E: Extends<P>>(&mut self, data: E::Data) -> &mut Self {
+    /// Contribute to an extension point, with `P` implementing the point's
+    /// `Behavior`. The contribution's data is the package's BPDL
+    /// `contribute` statement for `E` (the manifest's `[[extensions]]`
+    /// entry), bound by [`Declarations::validate`].
+    pub fn extend<E: Extends<P>>(&mut self) -> &mut Self {
         self.contributions.push(Contribution {
             id: E::ID,
-            data: crate::encode_service_message(&data).map_err(|error| error.to_string()),
+            decodes: |payload| {
+                crate::decode_service_message::<E::Data>(payload)
+                    .map(drop)
+                    .map_err(|error| error.to_string())
+            },
+            data: Vec::new(),
             dispatch: <E as Extends<P>>::dispatch,
         });
         self
@@ -465,11 +515,16 @@ impl<P: Send + Sync + 'static> Declarations<P> {
     /// Check the declarations against the generated manifest: every provided
     /// interface with generated bindings is served exactly once, required
     /// interfaces are required by the world, commands are the manifest's,
-    /// and contribution data encodes.
+    /// and contributions are the manifest's `[[extensions]]` (BPDL
+    /// `contribute`), whose data each contribution takes.
     ///
     /// # Errors
     /// Names the first mismatch.
-    pub fn validate(&self, manifest: &str, services: &[ServiceInterfaceDescriptor]) -> Result<()> {
+    pub fn validate(
+        &mut self,
+        manifest: &str,
+        services: &[ServiceInterfaceDescriptor],
+    ) -> Result<()> {
         #[derive(serde::Deserialize)]
         struct Commands {
             name: String,
@@ -482,6 +537,8 @@ impl<P: Send + Sync + 'static> Declarations<P> {
             optional_capabilities: Vec<String>,
             #[serde(default)]
             commands: Vec<Commands>,
+            #[serde(default)]
+            extensions: Vec<ManifestExtension>,
         }
         let manifest: Manifest =
             bmux_toml::from_str(manifest).map_err(|error| Error::failed(error.to_string()))?;
@@ -552,33 +609,55 @@ impl<P: Send + Sync + 'static> Declarations<P> {
                 missing.name
             )));
         }
+        self.bind_contributions(&manifest.extensions)
+    }
+
+    /// Contributions are exactly the manifest's `extensions`; each takes its
+    /// entry's data, which must decode as the point's `Data`.
+    fn bind_contributions(&mut self, extensions: &[ManifestExtension]) -> Result<()> {
         let mut points = BTreeSet::new();
-        for contribution in &self.contributions {
+        for contribution in &mut self.contributions {
             if !points.insert(contribution.id) {
                 return Err(Error::failed(format!(
                     "extension point '{}' is extended twice",
                     contribution.id
                 )));
             }
-            if let Err(error) = &contribution.data {
-                return Err(Error::failed(format!(
-                    "contribution data for '{}' does not encode: {error}",
+            let declared = extensions
+                .iter()
+                .find(|declared| declared.extension_point == contribution.id)
+                .ok_or_else(|| {
+                    Error::failed(format!(
+                        "extension point '{}' is not contributed to by the manifest",
+                        contribution.id
+                    ))
+                })?;
+            (contribution.decodes)(&declared.payload).map_err(|error| {
+                Error::failed(format!(
+                    "contribution data for '{}' does not decode: {error}",
                     contribution.id
-                )));
-            }
+                ))
+            })?;
+            contribution.data.clone_from(&declared.payload);
+        }
+        if let Some(missing) = extensions
+            .iter()
+            .find(|declared| !points.contains(declared.extension_point.as_str()))
+        {
+            return Err(Error::failed(format!(
+                "the manifest contributes to '{}' but declare() does not extend it",
+                missing.extension_point
+            )));
         }
         Ok(())
     }
 
-    /// Extension points this plugin contributes to, with encoded data.
+    /// Extension points this plugin contributes to, with the encoded data
+    /// [`Declarations::validate`] bound from the manifest.
     pub fn contributions(&self) -> impl Iterator<Item = (&'static str, &[u8])> {
-        self.contributions.iter().filter_map(|contribution| {
-            contribution
-                .data
-                .as_ref()
-                .ok()
-                .map(|data| (contribution.id, data.as_slice()))
-        })
+        self.contributions
+            .iter()
+            .map(|contribution| (contribution.id, contribution.data.as_slice()))
     }
 
     /// Descriptors of the declared required interfaces.
@@ -1224,7 +1303,7 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
         })
     }
 
-    /// Each `extend::<E>(data)` as an extension contribution: the host reads
+    /// Each `extend::<E>()` as an extension contribution: the host reads
     /// the encoded data and routes behavior calls back through `extension`.
     fn register_contributions(
         &self,
