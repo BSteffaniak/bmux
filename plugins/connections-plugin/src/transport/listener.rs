@@ -36,7 +36,7 @@ use bmux_plugin::stream_admission::{
 use bmux_plugin_sdk::rt::{self, quic};
 use bmux_remote_transport::transport::forward;
 use bmux_remote_transport::transport::links;
-use bmux_remote_transport::transport::resume::{Ledger, StreamKind};
+use bmux_remote_transport::transport::links::StreamKind;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -138,7 +138,7 @@ enum Carried {
     Connection(quic::Connection),
     /// A link, over any of the host's endpoints, with the host's links (for
     /// the connection under its current route) and the link's streams.
-    Link(links::Link, Arc<links::LinkHost>, Arc<Ledger>),
+    Link(links::Link, Arc<links::LinkHost>),
 }
 
 impl Carried {
@@ -187,7 +187,7 @@ impl Carried {
             Self::Connection(connection) => connection.observation(),
             // The connection under its current route; the link's own
             // record is its report (`link_report`).
-            Self::Link(link, link_host, _) => link_host
+            Self::Link(link, link_host) => link_host
                 .current_connection(link)
                 .map(|connection| connection.observation())
                 .unwrap_or_default(),
@@ -200,7 +200,7 @@ impl Carried {
     fn link_report(&self) -> Option<serde_json::Value> {
         match self {
             Self::Connection(_) => None,
-            Self::Link(link, _, ledger) => Some(links::report_with_streams(&link.report(), ledger)),
+            Self::Link(link, _) => Some(links::report_json(&link.report())),
         }
     }
 }
@@ -876,7 +876,7 @@ async fn serve_link_streams(
     forwards: Option<LinkForwards>,
     stopped: &mut watch::Receiver<bool>,
 ) {
-    let mut streams = accepted.streams(&links::stream_limits(forwards.is_some()));
+    let mut streams = accepted.streams(forwards.is_some());
     let mut forwarding: Vec<rt::JoinHandle<()>> = Vec::new();
     loop {
         switchy_async::select! {
@@ -991,7 +991,7 @@ async fn serve_link(accepted: links::AcceptedLink, shared: Shared) {
         LiveConnection {
             device_key: device_key.clone(),
             device_name,
-            carried: Carried::Link(link.clone(), link_host, Arc::clone(accepted.link.ledger())),
+            carried: Carried::Link(link.clone(), link_host),
             revocation: revocation.clone(),
             since,
         },

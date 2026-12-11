@@ -27,7 +27,7 @@ use bmux_connections_plugin_api::hosting_state;
 use bmux_connections_plugin_api::hosting_types::Observation;
 use bmux_error::Result;
 use bmux_plugin_sdk::NativeCommandContext;
-use bmux_remote_transport::transport::resume::StreamKind;
+use bmux_remote_transport::transport::links::StreamKind;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 

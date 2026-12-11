@@ -20,20 +20,22 @@
 //!   device (the host refuses a channel whose device differs from the one
 //!   already serving that client endpoint key).
 //! * **Streams.** Each session stream, and each forwarded stream
-//!   ([`super::forward`]), is a resumable stream ([`super::resume`]) over
+//!   ([`super::forward`]), is a `switchy_connect` resumable stream
+//!   ([`switchy_connect::resume`], configured by [`resume_config`]) over
 //!   the link, tagged with its [`StreamKind`]: it moves to the link's
 //!   current route when the link switches, and resumes on another route
 //!   when its route fails, without a byte lost or repeated. The host takes
-//!   each kind up to its own limit ([`stream_limits`]); a client asks the
-//!   host which kinds it takes ([`HostLink::accepts`]) before it opens a
-//!   forward on the link, and a host from before forwards on links (or one
-//!   that forwards nothing) is reached on `bmux/forward/1` instead.
+//!   each kind up to its own limit ([`MAX_STREAMS_PER_LINK`],
+//!   [`MAX_FORWARDS_PER_LINK`]), all within each route's stream credit; a
+//!   client asks the host which kinds it takes ([`HostLink::accepts`])
+//!   before it opens a forward on the link, and a host from before forwards
+//!   on links (or one that forwards nothing) is reached on `bmux/forward/1`
+//!   instead.
 //! * **Observing.** [`Dialer::report`] and [`LinkHost::report`] are
 //!   `switchy_connect`'s connector reports (backends, links with every route
 //!   and its score, switches and why, throttling, counters), and each link's
-//!   own [`Link::report`]; they serialize as they are.
-//!   [`HostLink::report_json`] adds each kind's streams and bytes on the
-//!   link (this side's [`Ledger`]) under [`STREAMS_FIELD`].
+//!   own [`Link::report`] (with this side's streams by kind under
+//!   `resumable`); they serialize as they are ([`HostLink::report_json`]).
 //!
 //! Links spawn and sleep through `switchy_async` directly: on the host's
 //! runtime in a host or bundled build, and on the executor plug-rt installs
@@ -41,7 +43,6 @@
 //! build, so both packagings link the same way.
 use super::delegation;
 use super::manager::HostRoute;
-use super::resume::{self, Acceptor, Accepts, Carrier, Ledger, OpenFuture, Opener, StreamKind};
 use super::{SESSION_V2_ALPN, close};
 use crate::relay::Home;
 use async_trait::async_trait;
@@ -53,12 +54,13 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use switchy_async::io::DuplexStream;
-use switchy_async::sync::{Semaphore, mpsc, watch};
+use switchy_async::sync::mpsc;
 pub use switchy_connect::Link;
 use switchy_connect::observe::{BackendReport, ConnectorEvent, DecisionOutcome, RouteDecision};
 pub use switchy_connect::observe::{ConnectorReport, LinkReport};
 use switchy_connect::p2p::P2pSession;
 use switchy_connect::policy::{Criterion, RoutePolicy};
+use switchy_connect::resume::{KindId, ResumeConfig};
 use switchy_connect::{Backend, Channel, Connector, ConnectorConfig, DialContext, LinkEvent};
 use switchy_p2p::{
     AddrHint, CloseReason, ConnectError, Detail, Endpoint as _, EndpointEvent, Observer, PeerAddr,
@@ -94,21 +96,83 @@ pub fn close_code(error: &bmux_error::Error) -> Option<u64> {
     })
 }
 
-/// How long a stream waits for its link to give it a carrier again.
-pub const STREAM_RESUME_WINDOW: Duration = resume::RESUME_WINDOW;
+/// What a link's resumable streams carry, which decides who serves them on
+/// the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StreamKind {
+    /// A bmux session stream (`bmux/session/2`): one server client. An
+    /// attach uses several. The default kind (what clients from before
+    /// kinds open).
+    Session,
+    /// A forwarded stream (`bmux/forward/1`'s request and answer, then the
+    /// target's bytes or datagrams; see [`super::forward`]).
+    Forward,
+}
+
+impl StreamKind {
+    /// Its id on the wire.
+    #[must_use]
+    pub const fn id(self) -> KindId {
+        match self {
+            Self::Session => 0,
+            Self::Forward => 1,
+        }
+    }
+
+    /// The kind of wire id `id`, when bmux knows it.
+    #[must_use]
+    pub const fn from_id(id: KindId) -> Option<Self> {
+        match id {
+            0 => Some(Self::Session),
+            1 => Some(Self::Forward),
+            _ => None,
+        }
+    }
+
+    /// Its name in reports and logs.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::Forward => "forward",
+        }
+    }
+}
+
+impl std::fmt::Display for StreamKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
+/// The tag bmux's resumable streams start every carrier with.
+pub const STREAM_TAG: [u8; 4] = *b"BRS1";
+
+/// The most of its own bytes a session stream holds unacknowledged.
+pub const SESSION_WINDOW: usize = 2 * 1024 * 1024;
+
+/// The most of its own bytes a forward stream holds unacknowledged. A link
+/// carries many more forwards than session streams (a browser opens several
+/// per page), so each holds less.
+pub const FORWARD_WINDOW: usize = 1024 * 1024;
 
 /// Bidirectional streams a host lets a peer have open on one QUIC
-/// connection: the stream credit of each route of a link (the host's
-/// per-connection limit, 32, plus one for a delegation stream).
+/// connection: the stream credit of each route of a link.
+///
+/// It is the host's per-connection limit, 32, plus one for a delegation
+/// stream. The host's routes report it
+/// (`P2pConnection::with_incoming_stream_limit`).
 pub const ROUTE_STREAM_CREDIT: usize = 33;
 
-/// Streams of a route's credit that no carrier may count on.
-///
-/// The link's own control stream, one question of which kinds the host
-/// takes, and the slots QUIC announces late (it raises a peer's credit only
-/// once an eighth of it has closed, so up to that many closed streams may
-/// still count).
-pub const ROUTE_STREAMS_RESERVED: usize = 2 + ROUTE_STREAM_CREDIT / 8;
+const ROUTE_STREAM_CREDIT_U32: u32 = 33;
+const _: () = assert!(ROUTE_STREAM_CREDIT_U32 as usize == ROUTE_STREAM_CREDIT);
+
+/// A link report as JSON (with this side's streams by kind under
+/// `resumable`, once the link has used them).
+#[must_use]
+pub fn report_json(report: &LinkReport) -> serde_json::Value {
+    serde_json::to_value(report).unwrap_or(serde_json::Value::Null)
+}
 
 /// Session streams one host link carries at once (six attaches and a few
 /// commands beside them).
@@ -116,9 +180,9 @@ pub const ROUTE_STREAMS_RESERVED: usize = 2 + ROUTE_STREAM_CREDIT / 8;
 /// Every carrier of a link on one route shares that route's QUIC stream
 /// credit ([`ROUTE_STREAM_CREDIT`]), and opening a stream past it waits for
 /// credit instead of failing, so the per-kind limits together stay within
-/// it: a stream past its kind's limit is refused as busy at once, and a
-/// stream within the limits always finds credit, also when every stream
-/// reopens its carrier on a new route at once.
+/// it ([`ResumeConfig::fits`]): a stream past its kind's limit is refused as
+/// busy at once, and a stream within the limits always finds credit, also
+/// when every stream reopens its carrier on a new route at once.
 pub const MAX_STREAMS_PER_LINK: usize = 20;
 
 /// Forwarded streams one host link carries at once.
@@ -129,41 +193,23 @@ pub const MAX_STREAMS_PER_LINK: usize = 20;
 /// find credit.
 pub const MAX_FORWARDS_PER_LINK: usize = 6;
 
-const _: () = assert!(
-    MAX_STREAMS_PER_LINK + MAX_FORWARDS_PER_LINK + ROUTE_STREAMS_RESERVED <= ROUTE_STREAM_CREDIT,
-    "a link's stream limits must fit one route's stream credit"
-);
-
-/// The field of [`HostLink::report_json`] (and the host's link reports)
-/// that holds the link's streams by kind ([`resume::LedgerReport`]).
-pub const STREAMS_FIELD: &str = "bmux_streams";
-
-/// The kinds of stream a host's links take, each with how many at once:
-/// session streams always, forwards when the host forwards streams.
+/// How bmux's links run resumable streams: the `BRS1` tag, session streams
+/// (the default kind) and forwards, each with its window and how many a
+/// host takes at once on one link.
 #[must_use]
-pub fn stream_limits(forwarding: bool) -> Vec<(StreamKind, usize)> {
-    let mut limits = vec![(StreamKind::Session, MAX_STREAMS_PER_LINK)];
-    if forwarding {
-        limits.push((StreamKind::Forward, MAX_FORWARDS_PER_LINK));
-    }
-    limits
+pub fn resume_config() -> ResumeConfig {
+    ResumeConfig::default()
+        .with_tag(STREAM_TAG)
+        .with_kinds(vec![
+            switchy_connect::resume::StreamKind::new(StreamKind::Session.id(), "session")
+                .with_window(SESSION_WINDOW)
+                .with_accept(Some(MAX_STREAMS_PER_LINK)),
+            switchy_connect::resume::StreamKind::new(StreamKind::Forward.id(), "forward")
+                .with_window(FORWARD_WINDOW)
+                .with_accept(Some(MAX_FORWARDS_PER_LINK)),
+        ])
+        .with_default_kind(StreamKind::Session.id())
 }
-
-/// `report` as JSON, with `ledger`'s streams under [`STREAMS_FIELD`].
-#[must_use]
-pub fn report_with_streams(report: &LinkReport, ledger: &Ledger) -> serde_json::Value {
-    let mut value = serde_json::to_value(report).unwrap_or(serde_json::Value::Null);
-    if let serde_json::Value::Object(map) = &mut value {
-        map.insert(
-            STREAMS_FIELD.to_owned(),
-            serde_json::to_value(ledger.report()).unwrap_or(serde_json::Value::Null),
-        );
-    }
-    value
-}
-
-/// Carriers of one link being set up at once on the host.
-const MAX_PENDING_CARRIERS: usize = 16;
 
 fn peer_id(key: &quic::PublicKey) -> PeerId {
     // Both are Ed25519 public keys of 32 bytes; a valid one converts.
@@ -367,76 +413,25 @@ fn log_link_event(link: u64, event: &LinkEvent) {
     }
 }
 
-/// Every link event that changes which route streams should be on, and a
-/// log of every event the link records (the diagnostic ones too:
-/// throttling, decisions and the peer's decisions, which
-/// [`Link::next_event`] does not queue; see [`log_link_event`]).
-fn watch_link(link: Link) -> (watch::Receiver<u64>, rt::JoinHandle<()>) {
-    let (sender, receiver) = watch::channel(0);
-    let task = rt::spawn_named("remote-link-events", async move {
-        let id = link.stable_id();
-        let mut recorded = link.observer().subscribe();
-        let changes = async {
-            while let Ok(event) = link.next_event().await {
-                if matches!(event, LinkEvent::Closed { .. }) {
-                    break;
-                }
-                sender.send_modify(|count| *count += 1);
+/// A log of every event the link records (the diagnostic ones too:
+/// throttling, decisions and the peer's decisions; see
+/// [`log_link_event`]), until the link closes.
+fn watch_link(link: &Link) -> rt::JoinHandle<()> {
+    let id = link.stable_id();
+    let mut recorded = link.observer().subscribe();
+    rt::spawn_named("remote-link-events", async move {
+        // The record closes once the link closes.
+        while let Some(event) = recorded.next().await {
+            match event {
+                Ok(observed) => log_link_event(id, &observed.event),
+                Err(missed) => switchy_log::debug!(
+                    link = id,
+                    missed = missed.count,
+                    "connections.link.events_missed"
+                ),
             }
-        };
-        let logged = async {
-            while let Some(event) = recorded.next().await {
-                match event {
-                    Ok(observed) => log_link_event(id, &observed.event),
-                    Err(missed) => switchy_log::debug!(
-                        link = id,
-                        missed = missed.count,
-                        "connections.link.events_missed"
-                    ),
-                }
-            }
-        };
-        // The log ends when the link's record closes, which it does once
-        // the link closes: whichever ends first, the other is done.
-        switchy_async::select! {
-            () = changes => {}
-            () = logged => {}
         }
-        // Dropping the sender tells every stream the link closed.
-        drop(sender);
-        // What the link recorded up to its close, logged before leaving.
-        while let Some(Ok(observed)) = recorded.try_next() {
-            log_link_event(id, &observed.event);
-        }
-    });
-    (receiver, task)
-}
-
-/// Opens carriers on a link's current route.
-struct LinkOpener(Link);
-
-impl Opener for LinkOpener {
-    fn open(&self) -> OpenFuture {
-        let link = self.0.clone();
-        Box::pin(async move {
-            let (route, send, recv) = link.open_bi_routed().await.map_err(|reason| {
-                io::Error::new(io::ErrorKind::ConnectionAborted, reason.to_string())
-            })?;
-            Ok(Carrier {
-                route,
-                send: Box::pin(send),
-                recv: Box::pin(recv),
-            })
-        })
-    }
-
-    fn current_route(&self) -> Option<u32> {
-        self.0
-            .routes()
-            .into_iter()
-            .find(|route| route.current)
-            .map(|route| route.id)
-    }
+    })
 }
 
 /// `direct`, `relay` or `unknown` for the link's current route, with its
@@ -580,13 +575,7 @@ impl Backend for HomeBackend {
 /// A link to one host, with what its streams need.
 pub struct HostLink {
     link: Link,
-    changes: watch::Receiver<u64>,
     watcher: rt::JoinHandle<()>,
-    /// This side's streams on the link, by kind, and their buffered bytes.
-    ledger: Arc<Ledger>,
-    /// The kinds the other side takes, once it said (or left the question
-    /// unanswered: session streams only).
-    kinds: switchy_async::sync::Mutex<Option<Vec<StreamKind>>>,
 }
 
 impl std::fmt::Debug for HostLink {
@@ -606,20 +595,8 @@ impl Drop for HostLink {
 
 impl HostLink {
     fn new(link: Link) -> Self {
-        let (changes, watcher) = watch_link(link.clone());
-        Self {
-            link,
-            changes,
-            watcher,
-            ledger: Arc::default(),
-            kinds: switchy_async::sync::Mutex::new(None),
-        }
-    }
-
-    /// This side's streams on the link, by kind.
-    #[must_use]
-    pub const fn ledger(&self) -> &Arc<Ledger> {
-        &self.ledger
+        let watcher = watch_link(&link);
+        Self { link, watcher }
     }
 
     /// The link.
@@ -651,67 +628,25 @@ impl HostLink {
     /// ([`io::ErrorKind::ConnectionRefused`]) at its limit for `kind`, as
     /// unsupported ([`io::ErrorKind::Unsupported`]) when it takes none.
     pub async fn open_stream_of(&self, kind: StreamKind) -> io::Result<DuplexStream> {
-        resume::open(
-            Arc::new(LinkOpener(self.link.clone())),
-            self.changes.clone(),
-            STREAM_RESUME_WINDOW,
-            kind,
-            Arc::clone(&self.ledger),
-        )
-        .await
+        self.link.open_resumable(kind.id()).await
     }
 
     /// Whether the other side takes streams of `kind` on this link; asked
-    /// once per link (session streams are always taken).
-    ///
-    /// A host from before kinds closes the question unanswered: then only
-    /// session streams are taken, once the route the question went on is
-    /// still up (a question lost with its route says nothing, and is asked
-    /// again next time).
+    /// once per link (session streams are always taken). A host from before
+    /// kinds takes session streams only.
     ///
     /// # Errors
     /// Fails when the question cannot be asked or answered (the link
     /// closed, or its route failed meanwhile).
     pub async fn accepts(&self, kind: StreamKind) -> io::Result<bool> {
-        if kind == StreamKind::Session {
-            return Ok(true);
-        }
-        let mut kinds = self.kinds.lock().await;
-        if let Some(known) = kinds.as_ref() {
-            return Ok(known.contains(&kind));
-        }
-        let known = match resume::accepted_kinds(&LinkOpener(self.link.clone())).await? {
-            Accepts::Kinds(known) => known,
-            Accepts::Unanswered { route } => {
-                let up = self
-                    .link
-                    .routes()
-                    .iter()
-                    .any(|candidate| candidate.id == route && !candidate.draining);
-                if !up || self.is_closed() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::ConnectionAborted,
-                        "the route went away while asking which streams the host takes",
-                    ));
-                }
-                switchy_log::info!(
-                    link = self.link.stable_id(),
-                    "connections.link.session_streams_only"
-                );
-                vec![StreamKind::Session]
-            }
-        };
-        let accepted = known.contains(&kind);
-        *kinds = Some(known);
-        drop(kinds);
-        Ok(accepted)
+        self.link.peer_accepts(kind.id()).await
     }
 
     /// The link's report ([`Self::report`]) as JSON, with this side's
-    /// streams by kind under [`STREAMS_FIELD`].
+    /// streams by kind under `resumable`.
     #[must_use]
     pub fn report_json(&self) -> serde_json::Value {
-        report_with_streams(&self.report(), &self.ledger)
+        report_json(&self.report())
     }
 
     /// The application code the host closed the link with, once it has.
@@ -792,7 +727,8 @@ impl Dialer {
                 policy: policy(&homes, tuning),
             },
             backends,
-        );
+        )
+        .with_resume(resume_config());
         Self {
             connector,
             homes,
@@ -1157,7 +1093,8 @@ impl LinkHost {
                 .iter()
                 .map(|backend| Arc::clone(backend) as Arc<dyn Backend>)
                 .collect(),
-        );
+        )
+        .with_resume(resume_config());
         Self {
             connector,
             backends,
@@ -1189,7 +1126,12 @@ impl LinkHost {
         if !self.devices.enter(peer, device, home, &connection) {
             return Err(Refusal::OtherDevice);
         }
-        let session = P2pSession::new(P2pConnection::new(connection.clone()));
+        // The host's endpoints grant each connection this credit: the
+        // link keeps its resumable streams within it.
+        let session = P2pSession::new(
+            P2pConnection::new(connection.clone())
+                .with_incoming_stream_limit(ROUTE_STREAM_CREDIT_U32),
+        );
         if backend
             .channels
             .send(Channel::Session(Box::new(session)))
@@ -1265,49 +1207,26 @@ impl AcceptedLink {
     }
 
     /// The streams the client opens, as they come, each with its kind:
-    /// each a resumable stream, set up off the caller's task. Only the
-    /// kinds in `limits` are taken, each at most its count at once (see
-    /// [`stream_limits`]). The receiver ends when the link closes.
+    /// each a resumable stream, set up off the caller's task. Session
+    /// streams are taken, and forwards when `forwarding`, each kind up to
+    /// its limit ([`resume_config`]). The receiver ends when the link
+    /// closes.
     #[must_use]
-    pub fn streams(
-        &self,
-        limits: &[(StreamKind, usize)],
-    ) -> mpsc::BoundedReceiver<(StreamKind, DuplexStream)> {
-        let (streams, received) = mpsc::channel(4);
-        let acceptor = Acceptor::new(
-            self.link.changes.clone(),
-            STREAM_RESUME_WINDOW,
-            limits,
-            Arc::clone(&self.link.ledger),
-        );
+    pub fn streams(&self, forwarding: bool) -> mpsc::BoundedReceiver<(StreamKind, DuplexStream)> {
         let link = self.link.link.clone();
-        let pending = Arc::new(Semaphore::new(MAX_PENDING_CARRIERS));
+        if !forwarding {
+            link.set_accept_limit(StreamKind::Forward.id(), None);
+        }
+        let (streams, received) = mpsc::channel(4);
         drop(rt::spawn_named("remote-link-streams", async move {
-            loop {
-                let Ok(permit) = Arc::clone(&pending).acquire_owned().await else {
+            while let Some((kind, stream)) = link.accept_resumable().await {
+                // The acceptor takes only bmux's kinds.
+                let Some(kind) = StreamKind::from_id(kind) else {
+                    continue;
+                };
+                if streams.send((kind, stream)).await.is_err() {
                     return;
-                };
-                let Ok((route, send, recv)) = link.accept_bi_routed().await else {
-                    return;
-                };
-                let carrier = Carrier {
-                    route,
-                    send: Box::pin(send),
-                    recv: Box::pin(recv),
-                };
-                let (acceptor, streams) = (acceptor.clone(), streams.clone());
-                drop(rt::spawn_named("remote-link-carrier", async move {
-                    let _permit = permit;
-                    match acceptor.accept(carrier).await {
-                        Ok(Some(stream)) => {
-                            let _ = streams.send(stream).await;
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            switchy_log::debug!(error = %error, "connections.link.carrier_refused");
-                        }
-                    }
-                }));
+                }
             }
         }));
         received

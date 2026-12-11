@@ -18,7 +18,7 @@
 //!
 //! **Over a link.** A device with a link to the host ([`super::links`])
 //! carries each forwarded stream on it instead, as a resumable stream of
-//! kind [`StreamKind::Forward`](super::resume::StreamKind::Forward), so a
+//! kind [`StreamKind::Forward`](super::links::StreamKind::Forward), so a
 //! forwarded TCP connection survives the link moving between routes, with
 //! no byte lost or repeated. The stream carries exactly what a
 //! `bmux/forward/1` stream does (the request, the answer, then the bytes or

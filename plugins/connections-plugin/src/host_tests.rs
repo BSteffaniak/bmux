@@ -12,7 +12,7 @@ use bmux_plugin::stream_admission::{
 };
 use bmux_plugin_runtime::rt::io::{HostIo, HostIoSet};
 use bmux_remote_transport::transport::forward::{Refusal, Resolution, Resolver, Target};
-use bmux_remote_transport::transport::resume::StreamKind;
+use bmux_remote_transport::transport::links::StreamKind;
 use bmux_test_support::wait::HANG_GUARD;
 use std::sync::atomic::Ordering;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1116,9 +1116,9 @@ async fn links_fall_back_to_plain_both_ways() {
     .await;
 }
 
-/// The forward streams of a link report (the side's `bmux_streams`).
+/// The forward streams of a link report (the side's `resumable`).
 fn forward_streams(report: &serde_json::Value) -> serde_json::Value {
-    report["bmux_streams"]["kinds"]
+    report["resumable"]["kinds"]
         .as_array()
         .and_then(|kinds| kinds.iter().find(|kind| kind["kind"] == "forward"))
         .cloned()

@@ -25,7 +25,7 @@
 //! endpoint lives for the process, so it must only be used from the process's
 //! host runtime: every plugin entry, and the CLI attach that dials through the
 //! saved-host connector, runs there.
-use super::resume::StreamKind;
+use super::links::StreamKind;
 use super::{
     FORWARD_ALPN, SESSION_ALPN, SESSION_V2_ALPN, close, delegation, endpoint_addr, forward, path_of,
 };

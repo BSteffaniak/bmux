@@ -667,6 +667,9 @@ impl switchy_p2p::Incoming for P2pIncoming {
 pub struct P2pConnection {
     connection: Connection,
     mirror: Arc<Mirror<ConnectionEvent>>,
+    /// The bidirectional streams the peer may have open on it, when the
+    /// caller knows the limit it bound the endpoint with.
+    incoming_streams: Option<u32>,
 }
 
 impl fmt::Debug for P2pConnection {
@@ -691,7 +694,17 @@ impl P2pConnection {
         Self {
             connection,
             mirror: Mirror::new(),
+            incoming_streams: None,
         }
+    }
+
+    /// This connection reporting that the peer may have `limit`
+    /// bidirectional streams open on it at once (the limit its endpoint
+    /// grants; see `switchy_p2p::Connection::incoming_stream_limit`).
+    #[must_use]
+    pub const fn with_incoming_stream_limit(mut self, limit: u32) -> Self {
+        self.incoming_streams = Some(limit);
+        self
     }
 
     /// The plug-rt connection underneath.
@@ -716,6 +729,10 @@ impl switchy_p2p::Connection for P2pConnection {
 
     fn remote_id(&self) -> PeerId {
         peer_id(&self.connection.remote_id())
+    }
+
+    fn incoming_stream_limit(&self) -> Option<u32> {
+        self.incoming_streams
     }
 
     fn protocol(&self) -> Vec<u8> {

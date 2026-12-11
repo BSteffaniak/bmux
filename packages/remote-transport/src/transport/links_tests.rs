@@ -131,3 +131,23 @@ async fn a_refusal_on_one_route_ends_the_connect() {
     assert!(unsupported(&error));
     connector.close().await;
 }
+
+/// bmux's stream kinds at their limits fit the stream credit each route of
+/// a host's link has, with the streams the link needs itself to spare; the
+/// configuration names them by their wire ids under the `BRS1` tag.
+#[test]
+fn the_stream_limits_fit_a_routes_credit() {
+    let config = resume_config();
+    config.fits(ROUTE_STREAM_CREDIT).unwrap();
+    assert_eq!(config.tag, *b"BRS1");
+    assert_eq!(config.default_kind, StreamKind::Session.id());
+    for kind in [StreamKind::Session, StreamKind::Forward] {
+        let configured = config.kind(kind.id()).expect("configured");
+        assert_eq!(configured.name, kind.name());
+        assert_eq!(StreamKind::from_id(kind.id()), Some(kind));
+    }
+    assert_eq!(
+        config.kind(StreamKind::Forward.id()).unwrap().window,
+        FORWARD_WINDOW
+    );
+}

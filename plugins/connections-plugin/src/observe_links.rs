@@ -253,15 +253,12 @@ fn throttle_lines(report: &Value) -> Vec<String> {
         .collect()
 }
 
-/// This side's streams on the link by kind (the report's
-/// `bmux_streams`, see `links::STREAMS_FIELD`): how many are open and were
+/// This side's streams on the link by kind (the report's `resumable`,
+/// `switchy_connect`'s resumable streams): how many are open and were
 /// opened, and the bytes each kind's applications wrote and read; then the
 /// bytes they hold unacknowledged together, of the link's budget.
 fn stream_lines(report: &Value) -> Vec<String> {
-    let Some(streams) = report
-        .get(bmux_remote_transport::transport::links::STREAMS_FIELD)
-        .filter(|streams| !streams.is_null())
-    else {
+    let Some(streams) = report.get("resumable").filter(|streams| !streams.is_null()) else {
         return Vec::new();
     };
     let number =
@@ -444,7 +441,7 @@ mod tests {
     fn link_lines_count_each_kinds_streams_and_bytes() {
         let report = json!({
             "routes": [],
-            "bmux_streams": {
+            "resumable": {
                 "buffered": 4096,
                 "budget": 8_388_608,
                 "kinds": [

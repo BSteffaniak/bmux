@@ -858,9 +858,9 @@ fn ports_forward(host: &Host, target: &str) -> (std::process::Child, SocketAddr)
     (forward, address)
 }
 
-/// A kind's streams in a host's link report (`bmux_streams`).
+/// A kind's streams in a host's link report (`resumable`).
 fn link_streams(link: &serde_json::Value, kind: &str) -> serde_json::Value {
-    link["bmux_streams"]["kinds"]
+    link["resumable"]["kinds"]
         .as_array()
         .and_then(|kinds| kinds.iter().find(|entry| entry["kind"] == kind))
         .cloned()

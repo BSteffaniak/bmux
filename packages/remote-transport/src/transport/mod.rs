@@ -9,7 +9,6 @@ pub mod delegation;
 pub mod forward;
 pub mod links;
 pub mod manager;
-pub mod resume;
 pub mod share;
 pub mod tunnel;
 
