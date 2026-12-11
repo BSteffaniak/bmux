@@ -654,12 +654,14 @@ name = "bmux_plugin_runtime"
 version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_socket_path",
+ "log",
  "serde",
  "serde_json",
  "switchy_async",
  "switchy_error_derive",
  "switchy_log",
  "switchy_uuid",
+ "tracing-core",
 ]
 
 [[package]]
@@ -4523,6 +4525,10 @@ dependencies = [
 name = "switchy_log"
 version = "0.5.0"
 source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#371d92c194356ae4a10762b31db311862649f29c"
+dependencies = [
+ "log",
+ "tracing-core",
+]
 
 [[package]]
 name = "switchy_macro_toolkit"

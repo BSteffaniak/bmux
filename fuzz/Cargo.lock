@@ -138,12 +138,14 @@ name = "bmux_plugin_runtime"
 version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_socket_path",
+ "log",
  "serde",
  "serde_json",
  "switchy_async",
  "switchy_error_derive",
  "switchy_log",
  "switchy_uuid",
+ "tracing-core",
 ]
 
 [[package]]
@@ -566,6 +568,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "log"
+version = "0.4.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -601,6 +609,12 @@ dependencies = [
  "wasi",
  "windows-sys",
 ]
+
+[[package]]
+name = "once_cell"
+version = "1.21.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "pin-project-lite"
@@ -789,6 +803,10 @@ dependencies = [
 name = "switchy_log"
 version = "0.5.0"
 source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#371d92c194356ae4a10762b31db311862649f29c"
+dependencies = [
+ "log",
+ "tracing-core",
+]
 
 [[package]]
 name = "switchy_macro_toolkit"
@@ -871,6 +889,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracing-core"
+version = "0.1.36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
+dependencies = [
+ "once_cell",
+ "valuable",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -887,6 +915,12 @@ dependencies = [
  "serde_core",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "valuable"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "wasi"
