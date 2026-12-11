@@ -843,6 +843,26 @@ fn wait_for_slot(
 /// while a call that hangs releases its thread soon after the deadline.
 const NESTED_REPLY_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// How long a nested host call waits for its reply when the client request it serves set no
+/// deadline.
+const DEFAULT_NESTED_REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a nested host call waits for its reply, at `now`, serving a client request with
+/// `deadline`.
+///
+/// A client that set a deadline chose how long its request may take, and the nested calls it
+/// waits on are part of that request: they wait for the rest of it, however long the client
+/// allowed (never cut short by the default, which would abandon a call the client still waits
+/// for), and get [`NESTED_REPLY_GRACE`] once it has passed. Only a request without a deadline
+/// gets [`DEFAULT_NESTED_REPLY_WAIT`].
+fn nested_reply_wait(deadline: Option<Instant>, now: Instant) -> std::time::Duration {
+    deadline.map_or(DEFAULT_NESTED_REPLY_WAIT, |deadline| {
+        deadline
+            .saturating_duration_since(now)
+            .max(NESTED_REPLY_GRACE)
+    })
+}
+
 /// How a nested kernel request is named in diagnostics: a service call by interface and
 /// operation. Never its payload.
 fn kernel_request_label_from_request(request: &bmux_ipc::Request) -> String {
@@ -1286,10 +1306,8 @@ impl AuthenticatedServiceInvocation {
             let _ = sender.send(result);
         };
         self.runtime.spawn(HOLDING_HOST_SLOT.scope((), work));
-        let reply_limit = std::time::Duration::from_secs(30);
-        let reply_wait = self
-            .bounded_wait(reply_limit)
-            .max(NESTED_REPLY_GRACE.min(reply_limit));
+        let deadline_bound = self.context.request_deadline().is_some();
+        let reply_wait = nested_reply_wait(self.context.request_deadline(), Instant::now());
         let sleep = {
             let _entered = self.runtime.enter();
             switchy_async::time::sleep(reply_wait)
@@ -1303,7 +1321,7 @@ impl AuthenticatedServiceInvocation {
                 switchy_log::warn!(
                     call = %call,
                     waited_ms = reply_wait.as_millis(),
-                    deadline_bound = reply_wait < reply_limit,
+                    deadline_bound,
                     "nested host call gave up waiting for its reply; outcome unknown"
                 );
                 Err(timed_out(format!(
@@ -1428,16 +1446,14 @@ impl AuthenticatedServiceInvocation {
         // Spawn directly onto the selected runtime: `Handle::spawn` is thread-safe and
         // non-blocking, avoiding single-thread serialization on a dedicated dispatcher thread.
         self.runtime.spawn(HOLDING_HOST_SLOT.scope((), work));
-        let reply_limit = std::time::Duration::from_secs(30);
-        let reply_wait = self
-            .bounded_wait(reply_limit)
-            .max(NESTED_REPLY_GRACE.min(reply_limit));
+        let deadline_bound = self.context.request_deadline().is_some();
+        let reply_wait = nested_reply_wait(self.context.request_deadline(), Instant::now());
         let wait = move || {
             receiver.recv_timeout(reply_wait).map_err(|_| {
                 switchy_log::warn!(
                     call = %call_label,
                     waited_ms = reply_wait.as_millis(),
-                    deadline_bound = reply_wait < reply_limit,
+                    deadline_bound,
                     "nested host call gave up waiting for its reply; outcome unknown"
                 );
                 timed_out(format!(
@@ -3515,6 +3531,24 @@ mod tests {
             "{response:?}"
         );
         drop(release);
+    }
+
+    #[test]
+    fn a_nested_reply_waits_as_long_as_the_client_request_it_serves() {
+        let now = Instant::now();
+        // No client deadline: the default.
+        assert_eq!(nested_reply_wait(None, now), DEFAULT_NESTED_REPLY_WAIT);
+        // A client that allows longer than the default is waited for that long.
+        let long = DEFAULT_NESTED_REPLY_WAIT * 4;
+        assert_eq!(nested_reply_wait(Some(now + long), now), long);
+        // A shorter deadline bounds the wait.
+        let short = std::time::Duration::from_secs(2);
+        assert_eq!(nested_reply_wait(Some(now + short), now), short);
+        // Past it, only the grace.
+        assert_eq!(
+            nested_reply_wait(Some(now), now + short),
+            NESTED_REPLY_GRACE
+        );
     }
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
