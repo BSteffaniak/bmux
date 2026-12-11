@@ -4707,9 +4707,15 @@ mod tests {
             })
         };
         bus.register_state_channel::<serde_json::Value>(kind.clone(), snapshot(1.0, 1, 1));
+        let header_kind =
+            plugin_event_kind_from_string("bmux.performance/theme-header-state".to_string());
+        bus.register_state_channel::<serde_json::Value>(header_kind.clone(), json!({}));
         let theme = r#"
             [script_access]
-            state_channels = ["bmux.performance/metrics-state"]
+            state_channels = [
+                "bmux.performance/metrics-state",
+                "bmux.performance/theme-header-state",
+            ]
 
             [components."performance.header"]
             entrypoint = "header"
@@ -4725,39 +4731,36 @@ mod tests {
             header_texts(&plugin, pane) == vec![" CPU 42% MEM 300M P 7 "]
         });
 
-        // The header settings the sample carries choose the figures, their
-        // order and the CPU mode, and can hide the header.
-        let with_header = |header: serde_json::Value| {
-            let mut value = snapshot(42.0, 300, 7);
-            value["panes"][pane.to_string()]["cpu_percent"] = json!(336.0);
-            value["theme_header"] = header;
-            value
-        };
+        // The published header settings choose the figures, their order and
+        // the CPU mode, and can hide the header.
+        let mut raw = snapshot(42.0, 300, 7);
+        raw["panes"][pane.to_string()]["cpu_percent"] = json!(336.0);
+        bus.publish_state(&kind, raw).expect("publish metrics");
         bus.publish_state(
-            &kind,
-            with_header(json!({ "enabled": true, "metrics": ["process_count", "memory"] })),
+            &header_kind,
+            json!({ "enabled": true, "metrics": ["process_count", "memory"] }),
         )
-        .expect("publish metrics");
+        .expect("publish header settings");
         bmux_test_support::wait::until("the header to show the selected metrics", || {
             header_texts(&plugin, pane) == vec![" P 7 MEM 300M "]
         });
         bus.publish_state(
-            &kind,
-            with_header(json!({
+            &header_kind,
+            json!({
                 "enabled": true,
                 "metrics": ["cpu"],
                 "cpu_percent_mode": "raw_core_sum"
-            })),
+            }),
         )
-        .expect("publish metrics");
+        .expect("publish header settings");
         bmux_test_support::wait::until("the header to show raw core-sum CPU", || {
             header_texts(&plugin, pane) == vec![" CPU 336% "]
         });
         bus.publish_state(
-            &kind,
-            with_header(json!({ "enabled": false, "metrics": ["cpu"] })),
+            &header_kind,
+            json!({ "enabled": false, "metrics": ["cpu"] }),
         )
-        .expect("publish metrics");
+        .expect("publish header settings");
         bmux_test_support::wait::until("a disabled header to be hidden", || {
             header_texts(&plugin, pane).is_empty()
         });

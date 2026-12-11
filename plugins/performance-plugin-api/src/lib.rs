@@ -2,7 +2,7 @@
 //!
 //! The [`performance_types`], [`performance_state`],
 //! [`performance_commands`], [`performance_events`], [`metric_events`],
-//! and [`metrics_state`] modules are generated from
+//! [`metrics_state`], and [`theme_header_state`] modules are generated from
 //! `bpdl/performance-plugin.bpdl` at compile time via the
 //! [`bmux_plugin_schema_macros::schema!`] macro. Hand-written code in
 //! this crate is limited to compatibility conversions for existing
@@ -143,7 +143,6 @@ impl Default for performance_types::MetricsSnapshot {
             system: performance_types::SystemMetricsSnapshot::default(),
             processes: std::collections::BTreeMap::new(),
             panes: std::collections::BTreeMap::new(),
-            theme_header: performance_types::ThemeHeaderSettings::default(),
         }
     }
 }
@@ -241,6 +240,10 @@ pub const EVENT_KIND: PluginEventKind =
 pub const METRICS_STATE_KIND: PluginEventKind =
     PluginEventKind::from_static("bmux.performance/metrics-state");
 
+/// State-channel kind carrying the performance theme's header settings.
+pub const THEME_HEADER_STATE_KIND: PluginEventKind =
+    PluginEventKind::from_static("bmux.performance/theme-header-state");
+
 /// Broadcast event-channel kind for noteworthy metric changes.
 pub const METRIC_EVENT_KIND: PluginEventKind =
     PluginEventKind::from_static("bmux.performance/metric-events");
@@ -316,10 +319,6 @@ mod tests {
                     available: true,
                 },
             )]),
-            theme_header: ThemeHeaderSettings {
-                metrics: vec![ThemeHeaderMetric::Memory],
-                ..ThemeHeaderSettings::default()
-            },
         };
 
         let encoded = serde_json::to_string(&snapshot).expect("encode snapshot");

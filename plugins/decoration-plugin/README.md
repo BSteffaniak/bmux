@@ -131,7 +131,9 @@ brightness-min = "0.6"
 brightness-max = "1"
 ```
 
-Performance supplies the existing `bmux.performance/metrics-state` access grant;
+Performance supplies the existing `bmux.performance/metrics-state` access grant
+(and `bmux.performance/theme-header-state`, the header settings its header
+script reads);
 pulse consumes only the channel declared by its color provider. Missing
 snapshots
 fall back to lime/cyan; missing total system RAM contributes no memory heat.

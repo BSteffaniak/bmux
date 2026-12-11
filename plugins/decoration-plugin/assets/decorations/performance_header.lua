@@ -1,6 +1,9 @@
 -- Performance owns resource-to-color policy; rendering stays nonanimated.
 local colors = bmux.module("performance-colors-v1")
 local latest = { panes = {}, system = {} }
+-- The retained `bmux.performance/theme-header-state` value; empty until the
+-- performance plugin publishes it, which shows the default header.
+local header_state = {}
 
 local function format_memory(bytes)
     local mib = bytes / 1048576
@@ -10,12 +13,12 @@ local function format_memory(bytes)
     return string.format("%dM", math.floor(mib + 0.5))
 end
 
--- The header settings the performance plugin sampled with (chosen in the
+-- The header settings the performance plugin publishes (chosen in the
 -- performance theme's settings form): whether the header shows, which
 -- figures it shows in which order, and whether CPU is a share of the whole
 -- machine or the raw sum over cores.
 local function header_settings()
-    local settings = latest.theme_header or {}
+    local settings = header_state
     local metrics = {}
     for _, metric in ipairs(settings.metrics or {}) do
         table.insert(metrics, metric)
@@ -114,6 +117,8 @@ function decorate(message)
     if message.kind == "event" and message.event ~= nil then
         if message.event.source == "bmux.performance/metrics-state" then
             latest = message.event.payload or message.event.snapshot or latest
+        elseif message.event.source == "bmux.performance/theme-header-state" then
+            header_state = message.event.payload or header_state
         end
     elseif message.kind == "render" then
         return render(message)

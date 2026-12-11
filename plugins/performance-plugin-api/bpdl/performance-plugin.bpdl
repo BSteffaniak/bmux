@@ -137,10 +137,6 @@ interface performance-types {
         system: system-metrics-snapshot,
         processes: map<u32, process-metrics-snapshot>,
         panes: map<uuid, pane-metrics-snapshot>,
-        // The performance theme's header settings this sample was taken
-        // with: which metrics the header shows, whether it shows any, and
-        // the CPU mode its figures use.
-        theme_header: theme-header-settings,
     }
 
     variant prompt-form-value {
@@ -201,6 +197,14 @@ interface metric-events {
 
 interface metrics-state {
     @state events performance-types.metrics-snapshot;
+}
+
+// The performance theme's header settings, retained: which figures the
+// header shows and in which order, whether it shows at all, and the CPU
+// mode its figures use. The header's decoration script reads it beside
+// `metrics-state`, and it changes whenever the settings form is applied.
+interface theme-header-state {
+    @state events performance-types.theme-header-settings;
 }
 
 /// What `bmux.performance` provides to and requires from the host and other plugins.

@@ -10,7 +10,9 @@ use bmux_pane_runtime_plugin_api::pane_runtime_state::{
     PaneProcessIdentity, PaneProcessList, PaneScreenText, PaneSignals, PaneStateError, PaneSummary,
     SessionPaneList,
 };
-use bmux_performance_plugin_api::{METRICS_STATE_KIND, ThemeHeaderSettings, performance_state};
+use bmux_performance_plugin_api::{
+    METRICS_STATE_KIND, THEME_HEADER_STATE_KIND, ThemeHeaderSettings, performance_state,
+};
 use bmux_plugin_sdk::author::Call;
 use bmux_plugin_sdk::{PromptRequest, author};
 use bmux_plugin_test::{Mode, TestHost, both_modes};
@@ -171,9 +173,9 @@ impl pane_runtime_state::v1::PaneRuntimeState for FakePanes {
     }
 }
 
-/// Wait for the next retained metrics value `accept` takes, as the JSON a
+/// Wait for the next retained state value `accept` takes, as the JSON a
 /// decoration script receives it.
-async fn next_metrics(
+async fn next_state(
     mode: Mode,
     metrics: &mut author::Subscription<serde_json::Value>,
     what: &str,
@@ -185,19 +187,19 @@ async fn next_metrics(
                 Some(Ok(value)) if accept(&value) => return Ok(value),
                 Some(Ok(_)) => {}
                 Some(Err(error)) => return Err(error),
-                None => return Err(author::Error::failed("the metrics channel closed")),
+                None => return Err(author::Error::failed("the state channel closed")),
             }
         }
     };
     switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, wait)
         .await
-        .map_err(|_| author::Error::failed(format!("{mode:?}: no metrics with {what}")))?
+        .map_err(|_| author::Error::failed(format!("{mode:?}: no state with {what}")))?
 }
 
 /// The sampler measures each pane's process tree from the pane runtime's
 /// process list and publishes it on the retained metrics channel the
-/// performance theme's decoration script reads, with the header settings
-/// chosen in the theme's form.
+/// performance theme's decoration script reads; beside it, the retained
+/// header settings channel carries the settings chosen in the theme's form.
 async fn metrics_flow(mode: Mode) -> author::Result<()> {
     let host = TestHost::new(mode)
         .fake::<dyn pane_runtime_state::v1::PaneRuntimeState, _>(FakePanes)?
@@ -208,11 +210,16 @@ async fn metrics_flow(mode: Mode) -> author::Result<()> {
         &METRICS_STATE_KIND,
         author::EventDelivery::State,
     )?;
+    let mut header = author::subscribe::<serde_json::Value>(
+        &host.services(),
+        &THEME_HEADER_STATE_KIND,
+        author::EventDelivery::State,
+    )?;
     let pane = PANE.to_string();
 
     // The pane's figures are this process's: available, with its memory and
     // at least itself counted.
-    let sampled = next_metrics(mode, &mut metrics, "the pane measured", |value| {
+    let sampled = next_state(mode, &mut metrics, "the pane measured", |value| {
         value["panes"][&pane]["available"] == true
     })
     .await?;
@@ -229,15 +236,17 @@ async fn metrics_flow(mode: Mode) -> author::Result<()> {
         figures["cpu_normalized_percent"].is_number(),
         "{mode:?}: {figures}"
     );
+    let defaults = next_state(mode, &mut header, "the default settings", |_| true).await?;
     assert_eq!(
-        sampled["theme_header"]["metrics"],
+        defaults["metrics"],
         serde_json::json!(["cpu", "memory", "process_count"]),
         "{mode:?}: the default header shows every figure"
     );
+    assert_eq!(defaults["enabled"], true, "{mode:?}: {defaults}");
 
-    // Settings submitted through the theme's form reach the published
-    // metrics, and the header's interval paces sampling instead of the
-    // default watch's.
+    // Settings submitted through the theme's form reach the header channel,
+    // and the header's interval paces sampling instead of the default
+    // watch's.
     let commands = host.remote::<theme_settings_commands::v1::Client>();
     let values = BTreeMap::from([
         (
@@ -252,16 +261,19 @@ async fn metrics_flow(mode: Mode) -> author::Result<()> {
         ),
     ]);
     commands.apply_form(values).await?;
-    let applied = next_metrics(mode, &mut metrics, "the submitted settings", |value| {
-        value["theme_header"]["metrics"] == serde_json::json!(["memory"])
+    let applied = next_state(mode, &mut header, "the submitted settings", |value| {
+        value["metrics"] == serde_json::json!(["memory"])
+    })
+    .await?;
+    assert_eq!(applied["sample_interval_ms"], 5_000, "{mode:?}: {applied}");
+    let sampled = next_state(mode, &mut metrics, "the header's watch", |value| {
+        value["watches"]
+            .as_array()
+            .is_some_and(|watches| watches.iter().any(|watch| watch["interval_ms"] == 5_000))
             && value["panes"][&pane]["available"] == true
     })
     .await?;
-    assert_eq!(
-        applied["theme_header"]["sample_interval_ms"], 5_000,
-        "{mode:?}"
-    );
-    let watches = applied["watches"].as_array().expect("watches");
+    let watches = sampled["watches"].as_array().expect("watches");
     assert_eq!(watches.len(), 1, "{mode:?}: {watches:?}");
     assert_eq!(watches[0]["interval_ms"], 5_000, "{mode:?}: {watches:?}");
     host.shutdown().await

@@ -35,7 +35,7 @@ use bmux_performance_plugin_api::{
     CpuPercentMode, EVENT_KIND, METRIC_EVENT_KIND, METRICS_STATE_KIND, MetricAccuracy,
     MetricCapability, MetricEvent, MetricTarget, MetricTargetKind, MetricWatch, MetricsSnapshot,
     PaneMetricsSnapshot, PerformanceEvent, ProcessMetricsSnapshot, SystemMetricsSnapshot,
-    ThemeHeaderMetric, ThemeHeaderSettings, performance_types,
+    THEME_HEADER_STATE_KIND, ThemeHeaderMetric, ThemeHeaderSettings, performance_types,
 };
 use bmux_performance_state::{
     PerformanceCaptureSettings, PerformanceRuntimeSettings, PerformanceSettingsHandle,
@@ -148,7 +148,11 @@ impl Default for MetricsState {
 pub trait PerformanceHost: Send + Sync {
     /// # Errors
     /// Rejects unavailable or conflicting host channel registration.
-    fn activate_channels(&self, initial: MetricsSnapshot) -> Result<(), String>;
+    fn activate_channels(
+        &self,
+        initial: MetricsSnapshot,
+        theme_header: ThemeHeaderSettings,
+    ) -> Result<(), String>;
     /// # Errors
     /// Rejects unavailable or corrupt selected settings.
     fn settings(&self) -> Result<PerformanceRuntimeSettings, String>;
@@ -164,6 +168,9 @@ pub trait PerformanceHost: Send + Sync {
     /// # Errors
     /// Reports rejected or unavailable retained metrics publication.
     fn publish_metrics(&self, snapshot: &MetricsSnapshot) -> Result<(), String>;
+    /// # Errors
+    /// Reports rejected or unavailable retained theme header publication.
+    fn publish_theme_header(&self, settings: &ThemeHeaderSettings) -> Result<(), String>;
 }
 
 /// The pane processes a [`PerformanceHost`] observes, once resolved.
@@ -250,14 +257,15 @@ impl PerformancePlugin {
                 "metrics cleanup pending or failed; recovery required",
             ));
         }
-        let snapshot = self
-            .metrics
-            .lock()
-            .map_err(|_| PluginCommandError::failed("metrics lock poisoned"))?
-            .snapshot
-            .clone();
+        let (snapshot, theme_header) = {
+            let state = self
+                .metrics
+                .lock()
+                .map_err(|_| PluginCommandError::failed("metrics lock poisoned"))?;
+            (state.snapshot.clone(), state.theme_header_settings.clone())
+        };
         self.host
-            .activate_channels(snapshot)
+            .activate_channels(snapshot, theme_header)
             .map_err(PluginCommandError::failed)?;
         self.ensure_metrics_worker()
     }
@@ -595,7 +603,11 @@ impl PerformancePlugin {
             let watch = watch_from_theme_header_settings(&normalized);
             state.watches.insert(watch.id.clone(), watch);
             state.snapshot.watches = state.watches.values().cloned().collect();
-            state.snapshot.theme_header = normalized.clone();
+            // Published under the lock, so concurrent submissions retain the
+            // settings stored last.
+            if let Err(error) = self.host.publish_theme_header(&normalized) {
+                switchy_log::warn!(%error, "publishing the theme header settings failed");
+            }
         }
         self.wake_sampler();
         normalized
@@ -1034,11 +1046,8 @@ async fn sample_and_publish(
     metrics: &Mutex<MetricsState>,
     system: Option<System>,
 ) -> (Option<System>, Result<(), String>) {
-    let (watches, theme_header) = match metrics.lock() {
-        Ok(state) => (
-            state.watches.values().cloned().collect::<Vec<_>>(),
-            state.theme_header_settings.clone(),
-        ),
+    let watches = match metrics.lock() {
+        Ok(state) => state.watches.values().cloned().collect::<Vec<_>>(),
         Err(_) => return (system, Err("metrics lock poisoned".into())),
     };
     let include_processes = !watches.is_empty();
@@ -1055,7 +1064,7 @@ async fn sample_and_publish(
             Some(system) => system,
             None => primed_system(include_processes)?,
         };
-        let snapshot = sample_metrics(&mut system, watches, panes, theme_header);
+        let snapshot = sample_metrics(&mut system, watches, panes);
         Ok::<_, String>((system, snapshot))
     })
     .await;
@@ -1087,7 +1096,6 @@ fn sample_metrics(
     system: &mut System,
     watches: Vec<MetricWatch>,
     pane_identities: Vec<bmux_pane_runtime_state::PaneProcessIdentity>,
-    theme_header: ThemeHeaderSettings,
 ) -> MetricsSnapshot {
     let include_processes = !watches.is_empty() || !pane_identities.is_empty();
     refresh_sampled_metrics(system, include_processes);
@@ -1163,7 +1171,6 @@ fn sample_metrics(
         },
         processes,
         panes,
-        theme_header,
     }
 }
 
@@ -1328,13 +1335,18 @@ impl ActivationPerformanceHost {
     }
 }
 impl PerformanceHost for ActivationPerformanceHost {
-    fn activate_channels(&self, initial: MetricsSnapshot) -> Result<(), String> {
+    fn activate_channels(
+        &self,
+        initial: MetricsSnapshot,
+        theme_header: ThemeHeaderSettings,
+    ) -> Result<(), String> {
         let Some(events) = self.events() else {
             return Ok(());
         };
         events.register_channel::<PerformanceEvent>(EVENT_KIND);
         events.register_channel::<MetricEvent>(METRIC_EVENT_KIND);
         events.register_state_channel::<MetricsSnapshot>(METRICS_STATE_KIND, initial);
+        events.register_state_channel::<ThemeHeaderSettings>(THEME_HEADER_STATE_KIND, theme_header);
         Ok(())
     }
     fn settings(&self) -> Result<PerformanceRuntimeSettings, String> {
@@ -1395,6 +1407,14 @@ impl PerformanceHost for ActivationPerformanceHost {
         );
         Ok(())
     }
+    fn publish_theme_header(&self, settings: &ThemeHeaderSettings) -> Result<(), String> {
+        let Some(events) = self.events() else {
+            return Ok(());
+        };
+        events
+            .publish_state(&THEME_HEADER_STATE_KIND, settings.clone())
+            .map_err(|error| error.to_string())
+    }
 }
 
 // The one definition both bundling and generated dynamic packaging use:
@@ -1441,7 +1461,11 @@ mod tests {
 
     struct Host;
     impl PerformanceHost for Host {
-        fn activate_channels(&self, _initial: MetricsSnapshot) -> Result<(), String> {
+        fn activate_channels(
+            &self,
+            _initial: MetricsSnapshot,
+            _theme_header: ThemeHeaderSettings,
+        ) -> Result<(), String> {
             Ok(())
         }
         fn settings(&self) -> Result<PerformanceRuntimeSettings, String> {
@@ -1457,6 +1481,9 @@ mod tests {
             Box::pin(std::future::ready(Ok(Vec::new())))
         }
         fn publish_metrics(&self, _snapshot: &MetricsSnapshot) -> Result<(), String> {
+            Ok(())
+        }
+        fn publish_theme_header(&self, _settings: &ThemeHeaderSettings) -> Result<(), String> {
             Ok(())
         }
     }
@@ -1617,7 +1644,11 @@ mod tests {
             pane_process_calls: std::sync::atomic::AtomicUsize,
         }
         impl PerformanceHost for CountingHost {
-            fn activate_channels(&self, _initial: MetricsSnapshot) -> Result<(), String> {
+            fn activate_channels(
+                &self,
+                _initial: MetricsSnapshot,
+                _theme_header: ThemeHeaderSettings,
+            ) -> Result<(), String> {
                 Ok(())
             }
             fn settings(&self) -> Result<PerformanceRuntimeSettings, String> {
@@ -1635,6 +1666,9 @@ mod tests {
                 Box::pin(std::future::ready(Ok(Vec::new())))
             }
             fn publish_metrics(&self, _snapshot: &MetricsSnapshot) -> Result<(), String> {
+                Ok(())
+            }
+            fn publish_theme_header(&self, _settings: &ThemeHeaderSettings) -> Result<(), String> {
                 Ok(())
             }
         }
@@ -1722,24 +1756,14 @@ mod tests {
             ]
         };
         // The first sample only primes CPU accounting.
-        let _ = sample_metrics(
-            &mut system,
-            Vec::new(),
-            panes(),
-            ThemeHeaderSettings::default(),
-        );
+        let _ = sample_metrics(&mut system, Vec::new(), panes());
         // Sample until the tree is counted and its busy loop has run between
         // two samples; a loaded machine only delays that. CPU usage needs
         // time between samples, so this samples at a sampler's pace.
         let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         let latest = loop {
             std::thread::sleep(Duration::from_millis(250));
-            let latest = sample_metrics(
-                &mut system,
-                Vec::new(),
-                panes(),
-                ThemeHeaderSettings::default(),
-            );
+            let latest = sample_metrics(&mut system, Vec::new(), panes());
             let pane = &latest.panes[&switchy_uuid::Uuid::from_u128(10)];
             if pane.process_count >= 3 && pane.cpu_raw_percent > 0.0 {
                 break latest;
@@ -1765,7 +1789,11 @@ mod tests {
     async fn each_sample_publishes_metrics() {
         struct Published(Mutex<Vec<u64>>);
         impl PerformanceHost for Published {
-            fn activate_channels(&self, _initial: MetricsSnapshot) -> Result<(), String> {
+            fn activate_channels(
+                &self,
+                _initial: MetricsSnapshot,
+                _theme_header: ThemeHeaderSettings,
+            ) -> Result<(), String> {
                 Ok(())
             }
             fn settings(&self) -> Result<PerformanceRuntimeSettings, String> {
@@ -1782,6 +1810,9 @@ mod tests {
             }
             fn publish_metrics(&self, snapshot: &MetricsSnapshot) -> Result<(), String> {
                 self.0.lock().unwrap().push(snapshot.sampled_at_epoch_ms);
+                Ok(())
+            }
+            fn publish_theme_header(&self, _settings: &ThemeHeaderSettings) -> Result<(), String> {
                 Ok(())
             }
         }
