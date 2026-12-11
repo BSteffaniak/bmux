@@ -7,10 +7,11 @@
 //! ```
 //!
 //! The scene is the size of a large asset graph: 3000 items of 30 x 4 world units in four outer
-//! zones of ten inner zones each, the first tenth of them sources and every other item linked
-//! to one to three earlier items anywhere in the plane (about 5,400 S-curve connectors, with
-//! arrowheads once items are drawn larger than points), arranged by `bmux_arrange`. One item is
-//! selected, so its lineage is emphasised and its connectors win the cells they share.
+//! zones of five inner zones each (24 zones: an item's group shares its location's parity), the
+//! first tenth of them sources and every other item linked to one to three earlier items
+//! anywhere in the plane (about 5,400 S-curve connectors, with arrowheads once items are drawn
+//! larger than points), arranged by `bmux_arrange`. One item is selected, so its lineage is
+//! emphasised and its connectors win the cells they share.
 //!
 //! Each zoom (0.01, 0.1, 0.3 and 1.0, the camera on the plane's centre) paints 200 x 60 frames
 //! into a reused buffer. A frame is what a caller does every frame: describe the connectors
