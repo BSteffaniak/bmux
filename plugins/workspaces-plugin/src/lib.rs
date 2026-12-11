@@ -422,7 +422,7 @@ async fn run_history_writer_loop<H: Host>(
         if !persistence.is_dirty() {
             persistence.notify.notified().await;
         }
-        switchy_async::time::sleep(debounce).await;
+        bmux_plugin_sdk::rt::time::sleep(debounce).await;
         if persistence.flush_if_dirty(&state, &host).await.is_err() {
             // Keep `dirty_gen > persisted_gen` so the next mutation or
             // deactivation retries without spinning tightly on storage errors.

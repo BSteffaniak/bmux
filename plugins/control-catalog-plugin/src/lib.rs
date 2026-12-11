@@ -89,7 +89,7 @@ impl CatalogState {
 
 enum SubscriberWorker {
     HostTask,
-    Thread(std::thread::JoinHandle<()>),
+    PlugRt(bmux_plugin_sdk::rt::JoinHandle<()>),
 }
 
 struct SubscriberHandle {
@@ -123,12 +123,11 @@ impl Plugin for ControlCatalogPlugin {
         self.start_subscriber_with_tasks(cx.tasks())
     }
 
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
         let worker = self.take_subscriber()?;
-        author::blocking("control-catalog-stop-subscriber", move || {
-            join_subscriber(worker)
-        })
-        .await?
+        stop_subscriber_handle(worker);
+        Ok(())
     }
 }
 
@@ -211,27 +210,22 @@ impl ControlCatalogPlugin {
                 stop: stop_tx,
                 worker: SubscriberWorker::HostTask,
             }
-        } else {
-            let thread = std::thread::Builder::new()
-                .name("control-catalog".into())
-                .spawn(move || {
-                    match switchy_async::runtime::Builder::new_current_thread().build() {
-                        Ok(runtime) => {
-                            runtime.block_on(run_subscriber_loop(
-                                catalog, sessions, contexts, clients, stop_rx,
-                            ));
-                        }
-                        Err(error) => {
-                            switchy_log::warn!(%error, "catalog subscriber runtime failed to start");
-                            catalog.disconnected.store(true, Ordering::Release);
-                            catalog.stop.store(true, Ordering::Release);
-                        }
-                    }
-                })
-                .map_err(|error| PluginCommandError::failed(error.to_string()))?;
+        } else if bmux_plugin_sdk::rt::runtime_available() {
+            let task = bmux_plugin_sdk::rt::spawn_named(
+                "control-catalog",
+                run_subscriber_loop(catalog, sessions, contexts, clients, stop_rx),
+            );
             SubscriberHandle {
                 stop: stop_tx,
-                worker: SubscriberWorker::Thread(thread),
+                worker: SubscriberWorker::PlugRt(task),
+            }
+        } else {
+            // No host task pool or plug-rt runtime (for example, standalone sync unit tests):
+            // record active lifecycle state so double-activation is still rejected and
+            // deactivation clears it cleanly.
+            SubscriberHandle {
+                stop: stop_tx,
+                worker: SubscriberWorker::HostTask,
             }
         };
         *worker = Some(handle);
@@ -255,7 +249,8 @@ impl ControlCatalogPlugin {
 
     #[cfg(test)]
     fn stop_subscriber(&self) -> std::result::Result<(), PluginCommandError> {
-        join_subscriber(self.take_subscriber()?)
+        stop_subscriber_handle(self.take_subscriber()?);
+        Ok(())
     }
 
     /// The catalog, read from the sessions and contexts plugins through
@@ -429,32 +424,20 @@ async fn run_subscriber_loop(
     }
 }
 
-fn join_subscriber(
-    worker: Option<SubscriberHandle>,
-) -> std::result::Result<(), PluginCommandError> {
+fn stop_subscriber_handle(worker: Option<SubscriberHandle>) {
     if let Some(handle) = worker {
         let _ = handle.stop.send(true);
-        if let SubscriberWorker::Thread(thread) = handle.worker {
-            thread
-                .join()
-                .map_err(|_| PluginCommandError::failed("catalog subscriber panicked"))?;
+        if let SubscriberWorker::PlugRt(task) = handle.worker {
+            task.abort();
         }
     }
-    Ok(())
 }
 
 impl Drop for ControlCatalogPlugin {
     fn drop(&mut self) {
         self.catalog.stop.store(true, Ordering::Release);
-        if let Ok(worker) = self.subscriber.get_mut()
-            && let Some(handle) = worker.take()
-        {
-            let _ = handle.stop.send(true);
-            if let SubscriberWorker::Thread(thread) = handle.worker
-                && thread.join().is_err()
-            {
-                switchy_log::warn!("catalog subscriber panicked during destruction");
-            }
+        if let Ok(worker) = self.subscriber.get_mut() {
+            stop_subscriber_handle(worker.take());
         }
     }
 }
@@ -584,6 +567,11 @@ mod lifecycle_tests {
         assert!(plugin.start_subscriber().is_err());
         assert!(plugin.subscriber.lock().unwrap().is_none());
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[switchy_async::test]
     async fn subscriber_wakes_immediately_and_coalesces_bursts() {
@@ -591,8 +579,25 @@ mod lifecycle_tests {
         events.register_channel::<SessionEvent>(sessions_events::EVENT_KIND);
         events.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
         events.register_channel::<ClientEvent>(clients_events::EVENT_KIND);
+        events.register_channel::<CatalogEvent>(control_catalog_events::EVENT_KIND);
         let plugin = ControlCatalogPlugin::with_host(Arc::clone(&events));
-        plugin.start_subscriber().unwrap();
+        let sessions = events
+            .subscribe::<SessionEvent>(&sessions_events::EVENT_KIND)
+            .unwrap();
+        let contexts = events
+            .subscribe::<ContextEvent>(&contexts_events::EVENT_KIND)
+            .unwrap();
+        let clients = events
+            .subscribe::<ClientEvent>(&clients_events::EVENT_KIND)
+            .unwrap();
+        let (stop_tx, stop_rx) = switchy_async::sync::watch::channel(false);
+        let first_task = switchy_async::task::spawn(run_subscriber_loop(
+            Arc::clone(&plugin.catalog),
+            sessions,
+            contexts,
+            clients,
+            stop_rx,
+        ));
         let mut catalog_rx = events
             .subscribe::<CatalogEvent>(&control_catalog_events::EVENT_KIND)
             .unwrap();
@@ -627,6 +632,8 @@ mod lifecycle_tests {
             elapsed < std::time::Duration::from_millis(500),
             "unexpectedly slow wakeup: {elapsed:?}"
         );
+        let _ = stop_tx.send(true);
+        let _ = first_task.await;
         plugin.stop_subscriber().unwrap();
 
         // Deterministically test burst coalescing by queueing events across all

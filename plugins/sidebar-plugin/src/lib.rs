@@ -1642,12 +1642,6 @@ impl CompanionState {
             .map_err(|error| format!("remembering sidebar groups in {}: {error}", file.display()))
     }
 
-    fn effective_selected_context_id(&self) -> Option<Uuid> {
-        self.optimistic_selected
-            .map(|selection| selection.context_id)
-            .or(self.selected_context_id)
-    }
-
     /// Optimistically mark `target` active immediately on click/Enter so the
     /// sidebar repaints on the very next local frame before the server
     /// `activate-tab` round-trip completes. Returns whether the highlight
@@ -1696,16 +1690,28 @@ impl CompanionState {
                 self.optimistic_selected = None;
             }
         }
-        self.catalog = catalog;
-        self.rebuild_snapshot();
+        self.apply_arranged_catalog(catalog);
     }
 
     fn rebuild_snapshot(&mut self) {
-        let snapshot = personal_tabs::arrange(
-            &self.catalog,
-            self.personal.as_ref(),
-            self.effective_selected_context_id(),
-        );
+        let catalog = self.catalog.clone();
+        self.apply_arranged_catalog(catalog);
+    }
+
+    fn apply_arranged_catalog(&mut self, catalog: tabs_list::TabListSnapshot) {
+        let mut snapshot =
+            personal_tabs::arrange(&catalog, self.personal.as_ref(), self.selected_context_id);
+        if let Some(optimistic) = self.optimistic_selected
+            && snapshot
+                .tabs
+                .iter()
+                .any(|tab| tab.id == optimistic.context_id)
+        {
+            for tab in &mut snapshot.tabs {
+                tab.active = tab.id == optimistic.context_id;
+            }
+        }
+        self.catalog = catalog;
         if self.snapshot != snapshot {
             let active = |snapshot: &tabs_list::TabListSnapshot| {
                 snapshot
