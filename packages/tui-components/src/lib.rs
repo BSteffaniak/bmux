@@ -80,6 +80,8 @@ pub mod panel_window;
 pub mod picker_frame;
 #[cfg(feature = "plane")]
 pub mod plane;
+#[cfg(all(test, feature = "all"))]
+mod plane_bench;
 #[cfg(feature = "progress-bar")]
 pub mod progress_bar;
 #[cfg(feature = "radio-group")]
