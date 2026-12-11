@@ -393,8 +393,27 @@ impl Plot<'_> {
     }
 }
 
-/// A mode's dot geometry, worked out once per raster: dots per cell are powers of two, so a dot's
-/// cell and bit come from shifts, masks and one table lookup.
+// `Geometry` needs every mode's dots per cell to be powers of two (shifts and masks) and to fit
+// its `[[u8; 4]; 2]` bit table. The match makes adding a mode fail to compile until it is listed.
+const _: () = {
+    const fn next(mode: SubcellMode) -> Option<SubcellMode> {
+        match mode {
+            SubcellMode::Braille => Some(SubcellMode::Quadrant),
+            SubcellMode::Quadrant => Some(SubcellMode::HalfBlock),
+            SubcellMode::HalfBlock => None,
+        }
+    }
+    let mut mode = Some(SubcellMode::Braille);
+    while let Some(current) = mode {
+        let (across, down) = current.dots_per_cell();
+        assert!(across.is_power_of_two() && down.is_power_of_two());
+        assert!(across <= 2 && down <= 4);
+        mode = next(current);
+    }
+};
+
+/// A mode's dot geometry, worked out once per raster: dots per cell are powers of two (asserted
+/// for every mode above), so a dot's cell and bit come from shifts, masks and one table lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Geometry {
     across_shift: u32,
