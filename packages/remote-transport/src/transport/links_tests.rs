@@ -100,8 +100,9 @@ fn two_homes() -> Connector {
 }
 
 /// With two homes, where only the primary reaches a host whose links are
-/// off, the refusal ends the connect at once (the other home's dial would
-/// run until its handshake gives up) and reads as [`unsupported`].
+/// off, the refusal ends the dial at once (the other home's dial would run
+/// until its handshake gives up) and reads as [`unsupported`], then again
+/// without a dial while the pool remembers it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refusal_on_one_route_ends_the_connect() {
     let connector = two_homes();
@@ -119,17 +120,22 @@ async fn a_refusal_on_one_route_ends_the_connect() {
         "connect_with waits for every route"
     );
 
-    let error = rt::time::timeout(
-        HANG_GUARD,
-        connect_unless_refused(&connector, &addr, &limits),
-    )
-    .await
-    .expect("the refusal ends the connect")
-    .expect_err("the host refuses links");
-    assert!(error.is_no_application_protocol(), "{error:?}");
+    let pool = LinkPool::new(connector).with_unsupported_memory(LINKLESS_RECHECK);
+    let dial = Dial::new(addr.clone(), SESSION_V2_ALPN);
+    let error = rt::time::timeout(HANG_GUARD, pool.link(addr.id, dial.clone()))
+        .await
+        .expect("the refusal ends the dial")
+        .expect_err("the host refuses links");
+    assert!(
+        matches!(&error, PoolError::Unsupported(Some(error)) if error.is_no_application_protocol()),
+        "{error:?}"
+    );
     let error = bmux_error::Error::new(error).context("could not reach the host");
     assert!(unsupported(&error));
-    connector.close().await;
+    let remembered = pool.link(addr.id, dial).await.expect_err("remembered");
+    assert_eq!(remembered, PoolError::Unsupported(None));
+    assert!(unsupported(&bmux_error::Error::new(remembered)));
+    pool.close(0, b"done").await;
 }
 
 /// bmux's stream kinds at their limits fit the stream credit each route of

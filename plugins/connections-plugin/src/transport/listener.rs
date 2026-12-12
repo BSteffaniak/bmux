@@ -369,6 +369,7 @@ impl Listener {
                 &context.host_secret,
                 &named,
                 &context.link_tuning,
+                forwarding,
             ))
         });
         let live = Arc::new(LiveRegistry::default());
@@ -834,11 +835,8 @@ async fn admit_link_channel(
     delegation::admit(answer).await;
     if let Err(refusal) = link_host.offer(home, connection.clone(), device, slot) {
         switchy_log::debug!(error = %refusal, "connections.link.channel_refused");
-        let code = match refusal {
-            links::Refusal::OtherDevice => close::NOT_PAIRED,
-            links::Refusal::Closed => close::STOPPING,
-        };
-        connection.close(code, b"link refused");
+        let links::Refusal::Closed = refusal;
+        connection.close(close::STOPPING, b"link refused");
     }
 }
 

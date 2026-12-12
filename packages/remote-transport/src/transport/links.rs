@@ -18,7 +18,13 @@
 //!   is active. A channel the host has not admitted never joins a link, so no
 //!   session byte crosses one; all channels of one link speak for the same
 //!   device (the host refuses a channel whose device differs from the one
-//!   already serving that client endpoint key).
+//!   already serving that client endpoint key: the host connector's
+//!   `switchy_connect` admission, which also turns forwards off on the
+//!   links of a host without forward targets before they answer a stream).
+//! * **Dialing.** A process keeps one link per host (a `switchy_connect`
+//!   link pool keyed by host key): concurrent dials of one host share one,
+//!   a closed link is dialed again, and a host that refuses the link ALPN
+//!   is reached on the plain ALPNs for [`LINKLESS_RECHECK`].
 //! * **Streams.** Each session stream, and each forwarded stream
 //!   ([`super::forward`]), is a `switchy_connect` resumable stream
 //!   ([`switchy_connect::resume`], configured by [`resume_config`]) over
@@ -56,10 +62,14 @@ use std::time::Duration;
 use switchy_async::io::DuplexStream;
 use switchy_async::sync::mpsc;
 pub use switchy_connect::Link;
-use switchy_connect::observe::{BackendReport, ConnectorEvent, DecisionOutcome, RouteDecision};
+use switchy_connect::admission::{
+    Admission, Admitted, Credential, Credentialed, PeerInfo, Refusal as Refused,
+};
+use switchy_connect::observe::{BackendReport, DecisionOutcome, RouteDecision};
 pub use switchy_connect::observe::{ConnectorReport, LinkReport};
 use switchy_connect::p2p::P2pSession;
 use switchy_connect::policy::{Criterion, RoutePolicy};
+use switchy_connect::pool::{Dial, DialRefusal, LinkPool, PoolError};
 use switchy_connect::resume::{KindId, ResumeConfig};
 use switchy_connect::{Backend, Channel, Connector, ConnectorConfig, DialContext, LinkEvent};
 use switchy_p2p::{
@@ -74,15 +84,28 @@ pub fn alpn() -> Vec<u8> {
 }
 
 /// Whether a link dial failed because the host refuses the link ALPN (a
-/// host without links, or with them turned off).
+/// host without links, or with them turned off), now or within
+/// [`LINKLESS_RECHECK`] of last time.
 #[must_use]
 pub fn unsupported(error: &bmux_error::Error) -> bool {
     error.chain().any(|cause| {
         cause
-            .downcast_ref::<ConnectError>()
-            .is_some_and(ConnectError::is_no_application_protocol)
+            .downcast_ref::<PoolError>()
+            .is_some_and(PoolError::is_unsupported)
+            || cause
+                .downcast_ref::<ConnectError>()
+                .is_some_and(ConnectError::is_no_application_protocol)
     })
 }
+
+/// How long a host found to refuse the link ALPN is reached on the plain
+/// ALPNs before a link is dialed again.
+///
+/// The mark only saves a failed handshake per dial, so it expires: a host
+/// that turns links on is soon reached over one, and a refusal forged on
+/// the path (the QUIC Initial packets that carry it are not authenticated)
+/// costs at most a few minutes without a link, never the process lifetime.
+pub const LINKLESS_RECHECK: Duration = Duration::from_mins(5);
 
 /// The application close code a link dial or a link ended with, when the
 /// host closed it with one (a refusal, see [`close`]).
@@ -416,10 +439,10 @@ fn log_link_event(link: u64, event: &LinkEvent) {
 /// A log of every event the link records (the diagnostic ones too:
 /// throttling, decisions and the peer's decisions; see
 /// [`log_link_event`]), until the link closes.
-fn watch_link(link: &Link) -> rt::JoinHandle<()> {
+fn watch_link(link: &Link) {
     let id = link.stable_id();
     let mut recorded = link.observer().subscribe();
-    rt::spawn_named("remote-link-events", async move {
+    drop(rt::spawn_named("remote-link-events", async move {
         // The record closes once the link closes.
         while let Some(event) = recorded.next().await {
             match event {
@@ -431,7 +454,7 @@ fn watch_link(link: &Link) -> rt::JoinHandle<()> {
                 ),
             }
         }
-    })
+    }));
 }
 
 /// `direct`, `relay` or `unknown` for the link's current route, with its
@@ -572,31 +595,16 @@ impl Backend for HomeBackend {
     }
 }
 
-/// A link to one host, with what its streams need.
+/// A link to one host, with what its streams need. Its events are logged
+/// ([`log_link_event`]) from when it is dialed or accepted until it closes.
+#[derive(Debug)]
 pub struct HostLink {
     link: Link,
-    watcher: rt::JoinHandle<()>,
-}
-
-impl std::fmt::Debug for HostLink {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("HostLink")
-            .field("link", &self.link)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for HostLink {
-    fn drop(&mut self) {
-        self.watcher.abort();
-    }
 }
 
 impl HostLink {
-    fn new(link: Link) -> Self {
-        let watcher = watch_link(&link);
-        Self { link, watcher }
+    const fn new(link: Link) -> Self {
+        Self { link }
     }
 
     /// The link.
@@ -671,19 +679,18 @@ impl HostLink {
 }
 
 /// The connecting side's links: one endpoint per home, and one link per
-/// host over all of them.
+/// host over all of them (a [`LinkPool`] keyed by host key).
 pub struct Dialer {
-    connector: Connector,
+    pool: LinkPool<quic::PublicKey>,
     homes: Vec<Home>,
     limits: TransportLimits,
-    links: switchy_async::sync::Mutex<HashMap<quic::PublicKey, Arc<HostLink>>>,
 }
 
 impl std::fmt::Debug for Dialer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Dialer")
-            .field("connector", &self.connector)
+            .field("connector", self.pool.connector())
             .finish_non_exhaustive()
     }
 }
@@ -691,8 +698,9 @@ impl std::fmt::Debug for Dialer {
 impl Dialer {
     /// Links from `endpoints` (one per home, bound with the process's own
     /// key `session`), each channel vouched for by `device`, dialed with
-    /// `limits` and measured as `tuning` says. Must be made on the host
-    /// runtime.
+    /// `limits` and measured as `tuning` says. A host that refuses the
+    /// link ALPN is not dialed for a link again for [`LINKLESS_RECHECK`].
+    /// Must be made on the host runtime.
     #[must_use]
     pub fn new(
         device: &quic::SecretKey,
@@ -729,11 +737,18 @@ impl Dialer {
             backends,
         )
         .with_resume(resume_config());
+        let pool = LinkPool::new(connector)
+            .with_unsupported_memory(LINKLESS_RECHECK)
+            .with_fallback(|host: &quic::PublicKey, refusal: &DialRefusal| {
+                if matches!(refusal, DialRefusal::Unsupported) {
+                    switchy_log::info!(host = %host.fmt_short(), "connections.dial.linkless_host");
+                }
+            })
+            .on_link(|_: &quic::PublicKey, link: &Link| watch_link(link));
         Self {
-            connector,
+            pool,
             homes,
             limits,
-            links: switchy_async::sync::Mutex::default(),
         }
     }
 
@@ -759,124 +774,55 @@ impl Dialer {
     }
 
     /// The link to `route`'s host, dialing one when there is none or the
-    /// last one closed.
+    /// last one closed (concurrent callers share one dial).
     ///
     /// # Errors
     /// Fails when no home reaches the host within `timeout`, the host
     /// refuses the link ALPN ([`unsupported`]) or this device
     /// ([`close_code`]).
     pub async fn link(&self, route: &HostRoute, timeout: Duration) -> Result<Arc<HostLink>> {
-        let mut links = self.links.lock().await;
-        if let Some(existing) = links.get(&route.host_key) {
-            if !existing.is_closed() {
-                return Ok(Arc::clone(existing));
-            }
-            links.remove(&route.host_key);
+        let dial = Dial::new(self.addr(route), SESSION_V2_ALPN)
+            .with_limits(self.limits)
+            .with_timeout(timeout);
+        match self.pool.link(route.host_key, dial).await {
+            Ok(link) => Ok(Arc::new(HostLink::new(link))),
+            Err(PoolError::TimedOut(_)) => Err(bmux_error::err!(
+                "the host did not answer within {}s",
+                timeout.as_secs()
+            )),
+            Err(error) => Err(bmux_error::Error::new(error).context("could not reach the host")),
         }
-        let addr = self.addr(route);
-        let link = rt::time::timeout(
-            timeout,
-            connect_unless_refused(&self.connector, &addr, &self.limits),
-        )
-        .await
-        .map_err(|_| bmux_error::err!("the host did not answer within {}s", timeout.as_secs()))?
-        .map_err(|error| bmux_error::Error::new(error).context("could not reach the host"))?;
-        let link = Arc::new(HostLink::new(link));
-        links.insert(route.host_key, Arc::clone(&link));
-        drop(links);
-        Ok(link)
     }
 
     /// Forget `route`'s link, when it is `link`.
-    pub async fn forget(&self, route: &HostRoute, link: &HostLink) {
-        self.links.lock().await.retain(|host, cached| {
-            *host != route.host_key || cached.link.stable_id() != link.link.stable_id()
-        });
+    pub fn forget(&self, route: &HostRoute, link: &HostLink) {
+        self.pool.forget(&route.host_key, &link.link);
     }
 
     /// The link to `route`'s host, if one is up.
-    pub async fn existing(&self, route: &HostRoute) -> Option<Arc<HostLink>> {
-        self.links
-            .lock()
-            .await
-            .get(&route.host_key)
-            .filter(|link| !link.is_closed())
-            .cloned()
+    #[must_use]
+    pub fn existing(&self, route: &HostRoute) -> Option<Arc<HostLink>> {
+        self.pool
+            .existing(&route.host_key)
+            .map(|link| Arc::new(HostLink::new(link)))
     }
 
     /// Live links.
-    pub async fn live_links(&self) -> usize {
-        self.links
-            .lock()
-            .await
-            .values()
-            .filter(|link| !link.is_closed())
-            .count()
+    #[must_use]
+    pub fn live_links(&self) -> usize {
+        self.pool.live_links()
     }
 
     /// Everything about the connector now: each home's endpoint, every
     /// link with its routes and their scores, counters, recent events.
     #[must_use]
     pub fn report(&self) -> ConnectorReport {
-        self.connector.report()
+        self.pool.connector().report()
     }
 
     /// Close every link and endpoint.
     pub async fn close(&self) {
-        for (_, link) in self.links.lock().await.drain() {
-            link.close(close::DONE, b"released");
-        }
-        self.connector.close().await;
-    }
-}
-
-/// Connect a link to `addr`, ending the attempt as soon as any route's
-/// dial is refused for the link ALPN.
-///
-/// `Connector::connect_with` waits for every route's dial before it
-/// returns its best error, and a route through a home the host is not on
-/// (bmux's relays, for an old `auto` host on n0's) only ends when the
-/// handshake gives up. A refusal of the protocol is the host's answer for
-/// every route, so it ends the attempt at once with that refusal, which
-/// [`unsupported`] recognizes.
-async fn connect_unless_refused(
-    connector: &Connector,
-    addr: &PeerAddr,
-    limits: &TransportLimits,
-) -> std::result::Result<Link, ConnectError> {
-    // Subscribed before the connect starts, so its first event is seen.
-    let mut events = connector.observer().subscribe();
-    let peer = addr.id;
-    let refused = async move {
-        let mut attempt = None;
-        loop {
-            let Some(next) = events.next().await else {
-                // The connector closed; the connect ends on its own.
-                return std::future::pending().await;
-            };
-            // Missed events only delay the answer to the connect's own.
-            let Ok(observed) = next else { continue };
-            match observed.event {
-                ConnectorEvent::ConnectStarted {
-                    attempt: number,
-                    link: None,
-                    addr: started,
-                    ..
-                } if started.id == peer => attempt = Some(number),
-                ConnectorEvent::DialFailed {
-                    attempt: number,
-                    error,
-                    ..
-                } if Some(number) == attempt && error.is_no_application_protocol() => {
-                    return error;
-                }
-                _ => {}
-            }
-        }
-    };
-    switchy_async::select! {
-        link = connector.connect_with(addr, SESSION_V2_ALPN, limits) => link,
-        error = refused => Err(error),
+        self.pool.close(u64::from(close::DONE), b"released").await;
     }
 }
 
@@ -1023,11 +969,82 @@ impl Devices {
     }
 }
 
+/// What the listener proved about a link channel before handing it over:
+/// the device its delegation vouched for, and its connection. The host's
+/// [`DeviceAdmission`] reads it.
+struct ChannelProof {
+    device: quic::PublicKey,
+    connection: quic::Connection,
+}
+
+/// A channel counted in [`Devices`] until its session closes.
+struct Entered {
+    devices: Arc<Devices>,
+    peer: PeerId,
+    connection: quic::Connection,
+}
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        self.devices.leave(&self.peer, &self.connection);
+    }
+}
+
+/// The host connector's admission: every channel of a client endpoint key
+/// speaks for one device, and a link a host without forward targets
+/// accepts never offers forwards.
+struct DeviceAdmission {
+    devices: Arc<Devices>,
+    forwarding: bool,
+}
+
+impl DeviceAdmission {
+    fn refused(error: &str, code: u32) -> Refused {
+        switchy_log::debug!(error = %error, "connections.link.channel_refused");
+        Refused::new(u64::from(code), "link refused")
+    }
+}
+
+#[async_trait]
+impl Admission for DeviceAdmission {
+    async fn admit(&self, peer: &PeerInfo) -> std::result::Result<Admitted, Refused> {
+        let Some(proof) = peer
+            .credential
+            .as_ref()
+            .and_then(Credential::get::<ChannelProof>)
+        else {
+            // Only channels the listener admitted reach the connector.
+            return Err(Self::refused(
+                "a channel without a delegation",
+                close::STOPPING,
+            ));
+        };
+        if !self
+            .devices
+            .enter(peer.peer, proof.device, &peer.backend, &proof.connection)
+        {
+            return Err(Self::refused(
+                "a channel for another device than the link's",
+                close::NOT_PAIRED,
+            ));
+        }
+        let mut admitted = Admitted::new()
+            .holding(Entered {
+                devices: Arc::clone(&self.devices),
+                peer: peer.peer,
+                connection: proof.connection.clone(),
+            })
+            .with_grant(proof.device);
+        if !self.forwarding {
+            admitted = admitted.with_accept_limit(StreamKind::Forward.id(), None);
+        }
+        Ok(admitted)
+    }
+}
+
 /// Why the host would not take a link channel.
 #[derive(Debug)]
 pub enum Refusal {
-    /// The client endpoint's other channels speak for another device.
-    OtherDevice,
     /// No endpoint of that name, or hosting is stopping.
     Closed,
 }
@@ -1035,7 +1052,6 @@ pub enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::OtherDevice => "a channel for another device than the link's",
             Self::Closed => "links are not being served",
         })
     }
@@ -1044,7 +1060,8 @@ impl std::fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// The host side of links: a connector over the host's endpoints, fed the
-/// link channels the listener admitted.
+/// link channels the listener admitted, each put to [`DeviceAdmission`]
+/// before it joins a link.
 pub struct LinkHost {
     connector: Connector,
     backends: Vec<Arc<HostBackend>>,
@@ -1063,13 +1080,15 @@ impl std::fmt::Debug for LinkHost {
 impl LinkHost {
     /// Links to `secret`'s host over `endpoints`, by home name, measured as
     /// `tuning` says (the dialer leads each link's choices; this side
-    /// measures what it sends and reports a throttle it catches). Must be
-    /// made on the host runtime.
+    /// measures what it sends and reports a throttle it catches). Its links
+    /// take forwards only with `forwarding`. Must be made on the host
+    /// runtime.
     #[must_use]
     pub fn new(
         secret: &quic::SecretKey,
         endpoints: &[(&str, quic::Endpoint)],
         tuning: &LinkTuning,
+        forwarding: bool,
     ) -> Self {
         let backends: Vec<Arc<HostBackend>> = endpoints
             .iter()
@@ -1083,6 +1102,7 @@ impl LinkHost {
                 })
             })
             .collect();
+        let devices = Arc::<Devices>::default();
         let connector = Connector::new(
             ConnectorConfig {
                 secret: connector_secret(secret),
@@ -1094,22 +1114,28 @@ impl LinkHost {
                 .map(|backend| Arc::clone(backend) as Arc<dyn Backend>)
                 .collect(),
         )
-        .with_resume(resume_config());
+        .with_resume(resume_config())
+        .with_admission(DeviceAdmission {
+            devices: Arc::clone(&devices),
+            forwarding,
+        });
         Self {
             connector,
             backends,
-            devices: Arc::default(),
+            devices,
         }
     }
 
     /// Hand over a link channel the listener accepted on endpoint `home`,
     /// whose delegation proved `device` (which the listener checked is an
-    /// active device). It joins its link, or starts one ([`Self::accept`]).
-    /// `permit` is held as long as the channel lives.
+    /// active device). It joins its link, or starts one ([`Self::accept`]),
+    /// once the connector's admission takes it: a channel whose client
+    /// endpoint already speaks for another device is closed with
+    /// `NOT_PAIRED` ("link refused"). `permit` is held as long as the
+    /// channel lives.
     ///
     /// # Errors
-    /// Refuses a channel whose client endpoint already speaks for another
-    /// device, and any while links are not served.
+    /// Refuses any channel while links are not served.
     pub fn offer(
         &self,
         home: &str,
@@ -1122,29 +1148,29 @@ impl LinkHost {
             .iter()
             .find(|backend| backend.name == home)
             .ok_or(Refusal::Closed)?;
-        let peer = peer_id(&connection.remote_id());
-        if !self.devices.enter(peer, device, home, &connection) {
-            return Err(Refusal::OtherDevice);
-        }
         // The host's endpoints grant each connection this credit: the
         // link keeps its resumable streams within it.
         let session = P2pSession::new(
             P2pConnection::new(connection.clone())
                 .with_incoming_stream_limit(ROUTE_STREAM_CREDIT_U32),
         );
+        let proof = Credential::new(ChannelProof {
+            device,
+            connection: connection.clone(),
+        });
         if backend
             .channels
-            .send(Channel::Session(Box::new(session)))
+            .send(Channel::Session(Box::new(Credentialed::new(
+                Box::new(session),
+                proof,
+            ))))
             .is_err()
         {
-            self.devices.leave(&peer, &connection);
             return Err(Refusal::Closed);
         }
-        let devices = Arc::clone(&self.devices);
         drop(rt::spawn_named("remote-link-channel", async move {
             let _permit = permit;
             connection.closed().await;
-            devices.leave(&peer, &connection);
         }));
         Ok(())
     }
@@ -1153,7 +1179,10 @@ impl LinkHost {
     pub async fn accept(&self) -> Option<AcceptedLink> {
         loop {
             let link = self.connector.accept().await?;
-            let Some(device) = self.devices.device(&link.peer()) else {
+            let device = link
+                .grant()
+                .and_then(|grant| grant.get::<quic::PublicKey>().copied());
+            let (Some(device), Some(_)) = (device, self.devices.device(&link.peer())) else {
                 // Its channels closed before it was taken.
                 link.close(u64::from(close::DONE), b"no channel left");
                 continue;
@@ -1200,6 +1229,7 @@ impl std::fmt::Debug for AcceptedLink {
 
 impl AcceptedLink {
     fn new(link: Link, device: quic::PublicKey) -> Self {
+        watch_link(&link);
         Self {
             link: HostLink::new(link),
             device,
@@ -1215,6 +1245,7 @@ impl AcceptedLink {
     pub fn streams(&self, forwarding: bool) -> mpsc::BoundedReceiver<(StreamKind, DuplexStream)> {
         let link = self.link.link.clone();
         if !forwarding {
+            // Normally the admission already turned forwards off.
             link.set_accept_limit(StreamKind::Forward.id(), None);
         }
         let (streams, received) = mpsc::channel(4);

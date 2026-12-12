@@ -134,8 +134,6 @@ pub struct ConnectionManager {
     /// Links to hosts, over one endpoint per home (the first is
     /// [`Self::endpoint`]).
     dialer: switchy_async::sync::OnceCell<super::links::Dialer>,
-    /// Hosts found to refuse links.
-    linkless_hosts: LegacyHosts,
 }
 
 /// What a cached connection to a host carries. Each is its own QUIC
@@ -201,7 +199,6 @@ impl ConnectionManager {
             legacy_hosts: LegacyHosts::default(),
             connections: switchy_async::sync::Mutex::default(),
             dialer: switchy_async::sync::OnceCell::new(),
-            linkless_hosts: LegacyHosts::default(),
         })
     }
 
@@ -584,20 +581,13 @@ impl ConnectionManager {
         route: &HostRoute,
         timeout: Duration,
     ) -> Result<Option<Arc<super::links::HostLink>>> {
-        if !self.links_enabled()
-            || self
-                .linkless_hosts
-                .is_legacy(&route.host_key, Instant::now())
-        {
+        if !self.links_enabled() {
             return Ok(None);
         }
+        // The dialer remembers a host that refused links (and logs it).
         match self.dialer().await?.link(route, timeout).await {
             Ok(link) => Ok(Some(link)),
-            Err(error) if super::links::unsupported(&error) => {
-                switchy_log::info!(host = %route.host_key.fmt_short(), "connections.dial.linkless_host");
-                self.linkless_hosts.mark(route.host_key, Instant::now());
-                Ok(None)
-            }
+            Err(error) if super::links::unsupported(&error) => Ok(None),
             Err(error) => Err(super::links::close_code(&error)
                 .and_then(refused_code)
                 .map_or(error, Into::into)),
@@ -696,7 +686,7 @@ impl ConnectionManager {
                         return Err(bmux_error::Error::new(error)
                             .context(format!("open a {kind} stream to the host")));
                     }
-                    dialer.forget(route, &link).await;
+                    dialer.forget(route, &link);
                     if attempt == 1 {
                         return Err(
                             bmux_error::Error::new(error).context("open a stream to the host")
@@ -788,7 +778,7 @@ impl ConnectionManager {
             .filter(|connection| connection.close_reason().is_none())
             .count();
         if let Some(dialer) = self.dialer.get() {
-            return connections + dialer.live_links().await;
+            return connections + dialer.live_links();
         }
         connections
     }

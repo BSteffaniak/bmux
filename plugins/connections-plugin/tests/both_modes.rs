@@ -252,10 +252,9 @@ async fn contract(mode: Mode) -> author::Result<()> {
         .map_err(|error| failed(mode, format!("{error:#}")))?;
     let host_link = dialer
         .existing(&route)
-        .await
         .ok_or_else(|| failed(mode, "the session stream did not go over a link"))?;
     assert!(!host_link.is_closed(), "{mode:?}: the link is up");
-    assert_eq!(dialer.live_links().await, 1, "{mode:?}");
+    assert_eq!(dialer.live_links(), 1, "{mode:?}");
     let ping = bmux_ipc::Envelope::new(7, bmux_ipc::EnvelopeKind::Request, b"ping".to_vec());
     stream
         .send_envelope(&ping)
