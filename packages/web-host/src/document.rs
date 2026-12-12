@@ -113,7 +113,13 @@ impl SnapshotPublisher {
             capability: document.capability,
             bytes: bytes.into(),
         };
-        self.publish_inner(publication_revision, None, None, resources, Some(encoded))
+        self.publish_inner(
+            publication_revision,
+            None,
+            (None, None),
+            resources,
+            Some(encoded),
+        )
     }
 }
 

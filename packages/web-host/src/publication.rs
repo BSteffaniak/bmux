@@ -53,8 +53,54 @@ impl SnapshotPublisher {
         binary: BinaryPresentation,
         resources: BTreeMap<String, Resource>,
     ) -> io::Result<()> {
-        self.publish_inner(revision, json, Some(binary), resources, None)
+        self.publish_inner(revision, json, (Some(binary), None), resources, None)
     }
+
+    /// [`Self::publish_representations`] with presentation version 2 beside version 1: the
+    /// same frame with its native picture draws (`BMWP\x06`), served only to viewers that
+    /// subscribe with `version=2` (see [`crate::pictures`]). `None` when the frame has no
+    /// draws: version-2 viewers then receive the version-1 bytes, which carry none.
+    ///
+    /// # Errors
+    /// As [`Self::publish_representations`]; a pictures delta must name the same
+    /// predecessor rules as the binary one.
+    pub fn publish_picture_representations(
+        &self,
+        revision: u64,
+        json: Option<Arc<[u8]>>,
+        binary: BinaryPresentation,
+        pictures: Option<BinaryPresentation>,
+        resources: BTreeMap<String, Resource>,
+    ) -> io::Result<()> {
+        self.publish_inner(revision, json, (Some(binary), pictures), resources, None)
+    }
+}
+
+/// Version-2 bytes follow the version-1 rules: bounded, and a delta only against the
+/// immediately preceding binary publication.
+pub(crate) fn validate_pictures(
+    max_bytes: usize,
+    revision: u64,
+    binary: Option<&BinaryPresentation>,
+    pictures: Option<&BinaryPresentation>,
+    current: Option<&Snapshot>,
+) -> io::Result<()> {
+    let Some(pictures) = pictures else {
+        return Ok(());
+    };
+    if binary.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "browser picture representation requires the binary representation",
+        ));
+    }
+    validate(
+        max_bytes,
+        revision,
+        Some(pictures),
+        &BTreeMap::new(),
+        current,
+    )
 }
 
 pub(crate) fn validate(

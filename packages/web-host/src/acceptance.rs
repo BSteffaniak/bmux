@@ -245,7 +245,17 @@ async fn negotiated_binary_resources_and_repair() {
         ("/presentation?version=1&after=1&base=1", 200, "delta"),
         ("/presentation?version=1&after=1&base=0", 200, "full"),
         ("/presentation?version=1&after=2&base=0", 200, "full"),
-        ("/presentation?version=2", 400, ""),
+        // Version 2 serves version-1 bytes when there are no native draws.
+        ("/presentation?version=2&after=1&base=1", 200, "delta"),
+        ("/presentation?version=3", 400, ""),
+        // A picture declaration needs version 2, and a known token.
+        ("/presentation?version=1&pictures=projective", 400, ""),
+        ("/presentation?version=2&pictures=3d", 400, ""),
+        (
+            "/presentation?version=2&pictures=none&pictures=none",
+            400,
+            "",
+        ),
         ("/presentation", 400, ""),
         ("/presentation?version=1&version=1", 400, ""),
         (resource_path.as_str(), 200, "resource"),
@@ -259,7 +269,10 @@ async fn negotiated_binary_resources_and_repair() {
         );
         assert!(response.ends_with(body));
         if path.starts_with("/presentation") && status == 200 {
-            assert!(response.contains("Content-Type: application/vnd.bmux.presentation-v1\r\n"));
+            let version = if path.contains("version=2") { 2 } else { 1 };
+            assert!(response.contains(&format!(
+                "Content-Type: application/vnd.bmux.presentation-v{version}\r\n"
+            )));
             assert!(response.contains("X-Snapshot-Revision: 2\r\n"));
         }
     }
@@ -291,7 +304,7 @@ async fn negotiated_binary_resources_and_repair() {
         ),
     )
     .await;
-    assert!(view.contains("\"presentation_versions\":[1]"));
+    assert!(view.contains("\"presentation_versions\":[1,2]"));
     let changed = Resource {
         bytes: Arc::from(b"changed".as_slice()),
         ..resource.clone()
@@ -346,6 +359,90 @@ async fn negotiated_binary_resources_and_repair() {
     if !response.is_empty() {
         assert!(response.starts_with("HTTP/1.1 503"));
     }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn negotiated_native_pictures_reach_only_version_two_viewers() {
+    use crate::{BinaryPresentation, ViewerPictures};
+    use std::collections::BTreeMap;
+    let (_directory, publisher, host) = host().await;
+    let address = host.address();
+    let bearer = token(&host);
+    let control = host.view_control();
+    assert_eq!(control.picture_demand(), ViewerPictures::CELLS_ONLY);
+    publisher
+        .publish_picture_representations(
+            1,
+            None,
+            BinaryPresentation {
+                snapshot: Arc::from(b"cells".as_slice()),
+                delta: None,
+            },
+            Some(BinaryPresentation {
+                snapshot: Arc::from(b"pictures".as_slice()),
+                delta: None,
+            }),
+            BTreeMap::new(),
+        )
+        .unwrap();
+    publisher
+        .publish_picture_representations(
+            2,
+            None,
+            BinaryPresentation {
+                snapshot: Arc::from(b"cells".as_slice()),
+                delta: Some((1, Arc::from(b"cells-delta".as_slice()))),
+            },
+            Some(BinaryPresentation {
+                snapshot: Arc::from(b"pictures".as_slice()),
+                delta: Some((1, Arc::from(b"pictures-delta".as_slice()))),
+            }),
+            BTreeMap::new(),
+        )
+        .unwrap();
+    for (path, body, version) in [
+        // An old viewer (version 1) never sees native draws: its cells are complete.
+        ("/presentation?version=1", "cells", 1),
+        ("/presentation?version=1&after=1&base=1", "cells-delta", 1),
+        ("/presentation?version=2&pictures=projective", "pictures", 2),
+        (
+            "/presentation?version=2&after=1&base=1&pictures=projective",
+            "pictures-delta",
+            2,
+        ),
+    ] {
+        let response = exchange(address, &request(address, "GET", path, &bearer, "")).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+        assert!(response.ends_with(body), "{path}: {response}");
+        assert!(response.contains(&format!(
+            "Content-Type: application/vnd.bmux.presentation-v{version}\r\n"
+        )));
+    }
+    // The declaration reaches the frame authority as the demand.
+    assert_eq!(
+        control.picture_demand(),
+        ViewerPictures::parse("projective").unwrap()
+    );
+    // A pictures delta follows the version-1 predecessor rules.
+    assert!(
+        publisher
+            .publish_picture_representations(
+                3,
+                None,
+                BinaryPresentation {
+                    snapshot: Arc::from(b"cells".as_slice()),
+                    delta: None,
+                },
+                Some(BinaryPresentation {
+                    snapshot: Arc::from(b"pictures".as_slice()),
+                    delta: Some((1, Arc::from(b"stale".as_slice()))),
+                }),
+                BTreeMap::new(),
+            )
+            .is_err(),
+        "a pictures delta must name the preceding publication"
+    );
     host.shutdown().await;
 }
 

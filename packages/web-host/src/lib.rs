@@ -27,6 +27,8 @@ pub use publication::{BinaryPresentation, Resource};
 pub use subscription::CommittedSubscription;
 mod viewport;
 pub use viewport::{ViewControl, ViewportMode, ViewportRequest, ViewportRequests};
+pub mod pictures;
+pub use pictures::{ViewerPictures, ViewerProjections};
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -161,6 +163,8 @@ pub struct Snapshot {
     pub(crate) json_available: bool,
     pub(crate) document: Option<document::EncodedDocument>,
     pub(crate) binary: Option<BinaryPresentation>,
+    /// Version 2 of `binary` (cells and native picture draws), when the frame has draws.
+    pub(crate) pictures: Option<BinaryPresentation>,
     pub(crate) resources: std::collections::BTreeMap<String, Resource>,
     pub(crate) previous_resources: std::collections::BTreeMap<String, Resource>,
 }
@@ -219,7 +223,7 @@ impl SnapshotPublisher {
         self.publish_inner(
             revision,
             Some(bytes),
-            None,
+            (None, None),
             std::collections::BTreeMap::new(),
             None,
         )
@@ -229,7 +233,7 @@ impl SnapshotPublisher {
         &self,
         revision: u64,
         bytes: Option<Arc<[u8]>>,
-        binary: Option<BinaryPresentation>,
+        (binary, pictures): (Option<BinaryPresentation>, Option<BinaryPresentation>),
         resources: std::collections::BTreeMap<String, Resource>,
         document: Option<document::EncodedDocument>,
     ) -> io::Result<()> {
@@ -268,13 +272,25 @@ impl SnapshotPublisher {
                 &resources,
                 current.as_deref(),
             )?;
+            publication::validate_pictures(
+                self.max_bytes,
+                revision,
+                binary.as_ref(),
+                pictures.as_ref(),
+                current.as_deref(),
+            )?;
             current
                 .as_ref()
                 .map_or_else(std::collections::BTreeMap::new, |value| {
                     value.resources.clone()
                 })
         };
-        let delivery = delivery::Cache::new(&bytes, binary.as_ref(), document.as_ref());
+        let delivery = delivery::Cache::new(
+            &bytes,
+            binary.as_ref(),
+            pictures.as_ref(),
+            document.as_ref(),
+        );
         sender
             .send(Some(Arc::new(Snapshot {
                 delivery,
@@ -283,6 +299,7 @@ impl SnapshotPublisher {
                 json_available,
                 document,
                 binary,
+                pictures,
                 resources,
                 previous_resources,
             })))

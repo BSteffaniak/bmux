@@ -60,6 +60,10 @@ enum Route<'a> {
     Presentation {
         after: Option<u64>,
         base: Option<u64>,
+        /// 1: cells only. 2: cells and native picture draws.
+        version: u8,
+        /// The viewer's declaration; only version 2 accepts one.
+        pictures: Option<crate::ViewerPictures>,
     },
     Resource(&'a str),
     View {
@@ -112,12 +116,20 @@ fn route(target: &str) -> Result<Route<'_>, u16> {
         let mut version = None;
         let mut after = None;
         let mut base = None;
+        let mut pictures = None;
         for part in target
             .strip_prefix("/presentation?")
             .ok_or(400_u16)?
             .split('&')
         {
             let (key, value) = part.split_once('=').ok_or(400_u16)?;
+            if key == "pictures" {
+                if pictures.is_some() {
+                    return Err(400);
+                }
+                pictures = Some(crate::ViewerPictures::parse(value).ok_or(400_u16)?);
+                continue;
+            }
             let slot = match key {
                 "version" => &mut version,
                 "after" => &mut after,
@@ -133,10 +145,18 @@ fn route(target: &str) -> Result<Route<'_>, u16> {
             }
             *slot = Some(value.parse::<u64>().map_err(|_| 400_u16)?);
         }
-        if version != Some(1) {
-            return Err(400);
-        }
-        return Ok(Route::Presentation { after, base });
+        // Version 1 is unchanged: a picture declaration needs version 2.
+        let version = match (version, pictures) {
+            (Some(1), None) => 1,
+            (Some(2), _) => 2,
+            _ => return Err(400),
+        };
+        return Ok(Route::Presentation {
+            after,
+            base,
+            version,
+            pictures,
+        });
     }
     if target == "/snapshot" {
         return Ok(Route::Snapshot(None));
@@ -615,7 +635,15 @@ pub(crate) async fn serve(mut stream: TcpStream, state: Arc<State>, mut feed: Sn
                 Err(_) => error(&mut stream, &state, 204).await,
             }
         }
-        Ok(Route::Presentation { after, base }) => {
+        Ok(Route::Presentation {
+            after,
+            base,
+            version,
+            pictures,
+        }) => {
+            if let Some(pictures) = pictures {
+                state.viewport.declare_pictures(pictures);
+            }
             match timeout(
                 state.limits.poll_timeout,
                 latest(&mut feed, if after == base { after } else { None }),
@@ -623,19 +651,36 @@ pub(crate) async fn serve(mut stream: TcpStream, state: Arc<State>, mut feed: Sn
             .await
             {
                 Ok(Ok(snapshot)) => {
-                    if let Some(binary) = &snapshot.binary {
+                    // Version 2 serves the native draws when the frame has any; its version-1
+                    // bytes otherwise (they carry none). Version 1 never sees version 2.
+                    let selected = match (version, &snapshot.pictures, &snapshot.binary) {
+                        (2, Some(pictures), Some(_)) => Some((
+                            pictures,
+                            &snapshot.delivery.picture_full,
+                            &snapshot.delivery.picture_delta,
+                        )),
+                        (_, _, Some(binary)) => {
+                            Some((binary, &snapshot.delivery.full, &snapshot.delivery.delta))
+                        }
+                        (_, _, None) => None,
+                    };
+                    if let Some((binary, full, delta_gzip)) = selected {
                         let delta = binary
                             .delta
                             .as_ref()
                             .filter(|(revision, _)| Some(*revision) == base);
-                        let (bytes, gzip, representation) = delta.map_or(
-                            (&binary.snapshot, snapshot.delivery.full.as_ref(), "full"),
-                            |(_, bytes)| (bytes, snapshot.delivery.delta.as_ref(), "delta"),
-                        );
+                        let (bytes, gzip, representation) = delta
+                            .map_or((&binary.snapshot, full.as_ref(), "full"), |(_, bytes)| {
+                                (bytes, delta_gzip.as_ref(), "delta")
+                            });
                         publication_response(
                             &mut stream,
                             &state,
-                            "application/vnd.bmux.presentation-v1",
+                            if version == 2 {
+                                "application/vnd.bmux.presentation-v2"
+                            } else {
+                                "application/vnd.bmux.presentation-v1"
+                            },
                             accept_encoding.select(bytes, gzip),
                             snapshot.revision,
                             representation,

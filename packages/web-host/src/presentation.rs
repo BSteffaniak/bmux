@@ -33,6 +33,17 @@ impl BrowserPublisher {
         }
     }
 
+    /// What the viewers subscribed to this feed declared they draw besides cells (see
+    /// [`crate::pictures`]). The frame authority applies it to the presentation state it
+    /// prepares this feed's frames with, before preparing each frame:
+    /// `state.set_picture_capabilities(publisher.picture_capabilities())`. Projected pictures
+    /// are then published as native draws beside the fallback cells, for the viewers that
+    /// subscribed to presentation version 2; everyone else receives the cells.
+    #[must_use]
+    pub fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
+        self.control.picture_capabilities()
+    }
+
     /// Projects a prepared frame with explicit caller-owned source identity.
     /// # Errors
     /// Rejects unsupported or over-budget output without advancing committed authority.
@@ -117,6 +128,30 @@ impl BrowserPublisher {
             })
             .filter(|bytes| bytes.len() < binary.len())
             .map(|bytes| (self.revision, Arc::<[u8]>::from(bytes)));
+        // Version 2 for viewers that negotiated native pictures, only when there are draws:
+        // without them its viewers receive the version-1 bytes, which carry none.
+        let pictures = if frame.native_pictures().is_empty() {
+            None
+        } else {
+            let snapshot = bmux_web_renderer::wire::encode_picture_binary_with_resources(&frame)
+                .context("browser picture encoding rejected")?;
+            let delta = self
+                .previous
+                .as_ref()
+                .filter(|base| {
+                    base.generation() == frame.generation()
+                        && base.buffer().area() == frame.buffer().area()
+                })
+                .and_then(|base| {
+                    bmux_web_renderer::wire::encode_picture_delta_with_resources(&frame, base).ok()
+                })
+                .filter(|bytes| bytes.len() < snapshot.len())
+                .map(|bytes| (self.revision, Arc::<[u8]>::from(bytes)));
+            Some(BinaryPresentation {
+                snapshot: snapshot.into(),
+                delta,
+            })
+        };
         let resources = bmux_web_renderer::wire::extract_resources(&frame)
             .context("browser resource extraction rejected")?
             .into_iter()
@@ -148,6 +183,7 @@ impl BrowserPublisher {
                 snapshot: binary.into(),
                 delta,
             },
+            pictures,
             resources,
         )?;
         self.revision = next_revision;
@@ -161,28 +197,35 @@ impl BrowserPublisher {
         revision: u64,
         json: Option<Arc<[u8]>>,
         mut binary: BinaryPresentation,
+        mut pictures: Option<BinaryPresentation>,
         resources: BTreeMap<String, Resource>,
     ) -> Result<()> {
         self.control
             .publish_generation(generation, || {
-                if binary.delta.is_some() {
+                let deltas = binary.delta.is_some()
+                    || pictures.as_ref().is_some_and(|value| value.delta.is_some());
+                if deltas {
                     if self
                         .feed
-                        .publish_representations(
+                        .publish_picture_representations(
                             revision,
                             json.clone(),
                             binary.clone(),
+                            pictures.clone(),
                             resources.clone(),
                         )
                         .is_ok()
                     {
                         return Ok(());
                     }
-                    // Admission of the optional delta must not veto the full representation.
+                    // Admission of the optional deltas must not veto the full representations.
                     binary.delta = None;
+                    if let Some(value) = &mut pictures {
+                        value.delta = None;
+                    }
                 }
                 self.feed
-                    .publish_representations(revision, json, binary, resources)
+                    .publish_picture_representations(revision, json, binary, pictures, resources)
             })
             .context("browser atomic publication rejected (generation/full/resources)")
     }

@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::pictures::{PictureDemand, ViewerPictures};
+
 const LEASE: Duration = Duration::from_secs(30);
 const MIN_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -59,6 +61,22 @@ impl ViewControl {
     /// Revokes controller ownership and pending requests on source loss.
     pub fn invalidate_view(&self) {
         self.viewport.invalidate();
+    }
+
+    /// What subscribed viewers declared they draw besides cells, combined over the recent
+    /// subscription requests (see [`crate::pictures`]): the capabilities the frame authority
+    /// feeding this host prepares its frames for. Cells only when no viewer declared any.
+    #[must_use]
+    pub fn picture_demand(&self) -> ViewerPictures {
+        self.viewport.picture_demand()
+    }
+
+    /// [`Self::picture_demand`] as the core capabilities, for
+    /// `PresentationState::set_picture_capabilities`.
+    #[cfg(feature = "presentation")]
+    #[must_use]
+    pub fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
+        self.picture_demand().into()
     }
 }
 
@@ -172,6 +190,7 @@ pub(crate) struct Control {
     generation: Option<String>,
     presentation_status: Option<String>,
     lease: Option<Lease>,
+    pictures: PictureDemand,
 }
 
 pub(crate) struct Viewport {
@@ -182,7 +201,8 @@ pub(crate) struct Viewport {
 #[derive(Serialize)]
 struct ViewInfo<'a> {
     protocol_version: u8,
-    presentation_versions: [u8; 1],
+    /// 1: cells only. 2: cells and native picture draws, for a viewer declaring `pictures`.
+    presentation_versions: [u8; 2],
     generation: Option<&'a str>,
     presentation_status: Option<&'a str>,
     viewport_allowed: bool,
@@ -214,6 +234,7 @@ impl Viewport {
             generation: None,
             presentation_status: None,
             lease: None,
+            pictures: PictureDemand::default(),
         }));
         let (sender, receiver) = watch::channel(None);
         (
@@ -258,6 +279,21 @@ impl Viewport {
             self.sender.send_replace(None);
         }
         Ok(result)
+    }
+
+    /// Record a subscription's picture declaration.
+    pub(crate) fn declare_pictures(&self, pictures: ViewerPictures) {
+        if let Ok(mut control) = self.control.lock() {
+            control.pictures.declare(pictures, Instant::now());
+        }
+    }
+
+    pub(crate) fn picture_demand(&self) -> ViewerPictures {
+        self.control
+            .lock()
+            .map_or(ViewerPictures::CELLS_ONLY, |control| {
+                control.pictures.current(Instant::now())
+            })
     }
 
     pub(crate) fn close(&self) {
@@ -405,7 +441,7 @@ fn info(
 ) -> Result<Vec<u8>, u16> {
     serde_json::to_vec(&ViewInfo {
         protocol_version: 1,
-        presentation_versions: [1],
+        presentation_versions: [1, 2],
         generation,
         presentation_status,
         viewport_allowed: allowed,

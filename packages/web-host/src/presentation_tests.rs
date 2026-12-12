@@ -60,14 +60,14 @@ fn optional_delta_admission_failure_repairs_with_full_and_resources_are_atomic()
         delta: None,
     };
     publisher
-        .publish_encoded("initial", 1, None, full.clone(), BTreeMap::new())
+        .publish_encoded("initial", 1, None, full.clone(), None, BTreeMap::new())
         .unwrap();
     let invalid_delta = BinaryPresentation {
         snapshot: Arc::from([2_u8]),
         delta: Some((99, Arc::from([3_u8]))),
     };
     publisher
-        .publish_encoded("repaired", 2, None, invalid_delta, BTreeMap::new())
+        .publish_encoded("repaired", 2, None, invalid_delta, None, BTreeMap::new())
         .unwrap();
     assert!(
         feed.receiver
@@ -90,7 +90,7 @@ fn optional_delta_admission_failure_repairs_with_full_and_resources_are_atomic()
         },
     )]);
     publisher
-        .publish_encoded("resource", 3, None, full.clone(), resources)
+        .publish_encoded("resource", 3, None, full.clone(), None, resources)
         .unwrap();
     let invalid = BTreeMap::from([(
         id.clone(),
@@ -101,7 +101,7 @@ fn optional_delta_admission_failure_repairs_with_full_and_resources_are_atomic()
     )]);
     assert!(
         publisher
-            .publish_encoded("rejected", 4, None, full, invalid)
+            .publish_encoded("rejected", 4, None, full, None, invalid)
             .is_err()
     );
     let current = feed.receiver.borrow();
@@ -120,6 +120,7 @@ fn optional_delta_admission_failure_repairs_with_full_and_resources_are_atomic()
                     snapshot: Arc::from([1_u8]),
                     delta: None,
                 },
+                None,
                 BTreeMap::new()
             )
             .is_err()
@@ -136,6 +137,7 @@ fn optional_delta_admission_failure_repairs_with_full_and_resources_are_atomic()
                     snapshot: Arc::from([1_u8]),
                     delta: None,
                 },
+                None,
                 BTreeMap::new()
             )
             .is_err()
@@ -163,4 +165,103 @@ fn prepared_entry_point_keeps_explicit_caller_identity() {
     assert_eq!(publisher.revision, 1);
     assert!(publisher.publish_prepared("", 43, &prepared).is_err());
     assert_eq!(publisher.revision, 1);
+}
+
+/// The frame authority prepares for what viewers declared; cells-only viewers keep the cells.
+#[test]
+fn declared_pictures_reach_the_frame_authority_and_only_version_two() {
+    use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
+    use bmux_tui::paint::{LocalRect, PaintCx};
+    use bmux_tui::picture::PictureRecording;
+    use bmux_tui::projection::Projection;
+    use bmux_tui::style::{Color, Style};
+
+    const AREA: Rect = Rect::new(0, 0, 32, 10);
+    let card = PictureRecording::new(Rect::new(0, 0, 8, 3))
+        .record(|cx| {
+            cx.fill(
+                LocalRect::new(0, 0, 8, 3),
+                "#",
+                Style::new().bg(Color::Blue),
+            );
+        })
+        .unwrap();
+    let paint = |offset: i64| {
+        let card = card.clone();
+        move |cx: &mut PaintCx<'_, '_>| {
+            cx.fill(LocalRect::terminal(AREA), ".", Style::new());
+            let projection = Projection::scale(1.5).unwrap().offset_by(offset, 1);
+            cx.draw_picture_projected(&card, &projection).unwrap();
+        }
+    };
+    let (feed_writer, feed) = snapshot_feed(crate::Limits::default().max_snapshot_bytes).unwrap();
+    let (viewport, _requests) = Viewport::new(ViewportMode::Observer);
+    let viewport = Arc::new(viewport);
+    let mut publisher = BrowserPublisher::new(feed_writer, ViewControl::new(Arc::clone(&viewport)));
+    let mut state = PresentationState::new(AREA);
+
+    // No viewer declared anything: cells only, and no version-2 representation.
+    state.set_picture_capabilities(publisher.picture_capabilities());
+    assert_eq!(
+        state.picture_capabilities(),
+        PictureCapabilities::CELLS_ONLY
+    );
+    let prepared = state.prepare(Damage::Full, paint(2)).unwrap();
+    assert!(prepared.native_pictures().is_empty());
+    let cells_only = prepared.buffer().clone();
+    publisher.publish_prepared("source", 1, &prepared).unwrap();
+    assert!(feed.receiver.borrow().as_ref().unwrap().pictures.is_none());
+    state
+        .present_prepared(Some(prepared), |_, _| Ok::<_, ()>(()))
+        .unwrap();
+
+    // A version-2 subscription declares projective pictures; the authority applies it.
+    viewport.declare_pictures(crate::ViewerPictures::parse("projective").unwrap());
+    state.set_picture_capabilities(publisher.picture_capabilities());
+    assert_eq!(
+        state.picture_capabilities(),
+        PictureCapabilities::native(NativeProjections::Projective)
+    );
+    let prepared = state.prepare(Damage::Full, paint(2)).unwrap();
+    assert_eq!(prepared.native_pictures().len(), 1);
+    assert_eq!(
+        prepared.buffer(),
+        &cells_only,
+        "the cells hold the fallback"
+    );
+    publisher.publish_prepared("source", 2, &prepared).unwrap();
+    state
+        .present_prepared(Some(prepared), |_, _| Ok::<_, ()>(()))
+        .unwrap();
+    let snapshot = feed.receiver.borrow().as_ref().unwrap().clone();
+    let cells =
+        bmux_web_renderer::wire::decode_binary(&snapshot.binary.as_ref().unwrap().snapshot, None)
+            .unwrap();
+    assert!(
+        cells.native_pictures().is_empty(),
+        "version 1 stays cells only"
+    );
+    let pictures = snapshot.pictures.as_ref().unwrap();
+    assert_eq!(&pictures.snapshot[..5], b"BMWP\x06");
+    let native = bmux_web_renderer::wire::decode_binary(&pictures.snapshot, None).unwrap();
+    assert_eq!(native.native_pictures().len(), 1);
+    assert_eq!(native.buffer(), cells.buffer());
+
+    // Panning changes only the projection: the version-2 delta reuses the picture.
+    let prepared = state.prepare(Damage::Full, paint(5)).unwrap();
+    publisher.publish_prepared("source", 3, &prepared).unwrap();
+    let snapshot = feed.receiver.borrow().as_ref().unwrap().clone();
+    let pictures = snapshot.pictures.as_ref().unwrap();
+    let (base, delta) = pictures.delta.as_ref().unwrap();
+    assert_eq!(*base, 2);
+    assert!(delta.len() < pictures.snapshot.len());
+    let panned = bmux_web_renderer::wire::decode_binary(delta, Some(&native)).unwrap();
+    assert_eq!(
+        panned.native_pictures()[0].picture().id(),
+        native.native_pictures()[0].picture().id()
+    );
+    assert_ne!(
+        panned.native_pictures()[0].matrix(),
+        native.native_pictures()[0].matrix()
+    );
 }
