@@ -1057,6 +1057,7 @@ async fn run_server_start_inner(
     switchy_log::info!("shutdown plugin teardown started");
     let shutdown_result = Box::pin(deactivate_loaded_plugins(
         &loaded_plugins,
+        &server.extension_points(),
         &config,
         &paths,
         &server.shutdown_progress(),

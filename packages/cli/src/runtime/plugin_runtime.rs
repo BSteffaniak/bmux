@@ -2229,6 +2229,7 @@ pub(super) async fn activate_loaded_plugins(
 
 pub(super) async fn deactivate_loaded_plugins(
     loaded_plugins: &[ProductionPlugin],
+    extension_points: &bmux_plugin::ExtensionPoints,
     config: &BmuxConfig,
     paths: &ConfigPaths,
     progress: &bmux_plugin_runtime::shutdown_progress::ShutdownProgress,
@@ -2282,7 +2283,7 @@ pub(super) async fn deactivate_loaded_plugins(
             connection_info: &connection_info,
         })
         .collect::<Vec<_>>();
-    tear_down_plugins(&plugins, &|step| {
+    tear_down_plugins(&plugins, extension_points, &|step| {
         if let Err(error) = progress.advance(step) {
             switchy_log::warn!(%error, "shutdown progress publication failed");
         }
@@ -2310,8 +2311,13 @@ trait PluginTeardown: Sync {
 /// did not drain is not deactivated (its activation stays retained and the
 /// runtime's bound reports it). All failures are returned together at the
 /// end.
+///
+/// Each plugin's extension contributions are withdrawn from `points` at its
+/// turn, before its deactivation, so no host point calls an instance that
+/// is going away.
 async fn tear_down_plugins<P: PluginTeardown>(
     plugins: &[P],
+    points: &bmux_plugin::ExtensionPoints,
     progress: &(impl Fn(&str) + Sync),
 ) -> Result<()> {
     let mut failures = Vec::new();
@@ -2345,6 +2351,7 @@ async fn tear_down_plugins<P: PluginTeardown>(
         }
     }
     for (index, plugin) in plugins.iter().enumerate().rev() {
+        points.withdraw(plugin.plugin_id());
         if undrained.contains(&index) || !plugin.deactivates() {
             continue;
         }
@@ -3844,6 +3851,7 @@ mod tests {
     use crate::runtime::built_in_commands::BuiltInHandlerId;
     use crate::runtime::cli_parse::{ParsedRuntimeCli, parse_runtime_cli_with_registry};
     use crate::runtime::dispatch::built_in_handler_for_command;
+    use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connections_point;
 
     use crate::runtime::terminal_doctor::{filter_trace_events, merged_runtime_keybindings};
     use crate::runtime::terminal_protocol::{ProtocolDirection, ProtocolTraceEvent};
@@ -5445,8 +5453,29 @@ allow_hyphen_values=true
             plugin("drain-fails", Some("drain")),
             plugin("last", None),
         ];
+        // Each plugin contributes to a host point; teardown withdraws every
+        // contribution, a plugin left active by its failed drain's too.
+        let points = bmux_plugin::ExtensionPoints::new();
+        bmux_plugin::host_connections::declare(&points).unwrap();
+        for plugin in &plugins {
+            points
+                .contribute(
+                    plugin.id,
+                    <connections_point::Point as bmux_plugin_sdk::author::ExtensionPoint>::ID,
+                    &bmux_plugin_sdk::encode_service_message(&connections_point::Data {
+                        connected: false,
+                        disconnected: true,
+                        attachments: false,
+                    })
+                    .unwrap(),
+                    Arc::new(UnusedInvoker),
+                )
+                .unwrap();
+        }
+        let contributions = points.set::<connections_point::Point>().unwrap();
+        assert_eq!(contributions.snapshot().unwrap().len(), 4);
         let deactivated = std::sync::Mutex::new(0);
-        let error = tear_down_plugins(&plugins, &|step| {
+        let error = tear_down_plugins(&plugins, &points, &|step| {
             if step == "plugin deactivated" {
                 *deactivated.lock().unwrap() += 1;
             }
@@ -5495,6 +5524,21 @@ allow_hyphen_values=true
             ]
         );
         assert_eq!(*deactivated.lock().unwrap(), 3);
+        assert!(contributions.snapshot().unwrap().is_empty());
+    }
+
+    /// A contribution's behavior the teardown test never calls.
+    struct UnusedInvoker;
+
+    impl bmux_plugin::ExtensionInvoker for UnusedInvoker {
+        fn invoke(
+            &self,
+            extension_point: &str,
+            _payload: Vec<u8>,
+        ) -> bmux_plugin_sdk::definition::PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>>
+        {
+            panic!("teardown called the contribution to '{extension_point}'")
+        }
     }
 
     #[test]
