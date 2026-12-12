@@ -86,3 +86,9 @@ packages/tui-components/src/text_view.rs: |cx| self.viewport_component(viewport.
 # A plane item body whose layout ignored its tight constraints: painted clipped to the item, which
 # no picture of its size covers (as `paint_component` does).
 packages/tui-components/src/plane/paint.rs: content.body.paint(&layout, cx);
+
+# A virtual list item that is a one-row leaf (a label, a log line): it paints in about what
+# finding, fingerprinting and drawing its picture would cost (measured: routed, a list of one-line
+# labels scrolling a row a frame cost 3-6% more per frame), so only items with more to paint are
+# drawn from pictures.
+packages/tui-components/src/virtual_list.rs: cx.with_child_size(0, 0, layout.size, |cx| element.paint(layout, cx));

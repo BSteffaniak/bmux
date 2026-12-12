@@ -1977,7 +1977,16 @@ impl<'a, Src: ?Sized> VirtualSourceList<'a, Src> {
                     width,
                     visible.height,
                 ),
-                |cx| cx.paint_retained_at(&element, 0, 0, layout),
+                |cx| {
+                    // A one-row leaf (a label, a log line) paints in about what finding,
+                    // fingerprinting and drawing its picture cost, so only items with more to
+                    // paint go through the picture cache.
+                    if layout.children.is_empty() && layout.size.height <= 1 {
+                        cx.with_child_size(0, 0, layout.size, |cx| element.paint(layout, cx));
+                    } else {
+                        cx.paint_retained_at(&element, 0, 0, layout);
+                    }
+                },
             );
             let semantic_id = item.id.as_str().to_owned();
             cx.push_hit(
@@ -4384,53 +4393,116 @@ mod tests {
         assert_eq!(reordered.item_offset(&state, &"a"), Some(2));
     }
 
-    #[test]
-    fn scrolled_items_are_drawn_from_the_picture_cache() {
+    /// An opaque item `height` rows tall that counts its paints, with a declared revision.
+    struct Counted<'a> {
+        key: u64,
+        height: u64,
+        paints: &'a std::cell::Cell<usize>,
+    }
+
+    impl Component for Counted<'_> {
+        fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+            LayoutNode::leaf(
+                LayoutId::new(format!("counted/{}", self.key)),
+                LogicalSize::new(constraints.max_width(), self.height),
+            )
+        }
+
+        fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+            self.paints.set(self.paints.get() + 1);
+            let width = u16::try_from(layout.size.width).unwrap_or(0);
+            let height = u16::try_from(layout.size.height).unwrap_or(0);
+            cx.fill(
+                LocalRect::new(0, 0, width, height),
+                " ",
+                Style::new().bg(bmux_tui::style::Color::Blue),
+            );
+            cx.write_line(
+                LocalRect::new(1, 0, width.saturating_sub(2), 1),
+                &Line::raw(format!("item {}", self.key)),
+            );
+        }
+
+        fn revision(&self) -> ComponentRevision {
+            ComponentRevision::new(self.height, self.key)
+        }
+    }
+
+    /// Paint `frames` frames of a list of 60 [`Counted`] items `height` rows tall, scrolled a
+    /// row every frame (so the list itself is never drawn from a picture), with the picture
+    /// cache or without it: the bytes written, how often items painted, and the cache counters.
+    fn scroll_counted(
+        height: u64,
+        frames: u64,
+        cached: bool,
+    ) -> (
+        Vec<Vec<u8>>,
+        usize,
+        Option<bmux_tui::picture::cache::PictureCacheStats>,
+    ) {
         use super::VirtualListComponent;
-        use bmux_tui::chrome::Border;
-        use bmux_tui::composition::Surface;
         use bmux_tui::picture::cache::PictureCacheConfig;
         use bmux_tui::terminal::Terminal;
 
-        let list = (0_u64..40).fold(VirtualList::new("cards"), |list, key| {
-            list.component(
-                key,
-                Surface::new(
-                    TextBlock::new(format!("card {key}\nits body")).id(format!("text/{key}")),
-                )
-                .id(format!("card/{key}"))
-                .border(Border::rounded()),
-            )
-        });
         let area = Rect::new(0, 0, 20, 12);
-        let mut output = Vec::new();
-        let mut counters = None;
-        for cached in [false, true] {
-            let state = std::cell::RefCell::new(VirtualListState::new(0));
-            let mut terminal = Terminal::new(Vec::new(), area);
-            terminal.set_picture_cache(cached.then_some(PictureCacheConfig {
-                verify: false,
-                ..PictureCacheConfig::DEFAULT
-            }));
-            let mut written = Vec::new();
-            for frame in 0..24 {
-                // The list moves every other frame, so the list itself always repaints; the cards
-                // it shows again, at new rows, are drawn from their pictures.
-                if frame % 2 == 0 {
-                    state.borrow_mut().scroll_by(1, u64::from(area.height));
-                }
-                let component = VirtualListComponent::new("cards", &list, &state);
-                terminal
-                    .draw(|cx| cx.paint_component(&component, area))
-                    .expect("drawn");
-                written.push(std::mem::take(terminal.writer_mut()));
+        let paints = std::cell::Cell::new(0);
+        let state = std::cell::RefCell::new(VirtualListState::new(0));
+        let mut terminal = Terminal::new(Vec::new(), area);
+        terminal.set_picture_cache(cached.then_some(PictureCacheConfig {
+            verify: false,
+            ..PictureCacheConfig::DEFAULT
+        }));
+        let mut written = Vec::new();
+        for frame in 0..frames {
+            let list = (0_u64..60).fold(VirtualList::new("items"), |list, key| {
+                list.component(
+                    key,
+                    Counted {
+                        key,
+                        height,
+                        paints: &paints,
+                    },
+                )
+            });
+            if frame > 0 {
+                assert!(state.borrow_mut().scroll_by(1, u64::from(area.height)));
             }
-            output.push(written);
-            counters = terminal.picture_cache_stats();
+            let component = VirtualListComponent::new("items", &list, &state);
+            terminal
+                .draw(|cx| cx.paint_component(&component, area))
+                .expect("drawn");
+            written.push(std::mem::take(terminal.writer_mut()));
         }
-        assert_eq!(output[0], output[1], "the cache changes no byte written");
-        let stats = counters.expect("a cache");
-        assert!(stats.hits >= 24, "{stats:?}");
+        (written, paints.get(), terminal.picture_cache_stats())
+    }
+
+    #[test]
+    fn scrolled_items_are_drawn_from_the_picture_cache() {
+        let (plain, plain_paints, _) = scroll_counted(3, 24, false);
+        let (cached, cached_paints, stats) = scroll_counted(3, 24, true);
+        assert_eq!(plain, cached, "the cache changes no byte written");
+        let stats = stats.expect("a cache");
+        // Every frame shows four or five items; each is painted on the frame it appears and
+        // while its picture is recorded and confirmed, then drawn from it at every new row.
+        assert!(
+            cached_paints * 2 < plain_paints,
+            "{cached_paints} of {plain_paints} paints: {stats:?}"
+        );
+        assert!(
+            stats.hits * 2 > u64::try_from(plain_paints).unwrap_or(0),
+            "{stats:?}"
+        );
         assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+    }
+
+    #[test]
+    fn one_row_leaf_items_paint_directly() {
+        let (plain, plain_paints, _) = scroll_counted(1, 24, false);
+        let (cached, cached_paints, stats) = scroll_counted(1, 24, true);
+        assert_eq!(plain, cached, "the cache changes no byte written");
+        // A one-row leaf costs about what its picture would; it paints every frame it shows.
+        assert_eq!(cached_paints, plain_paints);
+        let stats = stats.expect("a cache");
+        assert_eq!((stats.hits, stats.recorded), (0, 0), "{stats:?}");
     }
 }
