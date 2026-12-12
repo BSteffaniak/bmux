@@ -1,9 +1,16 @@
 //! Private negotiated, output-only attachment transport.
 //!
 //! Parent request (8 bytes): `BMAQ`, minimum version, maximum version, maximum
-//! FPS (1..=60), flags (zero). Version 2 response (38 bytes): `BMAO\x02`,
+//! FPS (1..=60), flags. Version 2 response (38 bytes): `BMAO\x02`,
 //! epoch UUID, target UUID, accepted FPS. Both handshake and writes have a
 //! two-second deadline. Unknown versions/settings are rejected, not guessed.
+//!
+//! Version 3 is selected only by a request whose range reaches 3 and which sets
+//! flag bit 0 ([`FLAG_PICTURES`]): its reader draws projected pictures itself
+//! (projective). The response is `BMAO\x03` (same layout); frames are prepared for
+//! those pictures and a record of a frame with native draws is `BMWP\x06` (the
+//! cells, then the draws; `\x05` otherwise). Any other request is answered as
+//! version 2, exactly as before, with flags zero.
 //!
 //! Records are big-endian u32 lengths (`1..=MAX_FRAME_BYTES`) followed by BMWP
 //! payloads. First/geometry-repair records are full; other records are deltas
@@ -29,18 +36,36 @@ use super::{AttachObserverPublisher, AttachSnapshot, attach_observer_channel};
 
 /// Private framing version; the embedded output retains its own wire version.
 pub const STREAM_MAGIC: &[u8; 5] = b"BMAO\x02";
+/// Version 3's response: frames carry native picture draws.
+pub const PICTURE_STREAM_MAGIC: &[u8; 5] = b"BMAO\x03";
+/// Request flag (version 3): the reader draws projected pictures itself.
+pub const FLAG_PICTURES: u8 = 1;
 const MAX_FPS: u8 = 60;
 
-fn negotiate(request: [u8; 8]) -> Result<u8> {
+/// What a request settled on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Negotiated {
+    fps: u8,
+    /// Version 3: frames carry native picture draws.
+    pictures: bool,
+}
+
+fn negotiate(request: [u8; 8]) -> Result<Negotiated> {
     bmux_error::ensure!(&request[..4] == b"BMAQ", "invalid observer request");
-    bmux_error::ensure!(
-        request[4] <= 2 && request[5] >= 2,
-        "unsupported observer version"
-    );
     bmux_error::ensure!(request[4] <= request[5], "invalid observer version range");
     bmux_error::ensure!((1..=MAX_FPS).contains(&request[6]), "invalid observer FPS");
-    bmux_error::ensure!(request[7] == 0, "unsupported observer flags");
-    Ok(request[6])
+    let pictures = request[7] == FLAG_PICTURES && request[4] <= 3 && request[5] >= 3;
+    if !pictures {
+        bmux_error::ensure!(
+            request[4] <= 2 && request[5] >= 2,
+            "unsupported observer version"
+        );
+        bmux_error::ensure!(request[7] == 0, "unsupported observer flags");
+    }
+    Ok(Negotiated {
+        fps: request[6],
+        pictures,
+    })
 }
 /// Bounded full repair, including inline image resources.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -138,10 +163,17 @@ async fn write_packet<W: AsyncWrite + Unpin>(writer: &mut W, bytes: &[u8]) -> Re
 }
 
 fn encode_update(frame: &BrowserFrame, baseline: Option<&BrowserFrame>) -> Result<Vec<u8>> {
+    // Only a version 3 stream prepares frames with native draws; their records are `BMWP\x06`.
+    let pictures = !frame.native_pictures().is_empty();
     let bytes = match baseline {
         Some(base) if base.buffer().area() == frame.buffer().area() => {
-            bmux_web_renderer::encode_delta(frame, base)?
+            if pictures {
+                bmux_web_renderer::encode_picture_delta(frame, base)?
+            } else {
+                bmux_web_renderer::encode_delta(frame, base)?
+            }
         }
+        _ if pictures => bmux_web_renderer::encode_picture_binary(frame)?,
         _ => bmux_web_renderer::encode_binary(frame)?,
     };
     bmux_error::ensure!(
@@ -207,13 +239,27 @@ where
         .await
         .context("observer request timed out")?
         .context("observer request read")?;
-    let max_fps = negotiate(request)?;
+    let Negotiated {
+        fps: max_fps,
+        pictures,
+    } = negotiate(request)?;
     let (mut driver, viewport) = super::super::headless::headless_attach_channel(geometry)?;
     driver.observe_only = true;
     let (mut publisher, epoch, mut receiver) = encoded_channel(session_id);
     publisher.set_max_fps(max_fps);
+    if pictures {
+        publisher.set_picture_capabilities(bmux_tui::native_picture::PictureCapabilities::native(
+            bmux_tui::native_picture::NativeProjections::Projective,
+        ));
+    }
     switchy_async::time::timeout(IO_DEADLINE, async {
-        writer.write_all(STREAM_MAGIC).await?;
+        writer
+            .write_all(if pictures {
+                PICTURE_STREAM_MAGIC
+            } else {
+                STREAM_MAGIC
+            })
+            .await?;
         writer.write_all(epoch.as_bytes()).await?;
         writer.write_all(session_id.as_bytes()).await?;
         writer.write_all(&[max_fps]).await?;
@@ -312,6 +358,63 @@ mod tests {
         }
     }
 
+    /// A frame prepared for a picture reader, with one card drawn scaled.
+    fn picture_snapshot(epoch: Uuid, target: Uuid, revision: u64, pan: i64) -> AttachSnapshot {
+        use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
+        use bmux_tui::paint::LocalRect;
+        use bmux_tui::style::{Color, Style};
+        let mut state = PresentationState::new(Rect::new(0, 0, 24, 8));
+        state.set_picture_capabilities(PictureCapabilities::native(NativeProjections::Projective));
+        let card = bmux_tui::picture::PictureRecording::new(Rect::new(0, 0, 6, 2))
+            .record(|cx| {
+                cx.fill(
+                    LocalRect::new(0, 0, 6, 2),
+                    "#",
+                    Style::new().bg(Color::Blue),
+                );
+            })
+            .unwrap();
+        let prepared = state
+            .prepare(bmux_tui::damage::Damage::Full, |cx| {
+                cx.draw_picture_projected(
+                    &card,
+                    &bmux_tui::projection::Projection::scale(1.5)
+                        .unwrap()
+                        .offset_by(1 + pan, 1),
+                )
+                .unwrap();
+            })
+            .unwrap();
+        AttachSnapshot {
+            prepared: prepared.into(),
+            ..snapshot(epoch, target, revision)
+        }
+    }
+
+    #[test]
+    fn picture_frames_are_version_six_records_and_others_stay_version_five() {
+        let (epoch, target) = (Uuid::new_v4(), Uuid::new_v4());
+        let cells = project_frame(&snapshot(epoch, target, 1)).unwrap();
+        assert_eq!(
+            encode_update(&cells, None).unwrap(),
+            bmux_web_renderer::encode_binary(&cells).unwrap()
+        );
+        let first = project_frame(&picture_snapshot(epoch, target, 2, 0)).unwrap();
+        assert_eq!(first.native_pictures().len(), 1);
+        let full = encode_update(&first, None).unwrap();
+        assert_eq!(&full[..5], b"BMWP\x06");
+        let base = bmux_web_renderer::decode_binary(&full, None).unwrap();
+        assert_eq!(base.native_pictures().len(), 1);
+        // A pan is a delta over the written frame, which reuses the picture.
+        let panned = project_frame(&picture_snapshot(epoch, target, 3, 2)).unwrap();
+        let delta = encode_update(&panned, Some(&first)).unwrap();
+        assert!(delta.len() < full.len());
+        assert_eq!(
+            bmux_web_renderer::decode_binary(&delta, Some(&base)).unwrap(),
+            panned
+        );
+    }
+
     #[switchy_async::test]
     async fn packet_is_bounded_self_contained_native_output() {
         let epoch = Uuid::new_v4();
@@ -347,9 +450,24 @@ mod tests {
 
     #[test]
     fn negotiation_rejects_unsupported_settings() {
-        assert_eq!(negotiate(*b"BMAQ\x02\x02\x3c\x00").unwrap(), 60);
-        assert_eq!(negotiate(*b"BMAQ\x01\x03\x01\x00").unwrap(), 1);
+        let cells = |fps| Negotiated {
+            fps,
+            pictures: false,
+        };
+        assert_eq!(negotiate(*b"BMAQ\x02\x02\x3c\x00").unwrap(), cells(60));
+        // A range reaching 3 without the pictures flag is answered as version 2, as before.
+        assert_eq!(negotiate(*b"BMAQ\x01\x03\x01\x00").unwrap(), cells(1));
+        assert_eq!(
+            negotiate(*b"BMAQ\x02\x03\x3c\x01").unwrap(),
+            Negotiated {
+                fps: 60,
+                pictures: true
+            }
+        );
         for request in [
+            // Pictures need version 3 in range; other flags are unknown.
+            *b"BMAQ\x03\x03\x3c\x02",
+            *b"BMAQ\x03\x03\x3c\x00",
             *b"BMAQ\x01\x01\x3c\x00",
             *b"BMAQ\x03\x02\x3c\x00",
             *b"BMAQ\x02\x02\x00\x00",

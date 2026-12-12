@@ -35,10 +35,18 @@ impl Component for Board {
     }
 
     fn paint(&self, _: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
-        cx.fill(LocalRect::new(0, 0, 30, 10), ".", Style::new().fg(Color::Red));
+        cx.fill(
+            LocalRect::new(0, 0, 30, 10),
+            ".",
+            Style::new().fg(Color::Red),
+        );
         let card = PictureRecording::new(Rect::new(0, 0, 8, 3))
             .record(|cx| {
-                cx.fill(LocalRect::new(0, 0, 8, 3), " ", Style::new().bg(Color::Blue));
+                cx.fill(
+                    LocalRect::new(0, 0, 8, 3),
+                    " ",
+                    Style::new().bg(Color::Blue),
+                );
                 cx.write_line(LocalRect::new(1, 1, 6, 1), &Line::from("card"));
             })
             .expect("the card records");
@@ -96,11 +104,13 @@ fn attach_view(
     view.presentation_only = true;
     let frames = Arc::new(Mutex::new(Vec::new()));
     let delivered = Arc::clone(&frames);
-    let mut publisher =
-        super::super::observer::AttachObserverPublisher::for_prepared_delivery(1, move |delivery| {
+    let mut publisher = super::super::observer::AttachObserverPublisher::for_prepared_delivery(
+        1,
+        move |delivery| {
             delivered.lock().unwrap().push(delivery.prepared);
             Ok(())
-        });
+        },
+    );
     publisher.set_picture_capabilities(capabilities);
     view.set_observer(publisher);
     (view, layout, frames)
@@ -121,8 +131,13 @@ fn receive(view: &AttachViewState, pictures: &mut StreamPictures, bytes: &[u8]) 
     match frame.body {
         PresentationFrameBody::Snapshot(mut presentation) => {
             pictures.snapshot(&mut presentation.surfaces).unwrap();
-            super::super::published_presentations::apply(OWNER, presentation, &registries, &endpoints)
-                .unwrap();
+            super::super::published_presentations::apply(
+                OWNER,
+                presentation,
+                &registries,
+                &endpoints,
+            )
+            .unwrap();
         }
         PresentationFrameBody::Changes {
             layouts,
@@ -205,13 +220,24 @@ fn a_streamed_projected_picture_is_native_for_bterm_and_unchanged_cells_for_term
     render(&mut terminal, &layout);
 
     let terminal_frame = Arc::clone(terminal_frames.lock().unwrap().last().unwrap());
-    assert!(terminal_frame.native_pictures().is_empty());
-    assert_eq!(surface_cells(&terminal_frame), expected, "terminals see today's cells");
+    assert_eq!(terminal_frame.native_pictures().len(), 0);
+    assert_eq!(
+        surface_cells(&terminal_frame),
+        expected,
+        "terminals see today's cells"
+    );
 
     let bterm_frame = Arc::clone(bterm_frames.lock().unwrap().last().unwrap());
-    assert_eq!(surface_cells(&bterm_frame), expected, "bterm's cells hold the fallback");
+    assert_eq!(
+        surface_cells(&bterm_frame),
+        expected,
+        "bterm's cells hold the fallback"
+    );
     let [draw] = bterm_frame.native_pictures() else {
-        panic!("one native draw, found {}", bterm_frame.native_pictures().len());
+        panic!(
+            "one native draw, found {}",
+            bterm_frame.native_pictures().len()
+        );
     };
     let placed = Projection::scale(1.5)
         .unwrap()
@@ -224,7 +250,9 @@ fn a_streamed_projected_picture_is_native_for_bterm_and_unchanged_cells_for_term
     assert!(!draw.shows(Point::new(PLACED.x + 20, PLACED.y + 8)));
 
     // A pan: the picture is named, not resent, and the draw moves.
-    let pan = producer.update(|plane| plane.pan = 4).expect("the pan shows");
+    let pan = producer
+        .update(|plane| plane.pan = 4)
+        .expect("the pan shows");
     receive(&bterm, &mut bterm_pictures, &pan);
     receive(&terminal, &mut terminal_pictures, &pan);
     render(&mut bterm, &layout);
@@ -248,15 +276,8 @@ fn a_streamed_projected_picture_is_native_for_bterm_and_unchanged_cells_for_term
         surface_cells(terminal_frames.lock().unwrap().last().unwrap()),
         surface_cells(before_frames.lock().unwrap().last().unwrap())
     );
-    assert!(
-        terminal_frames
-            .lock()
-            .unwrap()
-            .last()
-            .unwrap()
-            .native_pictures()
-            .is_empty()
-    );
+    let after_pan = Arc::clone(terminal_frames.lock().unwrap().last().unwrap());
+    assert_eq!(after_pan.native_pictures().len(), 0);
 }
 
 /// A frame that only repaints something else keeps the native draw: draws live one frame, so
@@ -268,8 +289,55 @@ fn the_native_draw_survives_frames_that_do_not_repaint_the_surface() {
     let mut pictures = StreamPictures::default();
     receive(&bterm, &mut pictures, &producer.resync(&hello(PROJECTIVE)));
     render(&mut bterm, &layout);
-    assert_eq!(frames.lock().unwrap().last().unwrap().native_pictures().len(), 1);
+    assert_eq!(
+        frames
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .native_pictures()
+            .len(),
+        1
+    );
     bterm.dirty.mark_full_frame(AttachDirtySource::ManualRedraw);
     render(&mut bterm, &layout);
-    assert_eq!(frames.lock().unwrap().last().unwrap().native_pictures().len(), 1);
+    assert_eq!(
+        frames
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .native_pictures()
+            .len(),
+        1
+    );
+}
+
+/// A live declaration (the union of a browser feed's viewers) is read before each frame: the
+/// CLI's browser attach prepares frames for what its viewers negotiated.
+#[test]
+fn a_live_declaration_reaches_the_frame_authority() {
+    let demand = Arc::new(Mutex::new(PictureCapabilities::CELLS_ONLY));
+    let (mut publisher, _observer) = super::super::observer::attach_observer_channel();
+    let read = Arc::clone(&demand);
+    publisher.set_picture_capabilities_source(move || *read.lock().unwrap());
+    let mut view = AttachViewState::with_private_presentation(AttachOpenInfo {
+        context_id: None,
+        session_id: Uuid::from_u128(703),
+        can_write: true,
+    });
+    view.set_observer(publisher);
+    assert_eq!(
+        view.presentation.picture_capabilities(),
+        PictureCapabilities::CELLS_ONLY
+    );
+    *demand.lock().unwrap() = PROJECTIVE;
+    view.apply_observer_picture_capabilities();
+    assert_eq!(view.presentation.picture_capabilities(), PROJECTIVE);
+    *demand.lock().unwrap() = PictureCapabilities::CELLS_ONLY;
+    view.apply_observer_picture_capabilities();
+    assert_eq!(
+        view.presentation.picture_capabilities(),
+        PictureCapabilities::CELLS_ONLY
+    );
 }

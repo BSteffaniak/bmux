@@ -796,7 +796,7 @@ impl NativeAttachHost {
     /// Declare what the native presenter draws besides cells (bterm's GPU renderer draws
     /// projected pictures itself). The attachment prepares its frames for these capabilities;
     /// without this call it prepares cells only. Call before starting attach.
-    pub const fn set_picture_capabilities(
+    pub fn set_picture_capabilities(
         &mut self,
         capabilities: bmux_tui::native_picture::PictureCapabilities,
     ) {

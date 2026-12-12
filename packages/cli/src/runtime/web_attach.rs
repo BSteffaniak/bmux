@@ -16,6 +16,11 @@ fn start_browser_observer(
     let (mut publisher, observer) = attach_observer_channel();
     let epoch = observer.epoch();
     let mut browser = bmux_web_host::BrowserPublisher::new(feed_publisher, control.clone());
+    // Frames are prepared for what the feed's viewers declared, as the web host prepares its
+    // own (`BrowserPublisher::picture_capabilities`): a viewer that negotiated pictures gets
+    // native draws, every other viewer the cells.
+    let demand = control.clone();
+    publisher.set_picture_capabilities_source(move || demand.picture_capabilities());
     let status_control = control;
     publisher.set_rejection(move |message| {
         status_control.set_presentation_status(message);

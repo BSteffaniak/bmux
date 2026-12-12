@@ -75,7 +75,13 @@ pub struct AttachObserverPublisher {
     /// What the frames' presenter draws besides cells, declared by its owner. The attach view
     /// prepares its frames for these; cells only unless a native presenter says otherwise.
     picture_capabilities: bmux_tui::native_picture::PictureCapabilities,
+    /// A live declaration, read before each frame, in place of `picture_capabilities`.
+    picture_capabilities_source: Option<Arc<PictureCapabilitiesSource>>,
 }
+
+/// What a publisher's presenters draw besides cells, now.
+type PictureCapabilitiesSource =
+    dyn Fn() -> bmux_tui::native_picture::PictureCapabilities + Send + Sync;
 
 impl std::fmt::Debug for AttachObserverPublisher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -119,6 +125,7 @@ pub fn attach_observer_channel() -> (AttachObserverPublisher, AttachObserver) {
             capture_interval: None,
             last_capture: None,
             picture_capabilities: bmux_tui::native_picture::PictureCapabilities::CELLS_ONLY,
+            picture_capabilities_source: None,
         },
         AttachObserver { epoch, receiver },
     )
@@ -210,19 +217,33 @@ impl AttachObserverPublisher {
     }
     /// Declare what the presenter of the delivered frames draws besides cells (a GPU window
     /// draws projected pictures itself). The attach view prepares its frames for exactly these
-    /// capabilities; observers that never call this keep cells only. Only an in-process
-    /// presenter may declare more: no wire format carries native picture draws.
-    pub const fn set_picture_capabilities(
+    /// capabilities; observers that never call this keep cells only. A remote presenter may
+    /// declare more only through a transport that negotiated native pictures (the web host's
+    /// presentation version 2, the observer stream's version 3).
+    pub fn set_picture_capabilities(
         &mut self,
         capabilities: bmux_tui::native_picture::PictureCapabilities,
     ) {
         self.picture_capabilities = capabilities;
+        self.picture_capabilities_source = None;
+    }
+
+    /// Declare the capabilities live: `source` is read before each frame (the union of what the
+    /// viewers of a browser feed declared, which changes as they come and go). A change makes
+    /// the next frame full.
+    pub fn set_picture_capabilities_source(
+        &mut self,
+        source: impl Fn() -> bmux_tui::native_picture::PictureCapabilities + Send + Sync + 'static,
+    ) {
+        self.picture_capabilities_source = Some(Arc::new(source));
     }
 
     /// The capabilities frames for this observer are prepared for.
     #[must_use]
-    pub const fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
-        self.picture_capabilities
+    pub fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
+        self.picture_capabilities_source
+            .as_ref()
+            .map_or(self.picture_capabilities, |source| source())
     }
 
     pub(super) fn set_max_fps(&mut self, fps: u8) {
@@ -477,7 +498,9 @@ fn stage_retained_pictures(cx: &mut bmux_tui::paint::PaintCx<'_, '_>, graph: &Re
         let Some(clip) = surface.paint_rect() else {
             continue;
         };
-        let painted = |surface: &bmux_attach_pipeline::RetainedSurface, from: usize| -> Vec<bmux_plugin::ExtensionRect> {
+        let painted = |surface: &bmux_attach_pipeline::RetainedSurface,
+                       from: usize|
+         -> Vec<bmux_plugin::ExtensionRect> {
             match &surface.payload {
                 RetainedSurfacePayload::RenderOps(ops) => ops
                     .get(from..)
@@ -487,7 +510,9 @@ fn stage_retained_pictures(cx: &mut bmux_tui::paint::PaintCx<'_, '_>, graph: &Re
                     .collect(),
                 _ => surface
                     .paint_rect()
-                    .map(|rect: DamageRect| bmux_plugin::ExtensionRect::new(rect.x, rect.y, rect.w, rect.h))
+                    .map(|rect: DamageRect| {
+                        bmux_plugin::ExtensionRect::new(rect.x, rect.y, rect.w, rect.h)
+                    })
                     .into_iter()
                     .collect(),
             }
