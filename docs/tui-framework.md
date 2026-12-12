@@ -1957,10 +1957,11 @@ picture cache lent to the frame, on by default; `set_picture_cache(None)` opts
 out and `picture_cache_stats()` reports its counters (hits, misses, recordings,
 declined recordings, replay declines, confirmations, revision mismatches,
 evictions, entries and bytes). Components painted through
-`PaintCx::paint_retained` or `paint_retained_at` (every composition child, the
-children the `bmux_tui_components` containers place, and `paint_component`
-when the layout is exactly its area; a layout of another size is painted
-directly, clipped to the area) are drawn from a recording of their last paint while all of these are unchanged:
+`PaintCx::paint_retained` or `paint_retained_at` (every composition child,
+`Surface`'s child and `Overlay`'s foreground included, the children the
+`bmux_tui_components` containers place, virtual list items, a plane's live
+item bodies, and `paint_component` when the layout is exactly its area; a
+layout of another size is painted directly, clipped to the area) are drawn from a recording of their last paint while all of these are unchanged:
 
 - the `LayoutId` and the component's `ComponentRevision`, which must be
   declared (made with `ComponentRevision::new`; the default revision, and any
@@ -2027,7 +2028,12 @@ component buffer access are not reintroduced. Retained paint output is allowed
 only as the framework picture cache (`bmux_tui::picture::cache`), whose
 pictures are complete (cells with every metadata channel and the write tracking),
 local, keyed and droppable; `scripts/check-tui-paint-caches.sh` rejects
-rendered-row, wrapped-row and line caches in the TUI layers and any use of
-picture cache entries outside `bmux_tui`. Application-side caches of rendered
+rendered-row, wrapped-row and line caches in the TUI layers, any use of
+picture cache entries outside `bmux_tui`, and any direct `.paint(` call in the
+TUI layers' library code not listed, with why it must bypass the cache, in
+`scripts/tui-direct-paints.allow` (delegation to a component with the same
+layout node, painters that are not components, children that cannot keep a
+picture of their own); a container paints its children through
+`paint_retained`. Application-side caches of rendered
 rows, caches of cells without their metadata, and caches that substitute for
 layout or that applications consult as state remain forbidden.

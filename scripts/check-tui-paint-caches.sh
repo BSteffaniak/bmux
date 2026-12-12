@@ -27,6 +27,42 @@ if [[ -n "${entries}" ]]; then
     status=1
 fi
 
+# Every component a container paints goes through the picture cache (`PaintCx::paint_retained`,
+# `paint_retained_at`, `paint_component`), so a direct `.paint(` call in the TUI layers' library
+# code must be listed, with why, in scripts/tui-direct-paints.allow: delegation to a component
+# with the same layout node, painters that are not components, and children that cannot keep a
+# picture of their own. Test modules (a `#[cfg(test)] mod name {` at the top level, `tests.rs`,
+# `*_tests.rs`, `tests/`) and benches are not scanned.
+allow="scripts/tui-direct-paints.allow"
+found="$(
+    grep -rlE --include='*.rs' '\.paint\(' packages/tui/src packages/tui-components/src \
+        packages/tui-runtime/src packages/arrange/src | LC_ALL=C sort | while read -r file; do
+        case "${file}" in
+            */tests.rs | *_tests.rs | */tests/* | *_bench.rs | */bench.rs) continue ;;
+        esac
+        awk -v file="${file}" '
+            /^#\[cfg\(test\)\]/ { attribute = NR; next }
+            attribute == NR - 1 && /^(pub(\([a-z]+\))? )?mod [A-Za-z0-9_]+ \{/ { exit }
+            /\.paint\(/ { line = $0; sub(/^[ \t]+/, "", line); print file ": " line }
+        ' "${file}"
+    done | LC_ALL=C sort
+)"
+listed="$({ grep -vE '^[[:space:]]*(#|$)' "${allow}" || true; } | LC_ALL=C sort)"
+unlisted="$(LC_ALL=C comm -23 <(printf '%s\n' "${found}") <(printf '%s\n' "${listed}") | grep -v '^$' || true)"
+if [[ -n "${unlisted}" ]]; then
+    echo "tui paint-cache violation: direct child paints that bypass the picture cache" >&2
+    echo "(paint children with PaintCx::paint_retained/paint_retained_at, or list the call" >&2
+    echo "with why it must paint directly in ${allow})" >&2
+    printf '%s\n' "${unlisted}" >&2
+    status=1
+fi
+stale="$(LC_ALL=C comm -13 <(printf '%s\n' "${found}") <(printf '%s\n' "${listed}") | grep -v '^$' || true)"
+if [[ -n "${stale}" ]]; then
+    echo "tui paint-cache violation: ${allow} lists direct paints that no longer exist" >&2
+    printf '%s\n' "${stale}" >&2
+    status=1
+fi
+
 if [[ "${status}" -eq 0 ]]; then
     echo "tui paint-cache guard passed"
 fi

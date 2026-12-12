@@ -1,0 +1,88 @@
+# Direct `.paint(` calls the TUI layers' library code may make: every other component a container
+# paints goes through the picture cache (`PaintCx::paint_retained`, `paint_retained_at`,
+# `paint_component`). scripts/check-tui-paint-caches.sh fails on a direct call not listed here and
+# on a listed one that no longer exists. Each entry is `path: the call's source line, trimmed`,
+# once per call, under a comment saying why it paints directly.
+# See docs/development/plane-foundation-plan.md (F4, "Direct child paints").
+
+# The framework itself: the cache's own paint of the component it consults; `paint_component`'s
+# layout that ignored its tight constraints (painted clipped to the area, which no picture of its
+# size covers); an explicit `PictureRecording` of a component; `Element` forwarding to the
+# component it erases.
+packages/tui/src/paint/retained.rs: let paint = |cx: &mut PaintCx<'_, 'buffer>| component.paint(node, cx);
+packages/tui/src/paint.rs: component.paint(&layout, cx);
+packages/tui/src/picture.rs: |cx| component.paint(&layout, cx),
+packages/tui/src/component.rs: self.component.paint(layout, cx);
+
+# Test support (the `testing` feature): the snapshot harness paints scene backgrounds.
+packages/tui/src/snapshot.rs: self.background.paint(&mut cx);
+packages/tui/src/snapshot.rs: self.background.paint(&mut cx);
+
+# Delegation: a wrapper painting the component it wraps or builds from the same layout node. The
+# wrapper's own cache entry (keyed by that node's LayoutId) already covers it; a second entry under
+# the same identity would collide with it.
+packages/tui/src/composition.rs: self.surface.paint(layout, cx);
+packages/tui/src/composition.rs: self.surface.paint(layout, cx);
+packages/tui-components/src/dialog.rs: self.tree().paint(layout, cx);
+packages/tui-components/src/disclosure.rs: self.inner.paint(layout, cx);
+packages/tui-components/src/modal_frame.rs: self.0.paint(layout, cx);
+packages/tui-components/src/modal_frame.rs: self.surface(layout.size).paint(layout, cx);
+packages/tui-components/src/modal_frame.rs: self.tree().paint(layout, cx);
+packages/tui-components/src/pane.rs: self.0.paint(layout, cx);
+packages/tui-components/src/text_input.rs: input.paint(layout, cx);
+packages/tui-components/src/text_input_box.rs: self.tree().paint(layout, cx);
+packages/tui-components/src/virtual_list.rs: self.0.paint(layout, cx);
+
+# Painters that are not components (no layout node, identity or revision): scrollbars, lists and
+# menus painted from caller state into an area, rasters, the plane's overview and zoom control.
+# They paint as part of the component calling them and are cached with it.
+packages/tui-components/src/date_picker.rs: self.picker.paint(area, &state, self.fallback, cx);
+packages/tui-components/src/menu.rs: .paint(area, &state.list, fallback, cx);
+packages/tui-components/src/pane.rs: scrollbar.paint(track, extent, &border.source.scroll_state(), cx);
+packages/tui-components/src/plane/connectors.rs: raster.paint(cx, i32::from(self.area.x), i64::from(self.area.y));
+packages/tui-components/src/plane/overview.rs: raster.paint(cx, i32::from(self.inner.x), i64::from(self.inner.y));
+packages/tui-components/src/plane/paint.rs: control.paint(cx, viewport, state.camera().zoom, &self.styles.zoom_control);
+packages/tui-components/src/plane/paint.rs: overview.paint(cx, items, visible_world, &self.styles.overview);
+packages/tui-components/src/plane/paint.rs: raster.paint(cx, i32::from(viewport.x), i64::from(viewport.y));
+packages/tui-components/src/scroll_view.rs: .paint(local_rect(area, scrollbar_area), &scrollbar, cx);
+packages/tui-components/src/scroll_view.rs: .paint(local_rect(area, scrollbar_area), &scrollbar, cx);
+packages/tui-components/src/scroll_view.rs: .paint(track, &scrollbar, cx);
+packages/tui-components/src/scrollbar.rs: self.scrollbar.paint(area, &state, cx);
+packages/tui-components/src/select_dropdown.rs: SelectableList::new(&items).paint(
+packages/tui-components/src/select_dropdown.rs: self.select.paint(area, &state, self.fallback, cx);
+packages/tui-components/src/split_button.rs: self.menu().paint(list, &state.menu, background, cx);
+packages/tui-components/src/terminal_view.rs: TrackScrollbar::new().paint(track, extent, &self.state.scroll.get(), cx);
+packages/tui-components/src/uniform_list.rs: .paint(track, self.extent(area), &state.scroll, cx);
+packages/tui-components/src/virtual_list.rs: self.as_source().paint(area, state, cx)
+packages/tui-components/src/virtual_list/component.rs: scrollbar.paint(track, &model, cx);
+
+# Background fills: an empty `Surface` built during paint to fill the component's own layout
+# child before the component writes over it. Drawing its picture would copy as many cells as the
+# fill writes, plus a cache lookup and a layout fingerprint every frame and two recordings; the
+# component's own entry includes it.
+packages/tui-components/src/empty_state.rs: .paint(&surface.node, cx);
+packages/tui-components/src/key_hint_bar.rs: .paint(&surface.node, cx);
+packages/tui-components/src/picker_frame.rs: surface.paint(&surface_layout.node, cx);
+packages/tui-components/src/progress_bar.rs: .paint(&surface.node, cx);
+packages/tui-components/src/selectable_list.rs: .paint(&surface.node, cx);
+packages/tui-components/src/sparkline.rs: .paint(&surface.node, cx);
+packages/tui-components/src/status_bar.rs: bar_surface(self.bar.styles.background).paint(&surface.node, cx);
+packages/tui-components/src/status_bar.rs: bar_surface(self.bar.styles.background).paint(&surface.node, cx);
+packages/tui-components/src/text_view.rs: .paint(&surface.node, cx);
+
+# Viewports whose content declares no revision: `ItemRows` and `BodyRows` borrow the list's or
+# table's paint-time state and do not report revisions, so the cache would always paint them
+# (after hashing the scroll view's revision, an allocation, every frame). The list's or table's
+# own entry covers them.
+packages/tui-components/src/selectable_list.rs: .paint(viewport, cx);
+packages/tui-components/src/table.rs: .paint(&layout.viewport, cx);
+
+# The text view's viewport: its revision includes the scroll offset and its text is the view's,
+# so whenever the view repaints the viewport has changed too, and a cache entry of its own would
+# only add a lookup a frame (measured on cache_showcase: two more entries, a miss each changing
+# frame, no hit). It paints over the view's background fill, which would keep no picture anyway.
+packages/tui-components/src/text_view.rs: |cx| self.viewport_component(viewport.size).paint(viewport, cx),
+
+# A plane item body whose layout ignored its tight constraints: painted clipped to the item, which
+# no picture of its size covers (as `paint_component` does).
+packages/tui-components/src/plane/paint.rs: content.body.paint(&layout, cx);
