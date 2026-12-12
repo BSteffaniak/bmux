@@ -13,18 +13,19 @@
 //! Answer a resync with [`StreamedUi::resync`], passing the request's payload: it is the
 //! client's hello ([`PresentationStreamHello`]), and the stream then carries the projected
 //! pictures the UI's components paint ([`crate::tui::component_for`]) as picture draws beside
-//! their fallback cells, while every client that said hello can read them and one of them draws
-//! pictures itself. A client that sends an empty request reads version 1, without them, and
-//! keeps the stream to cells from then on. See "Pictures across process boundaries" in
-//! `docs/development/plane-foundation-plan.md`.
+//! their fallback cells once a client that draws pictures itself said hello (clients whose
+//! presenters draw only cells skip them). A client that sends an empty request reads version 1,
+//! without them, and keeps the stream to cells from then on. Draws past a surface's or the
+//! stream's bounds stay cells: no client refuses a frame for its pictures. See "Pictures across
+//! process boundaries" in `docs/development/plane-foundation-plan.md`.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use bmux_plugin::layout::PluginLayoutRequest;
 use bmux_plugin::surface::{
-    MAX_STREAM_PICTURES, PluginSurfacePublication, PresentationFrame, PresentationFrameBody,
-    PresentationStreamHello, PublishedPresentation, publication_picture_draws,
-    surface_picture_draws,
+    MAX_STREAM_PICTURE_CELLS, MAX_STREAM_PICTURES, PluginSurfacePublication, PresentationFrame,
+    PresentationFrameBody, PresentationStreamHello, PublishedPresentation,
+    publication_picture_draws, surface_picture_draws,
 };
 use bmux_plugin::{AttachInputEvent, AttachInputResult};
 use bmux_presentation_scene::picture::PictureId;
@@ -76,9 +77,11 @@ pub struct StreamedUi<A: PluginUi> {
     epoch: u64,
     sequence: u64,
     demand: Demand,
-    /// The pictures whose cells the stream carried since its last snapshot: later draws of
-    /// them name them only.
-    sent: BTreeSet<PictureId>,
+    /// The pictures whose cells the stream carried since its last snapshot, with their cell
+    /// counts: later draws of them name them only.
+    sent: BTreeMap<PictureId, usize>,
+    /// Their cells together.
+    sent_cells: usize,
 }
 
 impl<A: PluginUi> StreamedUi<A> {
@@ -95,7 +98,8 @@ impl<A: PluginUi> StreamedUi<A> {
             epoch,
             sequence: 0,
             demand: Demand::default(),
-            sent: BTreeSet::new(),
+            sent: BTreeMap::new(),
+            sent_cells: 0,
         }
     }
 
@@ -139,10 +143,13 @@ impl<A: PluginUi> StreamedUi<A> {
                 surface
             })
             .collect();
-        // A snapshot carries every picture's cells: a client starts its pictures from it.
-        self.sent = surface_picture_draws(&mut surfaces)
-            .map(|draw| draw.id)
-            .collect();
+        // A snapshot carries every picture's cells: a client starts its pictures from it. The
+        // runtime published them within one publisher's budget, half the stream's.
+        self.sent.clear();
+        self.sent_cells = 0;
+        for draw in surface_picture_draws(&mut surfaces) {
+            self.remember(draw);
+        }
         self.encode(PresentationFrameBody::Snapshot(PublishedPresentation {
             revision,
             layouts,
@@ -191,14 +198,14 @@ impl<A: PluginUi> StreamedUi<A> {
         }
         // A picture's cells go out once: later draws of it name it.
         for draw in publication_picture_draws(&mut publication) {
-            if !self.sent.insert(draw.id) {
+            if self.sent.contains_key(&draw.id) {
                 draw.picture = None;
-            } else if draw.picture.is_none() {
-                // Not carried and never sent: the client could not draw it.
-                self.sent.remove(&draw.id);
+            } else {
+                self.remember(draw);
             }
         }
-        if self.sent.len() > MAX_STREAM_PICTURES {
+        // Past what a client keeps: start it again from the pictures shown now.
+        if self.sent.len() > MAX_STREAM_PICTURES || self.sent_cells > MAX_STREAM_PICTURE_CELLS {
             return Some(self.snapshot());
         }
         if layouts.is_some() {
@@ -209,6 +216,16 @@ impl<A: PluginUi> StreamedUi<A> {
             layouts,
             publication,
         }))
+    }
+
+    /// `draw`'s picture, carried for the first time since the snapshot.
+    fn remember(&mut self, draw: &bmux_presentation_scene::picture::PictureDraw) {
+        // A draw that carries no picture was never sent: the client could not draw it.
+        if let Some(picture) = &draw.picture
+            && self.sent.insert(draw.id, picture.cells.len()).is_none()
+        {
+            self.sent_cells = self.sent_cells.saturating_add(picture.cells.len());
+        }
     }
 
     fn encode(&self, body: PresentationFrameBody) -> Vec<u8> {

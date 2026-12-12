@@ -548,6 +548,7 @@ impl<A: PluginUi> UiRuntime<A> {
         {
             self.focused = None;
         }
+        admit_pictures(&mut next, &self.mount.surface);
         let resized = self.embeds_resized(&next);
         let mut publication = self.diff(next);
         // What the app makes of new sizes is published after the change that
@@ -1001,6 +1002,31 @@ fn layer_shape(
         modal: layer.modal,
         visible: true,
     })
+}
+
+/// Leave to their fallback cells the picture draws a receiver would refuse: past
+/// [`MAX_SURFACE_PICTURE_DRAWS`] on a surface, or past what one publisher's
+/// [`PictureBudget`] admits (the mount's surface first, then its layers; each in paint order).
+/// The cells are painted either way, so every presenter still shows them.
+///
+/// [`MAX_SURFACE_PICTURE_DRAWS`]: bmux_presentation_scene::picture::MAX_SURFACE_PICTURE_DRAWS
+/// [`PictureBudget`]: bmux_presentation_scene::picture::PictureBudget
+fn admit_pictures(next: &mut BTreeMap<String, Published>, main: &str) {
+    use bmux_presentation_scene::picture::{MAX_SURFACE_PICTURE_DRAWS, PictureBudget};
+    let mut budget = PictureBudget::default();
+    let mut ordered = next.iter_mut().collect::<Vec<_>>();
+    ordered.sort_by_key(|(id, _)| id.as_str() != main);
+    for (_, published) in ordered {
+        let mut drawn = 0_usize;
+        published.items.retain(|_, item| match item {
+            RenderLayerItem::Picture(draw) => {
+                let admitted = drawn < MAX_SURFACE_PICTURE_DRAWS && budget.admit(draw);
+                drawn += usize::from(admitted);
+                admitted
+            }
+            _ => true,
+        });
+    }
 }
 
 /// The patch from `previous` to `next`, if they differ.

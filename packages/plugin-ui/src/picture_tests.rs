@@ -205,3 +205,202 @@ fn snapshots_carry_every_picture() {
     assert_eq!(shown.len(), 1);
     assert!(shown[0].picture.is_some());
 }
+
+/// `count` cards on a grid, each its own picture (its colour names it and `generation`),
+/// drawn scaled.
+struct Cards {
+    count: u8,
+    generation: u8,
+}
+
+impl Component for Cards {
+    fn layout(&self, _: Constraints, _: &mut LayoutCx) -> LayoutNode {
+        LayoutNode::leaf("cards".into(), LogicalSize::new(40, 30))
+    }
+
+    fn paint(&self, _: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        for index in 0..self.count {
+            let card = PictureRecording::new(Rect::new(0, 0, 2, 1))
+                .record(|cx| {
+                    cx.fill(
+                        LocalRect::new(0, 0, 2, 1),
+                        "x",
+                        Style::new().bg(Color::Rgb(index, self.generation, 9)),
+                    );
+                })
+                .expect("the card records");
+            let (column, row) = (i64::from(index % 10), i64::from(index / 10));
+            let projection = Projection::scale(1.5)
+                .expect("a scale")
+                .offset_by(column * 4, row * 3);
+            cx.draw_picture_projected(&card, &projection)
+                .expect("a projected draw");
+        }
+    }
+}
+
+/// Two boards of cards side by side on one surface.
+struct Boards {
+    count: u8,
+    generation: u8,
+}
+
+impl PluginUi for Boards {
+    type Msg = ();
+
+    fn view(&self, cx: &ViewCx) -> Element<()> {
+        let board = |generation| Cards {
+            count: self.count,
+            generation,
+        };
+        Element::place(vec![
+            (
+                ExtensionRect::new(0, 0, 40, 30),
+                crate::tui::component_for(cx, &board(self.generation), 40, 30, |_| None),
+            ),
+            (
+                ExtensionRect::new(40, 0, 40, 30),
+                crate::tui::component_for(
+                    cx,
+                    &board(self.generation.wrapping_add(128)),
+                    40,
+                    30,
+                    |_| None,
+                ),
+            ),
+        ])
+    }
+
+    fn update(&mut self, (): (), _: &mut Effects) {}
+}
+
+fn boards(count: u8) -> StreamedUi<Boards> {
+    let mut ui = StreamedUi::new(
+        Boards {
+            count,
+            generation: 0,
+        },
+        Mount::new(
+            OWNER,
+            "boards",
+            PluginSurfaceTarget::Explicit(ExtensionRect::new(0, 0, 80, 30)),
+        ),
+        None,
+        9,
+    );
+    let _ = ui.resize(80, 30);
+    ui
+}
+
+/// What a client keeps of a stream: its registry and the pictures sent since the snapshot.
+#[derive(Default)]
+struct Receiver {
+    registry: Option<bmux_plugin::surface::PluginSurfaceRegistry>,
+    pictures: std::collections::BTreeMap<
+        bmux_presentation_scene::picture::PictureId,
+        std::sync::Arc<bmux_presentation_scene::picture::ScenePicture>,
+    >,
+}
+
+impl Receiver {
+    /// Apply `bytes` as a client does, failing on anything it would refuse.
+    fn receive(&mut self, bytes: &[u8]) {
+        use bmux_plugin::surface::{
+            MAX_STREAM_PICTURE_CELLS, MAX_STREAM_PICTURES, PluginSurfaceRegistry,
+            PluginSurfaceSnapshot, publication_picture_draws, surface_picture_draws,
+        };
+        let frame = decode(bytes);
+        if matches!(frame.body, PresentationFrameBody::Snapshot(_)) {
+            self.pictures.clear();
+        }
+        let pictures = &mut self.pictures;
+        let mut resolve = |draw: &mut PictureDraw| match &draw.picture {
+            Some(picture) => {
+                pictures.insert(draw.id, std::sync::Arc::clone(picture));
+            }
+            None => {
+                draw.picture = Some(std::sync::Arc::clone(
+                    pictures.get(&draw.id).expect("a picture sent before"),
+                ));
+            }
+        };
+        match frame.body {
+            PresentationFrameBody::Snapshot(mut presentation) => {
+                surface_picture_draws(&mut presentation.surfaces).for_each(&mut resolve);
+                let registry = PluginSurfaceRegistry::new(8);
+                registry
+                    .publish(
+                        OWNER,
+                        PluginSurfaceSnapshot {
+                            revision: presentation.revision,
+                            surfaces: presentation.surfaces,
+                        },
+                    )
+                    .expect("the registry takes the snapshot");
+                self.registry = Some(registry);
+            }
+            PresentationFrameBody::Changes {
+                mut publication, ..
+            } => {
+                publication_picture_draws(&mut publication).for_each(&mut resolve);
+                self.registry
+                    .as_ref()
+                    .expect("a snapshot first")
+                    .apply(OWNER, publication)
+                    .expect("the registry takes the changes");
+            }
+        }
+        assert!(self.pictures.len() <= MAX_STREAM_PICTURES);
+        let cells: usize = self
+            .pictures
+            .values()
+            .map(|picture| picture.cells.len())
+            .sum();
+        assert!(cells <= MAX_STREAM_PICTURE_CELLS);
+    }
+}
+
+/// Two components on one surface paint 80 projected pictures: the surface carries the most a
+/// receiver takes and leaves the rest to their cells, which are those a cells-only stream
+/// sends. Every client applies the frame.
+#[test]
+fn draws_past_a_surface_s_bound_are_left_to_their_cells() {
+    use bmux_presentation_scene::picture::MAX_SURFACE_PICTURE_DRAWS;
+    let cells_only = snapshot_surfaces(&boards(40).snapshot());
+    let mut ui = boards(40);
+    let bytes = ui.resync(&hello(PROJECTIVE));
+    let native = snapshot_surfaces(&bytes);
+    assert_eq!(draws(&native).len(), MAX_SURFACE_PICTURE_DRAWS);
+    // The same cells, in the same order (their keys number the paint order, pictures included).
+    let without = |surfaces: &[PluginSurface]| {
+        surfaces
+            .iter()
+            .flat_map(|surface| &surface.items)
+            .filter(|item| !matches!(item.item, RenderLayerItem::Picture(_)))
+            .map(|item| item.item.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(without(&native), without(&cells_only));
+    Receiver::default().receive(&bytes);
+}
+
+/// Every change brings new pictures: past what a client keeps, the stream starts again from
+/// a snapshot of what is shown, so no client ever refuses a frame.
+#[test]
+fn a_stream_never_sends_more_pictures_than_a_client_keeps() {
+    let mut ui = boards(32);
+    let mut receiver = Receiver::default();
+    receiver.receive(&ui.resync(&hello(PROJECTIVE)));
+    let mut snapshots = 0;
+    for generation in 1..=12 {
+        let bytes = ui
+            .update(|boards| boards.generation = generation)
+            .expect("new cards show");
+        if matches!(decode(&bytes).body, PresentationFrameBody::Snapshot(_)) {
+            snapshots += 1;
+        }
+        receiver.receive(&bytes);
+    }
+    assert!(snapshots > 0, "the stream started again");
+    assert!(snapshots < 12, "but not every frame");
+}

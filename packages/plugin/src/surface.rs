@@ -537,10 +537,19 @@ pub fn presentation_resync_kind(plugin_id: &str) -> String {
 /// for them. Version 1 (an empty resync request) never does.
 pub const PRESENTATION_STREAM_VERSION: u32 = 2;
 
-/// The most picture identities a presentation stream keeps outstanding between snapshots: a
-/// client keeps the cells of each, so past this the producer starts again from a snapshot and a
-/// client resyncs.
-pub const MAX_STREAM_PICTURES: usize = 256;
+/// The most picture identities a presentation stream keeps outstanding between snapshots.
+///
+/// A client keeps the cells of each. A producer starts again from a snapshot before it would
+/// pass this; a client refuses a frame that does.
+///
+/// Twice what one publication draws ([`bmux_presentation_scene::picture::MAX_PUBLISHED_PICTURES`]),
+/// so a snapshot always fits with room for the pictures that follow it.
+pub const MAX_STREAM_PICTURES: usize = 2 * bmux_presentation_scene::picture::MAX_PUBLISHED_PICTURES;
+
+/// The most cells the pictures a presentation stream keeps outstanding hold together, bounded
+/// as [`MAX_STREAM_PICTURES`] is.
+pub const MAX_STREAM_PICTURE_CELLS: usize =
+    2 * bmux_presentation_scene::picture::MAX_PUBLISHED_PICTURE_CELLS;
 
 /// Whether `kind` asks a presentation stream for a snapshot ([`presentation_resync_kind`]):
 /// its payload is then the client's [`PresentationStreamHello`].
@@ -957,6 +966,15 @@ pub enum PluginSurfacePublishError {
         id: PluginSurfaceId,
         error: bmux_presentation_scene::picture::PictureDrawError,
     },
+    /// More picture draws on one surface than
+    /// [`bmux_presentation_scene::picture::MAX_SURFACE_PICTURE_DRAWS`].
+    TooManyPictureDraws {
+        id: PluginSurfaceId,
+        count: usize,
+    },
+    /// An owner's surfaces draw more distinct pictures, or more picture cells, than a
+    /// [`bmux_presentation_scene::picture::PictureBudget`] admits.
+    PicturesOverBudget,
     /// A surface for an embedding host's box published where the attach client
     /// would place it.
     EmbeddedTargetOnScreen {
@@ -1068,6 +1086,15 @@ impl std::fmt::Display for PluginSurfacePublishError {
             ),
             Self::InvalidPictureDraw { id, error } => {
                 write!(formatter, "{}: {error}", id.local_id)
+            }
+            Self::TooManyPictureDraws { id, count } => write!(
+                formatter,
+                "{} draws {count} pictures (maximum {})",
+                id.local_id,
+                bmux_presentation_scene::picture::MAX_SURFACE_PICTURE_DRAWS
+            ),
+            Self::PicturesOverBudget => {
+                formatter.write_str("surfaces draw more pictures than one publisher may")
             }
             Self::EmbeddedTargetOnScreen { id } => {
                 write!(formatter, "{} targets an embedding host's box", id.local_id)
@@ -1581,6 +1608,7 @@ impl PluginSurfaceRegistry {
                 maximum: self.maximum_snapshot_bytes,
             });
         }
+        validate_owner_pictures(&next.surfaces)?;
         Ok(next)
     }
 
@@ -1803,6 +1831,7 @@ pub(crate) fn validate_snapshot_for(
                 .any(|candidate| candidate.id.local_id == target)
         })?;
     }
+    validate_owner_pictures(&snapshot.surfaces)?;
     Ok(surface_bytes)
 }
 
@@ -1934,22 +1963,42 @@ fn validate_surface_items(
                     error,
                 };
                 if pictures > bmux_presentation_scene::picture::MAX_SURFACE_PICTURE_DRAWS {
-                    return Err(invalid(
-                        bmux_presentation_scene::picture::PictureDrawError::Malformed,
-                    ));
+                    return Err(PluginSurfacePublishError::TooManyPictureDraws {
+                        id: surface.id.clone(),
+                        count: pictures,
+                    });
                 }
                 draw.validate().map_err(invalid)?;
+                // The pictures' own cells are bounded per owner, by `validate_owner_pictures`.
                 bytes = bytes
-                    .saturating_add(draw.shown.len() * std::mem::size_of::<crate::ExtensionRect>())
-                    .saturating_add(draw.picture.as_ref().map_or(0, |picture| {
-                        picture.cells.len()
-                            * std::mem::size_of::<bmux_presentation_scene::picture::PictureCell>()
-                    }));
+                    .saturating_add(draw.shown.len() * std::mem::size_of::<crate::ExtensionRect>());
             }
             crate::RenderLayerItem::Graphic(_) | crate::RenderLayerItem::Embed(_) => {}
         }
     }
     Ok(bytes)
+}
+
+/// The distinct pictures all of an owner's surfaces draw fit one
+/// [`bmux_presentation_scene::picture::PictureBudget`]: their cells are kept once per picture,
+/// apart from the snapshot's byte budget.
+fn validate_owner_pictures<'a, S: std::borrow::Borrow<PluginSurface> + 'a>(
+    surfaces: impl IntoIterator<Item = &'a S>,
+) -> Result<(), PluginSurfacePublishError> {
+    let mut budget = bmux_presentation_scene::picture::PictureBudget::default();
+    let admitted = surfaces
+        .into_iter()
+        .flat_map(|surface| &surface.borrow().items)
+        .filter_map(|item| match &item.item {
+            crate::RenderLayerItem::Picture(draw) => Some(draw),
+            _ => None,
+        })
+        .all(|draw| budget.admit(draw));
+    if admitted {
+        Ok(())
+    } else {
+        Err(PluginSurfacePublishError::PicturesOverBudget)
+    }
 }
 
 /// Layouts must be the owner's own; attachments must name a surface of the
@@ -3007,6 +3056,88 @@ mod tests {
             ),
             Err(PluginSurfacePublishError::SnapshotTooLarge { .. })
         ));
+    }
+
+    /// A distinct picture of `side` by `side` cells drawn over one cell.
+    fn picture_item(key: &str, id: u16, side: u16) -> crate::RenderSceneItem {
+        use bmux_presentation_scene::picture::{PictureCell, PictureDraw, PictureId, ScenePicture};
+        let mut bytes = [0; 32];
+        bytes[..2].copy_from_slice(&id.to_le_bytes());
+        crate::RenderSceneItem {
+            key: crate::RenderSceneItemKey::new(key),
+            z: 0,
+            item: crate::RenderLayerItem::Picture(PictureDraw {
+                id: PictureId(bytes),
+                picture: Some(std::sync::Arc::new(ScenePicture::new(
+                    ExtensionRect::new(0, 0, side, side),
+                    vec![PictureCell::transparent(); usize::from(side) * usize::from(side)],
+                ))),
+                matrix: PictureDraw::matrix_bits([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+                shown: vec![ExtensionRect::new(1, 2, 1, 1)],
+            }),
+        }
+    }
+
+    /// Picture draws are bounded per surface, and the distinct pictures per owner, their cells
+    /// kept once per picture apart from the byte budget.
+    #[test]
+    fn registry_bounds_picture_draws_per_surface_and_pictures_per_owner() {
+        use bmux_presentation_scene::picture::{MAX_PUBLISHED_PICTURES, MAX_SURFACE_PICTURE_DRAWS};
+        let registry = PluginSurfaceRegistry::new(8);
+        let revision = std::cell::Cell::new(0);
+        let publish = |mut surfaces: Vec<PluginSurface>| {
+            revision.set(revision.get() + 1);
+            for surface in &mut surfaces {
+                surface.revision = revision.get();
+            }
+            registry.publish(
+                "owner",
+                PluginSurfaceSnapshot {
+                    revision: revision.get(),
+                    surfaces,
+                },
+            )
+        };
+        let mut full = surface("owner", "full", Uuid::new_v4());
+        // One picture of the most cells, drawn the most times: its cells count once.
+        full.items = (0..MAX_SURFACE_PICTURE_DRAWS)
+            .map(|index| picture_item(&format!("{index:03}"), 0, 256))
+            .collect();
+        assert!(publish(vec![full.clone()]).is_ok());
+        let mut over = full;
+        over.items.push(picture_item("999", 0, 256));
+        assert!(matches!(
+            publish(vec![over]),
+            Err(PluginSurfacePublishError::TooManyPictureDraws { count, .. })
+                if count == MAX_SURFACE_PICTURE_DRAWS + 1
+        ));
+        let distinct = |local: &str, from: u16| {
+            let mut surface = surface("owner", local, Uuid::new_v4());
+            surface.items = (from..from + 64)
+                .map(|id| picture_item(&format!("{id:03}"), id, 1))
+                .collect();
+            surface
+        };
+        assert_eq!(MAX_PUBLISHED_PICTURES, 128);
+        publish(vec![distinct("a", 0), distinct("b", 64)]).unwrap();
+        assert_eq!(
+            publish(vec![
+                distinct("a", 0),
+                distinct("b", 64),
+                distinct("c", 128)
+            ]),
+            Err(PluginSurfacePublishError::PicturesOverBudget)
+        );
+        // Changes are held to the owner's budget too.
+        assert_eq!(
+            registry.apply(
+                "owner",
+                PluginSurfacePublication::new(vec![PluginSurfaceChange::Upsert(distinct(
+                    "c", 128
+                ))]),
+            ),
+            Err(PluginSurfacePublishError::PicturesOverBudget)
+        );
     }
 
     #[test]

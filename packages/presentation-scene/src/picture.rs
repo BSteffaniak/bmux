@@ -9,6 +9,7 @@
 //! boundaries" in `docs/development/plane-foundation-plan.md`.
 
 use std::any::Any;
+use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,10 @@ use crate::scene::SceneSymbol;
 pub const MAX_PICTURE_CELLS: usize = 65_536;
 /// The most picture draws one surface carries.
 pub const MAX_SURFACE_PICTURE_DRAWS: usize = 64;
+/// The most distinct pictures one publisher's surfaces draw together.
+pub const MAX_PUBLISHED_PICTURES: usize = 128;
+/// The most cells the distinct pictures of one publisher's surfaces hold together.
+pub const MAX_PUBLISHED_PICTURE_CELLS: usize = 4 * MAX_PICTURE_CELLS;
 /// The most row runs of shown cells one draw carries.
 pub const MAX_SHOWN_RUNS: usize = 16_384;
 
@@ -278,6 +283,50 @@ impl std::hash::Hash for PictureDraw {
     }
 }
 
+/// The distinct pictures a publisher's draws hold.
+///
+/// It admits them within [`MAX_PUBLISHED_PICTURES`] and [`MAX_PUBLISHED_PICTURE_CELLS`]: a
+/// producer leaves the rest to their fallback cells; a receiver refuses a publication whose
+/// draws it cannot all admit.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PictureBudget {
+    pictures: BTreeSet<PictureId>,
+    cells: usize,
+}
+
+impl PictureBudget {
+    /// Admit `draw`: whether its picture is admitted already or still fits. A draw that names
+    /// its picture without carrying it counts no cells.
+    pub fn admit(&mut self, draw: &PictureDraw) -> bool {
+        if self.pictures.contains(&draw.id) {
+            return true;
+        }
+        let cells = draw
+            .picture
+            .as_ref()
+            .map_or(0, |picture| picture.cells.len());
+        let total = self.cells.saturating_add(cells);
+        if self.pictures.len() >= MAX_PUBLISHED_PICTURES || total > MAX_PUBLISHED_PICTURE_CELLS {
+            return false;
+        }
+        self.pictures.insert(draw.id);
+        self.cells = total;
+        true
+    }
+
+    /// The distinct pictures admitted.
+    #[must_use]
+    pub fn pictures(&self) -> usize {
+        self.pictures.len()
+    }
+
+    /// Their cells together.
+    #[must_use]
+    pub const fn cells(&self) -> usize {
+        self.cells
+    }
+}
+
 /// Why a [`PictureDraw`] or [`ScenePicture`] is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PictureDrawError {
@@ -382,6 +431,38 @@ mod tests {
             .map(|y| ExtensionRect::new(0, y, 1, 1))
             .collect();
         assert_eq!(many.validate(), Err(PictureDrawError::ShownRuns));
+    }
+
+    #[test]
+    fn the_budget_admits_distinct_pictures_within_their_bounds() {
+        let sized = |id: u16, w: u16, h: u16| {
+            let mut bytes = [0; 32];
+            bytes[..2].copy_from_slice(&id.to_le_bytes());
+            PictureDraw {
+                id: PictureId(bytes),
+                picture: Some(Arc::new(ScenePicture::new(
+                    ExtensionRect::new(0, 0, w, h),
+                    vec![PictureCell::transparent(); usize::from(w) * usize::from(h)],
+                ))),
+                ..draw(None)
+            }
+        };
+        let mut budget = PictureBudget::default();
+        // A picture admitted already is admitted again for free.
+        assert!(budget.admit(&sized(0, 256, 256)));
+        assert!(budget.admit(&sized(0, 256, 256)));
+        for id in 1..4 {
+            assert!(budget.admit(&sized(id, 256, 256)));
+        }
+        assert_eq!(budget.cells(), MAX_PUBLISHED_PICTURE_CELLS);
+        assert!(!budget.admit(&sized(4, 1, 1)), "past the cells");
+        assert!(budget.admit(&sized(2, 256, 256)));
+        let mut budget = PictureBudget::default();
+        for id in 0..u16::try_from(MAX_PUBLISHED_PICTURES).unwrap() {
+            assert!(budget.admit(&sized(id, 1, 1)));
+        }
+        assert!(!budget.admit(&sized(999, 1, 1)), "past the pictures");
+        assert_eq!(budget.pictures(), MAX_PUBLISHED_PICTURES);
     }
 
     #[test]
