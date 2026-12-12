@@ -343,10 +343,11 @@ pub fn print_link(title: &str, report: &Value) {
     }
 }
 
-/// A connector report as text, under `title`: each backend (home) with its
-/// relays and counters, and the connector's switches.
-pub fn print_connector(title: &str, report: &Value) {
-    println!("{title}:");
+/// A connector report's lines below its title: each backend (home) with
+/// its relays and counters, and the connector's switches.
+#[must_use]
+pub fn connector_lines(report: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
     let counters = report.pointer("/counters/backends");
     for backend in report
         .get("backends")
@@ -385,8 +386,8 @@ pub fn print_connector(title: &str, report: &Value) {
                 .unwrap_or_default()
         };
         let name = printable(name);
-        println!(
-            "  {name}: relays {}; dials {} ({} connected, {} failed), inbound {}, throttled {}, went direct {}",
+        lines.push(format!(
+            "{name}: relays {}; dials {} ({} connected, {} failed), inbound {}, throttled {}, went direct {}",
             if relays.is_empty() {
                 "none".to_owned()
             } else {
@@ -398,7 +399,7 @@ pub fn print_connector(title: &str, report: &Value) {
             count("inbound"),
             count("throttled"),
             count("went_direct"),
-        );
+        ));
     }
     if let Some(switches) = report
         .pointer("/counters/switches")
@@ -409,9 +410,22 @@ pub fn print_connector(title: &str, report: &Value) {
             .iter()
             .map(|(reason, count)| format!("{reason} {}", count.as_u64().unwrap_or_default()))
             .collect();
-        println!("  Switches: {}", counts.join(", "));
+        lines.push(format!("Switches: {}", counts.join(", ")));
+    }
+    lines
+}
+
+/// A connector report as text, under `title` (see [`connector_lines`]).
+pub fn print_connector(title: &str, report: &Value) {
+    println!("{title}:");
+    for line in connector_lines(report) {
+        println!("  {line}");
     }
 }
+
+#[cfg(test)]
+#[path = "observe_links_tests.rs"]
+mod pinned;
 
 #[cfg(test)]
 mod tests {
