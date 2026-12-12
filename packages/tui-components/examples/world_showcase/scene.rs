@@ -424,6 +424,7 @@ impl Showcase {
     }
 
     fn key(&mut self, stroke: KeyStroke, now: Instant) -> Handled {
+        let mut focus_lost = false;
         if self.input.focused().is_some() {
             if stroke.key == KeyCode::Escape {
                 self.blur();
@@ -434,6 +435,11 @@ impl Showcase {
                 let routed = self.input.route(&Event::Key(stroke), &world, &layout);
                 drop(world);
                 self.layout = Some(layout);
+                if routed.focus_changed {
+                    // The focused panel is no longer drawn: it lost the focus.
+                    self.sync_table_focus();
+                    focus_lost = true;
+                }
                 if routed.consumed() {
                     return Handled::REDRAW;
                 }
@@ -461,11 +467,21 @@ impl Showcase {
             }
             _ => {
                 if !self.controller.key(stroke, &mut self.camera) {
-                    return Handled::NONE;
+                    return if focus_lost {
+                        Handled::REDRAW
+                    } else {
+                        Handled::NONE
+                    };
                 }
             }
         }
         Handled::REDRAW
+    }
+
+    /// Show the table as focused exactly while its surface has the world's focus.
+    fn sync_table_focus(&self) {
+        let table = self.input.focused() == Some(Content::Table.id());
+        self.data.table.borrow_mut().set_focused(table);
     }
 
     /// Leave the focused panel.
@@ -504,8 +520,7 @@ impl Showcase {
         let routed = self.input.route(&Event::Mouse(mouse), &world, layout);
         drop(world);
         if routed.focus_changed {
-            let table = self.input.focused() == Some(Content::Table.id());
-            self.data.table.borrow_mut().set_focused(table);
+            self.sync_table_focus();
         }
         if routed.consumed() {
             return Handled::REDRAW;
