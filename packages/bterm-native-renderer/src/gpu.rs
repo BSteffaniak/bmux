@@ -160,10 +160,17 @@ struct Vertex {
     color: [f32; 4],
 }
 
-pub(crate) struct Gpu {
+/// The window a renderer presents to.
+struct WindowSurface {
     surface: wgpu::Surface<'static>,
-    instance: wgpu::Instance,
     target: SurfaceTarget,
+}
+
+pub(crate) struct Gpu {
+    /// `None` for an offscreen renderer (tests): frames render into the retained
+    /// composition only.
+    window: Option<WindowSurface>,
+    instance: wgpu::Instance,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -184,6 +191,59 @@ pub(crate) struct Gpu {
     size: PhysicalSize,
     failure: Arc<Mutex<Option<String>>>,
     telemetry: Option<FrameTelemetry>,
+    pictures: PictureResources,
+    /// Where each run of `vertices` is drawn; empty when the whole scene is atlas quads drawn
+    /// into the retained composition (a cells-only frame), which keeps that path unchanged.
+    segments: Vec<Segment>,
+    /// The picture texture quads are being rendered into, with the damage clip it suspends.
+    offscreen: Option<Offscreen>,
+}
+
+/// Where one run of the frame's vertices is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    /// Atlas quads into the retained composition.
+    Scene,
+    /// A native picture quad into the retained composition, through the picture bind group
+    /// at this index of the frame's draws.
+    Picture(usize),
+    /// Atlas quads into the picture texture with this identity, before the scene.
+    Offscreen(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Segment {
+    start: u32,
+    target: Target,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Offscreen {
+    size: [u32; 2],
+    damage_clip: Option<[f32; 4]>,
+}
+
+/// One picture texture: the picture's cells rendered at the window's cell metrics.
+struct PictureTexture {
+    /// Keeps the texture (a view holds its texture alive too).
+    view: wgpu::TextureView,
+    size: [u32; 2],
+}
+
+/// The native picture pipeline and textures. Built on first use, so a window that never
+/// draws a native picture creates none of it.
+#[derive(Default)]
+struct PictureResources {
+    pipeline: Option<PicturePipeline>,
+    textures: crate::native::TextureLru<PictureTexture>,
+    /// This frame's draw bind groups (texture, sampler, homography).
+    binds: Vec<wgpu::BindGroup>,
+}
+
+struct PicturePipeline {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
 }
 
 fn retained_target(
@@ -253,6 +313,33 @@ impl Gpu {
             })
             .await
             .map_err(|e| RenderError::Device(e.to_string()))?;
+        Self::with_adapter(
+            instance,
+            &adapter,
+            Some(WindowSurface { surface, target }),
+            size,
+        )
+        .await
+    }
+
+    /// A renderer without a window, rendering into its retained composition only (read it
+    /// with [`Self::readback`]). For tests on machines with an adapter.
+    #[cfg(test)]
+    pub async fn offscreen(size: PhysicalSize) -> Result<Self, RenderError> {
+        let instance = wgpu::Instance::new(instance_descriptor());
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+            .map_err(|e| RenderError::Device(e.to_string()))?;
+        Self::with_adapter(instance, &adapter, None, size).await
+    }
+
+    async fn with_adapter(
+        instance: wgpu::Instance,
+        adapter: &wgpu::Adapter,
+        window: Option<WindowSurface>,
+        size: PhysicalSize,
+    ) -> Result<Self, RenderError> {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("bterm renderer"),
@@ -282,16 +369,33 @@ impl Gpu {
                 *failure = Some(format!("{error}"));
             }
         }));
-        let mut config = surface
-            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
-            .ok_or_else(|| RenderError::Device("no compatible surface format".into()))?;
-        config.format = surface
-            .get_capabilities(&adapter)
-            .formats
-            .into_iter()
-            .find(wgpu::TextureFormat::is_srgb)
-            .ok_or_else(|| RenderError::Device("surface has no sRGB output format".into()))?;
-        surface.configure(&device, &config);
+        let config = if let Some(window) = &window {
+            let mut config = window
+                .surface
+                .get_default_config(adapter, size.width.max(1), size.height.max(1))
+                .ok_or_else(|| RenderError::Device("no compatible surface format".into()))?;
+            config.format = window
+                .surface
+                .get_capabilities(adapter)
+                .formats
+                .into_iter()
+                .find(wgpu::TextureFormat::is_srgb)
+                .ok_or_else(|| RenderError::Device("surface has no sRGB output format".into()))?;
+            window.surface.configure(&device, &config);
+            config
+        } else {
+            wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                width: size.width.max(1),
+                height: size.height.max(1),
+                present_mode: wgpu::PresentMode::Fifo,
+                desired_maximum_frame_latency: 2,
+                alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                view_formats: Vec::new(),
+                color_space: wgpu::SurfaceColorSpace::Auto,
+            }
+        };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("bounded frame atlas"),
             size: wgpu::Extent3d {
@@ -370,9 +474,8 @@ impl Gpu {
             layout,
             retained_valid: false,
             damage_clip: None,
-            surface,
+            window,
             instance,
-            target,
             device,
             queue,
             config,
@@ -388,6 +491,9 @@ impl Gpu {
             size,
             failure,
             telemetry: None,
+            pictures: PictureResources::default(),
+            segments: Vec::new(),
+            offscreen: None,
         })
     }
     fn check_failure(&self) -> Result<(), RenderError> {
@@ -418,7 +524,9 @@ impl Gpu {
             self.config.height = size.height;
             (self.retained, self.retained_bind) =
                 retained_target(&self.device, &self.config, &self.layout);
-            self.surface.configure(&self.device, &self.config);
+            if let Some(window) = &self.window {
+                window.surface.configure(&self.device, &self.config);
+            }
         }
     }
     pub fn presentation_config(&self) -> (u32, u32) {
@@ -439,6 +547,10 @@ impl Gpu {
     pub fn begin(&mut self) {
         self.damage_clip = None;
         self.vertices.clear();
+        self.segments.clear();
+        self.offscreen = None;
+        self.pictures.binds.clear();
+        self.pictures.textures.begin_frame();
         // Completion uncertainty forbids *all* resource reuse, including atlas reset.
         if self.check_failure().is_err() {
             return;
@@ -534,10 +646,14 @@ impl Gpu {
         if w <= 0.0 || h <= 0.0 {
             return Ok(());
         }
+        let (target_width, target_height) = match self.offscreen {
+            Some(offscreen) => (offscreen.size[0] as f32, offscreen.size[1] as f32),
+            None => (self.size.width as f32, self.size.height as f32),
+        };
         let left = x.max(clip[0]).max(0.0);
         let top = y.max(clip[1]).max(0.0);
-        let right = (x + w).min(clip[0] + clip[2]).min(self.size.width as f32);
-        let bottom = (y + h).min(clip[1] + clip[3]).min(self.size.height as f32);
+        let right = (x + w).min(clip[0] + clip[2]).min(target_width);
+        let bottom = (y + h).min(clip[1] + clip[3]).min(target_height);
         if right <= left || bottom <= top {
             return Ok(());
         }
@@ -564,8 +680,8 @@ impl Gpu {
         ] {
             self.vertices.push(Vertex {
                 position: [
-                    px / self.size.width as f32 * 2.0 - 1.0,
-                    1.0 - py / self.size.height as f32 * 2.0,
+                    px / target_width * 2.0 - 1.0,
+                    1.0 - py / target_height * 2.0,
                 ],
                 uv: [uv[0] + (px - x) / w * uv[2], uv[1] + (py - y) / h * uv[3]],
                 color,
@@ -577,6 +693,182 @@ impl Gpu {
         }
         Ok(())
     }
+    /// Start drawing the following vertices into `target`.
+    fn switch_target(&mut self, target: Target) -> Result<(), RenderError> {
+        let start = u32::try_from(self.vertices.len())
+            .map_err(|_| RenderError::Capacity("quad batch exhausted"))?;
+        if self.segments.is_empty() {
+            self.segments.push(Segment {
+                start: 0,
+                target: Target::Scene,
+            });
+        }
+        if self
+            .segments
+            .last()
+            .is_some_and(|last| last.target == target)
+        {
+            return Ok(());
+        }
+        if self.segments.len() >= MAX_SEGMENTS {
+            return self.atlas.fail("native picture segment budget exhausted");
+        }
+        self.segments.push(Segment { start, target });
+        Ok(())
+    }
+
+    fn ensure_picture_pipeline(&mut self) {
+        if self.pictures.pipeline.is_none() {
+            self.pictures.pipeline = Some(picture_pipeline(&self.device, self.config.format));
+        }
+    }
+
+    /// The texture holding `draw`'s picture at `cell` pixels per cell, `size` pixels: a kept
+    /// one, or a new one the caller renders into now (`fresh`) between
+    /// [`Self::begin_offscreen`] and [`Self::end_offscreen`]. `None` when the texture budget
+    /// cannot hold it this frame (the draw keeps its fallback cells).
+    pub(crate) fn picture_texture(
+        &mut self,
+        draw: &bmux_tui::native_picture::NativePicture,
+        cell: [f32; 2],
+        size: [u32; 2],
+    ) -> Option<crate::native::TextureUse> {
+        if size[0] > self.device.limits().max_texture_dimension_2d
+            || size[1] > self.device.limits().max_texture_dimension_2d
+        {
+            return None;
+        }
+        let device = &self.device;
+        let format = self.config.format;
+        let used = self.pictures.textures.texture(draw, cell, size, || {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("native picture"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            PictureTexture {
+                view: texture.create_view(&Default::default()),
+                size,
+            }
+        })?;
+        if let Some(telemetry) = &mut self.telemetry {
+            if used.fresh {
+                telemetry.native_texture_renders += 1;
+            } else {
+                telemetry.native_texture_reuses += 1;
+            }
+        }
+        Some(used)
+    }
+
+    /// Render the following quads (atlas quads, in texture pixels) into picture texture `id`,
+    /// cleared to transparent first.
+    pub(crate) fn begin_offscreen(&mut self, id: u64) -> Result<(), RenderError> {
+        let size = self
+            .pictures
+            .textures
+            .get(id)
+            .map(|texture| texture.size)
+            .ok_or_else(|| RenderError::Device("native picture texture missing".into()))?;
+        self.switch_target(Target::Offscreen(id))?;
+        self.offscreen = Some(Offscreen {
+            size,
+            damage_clip: self.damage_clip.take(),
+        });
+        Ok(())
+    }
+
+    /// Back to drawing into the scene.
+    pub(crate) fn end_offscreen(&mut self) -> Result<(), RenderError> {
+        if let Some(offscreen) = self.offscreen.take() {
+            self.damage_clip = offscreen.damage_clip;
+        }
+        self.switch_target(Target::Scene)
+    }
+
+    /// A bind group drawing picture texture `id` through `uv_map` (frame pixel to texture
+    /// coordinate, see `native::uv_map`); quads drawn after [`Self::use_picture`] with it
+    /// sample the picture there.
+    pub(crate) fn picture_bind(
+        &mut self,
+        id: u64,
+        uv_map: [[f32; 4]; 3],
+    ) -> Result<usize, RenderError> {
+        self.check_failure()?;
+        self.ensure_picture_pipeline();
+        let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("native picture homography"),
+            size: std::mem::size_of::<[[f32; 4]; 3]>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue
+            .write_buffer(&uniform, 0, bytemuck::cast_slice(&uv_map));
+        let pictures = &self.pictures;
+        let (Some(pipeline), Some(texture)) =
+            (pictures.pipeline.as_ref(), pictures.textures.get(id))
+        else {
+            return Err(RenderError::Device("native picture texture missing".into()));
+        };
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("native picture draw"),
+            layout: &pipeline.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&texture.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: uniform.as_entire_binding(),
+                },
+            ],
+        });
+        self.pictures.binds.push(bind);
+        if let Some(telemetry) = &mut self.telemetry {
+            telemetry.native_picture_draws += 1;
+        }
+        Ok(self.pictures.binds.len() - 1)
+    }
+
+    /// Draw the following quads as the picture of bind group `bind`.
+    pub(crate) fn use_picture(&mut self, bind: usize) -> Result<(), RenderError> {
+        self.switch_target(Target::Picture(bind))
+    }
+
+    /// Draw the following quads from the atlas again.
+    pub(crate) fn use_scene(&mut self) -> Result<(), RenderError> {
+        if self.segments.is_empty() {
+            return Ok(());
+        }
+        self.switch_target(Target::Scene)
+    }
+
+    /// How many vertex runs the last frame split into (none: the single atlas draw).
+    #[cfg(test)]
+    pub(crate) fn segment_count(&self) -> usize {
+        self.segments.len()
+    }
+
+    /// Drop every picture texture (cell metrics changed).
+    pub(crate) fn clear_pictures(&mut self) {
+        self.pictures.textures.clear();
+    }
+
     /// Readback is explicit diagnostic work, never part of normal presentation.
     pub fn readback(&self) -> Result<Vec<u8>, RenderError> {
         self.check_failure()?;
@@ -650,28 +942,36 @@ impl Gpu {
             return Err(RenderError::Suspended);
         }
         let acquire_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
-        let acquired = self.surface.get_current_texture();
+        let acquired = self
+            .window
+            .as_ref()
+            .map(|window| window.surface.get_current_texture());
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.surface_acquire_ns = elapsed_ns(acquire_start);
         }
-        let (frame, suboptimal) = match acquired {
-            wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
+        let output = match acquired {
+            None => None,
+            Some(wgpu::CurrentSurfaceTexture::Success(frame)) => Some((frame, false)),
+            Some(wgpu::CurrentSurfaceTexture::Suboptimal(frame)) => Some((frame, true)),
+            Some(wgpu::CurrentSurfaceTexture::Outdated) => {
+                if let Some(window) = &self.window {
+                    window.surface.configure(&self.device, &self.config);
+                }
                 return Err(RenderError::Surface(
                     "surface outdated; reconfigured".into(),
                 ));
             }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface = self
-                    .instance
-                    .create_surface(self.target.clone())
-                    .map_err(|error| RenderError::Surface(error.to_string()))?;
-                self.surface.configure(&self.device, &self.config);
+            Some(wgpu::CurrentSurfaceTexture::Lost) => {
+                if let Some(window) = &mut self.window {
+                    window.surface = self
+                        .instance
+                        .create_surface(window.target.clone())
+                        .map_err(|error| RenderError::Surface(error.to_string()))?;
+                    window.surface.configure(&self.device, &self.config);
+                }
                 return Err(RenderError::Surface("surface lost; recreated".into()));
             }
-            status => {
+            Some(status) => {
                 return Err(RenderError::Surface(format!(
                     "surface acquisition: {status:?}"
                 )));
@@ -711,6 +1011,31 @@ impl Gpu {
         }
         let view = self.retained.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        for (range, target) in segment_ranges(&self.segments, scene_vertices) {
+            let Target::Offscreen(id) = target else {
+                continue;
+            };
+            let Some(texture) = self.pictures.textures.get(id) else {
+                continue;
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("native picture cells"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &texture.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(range, 0..1);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -735,9 +1060,36 @@ impl Gpu {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(0..scene_vertices, 0..1);
+            if self.segments.is_empty() {
+                pass.draw(0..scene_vertices, 0..1);
+            } else {
+                // Atlas and picture runs in order; picture textures were rendered above.
+                let mut current = Target::Scene;
+                for (range, target) in segment_ranges(&self.segments, scene_vertices) {
+                    match target {
+                        Target::Offscreen(_) => continue,
+                        Target::Scene if current != Target::Scene => {
+                            pass.set_pipeline(&self.pipeline);
+                            pass.set_bind_group(0, &self.bind, &[]);
+                        }
+                        Target::Picture(bind) => {
+                            let (Some(pipeline), Some(bind)) = (
+                                self.pictures.pipeline.as_ref(),
+                                self.pictures.binds.get(bind),
+                            ) else {
+                                continue;
+                            };
+                            pass.set_pipeline(&pipeline.pipeline);
+                            pass.set_bind_group(0, bind, &[]);
+                        }
+                        Target::Scene => {}
+                    }
+                    current = target;
+                    pass.draw(range, 0..1);
+                }
+            }
         }
-        {
+        if let Some((frame, _)) = &output {
             let output_view = frame.texture.create_view(&Default::default());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("present retained composition"),
@@ -787,17 +1139,147 @@ impl Gpu {
         }
         self.check_failure()?;
         let present_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
-        self.queue.present(frame);
+        let suboptimal = output.as_ref().is_some_and(|(_, suboptimal)| *suboptimal);
+        if let Some((frame, _)) = output {
+            self.queue.present(frame);
+        }
         self.retained_valid = true;
+        self.pictures.textures.commit();
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.present_call_ns = elapsed_ns(present_start);
         }
-        if suboptimal {
-            self.surface.configure(&self.device, &self.config);
+        if suboptimal && let Some(window) = &self.window {
+            window.surface.configure(&self.device, &self.config);
         }
         Ok(())
     }
 }
+/// The most vertex runs (scene, picture and offscreen) one frame draws.
+const MAX_SEGMENTS: usize = 4096;
+
+/// Each segment's vertex range up to `end` (the scene's last vertex), with its target.
+fn segment_ranges(
+    segments: &[Segment],
+    end: u32,
+) -> impl Iterator<Item = (std::ops::Range<u32>, Target)> + '_ {
+    segments
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, segment)| {
+            let stop = segments
+                .get(index + 1)
+                .map_or(end, |next| next.start)
+                .min(end);
+            (stop > segment.start).then_some((segment.start..stop, segment.target))
+        })
+}
+
+fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> PicturePipeline {
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("native picture"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    });
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("native pictures"),
+        source: wgpu::ShaderSource::Wgsl(PICTURE_SHADER.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("native pictures"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("native picture"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    PicturePipeline {
+        layout,
+        pipeline,
+        sampler,
+    }
+}
+
+/// A native picture quad: each fragment maps its frame pixel back into the picture's texture
+/// through the draw's inverse homography (perspective correct per pixel), and draws nothing
+/// behind the horizon or outside the picture, where the fallback cells under it show.
+const PICTURE_SHADER: &str = r#"
+struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) color: vec4<f32> };
+@vertex fn vs(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>) -> Out {
+    var o: Out; o.position=vec4<f32>(p,0.0,1.0); o.uv=uv; o.color=color; return o;
+}
+struct PictureMap { c0: vec4<f32>, c1: vec4<f32>, c2: vec4<f32> };
+@group(0) @binding(0) var picture: texture_2d<f32>;
+@group(0) @binding(1) var picture_sampler: sampler;
+@group(0) @binding(2) var<uniform> map: PictureMap;
+@fragment fn fs(i: Out) -> @location(0) vec4<f32> {
+    let q = map.c0.xyz * i.position.x + map.c1.xyz * i.position.y + map.c2.xyz;
+    let w = max(q.z, 1e-20);
+    let uv = q.xy / w;
+    let texel = textureSampleLevel(picture, picture_sampler, uv, 0.0);
+    let inside = q.z > 0.0 && all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
+    if (!inside) { discard; }
+    return texel * i.color;
+}
+"#;
+
 const SHADER: &str = r#"
 struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) color: vec4<f32> };
 @vertex fn vs(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>) -> Out {
@@ -954,6 +1436,273 @@ mod tests {
         assert!(vertex_capacity(first + 1, first).unwrap() > first);
         assert_eq!(vertex_capacity(MAX_VERTICES, first).unwrap(), MAX_VERTICES);
         assert!(vertex_capacity(MAX_VERTICES + 1, first).is_err());
+    }
+
+    /// Both shaders parse and validate (uniformity included) exactly as the device would.
+    #[test]
+    fn shaders_validate() {
+        use wgpu::naga::{
+            front::wgsl,
+            valid::{Capabilities, ValidationFlags, Validator},
+        };
+        for source in [SHADER, PICTURE_SHADER] {
+            let module = wgsl::parse_str(source).unwrap();
+            Validator::new(ValidationFlags::all(), Capabilities::empty())
+                .validate(&module)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn segment_ranges_split_the_scene_and_skip_empty_runs() {
+        let segments = [
+            Segment {
+                start: 0,
+                target: Target::Scene,
+            },
+            Segment {
+                start: 12,
+                target: Target::Offscreen(3),
+            },
+            Segment {
+                start: 30,
+                target: Target::Scene,
+            },
+            Segment {
+                start: 30,
+                target: Target::Picture(0),
+            },
+            Segment {
+                start: 36,
+                target: Target::Scene,
+            },
+        ];
+        let ranges: Vec<_> = segment_ranges(&segments, 42).collect();
+        assert_eq!(
+            ranges,
+            vec![
+                (0..12, Target::Scene),
+                (12..30, Target::Offscreen(3)),
+                (30..36, Target::Picture(0)),
+                (36..42, Target::Scene),
+            ]
+        );
+        // The present quad after the scene is never part of a segment.
+        assert_eq!(
+            segment_ranges(&segments, 36).last(),
+            Some((30..36, Target::Picture(0)))
+        );
+    }
+
+    /// The picture pipeline on a real adapter, without a window: a four-colour texture drawn
+    /// through a perspective homography lands where `native::uv_map` says, per pixel, and
+    /// draws nothing behind the horizon or outside the picture. Skipped (with a note) where
+    /// no adapter exists, such as a headless CI machine.
+    #[test]
+    fn picture_pipeline_draws_through_the_homography() {
+        use crate::native::{apply_uv_map, uv_map};
+        let instance = wgpu::Instance::new(instance_descriptor());
+        let Ok(adapter) =
+            switchy_async::owned::block_on(instance.request_adapter(&Default::default()))
+        else {
+            eprintln!("no GPU adapter: picture pipeline test skipped");
+            return;
+        };
+        let (device, queue) =
+            switchy_async::owned::block_on(adapter.request_device(&Default::default())).unwrap();
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let (tw, th) = (16_u32, 8_u32);
+        let colours = [
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255, 255, 0, 255],
+        ];
+        let quadrant = |x: u32, y: u32| usize::from(x >= tw / 2) + 2 * usize::from(y >= th / 2);
+        let texels: Vec<u8> = (0..th)
+            .flat_map(|y| (0..tw).flat_map(move |x| colours[quadrant(x, y)]))
+            .collect();
+        let size = |width, height| wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let picture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: size(tw, th),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            picture.as_image_copy(),
+            &texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(tw * 4),
+                rows_per_image: Some(th),
+            },
+            size(tw, th),
+        );
+        let (fw, fh) = (64_u32, 64_u32);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: size(fw, fh),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        // A 2x1-cell picture (8x8 pixel cells) in perspective with a horizon crossing the
+        // frame: frame cells right of x = 6 have no preimage in front of it.
+        let cell = [8.0, 8.0];
+        let bounds = bmux_tui::geometry::Rect::new(0, 0, 2, 1);
+        let matrix = [2.0, 0.5, 0.5, 0.25, 3.0, 0.5, 0.0, 0.0, 1.0];
+        let perspective = [
+            matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5], 0.1, 0.0, 1.0,
+        ];
+        let map = uv_map(perspective, bounds, cell, [tw, th]).unwrap();
+        let pipeline = picture_pipeline(&device, format);
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: std::mem::size_of::<[[f32; 4]; 3]>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&map));
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &picture.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: uniform.as_entire_binding(),
+                },
+            ],
+        });
+        // One quad over the whole frame: the shader decides where the picture shows.
+        let vertices: Vec<Vertex> = [
+            [-1.0, 1.0],
+            [-1.0, -1.0],
+            [1.0, 1.0],
+            [1.0, 1.0],
+            [-1.0, -1.0],
+            [1.0, -1.0],
+        ]
+        .into_iter()
+        .map(|position| Vertex {
+            position,
+            uv: [0.0; 2],
+            color: [1.0; 4],
+        })
+        .collect();
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: std::mem::size_of_val(vertices.as_slice()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&vertices));
+        let stride = (fw * 4).div_ceil(256) * 256;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(stride * fh),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let view = target.create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline.pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..6, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(fh),
+                },
+            },
+            size(fw, fh),
+        );
+        queue.submit([encoder.finish()]);
+        readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })
+            .unwrap();
+        let pixels = readback.slice(..).get_mapped_range().unwrap().to_vec();
+        let (mut inside, mut outside) = (0, 0);
+        for y in 0..fh {
+            for x in 0..fw {
+                let at = (y * stride + x * 4) as usize;
+                let pixel = &pixels[at..at + 4];
+                let centre = [x as f32 + 0.5, y as f32 + 0.5];
+                match apply_uv_map(&map, centre) {
+                    Some([u, v]) if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) => {
+                        let (tx, ty) = (u * tw as f32, v * th as f32);
+                        // Away from quadrant seams and edges, linear filtering is exact.
+                        let seam = |t: f32, half: f32, end: f32| {
+                            (t - half).abs() < 1.0 || t < 1.0 || t > end - 1.0
+                        };
+                        if seam(tx, tw as f32 / 2.0, tw as f32)
+                            || seam(ty, th as f32 / 2.0, th as f32)
+                        {
+                            continue;
+                        }
+                        assert_eq!(
+                            pixel,
+                            colours[quadrant(tx as u32, ty as u32)],
+                            "pixel {x},{y} (uv {u},{v})"
+                        );
+                        inside += 1;
+                    }
+                    _ => {
+                        assert_eq!(pixel, [0; 4], "pixel {x},{y} outside the picture");
+                        outside += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            inside > 50 && outside > 50,
+            "{inside} inside, {outside} outside"
+        );
     }
 
     #[test]

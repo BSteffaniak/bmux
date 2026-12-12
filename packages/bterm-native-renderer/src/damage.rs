@@ -135,6 +135,13 @@ impl DamageTracker {
                 ]);
             }
         }
+        // A frame after native draws repaints what changed draws covered (moved, removed,
+        // added, newly hidden); an unchanged draw is redrawn only inside other damage.
+        regions.extend(crate::native::damage(
+            old.native_pictures(),
+            next.native_pictures(),
+            cell,
+        ));
         if regions.len() > MAX_REGIONS {
             return vec![screen];
         }

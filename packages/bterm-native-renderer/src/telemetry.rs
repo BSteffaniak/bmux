@@ -52,6 +52,9 @@ measurements!(
     image_decode_count,
     glyph_rgba_cache_hits,
     glyph_rgba_cache_misses,
+    native_picture_draws,
+    native_texture_renders,
+    native_texture_reuses,
 );
 
 /// Lifetime saturating totals plus exact nearest-rank percentiles over the last

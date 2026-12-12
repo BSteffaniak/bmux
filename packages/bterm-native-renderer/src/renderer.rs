@@ -103,6 +103,50 @@ impl NativeRenderer {
             telemetry: None,
         })
     }
+    /// What this renderer draws besides cells: every projected picture, perspective
+    /// included ([`crate::PICTURE_CAPABILITIES`]). Whoever prepares this renderer's frames
+    /// hands it to the frame authority
+    /// (`PresentationState::set_picture_capabilities`, or the attachment's
+    /// `NativeAttachHost::set_picture_capabilities`).
+    pub const fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
+        crate::PICTURE_CAPABILITIES
+    }
+    /// A renderer without a window, rendering into its retained composition only. For
+    /// tests on machines with an adapter.
+    #[cfg(test)]
+    pub(crate) async fn offscreen(options: RendererOptions) -> Result<Self, RenderError> {
+        let typography = RendererTypography {
+            font_size: options.font_size,
+            ..Default::default()
+        };
+        let text = TextRasterizer::with_typography(&typography)?;
+        let geometry = RendererGeometry::resolve(&text, &typography, options.scale_factor)?;
+        Ok(Self {
+            gpu: Gpu::offscreen(options.size).await?,
+            text,
+            images: images::ImageCache::default(),
+            masks: raster_cache::MaskCache::default(),
+            options,
+            typography,
+            cell: geometry.cell_size,
+            ascent: geometry.baseline,
+            damage: DamageTracker::default(),
+            telemetry: None,
+        })
+    }
+
+    /// How many vertex runs the last frame split into, for tests.
+    #[cfg(test)]
+    pub(crate) fn segment_count(&self) -> usize {
+        self.gpu.segment_count()
+    }
+
+    /// The retained composition's pixels (RGBA, sRGB), for tests.
+    #[cfg(test)]
+    pub(crate) fn readback(&self) -> Result<Vec<u8>, RenderError> {
+        self.gpu.readback()
+    }
+
     /// Fixed physical cell metrics; execution dimensions are caller-owned.
     pub const fn cell_size(&self) -> [f32; 2] {
         self.cell
@@ -155,6 +199,7 @@ impl NativeRenderer {
         self.cell = geometry.cell_size;
         self.ascent = geometry.baseline;
         self.damage.invalidate();
+        self.gpu.clear_pictures();
         Ok(())
     }
     pub fn resize(&mut self, size: PhysicalSize) {
@@ -383,11 +428,16 @@ impl NativeRenderer {
         ];
         let regions = self.damage.regions(prepared, self.cell, screen);
         measurement.sample.damage_regions = regions.len() as u64;
+        let natives = if prepared.native_pictures().is_empty() || regions.is_empty() {
+            Vec::new()
+        } else {
+            self.prepare_native_pictures(prepared, measurement)?
+        };
         for region in regions {
             self.gpu.set_damage_clip(region);
             self.gpu.quad(region, None, [0.0, 0.0, 0.0, 1.0], region)?;
             measurement.sample.repaint_pixels += (region[2] * region[3]) as u64;
-            self.draw_region(prepared, measurement, region)?;
+            self.draw_region(prepared, &natives, measurement, region)?;
         }
         self.gpu.present()?;
         Ok(PresentReport {
@@ -396,9 +446,253 @@ impl NativeRenderer {
         })
     }
 
+    /// Render each new picture texture this frame's native draws need and make their bind
+    /// groups. A draw that cannot be drawn (budget, singular projection, nothing shown, a
+    /// path this renderer did not declare) keeps its fallback cells.
+    fn prepare_native_pictures(
+        &mut self,
+        prepared: &PreparedPresentation,
+        measurement: &mut Measurement,
+    ) -> Result<Vec<NativeDraw>, RenderError> {
+        let [cw, ch] = self.cell;
+        // Retained local grids are drawn over the root cells; a native draw never shows there.
+        let excluded: Vec<[f32; 4]> = prepared
+            .grid_fragments()
+            .iter()
+            .flat_map(|fragment| fragment.visible_clips())
+            .map(|clip| {
+                [
+                    f32::from(clip.x) * cw,
+                    f32::from(clip.y) * ch,
+                    f32::from(clip.width) * cw,
+                    f32::from(clip.height) * ch,
+                ]
+            })
+            .collect();
+        let mut draws = Vec::new();
+        let mut runs = 0_usize;
+        for draw in prepared
+            .native_pictures()
+            .iter()
+            .take(crate::native::MAX_DRAWS)
+        {
+            let Some(quad) = crate::native::quad(draw, self.cell, &excluded) else {
+                continue;
+            };
+            runs = runs.saturating_add(quad.runs.len());
+            if runs > crate::native::MAX_RUNS {
+                break;
+            }
+            let Some(texture) = self.gpu.picture_texture(draw, self.cell, quad.texture) else {
+                continue;
+            };
+            if texture.fresh {
+                self.gpu.begin_offscreen(texture.id)?;
+                let drawn = self.draw_picture_cells(draw.picture(), quad.texture, measurement);
+                self.gpu.end_offscreen()?;
+                drawn?;
+            }
+            draws.push(NativeDraw {
+                image_boundary: draw.image_boundary(),
+                bind: self.gpu.picture_bind(texture.id, quad.uv_map)?,
+                runs: quad.runs,
+            });
+        }
+        Ok(draws)
+    }
+
+    /// The picture's cells at their natural size, into the picture texture being rendered
+    /// (`texture` pixels): the same glyph rasters, atlas and quads as the cell grid. Cells the
+    /// picture replaces outright draw their background and glyph, cells it draws over only
+    /// their glyph; transparent, restyled and blended cells stay transparent (the draw never
+    /// shows there: they are hidden).
+    fn draw_picture_cells(
+        &mut self,
+        picture: &bmux_tui::picture::Picture,
+        texture: [u32; 2],
+        measurement: &mut Measurement,
+    ) -> Result<(), RenderError> {
+        use bmux_tui::{geometry::Point, picture::PictureCellCoverage};
+        let [cw, ch] = self.cell;
+        let clip = [0.0, 0.0, texture[0] as f32, texture[1] as f32];
+        let bounds = picture.bounds();
+        let buffer = picture.buffer();
+        let mut uploaded = HashMap::new();
+        measurement.stage(Some(Stage::Text));
+        for y in bounds.y..bounds.bottom() {
+            for x in bounds.x..bounds.right() {
+                let point = Point::new(x, y);
+                let background = match picture.coverage_at(point) {
+                    PictureCellCoverage::Opaque => true,
+                    PictureCellCoverage::DrawnOver => false,
+                    PictureCellCoverage::Transparent
+                    | PictureCellCoverage::Restyled
+                    | PictureCellCoverage::Dependent => continue,
+                };
+                let Some(cell) = buffer.get(point) else {
+                    continue;
+                };
+                let px = f32::from(x - bounds.x) * cw;
+                let py = f32::from(y - bounds.y) * ch;
+                if background {
+                    let (_, bg) = colors(cell.style.fg, cell.style.bg, cell.style.modifiers);
+                    self.gpu.quad([px, py, cw, ch], None, bg, clip)?;
+                }
+                if cell.is_wide_continuation() || cell.style.modifiers.contains(Modifier::HIDDEN) {
+                    continue;
+                }
+                let cell_width = cw * f32::from(cell.width());
+                let Some(cell_clip) = intersect_clip([px, py, cell_width, ch], clip) else {
+                    continue;
+                };
+                self.draw_cell_foreground(
+                    cell,
+                    [px, py, cell_width, ch],
+                    1.0,
+                    cell_clip,
+                    &mut uploaded,
+                    measurement,
+                )?;
+            }
+        }
+        measurement.stage(None);
+        Ok(())
+    }
+
+    /// One cell's glyphs, underline and strike-through at `rect` (its pixel origin, width
+    /// and height), `scale` times the window's font size, clipped to `clip`.
+    fn draw_cell_foreground<'a>(
+        &mut self,
+        cell: bmux_tui::buffer::CellRef<'a>,
+        rect: [f32; 4],
+        scale: f32,
+        clip: [f32; 4],
+        uploaded: &mut HashMap<GlyphKey<'a>, [f32; 4]>,
+        measurement: &mut Measurement,
+    ) -> Result<(), RenderError> {
+        let [x, y, cell_width, ch] = rect;
+        let (fg, _) = colors(cell.style.fg, cell.style.bg, cell.style.modifiers);
+        let style = TextStyle {
+            bold: cell.style.modifiers.contains(Modifier::BOLD),
+            italic: cell.style.modifiers.contains(Modifier::ITALIC),
+        };
+        let (baseline, phase) = crate::text::raster_origin([x, y + self.ascent * scale]);
+        measurement.sample.text_cell_visits += 1;
+        if measurement.sample.text_cell_visits > 1_000_000 {
+            return Err(RenderError::Capacity("regional text work budget exhausted"));
+        }
+        let raster = self.text.rasterize_cell_phased(
+            &cell.symbol,
+            u16::from(cell.width()),
+            style,
+            self.options.font_size * self.options.scale_factor * scale,
+            phase,
+        )?;
+        for (glyph_index, glyph) in raster.glyphs.iter().enumerate() {
+            if glyph.width == 0 || glyph.height == 0 {
+                continue;
+            }
+            let key = (
+                cell.symbol.as_str(),
+                cell.width(),
+                style.bold,
+                style.italic,
+                phase,
+                glyph_index,
+            );
+            let uv = if let Some(uv) = uploaded.get(&key) {
+                *uv
+            } else {
+                let uv = match glyph.format {
+                    BitmapFormat::Rgba => {
+                        self.gpu
+                            .upload_cached(glyph.width, glyph.height, &glyph.pixels)?
+                    }
+                    BitmapFormat::Mask => {
+                        let (rgba, cache_hit) =
+                            self.masks
+                                .get_with_status(glyph.width, glyph.height, &glyph.pixels)?;
+                        if cache_hit {
+                            measurement.sample.glyph_rgba_cache_hits += 1;
+                        } else {
+                            measurement.sample.glyph_rgba_cache_misses += 1;
+                        }
+                        self.gpu.upload_cached(glyph.width, glyph.height, &rgba)?
+                    }
+                };
+                uploaded.insert(key, uv);
+                uv
+            };
+            let tint = if glyph.format == BitmapFormat::Rgba {
+                [1.0; 4]
+            } else {
+                fg
+            };
+            self.gpu.quad(
+                [
+                    baseline[0] + glyph.x + glyph.left as f32,
+                    baseline[1] + glyph.y - glyph.top as f32,
+                    glyph.width as f32,
+                    glyph.height as f32,
+                ],
+                Some(uv),
+                tint,
+                clip,
+            )?;
+        }
+        if let Some(kind) = cell.style.modifiers.underline_kind() {
+            let line = cell
+                .style
+                .underline_color
+                .map_or(fg, |underline| underline_color(underline, cell.style));
+            for rect in underline_rects(kind, [x, y, cell_width, ch], scale) {
+                self.gpu.quad(rect, None, line, clip)?;
+            }
+        }
+        if cell.style.modifiers.contains(Modifier::CROSSED_OUT) {
+            self.gpu
+                .quad([x, y + ch * 0.5, cell_width, scale], None, fg, clip)?;
+        }
+        Ok(())
+    }
+
+    /// One root image placement, deduplicating uploads by content within the frame.
+    fn draw_root_image<'a>(
+        &mut self,
+        placement: &'a bmux_tui::image::ImagePlacement,
+        cell: [f32; 2],
+        screen: [f32; 4],
+        uploaded: &mut HashMap<images::ContentKey<'a>, [f32; 4]>,
+        measurement: &mut Measurement,
+    ) -> Result<(), RenderError> {
+        let Some((rect, clip)) = image_geometry(placement, [0.0; 2], cell, screen) else {
+            return Ok(());
+        };
+        let key = images::cache_key(&placement.payload)?;
+        let uv = match uploaded.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let (image, cache_hit) = self.images.get_with_status(key)?;
+                if cache_hit {
+                    measurement.sample.image_cache_hits += 1;
+                } else {
+                    measurement.sample.image_cache_misses += 1;
+                    measurement.sample.image_decode_count += 1;
+                }
+                let uv = self
+                    .gpu
+                    .upload_cached(image.width, image.height, &image.rgba)?;
+                entry.insert(uv);
+                uv
+            }
+        };
+        self.gpu.quad(rect, Some(uv), [1.0; 4], clip)
+    }
+
     fn draw_region(
         &mut self,
         prepared: &PreparedPresentation,
+        natives: &[NativeDraw],
         measurement: &mut Measurement,
         screen: [f32; 4],
     ) -> Result<(), RenderError> {
@@ -514,92 +808,14 @@ impl NativeRenderer {
                     .into_iter()
                     .chain(uncovered)
                 {
-                    let (fg, _) = colors(cell.style.fg, cell.style.bg, cell.style.modifiers);
-                    let style = TextStyle {
-                        bold: cell.style.modifiers.contains(Modifier::BOLD),
-                        italic: cell.style.modifiers.contains(Modifier::ITALIC),
-                    };
-                    let (baseline, phase) =
-                        crate::text::raster_origin([x, y + self.ascent * scale]);
-                    measurement.sample.text_cell_visits += 1;
-                    if measurement.sample.text_cell_visits > 1_000_000 {
-                        return Err(RenderError::Capacity("regional text work budget exhausted"));
-                    }
-                    let raster = self.text.rasterize_cell_phased(
-                        &cell.symbol,
-                        u16::from(cell.width()),
-                        style,
-                        self.options.font_size * self.options.scale_factor * scale,
-                        phase,
+                    self.draw_cell_foreground(
+                        *cell,
+                        [x, y, cell_width, ch],
+                        scale,
+                        clip,
+                        &mut uploaded,
+                        measurement,
                     )?;
-                    for (glyph_index, glyph) in raster.glyphs.iter().enumerate() {
-                        if glyph.width == 0 || glyph.height == 0 {
-                            continue;
-                        }
-                        let key = (
-                            cell.symbol.as_str(),
-                            cell.width(),
-                            style.bold,
-                            style.italic,
-                            phase,
-                            glyph_index,
-                        );
-                        let uv = if let Some(uv) = uploaded.get(&key) {
-                            *uv
-                        } else {
-                            let uv = match glyph.format {
-                                BitmapFormat::Rgba => self.gpu.upload_cached(
-                                    glyph.width,
-                                    glyph.height,
-                                    &glyph.pixels,
-                                )?,
-                                BitmapFormat::Mask => {
-                                    let (rgba, cache_hit) = self.masks.get_with_status(
-                                        glyph.width,
-                                        glyph.height,
-                                        &glyph.pixels,
-                                    )?;
-                                    if cache_hit {
-                                        measurement.sample.glyph_rgba_cache_hits += 1;
-                                    } else {
-                                        measurement.sample.glyph_rgba_cache_misses += 1;
-                                    }
-                                    self.gpu.upload_cached(glyph.width, glyph.height, &rgba)?
-                                }
-                            };
-                            uploaded.insert(key, uv);
-                            uv
-                        };
-                        let tint = if glyph.format == BitmapFormat::Rgba {
-                            [1.0; 4]
-                        } else {
-                            fg
-                        };
-                        self.gpu.quad(
-                            [
-                                baseline[0] + glyph.x + glyph.left as f32,
-                                baseline[1] + glyph.y - glyph.top as f32,
-                                glyph.width as f32,
-                                glyph.height as f32,
-                            ],
-                            Some(uv),
-                            tint,
-                            clip,
-                        )?;
-                    }
-                    if let Some(kind) = cell.style.modifiers.underline_kind() {
-                        let line = cell
-                            .style
-                            .underline_color
-                            .map_or(fg, |underline| underline_color(underline, cell.style));
-                        for rect in underline_rects(kind, [x, y, cell_width, ch], scale) {
-                            self.gpu.quad(rect, None, line, clip)?;
-                        }
-                    }
-                    if cell.style.modifiers.contains(Modifier::CROSSED_OUT) {
-                        self.gpu
-                            .quad([x, y + ch * 0.5, cell_width, scale], None, fg, clip)?;
-                    }
                 }
             }
             measurement.stage(Some(Stage::Image));
@@ -631,29 +847,57 @@ impl NativeRenderer {
         // Borrowed full-content keys deduplicate placements even when a decoded image
         // exceeds the retention budget. No payload or decoded pixels are retained here.
         let mut uploaded_images = HashMap::new();
-        for placement in prepared.image_scene().placements() {
-            let Some((rect, clip)) = image_geometry(placement, [0.0; 2], [cw, ch], screen) else {
-                continue;
-            };
-            let key = images::cache_key(&placement.payload)?;
-            let uv = match uploaded_images.entry(key) {
-                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    let (image, cache_hit) = self.images.get_with_status(key)?;
-                    if cache_hit {
-                        measurement.sample.image_cache_hits += 1;
-                    } else {
-                        measurement.sample.image_cache_misses += 1;
-                        measurement.sample.image_decode_count += 1;
+        if natives.is_empty() {
+            for placement in prepared.image_scene().placements() {
+                self.draw_root_image(
+                    placement,
+                    [cw, ch],
+                    screen,
+                    &mut uploaded_images,
+                    measurement,
+                )?;
+            }
+        } else {
+            // Each native draw sits above the images contributed before it and below the rest;
+            // images keep their order among themselves.
+            let placements: Vec<_> = prepared.image_scene().placements().collect();
+            let mut drawn = vec![false; placements.len()];
+            for native in natives {
+                for (placement, drawn) in placements.iter().zip(drawn.iter_mut()) {
+                    if !*drawn
+                        && crate::native::image_below(
+                            prepared,
+                            &placement.key,
+                            native.image_boundary,
+                        )
+                    {
+                        *drawn = true;
+                        self.draw_root_image(
+                            placement,
+                            [cw, ch],
+                            screen,
+                            &mut uploaded_images,
+                            measurement,
+                        )?;
                     }
-                    let uv = self
-                        .gpu
-                        .upload_cached(image.width, image.height, &image.rgba)?;
-                    entry.insert(uv);
-                    uv
                 }
-            };
-            self.gpu.quad(rect, Some(uv), [1.0; 4], clip)?;
+                self.gpu.use_picture(native.bind)?;
+                for run in &native.runs {
+                    self.gpu.quad(*run, None, [1.0; 4], screen)?;
+                }
+                self.gpu.use_scene()?;
+            }
+            for (placement, drawn) in placements.iter().zip(&drawn) {
+                if !*drawn {
+                    self.draw_root_image(
+                        placement,
+                        [cw, ch],
+                        screen,
+                        &mut uploaded_images,
+                        measurement,
+                    )?;
+                }
+            }
         }
         measurement.stage(None);
         if let Some(cursor) = prepared.cursor().filter(|cursor| cursor.visible) {
@@ -672,6 +916,17 @@ impl NativeRenderer {
         Ok(())
     }
 }
+/// One native draw of the frame: its shown pixel runs, the bind group drawing its picture,
+/// and its image boundary.
+struct NativeDraw {
+    image_boundary: usize,
+    bind: usize,
+    runs: Vec<[f32; 4]>,
+}
+
+/// Glyph upload deduplication within one buffer: symbol, width, bold, italic, phase, glyph.
+type GlyphKey<'a> = (&'a str, u8, bool, bool, [u8; 2], usize);
+
 /// Subtract later original replacement spans from foreground/cursor paint only.
 /// Backgrounds and images remain underneath transparent foregrounds.
 fn uncovered_overlay_clips(
@@ -1074,3 +1329,7 @@ mod tests {
         assert_eq!(normal, (reverse.1, reverse.0));
     }
 }
+
+#[cfg(test)]
+#[path = "native_render_tests.rs"]
+mod native_render_tests;
