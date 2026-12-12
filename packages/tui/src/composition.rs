@@ -1148,12 +1148,7 @@ impl<C: ?Sized + ElementObject> Component for Surface<'_, C> {
                 return;
             };
             cx.with_style(self.content_style, |cx| {
-                cx.with_child_size(
-                    i32::try_from(child_layout.x).unwrap_or(i32::MAX),
-                    i64::try_from(child_layout.y).unwrap_or(i64::MAX),
-                    child_layout.node.size,
-                    |cx| self.child.paint(&child_layout.node, cx),
-                );
+                paint_child(&self.child, child_layout, cx);
             });
         });
     }
@@ -2232,15 +2227,15 @@ impl<C: ?Sized + ElementObject> Component for Overlay<'_, C> {
             cx.set_focus_scope(Some(scope.clone()));
             cx.hide_cursor();
         }
+        // Blank cells under the foreground: it paints over nothing of the background, so it
+        // keeps a picture of its own.
         cx.with_child_size(
             i32::try_from(foreground.x).unwrap_or(i32::MAX),
             i64::try_from(foreground.y).unwrap_or(i64::MAX),
             foreground.node.size,
-            |cx| {
-                cx.fill(cx.area(), " ", Style::new());
-                self.foreground.paint(&foreground.node, cx);
-            },
+            |cx| cx.fill(cx.area(), " ", Style::new()),
         );
+        paint_child(&self.foreground, foreground, cx);
     }
 
     fn event(

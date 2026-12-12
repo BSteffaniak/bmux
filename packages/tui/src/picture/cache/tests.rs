@@ -392,6 +392,75 @@ fn composition_children_are_drawn_from_the_cache() {
     assert_eq!(stats.revision_mismatches, 0);
 }
 
+/// A borrowed [`Label`], so a test can count the paints of a child it rebuilds a parent around.
+struct Borrowed<'a>(&'a Label);
+
+impl Component for Borrowed<'_> {
+    fn layout(&self, constraints: Constraints, cx: &mut LayoutCx) -> LayoutNode {
+        self.0.layout(constraints, cx)
+    }
+
+    fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        self.0.paint(layout, cx);
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        self.0.revision()
+    }
+}
+
+#[test]
+fn an_overlay_foreground_is_drawn_from_the_cache_while_its_background_changes() {
+    use crate::composition::{Overlay, TextBlock};
+    let foreground = Label::new("dialog", "dialog", Some(1));
+    let mut cache = Box::new(PictureCache::with_config(config()));
+    for index in 0..8 {
+        let overlay = Overlay::new(
+            TextBlock::new(format!("live {index}\nbackground")).id("live"),
+            Borrowed(&foreground),
+        )
+        .id("overlay");
+        let paint = |cx: &mut PaintCx<'_, '_>| cx.paint_component(&overlay, AREA);
+        let plain = frame(None, false, &paint);
+        let cached = frame(Some(&mut cache), false, &paint);
+        assert_eq!(plain, cached, "frame {index}");
+    }
+    // The foreground paints over blank cells, so it keeps a picture of its own: every plain
+    // frame paints it, the cached ones only until its picture is confirmed.
+    assert!(
+        foreground.paints.get() < 8 + 4,
+        "{}",
+        foreground.paints.get()
+    );
+    assert!(cache.stats().hits >= 4, "{:?}", cache.stats());
+    assert_eq!(cache.stats().revision_mismatches, 0);
+}
+
+#[test]
+fn a_surface_child_is_drawn_from_the_cache_while_its_border_changes() {
+    use crate::chrome::Border;
+    use crate::composition::Surface;
+    let child = Label::new("content", "content", Some(1));
+    let mut cache = Box::new(PictureCache::with_config(config()));
+    for index in 0..8 {
+        let color = if index % 2 == 0 {
+            Color::Red
+        } else {
+            Color::Green
+        };
+        let surface = Surface::new(Borrowed(&child))
+            .id("panel")
+            .border(Border::rounded().style(Style::new().fg(color)));
+        let paint = |cx: &mut PaintCx<'_, '_>| cx.paint_component(&surface, AREA);
+        let plain = frame(None, false, &paint);
+        let cached = frame(Some(&mut cache), false, &paint);
+        assert_eq!(plain, cached, "frame {index}");
+    }
+    assert!(child.paints.get() < 8 + 4, "{}", child.paints.get());
+    assert!(cache.stats().hits >= 4, "{:?}", cache.stats());
+    assert_eq!(cache.stats().revision_mismatches, 0);
+}
+
 /// A label that also registers a link and occludes a cell, for the metadata a flattened child
 /// brings into its parent's recording.
 struct Linked(Label);
