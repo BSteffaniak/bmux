@@ -66,6 +66,7 @@
 #[cfg(feature = "plane-arrange")]
 pub mod arrange;
 mod camera;
+pub mod clusters;
 pub mod connectors;
 mod geometry;
 mod index;
@@ -88,6 +89,7 @@ pub use camera::{
     ContentThresholds, DetailLevel, DetailThresholds, FitMargin, NavigationScoring, PlaneCamera,
     PlaneConfig, PlaneMotion, PlaneState, ScreenSize, ZoomLimits, visual_distance_squared,
 };
+pub use clusters::{ClusterItems, ClusterStyle, ClusterSummary};
 pub use connectors::{
     Connector, ConnectorFlow, ConnectorInk, ConnectorLayer, ConnectorRoute, ConnectorSelection,
     ConnectorSource, ItemBounds, WorldToScreen,
