@@ -707,8 +707,9 @@ fn the_controller_orbits_pans_dollies_and_fits() {
     orbit.fit(&world, VIEWPORT);
     let layout = world.layout(&orbit.camera(), VIEWPORT);
     let visible = layout.surface(SurfaceId(0)).expect("drawn").draws[0].visible();
-    // Fitted: the whole surface is in the viewport, with room to spare.
-    assert!(visible.width < VIEWPORT.width && visible.height < VIEWPORT.height);
+    // Fitted: the whole surface is in the viewport, as large as it fits.
+    assert!(visible.width <= VIEWPORT.width && visible.height <= VIEWPORT.height);
+    assert!(visible.width >= VIEWPORT.width - 2 || visible.height >= VIEWPORT.height - 2);
     let mut controller = CameraController::default();
     let before = orbit;
     assert!(controller.key(KeyStroke::simple(KeyCode::Left), &mut orbit));

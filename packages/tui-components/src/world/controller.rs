@@ -5,7 +5,7 @@ use bmux_keyboard::{KeyCode, KeyStroke};
 use bmux_tui::event::{MouseButton, MouseEvent, MouseEventKind};
 use bmux_tui::geometry::{Point, Rect};
 
-use super::camera::{Camera, MAX_FOV, MIN_FOV};
+use super::camera::{Camera, Lens, MAX_FOV, MIN_FOV};
 use super::scene::World;
 use super::space::{Vec3, direction};
 use super::surface::SurfaceId;
@@ -85,19 +85,51 @@ impl OrbitCamera {
     }
 
     /// Aim at the centre of every surface of `world` from the current direction, at the
-    /// distance that fits them all in `viewport`: the smart default view.
+    /// nearest distance where every surface's corners project inside `viewport`: the smart
+    /// default view. (A bisection between the eye on the target and the distance that fits
+    /// the surfaces' bounding sphere, 48 steps: the same answer on every system.)
     pub fn fit(&mut self, world: &World<'_>, viewport: Rect) {
-        let points = world.surfaces().iter().flat_map(|surface| {
-            let size = surface.size();
-            let (w, h) = (f64::from(size.width), f64::from(size.height));
-            let placement = *surface.placement();
-            [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]
-                .map(|[u, v]| placement.point(size, world.aspect(), u, v))
-        });
-        if let Some((center, radius)) = bounding_sphere(points) {
-            self.target = center;
-            self.distance = fit_distance(radius, self.fov_y, viewport, world.aspect());
+        let points: Vec<Vec3> = world
+            .surfaces()
+            .iter()
+            .flat_map(|surface| {
+                let size = surface.size();
+                let (w, h) = (f64::from(size.width), f64::from(size.height));
+                let placement = *surface.placement();
+                [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]
+                    .map(|[u, v]| placement.point(size, world.aspect(), u, v))
+            })
+            .collect();
+        let Some((center, radius)) = bounding_sphere(points.iter().copied()) else {
+            return;
+        };
+        self.target = center;
+        let sphere = fit_distance(radius, self.fov_y, viewport, world.aspect());
+        let (width, height) = (f64::from(viewport.width), f64::from(viewport.height));
+        let fits = |distance: f64| {
+            let camera = Self { distance, ..*self }.camera();
+            Lens::new(&camera, viewport.size(), world.aspect()).is_some_and(|lens| {
+                points.iter().all(|point| {
+                    lens.project(*point).is_some_and(|[x, y]| {
+                        (0.0..=width).contains(&x) && (0.0..=height).contains(&y)
+                    })
+                })
+            })
+        };
+        if !fits(sphere) {
+            self.distance = sphere;
+            return;
         }
+        let (mut near, mut far) = (0.0, sphere);
+        for _ in 0..48 {
+            let middle = f64::midpoint(near, far);
+            if fits(middle) {
+                far = middle;
+            } else {
+                near = middle;
+            }
+        }
+        self.distance = far;
     }
 
     /// Face surface `id` head-on from in front, its upper-left middle cell at the centre of
