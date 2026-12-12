@@ -50,6 +50,17 @@ required-features = [
     "text-view",
 ]
 
+[[example]]
+name = "world_showcase"
+required-features = [
+    "chart",
+    "plane",
+    "source-viewer",
+    "table",
+    "text-view",
+    "world",
+]
+
 [[test]]
 name              = "virtual_list_motion"
 required-features = ["virtual-list"]
@@ -100,6 +111,17 @@ required-features = [
     "source-viewer",
     "table",
     "text-view",
+]
+
+[[test]]
+name = "world_showcase_frames"
+required-features = [
+    "chart",
+    "plane",
+    "source-viewer",
+    "table",
+    "text-view",
+    "world",
 ]
 
 [dependencies]

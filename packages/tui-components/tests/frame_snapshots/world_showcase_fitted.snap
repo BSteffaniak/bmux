@@ -1,0 +1,212 @@
+area 0,0 120x40
+[text]
+  0|                                                                                                                        |
+  1|                                                                                                                        |
+  2|                                                                                                                        |
+  3|                                                                                                                        |
+  4|                                                                                                                        |
+  5|                                                                                                                        |
+  6|                                                                                                                        |
+  7|                                                                                                                        |
+  8|                                                                                                                        |
+  9|                                                                                                                        |
+ 10|                                                                                                                        |
+ 11|                                                                                                                        |
+ 12|                                        u─────────────────    ╭ ppln.r──────────                                        |
+ 13|                 ─────────────     ╭ rvnu──          ••••│    ││┌────────────────────     ─erlesenoes──                 |
+ 14|╭─ order ───────────    Totl │     │      ••       •••   │    │││2│de))-enueodes&&O││     │eeaenots  ──────────────────╮|
+ 15|╭─Ky   Name    LLndnton  1.5 ││    │  ••••• ••••   •     │    ││ 3│  ordrtr)       ││    │+pitresrelayre             ──╮|
+ 16| │1001  arae    Prilad   82.0 │    │••          •••      │    ││  │erpi).itr(odr|od││    │-rwaplrdawstreortdppints    │ |
+ 17| │1003  linbsr  BoroyHil 3440 │     │                    │    │││5│toa).ma(ode|odr.│     │eedos/i-ramgne ataay scle  ││ |
+ 18|  │1005 bkenis  MMonxile 19.9 │     │               ─────│e01 ││─7│}   .sm)       ││     █▇rycllkepsi or.md          │  |
+ 19|  │1006  dennset Astnnw   5005││    │───────────────                ───────────────│    ││  ▃▂ ▒▓█──itssyle         ││  |
+ 20|   │107  mdsger  Wiosln────────      ▎stge003    ▌   ▎stage04    ▌    ▎stae005    ▌      ────────                   │   |
+ 21|   │1009  arace─────────          ▎stage066    ▌     sstaee07     ▌    ▎stage008    ▌▌          ──────────          │   |
+ 22|    │110───────                  ▎sstaee06     ▌    ▎sstaee07     ▌    ▎sstgee08     ▌                   ──────────│    |
+ 23|    ╰──                                                                                                          ──╯    |
+ 24|                             ▎▎stagee099     ▌     ▎sstage 10      ▌     ▎sstage111     ▌▌                              |
+ 25|                                                                                                                        |
+ 26|                          ╭───────                                                    ───────╮                          |
+ 27|                        ││╭────────────────│╮     ╭╭─────────────────╮     ╭│────────────────╮││                        |
+ 28|                      ╰││─                ││      ││                ││      ││                ─││╯                      |
+ 29|                       ⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉       ⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉       ⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉                       |
+ 30|                                                                                                                        |
+ 31|                                                                                                                        |
+ 32|                                                                                                                        |
+ 33|                                                                                                                        |
+ 34|                                                                                                                        |
+ 35|                                                                                                                        |
+ 36| yaw 0°  pitch 17°  distance 12.4  fov 50°  drawn 5 of 5  focus -                                                       |
+ 37| pointer -> surface cell -  selected row 0  floor stage -                                                               |
+ 38| q quit  Esc leave panel  arrows drag orbit  shift+arrows pan  +/- wheel dolly  [ ] fov  Tab face panel  f fit          |
+ 39| space spin  click focus / select                                                                                       |
+[styles]
+ s0 bg=#101116
+ s1 fg=#f07896 bg=#181a22
+ s2 fg=#505668 bg=#181a22
+ s3 fg=#e6b45a bg=#181a22
+ s4 bg=#181a22
+ s5 fg=bright-black bg=#181a22
+ s6 fg=#fac85a bg=#181a22
+ s7 fg=#b48cfa bg=#181a22
+ s8 fg=#6ed28c bg=#181a22
+ s9 fg=#505668
+ s10 plain
+ s11 fg=#fac85a
+ s12 fg=#6ed28c
+ s13 fg=#d2d4dc
+ s14 fg=#6ec8fa
+ s15 fg=bright-white bg=#16181e
+ s16 bg=#16181e
+ s17 fg=#9696aa
+ s18 fg=#e6b45a bg=#16181e
+ s19 fg=#18181b bg=#16181e
+ s20 fg=#6ed28c bg=#16181e
+ s21 fg=#78b4ff bg=#16181e
+ s22 fg=#f07896 bg=#16181e
+ s23 fg=bright-black bg=#16181e
+ s24 fg=bright-black bg=#18181b
+ s25 bg=#18181b
+ s26 fg=#78b4ff bg=#18181b
+ s27 fg=#f07896 bg=#18181b
+ s28 fg=#dcdee6 bg=#222530
+ s29 fg=#8c90a0 bg=#222530
+ s30 fg=#dcdee6 bg=#222530 mod=bold
+ s31 fg=#8c90a0 bg=#101116
+ s32 fg=#6ec8fa bg=#101116 mod=bold
+[style-runs]
+  0 s0*120
+  1 s0*120
+  2 s0*120
+  3 s0*120
+  4 s0*120
+  5 s0*120
+  6 s0*120
+  7 s0*120
+  8 s0*120
+  9 s0*120
+ 10 s0*120
+ 11 s0*120
+ 12 s0*40 s1*1 s2*17 s0*4 s2*1 s3*7 s2*10 s0*40
+ 13 s0*17 s2*13 s0*5 s2*1 s1*5 s2*2 s4*10 s1*4 s2*1 s0*4 s2*1 s5*14 s2*8 s0*5 s2*1 s6*1 s7*9 s2*2 s0*17
+ 14 s2*2 s8*7 s2*10 s9*1 s10*9 s9*1 s0*5 s2*1 s4*6 s1*2 s4*7 s1*3 s4*3 s2*1 s0*4 s2*1 s5*4 s4*16 s5*1 s2*1 s0*5 s9*1 s11*8 s10*2 s2*19
+ 15 s2*2 s4*1 s10*26 s9*1 s2*1 s0*4 s2*1 s4*2 s1*5 s4*1 s1*4 s4*3 s1*1 s4*5 s2*1 s0*4 s2*1 s5*5 s4*15 s5*1 s2*1 s0*4 s2*1 s12*1 s11*6 s13*7 s10*13 s2*3
+ 16 s0*1 s2*1 s10*28 s2*1 s0*4 s2*1 s1*2 s4*10 s1*3 s4*6 s2*1 s0*4 s2*1 s5*4 s4*16 s5*1 s2*1 s0*4 s2*1 s13*1 s11*6 s13*17 s10*4 s2*1 s0*1
+ 17 s0*1 s2*1 s10*28 s2*1 s0*5 s2*1 s4*20 s2*1 s0*4 s2*1 s5*4 s4*16 s5*1 s0*5 s2*1 s13*2 s14*6 s13*2 s14*1 s13*2 s14*1 s10*1 s13*10 s10*2 s9*1 s2*1 s0*1
+ 18 s0*2 s2*1 s10*27 s9*1 s0*5 s2*1 s4*15 s2*6 s15*3 s16*1 s2*1 s5*1 s2*1 s5*2 s4*15 s5*2 s0*5 s8*1 s12*1 s17*10 s10*1 s14*5 s10*10 s2*1 s0*2
+ 19 s0*2 s2*1 s10*27 s9*1 s2*1 s0*4 s2*16 s16*16 s2*16 s0*4 s2*2 s4*2 s8*2 s11*4 s14*2 s17*7 s10*9 s9*1 s2*1 s0*2
+ 20 s0*3 s2*1 s10*19 s9*3 s2*5 s0*3 s16*3 s18*1 s15*7 s16*4 s19*1 s16*3 s20*1 s15*7 s16*4 s19*1 s16*4 s21*1 s15*7 s16*4 s19*1 s16*3 s0*3 s2*8 s4*7 s10*12 s9*1 s0*3
+ 21 s0*3 s2*1 s10*11 s9*3 s10*1 s2*5 s0*8 s16*2 s22*1 s15*8 s16*4 s19*1 s16*5 s15*8 s16*5 s19*1 s16*4 s20*1 s15*8 s16*4 s19*2 s16*2 s0*8 s2*10 s4*7 s10*3 s2*1 s0*3
+ 22 s0*4 s2*1 s10*3 s9*2 s2*5 s0*15 s16*3 s22*1 s15*8 s16*5 s19*1 s16*4 s18*1 s15*8 s16*5 s19*1 s16*4 s20*1 s15*8 s16*5 s19*1 s16*4 s0*15 s2*11 s0*4
+ 23 s0*4 s2*3 s0*22 s16*62 s0*22 s2*3 s0*4
+ 24 s0*27 s16*2 s21*2 s15*9 s16*5 s19*1 s16*5 s22*1 s15*6 s16*1 s15*2 s16*6 s19*1 s16*5 s18*1 s15*9 s16*5 s19*2 s16*3 s0*27
+ 25 s0*25 s16*70 s0*25
+ 26 s0*23 s16*3 s23*8 s16*52 s23*8 s16*3 s0*23
+ 27 s0*21 s16*3 s23*1 s24*19 s23*1 s16*5 s23*1 s24*19 s16*5 s23*1 s24*19 s23*1 s16*3 s0*21
+ 28 s0*20 s16*2 s23*2 s24*2 s25*16 s24*2 s16*6 s24*2 s26*1 s25*15 s24*2 s16*6 s24*2 s27*1 s25*15 s24*2 s23*2 s16*2 s0*20
+ 29 s0*18 s16*4 s24*21 s16*6 s24*22 s16*6 s24*21 s16*4 s0*18
+ 30 s0*16 s16*88 s0*16
+ 31 s0*120
+ 32 s0*120
+ 33 s0*120
+ 34 s0*120
+ 35 s0*120
+ 36 s28*1 s29*4 s30*2 s28*2 s29*6 s30*3 s28*2 s29*9 s30*4 s28*2 s29*4 s30*3 s28*2 s29*6 s30*6 s28*2 s29*6 s30*1 s28*55
+ 37 s28*1 s29*24 s30*1 s28*2 s29*13 s30*1 s28*2 s29*12 s30*1 s28*63
+ 38 s31*1 s32*1 s31*7 s32*3 s31*14 s32*11 s31*8 s32*12 s31*6 s32*9 s31*8 s32*3 s31*6 s32*3 s31*13 s32*1 s31*14
+ 39 s31*1 s32*5 s31*7 s32*5 s31*102
+[frame]
+ cursor=none
+ focus-scope=none
+ images-declared=false
+ clock=none
+[hits]
+ "floor.canvas" 38,18 44x1 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "floor.canvas" 36,19 48x1 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "floor.canvas" 34,20 52x1 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "floor.canvas" 32,21 56x1 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "floor.canvas" 30,22 60x1 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "floor.canvas" 29,23 62x1 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "floor.canvas" 27,24 66x1 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "floor.canvas" 25,25 70x1 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "floor.canvas" 23,26 74x1 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "floor.canvas" 21,27 78x1 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "floor.canvas" 20,28 80x1 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "floor.canvas" 18,29 84x1 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "floor.canvas" 16,30 88x1 layer=0 role=drag-handle pointer=Grab flags=vp--e tab=0
+ "floor.item.0" 45,18 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.1" 59,18 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.2" 74,18 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.3" 43,20 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.4" 60,20 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.5" 76,20 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.6" 41,22 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.7" 59,22 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.8" 78,22 1x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.9" 30,24 17x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.10" 52,24 16x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.11" 73,24 17x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.12" 25,27 19x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.12" 23,28 21x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.12" 22,29 21x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.13" 50,27 20x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.13" 50,28 20x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.13" 49,29 22x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.14" 76,27 19x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.14" 76,28 21x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "floor.item.14" 77,29 21x1 layer=0 role=action pointer=auto flags=vp--e tab=0
+ "orders.table" 16,14 14x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "orders.table" 1,15 29x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "orders.table" 2,16 28x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "orders.table" 2,17 28x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "orders.table" 3,18 28x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "orders.table" 3,19 28x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "orders.table" 4,20 22x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "orders.table" 4,21 13x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "orders.table" 5,22 3x1 layer=0 role=list-item pointer=auto flags=vphfe tab=0
+ "orders.table.row.0" 26,14 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.0" 10,15 10x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.0" 2,16 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.1" 20,15 9x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.1" 6,16 9x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.2" 29,15 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.2" 15,16 9x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.2" 2,17 9x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.3" 24,16 6x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.3" 11,17 8x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.3" 3,18 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.4" 19,17 7x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.4" 7,18 8x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.4" 3,19 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.5" 26,17 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.5" 15,18 7x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.5" 4,19 7x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.6" 22,18 6x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.6" 11,19 7x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.6" 4,20 4x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.7" 28,18 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.7" 18,19 6x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.7" 8,20 6x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.7" 4,21 1x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.8" 24,19 5x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.8" 14,20 6x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.8" 5,21 6x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.9" 29,19 2x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.9" 20,20 6x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.9" 11,21 6x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+ "orders.table.row.9" 5,22 3x1 layer=0 role=list-item pointer=auto flags=vph-e tab=0
+[semantics]
+ "orders.table.row.0" 1,14 29x3 role="row"
+ "orders.table.row.1" 1,14 29x4 role="row"
+ "orders.table.row.2" 2,15 29x4 role="row"
+ "orders.table.row.3" 2,15 29x4 role="row"
+ "orders.table.row.4" 2,16 29x4 role="row"
+ "orders.table.row.5" 3,17 28x4 role="row"
+ "orders.table.row.6" 3,17 28x4 role="row"
+ "orders.table.row.7" 3,18 28x4 role="row"
+ "orders.table.row.8" 4,18 27x5 role="row"
+ "orders.table.row.9" 4,19 27x4 role="row"
+ "orders.table" 1,13 30x10 role="table"
+[damage]
+ 1,13 30x10
+ 89,13 30x10

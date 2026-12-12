@@ -218,6 +218,53 @@ The rendering showcases share `examples/showcase_support/`: sample content, a
 framed `Panel` component with honest revisions, the status lines, and the
 runtime loop (`run.rs`, over a borrowed terminal so a scene can configure it).
 
+## A world of planes
+
+`world_showcase` places live components on surfaces in 3D (feature `world`): a
+gallery of four panels on an arc (the orders table, a chart, source code and
+styled text) over a floor holding a small plane of cards (feature `plane`),
+seen through a caller-owned `world::OrbitCamera`. It demonstrates:
+
+- perspective: every panel is the picture of its component drawn through one
+  projective `Projection` built from the camera and its `Placement`; Tab faces
+  the next panel head-on at the distance where it is drawn cell for cell, so
+  its projection becomes an integer translation and it is drawn exactly
+  (crisp text), and `f` fits the whole world (`OrbitCamera::fit`);
+- detail by distance: the floor is a paint closure told how it is seen
+  (`SurfaceFrame::view`); it paints its plane with `Plane::detail_scale`, so
+  near cards are cards, farther ones pills and the farthest points;
+- input through the inverse projection: `WorldInput` routes a click to the
+  front-most panel whose draw shows the cell, localized with
+  `EventCx::with_mapping`, so a click through any perspective selects the table
+  row it shows; the panel takes the focus (Esc leaves it), its keys and its
+  wheel; a click on the floor selects the plane's card under it;
+- the camera: dragging (or the arrows) orbits, a right or middle drag (or
+  shift + drag, or shift + arrows) pans, the wheel or `+` / `-` dolly, `[` /
+  `]` change the field of view, space spins (`world::CameraController`);
+- culling and clipping: panels seen from behind are culled (the HUD shows how
+  many surfaces are drawn), and the floor is cut at the near plane when the
+  camera stands on it;
+- the picture cache: panels declare their revisions, so each is recorded once
+  and only resampled while the camera moves, and a still frame is drawn from
+  one picture.
+
+Run it in a terminal:
+
+```sh
+cargo run -p bmux_tui_components --example world_showcase \
+  --features world,plane,table,chart,source-viewer,text-view
+```
+
+`tests/world_showcase_frames.rs` drives the scene
+(`examples/world_showcase/scene.rs`) and snapshots the fitted gallery, a panel
+faced head-on (an exact draw), an orbited view, a click through it (selecting
+the same row as the same local cell clicked head-on), and a camera standing on
+the floor; it also checks that the front-most surface takes every cell, the
+floor's detail by distance, a click on the floor, degenerate cameras (behind,
+level with the floor, very wide and very narrow fields of view), and that
+frames drawn through the picture cache (verified or not) write exactly the
+bytes painting writes.
+
 ## Picture cache dashboard
 
 `cache_showcase` paints a busy dashboard of panels (tables, charts, source code,
