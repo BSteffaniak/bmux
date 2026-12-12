@@ -51,6 +51,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ needs.rust-version.outputs.version }}
+          # The docs site links bmux_mermaid_render, whose build script compiles its
+          # guest for wasm32.
+          targets: wasm32-unknown-unknown
 
       - name: Install markdownlint-cli
         run: npm install --global markdownlint-cli
