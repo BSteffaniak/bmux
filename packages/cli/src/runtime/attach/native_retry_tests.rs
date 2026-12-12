@@ -370,3 +370,43 @@ fn stale_native_retry_cannot_dirty_current_generation() {
     assert!(view.dirty.retained_surfaces_need_reconcile);
     assert!(view.dirty.full_pane_redraw);
 }
+
+/// The native presenter's declaration reaches the attach view's frame authority, survives a
+/// viewport change (which replaces the presentation state) and is cells only by default.
+#[test]
+fn native_picture_capabilities_reach_the_frame_authority() {
+    use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
+    let projective = PictureCapabilities::native(NativeProjections::Projective);
+    let info = || AttachOpenInfo {
+        context_id: None,
+        session_id: Uuid::from_u128(702),
+        can_write: true,
+    };
+    let mut view = AttachViewState::with_private_presentation(info());
+    assert_eq!(
+        view.presentation.picture_capabilities(),
+        PictureCapabilities::CELLS_ONLY
+    );
+    let (handle, mut host) = NativeAttachHost::channel(20, 6, 1, |_| Ok(())).unwrap();
+    drop(handle);
+    host.set_picture_capabilities(projective);
+    let publisher = host.observer.take().unwrap();
+    assert_eq!(publisher.picture_capabilities(), projective);
+    view.set_observer(publisher);
+    assert_eq!(view.presentation.picture_capabilities(), projective);
+    // A new viewport replaces the state; delivery applies the declaration to the new one
+    // (and a rejected delivery restores the old one, which already has it).
+    let geometry = super::super::input::TerminalGeometry { cols: 30, rows: 8 };
+    let _ = super::super::observer::deliver_prepared(&mut view, geometry, || Ok(()));
+    assert_eq!(view.presentation.picture_capabilities(), projective);
+    view.presentation = bmux_tui::presentation::PresentationState::new(Rect::new(0, 0, 30, 8));
+    view.apply_observer_picture_capabilities();
+    assert_eq!(view.presentation.picture_capabilities(), projective);
+    let mut plain = AttachViewState::with_private_presentation(info());
+    let (_, mut host) = NativeAttachHost::channel(20, 6, 1, |_| Ok(())).unwrap();
+    plain.set_observer(host.observer.take().unwrap());
+    assert_eq!(
+        plain.presentation.picture_capabilities(),
+        PictureCapabilities::CELLS_ONLY
+    );
+}

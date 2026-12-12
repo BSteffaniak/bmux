@@ -1773,7 +1773,18 @@ impl AttachViewState {
             .shared
             .clone_from(&publisher.pane_zoom_shared);
         self.observer = Some(publisher);
+        self.apply_observer_picture_capabilities();
         self.dirty.mark_full_frame(AttachDirtySource::ManualRedraw);
+    }
+
+    /// Prepare frames for what the observer's presenter declared it draws besides cells
+    /// (cells only without an observer). A change makes the next frame full.
+    pub(super) fn apply_observer_picture_capabilities(&mut self) {
+        let capabilities = self.observer.as_ref().map_or(
+            bmux_tui::native_picture::PictureCapabilities::CELLS_ONLY,
+            super::observer::AttachObserverPublisher::picture_capabilities,
+        );
+        self.presentation.set_picture_capabilities(capabilities);
     }
 
     /// Start with independently owned retained presentation resources.

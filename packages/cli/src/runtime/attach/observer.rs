@@ -72,6 +72,9 @@ pub struct AttachObserverPublisher {
     prepared_authority: Option<bmux_frontend_runtime::presentation::PresentationAuthority>,
     capture_interval: Option<std::time::Duration>,
     last_capture: Option<std::time::Instant>,
+    /// What the frames' presenter draws besides cells, declared by its owner. The attach view
+    /// prepares its frames for these; cells only unless a native presenter says otherwise.
+    picture_capabilities: bmux_tui::native_picture::PictureCapabilities,
 }
 
 impl std::fmt::Debug for AttachObserverPublisher {
@@ -115,6 +118,7 @@ pub fn attach_observer_channel() -> (AttachObserverPublisher, AttachObserver) {
             prepared_authority: None,
             capture_interval: None,
             last_capture: None,
+            picture_capabilities: bmux_tui::native_picture::PictureCapabilities::CELLS_ONLY,
         },
         AttachObserver { epoch, receiver },
     )
@@ -204,6 +208,23 @@ impl AttachObserverPublisher {
         self.delivery = None;
         self.prepared_delivery = Some((viewport_generation, Box::new(delivery)));
     }
+    /// Declare what the presenter of the delivered frames draws besides cells (a GPU window
+    /// draws projected pictures itself). The attach view prepares its frames for exactly these
+    /// capabilities; observers that never call this keep cells only. Only an in-process
+    /// presenter may declare more: no wire format carries native picture draws.
+    pub const fn set_picture_capabilities(
+        &mut self,
+        capabilities: bmux_tui::native_picture::PictureCapabilities,
+    ) {
+        self.picture_capabilities = capabilities;
+    }
+
+    /// The capabilities frames for this observer are prepared for.
+    #[must_use]
+    pub const fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
+        self.picture_capabilities
+    }
+
     pub(super) fn set_max_fps(&mut self, fps: u8) {
         self.capture_interval = Some(std::time::Duration::from_nanos(
             1_000_000_000_u64.div_ceil(u64::from(fps.clamp(1, 60))),
@@ -480,6 +501,8 @@ pub(super) fn deliver_prepared(
             bmux_tui::presentation::PresentationState::new(area),
         )
     });
+    // The frame authority prepares for its presenter's declaration (a replaced state too).
+    view.apply_observer_picture_capabilities();
     let mut output_failed = false;
     let result = deliver_prepared_inner(view, geometry, || {
         let result = output();

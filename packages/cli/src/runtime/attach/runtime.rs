@@ -793,6 +793,18 @@ pub struct NativeAttachHost {
 pub type PresentationEventsTap = Box<dyn FnOnce(Arc<bmux_plugin::EventBus>) + Send>;
 
 impl NativeAttachHost {
+    /// Declare what the native presenter draws besides cells (bterm's GPU renderer draws
+    /// projected pictures itself). The attachment prepares its frames for these capabilities;
+    /// without this call it prepares cells only. Call before starting attach.
+    pub const fn set_picture_capabilities(
+        &mut self,
+        capabilities: bmux_tui::native_picture::PictureCapabilities,
+    ) {
+        if let Some(observer) = &mut self.observer {
+            observer.set_picture_capabilities(capabilities);
+        }
+    }
+
     /// Install bounded activation-owned prompt/action receivers before running.
     pub fn set_frontend_bindings(&mut self, bindings: super::frontend_bindings::FrontendBindings) {
         self.frontend_bindings = Some(bindings);
