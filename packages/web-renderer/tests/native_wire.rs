@@ -188,6 +188,29 @@ fn a_delta_reuses_pictures_by_identity_and_omits_unchanged_draws() {
 }
 
 #[test]
+fn a_snapshot_decodes_over_a_committed_base_that_holds_the_same_picture() {
+    // A viewer that skipped a revision is sent a full snapshot, but still decodes it with its
+    // committed frame as the base: the snapshot's inline picture is not a duplicate of the
+    // base's, and the snapshot stands alone.
+    let committed = frame(PROJECTIVE, 0.0, 1);
+    let skipped = frame(PROJECTIVE, 3.0, 3);
+    let snapshot = encode_picture_binary(&skipped).unwrap();
+    assert_eq!(decode_binary(&snapshot, Some(&committed)).unwrap(), skipped);
+    // A cells-only snapshot over a native base drops the draws without consulting it.
+    let cells = frame(PictureCapabilities::CELLS_ONLY, 3.0, 4);
+    let cells_snapshot = encode_picture_binary(&cells).unwrap();
+    assert_eq!(
+        decode_binary(&cells_snapshot, Some(&committed)).unwrap(),
+        cells
+    );
+    // Whatever the base holds, a snapshot decodes as it would with no base at all.
+    assert_eq!(
+        decode_binary(&snapshot, Some(&cells)).unwrap(),
+        decode_binary(&snapshot, None).unwrap()
+    );
+}
+
+#[test]
 fn tampered_native_sections_fail_closed() {
     let native = frame(PROJECTIVE, 0.0, 1);
     let bytes = encode_picture_binary(&native).unwrap();

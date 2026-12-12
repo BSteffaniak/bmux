@@ -924,8 +924,11 @@ pub fn decode_binary_with_resources(
     match read_message(bytes)? {
         (message, None) => decode_message(message, base, resources),
         (message, Some(native)) => {
+            // A snapshot ignores the caller's base: its native section stands alone, so
+            // pictures the base holds are neither available nor duplicates there.
+            let delta_base = if message.base.is_some() { base } else { None };
             let frame = decode_message(message, base, resources)?;
-            let layer = decode_native(native, base)?;
+            let layer = decode_native(native, delta_base)?;
             frame.with_native_layer(layer)
         }
     }

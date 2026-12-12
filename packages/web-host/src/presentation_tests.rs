@@ -264,4 +264,23 @@ fn declared_pictures_reach_the_frame_authority_and_only_version_two() {
         panned.native_pictures()[0].matrix(),
         native.native_pictures()[0].matrix()
     );
+
+    // A viewer that skipped revision 3 still holds revision 2: the host answers its stale
+    // base with the full snapshot, which it decodes over its committed frame although that
+    // frame already holds the same picture.
+    let prepared = state.prepare(Damage::Full, paint(7)).unwrap();
+    publisher.publish_prepared("source", 4, &prepared).unwrap();
+    let snapshot = feed.receiver.borrow().as_ref().unwrap().clone();
+    let pictures = snapshot.pictures.as_ref().unwrap();
+    assert_ne!(pictures.delta.as_ref().map(|(base, _)| *base), Some(2));
+    let repaired = bmux_web_renderer::wire::decode_binary(&pictures.snapshot, Some(&native))
+        .expect("a full snapshot decodes over a committed base holding its picture");
+    assert_eq!(
+        repaired,
+        bmux_web_renderer::wire::decode_binary(&pictures.snapshot, None).unwrap()
+    );
+    assert_eq!(
+        repaired.native_pictures()[0].picture().id(),
+        native.native_pictures()[0].picture().id()
+    );
 }
