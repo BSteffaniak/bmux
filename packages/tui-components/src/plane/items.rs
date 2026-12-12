@@ -249,6 +249,14 @@ pub trait PlaneItems {
             .map(|item| item.emphasis.role.overview_emphasis())
             .unwrap_or_default()
     }
+
+    /// The colour a shaded overview ([`Plane::overview_shading`](super::Plane::overview_shading))
+    /// blends `id`'s pixels toward: by default its tone. Asked for every item each frame a
+    /// shaded overview is shown (and never for a dotted one), so a caller with many items
+    /// answers this without building the whole item.
+    fn overview_tone(&self, id: ItemId) -> Option<Color> {
+        self.item(id).map(|item| item.tone)
+    }
 }
 
 impl PlaneItems for BTreeMap<ItemId, PlaneItem<'_>> {

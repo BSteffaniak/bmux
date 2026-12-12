@@ -105,7 +105,9 @@ pub use live::{
     ContentFrame, ContentPainter, ItemContent, LiveInput, LiveItem, LiveRouting, ProjectedPictures,
     ThumbnailRenderer,
 };
-pub use overview::{OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout};
+pub use overview::{
+    OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout, OverviewShading, OverviewZone,
+};
 pub use paint::{DetailScale, InitialFraming, Plane, PlaneOptions, PlanePaint, PlaneScratch};
 pub use styles::{
     OverviewStyles, PlaneCues, PlanePalette, PlaneStyles, ZoomControlStyles, blend, tint,

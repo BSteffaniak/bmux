@@ -715,7 +715,14 @@ depend on how its items are drawn. Items are caller-owned `ItemId`s placed at
   region outlined) and `plane::ZoomControl` (the `− ━━●─┆── + 100%` slider)
   paint on a Braille `SubcellRaster` with caller-supplied `PlaneStyles`
   (`From<ComponentTheme>`), and map pointer cells back to a world point to
-  jump to, or to zooming out, in, or to a zoom on the track.
+  jump to, or to zooming out, in, or to a zoom on the track. For a dense plane,
+  `OverviewLayout::paint_shaded` draws the map shaded instead
+  (`plane::OverviewShading`): two square pixels per cell (`▀` over its
+  background) tinted by the zones (`plane::OverviewZone`) and the visible
+  region and blended toward each `OverviewItem`'s tone by how much of them
+  items cover, with emphasised items and the visible region's outline (at
+  least `min_outline` cells) as Braille dots on top. It is opt-in, so bdag's
+  dotted overview is unchanged.
 * `plane::PlaneConfig` sets the zoom limits (`0.004..=3` by default), fitting
   and reveal margins, motion constants, navigation scoring and the
   `DetailThresholds` that pick an item's `DetailLevel` (`Live`, `Reflowed`,
@@ -797,7 +804,9 @@ the zoom control. Only items the `PlaneIndex` reports as visible are looked up
   one's widened cells; not while dragging), records the viewport
   in the `PlaneState` (write-back), can frame the first frame
   (`PlaneState::frame_initial`) and keep an item in view across resizes, and
-  returns the overview and zoom-control layouts.
+  returns the overview and zoom-control layouts. `Plane::overview_shading`
+  shades the overview (the outermost zones' hues, each item's
+  `PlaneItems::overview_tone`, by default its tone).
 * `Plane::paint_with_scratch` paints the same frame reusing a caller-owned
   `plane::PlaneScratch` (the visible items, orders, raster, connector selection,
   occupancy and label candidates), and `Plane::connector_source` draws a

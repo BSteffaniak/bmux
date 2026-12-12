@@ -84,7 +84,9 @@ use super::live::{
     ClippedBody, ContentFrame, ItemContent, LiveItem, ProjectedPictures, Thumbnail,
     ThumbnailRenderer,
 };
-use super::overview::{OverviewConfig, OverviewItem, OverviewLayout};
+use super::overview::{
+    OverviewConfig, OverviewItem, OverviewLayout, OverviewShading, OverviewZone,
+};
 use super::styles::PlaneStyles;
 use super::zones::{Zone, ZoneConfig, ZonePainter};
 use super::zoom_control::{ZoomControl, ZoomControlLayout};
@@ -296,6 +298,7 @@ pub struct Plane<'a, S: PlaneItems + ?Sized> {
     focused: Option<ItemId>,
     thumbnails: &'a dyn ThumbnailRenderer,
     detail_scale: Option<DetailScale<'a>>,
+    overview_shading: Option<OverviewShading>,
 }
 
 impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
@@ -320,6 +323,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             focused: None,
             thumbnails: &ProjectedPictures,
             detail_scale: None,
+            overview_shading: None,
         }
     }
 
@@ -438,6 +442,16 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
     #[must_use]
     pub const fn hit_prefix(mut self, prefix: &'a str) -> Self {
         self.hit_prefix = prefix;
+        self
+    }
+
+    /// Return this frame drawing its overview shaded
+    /// ([`OverviewLayout::paint_shaded`]): items blended in by coverage in their
+    /// [`PlaneItems::overview_tone`], over the outermost zones' hues and the visible region's
+    /// tint. Without it (the default) the overview draws every item as dots.
+    #[must_use]
+    pub const fn overview_shading(mut self, shading: OverviewShading) -> Self {
+        self.overview_shading = Some(shading);
         self
     }
 
@@ -918,11 +932,36 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             if let Some(overview) =
                 OverviewLayout::compute(self.extent(), visible_world, viewport, config)
             {
-                let items = self
-                    .index
-                    .iter()
-                    .map(|(id, rect)| OverviewItem::new(rect, self.items.overview_emphasis(id)));
-                overview.paint(cx, items, visible_world, &self.styles.overview);
+                if let Some(shading) = &self.overview_shading {
+                    let items = self.index.iter().map(|(id, rect)| {
+                        OverviewItem::new(rect, self.items.overview_emphasis(id))
+                            .tone(self.items.overview_tone(id))
+                    });
+                    let palette = &self.styles.palette;
+                    let zones = self
+                        .zones
+                        .iter()
+                        .filter(|zone| zone.depth == 0)
+                        .flat_map(|zone| {
+                            let hue = palette.zone_hue(zone.outer);
+                            zone.spans
+                                .iter()
+                                .map(move |span| OverviewZone::new(*span, hue))
+                        });
+                    overview.paint_shaded(
+                        cx,
+                        items,
+                        zones,
+                        visible_world,
+                        &self.styles.overview,
+                        shading,
+                    );
+                } else {
+                    let items = self.index.iter().map(|(id, rect)| {
+                        OverviewItem::new(rect, self.items.overview_emphasis(id))
+                    });
+                    overview.paint(cx, items, visible_world, &self.styles.overview);
+                }
                 out.overview = Some(overview);
             }
         }

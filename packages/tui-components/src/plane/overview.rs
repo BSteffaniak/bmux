@@ -6,6 +6,14 @@
 //! draws every item as a filled sub-cell rectangle (at least one dot) and outlines the visible
 //! region, on a Braille [`SubcellRaster`]. [`OverviewLayout::jump`] maps a pointer cell inside
 //! it back to the world point to center on.
+//!
+//! [`OverviewLayout::paint_shaded`] draws the same map shaded instead (see [`OverviewShading`]):
+//! each cell is two square half-cell pixels (`▀` over its background), tinted by the zones under
+//! them and by the visible region, and blended toward their items' colours by how much of them
+//! the items cover, so a dense map reads as density rather than a field of full Braille cells.
+//! Emphasised items and the visible region's outline are still drawn as Braille dots on top, the
+//! outline at least [`OverviewShading::min_outline`] cells large so a deep zoom still shows where
+//! it is. Both paints map, place and jump the same way.
 
 use bmux_tui::geometry::{Point, Rect};
 use bmux_tui::hit::{HitId, HitRegion};
@@ -14,8 +22,11 @@ use bmux_tui::style::Style;
 use bmux_tui::subcell::{SubcellInk, SubcellMode, SubcellRaster};
 use bmux_tui::text::{Line, Span};
 
+use bmux_color::Rgb;
+use bmux_tui::style::Color;
+
 use super::geometry::{WorldBounds, WorldRect};
-use super::styles::OverviewStyles;
+use super::styles::{OverviewStyles, mix};
 
 /// How an item stands out in the overview. Higher emphasis wins the cells items share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -64,13 +75,79 @@ pub struct OverviewItem {
     pub rect: WorldRect,
     /// How it stands out.
     pub emphasis: OverviewEmphasis,
+    /// The colour a shaded overview blends its pixels toward (`None`: the item style's
+    /// foreground). The dotted overview ignores it.
+    pub tone: Option<Color>,
 }
 
 impl OverviewItem {
-    /// An item at `rect` with `emphasis`.
+    /// An item at `rect` with `emphasis`, without a tone.
     #[must_use]
     pub const fn new(rect: WorldRect, emphasis: OverviewEmphasis) -> Self {
-        Self { rect, emphasis }
+        Self {
+            rect,
+            emphasis,
+            tone: None,
+        }
+    }
+
+    /// Return this item with `tone` (see [`Self::tone`](OverviewItem#structfield.tone)).
+    #[must_use]
+    pub const fn tone(mut self, tone: Option<Color>) -> Self {
+        self.tone = tone;
+        self
+    }
+}
+
+/// A zone a shaded overview tints its background under.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverviewZone {
+    /// Its area in world coordinates.
+    pub bounds: WorldBounds,
+    /// The colour it tints toward.
+    pub hue: Color,
+}
+
+impl OverviewZone {
+    /// A zone over `bounds` tinting toward `hue`.
+    #[must_use]
+    pub const fn new(bounds: WorldBounds, hue: Color) -> Self {
+        Self { bounds, hue }
+    }
+}
+
+/// How [`OverviewLayout::paint_shaded`] shades the map. See the [module docs](self).
+///
+/// Blends need colours with RGB values (see [`Color::approximate_rgb`]): an overview whose
+/// background has none is drawn dotted, as [`OverviewLayout::paint`] draws it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverviewShading {
+    /// How far a pixel blends from its ground toward its items' colour, `(sparse, full)`: the
+    /// first for the faintest coverage, the second for a pixel items cover entirely.
+    pub density: (f64, f64),
+    /// How far a zone tints the ground toward its hue (0 for none).
+    pub zone_tint: f64,
+    /// How far the visible region's ground blends toward the outline's colour (0 for none).
+    pub visible_tint: f64,
+    /// The smallest outline of the visible region, `(columns, rows)`, centred on it.
+    pub min_outline: (u16, u16),
+}
+
+impl OverviewShading {
+    /// Pixels blend 40% toward their items' colour at the faintest coverage and 90% when
+    /// covered; zones tint the ground 12% and the visible region 14%; the outline is at least
+    /// two cells wide and one tall.
+    pub const DEFAULT: Self = Self {
+        density: (0.4, 0.9),
+        zone_tint: 0.12,
+        visible_tint: 0.14,
+        min_outline: (2, 1),
+    };
+}
+
+impl Default for OverviewShading {
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }
 
@@ -235,6 +312,155 @@ impl OverviewLayout {
         visible: WorldBounds,
         styles: &OverviewStyles,
     ) {
+        self.paint_frame(cx, styles);
+        let mut raster =
+            SubcellRaster::new(self.inner.width, self.inner.height, SubcellMode::Braille);
+        for item in items {
+            self.dots(&mut raster, &item, styles);
+        }
+        let (a, b) = self.outline(visible);
+        let ink = SubcellInk::new(styles.viewport).priority(OUTLINE_PRIORITY);
+        for (p, q) in [
+            ((a.0, a.1), (b.0, a.1)),
+            ((b.0, a.1), (b.0, b.1)),
+            ((b.0, b.1), (a.0, b.1)),
+            ((a.0, b.1), (a.0, a.1)),
+        ] {
+            raster.line(p, q, ink);
+        }
+        raster.paint(cx, i32::from(self.inner.x), i64::from(self.inner.y));
+    }
+
+    /// Paint the overview shaded (see the [module docs](self) and [`OverviewShading`]):
+    /// background and frame, the ground tinted by `zones` (later zones win) and by the visible
+    /// region, `items` blended in by coverage, then emphasised items and the outline of
+    /// `visible` as dots. Drawn as [`Self::paint`] draws it when the background has no RGB
+    /// value to blend.
+    pub fn paint_shaded(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        items: impl IntoIterator<Item = OverviewItem>,
+        zones: impl IntoIterator<Item = OverviewZone>,
+        visible: WorldBounds,
+        styles: &OverviewStyles,
+        shading: &OverviewShading,
+    ) {
+        let rgb = |color: Option<Color>| color.and_then(Color::approximate_rgb);
+        let Some(background) = rgb(styles.background.bg) else {
+            self.paint(cx, items, visible, styles);
+            return;
+        };
+        self.paint_frame(cx, styles);
+        let mut pixels = Pixels::new(self.inner.width, self.inner.height, background);
+        // Pixels are half cells: `scale` across, twice that down.
+        let bounds = self.bounds;
+        let to_pixels = |area: WorldBounds| {
+            let s = self.scale;
+            (
+                (area.min_x - bounds.min_x) * s,
+                (area.min_y - bounds.min_y) * s * 2.0,
+                (area.max_x - bounds.min_x) * s,
+                (area.max_y - bounds.min_y) * s * 2.0,
+            )
+        };
+        if shading.zone_tint > 0.0 {
+            for zone in zones {
+                if let Some(hue) = zone.hue.approximate_rgb() {
+                    let tinted = mix(background, hue, shading.zone_tint);
+                    pixels.tint(to_pixels(zone.bounds), tinted, 1.0);
+                }
+            }
+        }
+        let shown = self.shown(visible);
+        if let Some(color) = rgb(styles.viewport.fg).filter(|_| shading.visible_tint > 0.0) {
+            pixels.tint(to_pixels(shown), color, shading.visible_tint);
+        }
+        let mut raster =
+            SubcellRaster::new(self.inner.width, self.inner.height, SubcellMode::Braille);
+        let item_color = rgb(styles.item.fg).unwrap_or(background);
+        for item in items {
+            if item.emphasis != OverviewEmphasis::Normal {
+                self.dots(&mut raster, &item, styles);
+            }
+            let n = item.rect;
+            pixels.cover(
+                to_pixels(WorldBounds {
+                    min_x: n.x,
+                    min_y: n.y,
+                    max_x: n.x + n.width,
+                    max_y: n.y + n.height,
+                }),
+                rgb(item.tone).unwrap_or(item_color),
+            );
+        }
+        self.outline_box(&mut raster, shown, shading.min_outline, styles);
+        let color = |rgb: Rgb| Color::Rgb(rgb.r, rgb.g, rgb.b);
+        cx.rasterize_chars(LocalRect::terminal(self.inner), |x, y| {
+            let (x, y) = (u16::try_from(x).ok()?, u16::try_from(y).ok()?);
+            let top = pixels.shade(x, y * 2, shading.density)?;
+            let bottom = pixels.shade(x, y * 2 + 1, shading.density)?;
+            if let Some((glyph, style)) = raster.glyph(x, y) {
+                return Some((glyph, style.bg(color(mix(top, bottom, 0.5)))));
+            }
+            Some(if top == bottom {
+                (' ', Style::new().bg(color(bottom)))
+            } else {
+                ('▀', Style::new().fg(color(top)).bg(color(bottom)))
+            })
+        });
+    }
+
+    /// The world region the outline shows: `visible`, overhanging the plane's bounds by at
+    /// most the configured overhang.
+    fn shown(&self, visible: WorldBounds) -> WorldBounds {
+        let b = self.bounds;
+        let overhang = self.overhang;
+        WorldBounds {
+            min_x: visible.min_x.max(b.min_x - overhang),
+            min_y: visible.min_y.max(b.min_y - overhang),
+            max_x: visible.max_x.min(b.max_x + overhang),
+            max_y: visible.max_y.min(b.max_y + overhang),
+        }
+    }
+
+    /// Outline `shown` with whole dots, at least `least` cells large (grown around its centre
+    /// and kept on the map).
+    fn outline_box(
+        &self,
+        raster: &mut SubcellRaster,
+        shown: WorldBounds,
+        least: (u16, u16),
+        styles: &OverviewStyles,
+    ) {
+        let (from, to) = (
+            self.dots_at(shown.min_x, shown.min_y),
+            self.dots_at(shown.max_x, shown.max_y),
+        );
+        let (x0, x1) = dot_span(
+            from.0,
+            to.0,
+            i64::from(least.0) * 2,
+            i64::from(self.inner.width) * 2,
+        );
+        let (y0, y1) = dot_span(
+            from.1,
+            to.1,
+            i64::from(least.1) * 4,
+            i64::from(self.inner.height) * 4,
+        );
+        let ink = SubcellInk::new(styles.viewport).priority(OUTLINE_PRIORITY);
+        for (p, q) in [
+            ((x0, y0), (x1, y0)),
+            ((x1, y0), (x1, y1)),
+            ((x1, y1), (x0, y1)),
+            ((x0, y1), (x0, y0)),
+        ] {
+            raster.dot_line(p, q, ink);
+        }
+    }
+
+    /// Fill the overview's area with its background and draw its frame.
+    fn paint_frame(&self, cx: &mut PaintCx<'_, '_>, styles: &OverviewStyles) {
         let rect = self.rect;
         if rect.width > 0 && rect.height > 0 {
             cx.fill(LocalRect::terminal(rect), " ", styles.background);
@@ -259,45 +485,171 @@ impl OverviewLayout {
             glyph(rect.x, y, set.vertical, cx);
             glyph(rect.right() - 1, y, set.vertical, cx);
         }
-        let mut raster =
-            SubcellRaster::new(self.inner.width, self.inner.height, SubcellMode::Braille);
-        let b = self.bounds;
-        let scale = self.scale;
-        let to = |x: f64, y: f64| ((x - b.min_x) * scale * 2.0, (y - b.min_y) * scale * 4.0);
-        for item in items {
-            let n = item.rect;
-            let (px, py) = to(n.x, n.y);
-            let (qx, qy) = to(n.x + n.width, n.y + n.height);
-            let ink =
-                SubcellInk::new(item.emphasis.style(styles)).priority(item.emphasis.priority());
-            // Map-sized coordinates; `as` saturates anything unexpected, which the raster clips.
-            #[allow(clippy::cast_possible_truncation)]
-            raster.fill_rect(
-                px.floor() as i64,
-                py.floor() as i64,
-                (qx.floor() as i64).max(px.floor() as i64 + 1),
-                (qy.floor() as i64).max(py.floor() as i64 + 1),
-                ink,
-            );
-        }
-        let overhang = self.overhang;
-        let (ax, ay) = to(
-            visible.min_x.max(b.min_x - overhang),
-            visible.min_y.max(b.min_y - overhang),
-        );
-        let (bx, by) = to(
-            visible.max_x.min(b.max_x + overhang),
-            visible.max_y.min(b.max_y + overhang),
-        );
-        let ink = SubcellInk::new(styles.viewport).priority(OUTLINE_PRIORITY);
-        for (p, q) in [
-            ((ax, ay), (bx, ay)),
-            ((bx, ay), (bx, by)),
-            ((bx, by), (ax, by)),
-            ((ax, by), (ax, ay)),
-        ] {
-            raster.line(p, q, ink);
-        }
-        raster.paint(cx, i32::from(self.inner.x), i64::from(self.inner.y));
     }
+
+    /// World point `(x, y)` in Braille dots of the map.
+    fn dots_at(&self, x: f64, y: f64) -> (f64, f64) {
+        let b = self.bounds;
+        (
+            (x - b.min_x) * self.scale * 2.0,
+            (y - b.min_y) * self.scale * 4.0,
+        )
+    }
+
+    /// Draw `item` as a filled dot rectangle of at least one dot.
+    fn dots(&self, raster: &mut SubcellRaster, item: &OverviewItem, styles: &OverviewStyles) {
+        let n = item.rect;
+        let (px, py) = self.dots_at(n.x, n.y);
+        let (qx, qy) = self.dots_at(n.x + n.width, n.y + n.height);
+        let ink = SubcellInk::new(item.emphasis.style(styles)).priority(item.emphasis.priority());
+        // Map-sized coordinates; `as` saturates anything unexpected, which the raster clips.
+        #[allow(clippy::cast_possible_truncation)]
+        raster.fill_rect(
+            px.floor() as i64,
+            py.floor() as i64,
+            (qx.floor() as i64).max(px.floor() as i64 + 1),
+            (qy.floor() as i64).max(py.floor() as i64 + 1),
+            ink,
+        );
+    }
+
+    /// The corners of the visible region's outline, in dots (see [`Self::shown`]).
+    fn outline(&self, visible: WorldBounds) -> ((f64, f64), (f64, f64)) {
+        let shown = self.shown(visible);
+        (
+            self.dots_at(shown.min_x, shown.min_y),
+            self.dots_at(shown.max_x, shown.max_y),
+        )
+    }
+}
+
+/// The whole dots `from..to` covers (at least one), grown around its centre to at least `least`
+/// dots and shifted onto `0..len` where it fits.
+fn dot_span(from: f64, to: f64, least: i64, len: i64) -> (i64, i64) {
+    // Map-sized dot coordinates; `as` saturates anything unexpected.
+    #[allow(clippy::cast_possible_truncation)]
+    let (mut lo, mut hi) = (from.floor() as i64, to.ceil() as i64 - 1);
+    hi = hi.max(lo);
+    let grow = least - (hi - lo + 1);
+    if grow > 0 {
+        lo -= grow / 2;
+        hi += grow - grow / 2;
+    }
+    let shift = (-lo).max(0) - (hi - (len - 1)).max(0);
+    (lo + shift, hi + shift)
+}
+
+/// A shaded overview's pixels, two per cell down: each pixel's ground and how much of it items
+/// cover, with their colour weighted by coverage.
+struct Pixels {
+    width: u32,
+    height: u32,
+    ground: Vec<Rgb>,
+    cover: Vec<(f64, [f64; 3])>,
+}
+
+impl Pixels {
+    /// The pixels of a `width` × `height` cell map, every ground `background`.
+    fn new(width: u16, height: u16, background: Rgb) -> Self {
+        let (width, height) = (u32::from(width), u32::from(height) * 2);
+        let len = usize::try_from(width * height).unwrap_or(0);
+        Self {
+            width,
+            height,
+            ground: vec![background; len],
+            cover: vec![(0.0, [0.0; 3]); len],
+        }
+    }
+
+    /// The pixel at `(x, y)`'s index, when it is on the map.
+    fn index(&self, x: u32, y: u32) -> Option<usize> {
+        (x < self.width && y < self.height)
+            .then(|| usize::try_from(y * self.width + x).ok())
+            .flatten()
+    }
+
+    /// The pixels `lo..hi` touches along an axis of `len`, clamped to it.
+    fn touched(lo: f64, hi: f64, len: u32) -> std::ops::Range<u32> {
+        Self::clamped(lo.floor(), len)..Self::clamped(hi.ceil(), len)
+    }
+
+    /// The pixels whose centres `lo..hi` holds along an axis of `len`, clamped to it.
+    fn centred(lo: f64, hi: f64, len: u32) -> std::ops::Range<u32> {
+        Self::clamped((lo - 0.5).ceil(), len)..Self::clamped((hi - 0.5).ceil(), len)
+    }
+
+    /// Whole pixel coordinate `at` clamped to `0..=len`.
+    fn clamped(at: f64, len: u32) -> u32 {
+        // Clamped to the axis before converting.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let at = at.clamp(0.0, f64::from(len)) as u32;
+        at
+    }
+
+    /// Blend the ground of the pixels whose centres `rect` holds toward `toward` by `amount`.
+    fn tint(&mut self, (x0, y0, x1, y1): (f64, f64, f64, f64), toward: Rgb, amount: f64) {
+        let (columns, rows) = (
+            Self::centred(x0, x1, self.width),
+            Self::centred(y0, y1, self.height),
+        );
+        for y in rows {
+            for x in columns.clone() {
+                if let Some(index) = self.index(x, y) {
+                    self.ground[index] = mix(self.ground[index], toward, amount);
+                }
+            }
+        }
+    }
+
+    /// Add `rect`'s coverage in `color` to the pixels it overlaps. A rectangle smaller than a
+    /// pixel still adds its area, so tiny items add up.
+    fn cover(&mut self, (x0, y0, x1, y1): (f64, f64, f64, f64), color: Rgb) {
+        let channels = [f64::from(color.r), f64::from(color.g), f64::from(color.b)];
+        let overlap = |lo: f64, hi: f64, at: u32| {
+            let at = f64::from(at);
+            (hi.min(at + 1.0) - lo.max(at)).max(0.0)
+        };
+        for y in Self::touched(y0, y1, self.height) {
+            let down = overlap(y0, y1, y);
+            for x in Self::touched(x0, x1, self.width) {
+                let area = overlap(x0, x1, x) * down;
+                if let Some(index) = self.index(x, y) {
+                    let (covered, sum) = &mut self.cover[index];
+                    *covered += area;
+                    for (total, channel) in sum.iter_mut().zip(channels) {
+                        *total = channel.mul_add(area, *total);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The colour of pixel `(x, y)`: its ground, blended toward its items' colour by
+    /// `density` (see [`OverviewShading::density`]).
+    fn shade(&self, x: u16, y: u16, (sparse, full): (f64, f64)) -> Option<Rgb> {
+        let index = self.index(u32::from(x), u32::from(y))?;
+        let ground = self.ground[index];
+        let (covered, sum) = self.cover[index];
+        if covered <= 0.0 {
+            return Some(ground);
+        }
+        let tone = Rgb::new(
+            channel(sum[0] / covered),
+            channel(sum[1] / covered),
+            channel(sum[2] / covered),
+        );
+        Some(mix(
+            ground,
+            tone,
+            (full - sparse).mul_add(covered.min(1.0), sparse),
+        ))
+    }
+}
+
+/// A colour channel from an average.
+const fn channel(value: f64) -> u8 {
+    // Clamped to 0..=255 before converting.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let out = value.round().clamp(0.0, 255.0) as u8;
+    out
 }

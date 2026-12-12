@@ -583,6 +583,91 @@ fn overview_layout_maps_cells_to_world_points() {
 }
 
 #[test]
+fn a_shaded_overview_shades_density_and_keeps_a_small_outline() {
+    use bmux_tui::buffer::Buffer;
+    use bmux_tui::frame::Frame;
+    use bmux_tui::geometry::Point;
+    use bmux_tui::paint::PaintCx;
+    use bmux_tui::style::{Color, Style};
+
+    use crate::theme::ComponentTheme;
+
+    let bounds = WorldBounds::new(0.0, 0.0, 200.0, 40.0);
+    let viewport = Rect::new(0, 0, 120, 40);
+    // A deep zoom: the visible region is far smaller than a cell of the map.
+    let visible = WorldBounds::new(100.0, 20.0, 100.5, 20.25);
+    let layout = OverviewLayout::compute(bounds, visible, viewport, &OverviewConfig::DEFAULT)
+        .expect("shown");
+    let tone = Color::Rgb(250, 100, 100);
+    // A solid block on the left and one tiny item on the right.
+    let items = [
+        OverviewItem::new(
+            WorldRect::new(0.0, 0.0, 60.0, 40.0),
+            OverviewEmphasis::Normal,
+        )
+        .tone(Some(tone)),
+        OverviewItem::new(
+            WorldRect::new(180.0, 0.0, 1.0, 1.0),
+            OverviewEmphasis::Normal,
+        ),
+    ];
+    let mut styles = PlaneStyles::from(ComponentTheme::opaque_dark()).overview;
+    styles.background = Style::new().bg(Color::Rgb(20, 20, 20));
+    styles.item = Style::new().fg(Color::Rgb(200, 200, 200));
+    styles.viewport = Style::new().fg(Color::Rgb(0, 200, 250));
+    let mut buffer = Buffer::empty(viewport);
+    let mut frame = Frame::new(&mut buffer);
+    layout.paint_shaded(
+        &mut PaintCx::new(&mut frame),
+        items,
+        [],
+        visible,
+        &styles,
+        &OverviewShading::DEFAULT,
+    );
+    let inner = layout.inner();
+    let cell = |x: u16, y: u16| frame.buffer().get(Point::new(x, y)).expect("on screen");
+    let rgb = |color: Option<Color>| color.and_then(Color::approximate_rgb).expect("rgb");
+    // Covered cells are a full shade toward the tone; empty ones the background.
+    let covered = cell(inner.x, inner.y);
+    assert_eq!(covered.symbol.as_str(), " ");
+    let shade = rgb(covered.style.bg);
+    assert!(shade.r > 200 && shade.g < 120, "{shade:?}");
+    let empty = cell(inner.x + inner.width / 2 - 4, inner.bottom() - 1);
+    assert_eq!(rgb(empty.style.bg), bmux_color::Rgb::new(20, 20, 20));
+    // The tiny item still shows, fainter, in the item colour.
+    // A small positive cell offset.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let x = inner.x + (layout.scale() * 180.0) as u16;
+    let faint = cell(x, inner.y).style;
+    let faint = rgb(faint.fg.or(faint.bg));
+    assert!(faint.r > 20 && faint.r < 200, "{faint:?}");
+    // The outline is drawn at least two cells wide however small the visible region.
+    let outline: Vec<_> = (inner.y..inner.bottom())
+        .flat_map(|y| (inner.x..inner.right()).map(move |x| (x, y)))
+        .filter(|&(x, y)| cell(x, y).style.fg == Some(Color::Rgb(0, 200, 250)))
+        .collect();
+    assert!(outline.len() >= 2, "{outline:?}");
+    // Without an RGB background the overview is drawn dotted.
+    styles.background = Style::new().bg(Color::Default);
+    let mut buffer = Buffer::empty(viewport);
+    let mut frame = Frame::new(&mut buffer);
+    layout.paint_shaded(
+        &mut PaintCx::new(&mut frame),
+        items,
+        [],
+        visible,
+        &styles,
+        &OverviewShading::DEFAULT,
+    );
+    let dotted = frame
+        .buffer()
+        .get(Point::new(inner.x, inner.y))
+        .expect("on screen");
+    assert_eq!(dotted.symbol.as_str(), "⣿");
+}
+
+#[test]
 fn zoom_control_hits_buttons_and_track() {
     let control = ZoomControl::DEFAULT;
     let viewport = Rect::new(0, 0, 80, 20);
