@@ -1988,3 +1988,151 @@ nix develop -c cargo run -p bmux_web_host --features presentation --example nati
 Open the printed URL (port 8080; arguments: the asset directory and the port). The example logs
 the capabilities viewers declared; a browser shows the card at pixel resolution, and
 `curl 'http://127.0.0.1:8080/presentation?version=1'` still receives the cells-only bytes.
+
+## F8: projective planes and a 3D world
+
+F8 shows components on planes in perspective and places many of them in a small 3D world,
+with pointer input routed back through each plane's inverse projection. Nothing below is new
+mechanism in `bmux_tui`'s paint path: a surface is a picture (F3) of its component, recorded
+through the picture cache (F4, as a source), drawn through a projective `Projection` (F2) by
+the cell resampler (F5), or staged as a native draw where the presenter declared projective
+pictures (F7). What F8 adds is the geometry that turns a camera and a placement into that
+projection, the ordering and clipping of many surfaces, and input routing through them.
+
+### F8 design
+
+**Where it lives.** The feature `world` of `bmux_tui_components` (module `world`, depending on
+`libm` like `plane`) holds the generic scene API; `bmux_tui` gains two small generic pieces
+(`EventCx::with_mapping` and a public `PictureMapping` constructor, below). Nothing is named
+after an application domain.
+
+**Units and the camera.** World coordinates are right-handed `f64` (`Vec3`), `y` up. A
+`Camera` is an eye, a target, an up vector, a vertical field of view (radians), and near and far
+distances along the view direction. `Camera::new` sanitizes: the field of view is clamped to
+1°–170°, `near` to at least `1e-3`, `far` above `near`; an eye on its target, or an up vector
+parallel to the view, has no basis and nothing is drawn (every surface is reported culled), and
+an up vector within `1e-9` of parallel falls back to the next world axis. The lens maps
+camera space to a viewport's cells: the principal point is the viewport's whole-cell centre
+(`floor(width / 2), floor(height / 2)`), a world unit at depth `z` spans `fy / z` rows with
+`fy = (height / 2) / tan(fov / 2)` (`libm::tan`), and `fx = fy · cell_aspect` columns, where
+`cell_aspect` (default 2.0: a cell is twice as tall as it is wide) makes squares look square.
+
+**Surfaces.** A `Surface` is a component (any `Component`, or a paint closure that is also told
+its `SurfaceView`, for view-dependent detail) with a stable caller-owned `SurfaceId` (a `u64`, as
+the plane's `ItemId`), a size in cells, and a `Placement`: its centre, its unit right and up
+vectors, and the world width of one column (`column`; a row is `column · cell_aspect` tall, so a
+surface is never distorted). Optional: a painter's `layer` (lower first; a floor under the
+gallery), `two_sided` (default false: a surface seen from behind is culled, not drawn
+mirrored), `interactive` (default true), the `fill` it is drawn over (default: blanks), and a
+content revision for closures (as `ItemContent::revision`). `Placement` constructors build the
+vectors from yaw, pitch and roll (`libm` sine and cosine) or from explicit vectors
+(re-orthonormalized). Application state stays the caller's: a `World` is built each frame from
+borrowed state, like `PlaneItems`; the only state that persists is the caller's camera and
+`WorldInput`.
+
+**One projection per surface.** A surface's local cell `(u, v)` is the world point
+`P = corner + u · right · column − v · up · column · cell_aspect`. In camera space
+`d = P − eye`, depth `z = forward · d`, and the viewport cell is
+`(cx + fx · (right_c · d) / z, cy − fy · (up_c · d) / z)`. All three of `z·x`, `z·y` and `z` are
+affine in `(u, v)`, so the map is exactly a homography `M`, built in homogeneous form with fused
+multiply-adds. It becomes a `Projection` as follows:
+
+- *Snapping.* Entries within `1e-9` of an exact form are snapped (a perspective row that
+  changes `w` by less than `1e-9` across the surface to zero, near-zero shears to zero, equal
+  diagonal scales to one value, a scale of one and whole translations to exact values), so a
+  surface facing the camera head-on is an affine, uniform-scale or even integer-translate
+  projection and takes the exact paths (a surface at scale one on whole cells is F3's exact
+  replay: crisp text).
+- *Pivot.* A projective `M` is normalised by its `w` at the surface's farthest corner (in whole
+  cells, `Projection::child` with that pivot), never at its top-left corner, whose depth may be
+  near zero when the surface crosses the camera plane; so the coefficients stay inside
+  `ProjectionLimits::DEFAULT` for every surface in front of the near plane.
+- *Refusal.* A surface seen exactly edge-on (determinant under the budget) is reported as
+  `Culled::EdgeOn`; any other refusal as `Culled::Refused(error)`. Nothing is ever divided by a
+  `w` the budget does not bound, and no non-finite value reaches the resampler.
+
+**Clipping.** Depth is affine in `(u, v)`, so each surface's depths are known exactly at its
+corners:
+
+- all corners nearer than `near`: `Culled::Behind`; all beyond `far`: `Culled::Beyond`; facing
+  away and one-sided: `Culled::BackFace`;
+- crossing the near or far plane: the cells drawn are restricted to those whose sample (the
+  resampler's own: `PictureMapping::sample` at the cell centre) has a depth within
+  `[near, far]`. On each viewport row these cells are one run (a line meets the slab between
+  two planes in one interval), found by testing the cells of the row's projected span; runs of
+  equal extent on consecutive rows merge into rectangles. The surface is drawn once per
+  rectangle, clipped to it, so the near-plane line is cut exactly at cell centres, and samples
+  behind the camera are refused by `Projection::unproject` as before.
+
+A surface wholly inside `[near, far]` is drawn once, clipped to the viewport. Its "horizon"
+(where `w` reaches zero) is then outside the surface: the resampler only ever evaluates points
+in front.
+
+**Painter's order.** Surfaces are drawn by `(layer, depth of the centre descending,
+SurfaceId)` with `f64::total_cmp`, so ties break the same way on every run. Overlapping
+surfaces resolve as painted: nearer surfaces are drawn later, over the farther ones.
+
+**Semantic detail.** `SurfaceView::scale_at(local)` is the on-screen size of a local cell at a
+local point (the square root of the projection's Jacobian determinant there, in cells per cell),
+and `scale_range()` its extremes over the surface's corners. Closure content receives its
+`SurfaceView` while it paints, so it can choose detail per region. The plane uses it through a
+new hook, `Plane::detail_scale(&dyn Fn(&WorldRect) -> f64)`: each item's detail level is chosen
+at `zoom · scale(item)` instead of `zoom`, so on a tilted floor near items are live or reflowed
+and far ones thumbnails, labels or points. Without the hook the zoom is used unchanged (the
+multiplication is skipped, so no parity fixture or snapshot can move).
+
+**Drawing.** `World::layout(camera, viewport)` is pure: it computes each surface's view, cull
+verdict, order and clip rectangles, and the `PictureMapping` of each draw (through a new public
+`PictureMapping::new(bounds, projection, origin, clip)`, the constructor the paint uses), so
+routing never depends on a paint having happened. `World::paint(cx, &layout)` draws, per
+surface in order, the picture of a wrapper component keyed `{prefix}.surface.{id}` (the fill,
+then the content, at the surface's size) from `PaintCx::record_component_retained`, through each
+clip rectangle with `draw_picture_resampled`. With a declared content revision the picture is
+recorded once and reused while the camera moves; only the resampling is redone. The whole
+world is itself painted through `paint_retained_at` under a revision combining the layout (every
+projection and clip, bit for bit) and every surface's revision, so a still camera over unchanged
+content replays the frame's world from one picture. Under a presenter that declared projective
+pictures (F7) each draw is also staged as a native draw automatically; the cells hold the
+resampled fallback and stay the interaction authority.
+
+**Input.** `WorldInput` (caller-owned: the focused surface and the surface holding a pointer
+capture) routes like `LiveInput`: a press goes to the front-most interactive surface whose draw
+shows the pointer's cell (the last in paint order whose mapping's `to_local` is a cell of the
+surface), which takes the focus, and the capture when it consumes the press; drags and releases
+go to the capturing surface; moves to the surface under the pointer; the wheel to the surface
+under the pointer when it has the focus (otherwise the camera controller gets it); keys and
+paste to the focused surface. The component is laid out again at its size and the event is
+localized with `EventCx::with_mapping`, so rectangle tests inside the surface are exact. Every
+surface is drawn over its `fill`, so each of its cells is opaque and the cell's sample decides
+who is under the pointer exactly as it decides what is painted there (at minified edges both
+follow the centre sample, as F5's hit regions do).
+
+**Closing F2's open item.** `EventCx::with_projection` decides whether a pointer is inside a
+non-axis-aligned projection with the rectangle `clip`; under rotation or perspective that
+rectangle covers cells outside the projected quad, which then localize to cells outside the child
+(harmless for one child, wrong for overlapping projected surfaces). `EventCx::with_mapping`
+localizes through the draw's own `PictureMapping::to_local` instead (always, for every class but
+an integer translation, which keeps the fast path): a pointer is inside exactly when the cell
+shows a cell of the picture, per cell, under any projection.
+
+**Camera controls.** `OrbitCamera` (caller-owned, serializable: target, yaw, pitch, distance,
+field of view) gives a `Camera`, and `CameraController` turns input into motion with smart
+defaults: dragging orbits (pitch clamped short of the poles), a right or middle drag (or shift
+with the left button) pans in the view plane, the wheel dollies toward the target
+(multiplicatively, clamped), and methods for the application's keymap orbit, pan, dolly, change
+the field of view, `fit` every surface into the viewport, and `face` one surface head-on at the
+distance where it is drawn at exactly one cell per cell (so it becomes an exact draw).
+`CameraController::key` binds the documented default keys for examples.
+
+### Exit criteria for F8
+
+| Criterion | Evidence required |
+| --- | --- |
+| Perspective planes | any component (and a `Plane`) drawn on a tilted surface; detail chosen per region from `scale_at`; near and far parts differ in level |
+| Clipping | surfaces behind the camera, edge-on, crossing the near plane and beyond the far plane draw nothing they must not, never panic and never produce non-finite values (tests) |
+| A 3D world | `World` of placed surfaces with deterministic painter's order; pictures reused from the cache while the camera moves |
+| Input | clicks reach the right row through perspective; the front-most surface wins; wheel and keys per surface; `EventCx::with_mapping` exact per cell |
+| Camera | orbit, pan, dolly, field of view, fit and face, with keys and mouse |
+| Example | `world_showcase` with frame snapshots, routing tests and degenerate-camera tests |
+| Performance | a release bench of 8 surfaces at 200x60: frame time and allocations, with unchanged surfaces replayed from the cache |
+| Parity | every existing frame snapshot, parity fixture and replay test unchanged |
