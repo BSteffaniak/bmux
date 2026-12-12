@@ -15,6 +15,8 @@ use bmux_tui::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::native::{BrowserNativeDraw, NativeLayer};
+
 /// Full-snapshot wire version. Unknown versions are never guessed.
 pub const WIRE_VERSION: u32 = 3;
 
@@ -113,6 +115,10 @@ pub struct BrowserFrame {
     semantics: SemanticScene,
     image_scene: ImageScene,
     damage: Damage,
+    // Native picture draws travel only in binary version 6, never in JSON or the positional
+    // metadata projection, so viewers that did not negotiate them see the cells alone.
+    #[serde(skip)]
+    native: NativeLayer,
 }
 impl BrowserFrame {
     // Binary metadata uses this exact positional v1 projection. Identity, grid
@@ -123,7 +129,36 @@ impl BrowserFrame {
         metadata.generation.clear();
         metadata.buffer = Buffer::empty(Rect::new(0, 0, 0, 0));
         metadata.image_scene = ImageScene::default();
+        metadata.native = NativeLayer::default();
         metadata
+    }
+
+    /// Install a decoded native layer, validating the frame with it.
+    pub(crate) fn with_native_layer(mut self, native: NativeLayer) -> Result<Self, DecodeError> {
+        self.native = native;
+        self.validate(Limits::default())?;
+        Ok(self)
+    }
+
+    /// The native picture draws, in paint order: each drawn over the cells (which hold its
+    /// fallback) by a viewer that can draw it.
+    #[must_use]
+    pub fn native_pictures(&self) -> &[BrowserNativeDraw] {
+        &self.native.draws
+    }
+
+    /// Per image placement (in [`ImageScene::placements`] order), how many native draws lie
+    /// below it: an image above none stays with the cells. Empty without native draws.
+    #[must_use]
+    pub fn image_layers(&self) -> &[u16] {
+        &self.native.image_layers
+    }
+
+    /// This frame without its native draws: what a cells-only viewer is shown.
+    #[must_use]
+    pub fn without_native_pictures(mut self) -> Self {
+        self.native = NativeLayer::default();
+        self
     }
 
     pub(crate) fn wire_restore(
@@ -198,6 +233,7 @@ impl BrowserFrame {
             semantics: prepared.semantics().clone(),
             image_scene: prepared.image_scene().clone(),
             damage: prepared.damage().clone(),
+            native: NativeLayer::from_prepared(prepared),
         };
         frame.validate(Limits::default())?;
         Ok(frame)
@@ -398,46 +434,7 @@ impl BrowserFrame {
         if count > limits.cells || self.buffer.cells().len() != count {
             return Err(DecodeError::Invalid("cell dimensions"));
         }
-        for (index, cell) in self.buffer.cells().iter().enumerate() {
-            let known = bmux_tui::style::Modifier::BOLD
-                | bmux_tui::style::Modifier::DIM
-                | bmux_tui::style::Modifier::ITALIC
-                | bmux_tui::style::Modifier::UNDERLINE
-                | bmux_tui::style::Modifier::SLOW_BLINK
-                | bmux_tui::style::Modifier::REVERSED
-                | bmux_tui::style::Modifier::HIDDEN
-                | bmux_tui::style::Modifier::CROSSED_OUT
-                | bmux_tui::style::Modifier::UNDERLINE_STYLES;
-            if !cell.style.modifiers.difference(known).is_empty() {
-                return Err(DecodeError::Unsupported("style modifier"));
-            }
-            let x = index % usize::from(area.width);
-            if cell.symbol.len() > limits.symbol_bytes || cell.symbol.chars().any(char::is_control)
-            {
-                return Err(DecodeError::Invalid("cell symbol"));
-            }
-            if cell.is_wide_continuation() {
-                if x == 0
-                    || cell.width() != 0
-                    || !cell.symbol.is_empty()
-                    || !self.buffer.cells().at(index - 1).is_wide_leader()
-                    || self.buffer.cells().at(index - 1).style != cell.style
-                {
-                    return Err(DecodeError::Invalid("wide continuation"));
-                }
-            } else {
-                let width = bmux_cell_geometry::display_width(cell.symbol.as_str()).clamp(1, 2);
-                if usize::from(cell.width()) != width {
-                    return Err(DecodeError::Invalid("cell width"));
-                }
-                if width == 2
-                    && (x + 1 >= usize::from(area.width)
-                        || !self.buffer.cells().at(index + 1).is_wide_continuation())
-                {
-                    return Err(DecodeError::Invalid("wide leader"));
-                }
-            }
-        }
+        validate_cells(&self.buffer, limits)?;
         if self
             .cursor
             .is_some_and(|cursor| !area.contains(cursor.position))
@@ -581,6 +578,8 @@ impl BrowserFrame {
                 return Err(DecodeError::Limit("image resources"));
             }
         }
+        self.native
+            .validate(area, self.image_scene.placements().len())?;
         // Native output admission uses the shared positional representation,
         // not expanded JSON cell objects. JSON input/output still enforces its
         // independent byte budget in decode_json/encode_json.
@@ -591,6 +590,50 @@ impl BrowserFrame {
         }
         Ok(())
     }
+}
+/// Every cell's style, symbol and wide-glyph topology.
+pub(crate) fn validate_cells(buffer: &Buffer, limits: Limits) -> Result<(), DecodeError> {
+    let area = buffer.area();
+    for (index, cell) in buffer.cells().iter().enumerate() {
+        let known = bmux_tui::style::Modifier::BOLD
+            | bmux_tui::style::Modifier::DIM
+            | bmux_tui::style::Modifier::ITALIC
+            | bmux_tui::style::Modifier::UNDERLINE
+            | bmux_tui::style::Modifier::SLOW_BLINK
+            | bmux_tui::style::Modifier::REVERSED
+            | bmux_tui::style::Modifier::HIDDEN
+            | bmux_tui::style::Modifier::CROSSED_OUT
+            | bmux_tui::style::Modifier::UNDERLINE_STYLES;
+        if !cell.style.modifiers.difference(known).is_empty() {
+            return Err(DecodeError::Unsupported("style modifier"));
+        }
+        let x = index % usize::from(area.width);
+        if cell.symbol.len() > limits.symbol_bytes || cell.symbol.chars().any(char::is_control) {
+            return Err(DecodeError::Invalid("cell symbol"));
+        }
+        if cell.is_wide_continuation() {
+            if x == 0
+                || cell.width() != 0
+                || !cell.symbol.is_empty()
+                || !buffer.cells().at(index - 1).is_wide_leader()
+                || buffer.cells().at(index - 1).style != cell.style
+            {
+                return Err(DecodeError::Invalid("wide continuation"));
+            }
+        } else {
+            let width = bmux_cell_geometry::display_width(cell.symbol.as_str()).clamp(1, 2);
+            if usize::from(cell.width()) != width {
+                return Err(DecodeError::Invalid("cell width"));
+            }
+            if width == 2
+                && (x + 1 >= usize::from(area.width)
+                    || !buffer.cells().at(index + 1).is_wide_continuation())
+            {
+                return Err(DecodeError::Invalid("wide leader"));
+            }
+        }
+    }
+    Ok(())
 }
 fn bounded_identity(id: &str, limit: usize) -> Result<(), DecodeError> {
     if id.is_empty() || id.len() > limit || id.chars().any(char::is_control) {

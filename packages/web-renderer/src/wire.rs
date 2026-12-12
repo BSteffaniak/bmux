@@ -4,7 +4,16 @@
 //! or the positional TUI metadata projection, requires a new binary version.
 //! Rows retain every cell, including explicit wide continuations. This is an
 //! output projection, not a compositor or an authoritative state installer.
+//!
+//! `BMWP\x06` ([`PICTURE_WIRE_VERSION`]) is the `\x05` frame followed by its native
+//! picture draws (F7): each draw's picture (cells and coverage runs, identified by the
+//! SHA-256 of their encoding), projection, visible cells and hidden runs, and per image
+//! placement how many draws lie below it. A delta sends only the pictures its base's draws
+//! do not hold, and omits draws and layers that did not change, so an unchanged picture is
+//! never resent. Only a viewer that negotiated native pictures receives `\x06`; everyone
+//! else keeps receiving `\x05`, whose cells already hold every draw's fallback.
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bmux_codec::{DecodeLimits, from_positional_bytes_bounded, to_positional_vec};
 use bmux_tui::{
@@ -16,11 +25,57 @@ use bmux_tui::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::native::{
+    BrowserNativeDraw, BrowserPicture, DrawPath, MAX_NATIVE_DRAWS, MAX_PICTURE_CELLS, NativeLayer,
+    PictureCellRun,
+};
 use crate::{BrowserFrame, DecodeError, Limits};
 
 pub const BINARY_WIRE_VERSION: u8 = 5;
+/// The binary version carrying native picture draws beside the cells.
+pub const PICTURE_WIRE_VERSION: u8 = 6;
 const MAGIC: &[u8; 5] = b"BMWP\x05";
+const PICTURE_MAGIC: &[u8; 5] = b"BMWP\x06";
 const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+// Frozen version-6 schema: the version-5 frame message, then the native section.
+#[derive(Serialize, Deserialize)]
+struct PictureMessage {
+    frame: Message,
+    /// Picture encodings the base's draws do not hold.
+    pictures: Vec<Blob>,
+    /// The draws in paint order; `None` in a delta: the base's draws, unchanged.
+    draws: Option<Vec<WireDraw>>,
+    /// Per image placement, the draws below it; `None` in a delta: unchanged.
+    layers: Option<Vec<u16>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireDraw {
+    /// SHA-256 of the picture's encoding.
+    picture: Blob,
+    matrix: [f64; 9],
+    path: DrawPath,
+    visible: Rect,
+    /// Hidden row runs: `(y, x, width)`.
+    hidden: Vec<(u16, u16, u16)>,
+}
+
+// Frozen picture encoding; its SHA-256 is the picture's identity.
+#[derive(Serialize, Deserialize)]
+struct PictureContent {
+    bounds: Rect,
+    styles: Vec<Style>,
+    glyphs: Vec<Symbol>,
+    rows: Vec<Row>,
+    runs: Vec<PictureCellRun>,
+}
+
+struct NativeSection {
+    pictures: Vec<Blob>,
+    draws: Option<Vec<WireDraw>>,
+    layers: Option<Vec<u16>>,
+}
 
 /// Immutable content-addressed image payload; placement keys are independent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,13 +317,7 @@ impl ImageResource {
 /// Inspect bounded resource descriptions in native/WASM code, never JavaScript.
 /// A delta with unchanged placements inherits the base frame's resources.
 pub fn resource_requirements(bytes: &[u8]) -> Result<Vec<ResourceRequirement>, DecodeError> {
-    if bytes.len() > MAX_BYTES {
-        return Err(DecodeError::Limit("binary bytes"));
-    }
-    if !bytes.starts_with(MAGIC) {
-        return Err(DecodeError::Version);
-    }
-    let message: Message = unpack(&bytes[MAGIC.len()..])?;
+    let (message, _) = read_message(bytes)?;
     let images = message.images.unwrap_or_default();
     if images.len() > Limits::default().images {
         return Err(DecodeError::Limit("images"));
@@ -311,6 +360,29 @@ pub fn encode_binary(frame: &BrowserFrame) -> Result<Vec<u8>, DecodeError> {
 pub fn encode_delta(frame: &BrowserFrame, base: &BrowserFrame) -> Result<Vec<u8>, DecodeError> {
     encode(frame, Some(base), true)
 }
+/// Encode `frame` with its native picture draws (`BMWP\x06`), images inline.
+/// Only for a viewer that negotiated native pictures; [`encode_binary`] stays cells only.
+pub fn encode_picture_binary(frame: &BrowserFrame) -> Result<Vec<u8>, DecodeError> {
+    encode_pictures(frame, None, true)
+}
+/// [`encode_picture_binary`] as a delta: pictures the base's draws hold are not resent.
+pub fn encode_picture_delta(
+    frame: &BrowserFrame,
+    base: &BrowserFrame,
+) -> Result<Vec<u8>, DecodeError> {
+    encode_pictures(frame, Some(base), true)
+}
+/// [`encode_picture_binary`] with image resources sent separately.
+pub fn encode_picture_binary_with_resources(frame: &BrowserFrame) -> Result<Vec<u8>, DecodeError> {
+    encode_pictures(frame, None, false)
+}
+/// [`encode_picture_delta`] with image resources sent separately.
+pub fn encode_picture_delta_with_resources(
+    frame: &BrowserFrame,
+    base: &BrowserFrame,
+) -> Result<Vec<u8>, DecodeError> {
+    encode_pictures(frame, Some(base), false)
+}
 /// Encode placements/resource IDs only; send `extract_resources` separately.
 pub fn encode_binary_with_resources(frame: &BrowserFrame) -> Result<Vec<u8>, DecodeError> {
     encode(frame, None, false)
@@ -326,6 +398,21 @@ fn encode(
     base: Option<&BrowserFrame>,
     inline: bool,
 ) -> Result<Vec<u8>, DecodeError> {
+    let message = frame_message(frame, base, inline)?;
+    let mut bytes = MAGIC.to_vec();
+    bytes.extend(pack(&message)?);
+    if bytes.len() > MAX_BYTES {
+        return Err(DecodeError::Limit("binary bytes"));
+    }
+    Ok(bytes)
+}
+
+/// The frame section shared by both binary versions: identity, cells, metadata and images.
+fn frame_message(
+    frame: &BrowserFrame,
+    base: Option<&BrowserFrame>,
+    inline: bool,
+) -> Result<Message, DecodeError> {
     frame.validate(Limits::default())?;
     if let Some(base) = base {
         base.validate(Limits::default())?;
@@ -375,25 +462,253 @@ fn encode(
     } else {
         message.resources.clear();
     }
-    let mut styles = BTreeMap::<Vec<u8>, u32>::new();
-    let mut glyphs = BTreeMap::<String, u32>::new();
-    let width = usize::from(message.area.width);
-    for row in 0..message.area.height {
+    let mut tables = Tables::default();
+    message.rows = encode_rows(frame.buffer(), base.map(BrowserFrame::buffer), &mut tables)?;
+    message.styles = tables.styles;
+    message.glyphs = tables.glyphs;
+    Ok(message)
+}
+fn encode_pictures(
+    frame: &BrowserFrame,
+    base: Option<&BrowserFrame>,
+    inline: bool,
+) -> Result<Vec<u8>, DecodeError> {
+    let message = frame_message(frame, base, inline)?;
+    let draws = frame.native_pictures();
+    let base_draws = base.map(BrowserFrame::native_pictures);
+    let unchanged = base_draws == Some(draws);
+    let mut pictures: Vec<Blob> = Vec::new();
+    let mut sent: Vec<&str> = Vec::new();
+    if !unchanged {
+        for draw in draws {
+            let picture = draw.picture();
+            let held = base_draws
+                .is_some_and(|base| base.iter().any(|old| old.picture().id() == picture.id()));
+            if !held && !sent.contains(&picture.id()) {
+                sent.push(picture.id());
+                pictures.push(Blob(picture.bytes().to_vec()));
+            }
+        }
+    }
+    let layers = frame.image_layers();
+    let message = PictureMessage {
+        frame: message,
+        pictures,
+        draws: (!unchanged).then(|| {
+            draws
+                .iter()
+                .map(|draw| WireDraw {
+                    picture: Blob(switchy_digest::sha256(draw.picture().bytes()).to_vec()),
+                    matrix: draw.matrix(),
+                    path: draw.path(),
+                    visible: draw.visible(),
+                    hidden: draw
+                        .hidden()
+                        .iter()
+                        .map(|run| (run.y, run.x, run.width))
+                        .collect(),
+                })
+                .collect()
+        }),
+        layers: (base.map(BrowserFrame::image_layers) != Some(layers)).then(|| layers.to_vec()),
+    };
+    let mut bytes = PICTURE_MAGIC.to_vec();
+    bytes.extend(pack(&message)?);
+    if bytes.len() > MAX_BYTES {
+        return Err(DecodeError::Limit("binary bytes"));
+    }
+    Ok(bytes)
+}
+
+/// The native layer a version-6 section describes over `base` (a delta's validated base).
+fn decode_native(
+    section: NativeSection,
+    base: Option<&BrowserFrame>,
+) -> Result<NativeLayer, DecodeError> {
+    if section.pictures.len() > MAX_NATIVE_DRAWS {
+        return Err(DecodeError::Limit("pictures"));
+    }
+    let mut available: BTreeMap<String, Arc<BrowserPicture>> = BTreeMap::new();
+    if let Some(base) = base {
+        for draw in base.native_pictures() {
+            available.insert(draw.picture().id().to_owned(), Arc::clone(draw.picture()));
+        }
+    }
+    let mut inline = Vec::new();
+    for blob in &section.pictures {
+        let picture = decode_picture(&blob.0)?;
+        if available.contains_key(picture.id()) {
+            return Err(DecodeError::Invalid("duplicate picture"));
+        }
+        inline.push(picture.id().to_owned());
+        available.insert(picture.id().to_owned(), Arc::new(picture));
+    }
+    let draws = match section.draws {
+        None => {
+            if !inline.is_empty() {
+                return Err(DecodeError::Invalid("unreferenced picture"));
+            }
+            base.ok_or(DecodeError::Invalid("missing native draws"))?
+                .native_pictures()
+                .to_vec()
+        }
+        Some(draws) => {
+            if draws.len() > MAX_NATIVE_DRAWS {
+                return Err(DecodeError::Limit("native draws"));
+            }
+            let mut decoded = Vec::with_capacity(draws.len());
+            for draw in draws {
+                if draw.picture.0.len() != 32 {
+                    return Err(DecodeError::Invalid("picture digest"));
+                }
+                let id: String = draw
+                    .picture
+                    .0
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                let picture = available
+                    .get(&id)
+                    .ok_or(DecodeError::Invalid("missing picture"))?;
+                inline.retain(|sent| sent != &id);
+                let hidden = draw
+                    .hidden
+                    .into_iter()
+                    .map(|(y, x, width)| Rect::new(x, y, width, 1))
+                    .collect();
+                decoded.push(BrowserNativeDraw::new(
+                    Arc::clone(picture),
+                    draw.matrix,
+                    draw.path,
+                    draw.visible,
+                    hidden,
+                )?);
+            }
+            if !inline.is_empty() {
+                return Err(DecodeError::Invalid("unreferenced picture"));
+            }
+            decoded
+        }
+    };
+    let image_layers = match section.layers {
+        Some(layers) => layers,
+        None => base
+            .ok_or(DecodeError::Invalid("missing image layers"))?
+            .image_layers()
+            .to_vec(),
+    };
+    Ok(NativeLayer {
+        draws,
+        image_layers,
+    })
+}
+
+/// A picture's frozen encoding: its cells as rows over its bounds, and its coverage runs.
+pub(crate) fn encode_picture(
+    buffer: &Buffer,
+    runs: &[PictureCellRun],
+) -> Result<Vec<u8>, DecodeError> {
+    let mut tables = Tables::default();
+    let rows = encode_rows(buffer, None, &mut tables)?;
+    pack(&PictureContent {
+        bounds: buffer.area(),
+        styles: tables.styles,
+        glyphs: tables.glyphs,
+        rows,
+        runs: runs.to_vec(),
+    })
+}
+
+/// Decode and validate a picture encoding.
+fn decode_picture(bytes: &[u8]) -> Result<BrowserPicture, DecodeError> {
+    let content: PictureContent = unpack(bytes)?;
+    let bounds = content.bounds;
+    let count = usize::from(bounds.width) * usize::from(bounds.height);
+    if count > MAX_PICTURE_CELLS
+        || bounds.x.checked_add(bounds.width).is_none()
+        || bounds.y.checked_add(bounds.height).is_none()
+    {
+        return Err(DecodeError::Limit("picture cells"));
+    }
+    if content.styles.len() > count
+        || content.glyphs.len() > count
+        || content.rows.len() > usize::from(bounds.height)
+    {
+        return Err(DecodeError::Limit("picture tables"));
+    }
+    if content
+        .glyphs
+        .iter()
+        .any(|symbol| symbol.0.len() > Limits::default().symbol_bytes)
+    {
+        return Err(DecodeError::Limit("symbol"));
+    }
+    let mut buffer = Buffer::empty(bounds);
+    decode_rows(
+        content.rows,
+        bounds,
+        &content.styles,
+        &content.glyphs,
+        &mut buffer,
+        false,
+    )?;
+    crate::contract::validate_cells(&buffer, Limits::default())?;
+    BrowserPicture::validate_runs(bounds, &content.runs)?;
+    Ok(BrowserPicture::decoded(bytes, buffer, content.runs))
+}
+
+/// Style and glyph tables shared by the rows of one message (or one picture).
+#[derive(Default)]
+struct Tables {
+    styles: Vec<Style>,
+    glyphs: Vec<Symbol>,
+    style_index: BTreeMap<Vec<u8>, u32>,
+    glyph_index: BTreeMap<String, u32>,
+}
+
+impl Tables {
+    fn style(&mut self, style: Style) -> Result<u32, DecodeError> {
+        let key = pack(&style)?;
+        Ok(*self.style_index.entry(key).or_insert_with(|| {
+            let index = self.styles.len() as u32;
+            self.styles.push(style);
+            index
+        }))
+    }
+    fn glyph(&mut self, symbol: &str) -> u32 {
+        *self
+            .glyph_index
+            .entry(symbol.to_owned())
+            .or_insert_with(|| {
+                let index = self.glyphs.len() as u32;
+                self.glyphs.push(Symbol(symbol.to_owned()));
+                index
+            })
+    }
+}
+
+/// The rows of `buffer` that differ from `base` (every row without one), as spans.
+fn encode_rows(
+    buffer: &Buffer,
+    base: Option<&Buffer>,
+    tables: &mut Tables,
+) -> Result<Vec<Row>, DecodeError> {
+    let area = buffer.area();
+    let width = usize::from(area.width);
+    let mut rows = Vec::new();
+    for row in 0..area.height {
         let start = usize::from(row) * width;
-        let Some(cells) = frame.buffer().cells().slice(start..start + width) else {
+        let Some(cells) = buffer.cells().slice(start..start + width) else {
             continue;
         };
-        if base.is_some_and(|base| base.buffer().cells().slice(start..start + width) == Some(cells))
-        {
+        if base.is_some_and(|base| base.cells().slice(start..start + width) == Some(cells)) {
             continue;
         }
         let mut spans = Vec::new();
         let mut x = 0;
         while x < cells.len() {
             let unchanged = |index: usize| {
-                base.is_some_and(|base| {
-                    base.buffer().cells().get(start + index) == cells.get(index)
-                })
+                base.is_some_and(|base| base.cells().get(start + index) == cells.get(index))
             };
             if unchanged(x) {
                 let mut end = x + 1;
@@ -407,27 +722,15 @@ fn encode(
                 continue;
             }
             let cell = cells.at(x);
-            let key = pack(&cell.style)?;
-            let style = *styles.entry(key).or_insert_with(|| {
-                let index = message.styles.len() as u32;
-                message.styles.push(cell.style);
-                index
-            });
+            let style = tables.style(cell.style)?;
             let mut end = x + 1;
             while end < cells.len() && !unchanged(end) && cells.at(end) == cell {
                 end += 1;
             }
-            let mut glyph_index = |symbol: &str| {
-                *glyphs.entry(symbol.to_owned()).or_insert_with(|| {
-                    let index = message.glyphs.len() as u32;
-                    message.glyphs.push(Symbol(symbol.to_owned()));
-                    index
-                })
-            };
             if end - x >= 3 {
                 spans.push(Span::Fill {
                     style,
-                    glyph: glyph_index(cell.symbol.as_str()),
+                    glyph: tables.glyph(cell.symbol.as_str()),
                     width: cell.width(),
                     continuation: cell.is_wide_continuation(),
                     count: (end - x) as u16,
@@ -461,7 +764,7 @@ fn encode(
                         .map(|index| cells.at(index))
                         .map(|cell| {
                             (
-                                glyph_index(cell.symbol.as_str()),
+                                tables.glyph(cell.symbol.as_str()),
                                 cell.width(),
                                 cell.is_wide_continuation(),
                             )
@@ -471,15 +774,126 @@ fn encode(
             }
             x = end;
         }
-        message.rows.push(Row { index: row, spans });
+        rows.push(Row { index: row, spans });
     }
-    let mut bytes = MAGIC.to_vec();
-    bytes.extend(pack(&message)?);
-    if bytes.len() > MAX_BYTES {
-        return Err(DecodeError::Limit("binary bytes"));
-    }
-    Ok(bytes)
+    Ok(rows)
 }
+
+/// Install `rows` into `buffer` (whose area is `area`). Without a base (`delta` false) every
+/// row must be present, in order.
+fn decode_rows(
+    rows: Vec<Row>,
+    area: Rect,
+    styles: &[Style],
+    glyphs: &[Symbol],
+    buffer: &mut Buffer,
+    delta: bool,
+) -> Result<(), DecodeError> {
+    let mut previous = None;
+    for row in rows {
+        if row.index >= area.height || previous.is_some_and(|previous| row.index <= previous) {
+            return Err(DecodeError::Invalid("row index"));
+        }
+        if !delta && row.index != previous.map_or(0, |index| index + 1) {
+            return Err(DecodeError::Invalid("missing snapshot row"));
+        }
+        previous = Some(row.index);
+        let mut x = 0_u16;
+        for span in row.spans {
+            if let Span::Retain { count } = span {
+                if !delta || count == 0 {
+                    return Err(DecodeError::Invalid("retain span"));
+                }
+                x = x
+                    .checked_add(count)
+                    .filter(|end| *end <= area.width)
+                    .ok_or(DecodeError::Invalid("retain span"))?;
+                continue;
+            }
+            let mut emit = |style: u32,
+                            symbol: &str,
+                            width: u8,
+                            continuation: bool|
+             -> Result<(), DecodeError> {
+                if x >= area.width
+                    || width > 2
+                    || (continuation && (width != 0 || !symbol.is_empty()))
+                    || (!continuation && (width == 0 || symbol.is_empty()))
+                {
+                    return Err(DecodeError::Invalid("cell width"));
+                }
+                let style = *styles
+                    .get(style as usize)
+                    .ok_or(DecodeError::Invalid("style index"))?;
+                let point = Point::new(area.x + x, area.y + row.index);
+                if buffer.get(point).is_none() {
+                    return Err(DecodeError::Invalid("cell"));
+                }
+                // The exact topology the wire states; the frame is validated as a whole after.
+                buffer.set_cell_verbatim(point, symbol, style, width, continuation);
+                x += 1;
+                Ok(())
+            };
+            match span {
+                Span::Retain { .. } => return Err(DecodeError::Invalid("retain span")),
+                Span::Fill {
+                    style,
+                    glyph,
+                    width,
+                    continuation,
+                    count,
+                } => {
+                    if count == 0 {
+                        return Err(DecodeError::Invalid("empty span"));
+                    }
+                    let symbol = glyphs
+                        .get(glyph as usize)
+                        .ok_or(DecodeError::Invalid("glyph index"))?;
+                    for _ in 0..count {
+                        emit(style, &symbol.0, width, continuation)?;
+                    }
+                }
+                Span::Ascii { style, bytes } => {
+                    if bytes.is_empty() {
+                        return Err(DecodeError::Invalid("empty span"));
+                    }
+                    for byte in bytes {
+                        if !(b' '..=b'~').contains(&byte) {
+                            return Err(DecodeError::Invalid("ASCII"));
+                        }
+                        let byte = [byte];
+                        emit(
+                            style,
+                            std::str::from_utf8(&byte)
+                                .map_err(|_| DecodeError::Invalid("ASCII"))?,
+                            1,
+                            false,
+                        )?;
+                    }
+                }
+                Span::Glyphs { style, cells } => {
+                    if cells.is_empty() {
+                        return Err(DecodeError::Invalid("empty span"));
+                    }
+                    for (glyph, width, continuation) in cells {
+                        let symbol = glyphs
+                            .get(glyph as usize)
+                            .ok_or(DecodeError::Invalid("glyph index"))?;
+                        emit(style, &symbol.0, width, continuation)?;
+                    }
+                }
+            }
+        }
+        if x != area.width {
+            return Err(DecodeError::Invalid("row width"));
+        }
+    }
+    if !delta && area.height != 0 && previous != Some(area.height - 1) {
+        return Err(DecodeError::Invalid("missing snapshot row"));
+    }
+    Ok(())
+}
+
 fn existing_bytes(payload: &ImagePayload) -> &[u8] {
     match payload {
         ImagePayload::Png { bytes, .. } | ImagePayload::Pixels { bytes, .. } => bytes,
@@ -499,18 +913,51 @@ pub fn decode_binary(
     decode_binary_with_resources(bytes, base, &[])
 }
 /// Decode a snapshot/delta with inline or separately supplied immutable resources.
+///
+/// Accepts both binary versions: `BMWP\x05` (cells only; the frame has no native draws) and
+/// `BMWP\x06` (with native picture draws, see [`encode_picture_binary`]).
 pub fn decode_binary_with_resources(
     bytes: &[u8],
     base: Option<&BrowserFrame>,
     resources: &[ImageResource],
 ) -> Result<BrowserFrame, DecodeError> {
+    match read_message(bytes)? {
+        (message, None) => decode_message(message, base, resources),
+        (message, Some(native)) => {
+            let frame = decode_message(message, base, resources)?;
+            let layer = decode_native(native, base)?;
+            frame.with_native_layer(layer)
+        }
+    }
+}
+
+/// The frame message of either binary version, and the native section of version 6.
+fn read_message(bytes: &[u8]) -> Result<(Message, Option<NativeSection>), DecodeError> {
     if bytes.len() > MAX_BYTES {
         return Err(DecodeError::Limit("binary bytes"));
     }
-    if !bytes.starts_with(MAGIC) {
-        return Err(DecodeError::Version);
+    if bytes.starts_with(MAGIC) {
+        return Ok((unpack(&bytes[MAGIC.len()..])?, None));
     }
-    let message: Message = unpack(&bytes[MAGIC.len()..])?;
+    if bytes.starts_with(PICTURE_MAGIC) {
+        let message: PictureMessage = unpack(&bytes[PICTURE_MAGIC.len()..])?;
+        return Ok((
+            message.frame,
+            Some(NativeSection {
+                pictures: message.pictures,
+                draws: message.draws,
+                layers: message.layers,
+            }),
+        ));
+    }
+    Err(DecodeError::Version)
+}
+
+fn decode_message(
+    message: Message,
+    base: Option<&BrowserFrame>,
+    resources: &[ImageResource],
+) -> Result<BrowserFrame, DecodeError> {
     let area = message.area;
     let count = usize::from(area.width) * usize::from(area.height);
     if count > Limits::default().cells
@@ -547,111 +994,14 @@ pub fn decode_binary_with_resources(
         }
     }
     let mut buffer = base.map_or_else(|| Buffer::empty(area), |base| base.buffer().clone());
-    let mut previous = None;
-    for row in message.rows {
-        if row.index >= area.height || previous.is_some_and(|previous| row.index <= previous) {
-            return Err(DecodeError::Invalid("row index"));
-        }
-        if base.is_none() && row.index != previous.map_or(0, |index| index + 1) {
-            return Err(DecodeError::Invalid("missing snapshot row"));
-        }
-        previous = Some(row.index);
-        let mut x = 0_u16;
-        for span in row.spans {
-            if let Span::Retain { count } = span {
-                if base.is_none() || count == 0 {
-                    return Err(DecodeError::Invalid("retain span"));
-                }
-                x = x
-                    .checked_add(count)
-                    .filter(|end| *end <= area.width)
-                    .ok_or(DecodeError::Invalid("retain span"))?;
-                continue;
-            }
-            let mut emit = |style: u32,
-                            symbol: &str,
-                            width: u8,
-                            continuation: bool|
-             -> Result<(), DecodeError> {
-                if x >= area.width
-                    || width > 2
-                    || (continuation && (width != 0 || !symbol.is_empty()))
-                    || (!continuation && (width == 0 || symbol.is_empty()))
-                {
-                    return Err(DecodeError::Invalid("cell width"));
-                }
-                let style = *message
-                    .styles
-                    .get(style as usize)
-                    .ok_or(DecodeError::Invalid("style index"))?;
-                let point = Point::new(area.x + x, area.y + row.index);
-                if buffer.get(point).is_none() {
-                    return Err(DecodeError::Invalid("cell"));
-                }
-                // The exact topology the wire states; the frame is validated as a whole after.
-                buffer.set_cell_verbatim(point, symbol, style, width, continuation);
-                x += 1;
-                Ok(())
-            };
-            match span {
-                Span::Retain { .. } => return Err(DecodeError::Invalid("retain span")),
-                Span::Fill {
-                    style,
-                    glyph,
-                    width,
-                    continuation,
-                    count,
-                } => {
-                    if count == 0 {
-                        return Err(DecodeError::Invalid("empty span"));
-                    }
-                    let symbol = message
-                        .glyphs
-                        .get(glyph as usize)
-                        .ok_or(DecodeError::Invalid("glyph index"))?;
-                    for _ in 0..count {
-                        emit(style, &symbol.0, width, continuation)?;
-                    }
-                }
-                Span::Ascii { style, bytes } => {
-                    if bytes.is_empty() {
-                        return Err(DecodeError::Invalid("empty span"));
-                    }
-                    for byte in bytes {
-                        if !(b' '..=b'~').contains(&byte) {
-                            return Err(DecodeError::Invalid("ASCII"));
-                        }
-                        let byte = [byte];
-                        emit(
-                            style,
-                            std::str::from_utf8(&byte)
-                                .map_err(|_| DecodeError::Invalid("ASCII"))?,
-                            1,
-                            false,
-                        )?;
-                    }
-                }
-                Span::Glyphs { style, cells } => {
-                    if cells.is_empty() {
-                        return Err(DecodeError::Invalid("empty span"));
-                    }
-                    for (glyph, width, continuation) in cells {
-                        let symbol = message
-                            .glyphs
-                            .get(glyph as usize)
-                            .ok_or(DecodeError::Invalid("glyph index"))?;
-                        emit(style, &symbol.0, width, continuation)?;
-                    }
-                }
-            }
-        }
-        if x != area.width {
-            return Err(DecodeError::Invalid("row width"));
-        }
-    }
-    if base.is_none() && area.height != 0 && previous != Some(area.height - 1) {
-        return Err(DecodeError::Invalid("missing snapshot row"));
-    }
+    decode_rows(
+        message.rows,
+        area,
+        &message.styles,
+        &message.glyphs,
+        &mut buffer,
+        base.is_some(),
+    )?;
     let metadata: BrowserFrame = match message.metadata {
         Some(bytes) => unpack(&bytes.0)?,
         None => base
