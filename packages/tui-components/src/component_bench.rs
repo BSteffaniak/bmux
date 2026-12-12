@@ -32,6 +32,10 @@
 //! - `components/panel-pulse`: 20 bordered panels whose border colour changes every frame (a
 //!   focus pulse), each holding notes that write their text over the panel's fill: the panels
 //!   repaint every frame, their notes never change.
+//! - `components/selectable-list` and `components/table`: a [`SelectableList`] (a [`Table`]) of
+//!   400 items painted by its host every frame under a ticker row, the selection moving every
+//!   ten frames, with the caller declaring the items' (rows') revision; the `-undeclared`
+//!   variants declare none, so the rows are painted every frame.
 //!
 //! See docs/development/render-performance.md and docs/development/plane-foundation-plan.md.
 
@@ -56,6 +60,8 @@ use crate::plane::{
     ItemContent, ItemId, Plane, PlaneCamera, PlaneIndex, PlaneItem, PlaneItems, PlaneOptions,
     PlaneState, PlaneStyles, WorldRect,
 };
+use crate::selectable_list::{SelectableList, SelectableListItem, SelectableListState};
+use crate::table::{Table, TableColumn, TableRow, TableState};
 use crate::theme::ComponentTheme;
 use crate::virtual_list::{VirtualItemSource, VirtualListComponent, VirtualListState};
 
@@ -96,9 +102,15 @@ enum Change {
     ThumbnailZoom,
     /// The border colour of panels whose notes write over their fill.
     PanelPulse,
+    /// The ticker row over a selectable list, and its selection every ten frames; whether the
+    /// caller declares the items' revision.
+    List { declared: bool },
+    /// The ticker row over a table, and its selection every ten frames; whether the caller
+    /// declares the rows' revision.
+    Table { declared: bool },
 }
 
-const SCENARIOS: [(&str, Change); 12] = [
+const SCENARIOS: [(&str, Change); 16] = [
     ("components/static-ticker", Change::Ticker),
     ("components/all-change", Change::All),
     ("components/period-2", Change::Period(2)),
@@ -111,6 +123,19 @@ const SCENARIOS: [(&str, Change); 12] = [
     ("components/plane-thumbnails", Change::PlaneThumbnails),
     ("components/plane-thumbnail-zoom", Change::ThumbnailZoom),
     ("components/panel-pulse", Change::PanelPulse),
+    (
+        "components/selectable-list",
+        Change::List { declared: true },
+    ),
+    (
+        "components/selectable-list-undeclared",
+        Change::List { declared: false },
+    ),
+    ("components/table", Change::Table { declared: true }),
+    (
+        "components/table-undeclared",
+        Change::Table { declared: false },
+    ),
 ];
 /// Items of the list scenarios: more than the frames scroll past.
 const LIST_ITEMS: usize = 400;
@@ -395,6 +420,14 @@ struct Bench {
     list_state: RefCell<VirtualListState<u64>>,
     bodies: Bodies,
     plane: PlaneState,
+    listing: Listing,
+}
+
+/// The list and table scenarios' data.
+struct Listing {
+    items: Vec<SelectableListItem>,
+    columns: [TableColumn<'static>; 3],
+    rows: Vec<TableRow>,
 }
 
 impl Bench {
@@ -424,6 +457,27 @@ impl Bench {
                 THUMBNAILS
             }),
             plane,
+            listing: Listing {
+                items: (0..LIST_ITEMS)
+                    .map(|i| {
+                        SelectableListItem::new(i.to_string(), format!("silver/sales/orders/{i}"))
+                    })
+                    .collect(),
+                columns: [
+                    TableColumn::new("Asset").fixed(40),
+                    TableColumn::new("Partition").fixed(12),
+                    TableColumn::new("Status").fixed(12),
+                ],
+                rows: (0..LIST_ITEMS)
+                    .map(|i| {
+                        TableRow::new([
+                            format!("silver/sales/orders/{i}").as_str(),
+                            &format!("2026-{:02}", i % 12 + 1),
+                            ["materialized", "stale", "failed"][i % 3],
+                        ])
+                    })
+                    .collect(),
+            },
         }
     }
 
@@ -491,24 +545,10 @@ impl Bench {
             Change::ListCards | Change::ListRows => {
                 cx.paint_component(&VirtualListComponent::new("list", list, list_state), area);
             }
-            Change::PanelPulse => {
-                let border =
-                    Style::new().fg(Color::Indexed(70 + u8::try_from(frame % 6).unwrap_or(0)));
-                for index in 0..20_u16 {
-                    let notes = Notes {
-                        id: LayoutId::new(format!("panel/{index}/notes")),
-                        lines: std::array::from_fn(|row| {
-                            format!("{row}: partition {index}.{row} materialized")
-                        }),
-                    };
-                    let panel = Surface::new(notes)
-                        .id(format!("panel/{index}"))
-                        .background(Style::new().bg(Color::Rgb(20, 24, 36)))
-                        .border(Border::rounded().style(border));
-                    let (column, row) = (index % 4, index / 4);
-                    cx.paint_component(&panel, Rect::new(column * 50, row * 12, 50, 11));
-                }
+            Change::List { .. } | Change::Table { .. } => {
+                paint_listing(change, frame, &self.listing, cx);
             }
+            Change::PanelPulse => paint_panels(frame, cx),
             Change::PlaneBodies | Change::PlaneThumbnails | Change::ThumbnailZoom => {
                 let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
                 Plane::new(bodies, &bodies.index, styles)
@@ -539,6 +579,66 @@ impl Bench {
         };
         self.terminal.draw(render).expect("draw bench frame");
         self.terminal.writer().len()
+    }
+}
+
+/// The panel-pulse scenario's frame: 20 bordered panels whose border colour changes every
+/// frame, each holding notes written over its fill.
+fn paint_panels(frame: usize, cx: &mut PaintCx<'_, '_>) {
+    let border = Style::new().fg(Color::Indexed(70 + u8::try_from(frame % 6).unwrap_or(0)));
+    for index in 0..20_u16 {
+        let notes = Notes {
+            id: LayoutId::new(format!("panel/{index}/notes")),
+            lines: std::array::from_fn(|row| {
+                format!("{row}: partition {index}.{row} materialized")
+            }),
+        };
+        let panel = Surface::new(notes)
+            .id(format!("panel/{index}"))
+            .background(Style::new().bg(Color::Rgb(20, 24, 36)))
+            .border(Border::rounded().style(border));
+        let (column, row) = (index % 4, index / 4);
+        cx.paint_component(&panel, Rect::new(column * 50, row * 12, 50, 11));
+    }
+}
+
+/// The list and table scenarios' frame: the ticker row over a list (or table) whose selection
+/// moves every ten frames, declaring its data's revision when `change` says so.
+fn paint_listing(change: Change, frame: usize, listing: &Listing, cx: &mut PaintCx<'_, '_>) {
+    let selected = Some(frame / 10 % 50);
+    match change {
+        Change::List { declared } => {
+            cx.write_line(
+                LocalRect::new(0, 0, COLS, 1),
+                &Line::from(format!("ticker: frame {frame} over the list")),
+            );
+            let list = SelectableList::new(&listing.items);
+            let list = if declared {
+                list.items_revision(1)
+            } else {
+                list
+            };
+            let state = SelectableListState::new(selected);
+            list.paint(Rect::new(0, 1, COLS, ROWS - 1), &state, Style::new(), cx);
+        }
+        Change::Table { declared } => {
+            cx.write_line(
+                LocalRect::new(0, 0, COLS, 1),
+                &Line::from(format!("ticker: frame {frame} over the table")),
+            );
+            let table = Table::new(&listing.columns, &listing.rows);
+            let table = if declared {
+                table.rows_revision(1)
+            } else {
+                table
+            };
+            table.paint(
+                Rect::new(0, 1, COLS, ROWS - 1),
+                &TableState::new(selected),
+                cx,
+            );
+        }
+        _ => {}
     }
 }
 
@@ -675,10 +775,15 @@ fn cached_and_uncached_frames_write_the_same_bytes() {
             Change::All => {
                 assert_eq!((stats.hits, stats.recorded), (0, 0), "{name}: {stats:?}");
             }
-            Change::Period(_) => {}
+            // Without a declared revision the rows are painted every frame.
+            Change::Period(_)
+            | Change::List { declared: false }
+            | Change::Table { declared: false } => {}
             Change::Ticker
             | Change::Pan
             | Change::PanelPulse
+            | Change::List { declared: true }
+            | Change::Table { declared: true }
             | Change::Overlay
             | Change::ListCards
             | Change::ListRows
