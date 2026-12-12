@@ -65,6 +65,7 @@ use switchy_connect::admission::{
     Admission, Admitted, Credential, Credentialed, PeerInfo, Refusal as Refused,
 };
 use switchy_connect::fed::{FedBackend, Feed};
+use switchy_connect::forward::{ForwardError, LinkForward};
 use switchy_connect::homes::Homes;
 use switchy_connect::logging::LinkLog;
 use switchy_connect::node::{Node, NodeBuilder, Task};
@@ -118,6 +119,18 @@ pub fn close_code(error: &bmux_error::Error) -> Option<u64> {
             .and_then(|error| error.closed.as_ref())
             .and_then(CloseReason::application_code)
     })
+}
+
+/// A failed link dial as bmux reports it: a timeout in whole seconds of
+/// `timeout`, anything else as not reaching the host.
+#[must_use]
+pub fn dial_error(error: PoolError, timeout: Duration) -> bmux_error::Error {
+    match error {
+        PoolError::TimedOut(_) => {
+            bmux_error::err!("the host did not answer within {}s", timeout.as_secs())
+        }
+        error => bmux_error::Error::new(error).context("could not reach the host"),
+    }
 }
 
 /// What a link's resumable streams carry, which decides who serves them on
@@ -530,6 +543,7 @@ impl Dialer {
                     endpoint_id: session.public(),
                 }) as Arc<dyn Backend>
             }))
+            .forward_config(super::forward::config())
             .unsupported_memory(LINKLESS_RECHECK)
             .fallback(|host: &quic::PublicKey, refusal: &DialRefusal| {
                 if matches!(refusal, DialRefusal::Unsupported) {
@@ -553,14 +567,34 @@ impl Dialer {
         let dial = Dial::new(peer_addr(route), SESSION_V2_ALPN)
             .with_limits(self.limits)
             .with_timeout(timeout);
-        match self.node.dial(route.host_key, dial).await {
-            Ok(link) => Ok(Arc::new(HostLink::new(link))),
-            Err(PoolError::TimedOut(_)) => Err(bmux_error::err!(
-                "the host did not answer within {}s",
-                timeout.as_secs()
-            )),
-            Err(error) => Err(bmux_error::Error::new(error).context("could not reach the host")),
-        }
+        self.node
+            .dial(route.host_key, dial)
+            .await
+            .map(|link| Arc::new(HostLink::new(link)))
+            .map_err(|error| dial_error(error, timeout))
+    }
+
+    /// A forwarded stream to `target` on `route`'s host over its link
+    /// (dialing one as [`Self::link`] does), or why it must go on a plain
+    /// forward connection instead: the host refuses links, takes no
+    /// forwards on them, or has no room for another on this one. A link
+    /// found stale is dialed again once.
+    ///
+    /// # Errors
+    /// See [`switchy_connect::forward::ForwardError`]; [`dial_error`] reads
+    /// a failed dial as [`Self::link`] does.
+    pub async fn forward(
+        &self,
+        route: &HostRoute,
+        target: &str,
+        timeout: Duration,
+    ) -> std::result::Result<LinkForward, ForwardError> {
+        let dial = Dial::new(peer_addr(route), SESSION_V2_ALPN)
+            .with_limits(self.limits)
+            .with_timeout(timeout);
+        self.node
+            .forward_over_link(route.host_key, dial, target.as_bytes())
+            .await
     }
 
     /// Forget `route`'s link, when it is `link`.

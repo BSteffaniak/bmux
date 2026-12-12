@@ -537,7 +537,7 @@ struct Limits {
     /// Live connections, session and forward together.
     sessions: Arc<Semaphore>,
     streams: Arc<Semaphore>,
-    forwards: Arc<Semaphore>,
+    forwards: forward::Forwarding,
 }
 
 /// What every endpoint's accept loop shares.
@@ -571,7 +571,7 @@ async fn run(
             pairing: Arc::new(Semaphore::new(MAX_PAIRING_CONNECTIONS)),
             sessions: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             streams: Arc::new(Semaphore::new(MAX_REMOTE_STREAMS)),
-            forwards: Arc::new(Semaphore::new(MAX_FORWARD_STREAMS)),
+            forwards: forward::forwarding(MAX_FORWARD_STREAMS),
         },
         handshakes: Arc::new(Handshakes::default()),
         slots: Arc::new(Semaphore::new(MAX_CONNECTIONS + MAX_HANDSHAKES)),
@@ -860,7 +860,7 @@ async fn serve_links(link_host: Arc<links::LinkHost>, shared: Shared) {
 /// host's limit of forwarded streams.
 struct LinkForwards {
     resolve: forward::Resolve,
-    streams: Arc<Semaphore>,
+    streams: forward::Forwarding,
 }
 
 /// Serve each stream of `accepted` by its kind until the link closes, the
@@ -886,14 +886,11 @@ async fn serve_link_streams(
                     // The acceptor takes forwards only when there are some.
                     let Some(forwards) = &forwards else { continue };
                     forwarding.retain(|task| !task.is_finished());
-                    forwarding.push(rt::spawn_named(
-                        "remote-link-forward",
-                        forward::serve_on(
-                            stream,
-                            Arc::clone(&forwards.resolve),
-                            Arc::clone(&forwards.streams),
-                        ),
-                    ));
+                    let (resolve, streams) =
+                        (Arc::clone(&forwards.resolve), forwards.streams.clone());
+                    forwarding.push(rt::spawn_named("remote-link-forward", async move {
+                        forward::serve_on(stream, resolve, &streams).await;
+                    }));
                     continue;
                 }
                 let Ok(permit) = Arc::clone(remote_streams).try_acquire_owned() else {
@@ -1013,7 +1010,7 @@ async fn serve_link(accepted: links::AcceptedLink, shared: Shared) {
         .zip(device.clone())
         .map(|(resolver, device)| LinkForwards {
             resolve: forward::device_resolve(device, resolver),
-            streams: Arc::clone(&limits.forwards),
+            streams: limits.forwards.clone(),
         });
     serve_link_streams(&accepted, &binding, &limits.streams, forwards, &mut stopped).await;
     live.lock().remove(&connection_id);
@@ -1167,7 +1164,7 @@ async fn serve_forward(
     context: &ListenerContext,
     resolver: Arc<dyn forward::Resolver>,
     live: &Arc<LiveRegistry>,
-    forwards: &Arc<Semaphore>,
+    forwards: &forward::Forwarding,
     mut stopped: watch::Receiver<bool>,
 ) {
     let device_key = device.to_string();
@@ -1206,7 +1203,7 @@ async fn serve_forward(
     }
     let audited = AuditEvent::new(AuditKind::Disconnected).device(&device);
     switchy_async::select! {
-        () = forward::serve(connection.clone(), device, resolver, Arc::clone(forwards)) => {}
+        () = forward::serve(connection.clone(), device, resolver, forwards) => {}
         _ = stopped.changed() => {}
     }
     live.lock().remove(&connection_id);

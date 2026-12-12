@@ -425,8 +425,8 @@ impl ConnectionManager {
         target: &str,
         timeout: Duration,
     ) -> Result<std::result::Result<forward::Forwarded, forward::Refusal>> {
-        if let Some(link) = self.link(route, timeout).await?
-            && let Some(answer) = self.open_link_forward(route, link, target, timeout).await?
+        if self.links_enabled()
+            && let Some(answer) = self.open_link_forward(route, target, timeout).await?
         {
             return Ok(answer);
         }
@@ -451,6 +451,59 @@ impl ConnectionManager {
             }
         }
         unreachable!("loop returns")
+    }
+
+    /// A forwarded stream to `target` over the host's link, when the host
+    /// takes forwards there and has room for one more; `None` to carry it
+    /// on a plain forward connection instead (the host refuses links, takes
+    /// no forwards on them, or its link is full).
+    async fn open_link_forward(
+        &self,
+        route: &HostRoute,
+        target: &str,
+        timeout: Duration,
+    ) -> Result<Option<std::result::Result<forward::Forwarded, forward::Refusal>>> {
+        use switchy_connect::forward::{FallbackReason, ForwardError, LinkForward};
+        match self.dialer().await?.forward(route, target, timeout).await {
+            Ok(LinkForward::Forwarded(forwarded)) => Ok(Some(Ok(forwarded))),
+            Ok(LinkForward::Elsewhere(reason)) => {
+                match reason {
+                    FallbackReason::Unknown(error) => {
+                        switchy_log::debug!(error = %error, "connections.forward.link_kinds_unknown");
+                    }
+                    FallbackReason::Busy(error) => {
+                        // The link has no room for another forward (or no
+                        // longer takes them): this one goes on a plain
+                        // connection.
+                        switchy_log::debug!(
+                            error = %format!("open a forward stream to the host: {error}"),
+                            "connections.forward.link_busy"
+                        );
+                    }
+                    _ => {}
+                }
+                Ok(None)
+            }
+            Ok(_) => Ok(None),
+            Err(ForwardError::Refused(refusal)) => Ok(Some(Err(refusal))),
+            Err(ForwardError::Link(error)) => {
+                let error = super::links::dial_error(error, timeout);
+                Err(super::links::close_code(&error)
+                    .and_then(refused_code)
+                    .map_or(error, Into::into))
+            }
+            Err(ForwardError::LinkClosed(reason)) => Err(reason
+                .application_code()
+                .and_then(refused_code)
+                .map_or_else(
+                    || bmux_error::err!("open a stream to the host: the link closed ({reason})"),
+                    Into::into,
+                )),
+            Err(ForwardError::InvalidTarget(error) | ForwardError::Io(error)) => {
+                Err(forward::transport_error(error))
+            }
+            Err(error) => Err(bmux_error::Error::new(error)),
+        }
     }
 
     /// The shared session connection to `route`, dialing when there is none.
@@ -597,56 +650,6 @@ impl ConnectionManager {
                 .and_then(refused_code)
                 .map_or(error, Into::into)),
         }
-    }
-
-    /// A forwarded stream to `target` over `link`, when the host takes
-    /// forwards there and has room for one more; `None` to carry it on a
-    /// plain forward connection instead.
-    async fn open_link_forward(
-        &self,
-        route: &HostRoute,
-        link: Arc<super::links::HostLink>,
-        target: &str,
-        timeout: Duration,
-    ) -> Result<Option<std::result::Result<forward::Forwarded, forward::Refusal>>> {
-        // An invalid name never reaches the host, whichever way it would go.
-        if target.is_empty() || target.len() > forward::MAX_TARGET {
-            return Err(bmux_error::err!(
-                "forward target must be 1..={} bytes",
-                forward::MAX_TARGET
-            ));
-        }
-        match link.accepts(StreamKind::Forward).await {
-            Ok(true) => {}
-            Ok(false) => return Ok(None),
-            Err(error) => {
-                switchy_log::debug!(error = %error, "connections.forward.link_kinds_unknown");
-                return Ok(None);
-            }
-        }
-        let stream = match self
-            .open_link_stream_of(route, link, StreamKind::Forward, timeout)
-            .await
-        {
-            Ok((stream, _)) => stream,
-            Err(error)
-                if error.chain().any(|cause| {
-                    cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
-                        matches!(
-                            error.kind(),
-                            std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::Unsupported
-                        )
-                    })
-                }) =>
-            {
-                // The link has no room for another forward (or no longer
-                // takes them): this one goes on a plain connection.
-                switchy_log::debug!(error = %format!("{error:#}"), "connections.forward.link_busy");
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
-        };
-        forward::request_on(stream, target).await.map(Some)
     }
 
     async fn open_link_stream(

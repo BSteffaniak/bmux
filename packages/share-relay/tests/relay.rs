@@ -129,7 +129,10 @@ async fn a_shared_app_is_reached_through_its_link() {
     let serving = Arc::clone(&session);
     tokio::spawn(scope.scoped(async move {
         serving
-            .serve(resolve, Arc::new(switchy_async::sync::Semaphore::new(8)))
+            .serve(
+                resolve,
+                &bmux_remote_transport::transport::forward::forwarding(8),
+            )
             .await;
     }));
     let (slug, url) = session

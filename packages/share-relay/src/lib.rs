@@ -137,6 +137,8 @@ impl Router for Shares {
                     "the machine sharing this app is busy; try again".to_owned(),
                 )),
                 Err(Refusal::Unavailable(reason)) => Err(Unreachable::Unavailable(reason)),
+                // An application's own refusal, which bmux hosts never send.
+                Err(refusal) => Err(Unreachable::Unavailable(refusal.to_string())),
             }
         })
     }

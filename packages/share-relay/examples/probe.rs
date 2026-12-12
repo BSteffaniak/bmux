@@ -86,8 +86,7 @@ async fn main() {
             }
         })
     });
-    scope
-        .scoped(session.serve(resolve, Arc::new(switchy_async::sync::Semaphore::new(8))))
-        .await;
+    let forwards = bmux_remote_transport::transport::forward::forwarding(8);
+    scope.scoped(session.serve(resolve, &forwards)).await;
     println!("connection closed after {:?}", started.elapsed());
 }

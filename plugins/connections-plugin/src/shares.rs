@@ -16,7 +16,7 @@ use crate::identity::DeviceKey;
 use crate::transport::manager::ConnectionManager;
 use bmux_connections_plugin_api::share_links::{Published, ShareError};
 use bmux_plugin_sdk::PluginHostServices;
-use bmux_remote_transport::transport::forward::{Refusal, Resolve, Target};
+use bmux_remote_transport::transport::forward::{self, Refusal, Resolve, Target};
 use bmux_remote_transport::transport::share::{HostSession, RelayAddr, SECRET_LEN};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -127,10 +127,7 @@ impl Shares {
                     }
                     relay.session.send_replace(Some(Arc::clone(&session)));
                     session
-                        .serve(
-                            self.resolve(),
-                            Arc::new(switchy_async::sync::Semaphore::new(MAX_STREAMS)),
-                        )
+                        .serve(self.resolve(), &forward::forwarding(MAX_STREAMS))
                         .await;
                     relay.session.send_replace(None);
                 }

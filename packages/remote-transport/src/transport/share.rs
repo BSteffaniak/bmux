@@ -335,8 +335,9 @@ impl HostSession {
     }
 
     /// Serve the visitors' streams the relay opens, each resolved by
-    /// `resolve` (with the slug as the target), until the connection closes.
-    pub async fn serve(&self, resolve: Resolve, streams: Arc<switchy_async::sync::Semaphore>) {
+    /// `resolve` (with the slug as the target), within `streams`' permits,
+    /// until the connection closes.
+    pub async fn serve(&self, resolve: Resolve, streams: &forward::Forwarding) {
         forward::serve_requests(self.connection.clone(), resolve, streams).await;
     }
 

@@ -2,6 +2,7 @@
 //! pinned: every bmux release must read what older ones write, both ways,
 //! on a plain forward connection and on a link's forward streams.
 use super::*;
+use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// A target `resolve` maps `name` to, or the refusal it answers with.
 fn fixed(answers: Vec<(&'static str, std::result::Result<Target, Refusal>)>) -> Resolve {
@@ -21,8 +22,8 @@ fn fixed(answers: Vec<(&'static str, std::result::Result<Target, Refusal>)>) -> 
 /// `request` (after which the client finishes its side).
 async fn host_bytes(request: &[u8], resolve: Resolve, permits: usize) -> Vec<u8> {
     let (near, mut far) = tokio::io::duplex(64 * 1024);
-    let streams = Arc::new(switchy_async::sync::Semaphore::new(permits));
-    let served = crate::host_scope(serve_on(near, resolve, streams));
+    let streams = forwarding(permits);
+    let served = crate::host_scope(serve_on(near, resolve, &streams));
     let client = async {
         // A busy host answers without reading the request.
         let _ = far.write_all(request).await;
@@ -120,7 +121,7 @@ async fn a_client_rejects_answers_it_cannot_read() {
     // Names outside 1..=MAX_TARGET bytes never reach the host.
     for target in [String::new(), "x".repeat(MAX_TARGET + 1)] {
         let (request, outcome) = client_exchange(&target, &[OPEN]).await;
-        assert!(request.is_empty());
+        assert_eq!(request, Vec::<u8>::new());
         assert_eq!(
             format!("{:#}", outcome.unwrap_err()),
             "forward target must be 1..=256 bytes"
@@ -214,8 +215,10 @@ async fn a_udp_target_is_answered_open_datagrams_and_framed() {
     });
     let resolve = fixed(vec![("udp", Ok(Target::Udp(address)))]);
     let (near, mut far) = tokio::io::duplex(64 * 1024);
-    let streams = Arc::new(switchy_async::sync::Semaphore::new(1));
-    let served = tokio::spawn(crate::host_scope(serve_on(near, resolve, streams)));
+    let streams = forwarding(1);
+    let served = tokio::spawn(crate::host_scope(async move {
+        serve_on(near, resolve, &streams).await;
+    }));
     far.write_all(&[1, 0, 3, b'u', b'd', b'p']).await.unwrap();
     far.write_all(&[0, 3, b'a', b'b', b'c']).await.unwrap();
     let mut answer = [0; 6];
@@ -224,7 +227,7 @@ async fn a_udp_target_is_answered_open_datagrams_and_framed() {
     far.shutdown().await.unwrap();
     let mut rest = Vec::new();
     far.read_to_end(&mut rest).await.unwrap();
-    assert!(rest.is_empty());
+    assert_eq!(rest, Vec::<u8>::new());
     served.await.unwrap();
 }
 

@@ -86,7 +86,7 @@ async fn host(
     let serving = Arc::clone(&session);
     drop(rt::spawn(async move {
         serving
-            .serve(resolve, Arc::new(switchy_async::sync::Semaphore::new(8)))
+            .serve(resolve, &crate::transport::forward::forwarding(8))
             .await;
     }));
     (session, secret.public(), endpoint)

@@ -68,6 +68,12 @@ pub async fn open(
                 reason: "the host is serving as many forwarded streams as it allows".to_owned(),
             });
         }
+        // An application's own refusal, which bmux hosts never send.
+        Err(refusal) => {
+            return Err(TunnelError::Unavailable {
+                reason: refusal.to_string(),
+            });
+        }
     };
     let datagrams = forwarded.datagrams;
     let (offer, relay) = tunnel::offer(forwarded.stream, OFFER_WAIT)
