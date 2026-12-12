@@ -2010,10 +2010,12 @@ after an application domain.
 
 **Units and the camera.** World coordinates are right-handed `f64` (`Vec3`), `y` up. A
 `Camera` is an eye, a target, an up vector, a vertical field of view (radians), and near and far
-distances along the view direction. `Camera::new` sanitizes: the field of view is clamped to
-1°–170°, `near` to at least `1e-3`, `far` above `near`; an eye on its target, or an up vector
-parallel to the view, has no basis and nothing is drawn (every surface is reported culled), and
-an up vector within `1e-9` of parallel falls back to the next world axis. The lens maps
+distances along the view direction. `Camera::new` and its builders keep values as given;
+`Camera::sanitized` (which the lens and every layout use) clamps the field of view to
+1°–170°, `near` to at least `1e-3` and `far` above `near`. An eye on its target (or a
+non-finite eye or target) has no basis and nothing is drawn (every surface is reported culled);
+an up vector parallel to the view, or within `1e-9` of it, falls back to the next world axis
+(`y`, then `z`, then `x`). The lens maps
 camera space to a viewport's cells: the principal point is the viewport's whole-cell centre
 (`floor(width / 2), floor(height / 2)`), a world unit at depth `z` spans `fy / z` rows with
 `fy = (height / 2) / tan(fov / 2)` (`libm::tan`), and `fx = fy · cell_aspect` columns, where
@@ -2048,7 +2050,11 @@ multiply-adds. It becomes a `Projection` as follows:
 - *Pivot.* A projective `M` is normalised by its `w` at the surface's farthest corner (in whole
   cells, `Projection::child` with that pivot), never at its top-left corner, whose depth may be
   near zero when the surface crosses the camera plane; so the coefficients stay inside
-  `ProjectionLimits::DEFAULT` for every surface in front of the near plane.
+  `ProjectionLimits::DEFAULT` for every surface in front of the near plane
+  (`near_views_of_a_gallery_are_never_refused` sweeps a gallery and a floor over 24 yaws, 9
+  pitches, 30 distances from 0.05 to about 10^4 and four fields of view: nothing is refused;
+  pivoting at the top-left corner instead refuses some near views, and a refused surface is
+  not drawn at all).
 - *Refusal.* A surface seen exactly side-on (determinant under the budget) is reported as
   `Culled::Sideways`; any other refusal as `Culled::Refused(error)`. Nothing is ever divided by a
   `w` the budget does not bound, and no non-finite value reaches the resampler.
@@ -2105,9 +2111,15 @@ go to the capturing surface; moves to the surface under the pointer; the wheel t
 under the pointer when it has the focus (otherwise the camera controller gets it); keys and
 paste to the focused surface. The component is laid out again at its size and the event is
 localized with `EventCx::with_mapping`, so rectangle tests inside the surface are exact. Every
-surface is drawn over its `fill`, so each of its cells is opaque and the cell's sample decides
-who is under the pointer exactly as it decides what is painted there (at minified edges both
-follow the centre sample, as F5's hit regions do).
+surface is drawn over its `fill`, so each of its cells is opaque and, wherever a surface is
+magnified, the cell's centre sample decides who is under the pointer exactly as it decides what
+is painted there. A minified cell is painted from the majority coverage of its samples while
+routing follows its centre sample, as F5's hit regions do, so at minified edges the two can
+differ (random probes found about 0.18% of cells, all minified, including cells routed to a
+surface that painted nothing there; none where surfaces are magnified). Routing finds a
+surface's component by its `SurfaceId`, never by its position in the world's list
+(`World::placed_surface`), so a layout from an earlier frame stays correct when the world is
+rebuilt with surfaces added, removed or reordered.
 
 **Closing F2's open item.** `EventCx::with_projection` decides whether a pointer is inside a
 non-axis-aligned projection with the rectangle `clip`; under rotation or perspective that
@@ -2151,11 +2163,11 @@ five `world_showcase_*` scenes).
 | Detail per region | `SurfaceView::scale_at` and `scale_range` (`scale_is_larger_near_the_camera`); `Plane::detail_scale` (`a_detail_scale_chooses_levels_per_item`: a scale of one changes no cell, hit or live item; a far item becomes a label, a nonsense scale a point); the showcase's floor (`the_floor_details_near_items_and_coarsens_far_ones`: near cards live or reflowed, far ones labels or points) |
 | Clipping | `degenerate_cameras_cull_without_panicking` (eye on target, behind, from behind one- and two-sided, side-on one- and two-sided, beyond far, parallel up vector, non-finite field of view and planes, empty viewport); `a_surface_crossing_the_near_plane_is_drawn_only_beyond_it` (the clips are exactly the cells whose samples lie between the planes; painting writes nothing else); `many_degenerate_views_never_produce_non_finite_geometry` (60 orientations by six distances from 0 to 10^7, every sample finite, everything painted); the showcase's `degenerate_cameras_draw_safely` (standing on the floor with part of it behind the camera, under it, level with it, fields of view of 178° and 10^-6 rad) |
 | A 3D world | `World`, `WorldLayout` (pure), `PlacedSurface`; `painters_order_is_by_layer_then_depth_then_identity`; `surfaces_are_recorded_once_while_the_camera_moves`; `cached_and_verified_world_frames_write_what_painting_writes`; the showcase replays its faced and orbited frames from pictures and through the picture cache (`check_replay`: 48 draws each and cached frames, snapshot for snapshot) |
-| Native draws | resampled surfaces go through `draw_picture_resampled`, which stages F7 native draws when the frame's capabilities cover the projective class; nothing world-specific was needed |
-| Input | `EventCx::with_mapping` (`event_contexts_route_through_a_draws_mapping_per_cell`, every projection class: inside exactly when the cell shows a picture cell, local position exact, and `with_projection`'s rectangle clip shown to admit cells outside rotated and projected quads); `the_front_most_surface_takes_the_press` (every cell of two overlapping tilted surfaces); `a_click_through_perspective_selects_the_row_it_shows` (every visible cell); `wheel_and_keys_go_to_the_focused_surface`; `a_captured_drag_follows_the_surface_off_its_cells`; `closure_surfaces_are_told_their_view`; the showcase's click through an orbited view selects the same row as the same local cell clicked head-on, and every cell of two views routes to the last surface in painter's order that shows it |
-| Camera | `OrbitCamera` and `CameraController` (`the_controller_orbits_pans_dollies_and_fits`: keys, drag, wheel, pitch clamp, fit, face at scale one) |
+| Native draws | resampled surfaces go through `draw_picture_resampled`, which stages F7 native draws when the frame's capabilities cover the projective class; nothing world-specific was needed. `the_world_stages_native_draws_where_the_presenter_takes_them`: a world of a head-on and a turned surface stages one native draw (the turned one) under `PictureCapabilities::native(Projective)`, none under `Affine` or `CELLS_ONLY`, beside the same cells |
+| Input | `EventCx::with_mapping` (`event_contexts_route_through_a_draws_mapping_per_cell`, every projection class: inside exactly when the cell shows a picture cell, local position exact, and `with_projection`'s rectangle clip shown to admit cells outside rotated and projected quads); `the_front_most_surface_takes_the_press` (every cell of two overlapping tilted surfaces); `a_click_through_perspective_selects_the_row_it_shows` (every visible cell); `wheel_and_keys_go_to_the_focused_surface`; `a_captured_drag_follows_the_surface_off_its_cells`; `closure_surfaces_are_told_their_view`; `routing_goes_by_identity_when_the_world_was_rebuilt_in_another_order` (a layout routed against the same surfaces added in the other order, and with the surface removed); the showcase's click through an orbited view selects the same row as the same local cell clicked head-on, and every cell of two views routes to the last surface in painter's order that shows it |
+| Camera | `OrbitCamera` and `CameraController` (`the_controller_orbits_pans_dollies_and_fits`: keys, drag, wheel, pitch clamp, fit, face at scale one; `face_keeps_a_sane_distance_for_any_field_of_view`: fields of view of 0, negative, π, above π and non-finite face from in front at the distance of the field of view the camera draws with, and an invalid cell aspect keeps the distance) |
 | Example | `examples/world_showcase` (README section with the run command) and `tests/world_showcase_frames.rs` (five snapshots, nine tests) |
-| Performance | `world_bench` (below); `unchanged_surfaces_replay_from_the_cache`: no recording after warm-up while orbiting, one hit a frame (the world) while still, cached frames byte-identical to painting in all three scenarios |
+| Performance | `world_bench` (below); `unchanged_surfaces_replay_from_the_cache`: no recording after warm-up while orbiting, one hit a frame (the world) while still and while facing a panel head-on, cached frames byte-identical to painting in all three scenarios; `a_content_change_under_a_still_camera_is_drawn` (perspective and faced: a surface's content changes under a still camera, and cached frames stay byte-identical to painting, so the world's revision covers its surfaces' content) |
 
 **F2's open item.** `EventCx::with_projection` tested a pointer against the rectangle `clip`,
 which under rotation or perspective covers cells outside the projected quad. `with_mapping`
