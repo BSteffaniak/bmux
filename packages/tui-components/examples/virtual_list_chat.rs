@@ -345,12 +345,13 @@ impl Chat {
         match stroke.key {
             KeyCode::Char('c') if stroke.modifiers.ctrl => Some(Update::exit()),
             KeyCode::Char('q') => Some(Update::exit()),
-            KeyCode::Char('g') => {
-                self.animate(ScrollTarget::Top);
+            // The runtime reports Shift+G as `g` with Shift held.
+            KeyCode::Char('g' | 'G') if stroke.modifiers.shift => {
+                self.animate(ScrollTarget::Bottom);
                 Some(Update::redraw())
             }
-            KeyCode::Char('G') => {
-                self.animate(ScrollTarget::Bottom);
+            KeyCode::Char('g') => {
+                self.animate(ScrollTarget::Top);
                 Some(Update::redraw())
             }
             KeyCode::Char('o') => {

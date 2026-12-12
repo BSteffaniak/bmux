@@ -84,6 +84,28 @@ fn half_scale_minifies() {
     );
 }
 
+/// Shift+letter as the runtime reports it: the lowercase letter with Shift held.
+const fn shifted(letter: char) -> Event {
+    Event::Key(KeyStroke::with_modifiers(
+        KeyCode::Char(letter),
+        bmux_keyboard::Modifiers {
+            shift: true,
+            ..bmux_keyboard::Modifiers::NONE
+        },
+    ))
+}
+
+#[test]
+fn shifted_letters_step_backwards() {
+    let mut showcase = Resample::new();
+    let now = Instant::now();
+    let _ = showcase.handle(&shifted('j'), now);
+    let _ = showcase.handle(&shifted('k'), now);
+    let _ = showcase.handle(&shifted('r'), now);
+    assert_eq!((showcase.skew_x, showcase.skew_y), (-1, -1));
+    assert!((showcase.degrees - 345.0).abs() < 1e-9);
+}
+
 #[test]
 fn rotation_resamples_and_replays() {
     let mut showcase = Resample::new();

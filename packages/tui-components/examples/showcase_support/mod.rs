@@ -9,6 +9,7 @@ pub mod samples;
 
 use std::time::{Duration, Instant};
 
+use bmux_keyboard::{KeyCode, KeyStroke};
 use bmux_tui::geometry::Rect;
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::style::{Color, Modifier, Style};
@@ -216,5 +217,17 @@ impl Lcg {
             return 0;
         }
         self.next_u32() % bound
+    }
+}
+
+/// The key a stroke types: the runtime reports a shifted letter as the lowercase letter with
+/// Shift held (the notation key bindings use), so Shift+J is matched here as `J`.
+#[must_use]
+pub const fn typed(stroke: KeyStroke) -> KeyCode {
+    match stroke.key {
+        KeyCode::Char(ch) if stroke.modifiers.shift && ch.is_ascii_lowercase() => {
+            KeyCode::Char(ch.to_ascii_uppercase())
+        }
+        key => key,
     }
 }
