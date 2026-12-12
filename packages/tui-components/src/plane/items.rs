@@ -488,9 +488,10 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         );
     }
 
-    /// Paint the frame of an item with live content and return its content rectangle and
-    /// background, or `None` when the item is too small for any content (see
-    /// [`live`](super::live#frames)). Unframed content fills the whole item.
+    /// Paint the frame of an item with live content and return its content rectangle, its
+    /// background and, framed, the style its interior was filled with, or `None` when the item
+    /// is too small for any content (see [`live`](super::live#frames)). Unframed content fills
+    /// the whole item, over whatever is under it.
     // Geometry reads best with short names: x0/y0/x1/y1, w/h.
     #[allow(clippy::many_single_char_names)]
     pub(crate) fn frame<S: ItemSink + ?Sized>(
@@ -500,7 +501,7 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         item: &PlaneItem<'_>,
         framed: bool,
         focused: bool,
-    ) -> Option<(ScreenRect, Color)> {
+    ) -> Option<(ScreenRect, Color, Option<Style>)> {
         let r = self.screen_rect(item);
         let p = self.palette;
         let e = item.emphasis;
@@ -511,7 +512,7 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
         self.pointer_over(cx, sink, item, r);
         let (bg, border, border_cue) = self.card_colours(item);
         if !framed {
-            return Some((r, bg));
+            return Some((r, bg, None));
         }
         let (x0, y0) = (screen_i32(r.x), r.y);
         let (x1, y1) = (screen_i32(r.x + r.width), r.y + r.height);
@@ -572,6 +573,7 @@ impl<P: WorldToScreen + ?Sized> ItemPainter<'_, P> {
                 height: r.height - 2,
             },
             bg,
+            Some(style_bg),
         ))
     }
 

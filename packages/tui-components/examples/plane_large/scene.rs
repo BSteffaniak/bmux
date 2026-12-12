@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use bmux_keyboard::KeyCode;
+use bmux_tui::component::ComponentRevision;
 use bmux_tui::event::{Event, MouseButton, MouseEvent, MouseEventKind};
 use bmux_tui::geometry::Rect;
 use bmux_tui::paint::{LocalRect, PaintCx};
@@ -312,6 +313,9 @@ impl PlaneItems for Board {
                             .policy(ChartPolicy::compact());
                         cx.paint_component(&chart, Rect::new(0, 0, size.width, size.height));
                     })
+                    // A chart of fixed data paints the same at a size: its thumbnail is
+                    // recorded once and drawn from the picture cache.
+                    .revision(ComponentRevision::new(0, 0))
                     .readable(ScreenSize::new(16.0, 4.0)),
                 )
             }

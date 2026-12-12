@@ -859,13 +859,136 @@ fn opaque_bodies_are_drawn_from_the_picture_cache_while_the_plane_pans() {
 }
 
 #[test]
-fn a_body_ignoring_its_constraints_paints_clipped_with_the_cache_on() {
-    // Wider and taller than its item's 14 x 6 content: painted clipped to the item each frame.
+fn a_body_ignoring_its_constraints_is_drawn_clipped_from_the_picture_cache() {
+    // Wider and taller than its item's 14 x 6 content: clipped to the item, and drawn from its
+    // picture (keyed by the item and both sizes) while the plane pans.
     let natural = Some(LogicalSize::new(40, 12));
     let (plain, plain_paints, _) = pan_opaque(natural, false);
     let (cached, cached_paints, stats) = pan_opaque(natural, true);
     assert_eq!(plain, cached, "the cache changes no byte written");
     let stats = stats.expect("a cache");
-    assert_eq!(cached_paints[1], plain_paints[1], "{stats:?}");
-    assert!(cached_paints[0] <= 4, "{cached_paints:?}: {stats:?}");
+    assert_eq!(plain_paints, [16, 16]);
+    assert!(
+        cached_paints.iter().all(|&paints| paints <= 4),
+        "{cached_paints:?}: {stats:?}"
+    );
+    assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+}
+
+/// Paint 16 frames of two items with [`Opaque`] bodies drawn as thumbnails, the camera at
+/// `camera(frame)` (its centre's column and its zoom), with the picture cache (verifying or
+/// not) or without it: the bytes written, each body's paints (its recordings) and the cache
+/// counters.
+fn thumbnails_through(
+    camera: impl Fn(u32) -> (f64, f64),
+    cache: Option<bool>,
+) -> (
+    Vec<Vec<u8>>,
+    [usize; 2],
+    Option<bmux_tui::picture::cache::PictureCacheStats>,
+) {
+    use bmux_tui::picture::cache::PictureCacheConfig;
+    use bmux_tui::terminal::Terminal;
+
+    let paints = [std::cell::Cell::new(0), std::cell::Cell::new(0)];
+    let described = [(1, 2.0), (2, 22.0)]
+        .into_iter()
+        .map(|(i, x)| {
+            let id = ItemId(i);
+            let item = PlaneItem::new(id, WorldRect::new(x, 2.0, 16.0, 8.0), format!("opaque_{i}"));
+            (id, item)
+        })
+        .collect::<BTreeMap<_, _>>();
+    let items = OpaqueItems {
+        described,
+        natural: None,
+        paints: [&paints[0], &paints[1]],
+    };
+    let index = PlaneIndex::from_items(items.described.values().map(|item| (item.id, item.rect)));
+    let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+    let mut terminal = Terminal::new(Vec::new(), VIEW);
+    terminal.set_picture_cache(cache.map(|verify| PictureCacheConfig {
+        verify,
+        ..PictureCacheConfig::DEFAULT
+    }));
+    let mut written = Vec::new();
+    for frame in 0..16_u32 {
+        let (x, zoom) = camera(frame);
+        let mut state = state_at(x, 7.0, zoom);
+        let plane = Plane::new(&items, &index, styles).options(super::PlaneOptions {
+            overview: None,
+            zoom_control: None,
+            ..super::PlaneOptions::DEFAULT
+        });
+        terminal
+            .draw(|cx| {
+                let paint = plane.paint(cx, &mut state, VIEW);
+                assert!(paint.live.is_empty(), "frame {frame}: thumbnails, not live");
+            })
+            .expect("drawn");
+        written.push(std::mem::take(terminal.writer_mut()));
+    }
+    (
+        written,
+        [paints[0].get(), paints[1].get()],
+        terminal.picture_cache_stats(),
+    )
+}
+
+/// Panning a column a frame at zoom 0.5 (two world units a column).
+fn pan_at_half(frame: u32) -> (f64, f64) {
+    (f64::from(frame % 3).mul_add(2.0, 20.0), 0.5)
+}
+
+/// Zooming in and out a step a frame: the thumbnails' sizes change every frame.
+fn zoom_steps(frame: u32) -> (f64, f64) {
+    (
+        20.0,
+        [0.5, 0.55, 0.6, 0.55][usize::try_from(frame % 4).unwrap_or(0)],
+    )
+}
+
+#[test]
+fn thumbnails_are_recorded_once_and_drawn_from_the_picture_cache_while_the_plane_pans() {
+    let (plain, plain_paints, _) = thumbnails_through(pan_at_half, None);
+    let (cached, cached_paints, stats) = thumbnails_through(pan_at_half, Some(false));
+    assert_eq!(plain, cached, "the cache changes no byte written");
+    // Without a cache every thumbnail records its body every frame.
+    assert_eq!(plain_paints, [16, 16]);
+    let stats = stats.expect("a cache");
+    // Each body is recorded and confirmed once; its scaled drawing is then replayed as the
+    // plane moves, so the source is not even asked for.
+    assert!(
+        cached_paints.iter().all(|&paints| paints <= 2),
+        "{cached_paints:?}: {stats:?}"
+    );
+    assert!(stats.hits >= 24, "{stats:?}");
+    assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+}
+
+#[test]
+fn thumbnails_are_recorded_once_across_zooms() {
+    let (plain, plain_paints, _) = thumbnails_through(zoom_steps, None);
+    let (cached, cached_paints, stats) = thumbnails_through(zoom_steps, Some(false));
+    assert_eq!(plain, cached, "the cache changes no byte written");
+    assert_eq!(plain_paints, [16, 16]);
+    let stats = stats.expect("a cache");
+    // The picture at the natural size is recorded and confirmed once, then drawn through
+    // whatever scale each frame's zoom gives.
+    assert_eq!(cached_paints, [2, 2], "{stats:?}");
+    assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+}
+
+#[test]
+fn verified_thumbnails_record_every_frame_and_find_no_mismatch() {
+    for camera in [pan_at_half, zoom_steps] {
+        let (plain, _, _) = thumbnails_through(camera, None);
+        let (verified, paints, stats) = thumbnails_through(camera, Some(true));
+        assert_eq!(plain, verified, "the cache changes no byte written");
+        assert_eq!(paints, [16, 16]);
+        let stats = stats.expect("a cache");
+        assert_eq!(stats.hits, 0, "{stats:?}");
+        assert!(stats.confirmed > 0, "{stats:?}");
+        assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+    }
 }

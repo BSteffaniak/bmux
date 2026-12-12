@@ -871,13 +871,25 @@ component needs a custom renderer:
 * `Thumbnail` while it is at least `ContentThresholds::thumbnail`: the
   component recorded into a picture at its natural size and drawn scaled by a
   `plane::ThumbnailRenderer` (`Plane::thumbnails`); the default,
-  `ProjectedPictures`, uses `PaintCx::draw_picture_projected`, and until the
-  framework scales pictures the plane draws the label instead (it asks
-  `ThumbnailRenderer::supports` first, so no picture is recorded in vain);
+  `ProjectedPictures`, uses `PaintCx::draw_picture_projected`, which resamples
+  the picture at any scale (a renderer that refuses a projection gets the label
+  instead: the plane asks `ThumbnailRenderer::supports` first, so no picture is
+  recorded in vain);
 * `Label` (the pill) and `Point` (a dot), as for any item.
 
 `ItemContent::thumbnail` and `ItemContent::summary` override the thumbnail and
 label levels per item (a chart can show a sparkline as its label).
+
+Thumbnails and bodies are drawn from the framework's picture cache whenever the
+content declares its revision (its component's `Component::revision`, or
+`ItemContent::revision` for a closure or a component that declares none): the
+picture at the natural size is recorded once per item, content revision,
+natural size and style (`PaintCx::record_component_retained`) and drawn through
+whatever scale each zoom gives, and the scaled drawing itself is replayed
+exactly while the plane pans at one zoom (the renderer declares
+`ThumbnailRenderer::revision`; `ProjectedPictures` does). Live and reflowed
+bodies are drawn from their pictures at any layout size, a body that ignored
+its tight constraints included (clipped to the item, as painted).
 
 Live and reflowed items are laid out once per paint, painted from that layout
 in a child context clipped to their visible cells, and reported in

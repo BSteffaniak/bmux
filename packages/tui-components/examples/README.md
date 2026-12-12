@@ -146,9 +146,10 @@ viewers and text, arranged by `bmux_arrange` through `plane::ArrangedPlane`
 - `PlaneItems::content`: tables and text views embedded as components, charts
   and code viewers as paint closures, and two plain cards beside them;
 - the detail ladder: zoomed out, items are points, then labels (charts give a
-  custom summary: their name and a sparkline), thumbnails (labels until the
-  framework scales pictures), then reflowed widgets repainted at the size they
-  get, and live widgets at zoom 1;
+  custom summary: their name and a sparkline), thumbnails (the charts' and code
+  viewers' declare their revisions, so they are recorded once and drawn from
+  the picture cache), then reflowed widgets repainted at the size they get, and
+  live widgets at zoom 1;
 - `LiveInput`: a click inside a live item hands it the mouse and keyboard (the
   table selects the clicked row, arrows move it), Esc hands the keys back to
   the plane, and the wheel zooms the plane unless the item under it has the

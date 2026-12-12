@@ -62,7 +62,7 @@
 //! [`Occupancy`]: super::labels::Occupancy
 
 use bmux_color::Rgb;
-use bmux_tui::component::{Constraints, LogicalSize};
+use bmux_tui::component::{Constraints, LayoutId, LayoutNode, LogicalSize};
 use bmux_tui::geometry::{Rect, Size};
 use bmux_tui::hit::{HitRegion, HitRole};
 use bmux_tui::paint::{LocalRect, PaintCx};
@@ -80,7 +80,10 @@ use super::index::PlaneIndex;
 use super::input::ExpandedItem;
 use super::items::{ItemHits, ItemPainter, PlaneItem, PlaneItems, ScreenRect, is_card, screen_i32};
 use super::labels::{LabelFrame, LabelPolicy, LabelScratch, Occupancy};
-use super::live::{ContentFrame, ItemContent, LiveItem, ProjectedPictures, ThumbnailRenderer};
+use super::live::{
+    ClippedBody, ContentFrame, ItemContent, LiveItem, ProjectedPictures, Thumbnail,
+    ThumbnailRenderer,
+};
 use super::overview::{OverviewConfig, OverviewItem, OverviewLayout};
 use super::styles::PlaneStyles;
 use super::zones::{Zone, ZoneConfig, ZonePainter};
@@ -240,7 +243,8 @@ fn paint_in(cx: &mut PaintCx<'_, '_>, rect: ScreenRect, paint: impl FnOnce(&mut 
 }
 
 /// The natural size of `item`'s content (its content rectangle at zoom 1) and the projection
-/// from it onto its content rectangle on screen, or `None` when either is empty.
+/// from it onto its content rectangle's size on screen (the thumbnail draws it there at its own
+/// origin), or `None` when either is empty.
 fn thumbnail_projection(
     painter: &ItemPainter<'_, PlaneState>,
     item: &PlaneItem<'_>,
@@ -262,21 +266,10 @@ fn thumbnail_projection(
         width: screen.width - 2 * i64::from(inset),
         height: screen.height - 2 * i64::from(inset),
     };
-    if natural.width == 0 || natural.height == 0 || rect.width < 1 || rect.height < 1 {
+    if rect.width < 1 || rect.height < 1 {
         return None;
     }
-    // Screen coordinates are far below 2^53, so these conversions are exact.
-    #[allow(clippy::cast_precision_loss)]
-    let (x, y, w, h) = (
-        rect.x as f64,
-        rect.y as f64,
-        rect.width as f64,
-        rect.height as f64,
-    );
-    let scale =
-        Projection::scale_xy(w / f64::from(natural.width), h / f64::from(natural.height)).ok()?;
-    let projection = scale.then(&Projection::translate(x, y).ok()?).ok()?;
-    Some((natural, projection))
+    Some((natural, Thumbnail::projection(natural, rect.size())?))
 }
 
 /// One frame of a plane. See the [module docs](self).
@@ -503,28 +496,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             .with_painted(std::mem::take(&mut scratch.painted));
         // Visible items in index order, with their detail levels.
         state.visible_into(self.index, &mut scratch.visible);
-        scratch.supported.clear();
-        let mut contents: Vec<ItemContent<'_>> = Vec::new();
-        let mut visible: Vec<Visible<'_>> = Vec::with_capacity(scratch.visible.len());
-        for &(id, _) in &scratch.visible {
-            let Some(item) = self.items.item(id) else {
-                continue;
-            };
-            let (level, content) = match self.items.content(id) {
-                None => (detail.level(item.rect.width, item.rect.height, zoom), None),
-                Some(content) => {
-                    let level =
-                        self.content_level(&painter, &item, &content, zoom, &mut scratch.supported);
-                    contents.push(content);
-                    (level, Some(contents.len() - 1))
-                }
-            };
-            visible.push(Visible {
-                item,
-                level,
-                content,
-            });
-        }
+        let (visible, contents) = self.describe_visible(&painter, scratch);
         match self.connectors {
             Connectors::Slice(connectors) => {
                 self.paint_raster(cx, state, viewport, &painter, &visible, connectors, scratch);
@@ -589,6 +561,44 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             );
         }
         self.paint_controls(cx, state, viewport, out);
+    }
+
+    /// The visible items (`scratch.visible`) described, with their detail levels, and the
+    /// content of those that have it.
+    fn describe_visible(
+        &self,
+        painter: &ItemPainter<'_, PlaneState>,
+        scratch: &mut PlaneScratch,
+    ) -> (Vec<Visible<'a>>, Vec<ItemContent<'a>>) {
+        let zoom = painter.projection.camera().zoom;
+        let detail = painter.projection.config.detail;
+        scratch.supported.clear();
+        let mut contents: Vec<ItemContent<'a>> = Vec::new();
+        let mut visible: Vec<Visible<'a>> = Vec::with_capacity(scratch.visible.len());
+        for (k, &(id, _)) in scratch.visible.iter().enumerate() {
+            let Some(item) = self.items.item(id) else {
+                continue;
+            };
+            let (level, content) = match self.items.content(id) {
+                None => (detail.level(item.rect.width, item.rect.height, zoom), None),
+                Some(content) => {
+                    if contents.is_empty() {
+                        // Room for every item left: one allocation, not a doubling series.
+                        contents.reserve_exact(scratch.visible.len() - k);
+                    }
+                    let level =
+                        self.content_level(painter, &item, &content, zoom, &mut scratch.supported);
+                    contents.push(content);
+                    (level, Some(contents.len() - 1))
+                }
+            };
+            visible.push(Visible {
+                item,
+                level,
+                content,
+            });
+        }
+        (visible, contents)
     }
 
     /// Connectors, points and arrowheads, on one raster.
@@ -767,7 +777,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
         let focused = self.focused == Some(item.id);
         match level {
             DetailLevel::Live | DetailLevel::Reflowed => {
-                let Some((rect, bg)) = painter.frame(cx, sink, item, content.framed, focused)
+                let Some((rect, bg, _)) = painter.frame(cx, sink, item, content.framed, focused)
                 else {
                     return;
                 };
@@ -780,10 +790,12 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
                     if layout.size == LogicalSize::terminal(size) {
                         cx.paint_retained_at(&content.body, x, y, &layout);
                     } else {
-                        // A body that ignored its tight constraints paints clipped to the item.
-                        cx.with_child(x, y, LocalRect::new(0, 0, size.width, size.height), |cx| {
-                            content.body.paint(&layout, cx);
-                        });
+                        // A body that ignored its tight constraints paints clipped to the item,
+                        // keyed by the item and both sizes.
+                        let id =
+                            LayoutId::new(format!("{}.item.{}.body", self.hit_prefix, item.id.0));
+                        let node = ClippedBody::node(id, size, layout.clone());
+                        cx.paint_retained_at(&ClippedBody { content }, x, y, &node);
                     }
                 });
                 let clip = rect.visible(painter.viewport);
@@ -802,7 +814,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
                 }
             }
             DetailLevel::Thumbnail => {
-                let Some((rect, bg)) = painter.frame(cx, sink, item, content.framed, focused)
+                let Some((rect, bg, fill)) = painter.frame(cx, sink, item, content.framed, focused)
                 else {
                     return;
                 };
@@ -817,31 +829,23 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
                     paint_in(cx, rect, |cx| paint(cx, &frame));
                     return;
                 }
-                let Some((natural, projection)) =
-                    thumbnail_projection(painter, item, content.framed)
-                else {
+                let Some((natural, _)) = thumbnail_projection(painter, item, content.framed) else {
                     return;
                 };
-                // Recorded under the card background, as the live paint is.
-                let mut recorded = None;
+                let thumbnail = Thumbnail {
+                    id: LayoutId::new(format!("{}.item.{}.thumbnail", self.hit_prefix, item.id.0)),
+                    content,
+                    natural,
+                    fill,
+                    renderer: self.thumbnails,
+                };
+                let node =
+                    LayoutNode::leaf(thumbnail.id.clone(), LogicalSize::terminal(rect.size()));
+                // Recorded under the card background, as the live paint is; the scaled drawing
+                // replays exactly wherever the item moves by whole cells.
                 cx.with_style(Style::new().bg(bg), |cx| {
-                    recorded = cx
-                        .record_component(content.body.as_component(), natural)
-                        .ok();
+                    cx.paint_retained_at(&thumbnail, screen_i32(rect.x), rect.y, &node);
                 });
-                let Some(picture) = recorded else {
-                    return;
-                };
-                cx.with_child(
-                    0,
-                    0,
-                    LocalRect::terminal(rect.visible(painter.viewport)),
-                    |cx| {
-                        // A picture the renderer cannot draw leaves the framed background: the
-                        // renderer said it could, so this is only a budget or range failure.
-                        let _ = self.thumbnails.draw(cx, &picture, &projection);
-                    },
-                );
             }
             DetailLevel::Label | DetailLevel::Point => {
                 let Some(paint) = &content.summary else {

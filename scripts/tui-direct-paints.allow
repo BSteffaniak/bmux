@@ -11,7 +11,7 @@
 # component it erases.
 packages/tui/src/paint/retained.rs: let paint = |cx: &mut PaintCx<'_, 'buffer>| component.paint(node, cx);
 packages/tui/src/paint.rs: component.paint(&layout, cx);
-packages/tui/src/picture.rs: |cx| component.paint(&layout, cx),
+packages/tui/src/picture.rs: |cx| component.paint(layout, cx),
 packages/tui/src/component.rs: self.component.paint(layout, cx);
 packages/tui/src/component.rs: Element::paint(self, layout, cx);
 
@@ -84,9 +84,10 @@ packages/tui-components/src/table.rs: .paint(&layout.viewport, cx);
 # frame, no hit). It paints over the view's background fill, which would keep no picture anyway.
 packages/tui-components/src/text_view.rs: |cx| self.viewport_component(viewport.size).paint(viewport, cx),
 
-# A plane item body whose layout ignored its tight constraints: painted clipped to the item, which
-# no picture of its size covers (as `paint_component` does).
-packages/tui-components/src/plane/paint.rs: content.body.paint(&layout, cx);
+# A plane item's body inside the plane's own wrapper of it, keyed by the item (its content at its
+# natural size for a thumbnail, or a body whose layout ignored its tight constraints, painted clipped
+# to the item): the wrapper holds the body's layout as its only child, and its entry covers the body.
+packages/tui-components/src/plane/live.rs: content.body.paint(&body.node, cx);
 
 # A virtual list item that is a one-row leaf (a label, a log line): it paints in about what
 # finding, fingerprinting and drawing its picture would cost (measured: routed, a list of one-line

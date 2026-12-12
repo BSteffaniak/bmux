@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use bmux_keyboard::KeyCode;
+use bmux_tui::component::ComponentRevision;
 use bmux_tui::event::Event;
 use bmux_tui::geometry::{Point, Rect};
 use bmux_tui::paint::{LocalRect, PaintCx};
@@ -364,6 +365,8 @@ impl Board {
                 .policy(ChartPolicy::compact().axes(ChartAxisVisibility::Visible));
             cx.paint_component(&chart, Rect::new(0, 0, size.width, size.height));
         })
+        // Fixed data: its thumbnail is recorded once and drawn from the picture cache.
+        .revision(ComponentRevision::new(0, 0))
         .readable(ScreenSize::new(20.0, 5.0))
         // Far out, a chart is its name and a sparkline in its tone.
         .summary(move |cx: &mut PaintCx<'_, '_>, frame: &ContentFrame<'_>| {
@@ -444,6 +447,8 @@ impl PlaneItems for Board {
                             cx.write_line(LocalRect::new(0, i64::from(y), size.width, 1), row);
                         }
                     })
+                    // Fixed source: its thumbnail is recorded once and drawn from the cache.
+                    .revision(ComponentRevision::new(0, 0))
                     .readable(ScreenSize::new(24.0, 6.0)),
                 )
             }

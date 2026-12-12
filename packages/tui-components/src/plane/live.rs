@@ -10,7 +10,7 @@
 //! | --- | --- | --- |
 //! | `Live` (zoom within [`DetailThresholds::live`] of 1) | the component painted at the size it gets | yes |
 //! | `Reflowed` (content at least [`ContentThresholds::reflowed`], or the item's [`ItemContent::readable`]) | the component repainted at its smaller (or larger) on-screen size: components paint into whatever rectangle they get | yes |
-//! | `Thumbnail` (content at least [`ContentThresholds::thumbnail`]) | a picture of the component's paint at its natural size, drawn scaled through a [`ThumbnailRenderer`] (a label until the framework scales pictures), or the item's own [`ItemContent::thumbnail`] painter | no |
+//! | `Thumbnail` (content at least [`ContentThresholds::thumbnail`]) | a picture of the component's paint at its natural size, drawn scaled through a [`ThumbnailRenderer`], or the item's own [`ItemContent::thumbnail`] painter | no |
 //! | `Label` | the item's pill (one row with its name), or the item's own [`ItemContent::summary`] painter | no |
 //! | `Point` | a sub-cell dot, as any item | no |
 //!
@@ -36,6 +36,17 @@
 //! scale. A renderer that refuses a projection makes the plane draw the item at the `Label` level
 //! instead (it asks [`ThumbnailRenderer::supports`] before painting anything, so no picture is
 //! recorded in vain).
+//!
+//! Thumbnails are painted from pictures. When the content declares its revision
+//! ([`ItemContent::content_revision`]: its component's, or one given with
+//! [`ItemContent::revision`]), the picture at the natural size is recorded once per item,
+//! content revision, natural size and style through the framework's picture cache
+//! ([`PaintCx::record_component_retained`]) and drawn through whatever scale each zoom gives;
+//! and when the renderer declares its own ([`ThumbnailRenderer::revision`], as
+//! [`ProjectedPictures`] does), the scaled drawing is itself a cached picture, replayed exactly
+//! while the plane pans at one zoom (whole-cell moves). Live and reflowed bodies are drawn from
+//! their pictures too, at any layout size (a body that ignored its tight constraints is drawn
+//! clipped to the item, as painted). Nothing here keeps a picture: the cache is the frame's.
 //! [`LiveInput`] routes nothing to thumbnails; the metadata a renderer draws with a picture (the
 //! resampler's transformed hit regions) is the renderer's.
 //!
@@ -66,8 +77,11 @@
 //! [`PlanePaint::live`]: super::PlanePaint::live
 
 use bmux_tui::buffer::Buffer;
+use std::hash::{Hash, Hasher};
+
 use bmux_tui::component::{
-    Component, Constraints, Element, EventCx, LayoutCx, LayoutId, LayoutNode, LogicalSize,
+    ChildLayout, Component, ComponentRevision, Constraints, Element, EventCx, LayoutCx, LayoutId,
+    LayoutNode, LogicalSize,
 };
 use bmux_tui::event::{Event, EventOutcome, MouseEventKind};
 use bmux_tui::frame::Frame;
@@ -75,7 +89,7 @@ use bmux_tui::geometry::{Point, Rect, Size};
 use bmux_tui::paint::PaintCx;
 use bmux_tui::picture::{Picture, PictureRecording, PictureReplayError, ReplayPath};
 use bmux_tui::projection::Projection;
-use bmux_tui::style::Color;
+use bmux_tui::style::{Color, Style};
 
 use super::camera::{DetailLevel, ScreenSize};
 use super::geometry::ItemId;
@@ -106,6 +120,7 @@ pub type ContentPainter<'a> = Box<dyn Fn(&mut PaintCx<'_, '_>, &ContentFrame<'_>
 /// The live content of an item. See the [module docs](self).
 pub struct ItemContent<'a> {
     pub(crate) body: Element<'a>,
+    pub(crate) revision: Option<ComponentRevision>,
     pub(crate) framed: bool,
     pub(crate) readable: Option<ScreenSize>,
     pub(crate) interactive: bool,
@@ -116,6 +131,7 @@ pub struct ItemContent<'a> {
 impl std::fmt::Debug for ItemContent<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ItemContent")
+            .field("revision", &self.revision)
             .field("framed", &self.framed)
             .field("readable", &self.readable)
             .field("interactive", &self.interactive)
@@ -139,6 +155,7 @@ impl<'a> ItemContent<'a> {
     pub const fn element(element: Element<'a>) -> Self {
         Self {
             body: element,
+            revision: None,
             framed: true,
             readable: None,
             interactive: true,
@@ -152,6 +169,26 @@ impl<'a> ItemContent<'a> {
     #[must_use]
     pub fn paint(paint: impl Fn(&mut PaintCx<'_, '_>, Size) + 'a) -> Self {
         Self::component(PaintFn(paint))
+    }
+
+    /// Return this content declaring `revision` as its paint's: it paints the same while
+    /// `revision`, the size it is given and the plane's styles are unchanged (a closure's
+    /// content, say, which declares no revision of its own). By default the content's revision
+    /// is its component's ([`Component::revision`]). A declared revision lets its thumbnail be
+    /// recorded once and drawn from the framework's picture cache (see
+    /// [Thumbnails](self#thumbnails)).
+    #[must_use]
+    pub const fn revision(mut self, revision: ComponentRevision) -> Self {
+        self.revision = Some(revision);
+        self
+    }
+
+    /// The revision of what the content paints: the one given with [`Self::revision`], else its
+    /// component's.
+    #[must_use]
+    pub fn content_revision(&self) -> ComponentRevision {
+        self.revision
+            .unwrap_or_else(|| self.body.as_component().revision())
     }
 
     /// Return this content framed (the default) or filling the item.
@@ -237,6 +274,14 @@ pub trait ThumbnailRenderer {
         picture: &Picture,
         projection: &Projection,
     ) -> Result<ReplayPath, PictureReplayError>;
+
+    /// The revision of what [`Self::draw`] draws for a picture and a projection: declared (with
+    /// [`ComponentRevision::new`]) when the same picture and projection always draw the same,
+    /// so the plane may draw a thumbnail from the framework's picture cache while it pans. The
+    /// default is undeclared: every thumbnail is drawn.
+    fn revision(&self) -> ComponentRevision {
+        ComponentRevision::default()
+    }
 }
 
 /// The default [`ThumbnailRenderer`]: [`PaintCx::draw_picture_projected`].
@@ -266,6 +311,160 @@ impl ThumbnailRenderer for ProjectedPictures {
         projection: &Projection,
     ) -> Result<ReplayPath, PictureReplayError> {
         cx.draw_picture_projected(picture, projection)
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        ComponentRevision::new(0, 0)
+    }
+}
+
+/// The content of an item at its natural size, under an identity of the item's: what a
+/// thumbnail records ([`PaintCx::record_component_retained`]), keyed by the item rather than by
+/// its component (closures' content shares one identity), with the content's revision.
+struct ContentSource<'c, 'a> {
+    id: LayoutId,
+    content: &'c ItemContent<'a>,
+}
+
+impl Component for ContentSource<'_, '_> {
+    fn layout(&self, constraints: Constraints, cx: &mut LayoutCx) -> LayoutNode {
+        let body = self.content.body.layout(constraints, cx);
+        LayoutNode::with_children(
+            self.id.clone(),
+            body.size,
+            vec![ChildLayout::new(0, 0, body)],
+        )
+    }
+
+    fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        paint_body(self.content, layout, cx);
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        self.content.content_revision()
+    }
+}
+
+/// Paint `content`'s component from the layout it holds as `layout`'s only child (a
+/// [`ContentSource`] or a [`ClippedBody`]): the wrapper's cache entry covers it.
+fn paint_body(content: &ItemContent<'_>, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+    if let Some(body) = layout.children.first() {
+        content.body.paint(&body.node, cx);
+    }
+}
+
+/// An item's thumbnail as a component the size of its content rectangle on screen: the
+/// interior's fill (framed), then the content's picture at its natural size drawn through the
+/// scale onto it. Painted through the framework's picture cache, so the picture of the content
+/// is recorded once per key and the scaled drawing is replayed exactly while the plane pans at
+/// one zoom (whole-cell moves).
+pub(crate) struct Thumbnail<'c, 'a> {
+    /// The item's identity for the cache (`{prefix}.item.{id}.thumbnail`).
+    pub(crate) id: LayoutId,
+    pub(crate) content: &'c ItemContent<'a>,
+    /// The content rectangle's size at zoom 1.
+    pub(crate) natural: Size,
+    /// The style the frame filled the interior with (framed content).
+    pub(crate) fill: Option<Style>,
+    pub(crate) renderer: &'c dyn ThumbnailRenderer,
+}
+
+impl Thumbnail<'_, '_> {
+    /// The projection from the natural size onto `size` cells at the origin, or `None` when
+    /// either is empty.
+    pub(crate) fn projection(natural: Size, size: Size) -> Option<Projection> {
+        if natural.width == 0 || natural.height == 0 || size.width == 0 || size.height == 0 {
+            return None;
+        }
+        Projection::scale_xy(
+            f64::from(size.width) / f64::from(natural.width),
+            f64::from(size.height) / f64::from(natural.height),
+        )
+        .ok()
+    }
+}
+
+impl Component for Thumbnail<'_, '_> {
+    fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+        LayoutNode::leaf(
+            self.id.clone(),
+            constraints.constrain(LogicalSize::new(
+                constraints.max_width(),
+                constraints.max_height().unwrap_or(0),
+            )),
+        )
+    }
+
+    fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        let size = layout.terminal_rect(0, 0).size();
+        if let Some(style) = self.fill {
+            // The frame filled these cells alike: filled again here, the thumbnail covers them
+            // itself, so its picture replays over anything.
+            for y in 0..size.height {
+                cx.replace_blanks(0, i64::from(y), size.width, style);
+            }
+        }
+        let Some(projection) = Self::projection(self.natural, size) else {
+            return;
+        };
+        let source = ContentSource {
+            id: LayoutId::new(format!("{}.content", self.id.as_str())),
+            content: self.content,
+        };
+        let Ok(picture) = cx.record_component_retained(&source, self.natural) else {
+            return;
+        };
+        // A picture the renderer cannot draw leaves the framed background: the plane asked
+        // whether it could, so this is only a budget or range failure.
+        let _ = self.renderer.draw(cx, &picture, &projection);
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        let mut hasher = std::hash::DefaultHasher::new();
+        (self.natural.width, self.natural.height, self.fill).hash(&mut hasher);
+        let own = hasher.finish();
+        self.content
+            .content_revision()
+            .combine(self.renderer.revision())
+            .combine(ComponentRevision::new(own, own))
+    }
+}
+
+/// A live body laid out to a size other than its content rectangle's (it ignored its tight
+/// constraints), painted clipped to the rectangle: one node the rectangle's size holding the
+/// body's layout, so the framework's picture cache keys it by both.
+pub(crate) struct ClippedBody<'c, 'a> {
+    pub(crate) content: &'c ItemContent<'a>,
+}
+
+impl ClippedBody<'_, '_> {
+    /// The node for the body laid out to `body` inside a rectangle of `size`, identified as
+    /// `id`.
+    pub(crate) fn node(id: LayoutId, size: Size, body: LayoutNode) -> LayoutNode {
+        LayoutNode::with_children(
+            id,
+            LogicalSize::terminal(size),
+            vec![ChildLayout::new(0, 0, body)],
+        )
+    }
+}
+
+impl Component for ClippedBody<'_, '_> {
+    fn layout(&self, constraints: Constraints, cx: &mut LayoutCx) -> LayoutNode {
+        let body = self.content.body.layout(constraints, cx);
+        LayoutNode::with_children(
+            LayoutId::new("plane.body"),
+            constraints.constrain(body.size),
+            vec![ChildLayout::new(0, 0, body)],
+        )
+    }
+
+    fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        paint_body(self.content, layout, cx);
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        self.content.content_revision()
     }
 }
 
