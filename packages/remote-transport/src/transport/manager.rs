@@ -117,7 +117,7 @@ pub struct ClientTransport {
     pub links: bool,
     /// How quickly links measure and move routes (production defaults
     /// unless set).
-    pub link_tuning: super::links::LinkTuning,
+    pub link_tuning: super::links::RoutePolicyOverrides,
 }
 
 pub struct ConnectionManager {
@@ -891,7 +891,7 @@ mod tests {
             let transport = ClientTransport {
                 relay: RelayPolicy::Disabled,
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
-                link_tuning: crate::transport::links::LinkTuning::default(),
+                link_tuning: crate::transport::links::RoutePolicyOverrides::default(),
                 links: false,
             };
             let manager = ConnectionManager::shared(&secret, &transport);
@@ -910,7 +910,7 @@ mod tests {
             let transport = ClientTransport {
                 relay: RelayPolicy::Disabled,
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
-                link_tuning: crate::transport::links::LinkTuning::default(),
+                link_tuning: crate::transport::links::RoutePolicyOverrides::default(),
                 links: false,
             };
             let first = ConnectionManager::shared(&secret, &transport);

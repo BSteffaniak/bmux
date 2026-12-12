@@ -31,60 +31,60 @@ pub struct RemoteSettings {
     /// one (`[remote.link_tuning]`). Every value unset keeps the production
     /// default; tests that throttle a relay on purpose shorten them on both
     /// sides.
-    pub link_tuning: LinkTuningSettings,
+    pub link_tuning: RoutePolicyOverrides,
 }
 
 /// `[remote.link_tuning]`: overrides of the links' route policy timing
-/// and throttle meter (see `LinkTuning` in `bmux_remote_transport`).
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct LinkTuningSettings {
-    /// How often routes are measured and scored, 50..=60000 ms.
-    pub interval_ms: Option<u64>,
-    /// How long a better route must keep winning, 0..=600000 ms.
-    pub settle_ms: Option<u64>,
-    /// Demand intervals whose rates must plateau, 1..=32.
-    pub plateau_intervals: Option<usize>,
-    /// How far the plateau's rates may stray, as a fraction of their mean
-    /// (0..=1).
-    pub plateau_band: Option<f64>,
-    /// How long a caught route stays throttled, 1000..=86400000 ms.
-    pub throttle_hold_ms: Option<u64>,
-}
+/// and throttle meter (`switchy_connect`'s `RoutePolicyOverrides`), of
+/// which bmux takes `interval_ms`, `settle_ms`, `plateau_intervals`,
+/// `plateau_band` and `throttle_hold_ms`, each within its range
+/// ([`check_link_tuning`]).
+pub use bmux_remote_transport::transport::links::RoutePolicyOverrides;
 
-impl LinkTuningSettings {
-    fn check(&self) -> Result<()> {
-        let within = |value: Option<u64>, range: std::ops::RangeInclusive<u64>| {
-            value.is_none_or(|value| range.contains(&value))
-        };
-        if !within(self.interval_ms, 50..=60_000)
-            || !within(self.settle_ms, 0..=600_000)
-            || !within(self.throttle_hold_ms, 1_000..=86_400_000)
-            || self
-                .plateau_intervals
-                .is_some_and(|intervals| !(1..=32).contains(&intervals))
-            || self
-                .plateau_band
-                .is_some_and(|band| !(0.0..=1.0).contains(&band))
-        {
-            bail!(
-                "remote.link_tuning: interval_ms takes 50..=60000, settle_ms 0..=600000, plateau_intervals 1..=32, plateau_band 0..=1, throttle_hold_ms 1000..=86400000"
-            );
-        }
-        Ok(())
+/// Whether `tuning`'s values are within the ranges bmux allows: how often
+/// routes are measured and scored, 50..=60000 ms; how long a better route
+/// must keep winning, 0..=600000 ms; demand intervals whose rates must
+/// plateau, 1..=32; how far the plateau's rates may stray, as a fraction
+/// of their mean, 0..=1; how long a caught route stays throttled,
+/// 1000..=86400000 ms. The overrides' other knobs are refused.
+fn check_link_tuning(tuning: &RoutePolicyOverrides) -> Result<()> {
+    use std::time::Duration;
+    let taken = RoutePolicyOverrides {
+        interval: tuning.interval,
+        settle: tuning.settle,
+        plateau_intervals: tuning.plateau_intervals,
+        plateau_band: tuning.plateau_band,
+        throttle_hold: tuning.throttle_hold,
+        ..RoutePolicyOverrides::default()
+    };
+    if taken != *tuning {
+        bail!(
+            "remote.link_tuning takes only interval_ms, settle_ms, plateau_intervals, plateau_band and throttle_hold_ms"
+        );
     }
-
-    /// The transport's form of these settings.
-    #[must_use]
-    pub fn tuning(&self) -> bmux_remote_transport::transport::links::LinkTuning {
-        bmux_remote_transport::transport::links::LinkTuning {
-            interval: self.interval_ms.map(std::time::Duration::from_millis),
-            settle: self.settle_ms.map(std::time::Duration::from_millis),
-            plateau_intervals: self.plateau_intervals,
-            plateau_band: self.plateau_band,
-            throttle_hold: self.throttle_hold_ms.map(std::time::Duration::from_millis),
-        }
+    let within = |value: Option<Duration>, range: std::ops::RangeInclusive<Duration>| {
+        value.is_none_or(|value| range.contains(&value))
+    };
+    if !within(
+        tuning.interval,
+        Duration::from_millis(50)..=Duration::from_mins(1),
+    ) || !within(tuning.settle, Duration::ZERO..=Duration::from_mins(10))
+        || !within(
+            tuning.throttle_hold,
+            Duration::from_secs(1)..=Duration::from_hours(24),
+        )
+        || tuning
+            .plateau_intervals
+            .is_some_and(|intervals| !(1..=32).contains(&intervals))
+        || tuning
+            .plateau_band
+            .is_some_and(|band| !(0.0..=1.0).contains(&band))
+    {
+        bail!(
+            "remote.link_tuning: interval_ms takes 50..=60000, settle_ms 0..=600000, plateau_intervals 1..=32, plateau_band 0..=1, throttle_hold_ms 1000..=86400000"
+        );
     }
+    Ok(())
 }
 
 impl Default for RemoteSettings {
@@ -97,7 +97,7 @@ impl Default for RemoteSettings {
             external_addrs: Vec::new(),
             auto_start: false,
             links: true,
-            link_tuning: LinkTuningSettings::default(),
+            link_tuning: RoutePolicyOverrides::default(),
         }
     }
 }
@@ -146,7 +146,7 @@ impl RemoteSettings {
         if !(1..=60_000).contains(&remote.startup_wait_ms) {
             bail!("remote.startup_wait_ms must be in 1..=60000");
         }
-        remote.link_tuning.check()?;
+        check_link_tuning(&remote.link_tuning)?;
         if let RelayPolicy::Custom { urls, standby } = &remote.relay {
             if urls.is_empty() || urls.len() > 16 {
                 bail!("custom relay policy requires 1..=16 URLs");
@@ -222,17 +222,15 @@ mod tests {
         );
         assert!(defaults.links, "links are on unless turned off");
         assert!(!load("[remote]\nlinks = false").unwrap().links);
-        assert_eq!(
-            defaults.link_tuning.tuning(),
-            bmux_remote_transport::transport::links::LinkTuning::default(),
+        assert!(
+            defaults.link_tuning.is_empty(),
             "links keep production timing unless tuned"
         );
         let tuned = load(
             "[remote.link_tuning]\ninterval_ms = 250\nsettle_ms = 0\nplateau_intervals = 3\nplateau_band = 0.3\nthrottle_hold_ms = 30000",
         )
         .unwrap()
-        .link_tuning
-        .tuning();
+        .link_tuning;
         assert_eq!(tuned.interval, Some(std::time::Duration::from_millis(250)));
         assert_eq!(tuned.settle, Some(std::time::Duration::ZERO));
         assert_eq!(tuned.plateau_intervals, Some(3));
@@ -337,6 +335,8 @@ mod tests {
             "[remote.link_tuning]\nplateau_band = 1.5",
             "[remote.link_tuning]\nthrottle_hold_ms = 0",
             "[remote.link_tuning]\nbogus = 1",
+            "[remote.link_tuning]\nmin_improvement = 0.5",
+            "[remote.link_tuning]\nreconnect_window_ms = 0",
             "[remote]\nexternal_addrs = ['0.0.0.0:1']",
             "[remote]\nexternal_addrs = ['192.0.2.1:0']",
             "[remote.relay]\nmode = 'bogus'",

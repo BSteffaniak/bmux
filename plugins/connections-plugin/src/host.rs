@@ -314,7 +314,7 @@ impl Host {
             host_secret: self.key.secret().clone(),
             refusals: Arc::default(),
             forward: lock(&self.forward).clone(),
-            link_tuning: self.settings.link_tuning.tuning(),
+            link_tuning: self.settings.link_tuning,
         };
         let listener = wait(Listener::start(configs, context, links))??;
         *hosting = Some(Hosting {

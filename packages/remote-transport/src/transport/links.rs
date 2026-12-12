@@ -65,13 +65,14 @@ use switchy_connect::admission::{
     Admission, Admitted, Credential, Credentialed, PeerInfo, Refusal as Refused,
 };
 use switchy_connect::homes::Homes;
-use switchy_connect::observe::{BackendReport, DecisionOutcome, RouteDecision};
-pub use switchy_connect::observe::{ConnectorReport, LinkReport};
+use switchy_connect::logging::LinkLog;
+use switchy_connect::observe::BackendReport;
+pub use switchy_connect::observe::{ConnectorReport, LinkReport, ResumableReport};
 use switchy_connect::p2p::P2pSession;
 use switchy_connect::policy::RoutePolicy;
 use switchy_connect::pool::{Dial, DialRefusal, LinkPool, PoolError};
 use switchy_connect::resume::{KindId, ResumeConfig};
-use switchy_connect::{Backend, Channel, Connector, ConnectorConfig, DialContext, LinkEvent};
+use switchy_connect::{Backend, Channel, Connector, ConnectorConfig, DialContext};
 use switchy_p2p::{
     AddrHint, CloseReason, ConnectError, Detail, Endpoint as _, EndpointEvent, Observer, PeerAddr,
     PeerId, TransportLimits,
@@ -262,11 +263,9 @@ pub fn peer_addr(route: &HostRoute) -> PeerAddr {
         .fold(addr, |addr, relay| addr.with_relay(relay.clone()))
 }
 
-/// How quickly links measure their routes and move off a throttled one.
-///
-/// Overrides of [`RoutePolicy`]'s timing and its throttle meter
-/// ([`switchy_connect::MeterSettings`]). Every field left `None` keeps the
-/// production default, which [`LinkTuning::default`] keeps entirely.
+/// How quickly links measure their routes and move off a throttled one:
+/// overrides of [`RoutePolicy`]'s timing and its throttle meter, every
+/// field left `None` keeping the production default.
 ///
 /// The defaults catch a relay's rate limit within seconds of load and
 /// hold a caught route for a minute. Tests that throttle a relay on
@@ -274,208 +273,44 @@ pub fn peer_addr(route: &HostRoute) -> PeerAddr {
 /// plugin's settings), on both sides: the side sending most bytes (the
 /// host, for an attach) is the one that catches the throttle, and the
 /// dialer moves the link.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct LinkTuning {
-    /// How often routes are measured and scored ([`RoutePolicy::interval`]).
-    pub interval: Option<Duration>,
-    /// How long a better route must keep winning ([`RoutePolicy::settle`]).
-    pub settle: Option<Duration>,
-    /// Demand intervals whose rates must plateau
-    /// ([`switchy_connect::MeterSettings::plateau_intervals`]).
-    pub plateau_intervals: Option<usize>,
-    /// How far the plateau's rates may stray, as a fraction of their mean
-    /// ([`switchy_connect::MeterSettings::plateau_band`]).
-    pub plateau_band: Option<f64>,
-    /// How long a caught route stays throttled
-    /// ([`switchy_connect::MeterSettings::throttle_hold`]).
-    pub throttle_hold: Option<Duration>,
-}
-
-impl LinkTuning {
-    /// `policy` with these overrides.
-    #[must_use]
-    pub fn apply(&self, mut policy: RoutePolicy) -> RoutePolicy {
-        if let Some(interval) = self.interval {
-            policy.interval = interval;
-        }
-        if let Some(settle) = self.settle {
-            policy.settle = settle;
-        }
-        let meter = &mut policy.meter;
-        if let Some(intervals) = self.plateau_intervals {
-            meter.plateau_intervals = intervals;
-            meter.plateau_span = meter.plateau_span.min(intervals);
-        }
-        if let Some(band) = self.plateau_band {
-            meter.plateau_band = band;
-        }
-        if let Some(hold) = self.throttle_hold {
-            meter.throttle_hold = hold;
-            meter.max_throttle_hold = meter.max_throttle_hold.max(hold);
-        }
-        policy
-    }
-}
+pub use switchy_connect::policy::RoutePolicyOverrides;
 
 /// The routes a policy prefers, in order: its homes, the primary first.
-fn policy(homes: &Homes, tuning: &LinkTuning) -> RoutePolicy {
+fn policy(homes: &Homes, tuning: &RoutePolicyOverrides) -> RoutePolicy {
     let mut policy = tuning.apply(RoutePolicy::default());
     policy.criteria.extend(homes.prefer(1.0));
     policy
 }
 
-/// `backend kind remote` of a route, as logs name it.
-fn describe_route(route: &switchy_connect::link::LinkRoute) -> String {
-    let kind = if route.route.kind.is_relayed() {
-        "relay"
-    } else {
-        "direct"
-    };
-    // A peer's routes carry names it chose: escape their control characters.
-    format!(
-        "{} {kind} {}",
-        route.backend.escape_debug(),
-        route.route.remote.escape_debug()
-    )
+/// How links' events are logged: what changes a link's routes (switches
+/// with their reason, routes closed or refused, throttling; info), routes
+/// added and each route decision with its scores (debug). The dialing side
+/// leads the link; on the side that accepted it, the decisions the dialer
+/// sent are logged too (`connections.link.peer_decided`: info for a
+/// switch, with the routes it moved between and why, debug otherwise), so
+/// a host's log says why its clients' links moved.
+fn link_log() -> LinkLog {
+    LinkLog::new()
+        .with_target(module_path!())
+        .with_prefix("connections.link")
 }
 
-/// `backend#route=total` of each candidate of a decision, best first (a
-/// peer's decision names backends it chose: their control characters are
-/// escaped).
-fn decision_scores(decision: &RouteDecision) -> String {
-    decision
-        .candidates
-        .iter()
-        .map(|candidate| {
-            format!(
-                "{}#{}={:.3}",
-                candidate.backend.escape_debug(),
-                candidate.route,
-                candidate.total
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Log what changes a link's routes: switches with their reason (info),
-/// routes added, lost or refused, throttling, and each route decision
-/// with its scores (debug). The dialing side leads the link; on the side
-/// that accepted it, the decisions the dialer sent are logged too
-/// (`connections.link.peer_decided`: info for a switch, with the routes it
-/// moved between and why, debug otherwise), so a host's log says why its
-/// clients' links moved.
-fn log_link_event(link: u64, event: &LinkEvent) {
-    match event {
-        LinkEvent::Switched { from, to, reason } => switchy_log::info!(
-            link,
-            from = %from.as_ref().map_or_else(|| "none".to_owned(), describe_route),
-            to = %describe_route(to),
-            reason = ?reason,
-            "connections.link.switched"
-        ),
-        LinkEvent::RouteAdded { route, standby } => switchy_log::debug!(
-            link,
-            route = %describe_route(route),
-            standby,
-            "connections.link.route_added"
-        ),
-        LinkEvent::RouteClosed { route, reason } => switchy_log::info!(
-            link,
-            route = %describe_route(route),
-            reason = %reason,
-            "connections.link.route_closed"
-        ),
-        LinkEvent::RouteRefused {
-            backend, reason, ..
-        } => switchy_log::info!(
-            link,
-            backend = %backend,
-            reason = %reason,
-            "connections.link.route_refused"
-        ),
-        LinkEvent::Throttled { route, evidence } => switchy_log::info!(
-            link,
-            route,
-            evidence = ?evidence,
-            "connections.link.throttled"
-        ),
-        LinkEvent::Unthrottled { route, source } => switchy_log::info!(
-            link,
-            route,
-            source = ?source,
-            "connections.link.unthrottled"
-        ),
-        LinkEvent::Decided { decision } => switchy_log::debug!(
-            link,
-            outcome = ?decision.outcome,
-            chosen = ?decision.chosen,
-            scores = %decision_scores(decision),
-            "connections.link.decided"
-        ),
-        LinkEvent::PeerDecided { decision } => {
-            if matches!(decision.outcome, DecisionOutcome::Switch { .. }) {
-                switchy_log::info!(
-                    link,
-                    outcome = ?decision.outcome,
-                    from = ?decision.current,
-                    to = ?decision.chosen,
-                    scores = %decision_scores(decision),
-                    "connections.link.peer_decided"
-                );
-            } else {
-                switchy_log::debug!(
-                    link,
-                    outcome = ?decision.outcome,
-                    chosen = ?decision.chosen,
-                    scores = %decision_scores(decision),
-                    "connections.link.peer_decided"
-                );
-            }
-        }
-        LinkEvent::Closed { reason } => {
-            switchy_log::info!(link, reason = %reason, "connections.link.closed");
-        }
-        _ => {}
-    }
-}
-
-/// A log of every event the link records (the diagnostic ones too:
-/// throttling, decisions and the peer's decisions; see
-/// [`log_link_event`]), until the link closes.
+/// A log of every event the link records (see [`link_log`]), until the
+/// link closes.
 fn watch_link(link: &Link) {
-    let id = link.stable_id();
-    let mut recorded = link.observer().subscribe();
-    drop(rt::spawn_named("remote-link-events", async move {
-        // The record closes once the link closes.
-        while let Some(event) = recorded.next().await {
-            match event {
-                Ok(observed) => log_link_event(id, &observed.event),
-                Err(missed) => switchy_log::debug!(
-                    link = id,
-                    missed = missed.count,
-                    "connections.link.events_missed"
-                ),
-            }
-        }
-    }));
+    drop(rt::spawn_named(
+        "remote-link-events",
+        link_log().follow(link),
+    ));
 }
 
 /// `direct`, `relay` or `unknown` for the link's current route, with its
 /// RTT.
 #[must_use]
 pub fn path_of(link: &Link) -> (&'static str, Option<Duration>) {
-    link.routes()
-        .into_iter()
-        .find(|route| route.current)
-        .map_or(("unknown", None), |route| {
-            let kind = if route.route.kind.is_relayed() {
-                "relay"
-            } else {
-                "direct"
-            };
-            (kind, route.route.rtt)
-        })
+    link.current_route().map_or(("unknown", None), |route| {
+        (route.kind_label(), route.route.rtt)
+    })
 }
 
 // ---- Connecting side ------------------------------------------------------------
@@ -570,7 +405,7 @@ impl Backend for HomeBackend {
 }
 
 /// A link to one host, with what its streams need. Its events are logged
-/// ([`log_link_event`]) from when it is dialed or accepted until it closes.
+/// ([`link_log`]) from when it is dialed or accepted until it closes.
 #[derive(Debug)]
 pub struct HostLink {
     link: Link,
@@ -683,7 +518,7 @@ impl Dialer {
         homes: Homes,
         backends: Vec<switchy_connect::P2pBackend<P2pEndpoint>>,
         limits: TransportLimits,
-        tuning: &LinkTuning,
+        tuning: &RoutePolicyOverrides,
     ) -> Self {
         let backends: Vec<Arc<dyn Backend>> = backends
             .into_iter()
@@ -1039,7 +874,7 @@ impl LinkHost {
     pub fn new(
         secret: &quic::SecretKey,
         endpoints: &[(&str, quic::Endpoint)],
-        tuning: &LinkTuning,
+        tuning: &RoutePolicyOverrides,
         forwarding: bool,
     ) -> Self {
         let backends: Vec<Arc<HostBackend>> = endpoints
@@ -1214,42 +1049,6 @@ impl AcceptedLink {
         }));
         received
     }
-}
-
-/// The endpoint of a dialed link's current route, as `direct`/`relay`.
-#[must_use]
-pub fn describe_link(report: &LinkReport) -> Vec<String> {
-    report
-        .routes
-        .iter()
-        .map(|route| {
-            let link_route = &route.route;
-            let mut line = format!(
-                "{} {} {}{}",
-                link_route.backend,
-                if link_route.route.kind.is_relayed() {
-                    "relay"
-                } else {
-                    "direct"
-                },
-                link_route.route.remote,
-                link_route
-                    .route
-                    .rtt
-                    .map_or_else(String::new, |rtt| format!(" rtt {}ms", rtt.as_millis()))
-            );
-            if link_route.current {
-                line.push_str(" (current)");
-            }
-            if link_route.draining {
-                line.push_str(" (draining)");
-            }
-            if link_route.throttled {
-                line.push_str(" (throttled)");
-            }
-            line
-        })
-        .collect()
 }
 
 /// Bind `home`'s endpoint for a connecting process (`secret`, accepting

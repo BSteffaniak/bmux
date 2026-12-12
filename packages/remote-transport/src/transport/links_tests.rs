@@ -357,15 +357,20 @@ mod logged {
 
     /// The records, captured from bmux's own logging of them before it
     /// moved to `switchy_connect` (routes added and decisions at debug;
-    /// draining routes and redial rounds not at all).
+    /// draining routes and redial rounds only at trace, which bmux did not
+    /// log before).
     #[test]
     fn link_events_log_as_they_did() {
         let capture = Capture::default();
         let lines = capture.0.clone();
         switchy_log::with_default(capture, || {
+            let log = super::link_log();
             for event in events() {
-                super::log_link_event(7, &event);
+                log.event(7, &event);
             }
+            // As `connections.link.events_missed` was logged when a reader
+            // of a link's events fell behind.
+            log.missed(7, 3);
         });
         let lines = lines.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let expected = [
@@ -380,6 +385,7 @@ mod logged {
             r"INFO {T}: message=text:connections.link.peer_decided link=u64:7 outcome=text:Switch { reason: Better } from=text:Some(1) to=text:Some(2) scores=text:bmux#2=5.500 n0\u{1b}[2J#1=0.333",
             r"DEBUG {T}: message=text:connections.link.peer_decided link=u64:7 outcome=text:NotBetterEnough { improvement: 0.1 } chosen=text:Some(2) scores=text:bmux#2=5.500 n0\u{1b}[2J#1=0.333",
             r"INFO {T}: message=text:connections.link.closed link=u64:7 reason=text:timed out",
+            r"DEBUG {T}: message=text:connections.link.events_missed link=u64:7 missed=u64:3",
         ]
         .map(|line| line.replace("{T}", TARGET));
         assert_eq!(lines, expected, "{lines:#?}");

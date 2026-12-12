@@ -35,7 +35,7 @@ switchy_uuid = { workspace = true, features = ["native", "serde"] }
 # dynamic plugin (`switchy_async/injected`, which `tokio` would override: so
 # no `tokio` here; hosts get Tokio from iroh, which needs it).
 async-trait     = { workspace = true }
-switchy_connect = { workspace = true, features = ["resume", "serde"] }
+switchy_connect = { workspace = true, features = ["resume", "serde", "switchy_log"] }
 switchy_p2p     = { workspace = true, features = ["serde"] }
 
 [target.'cfg(windows)'.dependencies]

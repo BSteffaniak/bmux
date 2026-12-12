@@ -120,7 +120,7 @@ pub struct ListenerContext {
     /// only when set.
     pub forward: Option<Arc<dyn forward::Resolver>>,
     /// How quickly the host's links measure their routes.
-    pub link_tuning: links::LinkTuning,
+    pub link_tuning: links::RoutePolicyOverrides,
 }
 
 /// Append `event` to the audit log off the runtime workers (a redb commit).

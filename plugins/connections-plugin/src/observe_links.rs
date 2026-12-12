@@ -3,6 +3,7 @@
 //! service) as text. `remote doctor` shows this device's link to a host and
 //! its homes' endpoints, `remote status` every live link to this host and
 //! the hosting endpoints. `--json` prints the reports as they are.
+use bmux_remote_transport::transport::links::ResumableReport;
 use serde_json::Value;
 use std::fmt::Write as _;
 
@@ -254,37 +255,17 @@ fn throttle_lines(report: &Value) -> Vec<String> {
 }
 
 /// This side's streams on the link by kind (the report's `resumable`,
-/// `switchy_connect`'s resumable streams): how many are open and were
-/// opened, and the bytes each kind's applications wrote and read; then the
-/// bytes they hold unacknowledged together, of the link's budget.
+/// `switchy_connect`'s resumable streams, as it shows them): how many are
+/// open and were opened, and the bytes each kind's applications wrote and
+/// read; then the bytes they hold unacknowledged together, of the link's
+/// budget.
 fn stream_lines(report: &Value) -> Vec<String> {
-    let Some(streams) = report.get("resumable").filter(|streams| !streams.is_null()) else {
-        return Vec::new();
-    };
-    let number =
-        |value: &Value, field: &str| value.get(field).and_then(Value::as_u64).unwrap_or_default();
-    let kinds: Vec<String> = streams
-        .get("kinds")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|kind| {
-            format!(
-                "{} {} open ({} opened), {} B sent, {} B received",
-                kind.get("kind").and_then(Value::as_str).unwrap_or("?"),
-                number(kind, "open"),
-                number(kind, "opened"),
-                number(kind, "bytes_sent"),
-                number(kind, "bytes_received"),
-            )
-        })
-        .collect();
-    vec![format!(
-        "Streams: {}; {} B unacknowledged of {} B",
-        kinds.join("; "),
-        number(streams, "buffered"),
-        number(streams, "budget"),
-    )]
+    report
+        .get("resumable")
+        .filter(|streams| !streams.is_null())
+        .and_then(|streams| serde_json::from_value::<ResumableReport>(streams.clone()).ok())
+        .map(|streams| vec![format!("Streams: {streams}")])
+        .unwrap_or_default()
 }
 
 /// A link report's lines below its title: routes, this side's latest
