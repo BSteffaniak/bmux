@@ -605,6 +605,10 @@ impl<'a> ScrollViewComponent<'a> {
 impl Component for ScrollViewComponent<'_> {
     fn revision(&self) -> ComponentRevision {
         let child = self.child.revision();
+        if !child.is_declared() {
+            // What the viewport paints is its content's: undeclared with it.
+            return ComponentRevision::default();
+        }
         let mut layout = std::collections::hash_map::DefaultHasher::new();
         self.id.as_str().hash(&mut layout);
         self.viewport.hash(&mut layout);
