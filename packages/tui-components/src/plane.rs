@@ -73,6 +73,7 @@ mod input;
 pub mod items;
 pub mod labels;
 pub mod live;
+pub mod motion;
 mod overview;
 pub mod paint;
 mod styles;
@@ -105,6 +106,7 @@ pub use live::{
     ContentFrame, ContentPainter, ItemContent, LiveInput, LiveItem, LiveRouting, ProjectedPictures,
     ThumbnailRenderer,
 };
+pub use motion::{ActivityClock, ItemTransitions, MovingItems, TransitionConfig};
 pub use overview::{
     OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout, OverviewShading, OverviewZone,
 };

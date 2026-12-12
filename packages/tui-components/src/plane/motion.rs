@@ -1,0 +1,645 @@
+//! Item motion: easing items between arrangements, fading them in and out, and a phase for
+//! animated status (a pulse or a spinner).
+//!
+//! # Transitions
+//!
+//! [`ItemTransitions`] follows the item rectangles of successive arrangements. Give it each new
+//! [`PlaneIndex`] with [`ItemTransitions::retarget`]: every item still present eases from where
+//! it is drawn at that moment to its new rectangle, new items fade in at theirs, and items that
+//! are gone fade out where they were. Retargeting mid-motion starts from what is drawn, so a
+//! second change never jumps. Each frame, draw [`ItemTransitions::index`] (the rectangles as
+//! drawn, departing items first so they sit underneath) with the caller's items wrapped in
+//! [`ItemTransitions::items`] (which moves each item's rectangle and fades its tone), and bend
+//! connector routes with [`ItemTransitions::route`].
+//!
+//! # Time
+//!
+//! As with [`PlaneState::advance`](super::PlaneState::advance), BMUX never reads a clock here:
+//! every method takes the caller's instant, and [`ItemTransitions::advance`] returns when the
+//! next frame is due, or `None` once everything has arrived. Schedule that instant with a keyed
+//! runtime timer.
+//!
+//! # Reduced motion
+//!
+//! [`TransitionConfig::REDUCED`] (zero durations) applies every change at once, through the same
+//! code path, as `bmux_tui`'s transitions do for a zero duration; [`ActivityClock::REDUCED`]
+//! keeps every phase at 0 and asks for no frames.
+//!
+//! # Activity phase
+//!
+//! [`ActivityClock`] turns the caller's instant into a repeating phase for items whose status
+//! should move (a running task): a phase in `0..1`, a smooth [`ActivityClock::pulse`], a
+//! spinner frame, or a tone pulsing toward another colour. Each item passes the instant its
+//! activity began, so items started at different times pulse out of step.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
+
+use bmux_tui::style::{Color, Easing};
+use bmux_tui::text::Line;
+
+use super::connectors::ItemBounds;
+use super::geometry::{ItemId, WorldRect};
+use super::index::PlaneIndex;
+use super::items::{CardInterior, PlaneItem, PlaneItems};
+use super::live::ItemContent;
+use super::overview::OverviewEmphasis;
+use super::styles::blend;
+
+/// How items move and fade between arrangements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransitionConfig {
+    /// How long an item takes to move to its new rectangle.
+    pub duration: Duration,
+    /// The curve it moves along.
+    pub easing: Easing,
+    /// How long an item takes to fade in or out.
+    pub fade: Duration,
+}
+
+impl TransitionConfig {
+    /// Moves of 240 ms easing out, fades of 180 ms.
+    pub const DEFAULT: Self = Self {
+        duration: Duration::from_millis(240),
+        easing: Easing::EaseOut,
+        fade: Duration::from_millis(180),
+    };
+
+    /// No motion: every change applies at once (for a reduced-motion preference).
+    pub const REDUCED: Self = Self {
+        duration: Duration::ZERO,
+        easing: Easing::Linear,
+        fade: Duration::ZERO,
+    };
+}
+
+impl Default for TransitionConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// One item's motion: from a rectangle and opacity to another, from an instant.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Track {
+    from: WorldRect,
+    to: WorldRect,
+    from_opacity: f64,
+    to_opacity: f64,
+    start: Instant,
+}
+
+/// Eases items between arrangements and fades them in and out. See the [module docs](self).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemTransitions {
+    /// Durations and easing.
+    pub config: TransitionConfig,
+    tracks: BTreeMap<ItemId, Track>,
+    /// Paint order: departing items first, then the latest index's order.
+    order: Vec<ItemId>,
+    started: bool,
+}
+
+impl Default for ItemTransitions {
+    fn default() -> Self {
+        Self::new(TransitionConfig::DEFAULT)
+    }
+}
+
+impl ItemTransitions {
+    /// Transitions with `config`, following nothing yet.
+    #[must_use]
+    pub const fn new(config: TransitionConfig) -> Self {
+        Self {
+            config,
+            tracks: BTreeMap::new(),
+            order: Vec::new(),
+            started: false,
+        }
+    }
+
+    fn progress(&self, track: &Track, now: Instant) -> (f64, f64) {
+        let elapsed = now.saturating_duration_since(track.start);
+        (
+            self.config.easing.progress(elapsed, self.config.duration),
+            Easing::Linear.progress(elapsed, self.config.fade),
+        )
+    }
+
+    /// Where `track` is drawn at `now`, and how opaque.
+    fn shown(&self, track: &Track, now: Instant) -> (WorldRect, f64) {
+        let (t, f) = self.progress(track, now);
+        let lerp = |a: f64, b: f64, t: f64| (b - a).mul_add(t, a);
+        (
+            WorldRect::new(
+                lerp(track.from.x, track.to.x, t),
+                lerp(track.from.y, track.to.y, t),
+                lerp(track.from.width, track.to.width, t),
+                lerp(track.from.height, track.to.height, t),
+            ),
+            lerp(track.from_opacity, track.to_opacity, f),
+        )
+    }
+
+    /// Follow a new arrangement's rectangles from `now`: items in `index` move from where they
+    /// are drawn to their rectangle there (new ones fade in at it), and items no longer in it
+    /// fade out where they are drawn. The first index is shown as it is, without fading in.
+    pub fn retarget(&mut self, now: Instant, index: &PlaneIndex) {
+        let first = !self.started;
+        self.started = true;
+        let mut next: BTreeMap<ItemId, Track> = BTreeMap::new();
+        let mut departing: Vec<ItemId> = Vec::new();
+        for (&id, track) in &self.tracks {
+            if !index.contains(id) {
+                let (rect, opacity) = self.shown(track, now);
+                if opacity > 0.0 && !self.config.fade.is_zero() {
+                    next.insert(
+                        id,
+                        Track {
+                            from: rect,
+                            to: rect,
+                            from_opacity: opacity,
+                            to_opacity: 0.0,
+                            start: now,
+                        },
+                    );
+                    departing.push(id);
+                }
+            }
+        }
+        // Keep departing items in their previous paint order.
+        departing.sort_by_key(|id| self.order.iter().position(|o| o == id));
+        let mut order = departing;
+        for (id, rect) in index.iter() {
+            let track = self.tracks.get(&id).map_or(
+                Track {
+                    from: rect,
+                    to: rect,
+                    from_opacity: if first { 1.0 } else { 0.0 },
+                    to_opacity: 1.0,
+                    start: now,
+                },
+                |track| {
+                    let (from, from_opacity) = self.shown(track, now);
+                    Track {
+                        from,
+                        to: rect,
+                        from_opacity,
+                        to_opacity: 1.0,
+                        start: now,
+                    }
+                },
+            );
+            next.insert(id, track);
+            order.push(id);
+        }
+        self.tracks = next;
+        self.order = order;
+        self.settle_finished(now);
+    }
+
+    /// Collapse tracks that have arrived, and drop items that have faded out.
+    fn settle_finished(&mut self, now: Instant) {
+        let config = self.config;
+        let done = |track: &Track| {
+            let elapsed = now.saturating_duration_since(track.start);
+            elapsed >= config.duration && elapsed >= config.fade
+        };
+        let mut gone = Vec::new();
+        for (id, track) in &mut self.tracks {
+            if done(track) {
+                if track.to_opacity <= 0.0 {
+                    gone.push(*id);
+                }
+                track.from = track.to;
+                track.from_opacity = track.to_opacity;
+            }
+        }
+        if !gone.is_empty() {
+            for id in &gone {
+                self.tracks.remove(id);
+            }
+            self.order.retain(|id| !gone.contains(id));
+        }
+    }
+
+    /// Whether anything still moves or fades after `now`.
+    #[must_use]
+    pub fn is_animating(&self, now: Instant) -> bool {
+        self.tracks.values().any(|track| {
+            let elapsed = now.saturating_duration_since(track.start);
+            (track.from != track.to && elapsed < self.config.duration)
+                || ((track.from_opacity - track.to_opacity).abs() > f64::EPSILON
+                    && elapsed < self.config.fade)
+        })
+    }
+
+    /// Advance to `now` (dropping items that have faded out) and return when the next frame is
+    /// due: `frame_interval` later while anything moves, `None` once everything has arrived.
+    pub fn advance(&mut self, now: Instant, frame_interval: Duration) -> Option<Instant> {
+        let animating = self.is_animating(now);
+        self.settle_finished(now);
+        animating.then(|| now.checked_add(frame_interval).unwrap_or(now))
+    }
+
+    /// Item `id`'s rectangle as drawn at `now`, or `None` when it is not followed.
+    #[must_use]
+    pub fn rect(&self, id: ItemId, now: Instant) -> Option<WorldRect> {
+        self.tracks.get(&id).map(|track| self.shown(track, now).0)
+    }
+
+    /// Item `id`'s rectangle in the latest index (or, departing, where it fades out).
+    #[must_use]
+    pub fn target(&self, id: ItemId) -> Option<WorldRect> {
+        self.tracks.get(&id).map(|track| track.to)
+    }
+
+    /// Item `id`'s opacity at `now`: 0 transparent to 1 opaque (1 when not followed).
+    #[must_use]
+    pub fn opacity(&self, id: ItemId, now: Instant) -> f64 {
+        self.tracks
+            .get(&id)
+            .map_or(1.0, |track| self.shown(track, now).1)
+    }
+
+    /// Items fading out (no longer in the latest index), in paint order. Keep answering for
+    /// them in [`PlaneItems`] until they are gone, or they are simply not drawn.
+    pub fn departing(&self) -> impl Iterator<Item = ItemId> + '_ {
+        self.order
+            .iter()
+            .copied()
+            .filter(|id| self.tracks.get(id).is_some_and(|t| t.to_opacity <= 0.0))
+    }
+
+    /// Every followed item's rectangle as drawn at `now`, departing items first: the index to
+    /// draw (and hit test) a frame with.
+    #[must_use]
+    pub fn index(&self, now: Instant) -> PlaneIndex {
+        PlaneIndex::from_items(
+            self.order
+                .iter()
+                .filter_map(|id| self.rect(*id, now).map(|rect| (*id, rect))),
+        )
+    }
+
+    /// Item `id`'s bounds as drawn at `now`, for a connector's source or target.
+    #[must_use]
+    pub fn bounds(&self, id: ItemId, now: Instant) -> Option<ItemBounds> {
+        self.rect(id, now)
+            .map(|r| ItemBounds::new(r.x, r.y, r.width, r.height))
+    }
+
+    /// A route between `from` and `to` (as routed for their latest rectangles) bent to where
+    /// they are drawn at `now`: each point moves with the two items, blended by how far along
+    /// the route it is, so the ends stay on their items while they move.
+    #[must_use]
+    pub fn route(
+        &self,
+        points: &[(f64, f64)],
+        from: ItemId,
+        to: ItemId,
+        now: Instant,
+    ) -> Vec<(f64, f64)> {
+        let shift = |id: ItemId| {
+            self.tracks.get(&id).map_or((0.0, 0.0), |track| {
+                let (shown, _) = self.shown(track, now);
+                (shown.x - track.to.x, shown.y - track.to.y)
+            })
+        };
+        let (a, b) = (shift(from), shift(to));
+        if a == (0.0, 0.0) && b == (0.0, 0.0) {
+            return points.to_vec();
+        }
+        let last = points.len().saturating_sub(1).max(1);
+        points
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| {
+                // Route lengths are small.
+                #[allow(clippy::cast_precision_loss)]
+                let t = i as f64 / last as f64;
+                (
+                    (b.0 - a.0).mul_add(t, a.0) + x,
+                    (b.1 - a.1).mul_add(t, a.1) + y,
+                )
+            })
+            .collect()
+    }
+
+    /// `items` drawn as they move at `now`: each item's rectangle is its drawn rectangle, and
+    /// an item fading in or out has its tone blended toward `canvas` (and is drawn faded while
+    /// less than half opaque).
+    #[must_use]
+    pub const fn items<'a, I: PlaneItems + ?Sized>(
+        &'a self,
+        items: &'a I,
+        canvas: Color,
+        now: Instant,
+    ) -> MovingItems<'a, I> {
+        MovingItems {
+            items,
+            transitions: self,
+            canvas,
+            now,
+        }
+    }
+}
+
+/// A caller's items drawn as they move ([`ItemTransitions::items`]).
+#[derive(Debug, Clone, Copy)]
+pub struct MovingItems<'a, I: ?Sized> {
+    items: &'a I,
+    transitions: &'a ItemTransitions,
+    canvas: Color,
+    now: Instant,
+}
+
+impl<I: PlaneItems + ?Sized> PlaneItems for MovingItems<'_, I> {
+    fn item(&self, id: ItemId) -> Option<PlaneItem<'_>> {
+        let mut item = self.items.item(id)?;
+        if let Some(rect) = self.transitions.rect(id, self.now) {
+            item.rect = rect;
+        }
+        let opacity = self.transitions.opacity(id, self.now);
+        if opacity < 1.0 {
+            item.tone = blend(item.tone, self.canvas, 1.0 - opacity.max(0.0));
+            if opacity < 0.5 {
+                item.emphasis.faded = true;
+            }
+        }
+        Some(item)
+    }
+
+    fn card_lines(&self, id: ItemId, interior: &CardInterior) -> Vec<Line> {
+        self.items.card_lines(id, interior)
+    }
+
+    fn content(&self, id: ItemId) -> Option<ItemContent<'_>> {
+        self.items.content(id)
+    }
+
+    fn overview_emphasis(&self, id: ItemId) -> OverviewEmphasis {
+        self.items.overview_emphasis(id)
+    }
+
+    fn overview_tone(&self, id: ItemId) -> Option<Color> {
+        self.items.overview_tone(id)
+    }
+}
+
+/// A repeating phase for animated status. See the [module docs](self#activity-phase).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActivityClock {
+    /// One cycle; zero keeps every phase at 0 (reduced motion).
+    pub period: Duration,
+}
+
+impl ActivityClock {
+    /// A 1.2 s cycle.
+    pub const DEFAULT: Self = Self {
+        period: Duration::from_millis(1200),
+    };
+
+    /// No motion: every phase stays 0 and no frames are asked for.
+    pub const REDUCED: Self = Self {
+        period: Duration::ZERO,
+    };
+
+    /// A clock cycling every `period`.
+    #[must_use]
+    pub const fn new(period: Duration) -> Self {
+        Self { period }
+    }
+
+    /// The phase at `now` of an activity that began at `since`: `0..1`, 0 at `since` (and
+    /// before it, and always with a zero period).
+    #[must_use]
+    pub fn phase(&self, since: Instant, now: Instant) -> f64 {
+        let period = self.period.as_nanos();
+        if period == 0 {
+            return 0.0;
+        }
+        let elapsed = now.saturating_duration_since(since).as_nanos() % period;
+        // Both are below 2^64 ns; the ratio needs no more precision than f64 has.
+        #[allow(clippy::cast_precision_loss)]
+        let phase = elapsed as f64 / period as f64;
+        phase
+    }
+
+    /// A smooth pulse at `now`: 0 at the start of each cycle, 1 halfway, back to 0.
+    #[must_use]
+    pub fn pulse(&self, since: Instant, now: Instant) -> f64 {
+        let phase = self.phase(since, now);
+        0.5f64.mul_add(-libm::cos(std::f64::consts::TAU * phase), 0.5)
+    }
+
+    /// Which of `frames` spinner frames to show at `now` (0 with no frames).
+    #[must_use]
+    pub fn frame(&self, since: Instant, now: Instant, frames: usize) -> usize {
+        if frames == 0 {
+            return 0;
+        }
+        // The phase is below 1, so the product is below `frames`.
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let frame = (self.phase(since, now) * frames as f64) as usize;
+        frame.min(frames - 1)
+    }
+
+    /// `base` pulsing toward `toward`, at most `depth` of the way (0..=1), at `now`.
+    #[must_use]
+    pub fn tone(
+        &self,
+        base: Color,
+        toward: Color,
+        depth: f64,
+        since: Instant,
+        now: Instant,
+    ) -> Color {
+        blend(base, toward, depth * self.pulse(since, now))
+    }
+
+    /// When the next frame is due while something is animated by this clock: `frame_interval`
+    /// after `now`, or `None` with a zero period.
+    #[must_use]
+    pub fn next_frame(&self, now: Instant, frame_interval: Duration) -> Option<Instant> {
+        (!self.period.is_zero()).then(|| now.checked_add(frame_interval).unwrap_or(now))
+    }
+}
+
+impl Default for ActivityClock {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::time::Instant;
+    #[cfg(target_arch = "wasm32")]
+    use web_time::Instant;
+
+    use bmux_tui::style::{Color, Easing};
+
+    use super::{ActivityClock, ItemTransitions, TransitionConfig};
+    use crate::plane::{ItemId, PlaneIndex, PlaneItem, PlaneItems, WorldRect};
+
+    const MS: Duration = Duration::from_millis(1);
+
+    fn index(items: &[(u64, f64, f64)]) -> PlaneIndex {
+        PlaneIndex::from_items(
+            items
+                .iter()
+                .map(|(id, x, y)| (ItemId(*id), WorldRect::new(*x, *y, 10.0, 3.0))),
+        )
+    }
+
+    fn linear() -> ItemTransitions {
+        ItemTransitions::new(TransitionConfig {
+            duration: 100 * MS,
+            easing: Easing::Linear,
+            fade: 100 * MS,
+        })
+    }
+
+    #[test]
+    fn items_ease_to_new_rectangles_and_settle() {
+        let t0 = Instant::now();
+        let mut t = linear();
+        t.retarget(t0, &index(&[(1, 0.0, 0.0), (2, 20.0, 0.0)]));
+        assert_eq!(t.rect(ItemId(1), t0).map(|r| r.x), Some(0.0));
+        assert!(
+            (t.opacity(ItemId(1), t0) - 1.0).abs() < 1e-12,
+            "the first index is shown"
+        );
+        assert_eq!(t.advance(t0, 16 * MS), None);
+        t.retarget(t0, &index(&[(1, 40.0, 10.0), (2, 20.0, 0.0)]));
+        let half = t.rect(ItemId(1), t0 + 50 * MS).unwrap();
+        assert!((half.x - 20.0).abs() < 1e-9 && (half.y - 5.0).abs() < 1e-9);
+        assert_eq!(t.advance(t0 + 50 * MS, 16 * MS), Some(t0 + 66 * MS));
+        assert_eq!(t.advance(t0 + 100 * MS, 16 * MS), None);
+        assert_eq!(t.rect(ItemId(1), t0 + 200 * MS).map(|r| r.x), Some(40.0));
+    }
+
+    #[test]
+    fn retargeting_mid_motion_starts_from_what_is_drawn() {
+        let t0 = Instant::now();
+        let mut t = linear();
+        t.retarget(t0, &index(&[(1, 0.0, 0.0)]));
+        t.retarget(t0, &index(&[(1, 100.0, 0.0)]));
+        let mid = t0 + 50 * MS;
+        t.retarget(mid, &index(&[(1, 0.0, 0.0)]));
+        assert_eq!(t.rect(ItemId(1), mid).map(|r| r.x), Some(50.0));
+        assert_eq!(t.rect(ItemId(1), mid + 50 * MS).map(|r| r.x), Some(25.0));
+    }
+
+    #[test]
+    fn new_items_fade_in_and_gone_ones_fade_out_underneath() {
+        let t0 = Instant::now();
+        let mut t = linear();
+        t.retarget(t0, &index(&[(1, 0.0, 0.0), (2, 20.0, 0.0)]));
+        t.retarget(t0, &index(&[(1, 0.0, 0.0), (3, 40.0, 0.0)]));
+        let mid = t0 + 50 * MS;
+        assert!((t.opacity(ItemId(3), mid) - 0.5).abs() < 1e-9);
+        assert!((t.opacity(ItemId(2), mid) - 0.5).abs() < 1e-9);
+        assert_eq!(t.departing().collect::<Vec<_>>(), [ItemId(2)]);
+        let drawn: Vec<ItemId> = t.index(mid).iter().map(|(id, _)| id).collect();
+        assert_eq!(drawn, [ItemId(2), ItemId(1), ItemId(3)]);
+        assert_eq!(t.advance(t0 + 100 * MS, 16 * MS), None);
+        assert_eq!(t.departing().count(), 0);
+        assert!(!t.index(t0 + 100 * MS).contains(ItemId(2)));
+    }
+
+    #[test]
+    fn reduced_motion_applies_changes_at_once() {
+        let t0 = Instant::now();
+        let mut t = ItemTransitions::new(TransitionConfig::REDUCED);
+        t.retarget(t0, &index(&[(1, 0.0, 0.0), (2, 9.0, 9.0)]));
+        t.retarget(t0, &index(&[(1, 30.0, 0.0), (3, 1.0, 1.0)]));
+        assert_eq!(t.rect(ItemId(1), t0).map(|r| r.x), Some(30.0));
+        assert!((t.opacity(ItemId(3), t0) - 1.0).abs() < 1e-12);
+        assert_eq!(t.rect(ItemId(2), t0), None);
+        assert!(!t.is_animating(t0));
+        assert_eq!(t.advance(t0, 16 * MS), None);
+    }
+
+    #[test]
+    fn routes_bend_with_their_items() {
+        let t0 = Instant::now();
+        let mut t = linear();
+        t.retarget(t0, &index(&[(1, 0.0, 0.0), (2, 30.0, 0.0)]));
+        t.retarget(t0, &index(&[(1, 0.0, 10.0), (2, 30.0, 0.0)]));
+        let points = [(10.0, 11.5), (20.0, 11.5), (25.0, 1.5), (30.0, 1.5)];
+        let bent = t.route(&points, ItemId(1), ItemId(2), t0);
+        // The source is still drawn 10 above its new place; the target has not moved.
+        assert_eq!(bent[0], (10.0, 1.5));
+        assert_eq!(bent[3], (30.0, 1.5));
+        assert_eq!(
+            t.route(&points, ItemId(1), ItemId(2), t0 + 100 * MS),
+            points
+        );
+    }
+
+    #[test]
+    fn moving_items_take_drawn_rectangles_and_fade() {
+        let t0 = Instant::now();
+        let mut t = linear();
+        t.retarget(t0, &index(&[(1, 0.0, 0.0)]));
+        t.retarget(t0, &index(&[(1, 0.0, 0.0), (2, 20.0, 0.0)]));
+        let mut items: BTreeMap<ItemId, PlaneItem<'_>> = BTreeMap::new();
+        for (id, x) in [(1, 0.0), (2, 20.0)] {
+            let mut item = PlaneItem::new(ItemId(id), WorldRect::new(x, 0.0, 10.0, 3.0), "x");
+            item.tone = Color::Rgb(200, 100, 0);
+            items.insert(ItemId(id), item);
+        }
+        let moving = t.items(&items, Color::Rgb(0, 0, 0), t0 + 25 * MS);
+        let fading = moving.item(ItemId(2)).unwrap();
+        assert!(fading.emphasis.faded);
+        assert_eq!(fading.tone, Color::Rgb(50, 25, 0));
+        assert_eq!(
+            moving.item(ItemId(1)).unwrap().tone,
+            Color::Rgb(200, 100, 0)
+        );
+    }
+
+    #[test]
+    fn activity_phases_pulse_and_spin() {
+        let t0 = Instant::now();
+        let clock = ActivityClock::new(1000 * MS);
+        assert!(clock.phase(t0, t0).abs() < 1e-12);
+        assert!((clock.phase(t0, t0 + 250 * MS) - 0.25).abs() < 1e-12);
+        assert!((clock.pulse(t0, t0 + 500 * MS) - 1.0).abs() < 1e-12);
+        assert!(clock.pulse(t0, t0 + 1000 * MS).abs() < 1e-12);
+        assert_eq!(clock.frame(t0, t0 + 999 * MS, 4), 3);
+        assert_eq!(
+            clock.frame(t0 + 500 * MS, t0 + 999 * MS, 4),
+            1,
+            "per-item start"
+        );
+        assert_eq!(
+            clock.tone(
+                Color::Rgb(0, 0, 0),
+                Color::Rgb(200, 200, 200),
+                0.5,
+                t0,
+                t0 + 500 * MS
+            ),
+            Color::Rgb(100, 100, 100)
+        );
+        assert_eq!(clock.next_frame(t0, 16 * MS), Some(t0 + 16 * MS));
+        let still = ActivityClock::REDUCED;
+        assert!(still.pulse(t0, t0 + 500 * MS).abs() < 1e-12);
+        assert_eq!(still.frame(t0, t0 + 500 * MS, 8), 0);
+        assert_eq!(still.next_frame(t0, 16 * MS), None);
+    }
+}
