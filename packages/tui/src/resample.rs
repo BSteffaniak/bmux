@@ -48,7 +48,7 @@
 //!
 //! | Channel | Through a resampled projection |
 //! | --- | --- |
-//! | Hits and focus geometry | one region per row run (vertically equal runs merged) of the cells sampling the region, with the region's id and properties, in the picture's order; a region no cell samples (minified away) keeps the one cell its centre projects to, so it stays reachable. [`crate::hit::Hit::local`] is relative to the run: forward events with [`PictureMapping::forward_mouse`] instead. |
+//! | Hits and focus geometry | one region per row run (vertically equal runs merged) of the cells sampling the region, with the region's id and properties, in the picture's order; a region no cell samples (minified away) keeps the one cell its centre projects to, so it stays reachable. [`crate::hit::Hit::local`] is relative to the run: forward events with [`PictureMapping::forward_mouse`] or route them through [`crate::component::EventCx::with_projection`] instead. |
 //! | Focus scope | the picture's scope is selected after its hits (which keep their own scopes), so later hits and earlier selection scopes see it as painted |
 //! | Semantics | the bounding rectangle of the cells sampling the region (conservative under rotation) |
 //! | Selection scopes | the bounding rectangles of the cells sampling their area and initiation area |

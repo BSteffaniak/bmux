@@ -507,16 +507,20 @@ impl Resample {
         self.hover = Some((mouse.position, self.highlight));
         let panel = self.panel();
         let layout = panel.layout(Constraints::tight(SOURCE), &mut LayoutCx::new());
-        let clip = Rect::new(0, 0, SOURCE.width, SOURCE.height);
+        let mapping = painted.mapping;
         for kind in [
             MouseEventKind::Down(MouseButton::Left),
             MouseEventKind::Up(MouseButton::Left),
         ] {
-            let event = MouseEvent { kind, ..mouse };
-            if let Some(local) = painted.mapping.forward_mouse(event) {
-                let mut cx = EventCx::with_clip(&layout, clip);
-                let _ = panel.event(&Event::Mouse(local), &layout, &mut cx);
-            }
+            // The projection that drew the panel routes the click to the cell it drew.
+            let event = Event::Mouse(MouseEvent { kind, ..mouse });
+            let mut cx = EventCx::new(&layout);
+            let _ = cx.with_projection(
+                mapping.terminal_projection(),
+                mapping.visible(),
+                &event,
+                |cx, event| panel.event(event, &layout, cx),
+            );
         }
     }
 

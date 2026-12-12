@@ -541,19 +541,16 @@ impl LayoutCx {
 /// Read-only services available while routing events through authoritative
 /// resolved layout.
 ///
-/// A context maps its local cells to terminal cells through one
-/// [`Projection`] ([`Self::projection`]). An integer translation, every
-/// context's until [`Self::with_projection`] routes through another class, is
-/// kept as integers: the fast path. Below such a projection, local points and
-/// visible rectangles follow the resampler's sampling, so input reaches the
-/// cells a resampled paint drew.
+/// A context's coordinates are those of the events it routes: terminal cells,
+/// offset by an integer translation ([`Self::projection`]) as children are
+/// entered (the fast path). Below a projection of any other class
+/// ([`Self::with_projection`]) the event is localized instead: its pointer
+/// moves to the projected child's local cell under it and the context starts
+/// again at that child's origin, so every lookup stays an exact rectangle test.
 pub struct EventCx<'a> {
     root: &'a LayoutNode,
     translation_x: i32,
     translation_y: i64,
-    /// Local cells to terminal cells below a projection that is not an integer
-    /// translation; the integer translation is then zero (folded in).
-    projection: Option<Projection>,
     logical_x: u64,
     logical_y: u64,
     clip: Option<Rect>,
@@ -567,7 +564,6 @@ impl<'a> EventCx<'a> {
             root,
             translation_x: 0,
             translation_y: 0,
-            projection: None,
             logical_x: 0,
             logical_y: 0,
             clip: None,
@@ -581,7 +577,6 @@ impl<'a> EventCx<'a> {
             root,
             translation_x: 0,
             translation_y: 0,
-            projection: None,
             logical_x: 0,
             logical_y: 0,
             clip: Some(clip),
@@ -616,15 +611,11 @@ impl<'a> EventCx<'a> {
     pub fn with_child<R>(&mut self, child: &ChildLayout, f: impl FnOnce(&mut Self) -> R) -> R {
         let dx = i32::try_from(child.x).unwrap_or(i32::MAX);
         let dy = i64::try_from(child.y).unwrap_or(i64::MAX);
-        let size = LogicalRect::new(0, 0, child.node.size.width, child.node.size.height);
-        let clip = match &self.projection {
-            None => translate_logical_rect(
-                size,
-                self.translation_x.saturating_add(dx),
-                self.translation_y.saturating_add(dy),
-            ),
-            Some(projection) => projected_logical_rect(&projection.child(i64::from(dx), dy), size),
-        };
+        let clip = translate_logical_rect(
+            LogicalRect::new(0, 0, child.node.size.width, child.node.size.height),
+            self.translation_x.saturating_add(dx),
+            self.translation_y.saturating_add(dy),
+        );
         self.with_transform(child.x, child.y, dx, dy, clip, f)
     }
 
@@ -642,89 +633,107 @@ impl<'a> EventCx<'a> {
     ) -> R {
         let old_x = self.translation_x;
         let old_y = self.translation_y;
-        let old_projection = self.projection;
         let old_logical_x = self.logical_x;
         let old_logical_y = self.logical_y;
         let old_clip = self.clip;
-        match &mut self.projection {
-            None => {
-                self.translation_x = self.translation_x.saturating_add(dx);
-                self.translation_y = self.translation_y.saturating_add(dy);
-            }
-            Some(projection) => *projection = projection.child(i64::from(dx), dy),
-        }
+        self.translation_x = self.translation_x.saturating_add(dx);
+        self.translation_y = self.translation_y.saturating_add(dy);
         self.logical_x = self.logical_x.saturating_add(logical_x);
         self.logical_y = self.logical_y.saturating_add(logical_y);
         self.clip = Some(old_clip.map_or(clip, |parent| parent.intersection(clip)));
         let result = f(self);
         self.translation_x = old_x;
         self.translation_y = old_y;
-        self.projection = old_projection;
         self.logical_x = old_logical_x;
         self.logical_y = old_logical_y;
         self.clip = old_clip;
         result
     }
 
-    /// Route a child whose local cells map to this context's through
-    /// `projection`, with a terminal-space clip (typically
+    /// Route `event` to a child whose local cells map to this context's through
+    /// `projection`, clipped to `clip` in the coordinates of the events this
+    /// context routes (typically
     /// [`crate::resample::PictureMapping::visible`] of the draw that painted it,
     /// whose [`crate::resample::PictureMapping::projection`] is `projection`).
+    /// `f` receives the context and the event to route.
     ///
-    /// An integer translation routes exactly as [`Self::with_transform`]. Below
-    /// any other projection, [`Self::local_point`] is the local cell a terminal
-    /// cell's centre samples, and [`Self::visible_rect`] the cells sampling a
-    /// rectangle (axis-aligned projections) or covering its projection (others),
-    /// as the resampler paints and registers hit regions. Covering rectangles of
-    /// neighbouring regions overlap under rotation, skew or perspective, so a
-    /// component that finds its target by rectangle there should receive events
-    /// localized by [`crate::resample::PictureMapping::forward_mouse`] instead;
-    /// `local_point` is exact under every class. A composition outside
-    /// [`crate::projection::ProjectionLimits::DEFAULT`] routes with nothing
-    /// visible.
+    /// An integer translation routes exactly as [`Self::with_transform`], with
+    /// `event` unchanged. Any other projection localizes: a pointer moves to the
+    /// local cell its cell centre samples (the cell a resampled paint drew
+    /// there, as [`crate::resample::PictureMapping::forward_mouse`] finds it),
+    /// and `f` routes in the child's local cells with no translation, so
+    /// rectangle lookups ([`Self::visible_rect`], [`Self::find_visible_rect`])
+    /// and [`Self::local_point`] are exact under rotation, skew and perspective
+    /// alike. The localized clip is unbounded for a pointer inside `clip` and
+    /// this context's clip, and empty otherwise (a captured pointer still gets
+    /// its local position). A pointer with no local cell (behind a projective
+    /// horizon, or outside `u16`) moves to `(u16::MAX, u16::MAX)`. Nested
+    /// projections localize in turn, as nested resampled paints sample in turn.
     pub fn with_projection<R>(
         &mut self,
         projection: &Projection,
         clip: Rect,
-        f: impl FnOnce(&mut Self) -> R,
+        event: &Event,
+        f: impl FnOnce(&mut Self, &Event) -> R,
     ) -> R {
         if let Some([dx, dy]) = projection.translation()
             && let Ok(dx) = i32::try_from(dx)
         {
-            return self.with_transform(0, 0, dx, dy, clip, f);
+            return self.with_transform(0, 0, dx, dy, clip, |cx| f(cx, event));
         }
-        let (composed, clip) = match &self.projection {
-            None => (
-                Some(projection.offset_by(i64::from(self.translation_x), self.translation_y)),
-                clip,
-            ),
-            Some(outer) => projection.then(outer).map_or_else(
-                |_| (Some(*outer), Rect::new(clip.x, clip.y, 0, 0)),
-                |composed| (Some(composed), clip),
-            ),
-        };
+        let mut localized = event.clone();
+        let mut local_clip = None;
+        if let Event::Mouse(mouse) = &mut localized {
+            let inside = clip.contains(mouse.position)
+                && self
+                    .clip
+                    .is_none_or(|parent| parent.contains(mouse.position));
+            let local = self.projected_point(projection, mouse.position);
+            mouse.position =
+                local.unwrap_or_else(|| crate::geometry::Point::new(u16::MAX, u16::MAX));
+            if local.is_none() || !inside {
+                local_clip = Some(Rect::new(0, 0, 0, 0));
+            }
+        }
         let old_x = self.translation_x;
         let old_y = self.translation_y;
-        let old_projection = self.projection;
         let old_clip = self.clip;
         self.translation_x = 0;
         self.translation_y = 0;
-        self.projection = composed;
-        self.clip = Some(old_clip.map_or(clip, |parent| parent.intersection(clip)));
-        let result = f(self);
+        self.clip = local_clip;
+        let result = f(self, &localized);
         self.translation_x = old_x;
         self.translation_y = old_y;
-        self.projection = old_projection;
         self.clip = old_clip;
         result
     }
 
-    /// This context's local cells to terminal cells.
+    /// The local cell of a child mapped through `projection` that the centre of
+    /// this context's cell `point` samples, when it is a cell.
+    fn projected_point(
+        &self,
+        projection: &Projection,
+        point: crate::geometry::Point,
+    ) -> Option<crate::geometry::Point> {
+        let (x, y) = self.local_point(point);
+        // Cell coordinates far inside 2^52 convert exactly; farther ones have no cell.
+        #[allow(clippy::cast_precision_loss)]
+        let centre = [x as f64 + 0.5, y as f64 + 0.5];
+        let local = projection.unproject(centre)?;
+        let x = crate::resample::floor(local[0])?;
+        let y = crate::resample::floor(local[1])?;
+        Some(crate::geometry::Point::new(
+            u16::try_from(x).ok()?,
+            u16::try_from(y).ok()?,
+        ))
+    }
+
+    /// This context's coordinates to the coordinates of the events it routes:
+    /// always an integer translation (below [`Self::with_projection`] of another
+    /// class, events are localized to the projected child's cells).
     #[must_use]
     pub fn projection(&self) -> Projection {
-        self.projection.unwrap_or_else(|| {
-            Projection::offset(i64::from(self.translation_x), self.translation_y)
-        })
+        Projection::offset(i64::from(self.translation_x), self.translation_y)
     }
 
     /// Route against a separately retained subtree while preserving the current
@@ -735,7 +744,6 @@ impl<'a> EventCx<'a> {
             root,
             translation_x: self.translation_x,
             translation_y: self.translation_y,
-            projection: self.projection,
             logical_x: 0,
             logical_y: 0,
             clip: self.clip,
@@ -743,39 +751,21 @@ impl<'a> EventCx<'a> {
         f(&mut nested)
     }
 
-    /// Project local logical geometry through the current projection and clip.
+    /// Project local logical geometry through the current translation and clip.
     #[must_use]
     pub fn visible_rect(&self, rect: LogicalRect) -> Rect {
-        let rect = self.projection.as_ref().map_or_else(
-            || translate_logical_rect(rect, self.translation_x, self.translation_y),
-            |projection| projected_logical_rect(projection, rect),
-        );
+        let rect = translate_logical_rect(rect, self.translation_x, self.translation_y);
         self.clip.map_or(rect, |clip| clip.intersection(rect))
     }
 
     /// Map a terminal point to local logical coordinates, including captured
-    /// pointer positions outside the current clip. Below a projection that is
-    /// not an integer translation this is the local cell the point's cell centre
-    /// samples, or `(i64::MIN, i64::MIN)` (outside any rectangle) where it has
-    /// none (behind a projective horizon).
+    /// pointer positions outside the current clip.
     #[must_use]
     pub fn local_point(&self, point: crate::geometry::Point) -> (i64, i64) {
-        let Some(projection) = &self.projection else {
-            return (
-                i64::from(point.x) - i64::from(self.translation_x),
-                i64::from(point.y).saturating_sub(self.translation_y),
-            );
-        };
-        let centre = [f64::from(point.x) + 0.5, f64::from(point.y) + 0.5];
-        projection
-            .unproject(centre)
-            .and_then(|local| {
-                Some((
-                    crate::resample::floor(local[0])?,
-                    crate::resample::floor(local[1])?,
-                ))
-            })
-            .unwrap_or((i64::MIN, i64::MIN))
+        (
+            i64::from(point.x) - i64::from(self.translation_x),
+            i64::from(point.y).saturating_sub(self.translation_y),
+        )
     }
 
     /// Look up translated, clipped terminal geometry by stable identity.
@@ -796,25 +786,6 @@ impl<'a> EventCx<'a> {
     pub fn find_rect(&self, id: &LayoutId) -> Option<Rect> {
         self.find_visible_rect(id)
     }
-}
-
-/// The terminal cells (unclipped, inside the terminal's coordinates) a local
-/// rectangle shows through `projection`: the cells sampling it on an
-/// axis-aligned grid, the cells covering its projection otherwise.
-fn projected_logical_rect(projection: &Projection, rect: LogicalRect) -> Rect {
-    let empty = Rect::new(0, 0, 0, 0);
-    let (Ok(x), Ok(y)) = (u16::try_from(rect.x), u16::try_from(rect.y)) else {
-        return empty;
-    };
-    let width = u16::try_from(rect.width.min(u64::from(u16::MAX - x))).unwrap_or(0);
-    let height = u16::try_from(rect.height.min(u64::from(u16::MAX - y))).unwrap_or(0);
-    let area = Rect::new(x, y, width, height);
-    let terminal = Rect::new(0, 0, u16::MAX, u16::MAX);
-    let mapping = crate::resample::PictureMapping::new(area, *projection, [0, 0], terminal);
-    mapping
-        .region_cells(area)
-        .and_then(|cells| crate::resample::clip_cells(cells, terminal))
-        .unwrap_or(empty)
 }
 
 fn translate_logical_rect(rect: LogicalRect, dx: i32, dy: i64) -> Rect {

@@ -604,9 +604,50 @@ fn clicks_on_projected_cells_reach_their_local_cells() {
     );
 }
 
+/// `position` routed through `projection` (with `clip`) from `cx`: the localized pointer, and
+/// the topmost of `picture`'s hit regions whose visible rectangle in the routed context
+/// contains it (as a component testing rectangles finds its target).
+fn route(
+    cx: &mut crate::component::EventCx<'_>,
+    projection: &Projection,
+    clip: Rect,
+    picture: &Picture,
+    position: Point,
+) -> (Point, Option<String>, (i64, i64)) {
+    use crate::component::LogicalRect;
+    use crate::event::Event;
+    let event = Event::Mouse(MouseEvent::new(
+        MouseEventKind::Down(MouseButton::Left),
+        position,
+    ));
+    cx.with_projection(projection, clip, &event, |cx, event| {
+        let Event::Mouse(mouse) = event else {
+            unreachable!("a pointer stays a pointer");
+        };
+        let target = picture
+            .hits()
+            .regions()
+            .iter()
+            .enumerate()
+            .filter(|(_, region)| {
+                let area = region.area;
+                cx.visible_rect(LogicalRect::new(
+                    u64::from(area.x),
+                    u64::from(area.y),
+                    u64::from(area.width),
+                    u64::from(area.height),
+                ))
+                .contains(mouse.position)
+            })
+            .max_by_key(|(index, region)| (region.layer, *index))
+            .map(|(_, region)| region.id.as_str().to_owned());
+        (mouse.position, target, cx.local_point(mouse.position))
+    })
+}
+
 #[test]
 fn event_contexts_route_through_the_drawing_projection() {
-    use crate::component::{ChildLayout, EventCx, LayoutId, LayoutNode, LogicalRect, LogicalSize};
+    use crate::component::{EventCx, LayoutId, LayoutNode, LogicalSize};
     let picture = record(card);
     let node = LayoutNode::leaf(
         LayoutId::new("scene"),
@@ -615,61 +656,222 @@ fn event_contexts_route_through_the_drawing_projection() {
     let mut cases = projections();
     cases.push(("offset", Projection::offset(5, 3)));
     for (name, projection) in cases {
-        let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width, FRAME.height));
-        let mut frame = Frame::new(&mut buffer);
-        let mapping = PaintCx::new(&mut frame)
-            .draw_picture_resampled(&picture, &projection, ResampleOptions::DEFAULT)
-            .unwrap()
-            .mapping;
+        let mapping = drawn(&picture, &projection, ResampleOptions::DEFAULT).1;
         let mut cx = EventCx::new(&node);
-        cx.with_projection(&projection, mapping.visible(), |cx| {
-            assert_eq!(cx.projection(), *mapping.terminal_projection(), "{name}");
-            // Every visible cell routes to the local cell it shows.
-            let visible = mapping.visible();
-            for y in visible.y..visible.bottom() {
-                for x in visible.x..visible.right() {
-                    let terminal = Point::new(x, y);
-                    if let Some(local) = mapping.to_local(terminal) {
-                        assert_eq!(
-                            cx.local_point(terminal),
-                            (i64::from(local.x), i64::from(local.y)),
-                            "{name}: {terminal:?}"
-                        );
-                    }
-                }
+        // Every visible cell routes to the local cell it shows, and a rectangle test there
+        // finds the region the picture's own hit test finds: exact under every class, so
+        // neighbouring regions never both claim a pointer.
+        let visible = mapping.visible();
+        for y in visible.y..visible.bottom() {
+            for x in visible.x..visible.right() {
+                let terminal = Point::new(x, y);
+                let Some(local) = mapping.to_local(terminal) else {
+                    continue;
+                };
+                let (position, target, local_point) =
+                    route(&mut cx, &projection, visible, &picture, terminal);
+                // An integer translation keeps terminal positions; any other class localizes.
+                let expected = if projection.translation().is_some() {
+                    terminal
+                } else {
+                    local
+                };
+                assert_eq!(position, expected, "{name}: {terminal:?}");
+                assert_eq!(
+                    local_point,
+                    (i64::from(local.x), i64::from(local.y)),
+                    "{name}: {terminal:?}"
+                );
+                let expected = mapping
+                    .hit_test(&picture, terminal)
+                    .map(|(_, region)| region.id.as_str().to_owned());
+                assert_eq!(target, expected, "{name}: {terminal:?}");
             }
-            // On an axis-aligned grid a region's visible rectangle is the one its hit
-            // region registered: the cells sampling it.
-            if super::axis_aligned(&projection) {
-                for region in picture.hits().regions() {
-                    let area = region.area;
-                    let rect = cx.visible_rect(LogicalRect::new(
-                        u64::from(area.x),
-                        u64::from(area.y),
-                        u64::from(area.width),
-                        u64::from(area.height),
-                    ));
-                    let registered = frame
-                        .hits()
-                        .regions()
-                        .iter()
-                        .find(|painted| painted.id == region.id)
-                        .map(|painted| painted.area);
-                    assert_eq!(Some(rect), registered, "{name}: {:?}", region.id);
-                }
-            }
-            // A child placed in whole cells composes exactly.
-            let child = ChildLayout::new(2, 1, node.clone());
-            cx.with_child(&child, |cx| {
-                // The same map, whether kept as integers or as a projection.
-                let expected = mapping.terminal_projection().child(2, 1);
-                assert_eq!(cx.projection().matrix(), expected.matrix(), "{name}");
-                assert_eq!(cx.projection().class(), expected.class(), "{name}");
-            });
+        }
+        // Outside the clip a localized pointer sees nothing (an integer translation keeps
+        // the terminal clip, which the pointer is outside).
+        if projection.translation().is_some() {
+            continue;
+        }
+        let outside = Point::new(visible.right(), visible.bottom());
+        let event = crate::event::Event::Mouse(MouseEvent::new(MouseEventKind::Move, outside));
+        cx.with_projection(&projection, visible, &event, |cx, _| {
+            assert!(
+                cx.visible_rect(crate::component::LogicalRect::new(0, 0, 24, 8))
+                    .is_empty(),
+                "{name}"
+            );
         });
         // Leaving the projection restores the integer fast path.
         assert_eq!(cx.projection(), Projection::IDENTITY);
     }
+}
+
+#[test]
+fn a_projection_below_a_placed_child_routes_through_both() {
+    use crate::component::{ChildLayout, EventCx, LayoutId, LayoutNode, LogicalSize};
+    let picture = record(card);
+    let leaf = |id: &'static str, width: u64, height: u64| {
+        LayoutNode::leaf(LayoutId::new(id), LogicalSize::new(width, height))
+    };
+    for (name, projection) in projections() {
+        // Painted from a context whose origin is (3, 2).
+        let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME.width + 3, FRAME.height + 2));
+        let mut frame = Frame::new(&mut buffer);
+        let mut paint = PaintCx::new(&mut frame);
+        let mut mapping = None;
+        paint.with_child(
+            3,
+            2,
+            LocalRect::new(0, 0, FRAME.width, FRAME.height),
+            |cx| {
+                mapping = Some(
+                    cx.draw_picture_resampled(&picture, &projection, ResampleOptions::DEFAULT)
+                        .unwrap()
+                        .mapping,
+                );
+            },
+        );
+        let mapping = mapping.unwrap();
+        let child = ChildLayout::new(3, 2, leaf("scene", 48, 20));
+        let root = LayoutNode::with_children(
+            LayoutId::new("root"),
+            LogicalSize::new(51, 22),
+            vec![child.clone()],
+        );
+        let mut cx = EventCx::new(&root);
+        cx.with_child(&child, |cx| {
+            let visible = mapping.visible();
+            for y in visible.y..visible.bottom() {
+                for x in visible.x..visible.right() {
+                    let terminal = Point::new(x, y);
+                    let Some(local) = mapping.to_local(terminal) else {
+                        continue;
+                    };
+                    let (position, target, _) = route(cx, &projection, visible, &picture, terminal);
+                    assert_eq!(position, local, "{name}: {terminal:?}");
+                    let expected = mapping
+                        .hit_test(&picture, terminal)
+                        .map(|(_, region)| region.id.as_str().to_owned());
+                    assert_eq!(target, expected, "{name}: {terminal:?}");
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn nested_projections_localize_in_turn() {
+    use crate::component::{EventCx, LayoutId, LayoutNode, LogicalSize};
+    use crate::event::Event;
+    let node = LayoutNode::leaf(LayoutId::new("scene"), LogicalSize::new(48, 20));
+    let outer = Projection::scale(2.0).unwrap();
+    let inner = projections()[5].1;
+    let sample = |projection: &Projection, point: Point| {
+        let local = projection
+            .unproject([f64::from(point.x) + 0.5, f64::from(point.y) + 0.5])
+            .unwrap();
+        (
+            super::floor(local[0]).unwrap(),
+            super::floor(local[1]).unwrap(),
+        )
+    };
+    let mut cx = EventCx::new(&node);
+    let clip = Rect::new(0, 0, 96, 40);
+    let mut checked = 0;
+    for y in 0..40 {
+        for x in 0..96 {
+            let terminal = Point::new(x, y);
+            // As nested resampled paints sample: the outer cell, then the inner cell its
+            // centre samples.
+            let (ox, oy) = sample(&outer, terminal);
+            let outer_cell = Point::new(u16::try_from(ox).unwrap(), u16::try_from(oy).unwrap());
+            let (ix, iy) = sample(&inner, outer_cell);
+            let expected = u16::try_from(ix)
+                .ok()
+                .zip(u16::try_from(iy).ok())
+                .map(|(x, y)| Point::new(x, y));
+            let event = Event::Mouse(MouseEvent::new(MouseEventKind::Move, terminal));
+            let routed = cx.with_projection(&outer, clip, &event, |cx, event| {
+                cx.with_projection(&inner, clip, event, |_, event| match event {
+                    Event::Mouse(mouse) => mouse.position,
+                    _ => unreachable!("a pointer stays a pointer"),
+                })
+            });
+            match expected {
+                Some(expected) => {
+                    assert_eq!(routed, expected, "{terminal:?}");
+                    checked += 1;
+                }
+                None => assert_eq!(routed, Point::new(u16::MAX, u16::MAX), "{terminal:?}"),
+            }
+        }
+    }
+    assert!(checked > 100);
+}
+
+#[test]
+fn a_translation_beyond_the_fast_path_localizes() {
+    use crate::component::{EventCx, LayoutId, LayoutNode, LogicalRect, LogicalSize};
+    use crate::event::Event;
+    let node = LayoutNode::leaf(LayoutId::new("scene"), LogicalSize::new(4, 4));
+    let mut cx = EventCx::new(&node);
+    let far = Projection::offset(i64::from(i32::MAX) + 1, 0);
+    let event = Event::Mouse(MouseEvent::new(MouseEventKind::Move, Point::new(2, 2)));
+    let clip = Rect::new(0, 0, 10, 10);
+    cx.with_projection(&far, clip, &event, |cx, event| {
+        let Event::Mouse(mouse) = event else {
+            unreachable!("a pointer stays a pointer");
+        };
+        // Nothing of the child can be under the pointer.
+        assert_eq!(mouse.position, Point::new(u16::MAX, u16::MAX));
+        assert!(cx.visible_rect(LogicalRect::new(0, 0, 4, 4)).is_empty());
+    });
+    // A key passes through unchanged, with nothing clipped.
+    let key = Event::Paste("text".into());
+    cx.with_projection(&projections()[5].1, clip, &key, |cx, event| {
+        assert_eq!(event, &key);
+        assert_eq!(cx.clip(), None);
+    });
+}
+
+#[test]
+fn a_child_at_a_logical_offset_finds_its_descendants_below_a_projection() {
+    use crate::component::{ChildLayout, EventCx, LayoutId, LayoutNode, LogicalSize};
+    use crate::event::Event;
+    let leaf = LayoutNode::leaf(LayoutId::new("leaf"), LogicalSize::new(3, 1));
+    let inner = LayoutNode::with_children(
+        LayoutId::new("inner"),
+        LogicalSize::new(10, 5),
+        vec![ChildLayout::new(2, 2, leaf)],
+    );
+    let root = LayoutNode::with_children(
+        LayoutId::new("root"),
+        LogicalSize::new(40, 20),
+        vec![ChildLayout::new(3, 1, inner)],
+    );
+    let projection = Projection::scale(2.0).unwrap();
+    let mut cx = EventCx::new(&root);
+    // The child at logical (3, 1), drawn from terminal (3, 1) at twice its size.
+    let clip = Rect::new(3, 1, 20, 10);
+    cx.with_transform(3, 1, 3, 1, clip, |cx| {
+        for (terminal, inside) in [
+            (Point::new(8, 6), true),
+            (Point::new(12, 6), true),
+            (Point::new(13, 6), false),
+            (Point::new(8, 8), false),
+        ] {
+            let event = Event::Mouse(MouseEvent::new(MouseEventKind::Move, terminal));
+            cx.with_projection(&projection, clip, &event, |cx, event| {
+                let Event::Mouse(mouse) = event else {
+                    unreachable!("a pointer stays a pointer");
+                };
+                let leaf = cx.find_visible_rect(&LayoutId::new("leaf")).unwrap();
+                assert_eq!(leaf, Rect::new(2, 2, 3, 1));
+                assert_eq!(leaf.contains(mouse.position), inside, "{terminal:?}");
+            });
+        }
+    });
 }
 
 #[test]
