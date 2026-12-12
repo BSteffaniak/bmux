@@ -10582,9 +10582,9 @@ fn local_rows_fingerprint(
         viewport_cols: geometry.cols,
         viewport_rows: geometry.rows,
         surfaces_ptr: Arc::as_ptr(&view_state.presentation_surfaces) as usize,
-        surfaces_revision: *view_state.presentation_surfaces.subscribe().borrow(),
+        surfaces_revision: view_state.presentation_surfaces.revision(),
         layouts_ptr: Arc::as_ptr(&view_state.presentation_layouts) as usize,
-        layouts_revision: *view_state.presentation_layouts.subscribe().borrow(),
+        layouts_revision: view_state.presentation_layouts.revision(),
         unresponsive: view_state.link.unresponsive(),
         dynamic_hash: hasher.finish(),
     }
@@ -10635,7 +10635,7 @@ fn publish_attach_local_rows(
             .dirty
             .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
     }
-    fingerprint.surfaces_revision = *view_state.presentation_surfaces.subscribe().borrow();
+    fingerprint.surfaces_revision = view_state.presentation_surfaces.revision();
     view_state.last_local_rows_fingerprint = Some(fingerprint);
 }
 
@@ -13011,7 +13011,7 @@ fn local_presentation_fingerprint(
         control_catalog_revision: view_state.control_catalog_revision,
         profile_revision: view_state.profile_revision,
         layouts_ptr: Arc::as_ptr(&view_state.presentation_layouts) as usize,
-        layouts_revision: *view_state.presentation_layouts.subscribe().borrow(),
+        layouts_revision: view_state.presentation_layouts.revision(),
         events_ptr: Arc::as_ptr(&view_state.presentation_events) as usize,
         keymap_ptr: std::ptr::from_ref(keymap) as usize,
         dynamic_hash: hasher.finish(),
@@ -14567,11 +14567,11 @@ pub fn render_attach_frame_to_writer<W: Write + ?Sized>(
 fn current_fast_path_meta(view_state: &AttachViewState) -> PresentedFastPathMeta {
     PresentedFastPathMeta {
         surface_registry_ptr: Arc::as_ptr(&view_state.presentation_surfaces) as usize,
-        surface_registry_revision: *view_state.presentation_surfaces.subscribe().borrow(),
+        surface_registry_revision: view_state.presentation_surfaces.revision(),
         extension_registry_ptr: Arc::as_ptr(&view_state.presentation_extensions) as usize,
         extension_registry_len: view_state.presentation_extensions.len(),
         layout_registry_ptr: Arc::as_ptr(&view_state.presentation_layouts) as usize,
-        layout_registry_revision: *view_state.presentation_layouts.subscribe().borrow(),
+        layout_registry_revision: view_state.presentation_layouts.revision(),
         render_capabilities: terminal_render_capabilities(view_state),
         embeds_len: view_state.embeds.len(),
         plugin_focus: view_state.plugin_focus.clone(),
@@ -14580,14 +14580,12 @@ fn current_fast_path_meta(view_state: &AttachViewState) -> PresentedFastPathMeta
 
 fn fast_path_meta_matches(view_state: &AttachViewState, previous: &PresentedFastPathMeta) -> bool {
     previous.surface_registry_ptr == Arc::as_ptr(&view_state.presentation_surfaces) as usize
-        && previous.surface_registry_revision
-            == *view_state.presentation_surfaces.subscribe().borrow()
+        && previous.surface_registry_revision == view_state.presentation_surfaces.revision()
         && previous.extension_registry_ptr
             == Arc::as_ptr(&view_state.presentation_extensions) as usize
         && previous.extension_registry_len == view_state.presentation_extensions.len()
         && previous.layout_registry_ptr == Arc::as_ptr(&view_state.presentation_layouts) as usize
-        && previous.layout_registry_revision
-            == *view_state.presentation_layouts.subscribe().borrow()
+        && previous.layout_registry_revision == view_state.presentation_layouts.revision()
         && previous.render_capabilities == terminal_render_capabilities(view_state)
         && previous.embeds_len == view_state.embeds.len()
         && previous.plugin_focus == view_state.plugin_focus
@@ -19584,9 +19582,9 @@ fn attach_input_hooks_fingerprint(view_state: &AttachViewState) -> AttachInputHo
         extension_registry_ptr: Arc::as_ptr(&view_state.presentation_extensions) as usize,
         extension_registry_len: view_state.presentation_extensions.len(),
         surface_registry_ptr: Arc::as_ptr(&view_state.presentation_surfaces) as usize,
-        surface_registry_revision: *view_state.presentation_surfaces.subscribe().borrow(),
+        surface_registry_revision: view_state.presentation_surfaces.revision(),
         layout_registry_ptr: Arc::as_ptr(&view_state.presentation_layouts) as usize,
-        layout_registry_revision: *view_state.presentation_layouts.subscribe().borrow(),
+        layout_registry_revision: view_state.presentation_layouts.revision(),
         decoration_layout_revision: view_state.decoration_layout_revision,
         control_catalog_revision: view_state.control_catalog_revision,
         extension_dirty_epoch: view_state.dirty.extension_dirty_epoch,

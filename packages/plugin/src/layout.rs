@@ -8,6 +8,7 @@
 use crate::ExtensionRect;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Stable identity of one plugin-owned layout request.
 #[derive(
@@ -282,6 +283,8 @@ pub struct PluginLayoutRegistry {
     maximum_requests_per_owner: usize,
     snapshots: RwLock<BTreeMap<String, PluginLayoutSnapshot>>,
     revision_tx: switchy_async::sync::watch::Sender<u64>,
+    /// The revision `revision_tx` holds, mirrored so reading it takes no lock.
+    revision: AtomicU64,
 }
 
 /// Owner-bound retained layout publisher.
@@ -323,6 +326,7 @@ impl PluginLayoutRegistry {
             maximum_requests_per_owner,
             snapshots: RwLock::new(BTreeMap::new()),
             revision_tx,
+            revision: AtomicU64::new(0),
         }
     }
 
@@ -456,9 +460,17 @@ impl PluginLayoutRegistry {
         self.revision_tx.subscribe()
     }
 
+    /// The revision [`Self::subscribe`] reports, read without subscribing or locking: a receiver
+    /// made only to read it wakes the sender's waiters when it drops.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
     fn notify_changed(&self) {
         self.revision_tx.send_modify(|revision| {
             *revision = revision.wrapping_add(1);
+            self.revision.store(*revision, Ordering::Release);
         });
     }
 
@@ -650,6 +662,7 @@ mod tests {
     #[test]
     fn requests_of_one_owner_are_kept_apart() {
         let registry = PluginLayoutRegistry::new(8);
+        let changes = registry.subscribe();
         let request = |name: &str, cells| {
             PluginLayoutRequest::split(
                 PluginLayoutId::new("owner", name),
@@ -673,6 +686,8 @@ mod tests {
         assert_eq!(registry.requests(), vec![request("b", 5)]);
         assert!(registry.remove_request(&PluginLayoutId::new("owner", "b")));
         assert_eq!(registry.owner_revision("owner"), None);
+        assert_ne!(registry.revision(), 0);
+        assert_eq!(registry.revision(), *changes.borrow());
     }
 
     #[test]

@@ -42,6 +42,7 @@
 use crate::layout::PluginLayoutId;
 use crate::{ExtensionRect, RenderOp};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 use switchy_uuid::Uuid;
@@ -1219,6 +1220,8 @@ pub struct PluginSurfaceRegistry {
     maximum_snapshot_bytes: usize,
     state: RwLock<RegistryState>,
     revision_tx: switchy_async::sync::watch::Sender<u64>,
+    /// The revision `revision_tx` holds, mirrored so reading it takes no lock.
+    revision: AtomicU64,
 }
 
 /// What publishing applied: the outcome and the owner's revision after it.
@@ -1325,6 +1328,7 @@ impl PluginSurfaceRegistry {
             maximum_snapshot_bytes,
             state: RwLock::new(RegistryState::default()),
             revision_tx,
+            revision: AtomicU64::new(0),
         }
     }
 
@@ -1702,9 +1706,17 @@ impl PluginSurfaceRegistry {
         self.revision_tx.subscribe()
     }
 
+    /// The revision [`Self::subscribe`] reports, read without subscribing or locking: a receiver
+    /// made only to read it wakes the sender's waiters when it drops.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
     fn notify_changed(&self) {
         self.revision_tx.send_modify(|revision| {
             *revision = revision.wrapping_add(1);
+            self.revision.store(*revision, Ordering::Release);
         });
     }
 }
@@ -2813,7 +2825,7 @@ mod tests {
             [] as [crate::surface::PluginSurface; 0]
         );
         assert!(changes.has_changed().unwrap());
-        changes.borrow_and_update();
+        assert_eq!(registry.revision(), *changes.borrow_and_update());
         assert_eq!(registry.clear(), 0);
         assert!(!changes.has_changed().unwrap());
     }
@@ -2837,6 +2849,7 @@ mod tests {
         assert_eq!(registry.owner_snapshot("owner"), Some(snapshot));
         let receiver = registry.subscribe();
         assert_eq!(*receiver.borrow(), 1);
+        assert_eq!(registry.revision(), 1);
         assert_eq!(registry.surfaces().len(), 1);
     }
 
