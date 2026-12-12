@@ -2,6 +2,7 @@
 
 use crate::geometry::Rect;
 use crate::grid_fragment::GridTransform;
+use crate::projection::Projection;
 
 /// Fractional root-cell bounds shared by semantics, selection and IME placement.
 /// These describe geometry only; visibility and focus remain caller-owned.
@@ -24,16 +25,22 @@ impl PartialEq for ProjectedBounds {
 impl Eq for ProjectedBounds {}
 
 impl ProjectedBounds {
-    /// Project local geometry without rounding intermediate cell edges.
+    /// Project local geometry through a grid fragment's transform without
+    /// rounding intermediate cell edges: [`Self::from_projection`] through
+    /// [`GridTransform::projection`].
     #[must_use]
     pub fn new(area: Rect, transform: GridTransform) -> Option<Self> {
+        Self::from_projection(area, &transform.projection())
+    }
+
+    /// The bounds of local geometry's projection, without rounding cell edges.
+    /// `None` for an empty area or one reaching behind a projective horizon.
+    #[must_use]
+    pub fn from_projection(area: Rect, projection: &Projection) -> Option<Self> {
         if area.is_empty() {
             return None;
         }
-        Some(Self {
-            min: transform.project([f64::from(area.x), f64::from(area.y)]),
-            max: transform.project([f64::from(area.right()), f64::from(area.bottom())]),
-        })
+        Some(projection.project_cell_rect(area)?.bounds())
     }
 
     /// Intersect with a winning compositor clip before pixel conversion.
@@ -260,6 +267,34 @@ mod tests {
             assert!(bounds.pixel_cover([f64::NAN, 18.0]).is_none());
             assert!(bounds.pixel_cover([10.5, 0.0]).is_none());
         }
+    }
+
+    #[test]
+    fn grid_bounds_are_their_projection_bit_for_bit() {
+        use crate::geometry::Point;
+        for scale in [125, 500, 875, 1000, 1375, 3333, 8000] {
+            let transform = GridTransform::new(Point::new(7, 3), scale).unwrap();
+            for area in [
+                Rect::new(0, 0, 1, 1),
+                Rect::new(3, 9, 17, 4),
+                Rect::new(400, 2, 9, 80),
+            ] {
+                // The formula before bounds were projections.
+                let legacy = ProjectedBounds {
+                    min: transform.project([f64::from(area.x), f64::from(area.y)]),
+                    max: transform.project([f64::from(area.right()), f64::from(area.bottom())]),
+                };
+                assert_eq!(ProjectedBounds::new(area, transform), Some(legacy));
+            }
+            assert_eq!(ProjectedBounds::new(Rect::new(1, 1, 0, 3), transform), None);
+        }
+        // Any projection: a quarter turn about the origin, then a whole-cell offset.
+        let turned = Projection::rotate(std::f64::consts::FRAC_PI_2)
+            .unwrap()
+            .offset_by(10, 0);
+        let bounds = ProjectedBounds::from_projection(Rect::new(0, 0, 4, 2), &turned).unwrap();
+        assert!((bounds.min[0] - 8.0).abs() < 1e-12 && (bounds.max[0] - 10.0).abs() < 1e-12);
+        assert!(bounds.min[1].abs() < 1e-12 && (bounds.max[1] - 4.0).abs() < 1e-12);
     }
 
     #[test]
