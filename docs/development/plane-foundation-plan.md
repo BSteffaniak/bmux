@@ -1939,14 +1939,18 @@ host never sends it to one. Changing version repairs with a full snapshot.
 **Drawing.** The Canvas keeps drawing the cells (and the images below every draw) as before.
 Each draw the renderer can draw becomes an element in a layer over the Canvas: a texture of the
 picture's drawing cells painted by the same cell painter at the current cell metrics (cached by
-picture identity, at most 32), placed with `transform: matrix3d(...)` (the homography from
-texture pixels to Canvas pixels, `BrowserNativeDraw::css_matrix3d`) and clipped with
-`clip-path: path(...)` to the cells it shows (`visible()` minus `hidden()`, merged into
-rectangles; `clip_path_data`). Images above a draw are drawn as their own elements over it, by
-paint order. The layer is rebuilt only when the draws, layers or metrics change, prepared
-before the Canvas commit and swapped in after it; `sync_layers()` re-places it when the
-Canvas's CSS box changes. A draw whose corners lie on or behind the projective horizon cannot
-be a CSS transform and is left to its fallback cells.
+picture identity within 128 MiB, least recently used first out), placed with
+`transform: matrix3d(...)` (the homography from texture pixels to Canvas pixels,
+`BrowserNativeDraw::css_matrix3d`) and clipped with `clip-path: path(...)` to the cells it shows
+(`visible()` minus `hidden()`, merged into rectangles; `clip_path_data`). Images above a draw
+are drawn as their own elements over it, by paint order. The elements are kept across frames:
+a pan only updates a draw's `transform` and `clip-path`, its texture is copied again only when
+its picture or the metrics change, and the image elements are rebuilt only when the images
+above draws change. One frame's draw elements hold at most 256 MiB; draws beyond that show their
+fallback cells. Textures are prepared before the Canvas commit and the elements updated after
+it; `sync_layers()` re-places the layer when the Canvas's (fractional) CSS box changes. A draw
+whose corners lie on or behind the projective horizon cannot be a CSS transform and is left to
+its fallback cells. `packages/web-renderer/src/layer.rs` decides all of this without a DOM.
 
 **Input.** The layer has `pointer-events: none`: pointer input reaches the Canvas and resolves
 through the cell hit regions of the fallback, exactly as for a cells-only viewer.
@@ -1962,10 +1966,14 @@ attach viewers stay on cells.
 the core's `shows`, clip rectangles cover exactly the shown cells, the `matrix3d` maps texture
 corners through the projection for scale, rotation and perspective, horizon and invalid draws),
 `packages/web-renderer/tests/native_wire.rs` (version 5 unchanged for cells-only viewers,
-version 6 round trips, deltas reuse pictures by identity and omit unchanged draws, tampering
-fails closed), `packages/web-host/src/pictures.rs` (tokens agree with the renderer's, demand is
+version 6 round trips, deltas reuse pictures by identity and omit unchanged draws, a full
+snapshot decodes over a committed base that holds the same picture, tampering fails closed),
+`packages/web-renderer/src/layer.rs` (draws and images interleave by paint order, a pan updates
+only the placement, textures stay within their byte budget, image changes repaint the Canvas
+fully), `packages/web-host/src/pictures.rs` (tokens agree with the renderer's, demand is
 the union of recent declarations), `presentation_tests.rs` (the publisher hands the demand to
-the frame authority, version 1 stays cells only, a pan's version-2 delta reuses the picture) and
+the frame authority, version 1 stays cells only, a pan's version-2 delta reuses the picture, a
+viewer that skipped a revision decodes the full snapshot over its committed frame) and
 the TCP acceptance test `negotiated_native_pictures_reach_only_version_two_viewers`; the
 bootstrap source guard checks the viewer's negotiation.
 

@@ -27,5 +27,7 @@ pub use renderer::{BackendCapabilities, BrowserBackend, PresentError, Renderer, 
 
 #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 mod canvas;
+#[cfg(any(test, all(feature = "wasm", target_arch = "wasm32")))]
+mod layer;
 #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 pub use canvas::CanvasRenderer;
