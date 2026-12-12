@@ -2080,7 +2080,7 @@ bterm's renderer is done. What landed, against the list above:
   submission, before the scene), at the window's cell metrics: replaced cells draw background
   and glyph, drawn-over cells the glyph, the rest stay transparent. Textures live in an LRU keyed
   by `NativePicture::same_picture` and the cell metrics, bounded to 32 textures and 64 MiB
-  (32 MiB and 4096 pixels a side each); a texture a frame draws is never evicted during it, a
+  (32 MiB and 4096 pixels a side each, mip chains counted); a texture a frame draws is never evicted during it, a
   failed frame's new textures are dropped, and a font or DPI change drops them all.
 - **Quad.** One homography per draw. Instead of emitting the projected quad with clip-space
   `w`, the geometry is the draw's shown cells (`visible()` minus `hidden()` as row runs, minus

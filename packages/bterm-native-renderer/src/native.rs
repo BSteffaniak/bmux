@@ -27,7 +27,7 @@ pub const PICTURE_CAPABILITIES: PictureCapabilities =
 
 /// The longest side of a picture texture, in pixels.
 pub(crate) const MAX_TEXTURE_SIDE: u32 = 4096;
-/// The largest single picture texture, in bytes (RGBA).
+/// The largest single picture texture, in bytes (RGBA, its mip chain included).
 pub(crate) const MAX_TEXTURE_BYTES: u64 = 32 * 1024 * 1024;
 /// The most native draws one frame draws; later ones keep their fallback cells.
 pub(crate) const MAX_DRAWS: usize = 256;
@@ -124,6 +124,18 @@ pub(crate) fn mip_levels(size: [u32; 2]) -> u32 {
     32 - size[0].max(size[1]).max(1).leading_zeros()
 }
 
+/// The bytes a texture of `size` pixels holds (RGBA), with every level of its mip chain.
+pub(crate) fn texture_bytes(size: [u32; 2]) -> u64 {
+    let (mut width, mut height) = (u64::from(size[0].max(1)), u64::from(size[1].max(1)));
+    let mut bytes = 0;
+    for _ in 0..mip_levels(size) {
+        bytes += width * height * 4;
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+    }
+    bytes
+}
+
 /// The pixel size of a texture holding the cells of a picture with `bounds` at `cell` pixels
 /// per cell, or `None` when it is empty or exceeds the bounds above.
 pub(crate) fn texture_size(bounds: Rect, cell: [f32; 2]) -> Option<[u32; 2]> {
@@ -134,7 +146,7 @@ pub(crate) fn texture_size(bounds: Rect, cell: [f32; 2]) -> Option<[u32; 2]> {
         return None;
     }
     let size = [width as u32, height as u32];
-    (u64::from(size[0]) * u64::from(size[1]) * 4 <= MAX_TEXTURE_BYTES).then_some(size)
+    (texture_bytes(size) <= MAX_TEXTURE_BYTES).then_some(size)
 }
 
 fn multiply(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
@@ -397,7 +409,7 @@ pub(crate) fn damage(
 
 /// The most picture textures kept.
 pub(crate) const MAX_TEXTURES: usize = 32;
-/// The most picture texture bytes kept (RGBA), over all textures.
+/// The most picture texture bytes kept (RGBA, mip chains included), over all textures.
 pub(crate) const MAX_TEXTURE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 
 struct TextureEntry<T> {
@@ -490,7 +502,7 @@ impl<T> TextureLru<T> {
                 fresh: false,
             });
         }
-        let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
+        let bytes = texture_bytes(size);
         if bytes > MAX_TEXTURE_CACHE_BYTES {
             return None;
         }

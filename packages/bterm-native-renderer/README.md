@@ -107,7 +107,7 @@ For each native picture, in paint order after the cell grid:
   Textures are kept in a least-recently-used set keyed by
   `NativePicture::same_picture` (the recording, or one of the same paint) and
   the cell metrics, bounded to 32 textures and 64 MiB (32 MiB each, 4096 pixels
-  a side); a pan reuses the texture, and a texture is never evicted during a
+  a side; the bytes count each texture's mip chain); a pan reuses the texture, and a texture is never evicted during a
   frame that draws it. A frame that fails drops the textures it rendered; a font
   or DPI change drops them all.
 - The draw is one homography: geometry is its shown cells (`visible()` minus

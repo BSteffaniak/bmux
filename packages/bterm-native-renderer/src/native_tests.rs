@@ -96,6 +96,13 @@ fn texture_size_covers_fractional_cells_and_is_bounded() {
     // Within each side but over the byte bound.
     assert_eq!(texture_size(Rect::new(0, 0, 400, 200), [10.0, 20.0]), None);
     assert!(texture_size(Rect::new(0, 0, 400, 50), [10.0, 20.0]).is_some());
+    // The byte bound counts the mip chain: 2896 by 2896 pixels fit 32 MiB at level 0 alone.
+    assert_eq!(texture_bytes([1, 1]), 4);
+    assert_eq!(texture_bytes([4, 2]), (8 + 2 + 1) * 4);
+    assert!(texture_bytes([2048, 2048]) > 2048 * 2048 * 4);
+    assert!(texture_bytes([2048, 2048]) < 2048 * 2048 * 4 * 4 / 3 + 64);
+    assert_eq!(texture_size(Rect::new(0, 0, 362, 181), [8.0, 16.0]), None);
+    assert!(texture_size(Rect::new(0, 0, 300, 150), [8.0, 16.0]).is_some());
 }
 
 /// The quad's texture coordinates are the reference inverse (`PictureMapping::local_point`)
@@ -396,7 +403,7 @@ fn texture_lru_reuses_same_paint_and_stays_bounded() {
     assert_eq!(lru.usage().0, 3);
     // The frame fails: what it admitted is dropped, what was presented stays.
     lru.begin_frame();
-    assert_eq!(lru.usage(), (1, 85 * 69 * 4));
+    assert_eq!(lru.usage(), (1, texture_bytes([85, 69])));
     assert_eq!(lru.get(first.id), Some(&1));
     assert_eq!(lru.get(resized.id), None);
     // Bounded by count: older textures go first, never this frame's.

@@ -302,9 +302,28 @@ fn rotated_edges_show_the_picture_and_what_lies_under_it() {
     let Some(mut renderer) = renderer() else {
         return;
     };
-    let area = area(&renderer);
+    // Over the default background, and over a backdrop of coloured glyphs on a coloured
+    // background, so the cells under the edges reach the GPU glyph and colour alike.
+    let backdrops: [fn(&mut PaintCx<'_, '_>, Rect); 2] = [
+        |_, _| {},
+        |cx, area| {
+            cx.fill(
+                LocalRect::terminal(area),
+                "#",
+                Style::new().fg(Color::Yellow).bg(Color::Red),
+            );
+        },
+    ];
+    for backdrop in backdrops {
+        rotated_edges_over(&mut renderer, backdrop);
+    }
+}
+
+fn rotated_edges_over(renderer: &mut NativeRenderer, backdrop: fn(&mut PaintCx<'_, '_>, Rect)) {
+    let area = area(renderer);
     let rotated = Projection::rotate(0.35).unwrap().offset_by(12, 3);
     let native = prepare(area, crate::PICTURE_CAPABILITIES, |cx| {
+        backdrop(cx, area);
         cx.draw_picture_projected(&card(), &rotated).unwrap();
     });
     let [draw] = native.native_pictures() else {
@@ -314,7 +333,7 @@ fn rotated_edges_show_the_picture_and_what_lies_under_it() {
         !draw.underlays().is_empty(),
         "the rotated edges have underlays"
     );
-    let background = prepare(area, crate::PICTURE_CAPABILITIES, |_| {});
+    let background = prepare(area, crate::PICTURE_CAPABILITIES, |cx| backdrop(cx, area));
     renderer.present_shared(background).unwrap();
     let under = renderer.readback().unwrap();
     renderer.present_shared(native.clone()).unwrap();
