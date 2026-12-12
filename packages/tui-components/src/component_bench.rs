@@ -29,6 +29,9 @@
 //!   a plane panning a column each frame: the same scaled pictures at new places.
 //! - `components/plane-thumbnail-zoom`: the same items while the zoom steps between 0.4, 0.45
 //!   and 0.5 every frame: the thumbnails' sizes change every frame, their content never does.
+//! - `components/panel-pulse`: 20 bordered panels whose border colour changes every frame (a
+//!   focus pulse), each holding notes that write their text over the panel's fill: the panels
+//!   repaint every frame, their notes never change.
 //!
 //! See docs/development/render-performance.md and docs/development/plane-foundation-plan.md.
 
@@ -91,9 +94,11 @@ enum Change {
     PlaneThumbnails,
     /// How far a plane of thumbnails is zoomed out.
     ThumbnailZoom,
+    /// The border colour of panels whose notes write over their fill.
+    PanelPulse,
 }
 
-const SCENARIOS: [(&str, Change); 11] = [
+const SCENARIOS: [(&str, Change); 12] = [
     ("components/static-ticker", Change::Ticker),
     ("components/all-change", Change::All),
     ("components/period-2", Change::Period(2)),
@@ -105,6 +110,7 @@ const SCENARIOS: [(&str, Change); 11] = [
     ("components/plane-bodies", Change::PlaneBodies),
     ("components/plane-thumbnails", Change::PlaneThumbnails),
     ("components/plane-thumbnail-zoom", Change::ThumbnailZoom),
+    ("components/panel-pulse", Change::PanelPulse),
 ];
 /// Items of the list scenarios: more than the frames scroll past.
 const LIST_ITEMS: usize = 400;
@@ -181,6 +187,36 @@ impl Component for Card {
                 hash.wrapping_mul(31).wrapping_add(u64::from(byte))
             }),
         )
+    }
+}
+
+/// Lines of text written over whatever is under them (a panel's fill), with a stable identity
+/// and revision.
+struct Notes {
+    id: LayoutId,
+    lines: [String; 9],
+}
+
+impl Component for Notes {
+    fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+        LayoutNode::leaf(
+            self.id.clone(),
+            LogicalSize::new(
+                constraints.max_width(),
+                constraints.max_height().unwrap_or(0),
+            ),
+        )
+    }
+
+    fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        let width = u16::try_from(layout.size.width).unwrap_or(0);
+        for (row, line) in (0..).zip(&self.lines) {
+            cx.write_line(LocalRect::new(0, row, width, 1), &Line::from(line.as_str()));
+        }
+    }
+
+    fn revision(&self) -> ComponentRevision {
+        ComponentRevision::new(1, 1)
     }
 }
 
@@ -455,6 +491,24 @@ impl Bench {
             Change::ListCards | Change::ListRows => {
                 cx.paint_component(&VirtualListComponent::new("list", list, list_state), area);
             }
+            Change::PanelPulse => {
+                let border =
+                    Style::new().fg(Color::Indexed(70 + u8::try_from(frame % 6).unwrap_or(0)));
+                for index in 0..20_u16 {
+                    let notes = Notes {
+                        id: LayoutId::new(format!("panel/{index}/notes")),
+                        lines: std::array::from_fn(|row| {
+                            format!("{row}: partition {index}.{row} materialized")
+                        }),
+                    };
+                    let panel = Surface::new(notes)
+                        .id(format!("panel/{index}"))
+                        .background(Style::new().bg(Color::Rgb(20, 24, 36)))
+                        .border(Border::rounded().style(border));
+                    let (column, row) = (index % 4, index / 4);
+                    cx.paint_component(&panel, Rect::new(column * 50, row * 12, 50, 11));
+                }
+            }
             Change::PlaneBodies | Change::PlaneThumbnails | Change::ThumbnailZoom => {
                 let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
                 Plane::new(bodies, &bodies.index, styles)
@@ -624,6 +678,7 @@ fn cached_and_uncached_frames_write_the_same_bytes() {
             Change::Period(_) => {}
             Change::Ticker
             | Change::Pan
+            | Change::PanelPulse
             | Change::Overlay
             | Change::ListCards
             | Change::ListRows
