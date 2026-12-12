@@ -686,7 +686,8 @@ impl Recorder {
     /// [`CellReplayBlocker`], and no cell it drew over or restyled held a wide grapheme. When
     /// every such cell was blank, the frame's cell there is the patch a scratch frame would hold
     /// and the picture draws over anything; otherwise it keeps `base` as its underlay and draws
-    /// only over the same cells (see [`super::PictureInner::underlay`]).
+    /// only over the same cells (see [`super::PictureInner::underlay`]). The underlay counts
+    /// toward the byte budget: a picture it would take past the budget is declined.
     pub fn finish_through(
         self,
         raster: Buffer,
@@ -699,6 +700,7 @@ impl Recorder {
         if let Some(blocker) = self.blocker {
             return Err(ThroughDecline::Blocked(blocker));
         }
+        let max_bytes = self.budget.max_bytes;
         let mut picture = self
             .finish_with(raster, FrameChannels::default(), None, reads_clip)
             .map_err(ThroughDecline::Budget)?;
@@ -738,6 +740,11 @@ impl Recorder {
             let Some(inner) = std::sync::Arc::get_mut(&mut picture.0) else {
                 unreachable!("a picture just recorded is not shared");
             };
+            if inner.bytes + bytes > max_bytes {
+                return Err(ThroughDecline::Budget(PictureError::TooManyBytes {
+                    max: max_bytes,
+                }));
+            }
             inner.bytes += bytes;
             inner.underlay = Some(base);
         }

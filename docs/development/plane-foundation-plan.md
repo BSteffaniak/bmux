@@ -1248,8 +1248,9 @@ only over the same cells:
 - **Recording.** `finish_through` declines only when a cell it drew over or restyled held a wide
   grapheme (whose repair only its operations know). When every such cell was blank the picture is
   the patch a scratch frame holds, as before, and draws over anything. Otherwise it keeps its
-  underlay (charged to its bytes) and its drawn-over and restyled cells are the frame's cells after
-  it painted.
+  underlay (charged to its bytes, and declined when that takes it past the picture's byte budget,
+  `an_underlay_counts_toward_the_picture_budget`) and its drawn-over and restyled cells are the
+  frame's cells after it painted.
 - **Drawing.** Such a picture draws through the cells path only where the cells under its
   drawn-over and restyled runs are its underlay's (`Buffer::same_run_at`, raw cells when stored
   alike); those runs are then copied like opaque ones. Elsewhere it declines and the component

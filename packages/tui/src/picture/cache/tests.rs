@@ -329,6 +329,51 @@ fn text_drawn_over_painted_cells_is_drawn_only_over_the_same_cells() {
     assert_eq!(stats.hits, 2, "{stats:?}");
 }
 
+/// The underlay a picture drawn over painted cells keeps counts toward its byte budget: a
+/// budget that holds the picture as a patch over blank cells declines it over painted ones.
+#[test]
+fn an_underlay_counts_toward_the_picture_budget() {
+    let over_blank = |cx: &mut PaintCx<'_, '_>| {
+        cx.paint_component(&Text, Rect::new(0, 0, 5, 1));
+    };
+    let over_dots = |cx: &mut PaintCx<'_, '_>| {
+        cx.fill(LocalRect::terminal(AREA), ".", Style::new().fg(Color::Red));
+        cx.paint_component(&Text, Rect::new(0, 0, 5, 1));
+    };
+    let patch = run(
+        &mut Box::new(PictureCache::with_config(config())),
+        4,
+        &over_blank,
+    )
+    .bytes;
+    let kept = run(
+        &mut Box::new(PictureCache::with_config(config())),
+        4,
+        &over_dots,
+    )
+    .bytes;
+    assert!(patch > 0 && kept > patch, "{patch} then {kept}");
+    let tight = PictureCacheConfig {
+        budget: crate::picture::PictureBudget {
+            max_bytes: patch,
+            ..config().budget
+        },
+        ..config()
+    };
+    let stats = run(
+        &mut Box::new(PictureCache::with_config(tight)),
+        6,
+        &over_blank,
+    );
+    assert!(stats.hits > 0, "{stats:?}");
+    let stats = run(
+        &mut Box::new(PictureCache::with_config(tight)),
+        6,
+        &over_dots,
+    );
+    assert_eq!((stats.hits, stats.bytes), (0, 0), "{stats:?}");
+}
+
 #[test]
 fn a_confirmation_over_other_cells_starts_the_warm_up_again() {
     let mut cache = Box::new(PictureCache::with_config(config()));
