@@ -118,10 +118,21 @@ impl ArrangedConnector {
     }
 }
 
+/// The largest width and the largest height among `routes`' targets.
+fn target_extent(routes: &[ArrangedConnector]) -> (f64, f64) {
+    routes.iter().fold((0.0, 0.0), |(width, height), route| {
+        (
+            width.max(route.target.width),
+            height.max(route.target.height),
+        )
+    })
+}
+
 /// An arrangement's routes as a [`ConnectorSource`], inked on demand by a closure (see
 /// [`ArrangedPlane::connector_source`]).
 pub struct ArrangedConnectors<'a, F> {
     routes: &'a [ArrangedConnector],
+    target_extent: Option<(f64, f64)>,
     ink: F,
 }
 
@@ -136,6 +147,10 @@ impl<F: Fn(&ArrangedConnector) -> ConnectorInk> ConnectorSource for ArrangedConn
 
     fn target(&self, index: usize) -> ItemBounds {
         self.routes[index].target
+    }
+
+    fn target_extent(&self) -> Option<(f64, f64)> {
+        self.target_extent
     }
 
     fn route(&self, index: usize) -> ConnectorRoute<'_> {
@@ -174,7 +189,11 @@ pub struct ArrangedPlane<Id, Z> {
     pub placed: Vec<ArrangedItem<Id>>,
     /// The placements' rectangles by item id, in the arrangement's order.
     pub index: PlaneIndex,
-    /// The routed links, in the arrangement's order.
+    /// The routed links, in the arrangement's order. The largest target among them is worked
+    /// out when the plane is made, as each connector's bounds are when it is made
+    /// ([`ArrangedConnector::bounds`]): replacing one with a connector entering a larger item
+    /// leaves it stale, so make the plane again instead (adding or removing routes only stops
+    /// [`Self::connector_source`] offering it).
     pub routes: Vec<ArrangedConnector>,
     /// The regions, in the arrangement's order (by depth, then path).
     pub regions: Vec<ArrangedZone<Z>>,
@@ -185,6 +204,9 @@ pub struct ArrangedPlane<Id, Z> {
     /// Zones bridging the arrangement's layer gap (see [`Self::options`]).
     pub zone_config: ZoneConfig,
     by_item: BTreeMap<ItemId, usize>,
+    /// How many routes there were, and the largest width and height among their targets, when
+    /// the plane was made.
+    target_extent: (usize, (f64, f64)),
 }
 
 impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
@@ -245,7 +267,8 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
                     bounds_of(c.to),
                 ))
             })
-            .collect();
+            .collect::<Vec<ArrangedConnector>>();
+        let target_extent = (routes.len(), target_extent(&routes));
         let regions = arrangement
             .regions
             .iter()
@@ -279,6 +302,7 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
             },
             zone_config: ZoneConfig::DEFAULT,
             by_item,
+            target_extent,
         }
     }
 
@@ -325,8 +349,10 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
         &self,
         ink: F,
     ) -> ArrangedConnectors<'_, F> {
+        let (count, extent) = self.target_extent;
         ArrangedConnectors {
             routes: &self.routes,
+            target_extent: (count == self.routes.len()).then_some(extent),
             ink,
         }
     }

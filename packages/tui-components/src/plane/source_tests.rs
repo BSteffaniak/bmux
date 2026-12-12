@@ -181,6 +181,8 @@ struct Counting<'a> {
     routes: Vec<Cell<u32>>,
     inks: Vec<Cell<u32>>,
     targets: Cell<usize>,
+    /// What it offers as [`ConnectorSource::target_extent`].
+    extent: Option<(f64, f64)>,
 }
 
 impl<'a> Counting<'a> {
@@ -193,6 +195,7 @@ impl<'a> Counting<'a> {
             routes: connectors.iter().map(|_| Cell::new(0)).collect(),
             inks: connectors.iter().map(|_| Cell::new(0)).collect(),
             targets: Cell::new(0),
+            extent: None,
         }
     }
 
@@ -221,6 +224,10 @@ impl ConnectorSource for Counting<'_> {
     fn target(&self, index: usize) -> ItemBounds {
         self.targets.set(self.targets.get() + 1);
         self.connectors[index].target
+    }
+
+    fn target_extent(&self) -> Option<(f64, f64)> {
+        self.extent
     }
 
     fn ink(&self, index: usize) -> ConnectorInk {
@@ -291,6 +298,47 @@ fn a_source_is_asked_for_routes_and_inks_only_of_selected_connectors_once_a_fram
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_source_offering_its_target_extent_is_asked_for_no_target_when_every_item_is_a_point() {
+    let scene = Scene::new(ConnectorFlow::LeftToRight, 40, 30);
+    let connectors = scene.connectors();
+    let plain = Counting::new(&connectors);
+    let mut hinted = Counting::new(&connectors);
+    hinted.extent = Some(
+        connectors
+            .iter()
+            .fold((0.0, 0.0), |(width, height), connector| {
+                (
+                    f64::max(width, connector.target.width),
+                    f64::max(height, connector.target.height),
+                )
+            }),
+    );
+    let viewport = Rect::new(0, 0, 60, 20);
+    // Far out every item is a point: the extent decides there are no arrowheads. Close in it
+    // does not decide, and the targets are looked at until one gets an arrowhead.
+    for (zoom, asked) in [(0.02, false), (0.05, false), (0.3, true), (1.0, true)] {
+        let camera = scene.camera((0.5, 0.5), zoom);
+        let expected = fresh(
+            &scene,
+            scene.options,
+            Path::Source(&plain),
+            camera,
+            viewport,
+        );
+        hinted.reset();
+        let drawn = fresh(
+            &scene,
+            scene.options,
+            Path::Source(&hinted),
+            camera,
+            viewport,
+        );
+        assert_eq!(drawn, expected, "zoom {zoom}: the extent changes no cell");
+        assert_eq!(hinted.targets.get() > 0, asked, "zoom {zoom}");
     }
 }
 

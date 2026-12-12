@@ -667,10 +667,17 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
     ) {
         let zoom = state.camera().zoom;
         let detail = state.config.detail;
-        let arrowheads = (0..connectors.connector_count()).any(|index| {
-            let target = connectors.target(index);
-            detail.level(target.width, target.height, zoom) != DetailLevel::Point
-        });
+        // A level only rises with an item's size at a zoom that is not negative, so a target as
+        // large as the largest of each side bounds them all (an empty source offers (0, 0)).
+        let all_points = zoom >= 0.0
+            && connectors.target_extent().is_some_and(|(width, height)| {
+                detail.level(width, height, zoom) == DetailLevel::Point
+            });
+        let arrowheads = !all_points
+            && (0..connectors.connector_count()).any(|index| {
+                let target = connectors.target(index);
+                detail.level(target.width, target.height, zoom) != DetailLevel::Point
+            });
         let fade_toward = self
             .styles
             .palette

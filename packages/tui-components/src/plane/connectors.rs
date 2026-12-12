@@ -265,6 +265,15 @@ pub trait ConnectorSource {
         self.route(index).target
     }
 
+    /// A width and a height at least as large as every connector's target's (each may come from
+    /// a different target; larger is allowed, smaller is not), or `None`. When a target that
+    /// large would be drawn as a point, so is every target, and a plane decides there are no
+    /// arrowheads without asking for any target: far zoomed out, a frame then costs nothing per
+    /// connector off the viewport. Keep it with the routes; the default offers none.
+    fn target_extent(&self) -> Option<(f64, f64)> {
+        None
+    }
+
     /// Connector `index`'s ink.
     fn ink(&self, index: usize) -> ConnectorInk;
 }
