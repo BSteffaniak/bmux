@@ -156,12 +156,8 @@ impl PrivateInputGate {
                             && !stroke.modifiers.hyper
                             && !stroke.modifiers.meta =>
                     {
+                        // Keys are in typed notation: Shift+A is `A`.
                         let mut bytes = [0; 4];
-                        let ch = if stroke.modifiers.shift && ch.is_ascii_alphabetic() {
-                            ch.to_ascii_uppercase()
-                        } else {
-                            ch
-                        };
                         controller.insert(ch.encode_utf8(&mut bytes));
                         bytes.wipe();
                     }
@@ -322,8 +318,9 @@ mod tests {
         use bmux_keyboard::{KeyCode, KeyStroke, Modifiers};
         let gate = PrivateInputGate::new(Capture { fail_resume: false });
         let _lease = gate.acquire().unwrap();
+        // Shift+A as the runtime delivers it (typed notation).
         let shifted = Event::Key(KeyStroke::with_modifiers(
-            KeyCode::Char('a'),
+            KeyCode::Char('A'),
             Modifiers {
                 shift: true,
                 ..Modifiers::NONE

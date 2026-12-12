@@ -34,10 +34,10 @@ use bmux_tui::paint::PaintCx;
 use bmux_tui::terminal_io::{TerminalGuard, poll_event, terminal_size};
 use bmux_tui::text::Line;
 
-/// The DOM key value for a key press, if the page should see it.
-fn dom_key(code: KeyCode, shift: bool) -> Option<String> {
+/// The DOM key value for a key press, if the page should see it (keys are in
+/// typed notation, so Shift+A is already `A`).
+fn dom_key(code: KeyCode) -> Option<String> {
     Some(match code {
-        KeyCode::Char(ch) if shift => ch.to_uppercase().collect(),
         KeyCode::Char(ch) => ch.to_string(),
         KeyCode::Space => " ".into(),
         KeyCode::Enter => "Enter".into(),
@@ -166,7 +166,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if stroke.key == KeyCode::Tab {
                     let focus = state.focus_next(&current, u32::from(view_rows), m.shift);
                     outcome = Some(document.dispatch(InputEvent::Focus { node: focus })?);
-                } else if let Some(key) = dom_key(stroke.key, m.shift) {
+                } else if let Some(key) = dom_key(stroke.key) {
                     outcome = Some(document.dispatch(InputEvent::Key {
                         key,
                         modifiers: Modifiers {

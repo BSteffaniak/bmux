@@ -84,7 +84,7 @@ fn half_scale_minifies() {
     );
 }
 
-/// Shift+letter as the runtime reports it: the lowercase letter with Shift held.
+/// Shift+letter as the runtime reports it: the uppercase letter it types, with Shift held.
 const fn shifted(letter: char) -> Event {
     Event::Key(KeyStroke::with_modifiers(
         KeyCode::Char(letter),
@@ -99,9 +99,9 @@ const fn shifted(letter: char) -> Event {
 fn shifted_letters_step_backwards() {
     let mut showcase = Resample::new();
     let now = Instant::now();
-    let _ = showcase.handle(&shifted('j'), now);
-    let _ = showcase.handle(&shifted('k'), now);
-    let _ = showcase.handle(&shifted('r'), now);
+    let _ = showcase.handle(&shifted('J'), now);
+    let _ = showcase.handle(&shifted('K'), now);
+    let _ = showcase.handle(&shifted('R'), now);
     assert_eq!((showcase.skew_x, showcase.skew_y), (-1, -1));
     assert!((showcase.degrees - 345.0).abs() < 1e-9);
 }

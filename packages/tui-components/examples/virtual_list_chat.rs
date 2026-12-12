@@ -345,8 +345,7 @@ impl Chat {
         match stroke.key {
             KeyCode::Char('c') if stroke.modifiers.ctrl => Some(Update::exit()),
             KeyCode::Char('q') => Some(Update::exit()),
-            // The runtime reports Shift+G as `g` with Shift held.
-            KeyCode::Char('g' | 'G') if stroke.modifiers.shift => {
+            KeyCode::Char('G') => {
                 self.animate(ScrollTarget::Bottom);
                 Some(Update::redraw())
             }

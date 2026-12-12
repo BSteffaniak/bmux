@@ -2221,16 +2221,12 @@ fn bounded_publication_error(error: &bmux_error::Error) -> String {
     format!("Audience publication rejected; committed scene retained: {detail}")
 }
 
-/// Restore the semantic character from the canonical lowercase-plus-Shift key.
+/// The overlay input a key names: the character it types (TUI keys are in
+/// typed notation, so Shift+R is `R`).
 fn overlay_key_input(key: &bmux_keyboard::KeyStroke) -> Option<String> {
     match key.key {
         KeyCode::Escape => Some("escape".to_owned()),
         KeyCode::Char(character) if !key.modifiers.ctrl && !key.modifiers.alt => {
-            let character = if key.modifiers.shift && character.is_ascii_alphabetic() {
-                character.to_ascii_uppercase()
-            } else {
-                character
-            };
             Some(character.to_string())
         }
         _ => None,
@@ -2947,7 +2943,7 @@ mod tests {
         let run =
             KeyStroke::with_modifiers(KeyCode::Char('r'), bmux_keyboard::Modifiers::default());
         let restart = KeyStroke::with_modifiers(
-            KeyCode::Char('r'),
+            KeyCode::Char('R'),
             bmux_keyboard::Modifiers {
                 shift: true,
                 ..bmux_keyboard::Modifiers::default()
@@ -3028,7 +3024,7 @@ mod tests {
         player.local_view.painted_focus = Some("demo".into());
         for (shift, expected) in [(false, "r"), (true, "R")] {
             let key = KeyStroke::with_modifiers(
-                KeyCode::Char('r'),
+                KeyCode::Char(expected.chars().next().unwrap()),
                 bmux_keyboard::Modifiers {
                     shift,
                     ..bmux_keyboard::Modifiers::default()

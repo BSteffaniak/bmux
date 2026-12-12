@@ -857,12 +857,8 @@ impl App {
 
     fn key(&mut self, stroke: KeyStroke) -> Option<Action> {
         let modifiers = stroke.modifiers;
-        let code = match stroke.key {
-            KeyCode::Char(c) if modifiers.shift && c.is_ascii_lowercase() => {
-                KeyCode::Char(c.to_ascii_uppercase())
-            }
-            other => other,
-        };
+        // Keys are in typed notation: Shift+H is `H`.
+        let code = stroke.key;
         if modifiers.ctrl {
             return match code {
                 KeyCode::Char('c') => Some(Action::Quit),

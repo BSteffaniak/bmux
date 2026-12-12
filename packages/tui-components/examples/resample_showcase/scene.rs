@@ -397,7 +397,7 @@ impl Resample {
                 self.switch(-1);
                 Handled::REDRAW
             }
-            Event::Key(key) => self.key(crate::support::typed(*key), now),
+            Event::Key(key) => self.key(key.key, now),
             Event::Mouse(mouse) => self.mouse(*mouse),
             Event::Resize(_) => Handled::REDRAW,
             _ => Handled::NONE,
