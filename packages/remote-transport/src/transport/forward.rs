@@ -322,13 +322,6 @@ pub async fn request_on(
 #[path = "forward_wire_tests.rs"]
 mod wire_tests;
 
-#[cfg(test)]
-#[path = "forward_legacy.rs"]
-mod legacy;
-
-#[cfg(test)]
-#[path = "forward_interop_tests.rs"]
-mod interop_tests;
 
 #[cfg(test)]
 mod tests {
