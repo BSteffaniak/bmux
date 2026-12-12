@@ -14,6 +14,10 @@ version     = { workspace = true }
 name              = "live-publication-performance"
 required-features = ["presentation"]
 
+[[example]]
+name              = "native-pictures"
+required-features = ["presentation"]
+
 [dependencies]
 # Tokio's runtime (switchy_async's Tokio backend), which this crate's Tokio-based libraries
 # need; it takes precedence over the native runtime in any build that links this crate.
