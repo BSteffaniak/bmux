@@ -694,9 +694,7 @@ impl BrowserPlaybook<'_> {
         let [header, slot] = layout.children.as_slice() else {
             return;
         };
-        cx.with_child_size(0, 0, header.node.size, |child| {
-            self.header().paint(&header.node, child);
-        });
+        cx.paint_retained_at(&self.header(), 0, 0, &header.node);
         let fit = self.fit(
             layout.size.width,
             Some(layout.size.height.saturating_sub(header.node.size.height)),

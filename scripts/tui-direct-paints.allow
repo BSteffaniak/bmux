@@ -1,7 +1,8 @@
-# Direct `.paint(` and `::paint(` calls the TUI layers' library code may make: every other component a container
-# paints goes through the picture cache (`PaintCx::paint_retained`, `paint_retained_at`,
-# `paint_component`). scripts/check-tui-paint-caches.sh fails on a direct call not listed here and
-# on a listed one that no longer exists. Each entry is `path: the call's source line, trimmed`,
+# Direct `.paint(` and `::paint(` calls the library code of the TUI layers and of the component
+# hosts built on them may make: every other component a container paints goes through the
+# picture cache (`PaintCx::paint_retained`, `paint_retained_at`, `paint_component`).
+# scripts/check-tui-paint-caches.sh fails on a direct call not listed here and on a listed one
+# that no longer exists. Each entry is `path: the call's source line, trimmed`,
 # once per call, under a comment saying why it paints directly.
 # See docs/development/plane-foundation-plan.md (F4, "Direct child paints").
 
@@ -88,3 +89,92 @@ packages/tui-components/src/plane/live.rs: content.body.paint(&body.node, cx);
 # the surface): the wrapper is recorded as the surface's picture source, holds the component's
 # layout as its only child, and its entry covers the component.
 packages/tui-components/src/world/scene.rs: element.paint(&body.node, cx);
+
+# Component hosts outside the TUI layers (the plugin host's component viewport, the plugin UI's
+# element tree, the presenter and its runtime, and plugins).
+
+# Roots: a component painted as the root of a frame of its own (a viewport, a scene being
+# prepared, a frame snapshotted for a host). There is no parent paint for a picture to replace;
+# the frame that paints it lends the cache (or not) and its children go through it.
+packages/plugin/src/component_viewport.rs: |cx| component.paint(&self.layout, cx),
+packages/plugin/src/component_viewport.rs: component.paint(&self.layout, &mut PaintCx::new(&mut frame));
+packages/plugin/src/component_viewport.rs: self.paint(component).hits
+packages/plugin-ui/src/tui.rs: let painted = viewport.paint(component);
+packages/presenter/src/browser.rs: |cx| component.paint(&layout, cx),
+plugins/broadcast-plugin/src/inline_ui.rs: root.paint(&layout, &mut PaintCx::new(&mut frame));
+plugins/broadcast-plugin/src/inline_ui.rs: root.paint(&layout, &mut PaintCx::new(&mut frame));
+plugins/broadcast-plugin/src/setup_ui.rs: root.paint(&layout, &mut PaintCx::new(&mut Frame::new(&mut buffer)));
+plugins/broadcast-plugin/src/startup_ui.rs: root.paint(&layout, &mut PaintCx::new(&mut Frame::new(&mut buffer)));
+plugins/presenter-plugin/src/owner.rs: component.paint(&layout, &mut PaintCx::new(&mut frame));
+plugins/presenter-plugin/src/owner.rs: focused_component.paint(&layout, &mut PaintCx::new(&mut focused_frame));
+plugins/presenter-plugin/src/owner.rs: operator.paint(&operator_layout, &mut PaintCx::new(&mut operator_frame));
+plugins/presenter-plugin/src/owner.rs: overlay.paint(&layout, &mut PaintCx::new(&mut frame));
+plugins/presenter-plugin/src/player.rs: component.paint(&layout, cx)
+plugins/presenter-plugin/src/player.rs: |cx| component.paint(&layout, cx),
+plugins/tab-bar-plugin/src/rename_input.rs: let painted = viewport.paint(&component);
+plugins/tab-bar-plugin/src/toasts.rs: let painted = viewport.paint(&component);
+
+# The plugin UI's element tree is not made of components: its elements paint into the plugin
+# UI's own `Painted` output by `ExtensionRect`, with no layout node, identity or revision (the
+# tree's root is painted by its runtime, and a component embedded in it through a viewport above).
+packages/plugin-ui/src/element.rs: child.paint(
+packages/plugin-ui/src/element.rs: child.paint(
+packages/plugin-ui/src/element.rs: child.paint(ExtensionRect::new(x, y, w, h), &child_path, cache, out);
+packages/plugin-ui/src/element.rs: child.paint(child_rect, &path, cache, out);
+packages/plugin-ui/src/element.rs: child.paint(inner, &child_path, cache, out);
+packages/plugin-ui/src/element.rs: child.paint(inner, path, cache, &mut painted);
+packages/plugin-ui/src/runtime.rs: view.paint(
+
+# Painters that are not components: the sidebar's chrome and scrollbar, a selectable list painted
+# from caller state into an area, and the tab bar's rename field painted into a row.
+plugins/presenter-plugin/src/gallery.rs: self.list.paint(
+plugins/sidebar-plugin/src/view.rs: bar.paint(track, &scrollbar.state, cx);
+plugins/sidebar-plugin/src/view.rs: self.chrome.paint(cx, width, height);
+plugins/tab-bar-plugin/src/ui.rs: let painted = rename_input::paint(&state.edit_buffer, width, x, row, styles.editing);
+
+# Delegation: a wrapper painting the component it wraps, builds or chooses from the same layout
+# node (whose entry, under that node's `LayoutId`, already covers it).
+packages/presenter-runtime/src/mirror_component.rs: EmbeddedSurface::new(self.surface()).paint(layout, cx);
+packages/presenter/src/browser.rs: self.text(layout.size.width).paint(layout, cx);
+packages/presenter/src/component.rs: .paint(layout, cx);
+packages/presenter/src/component.rs: self.0.paint(layout, cx);
+packages/presenter/src/component.rs: self.child.paint(layout, cx);
+packages/presenter/src/component.rs: self.text().paint(layout, cx);
+packages/presenter/src/component.rs: self.tree().paint(layout, cx);
+packages/presenter/src/component.rs: self.tree(layout.size.width).paint(layout, cx);
+packages/presenter/src/component.rs: self.tree(self.committed_stack(layout)).paint(layout, cx);
+packages/presenter/src/viewer.rs: cx.with_style(self.theme.background, |cx| self.tree().paint(layout, cx));
+packages/presenter/src/viewer.rs: self.0.paint(layout, cx);
+plugins/presenter-plugin/src/demo.rs: self.text().paint(layout, cx);
+plugins/presenter-plugin/src/gallery.rs: cx.with_style(style, |cx| self.viewport(l.size.width).paint(l, cx));
+plugins/presenter-plugin/src/gallery.rs: self.0.paint(layout, cx);
+plugins/presenter-plugin/src/gallery.rs: self.native.paint(l, cx);
+plugins/presenter-plugin/src/gallery.rs: self.tree().paint(l, cx);
+plugins/presenter-plugin/src/gallery.rs: self.tree().paint(layout, cx);
+plugins/presenter-plugin/src/gallery.rs: self.visit(false, |control| control.paint(l, cx));
+plugins/presenter-plugin/src/gallery.rs: |control| control.paint(layout, cx),
+plugins/presenter-plugin/src/mirror.rs: (**self).paint(layout, cx);
+plugins/presenter-plugin/src/mirror.rs: self.mirror.paint(layout, cx);
+plugins/presenter-plugin/src/owner.rs: self.child.paint(layout, cx);
+plugins/presenter-plugin/src/playbook_component.rs: .paint(layout, cx);
+plugins/presenter-plugin/src/playbook_live.rs: self.content().paint(layout, cx);
+plugins/presenter-plugin/src/player.rs: self.component.paint(layout, cx);
+plugins/presenter-plugin/src/rich.rs: .paint(layout, cx);
+plugins/sidebar-plugin/src/view.rs: Self::Card(card) => card.paint(layout, cx),
+plugins/sidebar-plugin/src/view.rs: Self::Header(header) => header.paint(layout, cx),
+
+# The presenter viewer's scroll viewport writes the scroll state it resolves back to the viewer
+# while it paints (`ScrollViewComponent::retain_state`); drawn from a picture it would not.
+packages/presenter/src/viewer.rs: |cx| self.viewport(child.node.size).paint(&child.node, cx),
+
+# Not routed yet (follow-up, unmeasured): children a plugin lays out during its own paint and
+# places by a rectangle rather than a child layout (the player's slide, overlay and notes; the
+# sidebar's tab list), and the sidebar card's field text, painted between the card's selection
+# scope registrations. Routing them needs a check that each honoured its tight size (as
+# `paint_component` makes) and a measurement in the plugin's own frames.
+plugins/presenter-plugin/src/player.rs: |child| component.paint(&layout, child),
+plugins/presenter-plugin/src/player.rs: |child| notes.paint(&layout, child),
+plugins/presenter-plugin/src/player.rs: |child| overlay.paint(&layout, child),
+plugins/presenter-plugin/src/player.rs: |child| overlay.paint(&layout, child),
+plugins/sidebar-plugin/src/view.rs: block.paint(&child.node, cx);
+plugins/sidebar-plugin/src/view.rs: list.paint(&node, cx);

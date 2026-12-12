@@ -28,16 +28,21 @@ if [[ -n "${entries}" ]]; then
 fi
 
 # Every component a container paints goes through the picture cache (`PaintCx::paint_retained`,
-# `paint_retained_at`, `paint_component`), so a direct `.paint(` call in the TUI layers' library
-# code must be listed, with why, in scripts/tui-direct-paints.allow: delegation to a component
-# with the same layout node, painters that are not components, and children that cannot keep a
-# picture of their own. Method calls (`.paint(`) and path calls (`Component::paint(`) both count.
-# Test modules (from a `#[cfg(test)] mod name {` at the top level to its closing `}` in column
-# one, `tests.rs`, `*_tests.rs`, `tests/`) and benches are not scanned.
+# `paint_retained_at`, `paint_component`), so a direct `.paint(` call in the library code of the
+# TUI layers and of the component hosts built on them (the plugin host's component viewport, the
+# plugin UI's element tree, the presenter and its runtime, and plugins) must be listed, with
+# why, in scripts/tui-direct-paints.allow: delegation to a component with the same layout node,
+# roots painted into a frame of their own, painters that are not components, and children that
+# cannot keep a picture of their own. Method calls (`.paint(`) and path calls
+# (`Component::paint(`) both count. Test modules (from a `#[cfg(test)] mod name {` at the top
+# level to its closing `}` in column one, `tests.rs`, `*_tests.rs`, `tests/`) and benches are not
+# scanned.
 allow="scripts/tui-direct-paints.allow"
 found="$(
     grep -rlE --include='*.rs' '(\.|::)paint\(' packages/tui/src packages/tui-components/src \
-        packages/tui-runtime/src packages/arrange/src | LC_ALL=C sort | while read -r file; do
+        packages/tui-runtime/src packages/arrange/src packages/plugin/src packages/plugin-ui/src \
+        packages/presenter/src packages/presenter-runtime/src plugins/*/src |
+        LC_ALL=C sort | while read -r file; do
         case "${file}" in
             */tests.rs | *_tests.rs | */tests/* | *_bench.rs | */bench.rs) continue ;;
         esac
