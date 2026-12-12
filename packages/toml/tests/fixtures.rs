@@ -7,19 +7,7 @@
 //!   results and error messages, documents written back unedited and after BMUX's edits,
 //!   serialized TOML, and typed serde results and errors.
 
-mod shared {
-    #[macro_use]
-    #[path = "typed.rs"]
-    pub mod typed;
-    #[path = "edits.rs"]
-    pub mod edits;
-    #[path = "engine_bmux.rs"]
-    pub mod engine_bmux;
-    #[path = "errors.rs"]
-    pub mod errors;
-    #[path = "records.rs"]
-    pub mod records;
-}
+mod shared;
 
 use std::path::{Path, PathBuf};
 
