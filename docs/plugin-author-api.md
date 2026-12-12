@@ -429,12 +429,29 @@ lives only in BPDL: the generated manifest's `[[extensions]]` carries it
 contributions without creating an instance, and an instance registers that
 same data for each `extend`;
 `author::manifest_contribution::<Point>(PLUGIN_MANIFEST)` decodes it for a
-plugin's own checks. BMUX itself declares none: status-line segments are
-contributed
-through the tab
-bar's `status-items` service (`set-status-item`, see `examples/native-plugin`),
-its one status
-model.
+plugin's own checks.
+
+The BMUX server declares the points of `packages/plugin-sdk/bpdl/host.bpdl`
+on one `ExtensionPoints` (`BmuxServer::extension_points`) and collects every
+loaded plugin's contributions once it activated, bundled or as a dynamic
+library (process-packaged plugins contribute nothing):
+
+| Point                        | Consumer in the server                                                                                                                                                                  |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bmux.host.lifecycle/v1`     | `host_lifecycle::register`: startup steps join the startup registry (run before the server reports ready), shutdown steps the shutdown registry, phase by phase                         |
+| `bmux.host.remote-access/v1` | `host_remote_access::RemoteAccess`: asked for every request on a stream admitted from outside the host                                                                                  |
+| `bmux.host.connections/v1`   | `host_connections::Connections`: `connected` before a bound connection's first request, `disconnected` when it ends, `attached` when the server picks a connection to show something on |
+
+Every loaded plugin also owns the points under its id
+(`bmux.snapshot.participant/v1` is the snapshot plugin's), read through its
+activation's port (`bmux_plugin::owned_extensions`). At shutdown the server
+withdraws each plugin's contributions before deactivating it.
+`packages/cli/tests/foundational_dylib_integration.rs` runs the foundational
+plugins' contributions as dynamic libraries in a real server.
+
+Status-line segments are not an extension point: they are contributed
+through the tab bar's `status-items` service (`set-status-item`, see
+`examples/native-plugin`), its one status model.
 
 - `bmux_plugin::ExtensionPoints` is the generic host side. A host declares
   points (`declare::<Point>()`) and collects contributions from each
@@ -448,8 +465,9 @@ model.
   `withdraw(plugin)` removes a plugin's contributions when its instance
   goes away.
 - Plugins can still declare their own extension points in their package
-  (`counter-display`). Such points are typed the same way, but no host
-  declares them.
+  (`counter-display`, `bmux.snapshot.participant/v1`). Such points are typed
+  the same way, no host declares them, and only the owning plugin reads
+  their contributions.
 
 ## Host IO and child processes
 
@@ -761,9 +779,20 @@ component roles from the same package.
 
 ## Known gaps
 
-- The BMUX server declares no extension points and consumes no
-  `ExtensionSet`; only `TestHost` hosts them. The surface, layout, attach and
-  prompt contracts live in `packages/plugin`.
+- Attach clients declare no extension points. What a plugin shows in an
+  attach client reaches it as contracts, not contributions: published
+  presentations, presentation streams and described UIs (forwarded `publish`
+  state or streams, discovered from manifests), input through the
+  provider-scoped `attach-input` interface, and prompts and actions through
+  the activation ports an attachment binds to its kept frontend instances.
+  The in-process attach companions of bundled plugins (tab bar, sidebar,
+  bells, agent alerts, broadcast indicator) are still installed by the
+  CLI's bundling glue by plugin id: each takes the attachment's live
+  presentation registries (`AttachPresentationResources`), which cannot
+  cross into a dynamic library, and an attachment keeps no instance of
+  those plugins to collect contributions from. Moving them onto a host
+  point means giving each a frontend component the attachment keeps for its
+  lifetime.
 - `TestHost` has no virtual clock. Plugins use the real plug-rt timers, and
   tests wait with bounded polls. A test-driven clock is not tractable without
   changing production timing: bundled plug-rt time *is* Tokio's (the
