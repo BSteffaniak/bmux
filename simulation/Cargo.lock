@@ -873,7 +873,6 @@ dependencies = [
  "bmux_snapshot_protocol",
  "switchy_error_derive",
  "switchy_thread",
- "switchy_time",
 ]
 
 [[package]]

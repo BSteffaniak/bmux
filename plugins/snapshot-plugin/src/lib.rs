@@ -623,7 +623,8 @@ fn start_debounce(
                 continue;
             }
             let dirty_flag = orchestrator.dirty_flag();
-            if dirty_flag.take_dirty_after_debounce(debounce_ms).is_none() {
+            if !dirty_flag.take_dirty_after_debounce(std::time::Duration::from_millis(debounce_ms))
+            {
                 continue;
             }
             if let Err(error) = orchestrator.save_now().await {

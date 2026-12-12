@@ -11,7 +11,11 @@
 #![warn(clippy::all, clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
 
-use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use bmux_plugin_sdk::rt::time::Instant;
+use switchy_thread::sync::atomic::{AtomicBool, Ordering};
+use switchy_thread::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use bmux_snapshot_protocol::SnapshotStatusReport;
 
@@ -20,33 +24,39 @@ pub use own_participants::OwnParticipants;
 
 // ── Dirty flag ──────────────────────────────────────────────────────
 
-/// Atomic dirty-mark + last-marked timestamp.
+/// Atomic dirty-mark + the time it was last marked.
 ///
 /// The snapshot plugin marks it when a participant reports a change of
 /// its saved state; its debounce loop takes it
 /// ([`take_dirty_after_debounce`](SnapshotDirtyFlag::take_dirty_after_debounce))
-/// and saves once the flag has been set long enough ago.
+/// and saves once the flag has been set long enough ago. Times are on the
+/// plugin's clock (`rt::time`), monotonic, as its debounce timer's.
 #[derive(Debug, Default)]
 pub struct SnapshotDirtyFlag {
     dirty: AtomicBool,
-    last_marked_epoch_ms: AtomicU64,
+    last_marked: Mutex<Option<Instant>>,
 }
 
 impl SnapshotDirtyFlag {
     /// Create a fresh flag in the clean state.
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             dirty: AtomicBool::new(false),
-            last_marked_epoch_ms: AtomicU64::new(0),
+            last_marked: Mutex::new(None),
         }
     }
 
-    /// Mark state as dirty. Records the current epoch-ms timestamp
-    /// for the debounce window.
+    fn last_marked_slot(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.last_marked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Mark state as dirty. Records the current time for the debounce
+    /// window.
     pub fn mark_dirty(&self) {
-        let now = epoch_millis_now();
-        self.last_marked_epoch_ms.store(now, Ordering::SeqCst);
+        *self.last_marked_slot() = Some(Instant::now());
         self.dirty.store(true, Ordering::SeqCst);
     }
 
@@ -61,37 +71,30 @@ impl SnapshotDirtyFlag {
         self.dirty.store(false, Ordering::SeqCst);
     }
 
-    /// The epoch-ms timestamp when the flag was most recently marked
-    /// dirty. Returns `0` if the flag has never been marked.
+    /// When the flag was most recently marked dirty, if ever.
     #[must_use]
-    pub fn last_marked_epoch_ms(&self) -> u64 {
-        self.last_marked_epoch_ms.load(Ordering::SeqCst)
+    pub fn last_marked(&self) -> Option<Instant> {
+        *self.last_marked_slot()
     }
 
-    /// If the flag is dirty and the last-marked timestamp is at least
-    /// `debounce_ms` in the past, atomically clear the flag and
-    /// return the previous timestamp. Otherwise return `None`.
+    /// If the flag is dirty and was last marked at least `debounce` ago,
+    /// atomically clear it and return `true`. Otherwise return `false`.
     ///
     /// Used by the snapshot plugin's background task to decide when
     /// to flush.
-    pub fn take_dirty_after_debounce(&self, debounce_ms: u64) -> Option<u64> {
+    pub fn take_dirty_after_debounce(&self, debounce: Duration) -> bool {
         if !self.is_dirty() {
-            return None;
-        }
-        let last = self.last_marked_epoch_ms();
-        let now = epoch_millis_now();
-        if now.saturating_sub(last) < debounce_ms {
-            return None;
+            return false;
         }
         if self
-            .dirty
+            .last_marked()
+            .is_some_and(|marked| marked.elapsed() < debounce)
+        {
+            return false;
+        }
+        self.dirty
             .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
-        {
-            Some(last)
-        } else {
-            None
-        }
     }
 }
 
@@ -140,15 +143,6 @@ pub struct DryRunReport {
     pub message: String,
 }
 
-// ── Utilities ───────────────────────────────────────────────────────
-
-#[allow(clippy::cast_possible_truncation)]
-fn epoch_millis_now() -> u64 {
-    switchy_time::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,35 +151,35 @@ mod tests {
     fn dirty_flag_starts_clean() {
         let flag = SnapshotDirtyFlag::new();
         assert!(!flag.is_dirty());
-        assert_eq!(flag.last_marked_epoch_ms(), 0);
+        assert_eq!(flag.last_marked(), None);
     }
 
     #[test]
-    fn dirty_flag_mark_sets_bit_and_timestamp() {
+    fn dirty_flag_mark_sets_bit_and_time() {
         let flag = SnapshotDirtyFlag::new();
         flag.mark_dirty();
         assert!(flag.is_dirty());
-        assert!(flag.last_marked_epoch_ms() > 0);
+        assert!(flag.last_marked().is_some());
     }
 
     #[test]
-    fn dirty_flag_clear_resets_bit_but_keeps_timestamp() {
+    fn dirty_flag_clear_resets_bit_but_keeps_time() {
         let flag = SnapshotDirtyFlag::new();
         flag.mark_dirty();
-        let ts = flag.last_marked_epoch_ms();
+        let marked = flag.last_marked();
         flag.clear();
         assert!(!flag.is_dirty());
-        assert_eq!(flag.last_marked_epoch_ms(), ts);
+        assert_eq!(flag.last_marked(), marked);
     }
 
     #[test]
     fn take_dirty_after_debounce_waits_for_window() {
         let flag = SnapshotDirtyFlag::new();
         flag.mark_dirty();
-        // Immediately: debounce window (1s) not yet elapsed.
-        assert!(flag.take_dirty_after_debounce(1_000).is_none());
-        // Zero-ms debounce always takes.
-        assert!(flag.take_dirty_after_debounce(0).is_some());
+        // Immediately: debounce window (1h) not yet elapsed.
+        assert!(!flag.take_dirty_after_debounce(Duration::from_secs(3600)));
+        // Zero debounce always takes.
+        assert!(flag.take_dirty_after_debounce(Duration::ZERO));
         // Flag is now clean.
         assert!(!flag.is_dirty());
     }

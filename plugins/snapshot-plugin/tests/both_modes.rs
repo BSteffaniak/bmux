@@ -177,29 +177,6 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
         .map_err(|error| failed(mode, &format!("restore: {error:?}")))?;
     assert_eq!((applied.restored_plugins, applied.failed_plugins), (1, 0));
 
-    // A reported change is saved once it settles for the debounce window.
-    let before = state
-        .status()
-        .await?
-        .map_err(|_| failed(mode, "status"))?
-        .last_write_epoch_ms;
-    switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
-    host.remote::<snapshot_changes_v1::v1::Client>()
-        .mark_dirty()
-        .await?;
-    let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
-    loop {
-        let status = state.status().await?.map_err(|_| failed(mode, "status"))?;
-        if status.last_write_epoch_ms > before {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{mode:?}: the debounce never saved the reported change"
-        );
-        switchy_async::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-
     // Restoring a participant needs the host's startup admission, which is
     // open only while the startup step restores.
     let refused = host
@@ -244,6 +221,57 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
         .await?
         .map_err(|_| failed(mode, "restore"))?;
     assert_eq!((applied.restored_plugins, applied.failed_plugins), (0, 0));
+    host.shutdown().await
+}
+
+/// A reported change is saved once it settled for the debounce window, and
+/// not before: the debounce loop's passes (one per 200 ms) and the window
+/// (1 s) run on the test host's virtual clock, so each pass is a step of the
+/// test.
+async fn debounced_save(mode: Mode) -> author::Result<()> {
+    const PASS: std::time::Duration = std::time::Duration::from_millis(200);
+    let dir = data_dir();
+    let host = TestHost::in_data_dir(mode, dir.path().to_path_buf())
+        .virtual_clock()
+        .settings(PLUGIN, settings("debounce-ms = 1000\n"))
+        .load(bmux_snapshot_plugin::plugin_crate())
+        .await?
+        .start()
+        .await?;
+    let state = host.remote::<snapshot_state::v1::Client>();
+    let last_write = || async {
+        Ok::<_, author::Error>(
+            state
+                .status()
+                .await?
+                .map_err(|_| failed(mode, "status"))?
+                .last_write_epoch_ms,
+        )
+    };
+    // The loop's next pass waits on the clock.
+    let next_pass = || async {
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, host.wait_for_timers(1))
+            .await
+            .map_err(|_| failed(mode, "the debounce loop never waited"))?
+    };
+    next_pass().await?;
+    // Nothing on disk yet: the startup restore found no file.
+    let before = last_write().await?;
+    assert_eq!(before, None, "{mode:?}");
+    host.remote::<snapshot_changes_v1::v1::Client>()
+        .mark_dirty()
+        .await?;
+    // Four passes inside the window save nothing.
+    for _ in 0..4 {
+        assert_eq!(host.advance_to_next_timer()?, PASS, "{mode:?}");
+        next_pass().await?;
+        assert_eq!(last_write().await?, before, "{mode:?}: saved early");
+    }
+    // The fifth pass, a window after the report, saves it (before waiting
+    // again).
+    assert_eq!(host.advance_to_next_timer()?, PASS, "{mode:?}");
+    next_pass().await?;
+    assert!(last_write().await?.is_some(), "{mode:?}: never saved");
     host.shutdown().await
 }
 
@@ -310,6 +338,11 @@ async fn disabled_snapshot_persists_nothing(mode: Mode) -> author::Result<()> {
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn snapshot_save_and_restore_in_both_modes() {
     both_modes(save_and_restore).await.unwrap();
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reported_change_is_saved_after_the_debounce_window_in_both_modes() {
+    both_modes(debounced_save).await.unwrap();
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
