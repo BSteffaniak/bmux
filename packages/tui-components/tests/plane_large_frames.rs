@@ -68,7 +68,7 @@ fn the_whole_plane_is_fitted_with_the_overview() {
     let mut plane = LargePlane::new();
     let arranged = started.elapsed();
     assert_eq!(plane.board.plane.index.len(), 2400);
-    assert!(plane.board.plane.routes.len() > 2000);
+    assert!(plane.board.plane.routes().len() > 2000);
     // Six zones of three sub-zones each.
     assert_eq!(plane.board.plane.regions.len(), 6 + 6 * 3);
     check(&mut plane, "plane_large_fitted");

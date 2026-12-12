@@ -189,12 +189,6 @@ pub struct ArrangedPlane<Id, Z> {
     pub placed: Vec<ArrangedItem<Id>>,
     /// The placements' rectangles by item id, in the arrangement's order.
     pub index: PlaneIndex,
-    /// The routed links, in the arrangement's order. The largest target among them is worked
-    /// out when the plane is made, as each connector's bounds are when it is made
-    /// ([`ArrangedConnector::bounds`]): replacing one with a connector entering a larger item
-    /// leaves it stale, so make the plane again instead (adding or removing routes only stops
-    /// [`Self::connector_source`] offering it).
-    pub routes: Vec<ArrangedConnector>,
     /// The regions, in the arrangement's order (by depth, then path).
     pub regions: Vec<ArrangedZone<Z>>,
     /// Everything placed.
@@ -204,9 +198,10 @@ pub struct ArrangedPlane<Id, Z> {
     /// Zones bridging the arrangement's layer gap (see [`Self::options`]).
     pub zone_config: ZoneConfig,
     by_item: BTreeMap<ItemId, usize>,
-    /// How many routes there were, and the largest width and height among their targets, when
-    /// the plane was made.
-    target_extent: (usize, (f64, f64)),
+    /// The routed links ([`Self::routes`]), read-only so the extent below stays theirs.
+    routes: Vec<ArrangedConnector>,
+    /// The largest width and height among the routes' targets.
+    target_extent: (f64, f64),
 }
 
 impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
@@ -268,7 +263,7 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
                 ))
             })
             .collect::<Vec<ArrangedConnector>>();
-        let target_extent = (routes.len(), target_extent(&routes));
+        let target_extent = target_extent(&routes);
         let regions = arrangement
             .regions
             .iter()
@@ -304,6 +299,14 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
             by_item,
             target_extent,
         }
+    }
+
+    /// The routed links, in the arrangement's order. They are read-only: the largest target
+    /// among them is worked out once, when the plane is made, for
+    /// [`ConnectorSource::target_extent`]; arrange again to change them.
+    #[must_use]
+    pub fn routes(&self) -> &[ArrangedConnector] {
+        &self.routes
     }
 
     /// The placement drawn as `item`.
@@ -349,10 +352,9 @@ impl<Id: Ord + Clone, Z: Clone> ArrangedPlane<Id, Z> {
         &self,
         ink: F,
     ) -> ArrangedConnectors<'_, F> {
-        let (count, extent) = self.target_extent;
         ArrangedConnectors {
             routes: &self.routes,
-            target_extent: (count == self.routes.len()).then_some(extent),
+            target_extent: Some(self.target_extent),
             ink,
         }
     }

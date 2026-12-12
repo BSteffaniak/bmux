@@ -132,7 +132,7 @@ impl Scene {
             let mut seen = BTreeSet::new();
             let mut stack = vec![selected];
             while let Some(at) = stack.pop() {
-                for route in &plane.routes {
+                for route in plane.routes() {
                     let (from, to) = if forward {
                         (route.from, route.to)
                     } else {
@@ -337,7 +337,7 @@ fn plane_metrics() {
     println!(
         "plane bench: {} items, {} connectors, {} zones, arranged in {:?}",
         scene.plane.placed.len(),
-        scene.plane.routes.len(),
+        scene.plane.routes().len(),
         scene.zones.len(),
         started.elapsed()
     );
@@ -369,9 +369,9 @@ fn every_path_paints_the_same_frames() {
         usize::try_from(ITEMS).unwrap_or(0)
     );
     assert!(
-        scene.plane.routes.len() > 5000,
+        scene.plane.routes().len() > 5000,
         "{}",
-        scene.plane.routes.len()
+        scene.plane.routes().len()
     );
     for (zoom, at) in ZOOMS
         .into_iter()
