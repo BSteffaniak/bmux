@@ -156,7 +156,7 @@ fn golden_text_view_both_axis_scrollbars() {
     });
     assert_eq!(
         buffer_rows(text_frame.buffer()),
-        vec!["hij│", "nop█", "█── "]
+        vec!["hij│", "nop┃", "━── "]
     );
 }
 
@@ -244,7 +244,7 @@ fn golden_recent_list_menu_and_chart_polish() {
             list.paint(&list_layout, cx);
         });
     });
-    assert_eq!(buffer_rows(list_frame.buffer()), vec!["  Two│", "  Thr█"]);
+    assert_eq!(buffer_rows(list_frame.buffer()), vec!["  Two│", "  Th…┃"]);
 
     let menu_items = [MenuItem::rich(
         "new",

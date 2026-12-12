@@ -975,7 +975,7 @@ mod tests {
             Some(Rect::new(5, 0, 1, 3))
         );
         let buffer = paint(&view, tight(6, 3));
-        assert_eq!(buffer.get(Point::new(5, 2)).unwrap().symbol, "█");
+        assert_eq!(buffer.get(Point::new(5, 2)).unwrap().symbol, "┃");
         let short = state(6, 3, b"one");
         let view = TerminalViewComponent::new("t", &short)
             .cursor(false)

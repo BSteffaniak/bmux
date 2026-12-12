@@ -5,12 +5,15 @@ area 0,0 20x4
   2|Your full name      |
   3|                    |
 [styles]
- s0 plain
+ s0 mod=bold
+ s1 fg=red mod=bold
+ s2 plain
+ s3 fg=bright-black
 [style-runs]
-  0 s0*20
-  1 s0*20
-  2 s0*20
-  3 s0*20
+  0 s0*4 s1*2 s2*14
+  1 s2*20
+  2 s3*14 s2*6
+  3 s2*20
 [frame]
  cursor=none
  focus-scope=none

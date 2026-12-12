@@ -590,10 +590,12 @@ impl<'a> Table<'a> {
                 horizontal_scrollbar_policy: ScrollbarPolicy::horizontal(),
             },
             focus_style: crate::common::DEFAULT_FOCUS_STYLE,
+            // Without colors, the header is bold and the selected row reversed, so the
+            // selection shows whether or not the table has the focus.
             styles: TableStyles {
-                header: Style::new(),
+                header: Style::new().add_modifier(Modifier::BOLD),
                 row: Style::new(),
-                selected: Style::new(),
+                selected: Style::new().add_modifier(Modifier::REVERSED),
                 selected_column: Style::new(),
                 selected_cell: Style::new(),
                 hovered: Style::new(),
@@ -1281,15 +1283,25 @@ impl<'a> Table<'a> {
     }
 
     fn row_style(&self, index: usize, row: &TableRow, state: &TableState) -> Style {
+        let base = self.row_base_style(index, row, state);
+        if state.selected == Some(index)
+            && state.interaction.focused
+            && !state.interaction.disabled
+            && !row.disabled
+        {
+            base.patch(self.focus_style)
+        } else {
+            base
+        }
+    }
+
+    /// A body row's own style (disabled, selected, hovered or plain), without the focus overlay.
+    const fn row_base_style(&self, index: usize, row: &TableRow, state: &TableState) -> Style {
         if state.interaction.disabled || row.disabled {
             self.styles.disabled
-        } else if state.selected == Some(index) {
-            if state.interaction.focused {
-                self.styles.selected.patch(self.focus_style)
-            } else {
-                self.styles.selected
-            }
-        } else if state.hovered == Some(index) {
+        } else if matches!(state.selected, Some(selected) if selected == index) {
+            self.styles.selected
+        } else if matches!(state.hovered, Some(hovered) if hovered == index) {
             self.styles.hovered
         } else {
             self.styles.row
@@ -1312,12 +1324,31 @@ impl<'a> Table<'a> {
         state: &TableState,
     ) -> Line {
         let mut spans = Vec::new();
+        // A highlighted row's cells (and the separators between them) carry its style, so the
+        // highlight is one unbroken band across the row.
+        let row_base = match row_index.and_then(|index| Some((index, self.rows.get(index)?))) {
+            Some((index, row)) if !header => self.row_base_style(index, row, state),
+            _ => self.styles.row,
+        };
+        let highlighted = !header && row_base != self.styles.row;
+        let focus = !header
+            && row_index == state.selected
+            && state.interaction.focused
+            && !state.interaction.disabled
+            && row_index.is_some_and(|row| self.rows.get(row).is_some_and(|row| !row.disabled));
+        let separator = if highlighted {
+            row_base
+        } else {
+            self.styles.separator
+        };
+        let separator = if focus {
+            separator.patch(self.focus_style)
+        } else {
+            separator
+        };
         for (index, (cell, width)) in cells.zip(widths.iter().copied()).enumerate() {
             if index > 0 {
-                spans.push(Span::styled(
-                    self.policy.cell_separator,
-                    self.styles.separator,
-                ));
+                spans.push(Span::styled(self.policy.cell_separator, separator));
             }
             let align = self
                 .columns
@@ -1336,13 +1367,8 @@ impl<'a> Table<'a> {
             } else if state.selected_column == Some(index) {
                 self.styles.selected_column
             } else {
-                self.styles.row
+                row_base
             };
-            let focus = !header
-                && row_index == state.selected
-                && state.interaction.focused
-                && !state.interaction.disabled
-                && row_index.is_some_and(|row| self.rows.get(row).is_some_and(|row| !row.disabled));
             spans.extend(line.spans.into_iter().map(|span| {
                 let style = base.patch(span.style);
                 Span::styled(
@@ -2411,7 +2437,7 @@ mod tests {
             .render(Rect::new(0, 0, 6, 4), &state, &mut frame);
 
         assert_eq!(frame.buffer().row_symbols(0).as_deref(), Some("Name  "));
-        assert_eq!(frame.buffer().row_symbols(3).as_deref(), Some("██─── "));
+        assert_eq!(frame.buffer().row_symbols(3).as_deref(), Some("━━─── "));
     }
 
     #[test]
@@ -2432,7 +2458,7 @@ mod tests {
             .render(Rect::new(0, 0, 6, 3), &state, &mut frame);
 
         assert_eq!(frame.buffer().row_symbols(1).as_deref(), Some("two  │"));
-        assert_eq!(frame.buffer().row_symbols(2).as_deref(), Some("thr… █"));
+        assert_eq!(frame.buffer().row_symbols(2).as_deref(), Some("thr… ┃"));
     }
 
     #[test]
@@ -2472,7 +2498,7 @@ mod tests {
             .policy(TablePolicy::bare().horizontal_scrollbar(ScrollbarAxisLayoutMode::Gutter))
             .render(Rect::new(0, 0, 5, 2), &state, &mut frame);
 
-        assert_eq!(frame.buffer().row_symbols(1).as_deref(), Some("██───"));
+        assert_eq!(frame.buffer().row_symbols(1).as_deref(), Some("━━───"));
     }
 
     #[test]

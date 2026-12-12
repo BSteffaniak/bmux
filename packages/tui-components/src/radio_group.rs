@@ -411,7 +411,7 @@ impl Component for RadioGroupComponent<'_, '_> {
                     cx.write_line_with_fallback_style(
                         LocalRect::new(0, 0, layout.size.width.try_into().unwrap_or(u16::MAX), 1),
                         &self.group.line(index, option, state),
-                        self.fallback,
+                        crate::common::surface_fallback(self.group.styles.normal, self.fallback),
                     );
                     cx.push_hit(
                         SceneRegion::new(

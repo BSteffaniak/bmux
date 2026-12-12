@@ -808,7 +808,7 @@ mod tests {
         assert_eq!(frame.semantics().regions()[0].role, "scroll");
         assert_eq!(
             rows(&frame, Rect::new(6, 3, 10, 3)),
-            vec!["zero     █", "one      █", "two      │"]
+            vec!["zero     ┃", "one      ┃", "two      │"]
         );
     }
 
@@ -866,7 +866,7 @@ mod tests {
         assert_eq!(layout.children[0].node.size.height, 2);
         assert_eq!(
             rows(&frame, Rect::new(0, 0, 4, 3)),
-            vec!["hij│", "nop█", "█── ",]
+            vec!["hij│", "nop┃", "━── ",]
         );
     }
 

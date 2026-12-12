@@ -713,6 +713,15 @@ fn action_width(action: &ActionButton) -> u16 {
     Button::new(action.label.as_str()).width()
 }
 
+impl crate::theme::ComponentTheme {
+    /// Convert this semantic component theme into [`ActionRowStyles`]: the
+    /// buttons' styles, so a row of actions focuses like a lone button.
+    #[must_use]
+    pub fn action_row_styles(self) -> ActionRowStyles {
+        self.button_styles()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;

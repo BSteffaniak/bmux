@@ -258,6 +258,7 @@ impl Ui<'_, '_, '_> {
             background: Some(self.theme.surface()),
             border,
             focused_border: self.theme.accent(),
+            ..PaneStyles::DEFAULT
         });
         if let Some(right) = right {
             pane = pane.right_title(right);

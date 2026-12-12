@@ -122,6 +122,22 @@ impl InteractionState {
     }
 }
 
+/// The background a control's `normal` style paints, beneath a caller's row
+/// fallback style: the cells a control fills past its text keep the surface
+/// its theme put it on instead of resetting to the terminal's defaults.
+#[cfg(any(
+    feature = "checkbox",
+    feature = "date-picker",
+    feature = "radio-group",
+    feature = "select-dropdown"
+))]
+#[must_use]
+pub(crate) const fn surface_fallback(normal: Style, fallback: Style) -> Style {
+    let mut surface = Style::new();
+    surface.bg = normal.bg;
+    surface.patch(fallback)
+}
+
 /// Default keyboard-focus overlay, visible without color or extra layout cells.
 /// Controls with a `focus_style` builder can opt out with `Style::new()`.
 pub const DEFAULT_FOCUS_STYLE: Style = Style::new().add_modifier(Modifier::UNDERLINE);

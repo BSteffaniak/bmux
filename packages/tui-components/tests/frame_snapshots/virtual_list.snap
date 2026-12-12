@@ -1,9 +1,9 @@
 area 0,0 16x5
 [text]
-  0|first message  █|
-  1|               █|
-  2|second         █|
-  3|message        █|
+  0|first message  ┃|
+  1|               ┃|
+  2|second         ┃|
+  3|message        ┃|
   4|               │|
 [styles]
  s0 plain

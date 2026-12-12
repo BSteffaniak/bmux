@@ -263,7 +263,7 @@ fn paint_draws_visible_rows_registers_visible_regions_and_the_scrollbar() {
         .map(|row| row.chars().nth(11).expect("gutter column"))
         .collect();
     // top 10 of 25: the one-cell thumb sits on row 1 of 5.
-    assert_eq!(gutter, ['│', '█', '│', '│', '│']);
+    assert_eq!(gutter, ['│', '┃', '│', '│', '│']);
     assert_eq!(
         painted.hits,
         [
@@ -313,7 +313,7 @@ fn overlay_scrollbars_share_content_width_and_hide_without_overflow() {
     assert_eq!(tree.children[0].node.size.width, 6);
     let painted = paint(&overlay, &tree);
     // Overlay mode draws even without overflow, over the last content column.
-    assert!(painted.rows[0].ends_with('█'));
+    assert!(painted.rows[0].ends_with('┃'));
 
     let on_overflow = list(&cards, &state).chrome(
         VirtualListChrome::interactive().scrollbar(ScrollbarAxisLayoutMode::OverlayOnOverflow),
@@ -349,7 +349,7 @@ fn stale_layout_nodes_paint_nothing_and_ignore_events() {
         EventOutcome::Ignored
     );
     assert_eq!(top(&state), 0);
-    assert_eq!(paint(&component, &current).rows[0], "0:0        █");
+    assert_eq!(paint(&component, &current).rows[0], "0:0        ┃");
     // An index change after layout also invalidates the node.
     state
         .borrow_mut()
@@ -616,7 +616,7 @@ fn overscroll_reveals_blank_rows_that_register_nothing() {
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].1, Rect::new(0, 0, 11, 2));
     // The thumb stays pinned at the content bottom.
-    assert!(painted.rows[4].ends_with('█'));
+    assert!(painted.rows[4].ends_with('┃'));
     // Further overscroll stops one content row short of empty.
     send(&component, &tree, &mouse(MouseEventKind::ScrollDown, 1, 1));
     layout(&component, 12, 5);
@@ -815,7 +815,7 @@ fn position_estimates_drive_the_thumb_and_drag_mapping() {
     let thumb = painted
         .rows
         .iter()
-        .position(|row| row.ends_with('█'))
+        .position(|row| row.ends_with('┃'))
         .expect("thumb drawn");
     assert_eq!(thumb, 2, "70 estimated rows above the window");
     // The top of the track maps before the window, clamped to its first row.
@@ -847,7 +847,7 @@ fn position_estimates_drive_the_thumb_and_drag_mapping() {
     });
     state.borrow_mut().set_position(ListPosition::Top);
     let tree = layout(&mismatched, 12, 5);
-    assert!(paint(&mismatched, &tree).rows[0].ends_with('█'));
+    assert!(paint(&mismatched, &tree).rows[0].ends_with('┃'));
 }
 
 #[test]

@@ -132,7 +132,7 @@ fn marks_scale_rows_and_keyed_items_onto_the_whole_track() {
     let painted = column(&component, &tree, 4);
     let styles = ScrollbarStyles::new();
     // The thumb (cell 0) hides the mark under it.
-    assert_eq!(painted[0], ("█".to_owned(), styles.thumb));
+    assert_eq!(painted[0], ("┃".to_owned(), styles.thumb));
     assert_eq!(painted[1], ("│".to_owned(), styles.track));
     assert_eq!(painted[3], ("●".to_owned(), GREEN));
     assert_eq!(painted[5], ("│".to_owned(), GREEN));

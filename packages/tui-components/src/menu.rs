@@ -14,6 +14,7 @@ use bmux_tui::hit::{HitRegion as SceneRegion, HitRole};
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::prelude::{Line, Span, Style};
 use bmux_tui::semantic::SemanticRegion;
+use bmux_tui::style::Modifier;
 
 use crate::selectable_list::{
     SelectableList, SelectableListItem, SelectableListOutcome, SelectableListPolicy,
@@ -248,6 +249,8 @@ impl<'a> Menu<'a> {
     /// origin is this menu's top-left corner.
     pub fn paint(&self, area: Rect, state: &MenuState, fallback: Style, cx: &mut PaintCx<'_, '_>) {
         let items = self.list_items();
+        // Rows past their text keep the menu's background beneath the caller's fill.
+        let fallback = self.styles.background.patch(fallback);
         SelectableList::new(&items)
             .policy(self.policy.list)
             .styles(self.styles)
@@ -429,6 +432,15 @@ impl<'a> Menu<'a> {
             .iter()
             .map(|item| {
                 let mut lines = item.lines.clone();
+                if item.section {
+                    // A section header reads as a heading, not as a disabled item: bold, in
+                    // the normal item colors over the inactive styling it takes.
+                    let heading = self.styles.normal.add_modifier(Modifier::BOLD);
+                    lines = lines
+                        .iter()
+                        .map(|line| line.with_fallback_style(heading))
+                        .collect();
+                }
                 if item.submenu
                     && let Some(line) = lines.first_mut()
                 {
@@ -631,7 +643,9 @@ impl Component for MenuComponent<'_, '_> {
             );
             cx.push_semantic(SemanticRegion::new(item_id, region.rect, "menu-item"));
         }
-        list.paint_layout(layout, area, &state.list, self.fallback, cx);
+        // Rows past their text keep the menu's background beneath the caller's fill.
+        let fallback = self.menu.styles.background.patch(self.fallback);
+        list.paint_layout(layout, area, &state.list, fallback, cx);
         cx.push_semantic(SemanticRegion::new(self.id.as_str(), area, "menu"));
         cx.push_damage(LocalRect::new(0, 0, area.width, area.height));
     }

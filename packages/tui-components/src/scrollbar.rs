@@ -73,6 +73,10 @@ impl ScrollbarState {
 }
 
 /// Scrollbar behavior policy.
+///
+/// The default glyphs draw the thumb as a heavy line over a light track line
+/// (`┃` on `│`, `━` on `─`), one stroke family at two weights, as the pane
+/// border scrollbars do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScrollbarPolicy {
     /// Orientation.
@@ -99,7 +103,7 @@ impl ScrollbarPolicy {
             orientation: ScrollbarOrientation::Vertical,
             begin: "│",
             track: "│",
-            thumb: "█",
+            thumb: "┃",
             end: "│",
             min_thumb: 1,
             mouse_drag: true,
@@ -113,7 +117,7 @@ impl ScrollbarPolicy {
             orientation: ScrollbarOrientation::Horizontal,
             begin: "─",
             track: "─",
-            thumb: "█",
+            thumb: "━",
             end: "─",
             min_thumb: 1,
             mouse_drag: true,
@@ -127,7 +131,7 @@ impl ScrollbarPolicy {
             orientation: ScrollbarOrientation::Vertical,
             begin: "│",
             track: "│",
-            thumb: "█",
+            thumb: "┃",
             end: "│",
             min_thumb: 1,
             mouse_drag: false,
@@ -784,7 +788,7 @@ mod tests {
                         buffer
                             .cells()
                             .iter()
-                            .filter(|cell| cell.symbol == "█")
+                            .filter(|cell| cell.symbol == policy.thumb)
                             .count(),
                         1
                     );
@@ -907,7 +911,7 @@ mod tests {
             &mut frame,
         );
 
-        assert_eq!(frame.buffer().row_symbols(0).as_deref(), Some("█────"));
+        assert_eq!(frame.buffer().row_symbols(0).as_deref(), Some("━────"));
     }
 
     #[test]

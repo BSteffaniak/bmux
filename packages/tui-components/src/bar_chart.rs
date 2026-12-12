@@ -270,7 +270,9 @@ impl Component for BarChartComponent<'_> {
                 .map(|item| display_width(item.label))
                 .max()
                 .unwrap_or_default()
-                .min(usize::from(self.policy.label_width));
+                .min(usize::from(self.label_column(
+                    constraints.max_width().try_into().unwrap_or(u16::MAX),
+                )));
             let value_width = usize::from(self.policy.values)
                 * self
                     .items
@@ -368,8 +370,38 @@ impl BarChartComponent<'_> {
         filled_width(value, max, width)
     }
 
+    /// The label column: the reserved width, widened to the longest label up to a third of
+    /// `width`, so long labels are not cut while there is room.
+    fn label_column(&self, width: u16) -> u16 {
+        let longest = self
+            .items
+            .iter()
+            .map(|item| u16_saturating(display_width(item.label)))
+            .max()
+            .unwrap_or(0);
+        self.policy
+            .label_width
+            .max(longest.min(width / 3))
+            .min(width)
+    }
+
+    /// The value column (with its leading space): the widest value, so every bar ends in the
+    /// same column and the values align on their last digit.
+    fn value_column(&self) -> u16 {
+        if !self.policy.values
+            || !matches!(self.policy.value_placement, BarChartValuePlacement::Right)
+        {
+            return 0;
+        }
+        self.items
+            .iter()
+            .map(|item| u16_saturating(item.value.to_string().len()).saturating_add(1))
+            .max()
+            .unwrap_or(0)
+    }
+
     fn item_line(&self, item: &BarChartItem<'_>, max: u64, width: u16) -> Line {
-        let label_width = self.policy.label_width.min(width);
+        let label_width = self.label_column(width);
         let separator_width = u16_saturating(display_width(self.policy.separator));
         let value_text = if self.policy.values {
             item.value.to_string()
@@ -378,11 +410,7 @@ impl BarChartComponent<'_> {
         };
         let right_value = matches!(self.policy.value_placement, BarChartValuePlacement::Right)
             && !value_text.is_empty();
-        let value_width = if right_value {
-            u16_saturating(display_width(&format!(" {value_text}")))
-        } else {
-            0
-        };
+        let value_width = if right_value { self.value_column() } else { 0 };
         let available_bar_width = width
             .saturating_sub(label_width)
             .saturating_sub(separator_width)
@@ -453,7 +481,10 @@ impl BarChartComponent<'_> {
             ));
         }
         if right_value {
-            spans.push(Span::styled(format!(" {value_text}"), self.styles.value));
+            spans.push(Span::styled(
+                format!("{value_text:>width$}", width = usize::from(value_width)),
+                self.styles.value,
+            ));
         }
         Line::from_spans(spans)
     }

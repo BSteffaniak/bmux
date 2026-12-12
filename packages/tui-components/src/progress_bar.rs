@@ -522,18 +522,17 @@ impl ProgressBarComponent<'_> {
         let end = start.min(u32::from(width));
         let begin = start.saturating_sub(u32::from(pulse_width)).min(end);
         Line::from_spans(
+            // The pulse in the indeterminate style over the empty track's own style, as a
+            // determinate bar's fill sits over its track.
             [
-                (begin, self.policy.empty),
-                (end - begin, self.policy.pulse),
-                (u32::from(width) - end, self.policy.empty),
+                (begin, self.policy.empty, self.styles.empty),
+                (end - begin, self.policy.pulse, self.styles.indeterminate),
+                (u32::from(width) - end, self.policy.empty, self.styles.empty),
             ]
             .into_iter()
-            .filter(|(count, _)| *count > 0)
-            .map(|(count, symbol)| {
-                Span::styled(
-                    symbol.repeat(usize::try_from(count).unwrap_or(0)),
-                    self.styles.indeterminate,
-                )
+            .filter(|(count, _, _)| *count > 0)
+            .map(|(count, symbol, style)| {
+                Span::styled(symbol.repeat(usize::try_from(count).unwrap_or(0)), style)
             })
             .collect::<Vec<_>>(),
         )
@@ -560,7 +559,8 @@ impl From<crate::theme::ComponentTheme> for ProgressBarStyles {
     fn from(theme: crate::theme::ComponentTheme) -> Self {
         let theme = theme.for_surface(crate::theme::ComponentSurfaceDepth::Normal);
         Self {
-            filled: theme.success,
+            // Progress under way in the accent; success marks completion.
+            filled: theme.accent,
             empty: theme.muted,
             label: theme.text.add_modifier(bmux_tui::style::Modifier::BOLD),
             complete: theme.success.add_modifier(bmux_tui::style::Modifier::BOLD),

@@ -3293,7 +3293,7 @@ mod tests {
         let mut frame = bmux_tui::frame::Frame::new(&mut buffer);
         view.paint_chrome("view", area, &layout, &state, &mut PaintCx::new(&mut frame));
         assert_eq!(frame.hits().regions()[0].area, Rect::new(0, 0, 10, 4));
-        assert_eq!(frame.buffer().row_symbols(4).as_deref(), Some("██────────"));
+        assert_eq!(frame.buffer().row_symbols(4).as_deref(), Some("━━────────"));
 
         let press = Event::Mouse(MouseEvent::new(
             MouseEventKind::Down(bmux_tui::event::MouseButton::Left),

@@ -7,9 +7,10 @@ area 0,0 14x3
  s0 mod=bold
  s1 plain
  s2 mod=dim
+ s3 mod=bold+dim
 [style-runs]
   0 s0*6 s1*8
-  1 s2*8 s1*6
+  1 s2*2 s3*6 s1*6
   2 s1*14
 [frame]
  cursor=none

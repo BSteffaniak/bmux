@@ -5,8 +5,16 @@ use bmux_tui::geometry::Rect;
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::prelude::{Line, Span, display_width};
 use bmux_tui::style::{Color, Style};
+use bmux_tui::subcell::{SubcellInk, SubcellMode, SubcellRaster};
 use bmux_tui::text::truncate_line_to_display_width;
 use bmux_tui::text_width::truncate_to_display_width;
+
+/// The marker datasets start with.
+///
+/// Line datasets that keep it are stroked in Braille dots (two across and four
+/// down per cell), so lines read as lines rather than as rows of separate
+/// markers; a custom marker draws whole cells.
+pub const DEFAULT_MARKER: &str = "•";
 
 /// One chart point.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,7 +65,7 @@ impl<'a> ChartDataset<'a> {
             name,
             points,
             kind: ChartDatasetKind::Scatter,
-            marker: "•",
+            marker: DEFAULT_MARKER,
             style: Style::new(),
         }
     }
@@ -69,7 +77,7 @@ impl<'a> ChartDataset<'a> {
             name,
             points,
             kind: ChartDatasetKind::Line,
-            marker: "•",
+            marker: DEFAULT_MARKER,
             style: Style::new(),
         }
     }
@@ -120,7 +128,8 @@ impl ChartBounds {
 pub struct ChartAxis<'a> {
     /// Optional axis title.
     pub title: Option<&'a str>,
-    /// Caller-owned axis labels.
+    /// Caller-owned axis labels, evenly spaced from the axis's minimum to its
+    /// maximum: left to right on the x axis, bottom to top on the y axis.
     pub labels: &'a [&'a str],
     /// Axis style.
     pub style: Style,
@@ -303,6 +312,9 @@ impl Default for ChartPolicy {
     }
 }
 
+/// How many series colors [`ChartStyles::series`] holds.
+pub const CHART_SERIES: usize = 6;
+
 /// Chart visual styles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChartStyles {
@@ -310,6 +322,37 @@ pub struct ChartStyles {
     pub dataset: Style,
     /// Empty chart style.
     pub empty: Style,
+    /// Axis lines, labels and titles (an axis's own style wins).
+    pub axis: Style,
+    /// Series colors: a dataset without its own style takes the one at its
+    /// index (cycling), so series are told apart; empty entries fall back to
+    /// [`Self::dataset`].
+    pub series: [Style; CHART_SERIES],
+}
+
+impl ChartStyles {
+    /// Styles that set nothing: datasets, axes and the empty message in the
+    /// terminal's own colors.
+    pub const NONE: Self = Self {
+        dataset: Style::new(),
+        empty: Style::new(),
+        axis: Style::new(),
+        series: [Style::new(); CHART_SERIES],
+    };
+
+    /// The style of the dataset at `index` whose own style is `own`.
+    #[must_use]
+    pub fn dataset_style(&self, index: usize, own: Style) -> Style {
+        if own != Style::new() {
+            return own;
+        }
+        let series = self.series[index % CHART_SERIES];
+        if series == Style::new() {
+            self.dataset
+        } else {
+            series
+        }
+    }
 }
 
 impl Default for ChartStyles {
@@ -317,6 +360,15 @@ impl Default for ChartStyles {
         Self {
             dataset: Style::new().fg(Color::Cyan),
             empty: Style::new().fg(Color::BrightBlack),
+            axis: Style::new().fg(Color::BrightBlack),
+            series: [
+                Style::new().fg(Color::Cyan),
+                Style::new().fg(Color::Yellow),
+                Style::new().fg(Color::Magenta),
+                Style::new().fg(Color::Green),
+                Style::new().fg(Color::Blue),
+                Style::new().fg(Color::Red),
+            ],
         }
     }
 }
@@ -341,10 +393,7 @@ impl<'a> Chart<'a> {
             bounds,
             axes: ChartAxes::empty(),
             policy: ChartPolicy::compact(),
-            styles: ChartStyles {
-                dataset: Style::new(),
-                empty: Style::new(),
-            },
+            styles: ChartStyles::NONE,
             empty: "No data",
         }
     }
@@ -428,16 +477,25 @@ impl<'a> Chart<'a> {
             );
             return;
         }
-        if matches!(self.policy.axes, ChartAxisVisibility::Visible) {
-            render_axes(cx, area, self.axes, self.styles.dataset);
-        }
         let plot_area = self.plot_area(area);
-        for dataset in self.datasets {
-            let style = if dataset.style == Style::new() {
-                self.styles.dataset
-            } else {
-                dataset.style
-            };
+        if matches!(self.policy.axes, ChartAxisVisibility::Visible) {
+            render_axes(cx, area, plot_area, self.axes, self.styles.axis);
+        }
+        // Line datasets keeping the default marker share one Braille raster, so lines that
+        // cross share cells (the later dataset takes a shared cell's color).
+        let mut raster: Option<SubcellRaster> = None;
+        for (index, dataset) in self.datasets.iter().enumerate() {
+            let style = self.styles.dataset_style(index, dataset.style);
+            let stroked = matches!(dataset.kind, ChartDatasetKind::Line)
+                && dataset.marker == DEFAULT_MARKER
+                && !matches!(self.policy.interpolation, ChartInterpolation::PointsOnly);
+            if stroked {
+                let raster = raster.get_or_insert_with(|| {
+                    SubcellRaster::new(plot_area.width, plot_area.height, SubcellMode::Braille)
+                });
+                self.stroke(raster, plot_area, dataset, style);
+                continue;
+            }
             if matches!(dataset.kind, ChartDatasetKind::Line) {
                 match self.policy.interpolation {
                     ChartInterpolation::PointsOnly => {}
@@ -471,6 +529,9 @@ impl<'a> Chart<'a> {
                 }
             }
         }
+        if let Some(raster) = raster {
+            raster.paint(cx, i32::from(plot_area.x), i64::from(plot_area.y));
+        }
         if !matches!(self.policy.legend, ChartLegendPlacement::Hidden) {
             render_legend(
                 cx,
@@ -479,8 +540,52 @@ impl<'a> Chart<'a> {
                 self.policy.legend,
                 self.axes,
                 self.policy.axes,
-                self.styles.dataset,
+                &self.styles,
             );
+        }
+    }
+
+    /// Stroke `dataset` into `raster` (covering `plot`) in dot coordinates, as its
+    /// interpolation joins the points.
+    fn stroke(
+        &self,
+        raster: &mut SubcellRaster,
+        plot: Rect,
+        dataset: &ChartDataset<'_>,
+        style: Style,
+    ) {
+        let bounds = self.bounds;
+        if plot.is_empty() || bounds.x_min >= bounds.x_max || bounds.y_min >= bounds.y_max {
+            return;
+        }
+        let (across, down) = SubcellMode::Braille.dots_per_cell();
+        let width = f64::from(plot.width).mul_add(f64::from(across), -1.0);
+        let height = f64::from(plot.height).mul_add(f64::from(down), -1.0);
+        let clip = matches!(self.policy.clipping, ChartClipping::Clip);
+        let to_dots = |point: ChartPoint| {
+            let (mut x, mut y) = (point.x, point.y);
+            if !clip {
+                x = x.clamp(bounds.x_min, bounds.x_max);
+                y = y.clamp(bounds.y_min, bounds.y_max);
+            }
+            (
+                ((x - bounds.x_min) / (bounds.x_max - bounds.x_min)).mul_add(width, 0.5),
+                ((bounds.y_max - y) / (bounds.y_max - bounds.y_min)).mul_add(height, 0.5),
+            )
+        };
+        let mut stroke = raster.stroke(SubcellInk::new(style));
+        for pair in dataset.points.windows(2) {
+            let (a, b) = (to_dots(pair[0]), to_dots(pair[1]));
+            if matches!(self.policy.interpolation, ChartInterpolation::Step) {
+                stroke.line(a, (b.0, a.1));
+                stroke.line((b.0, a.1), b);
+            } else {
+                stroke.line(a, b);
+            }
+        }
+        if let [point] = dataset.points {
+            let dot = to_dots(*point);
+            stroke.line(dot, dot);
         }
     }
 }
@@ -509,32 +614,124 @@ impl Component for Chart<'_> {
     }
 }
 
+/// Whether visible axes draw their lines: when either axis has labels to mark.
+const fn axis_lines(axes: ChartAxes<'_>) -> bool {
+    !axes.x.labels.is_empty() || !axes.y.labels.is_empty()
+}
+
+/// The widest y-axis label.
+fn y_label_width(axes: ChartAxes<'_>) -> u16 {
+    axes.y
+        .labels
+        .iter()
+        .map(|label| u16::try_from(display_width(label)).unwrap_or(u16::MAX))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The plot inside `area` once visible axes take their room: the y title's row at the top; the
+/// y labels' column (right-aligned, a space after them) and the y axis line at the left; the x
+/// axis line, the x labels' row and the x title's row at the bottom.
 fn plot_area(area: Rect, axes: ChartAxes<'_>, visibility: ChartAxisVisibility) -> Rect {
     if area.is_empty() || matches!(visibility, ChartAxisVisibility::Hidden) {
         return area;
     }
+    let lines = axis_lines(axes);
+    let labels = y_label_width(axes);
     let top = u16::from(axes.y.title.is_some());
-    let bottom = u16::from(axes.x.title.is_some() || !axes.x.labels.is_empty());
-    let left = u16::from(!axes.y.labels.is_empty());
+    let bottom =
+        u16::from(lines) + u16::from(!axes.x.labels.is_empty()) + u16::from(axes.x.title.is_some());
+    let left = if labels > 0 { labels + 1 } else { 0 } + u16::from(lines);
+    // A plot too small for its axes keeps the area (axes are drawn only where they fit).
+    if left >= area.width || top + bottom >= area.height {
+        return area;
+    }
     Rect::new(
-        area.x.saturating_add(left),
-        area.y.saturating_add(top),
-        area.width.saturating_sub(left),
-        area.height.saturating_sub(top.saturating_add(bottom)),
+        area.x + left,
+        area.y + top,
+        area.width - left,
+        area.height - top - bottom,
     )
 }
 
-fn render_axes(cx: &mut PaintCx<'_, '_>, area: Rect, axes: ChartAxes<'_>, style: Style) {
+fn render_axes(
+    cx: &mut PaintCx<'_, '_>,
+    area: Rect,
+    plot: Rect,
+    axes: ChartAxes<'_>,
+    style: Style,
+) {
+    if plot == area {
+        // No room for axes beside the plot: titles only, over its edges.
+        if let Some(title) = axes.x.title {
+            write_line(
+                cx,
+                LocalRect::terminal(Rect::new(
+                    area.x,
+                    area.bottom().saturating_sub(1),
+                    area.width,
+                    1,
+                )),
+                &Line::from_spans([Span::styled(title, axes.x.style_or(style))]),
+            );
+        }
+        if let Some(title) = axes.y.title {
+            write_line(
+                cx,
+                LocalRect::terminal(Rect::new(area.x, area.y, area.width, 1)),
+                &Line::from_spans([Span::styled(title, axes.y.style_or(style))]),
+            );
+        }
+        return;
+    }
+    let lines = axis_lines(axes);
+    let mut row = plot.bottom();
+    if lines {
+        let y_style = axes.y.style_or(style);
+        let x_style = axes.x.style_or(style);
+        let axis_x = plot.x - 1;
+        for y in plot.y..plot.bottom() {
+            cx.set_cell(i32::from(axis_x), i64::from(y), "│", y_style);
+        }
+        for (y, _) in label_rows(plot, axes.y.labels) {
+            cx.set_cell(i32::from(axis_x), i64::from(y), "┤", y_style);
+        }
+        cx.set_cell(i32::from(axis_x), i64::from(row), "└", x_style);
+        for x in plot.x..plot.right() {
+            cx.set_cell(i32::from(x), i64::from(row), "─", x_style);
+        }
+        for (x, _) in label_columns(plot, axes.x.labels) {
+            cx.set_cell(i32::from(x), i64::from(row), "┬", x_style);
+        }
+        row += 1;
+    }
+    if !axes.x.labels.is_empty() {
+        render_even_labels(
+            cx,
+            Rect::new(area.x, row, area.width, 1),
+            plot,
+            axes.x.labels,
+            axes.x.style_or(style),
+        );
+        row += 1;
+    }
     if let Some(title) = axes.x.title {
+        // The x title sits under the plot's right end, where the axis's values grow toward.
+        let width = u16::try_from(display_width(title)).unwrap_or(u16::MAX);
+        let x = plot.right().saturating_sub(width).max(area.x);
         write_line(
             cx,
-            LocalRect::terminal(Rect::new(
-                area.x,
-                area.bottom().saturating_sub(1),
-                area.width,
-                1,
-            )),
+            LocalRect::terminal(Rect::new(x, row, area.right() - x, 1)),
             &Line::from_spans([Span::styled(title, axes.x.style_or(style))]),
+        );
+    }
+    if !axes.y.labels.is_empty() {
+        let width = y_label_width(axes);
+        render_vertical_labels(
+            cx,
+            Rect::new(area.x, plot.y, width, plot.height),
+            axes.y.labels,
+            axes.y.style_or(style),
         );
     }
     if let Some(title) = axes.y.title {
@@ -544,81 +741,88 @@ fn render_axes(cx: &mut PaintCx<'_, '_>, area: Rect, axes: ChartAxes<'_>, style:
             &Line::from_spans([Span::styled(title, axes.y.style_or(style))]),
         );
     }
-    if !axes.x.labels.is_empty() {
-        render_even_labels(
-            cx,
-            Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
-            axes.x.labels,
-            axes.x.style_or(style),
-        );
-    }
-    if !axes.y.labels.is_empty() {
-        render_vertical_labels(cx, area, axes.y.labels, axes.y.style_or(style));
-    }
 }
 
-fn render_even_labels(cx: &mut PaintCx<'_, '_>, area: Rect, labels: &[&str], style: Style) {
-    if area.is_empty() || labels.is_empty() {
+/// The plot columns `labels` mark, evenly from its left edge (the first) to its right edge
+/// (the last).
+fn label_columns<'l>(plot: Rect, labels: &'l [&'l str]) -> impl Iterator<Item = (u16, &'l str)> {
+    let last = labels.len().saturating_sub(1);
+    labels.iter().enumerate().map(move |(index, label)| {
+        let offset = (index * usize::from(plot.width.saturating_sub(1)))
+            .checked_div(last)
+            .map_or(0, |offset| u16::try_from(offset).unwrap_or(u16::MAX));
+        (plot.x.saturating_add(offset), *label)
+    })
+}
+
+/// The plot rows `labels` mark, evenly from its bottom (the first: the axis's minimum) to its
+/// top (the last).
+fn label_rows<'l>(plot: Rect, labels: &'l [&'l str]) -> impl Iterator<Item = (u16, &'l str)> {
+    let last = labels.len().saturating_sub(1);
+    labels.iter().enumerate().map(move |(index, label)| {
+        let offset = (index * usize::from(plot.height.saturating_sub(1)))
+            .checked_div(last)
+            .map_or(0, |offset| u16::try_from(offset).unwrap_or(u16::MAX));
+        (
+            plot.bottom().saturating_sub(1).saturating_sub(offset),
+            *label,
+        )
+    })
+}
+
+/// The x labels in `row`, each centered under the plot column it marks (see [`label_columns`])
+/// and kept inside the row; a label that would touch the one before it is skipped.
+fn render_even_labels(
+    cx: &mut PaintCx<'_, '_>,
+    row: Rect,
+    plot: Rect,
+    labels: &[&str],
+    style: Style,
+) {
+    if row.is_empty() || labels.is_empty() {
         return;
     }
-    let last = labels.len().saturating_sub(1);
-    let mut next_free_x = area.x;
-    for (index, label) in labels.iter().enumerate() {
-        let x_offset = if last == 0 {
-            0
-        } else {
-            u16::try_from(
-                (index * usize::from(area.width.saturating_sub(1)))
-                    .checked_div(last)
-                    .unwrap_or(0),
-            )
-            .unwrap_or(u16::MAX)
-        };
-        let x = area.x.saturating_add(x_offset);
-        if x < next_free_x {
-            continue;
-        }
-        let available = usize::from(area.right().saturating_sub(x));
-        let label = truncate_to_display_width(label, available);
+    let mut next_free_x = row.x;
+    for (tick, label) in label_columns(plot, labels) {
+        let label = truncate_to_display_width(label, usize::from(row.width));
         let width = u16::try_from(display_width(&label)).unwrap_or(u16::MAX);
         if width == 0 {
             continue;
         }
+        let x = tick
+            .saturating_sub(width.saturating_sub(1) / 2)
+            .min(row.right().saturating_sub(width))
+            .max(row.x);
+        if x < next_free_x {
+            continue;
+        }
         write_line(
             cx,
-            LocalRect::terminal(Rect::new(x, area.y, area.right().saturating_sub(x), 1)),
+            LocalRect::terminal(Rect::new(x, row.y, row.right().saturating_sub(x), 1)),
             &Line::from_spans([Span::styled(label, style)]),
         );
         next_free_x = x.saturating_add(width).saturating_add(1);
     }
 }
 
-fn render_vertical_labels(cx: &mut PaintCx<'_, '_>, area: Rect, labels: &[&str], style: Style) {
-    if area.is_empty() || labels.is_empty() {
+/// The y labels right-aligned in `column`, from its bottom row (the first label) to its top
+/// (the last); a label on a row another already took is skipped.
+fn render_vertical_labels(cx: &mut PaintCx<'_, '_>, column: Rect, labels: &[&str], style: Style) {
+    if column.is_empty() || labels.is_empty() {
         return;
     }
-    let last = labels.len().saturating_sub(1);
-    let mut last_y = None;
-    for (index, label) in labels.iter().enumerate() {
-        let y_offset = if last == 0 {
-            0
-        } else {
-            u16::try_from(
-                (index * usize::from(area.height.saturating_sub(1)))
-                    .checked_div(last)
-                    .unwrap_or(0),
-            )
-            .unwrap_or(u16::MAX)
-        };
-        let y = area.y.saturating_add(y_offset);
-        if last_y == Some(y) {
+    let mut taken = Vec::new();
+    for (y, label) in label_rows(column, labels) {
+        if taken.contains(&y) {
             continue;
         }
-        last_y = Some(y);
-        let label = truncate_to_display_width(label, usize::from(area.width));
+        taken.push(y);
+        let label = truncate_to_display_width(label, usize::from(column.width));
+        let width = u16::try_from(display_width(&label)).unwrap_or(u16::MAX);
+        let x = column.right().saturating_sub(width);
         write_line(
             cx,
-            LocalRect::terminal(Rect::new(area.x, y, area.width, 1)),
+            LocalRect::terminal(Rect::new(x, y, width, 1)),
             &Line::from_spans([Span::styled(label, style)]),
         );
     }
@@ -631,34 +835,39 @@ fn render_legend(
     placement: ChartLegendPlacement,
     axes: ChartAxes<'_>,
     axis_visibility: ChartAxisVisibility,
-    style: Style,
+    styles: &ChartStyles,
 ) {
     let mut spans = Vec::new();
-    for dataset in datasets.iter().filter(|dataset| !dataset.name.is_empty()) {
-        if !spans.is_empty() {
-            spans.push(Span::styled(" ", style));
+    for (index, dataset) in datasets.iter().enumerate() {
+        if dataset.name.is_empty() {
+            continue;
         }
-        let dataset_style = if dataset.style == Style::new() {
-            style
-        } else {
-            dataset.style
-        };
-        spans.push(Span::styled(dataset.name, dataset_style));
+        if !spans.is_empty() {
+            spans.push(Span::styled(" ", styles.dataset));
+        }
+        spans.push(Span::styled(
+            dataset.name,
+            styles.dataset_style(index, dataset.style),
+        ));
     }
     if spans.is_empty() {
         return;
     }
     let line = Line::from_spans(spans);
+    let visible = matches!(axis_visibility, ChartAxisVisibility::Visible);
     let y = match placement {
         ChartLegendPlacement::Hidden => return,
-        ChartLegendPlacement::TopRight => area.y.saturating_add(u16::from(
-            matches!(axis_visibility, ChartAxisVisibility::Visible) && axes.y.title.is_some(),
-        )),
+        // Beside the y title when there is one, else over the plot's top row.
+        ChartLegendPlacement::TopRight => area.y,
         ChartLegendPlacement::BottomRight => {
-            area.bottom().saturating_sub(1).saturating_sub(u16::from(
-                matches!(axis_visibility, ChartAxisVisibility::Visible)
-                    && (axes.x.title.is_some() || !axes.x.labels.is_empty()),
-            ))
+            let below = if visible && plot_area(area, axes, axis_visibility) != area {
+                u16::from(axis_lines(axes))
+                    + u16::from(!axes.x.labels.is_empty())
+                    + u16::from(axes.x.title.is_some())
+            } else {
+                u16::from(visible && (axes.x.title.is_some() || !axes.x.labels.is_empty()))
+            };
+            area.bottom().saturating_sub(1).saturating_sub(below)
         }
     };
     let width = u16::try_from(display_width(&line.plain_text())).unwrap_or(u16::MAX);
@@ -800,8 +1009,59 @@ impl From<crate::theme::ComponentTheme> for ChartStyles {
         Self {
             dataset: theme.accent,
             empty: theme.muted,
+            axis: theme.muted,
+            series: theme_series(&theme),
         }
     }
+}
+
+/// Whether two foregrounds would read as the same series color: equal, or close in RGB.
+fn similar_colors(a: Option<Color>, b: Option<Color>) -> bool {
+    match (
+        a.and_then(Color::approximate_rgb),
+        b.and_then(Color::approximate_rgb),
+    ) {
+        (Some(a), Some(b)) => {
+            let distance = |x: u8, y: u8| (i32::from(x) - i32::from(y)).pow(2);
+            distance(a.r, b.r) + distance(a.g, b.g) + distance(a.b, b.b) < 48 * 48
+        }
+        _ => a == b,
+    }
+}
+
+/// The theme's distinct hues as series colors: the accent, then the state colors, then the
+/// text colors, skipping a color an earlier series already has (themes often share hues, like
+/// an accent that is also the info color).
+fn theme_series(theme: &crate::theme::ComponentTheme) -> [Style; CHART_SERIES] {
+    let candidates = [
+        theme.accent,
+        theme.warning,
+        theme.success,
+        theme.error,
+        theme.info,
+        theme.link,
+        theme.text,
+        theme.muted,
+    ];
+    let mut series = [theme.text; CHART_SERIES];
+    let mut count = 0;
+    for candidate in candidates {
+        if count == CHART_SERIES {
+            break;
+        }
+        let candidate = Style {
+            modifiers: bmux_tui::style::Modifier::EMPTY,
+            ..candidate
+        };
+        if series[..count]
+            .iter()
+            .all(|taken| !similar_colors(taken.fg, candidate.fg))
+        {
+            series[count] = candidate;
+            count += 1;
+        }
+    }
+    series
 }
 
 #[cfg(test)]
@@ -898,9 +1158,11 @@ mod tests {
             )
             .policy(ChartPolicy::compact().axes(ChartAxisVisibility::Visible));
 
+        // The y title's row; the labels' column, a space and the axis line; the x axis line,
+        // labels and title rows.
         assert_eq!(
             chart.plot_area(Rect::new(0, 0, 10, 5)),
-            Rect::new(1, 1, 9, 3)
+            Rect::new(4, 1, 6, 1)
         );
     }
 
@@ -909,7 +1171,7 @@ mod tests {
         let points = [ChartPoint::new(1.0, 1.0)];
         let datasets = [ChartDataset::scatter("points", &points)];
         let x_labels = ["0", "2"];
-        let y_labels = ["hi", "lo"];
+        let y_labels = ["lo", "hi"];
         let mut buffer = Buffer::empty(Rect::new(0, 0, 8, 4));
         let mut frame = Frame::new(&mut buffer);
 
@@ -939,7 +1201,7 @@ mod tests {
     }
 
     #[test]
-    fn places_legend_without_axis_row_collision() {
+    fn places_the_top_legend_beside_the_y_title() {
         let points = [ChartPoint::new(1.0, 1.0)];
         let datasets = [ChartDataset::scatter("series", &points)];
         let axes = ChartAxes::empty()
@@ -959,14 +1221,7 @@ mod tests {
 
         assert_eq!(
             frame.buffer().row_symbols(0).as_deref(),
-            Some("y axis        ")
-        );
-        assert!(
-            frame
-                .buffer()
-                .row_symbols(1)
-                .as_deref()
-                .is_some_and(|row| row.ends_with("series"))
+            Some("y axis  series")
         );
     }
 
@@ -1078,9 +1333,10 @@ mod tests {
                 .as_deref()
                 .is_some_and(|row| row.ends_with("series"))
         );
+        // The x title sits under the plot's right end.
         assert_eq!(
             frame.buffer().row_symbols(3).as_deref(),
-            Some("x axis      ")
+            Some("      x axis")
         );
     }
 
@@ -1151,7 +1407,7 @@ mod tests {
         Chart::new(&datasets, ChartBounds::new(0.0, 1.0, 0.0, 1.0))
             .styles(super::ChartStyles {
                 dataset: Style::new().fg(Color::Blue),
-                empty: Style::new(),
+                ..super::ChartStyles::NONE
             })
             .policy(ChartPolicy::compact().legend(ChartLegendPlacement::TopRight))
             .render(Rect::new(0, 0, 8, 2), &mut frame);
@@ -1187,7 +1443,7 @@ mod tests {
         Chart::new(&datasets, ChartBounds::new(0.0, 1.0, 0.0, 1.0))
             .styles(super::ChartStyles {
                 dataset: Style::new().fg(Color::Blue),
-                empty: Style::new(),
+                ..super::ChartStyles::NONE
             })
             .render(Rect::new(0, 0, 2, 2), &mut frame);
 
@@ -1245,15 +1501,17 @@ mod tests {
         render_even_labels(
             &mut PaintCx::new(&mut frame),
             Rect::new(0, 0, 8, 1),
+            Rect::new(0, 0, 8, 1),
             &["first", "second", "third"],
             Style::new(),
         );
 
-        assert_eq!(frame.buffer().row_symbols(0).as_deref(), Some("first  …"));
+        // Labels that would touch the one before are skipped rather than overlapped.
+        assert_eq!(frame.buffer().row_symbols(0).as_deref(), Some("first   "));
     }
 
     #[test]
-    fn vertical_axis_labels_skip_duplicate_rows_and_truncate() {
+    fn vertical_axis_labels_run_upward_and_skip_duplicate_rows() {
         let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 2));
         let mut frame = Frame::new(&mut buffer);
 
@@ -1264,8 +1522,9 @@ mod tests {
             Style::new(),
         );
 
-        assert_eq!(frame.buffer().row_symbols(0).as_deref(), Some("long"));
-        assert_eq!(frame.buffer().row_symbols(1).as_deref(), Some("tail"));
+        // The first label marks the bottom (the minimum), the last the top.
+        assert_eq!(frame.buffer().row_symbols(0).as_deref(), Some("tail"));
+        assert_eq!(frame.buffer().row_symbols(1).as_deref(), Some("long"));
     }
 
     #[test]

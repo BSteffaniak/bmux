@@ -146,10 +146,12 @@ impl Default for TextInputBoxStyles {
             placeholder: Style::new().fg(Color::BrightBlack),
             selection: Style::new().fg(Color::Black).bg(Color::Yellow),
             border: Style::new().fg(Color::BrightBlack),
-            focused_border: Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            focused_border: Style::new().fg(Color::Cyan),
             background: Style::new(),
-            focused_background: Style::new().bg(Color::Black),
-            disabled_background: Style::new().bg(Color::Black),
+            // The terminal's own background: a forced black box reads as a hole on any
+            // other terminal background.
+            focused_background: Style::new(),
+            disabled_background: Style::new(),
         }
     }
 }
@@ -165,6 +167,7 @@ struct TextInputBoxConfig<'a> {
     policy: TextInputBoxPolicy,
     text_policy: TextInputPolicy,
     styles: TextInputBoxStyles,
+    field_styles: crate::form_field::FormFieldStyles,
     chrome: crate::theme::ComponentChrome,
 }
 
@@ -255,6 +258,15 @@ impl<'a, 'state> TextInputBoxComponent<'a, 'state> {
         self
     }
 
+    /// Set the label, required marker, help and error styles of the field
+    /// chrome ([`crate::theme::ComponentTheme::form_field_styles`] for a theme).
+    /// An error also draws the panel border in the error style's color.
+    #[must_use]
+    pub const fn field_styles(mut self, styles: crate::form_field::FormFieldStyles) -> Self {
+        self.box_control.field_styles = styles;
+        self
+    }
+
     fn tree(&self) -> bmux_tui::component::Element<'_> {
         let input = TextInputComponent::new(
             format!("{}.input", self.id.as_str()),
@@ -290,13 +302,20 @@ impl<'a, 'state> TextInputBoxComponent<'a, 'state> {
                 surface = surface.background(self.box_control.background_style());
             }
             let focused = self.box_control.policy.focused;
+            let mut border = if focused {
+                self.box_control.styles.focused_border
+            } else {
+                self.box_control.styles.border
+            };
+            // An invalid field says so with its border too, beside the message below it.
+            if self.box_control.error.is_some()
+                && let Some(error) = self.box_control.field_styles.error.fg
+            {
+                border.fg = Some(error);
+            }
             surface = surface.border(self.box_control.chrome.border(
                 BorderSet::SINGLE,
-                if focused {
-                    self.box_control.styles.focused_border
-                } else {
-                    self.box_control.styles.border
-                },
+                border,
                 focused,
             ));
             bmux_tui::component::Element::new(surface)
@@ -309,7 +328,8 @@ impl<'a, 'state> TextInputBoxComponent<'a, 'state> {
                 self.box_control.label.unwrap_or_default(),
                 control,
             )
-            .required(self.box_control.required);
+            .required(self.box_control.required)
+            .styles(self.box_control.field_styles);
             if let Some(help) = self.box_control.help {
                 field = field.help(help);
             }
@@ -354,6 +374,7 @@ impl TextInputBoxConfig<'_> {
             policy: TextInputBoxPolicy::default(),
             text_policy,
             styles: TextInputBoxStyles::default(),
+            field_styles: crate::form_field::FormFieldStyles::DEFAULT,
             chrome: crate::theme::ComponentChrome::DEFAULT,
         }
     }

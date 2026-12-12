@@ -4,32 +4,32 @@ area 0,0 120x34
   1|│⣾ 00:00:00.8          │  only the clock changes every tick; the first chart every 2 s                                  |
   2|╰──────────────────────╯                                                                                                |
   3|╭─ orders #0 ────────────────╮╭─ revenue #1 ───────────────╮╭─ pipeline.rs #2 ───────────╮╭─ notes #3 ─────────────────╮|
-  4|│Key    Name      City       ││  •••                       ││  ┌────────────────────────┐││Release notes               │|
-  5|│1001   ada       London     ││ •   ••         •••         ││  │  1 │ pub fn revenue(or │││                            │|
-  6|│1002   grace     Arlington  ││•      ••      •   •••  ••••││  │    │ ders: &[Order]) - │││+ pictures replay recorded  │|
-  7|│1003   linus     Portland   ││        •••••••       •••   ││  │    │ > Money {         │││paints                      │|
-  8|│1004   barbara   Boston     ││          •                 ││  │  2 │     orders        │││+ resampler draws them at   │|
-  9|│1005   ken       Murray Hill││                            ││  │  3 │         .iter()   │││any scale                   │|
- 10|│1006   dennis    Bronxville ││                            ││  │  4 │         .filter(| │││- row caches are gone       │|
+  4|│Key    Name      City       ││ ⢠⠎⠑⠦⢄                      ││  ┌────────────────────────┐││Release notes               │|
+  5|│1001   ada       London     ││⣠⠃    ⢣⡀       ⢀⡔⠲⢄⡀       ⢀││  │  1 │ pub fn            │││                            │|
+  6|│1002   grace     Arlington  ││⠁      ⠱⡀     ⣀⡜   ⠈⠒⠦⣀ ⣀⠴⠒⠁││  │    │ revenue(orders:   │││+ pictures replay recorded  │|
+  7|│1003   linus     Portland   ││        ⠱⡀ ⣠⠴⠊⠁        ⠉    ││  │    │ &[Order]) ->      │││paints                      │|
+  8|│1004   barbara   Boston     ││         ⠉⠉                 ││  │    │ Money {           │││+ resampler draws them at   │|
+  9|│1005   ken       Murray Hill││                            ││  │  2 │     orders        │││any scale                   │|
+ 10|│1006   dennis    Bronxville ││                            ││  │  3 │         .iter()   │││- row caches are gone       │|
  11|╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯|
  12|╭─ revenue #4 ───────────────╮╭─ orders #5 ────────────────╮╭─ notes #6 ─────────────────╮╭─ revenue #7 ───────────────╮|
- 13|│               •••          ││Key    Name      City       ││Release notes               ││  ••                        │|
- 14|│ •••        •••• ••         ││1001   ada       London     ││                            ││ •  ••          •••••       │|
- 15|│•• •••      •      •       •││1002   grace     Arlington  ││+ pictures replay recorded  ││•     •        •     •      │|
- 16|│      ••••••        ••    • ││1003   linus     Portland   ││paints                      ││       ••    ••       ••  ••│|
- 17|│          •          •• ••  ││1004   barbara   Boston     ││+ resampler draws them at   ││        ••  •           ••  │|
- 18|│                       ••   ││1005   ken       Murray Hill││any scale                   ││          ••                │|
+ 13|│              ⣀⠤⠊⠣⡀         ││Key    Name      City       ││Release notes               ││  ⡔⠑⡆                       │|
+ 14|│⢀⣀⠔⢆        ⢀⠎⠁   ⠱⡀        ││1001   ada       London     ││                            ││⢀⠎  ⠈⢆          ⡰⠉⠙⠲⢄⡀      │|
+ 15|│⠉   ⠧⣀     ⢀⠇      ⠸⡀      ⡰││1002   grace     Arlington  ││+ pictures replay recorded  ││⠃     ⠳⡀       ⡜     ⠘⢆     │|
+ 16|│      ⠙⠢⢄⡀⢠⠃        ⠘⡄    ⡜ ││1003   linus     Portland   ││paints                      ││       ⠙⡄    ⢀⠎       ⠈⢣  ⣀⡤│|
+ 17|│         ⠉⠁          ⠈⢆ ⢀⠎  ││1004   barbara   Boston     ││+ resampler draws them at   ││        ⠘⢄  ⡠⠃          ⠙⠉  │|
+ 18|│                      ⠈⠙⠋   ││1005   ken       Murray Hill││any scale                   ││         ⠈⠓⠊⠁               │|
  19|│                            ││1006   dennis    Bronxville ││- row caches are gone       ││                            │|
  20|╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯|
  21|╭─ pipeline.rs #8 ───────────╮╭─ orders #9 ────────────────╮╭─ orders #10 ───────────────╮╭─ revenue #11 ──────────────╮|
- 22|│  ┌────────────────────────┐││Key    Name      City       ││Key    Name      City       ││                         •••│|
- 23|│  │  1 │ pub fn revenue(or │││1004   barbara   Boston     ││1005   ken       Murray Hill││            ••          •   │|
- 24|│  │    │ ders: &[Order]) - │││1005   ken       Murray Hill││1006   dennis    Bronxville ││••      ••••  •        ••   │|
- 25|│  │    │ > Money {         │││1006   dennis    Bronxville ││1007   margaret  Boston     ││  •••••••      •     ••     │|
- 26|│  │  2 │     orders        │││1007   margaret  Boston     ││1008   edsger    Austin     ││      •         •••  •      │|
- 27|│  │  3 │         .iter()   │││1008   edsger    Austin     ││1009   alan      Wilmslow   ││                   ••       │|
- 28|│  │  4 │         .filter(| │││1009   alan      Wilmslow   ││1010   frances   Brooklyn   ││                            │|
- 29|│  │    │ order| order.paid │││1010   frances   Brooklyn   ││1011   john      Princeton  ││                            │|
+ 22|│  ┌────────────────────────┐││Key    Name      City       ││Key    Name      City       ││                         ⡴⠊⠑│|
+ 23|│  │  1 │ pub fn            │││1004   barbara   Boston     ││1005   ken       Murray Hill││           ⢀⠴⢤          ⡼⠁  │|
+ 24|│  │    │ revenue(orders:   │││1005   ken       Murray Hill││1006   dennis    Bronxville ││⠲⢄⡀     ⣀⠔⠋⠁  ⢣        ⡼⠁   │|
+ 25|│  │    │ &[Order]) ->      │││1006   dennis    Bronxville ││1007   margaret  Boston     ││  ⠉⠓⢄⡀⢠⠋⠁      ⢣⡀     ⡜     │|
+ 26|│  │    │ Money {           │││1007   margaret  Boston     ││1008   edsger    Austin     ││     ⠈⠁         ⠓⢤⣀  ⡜      │|
+ 27|│  │  2 │     orders        │││1008   edsger    Austin     ││1009   alan      Wilmslow   ││                  ⠈⠑⠊       │|
+ 28|│  │  3 │         .iter()   │││1009   alan      Wilmslow   ││1010   frances   Brooklyn   ││                            │|
+ 29|│  │  4 │                   │││1010   frances   Brooklyn   ││1011   john      Princeton  ││                            │|
  30|╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯|
  31| cache off  hits -  misses -  recorded -  confirmed -  declined -                                                       |
  32| mismatches -  evicted -  pictures -  paint -  avg -  draw -  panels 12                                                 |
@@ -45,56 +45,58 @@ area 0,0 120x34
  s7 fg=#f07896 bg=#181a22 mod=bold
  s8 fg=#e6b45a bg=#181a22 mod=bold
  s9 fg=#b48cfa bg=#181a22 mod=bold
- s10 plain
+ s10 mod=bold
  s11 fg=#f07896 bg=#181a22
  s12 fg=bright-black bg=#181a22
  s13 fg=#fac85a mod=bold+underline
- s14 fg=#6ed28c
- s15 fg=#fac85a mod=bold
- s16 fg=#d2d4dc
- s17 fg=#f06e78
- s18 fg=#fac85a mod=bold+crossed-out
- s19 fg=#6ec8fa bg=#181a22 mod=bold
- s20 fg=#6ec8fa bg=#181a22
- s21 fg=#e6b45a bg=#181a22
- s22 fg=#8c90a0 bg=#222530
- s23 fg=#8c90a0 bg=#101116
- s24 fg=#6ec8fa bg=#101116 mod=bold
+ s14 plain
+ s15 mod=reversed
+ s16 fg=#6ed28c
+ s17 fg=#fac85a mod=bold
+ s18 fg=#d2d4dc
+ s19 fg=#f06e78
+ s20 fg=#fac85a mod=bold+crossed-out
+ s21 fg=#6ec8fa bg=#181a22 mod=bold
+ s22 fg=#6ec8fa bg=#181a22
+ s23 fg=#e6b45a bg=#181a22
+ s24 fg=#8c90a0 bg=#222530
+ s25 fg=#8c90a0 bg=#101116
+ s26 fg=#6ec8fa bg=#101116 mod=bold
 [style-runs]
   0 s0*2 s1*7 s0*15 s2*96
   1 s0*1 s1*12 s3*10 s0*1 s2*1 s4*1 s5*60 s4*34
   2 s0*24 s2*96
   3 s0*2 s6*11 s0*19 s7*12 s0*18 s8*16 s0*14 s9*10 s0*18
-  4 s0*1 s10*28 s0*2 s3*2 s11*3 s3*23 s0*2 s12*28 s0*2 s13*13 s10*15 s0*1
-  5 s0*1 s10*28 s0*2 s3*1 s11*1 s3*3 s11*2 s3*9 s11*3 s3*9 s0*2 s12*9 s3*17 s12*2 s0*2 s10*28 s0*1
-  6 s0*1 s10*28 s0*2 s11*1 s3*6 s11*2 s3*6 s11*1 s3*3 s11*3 s3*2 s11*4 s0*2 s12*9 s3*17 s12*2 s0*2 s14*2 s15*8 s16*16 s10*2 s0*1
-  7 s0*1 s10*28 s0*2 s3*8 s11*7 s3*7 s11*3 s3*3 s0*2 s12*9 s3*17 s12*2 s0*2 s16*6 s10*22 s0*1
-  8 s0*1 s10*28 s0*2 s3*10 s11*1 s3*17 s0*2 s12*9 s3*17 s12*2 s0*2 s14*2 s15*9 s16*14 s10*3 s0*1
-  9 s0*1 s10*28 s0*2 s3*28 s0*2 s12*9 s3*17 s12*2 s0*2 s16*9 s10*19 s0*1
- 10 s0*1 s10*28 s0*2 s3*28 s0*2 s12*9 s3*17 s12*2 s0*2 s17*2 s18*10 s16*9 s10*7 s0*1
+  4 s0*1 s10*28 s0*2 s3*1 s11*5 s3*22 s0*2 s12*28 s0*2 s13*13 s14*15 s0*1
+  5 s0*1 s15*28 s0*2 s11*2 s3*4 s11*2 s3*7 s11*5 s3*7 s11*1 s0*2 s12*9 s3*17 s12*2 s0*2 s14*28 s0*1
+  6 s0*1 s14*28 s0*2 s11*1 s3*6 s11*2 s3*5 s11*2 s3*3 s11*4 s3*1 s11*4 s0*2 s12*9 s3*17 s12*2 s0*2 s16*2 s17*8 s18*16 s14*2 s0*1
+  7 s0*1 s14*28 s0*2 s3*8 s11*2 s3*1 s11*4 s3*8 s11*1 s3*4 s0*2 s12*9 s3*17 s12*2 s0*2 s18*6 s14*22 s0*1
+  8 s0*1 s14*28 s0*2 s3*9 s11*2 s3*17 s0*2 s12*9 s3*17 s12*2 s0*2 s16*2 s17*9 s18*14 s14*3 s0*1
+  9 s0*1 s14*28 s0*2 s3*28 s0*2 s12*9 s3*17 s12*2 s0*2 s18*9 s14*19 s0*1
+ 10 s0*1 s14*28 s0*2 s3*28 s0*2 s12*9 s3*17 s12*2 s0*2 s19*2 s20*10 s18*9 s14*7 s0*1
  11 s0*120
- 12 s0*2 s19*12 s0*18 s6*11 s0*19 s7*10 s0*20 s8*12 s0*16
- 13 s0*1 s3*15 s20*3 s3*10 s0*2 s10*28 s0*2 s13*13 s10*15 s0*2 s3*2 s21*2 s3*24 s0*1
- 14 s0*1 s3*1 s20*3 s3*8 s20*4 s3*1 s20*2 s3*9 s0*2 s10*28 s0*2 s10*28 s0*2 s3*1 s21*1 s3*2 s21*2 s3*10 s21*5 s3*7 s0*1
- 15 s0*1 s20*2 s3*1 s20*3 s3*6 s20*1 s3*6 s20*1 s3*7 s20*1 s0*2 s10*28 s0*2 s14*2 s15*8 s16*16 s10*2 s0*2 s21*1 s3*5 s21*1 s3*8 s21*1 s3*5 s21*1 s3*6 s0*1
- 16 s0*1 s3*6 s20*6 s3*8 s20*2 s3*4 s20*1 s3*1 s0*2 s10*28 s0*2 s16*6 s10*22 s0*2 s3*7 s21*2 s3*4 s21*2 s3*7 s21*2 s3*2 s21*2 s0*1
- 17 s0*1 s3*10 s20*1 s3*10 s20*2 s3*1 s20*2 s3*2 s0*2 s10*28 s0*2 s14*2 s15*9 s16*14 s10*3 s0*2 s3*8 s21*2 s3*2 s21*1 s3*11 s21*2 s3*2 s0*1
- 18 s0*1 s3*23 s20*2 s3*3 s0*2 s10*28 s0*2 s16*9 s10*19 s0*2 s3*10 s21*2 s3*16 s0*1
- 19 s0*1 s3*28 s0*2 s10*28 s0*2 s17*2 s18*10 s16*9 s10*7 s0*2 s3*28 s0*1
+ 12 s0*2 s21*12 s0*18 s6*11 s0*19 s7*10 s0*20 s8*12 s0*16
+ 13 s0*1 s3*14 s22*5 s3*9 s0*2 s10*28 s0*2 s13*13 s14*15 s0*2 s3*2 s23*3 s3*23 s0*1
+ 14 s0*1 s22*4 s3*8 s22*3 s3*3 s22*2 s3*8 s0*2 s14*28 s0*2 s14*28 s0*2 s23*2 s3*2 s23*2 s3*10 s23*6 s3*6 s0*1
+ 15 s0*1 s22*1 s3*3 s22*2 s3*5 s22*2 s3*6 s22*2 s3*6 s22*1 s0*2 s14*28 s0*2 s16*2 s17*8 s18*16 s14*2 s0*2 s23*1 s3*5 s23*2 s3*7 s23*1 s3*5 s23*2 s3*5 s0*1
+ 16 s0*1 s3*6 s22*6 s3*8 s22*2 s3*4 s22*1 s3*1 s0*2 s14*28 s0*2 s18*6 s14*22 s0*2 s3*7 s23*2 s3*4 s23*2 s3*7 s23*2 s3*2 s23*2 s0*1
+ 17 s0*1 s3*9 s22*2 s3*10 s22*2 s3*1 s22*2 s3*2 s0*2 s14*28 s0*2 s16*2 s17*9 s18*14 s14*3 s0*2 s3*8 s23*2 s3*2 s23*2 s3*10 s23*2 s3*2 s0*1
+ 18 s0*1 s3*22 s22*3 s3*3 s0*2 s14*28 s0*2 s18*9 s14*19 s0*2 s3*9 s23*4 s3*15 s0*1
+ 19 s0*1 s3*28 s0*2 s15*28 s0*2 s19*2 s20*10 s18*9 s14*7 s0*2 s3*28 s0*1
  20 s0*120
- 21 s0*2 s9*16 s0*14 s19*11 s0*19 s6*12 s0*18 s7*13 s0*15
+ 21 s0*2 s9*16 s0*14 s21*11 s0*19 s6*12 s0*18 s7*13 s0*15
  22 s0*1 s12*28 s0*2 s10*28 s0*2 s10*28 s0*2 s3*25 s11*3 s0*1
- 23 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s3*12 s11*2 s3*10 s11*1 s3*3 s0*1
- 24 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s11*2 s3*6 s11*4 s3*2 s11*1 s3*8 s11*2 s3*3 s0*1
- 25 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s3*2 s11*7 s3*6 s11*1 s3*5 s11*2 s3*5 s0*1
- 26 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s3*6 s11*1 s3*9 s11*3 s3*2 s11*1 s3*6 s0*1
- 27 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s3*19 s11*2 s3*7 s0*1
- 28 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s3*28 s0*1
- 29 s0*1 s12*9 s3*17 s12*2 s0*2 s10*28 s0*2 s10*28 s0*2 s3*28 s0*1
+ 23 s0*1 s12*9 s3*17 s12*2 s0*2 s14*28 s0*2 s14*28 s0*2 s3*11 s11*3 s3*10 s11*2 s3*2 s0*1
+ 24 s0*1 s12*9 s3*17 s12*2 s0*2 s14*28 s0*2 s14*28 s0*2 s11*3 s3*5 s11*4 s3*2 s11*1 s3*8 s11*2 s3*3 s0*1
+ 25 s0*1 s12*9 s3*17 s12*2 s0*2 s14*28 s0*2 s14*28 s0*2 s3*2 s11*7 s3*6 s11*2 s3*5 s11*1 s3*5 s0*1
+ 26 s0*1 s12*9 s3*17 s12*2 s0*2 s14*28 s0*2 s14*28 s0*2 s3*5 s11*2 s3*9 s11*3 s3*2 s11*1 s3*6 s0*1
+ 27 s0*1 s12*9 s3*17 s12*2 s0*2 s14*28 s0*2 s14*28 s0*2 s3*18 s11*3 s3*7 s0*1
+ 28 s0*1 s12*9 s3*17 s12*2 s0*2 s14*28 s0*2 s14*28 s0*2 s3*28 s0*1
+ 29 s0*1 s12*9 s3*17 s12*2 s0*2 s15*28 s0*2 s15*28 s0*2 s3*28 s0*1
  30 s0*120
- 31 s4*1 s5*9 s4*2 s22*5 s5*1 s4*2 s22*7 s5*1 s4*2 s22*9 s5*1 s4*2 s22*10 s5*1 s4*2 s22*9 s5*1 s4*55
- 32 s4*1 s22*11 s5*1 s4*2 s22*8 s5*1 s4*2 s22*9 s5*1 s4*2 s22*6 s5*1 s4*2 s22*4 s5*1 s4*2 s22*5 s5*1 s4*2 s22*7 s5*2 s4*49
- 33 s23*1 s24*5 s23*7 s24*1 s23*15 s24*1 s23*21 s24*1 s23*9 s24*5 s23*14 s24*5 s23*35
+ 31 s4*1 s5*9 s4*2 s24*5 s5*1 s4*2 s24*7 s5*1 s4*2 s24*9 s5*1 s4*2 s24*10 s5*1 s4*2 s24*9 s5*1 s4*55
+ 32 s4*1 s24*11 s5*1 s4*2 s24*8 s5*1 s4*2 s24*9 s5*1 s4*2 s24*6 s5*1 s4*2 s24*4 s5*1 s4*2 s24*5 s5*1 s4*2 s24*7 s5*2 s4*49
+ 33 s25*1 s26*5 s25*7 s26*1 s25*15 s26*1 s25*21 s26*1 s25*9 s26*5 s25*14 s26*5 s25*35
 [frame]
  cursor=none
  focus-scope=none

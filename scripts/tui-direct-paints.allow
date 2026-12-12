@@ -36,9 +36,10 @@ packages/tui-components/src/text_input_box.rs: self.tree().paint(layout, cx);
 packages/tui-components/src/virtual_list.rs: self.0.paint(layout, cx);
 
 # Painters that are not components (no layout node, identity or revision): scrollbars, lists and
-# menus painted from caller state into an area, rasters, the plane's overview (and the shaded
-# overview's dotted fallback) and zoom control.
+# menus painted from caller state into an area, rasters (the plane's and a chart's Braille lines),
+# the plane's overview (and the shaded overview's dotted fallback) and zoom control.
 # They paint as part of the component calling them and are cached with it.
+packages/tui-components/src/chart.rs: raster.paint(cx, i32::from(plot_area.x), i64::from(plot_area.y));
 packages/tui-components/src/date_picker.rs: self.picker.paint(area, &state, self.fallback, cx);
 packages/tui-components/src/menu.rs: .paint(area, &state.list, fallback, cx);
 packages/tui-components/src/pane.rs: scrollbar.paint(track, extent, &border.source.scroll_state(), cx);

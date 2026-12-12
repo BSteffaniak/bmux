@@ -45,7 +45,8 @@ pub struct PickerFramePolicy {
     pub background: bool,
     /// Reserve a header row when header content is configured.
     pub header: bool,
-    /// Reserve an input row.
+    /// Reserve an input row (a [`PickerFrameComponent`] reserves it only when it
+    /// has input content).
     pub input: bool,
     /// Reserve a footer/status row when footer content is configured.
     pub footer: bool,
@@ -408,6 +409,8 @@ impl<'a> PickerFrameComponent<'a> {
     fn local_layout(&self, size: LogicalSize) -> PickerFrameLayout {
         let mut frame = self.frame.clone();
         frame.policy.margin = Insets::all(0);
+        // Without input content, an input row would be a blank band above the list.
+        frame.policy.input &= self.input.is_some();
         if matches!(
             frame.policy.placement,
             PickerFramePlacement::FieldAnchored { .. }
@@ -1210,10 +1213,18 @@ mod tests {
         );
         let layout = component.layout(Constraints::new(12, 12, 5, Some(5)), &mut LayoutCx::new());
 
-        assert_eq!(layout.children[0].node.children.len(), 4);
+        // The list, its chrome and the surface: no input row is reserved without input.
+        assert_eq!(layout.children[0].node.children.len(), 3);
         assert_eq!(
             layout.children[0].node.children[0].node.id.as_str(),
             "picker.list"
+        );
+        assert!(
+            !layout.children[0].node.children.iter().any(|child| child
+                .node
+                .id
+                .as_str()
+                .ends_with(".chrome.input"))
         );
     }
 }

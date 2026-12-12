@@ -581,10 +581,12 @@ impl Showcase {
             vec![info, format!(" {keys}")]
         };
         for (row, line) in (viewport.bottom()..area.bottom()).zip(lines) {
+            // The bar spans the row, not just its text.
             let status = Rect::new(area.x, row, area.width, 1);
-            cx.write_line(
+            cx.write_line_with_fallback_style(
                 LocalRect::terminal(status),
                 &Line::from_spans(vec![Span::styled(line, style)]),
+                style,
             );
         }
     }

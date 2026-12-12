@@ -1,7 +1,7 @@
 area 0,0 6x2
 [text]
   0|  Two│|
-  1|  Thr█|
+  1|  Th…┃|
 [styles]
  s0 plain
  s1 fg=bright-black

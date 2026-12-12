@@ -434,6 +434,21 @@ const fn outcome(outcome: ButtonOutcome) -> SplitButtonOutcome {
     }
 }
 
+impl crate::theme::ComponentTheme {
+    /// Convert this semantic component theme into [`SplitButtonStyles`]: the
+    /// buttons styled as [`crate::theme::ComponentTheme::button_styles`], the
+    /// popup menu on the overlay surface, and its border in the theme's border.
+    #[must_use]
+    pub fn split_button_styles(self) -> SplitButtonStyles {
+        let overlay = self.for_surface(crate::theme::ComponentSurfaceDepth::Overlay);
+        SplitButtonStyles {
+            button: self.button_styles(),
+            menu: overlay.selectable_list_styles(),
+            border: overlay.border,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use bmux_keyboard::{KeyStroke, Modifiers};

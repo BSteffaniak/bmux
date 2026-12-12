@@ -83,25 +83,20 @@ impl Component for DialogContent<'_, '_> {
         )
     }
 
+    /// The body above a blank row and the actions, right-aligned (where dialogs put them) on
+    /// the content's last row. Without room for the blank row, the actions follow the body.
     fn layout(&self, constraints: Constraints, cx: &mut LayoutCx) -> LayoutNode {
         cx.record_measurement();
-        let action_height = usize::from(self.actions.is_some()).min(
-            constraints
-                .max_height()
-                .unwrap_or(u64::MAX)
-                .try_into()
-                .unwrap_or(usize::MAX),
-        );
+        let max_height = constraints.max_height().unwrap_or(u64::MAX);
+        let action_height = u64::from(self.actions.is_some()).min(max_height);
         let body = self.body.layout(
             Constraints::new(
                 constraints.min_width(),
                 constraints.max_width(),
+                constraints.min_height().saturating_sub(action_height),
                 constraints
-                    .min_height()
-                    .saturating_sub(action_height.try_into().unwrap_or(u64::MAX)),
-                constraints.max_height().map(|height| {
-                    height.saturating_sub(action_height.try_into().unwrap_or(u64::MAX))
-                }),
+                    .max_height()
+                    .map(|height| height.saturating_sub(action_height)),
             ),
             cx,
         );
@@ -110,8 +105,8 @@ impl Component for DialogContent<'_, '_> {
                 Constraints::new(
                     0,
                     constraints.max_width(),
-                    action_height.try_into().unwrap_or(u64::MAX),
-                    Some(action_height.try_into().unwrap_or(u64::MAX)),
+                    action_height,
+                    Some(action_height),
                 ),
                 cx,
             )
@@ -121,19 +116,17 @@ impl Component for DialogContent<'_, '_> {
             .width
             .max(constraints.min_width())
             .max(actions.as_ref().map_or(0, |node| node.size.width));
+        let body_height = body.size.height;
         let mut children = vec![ChildLayout::new(0, 0, body)];
-        if let Some(actions) = &self.actions {
-            let actions = actions.layout(
-                Constraints::new(
-                    width,
-                    width,
-                    action_height.try_into().unwrap_or(u64::MAX),
-                    Some(action_height.try_into().unwrap_or(u64::MAX)),
-                ),
-                cx,
+        if let Some(actions) = actions {
+            let gap = u64::from(
+                body_height > 0 && body_height.saturating_add(1 + action_height) <= max_height,
             );
-            let y = children[0].node.size.height;
-            children.push(ChildLayout::new(0, y, actions));
+            let y = body_height
+                .saturating_add(gap)
+                .max(constraints.min_height().saturating_sub(action_height));
+            let x = width.saturating_sub(actions.size.width);
+            children.push(ChildLayout::new(x, y, actions));
         }
         let height = children
             .iter()
@@ -307,11 +300,16 @@ mod tests {
             assert_eq!(layout.children[1].node.size.width, expected);
         }
         let layout = content.layout(Constraints::new(0, 20, 0, None), &mut LayoutCx::new());
-        let mut buffer = Buffer::empty(Rect::new(0, 0, 11, 2));
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 11, 3));
         let mut frame = Frame::new(&mut buffer);
         content.paint(&layout, &mut PaintCx::new(&mut frame));
+        // A blank row separates the body from the actions.
         assert_eq!(
             frame.buffer().row_symbols(1).as_deref(),
+            Some("           ")
+        );
+        assert_eq!(
+            frame.buffer().row_symbols(2).as_deref(),
             Some("[ Confirm ]")
         );
     }
@@ -380,12 +378,17 @@ mod tests {
         let content = super::DialogContent::new(&"dialog".into(), &dialog, &state);
         let layout = content.layout(Constraints::new(12, 12, 0, None), &mut LayoutCx::new());
         let mut cx = EventCx::new(&layout);
-        for (point, handled) in [(Point::new(5, 4), true), (Point::new(5, 3), false)] {
+        // The body's row, a blank row, then "[ OK ]" right-aligned at local columns 6..12.
+        for (point, handled) in [
+            (Point::new(12, 5), true),
+            (Point::new(12, 4), false),
+            (Point::new(6, 5), false),
+        ] {
             let event = Event::Mouse(MouseEvent::new(
                 MouseEventKind::Down(MouseButton::Left),
                 point,
             ));
-            let outcome = cx.with_transform(0, 0, 5, 3, Rect::new(5, 3, 12, 2), |cx| {
+            let outcome = cx.with_transform(0, 0, 5, 3, Rect::new(5, 3, 12, 3), |cx| {
                 content.event(&event, &layout, cx)
             });
             assert_eq!(outcome.is_handled(), handled);

@@ -16,7 +16,7 @@ use bmux_tui::geometry::{Insets, Point, Rect, Size};
 use bmux_tui::hit::{HitRegion as SceneRegion, HitRole};
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::prelude::{Line, Style};
-use bmux_tui::style::Modifier;
+use bmux_tui::style::{Color, Modifier};
 
 use crate::common::{DragState, InteractionState};
 use crate::scroll_view::{ScrollExtent, ScrollSource, ScrollViewOutcome, TrackScrollbar};
@@ -35,15 +35,29 @@ pub struct PaneStyles {
     pub border: Style,
     /// Border style when the pane is focused.
     pub focused_border: Style,
+    /// Title style when the pane is not focused, over the border style.
+    pub title: Style,
+    /// Title style when the pane is focused, over the focused border style.
+    pub focused_title: Style,
+}
+
+impl PaneStyles {
+    /// The default pane styles: a gray border that turns cyan with focus, and
+    /// a bold title on the focused pane. Borders stay regular weight: many
+    /// terminals draw bold box-drawing glyphs from a bold font whose lines no
+    /// longer meet.
+    pub const DEFAULT: Self = Self {
+        background: None,
+        border: Style::new().fg(Color::BrightBlack),
+        focused_border: Style::new().fg(Color::Cyan),
+        title: Style::new(),
+        focused_title: Style::new().add_modifier(Modifier::BOLD),
+    };
 }
 
 impl Default for PaneStyles {
     fn default() -> Self {
-        Self {
-            background: None,
-            border: Style::new(),
-            focused_border: Style::new().add_modifier(Modifier::REVERSED),
-        }
+        Self::DEFAULT
     }
 }
 
@@ -442,11 +456,7 @@ impl Pane<'_> {
                     max_size: None,
                 },
             },
-            styles: PaneStyles {
-                background: None,
-                border: Style::new(),
-                focused_border: Style::new().add_modifier(Modifier::REVERSED),
-            },
+            styles: PaneStyles::DEFAULT,
             chrome: crate::theme::ComponentChrome::DEFAULT,
             _marker: std::marker::PhantomData,
         }
@@ -1082,6 +1092,14 @@ impl<'a, 'state> PaneComponent<'a, 'state> {
         }
     }
 
+    const fn title_style(&self) -> Style {
+        if self.state.get().interaction.focused {
+            self.pane.styles.focused_title
+        } else {
+            self.pane.styles.title
+        }
+    }
+
     /// The border scrollbar with its extent in `layout`, when configured and laid out.
     fn track_scrollbar(
         &self,
@@ -1160,9 +1178,17 @@ impl PaneComponent<'_, '_> {
             (None, _) => {
                 let title_row = self.pane.title_layout(size);
                 if let (Some(title), Some(area)) = (&self.pane.title, title_row.title) {
+                    // A title cut short ends in an ellipsis a border cell before what follows,
+                    // when there is room for some of it beside them; a tiny one is clipped.
+                    let width = usize::from(area.width);
+                    let title = if title.width() > width && width >= 4 {
+                        title.truncate(width - 1)
+                    } else {
+                        title.clone()
+                    };
                     cx.write_line(
                         LocalRect::new(i32::from(area.x), i64::from(area.y), area.width, 1),
-                        title,
+                        &title.with_fallback_style(self.title_style()),
                     );
                 }
                 title_row
@@ -1615,6 +1641,8 @@ impl From<crate::theme::ComponentTheme> for PaneStyles {
             background: Some(theme.surfaces.raised),
             border: theme.border,
             focused_border: theme.border_focused,
+            title: theme.muted,
+            focused_title: theme.title,
         }
     }
 }
@@ -1922,7 +1950,8 @@ mod tests {
             ("Hi", "┌Hi──────┐"),
             ("界", "┌界──────┐"),
             ("", "┌────────┐"),
-            ("1234567890", "┌12345678┐"),
+            // A title too long for the row ends in an ellipsis, a border cell before the corner.
+            ("1234567890", "┌123456…─┐"),
         ] {
             let state = Cell::new(PaneState::new(Rect::new(0, 0, 10, 3)));
             let component = PaneComponent::new(
@@ -2374,7 +2403,8 @@ mod tests {
             .action(PaneTitleAction::new("close", "✕"));
         let (buffer, _) = rendered(pane, 9);
         let row = buffer.row_symbols(0).unwrap_or_default();
-        assert!(row.starts_with("┌変更") && !row.contains('点'), "{row}");
+        // A shortened title says so with an ellipsis, a border cell before the actions.
+        assert!(row.starts_with("┌変…─") && !row.contains('点'), "{row}");
         assert!(row.ends_with("✕┐"), "{row}");
         // Too narrow for even the corners and one cell: nothing is drawn or registered.
         let (_, hits) = rendered(with_actions("Files"), 2);
@@ -2496,6 +2526,7 @@ mod tests {
                     background: None,
                     border,
                     focused_border: border,
+                    ..PaneStyles::DEFAULT
                 })
                 .action_group(
                     PaneTitleGroup::joined(),

@@ -317,6 +317,7 @@ impl<'a> SelectDropdown<'a> {
         if area.is_empty() {
             return;
         }
+        let fallback = crate::common::surface_fallback(self.styles.normal, fallback);
         let closed_area = Rect::new(area.x, area.y, area.width, 1);
         cx.write_line_with_fallback_style(
             LocalRect::terminal(closed_area),

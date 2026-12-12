@@ -26,16 +26,21 @@ pub struct FormFieldStyles {
     pub error: Style,
 }
 
+impl FormFieldStyles {
+    /// The default field styles: a bold label in the terminal's own text
+    /// color (readable on light and dark terminals), a red required marker and
+    /// error, and gray help text.
+    pub const DEFAULT: Self = Self {
+        label: Style::new().add_modifier(Modifier::BOLD),
+        required_marker: Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+        help: Style::new().fg(Color::BrightBlack),
+        error: Style::new().fg(Color::Red),
+    };
+}
+
 impl Default for FormFieldStyles {
     fn default() -> Self {
-        Self {
-            label: Style::new()
-                .fg(Color::BrightWhite)
-                .add_modifier(Modifier::BOLD),
-            required_marker: Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-            help: Style::new().fg(Color::BrightBlack),
-            error: Style::new().fg(Color::Red),
-        }
+        Self::DEFAULT
     }
 }
 
@@ -225,12 +230,8 @@ impl<'a> FormField<'a> {
             required: false,
             help: None,
             error: None,
-            styles: FormFieldStyles {
-                label: Style::new(),
-                required_marker: Style::new(),
-                help: Style::new(),
-                error: Style::new(),
-            },
+            // Help, errors and the required marker are told apart by their styles.
+            styles: FormFieldStyles::DEFAULT,
         }
     }
 

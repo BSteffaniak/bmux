@@ -827,6 +827,23 @@ pub struct DiffViewerStyle {
 impl From<crate::theme::ComponentTheme> for DiffViewerStyle {
     fn from(theme: crate::theme::ComponentTheme) -> Self {
         let defaults = Self::default();
+        // Row tints: the theme's state surfaces, else its state color washed into the
+        // surface (so a light theme gets pale rows, not the dark defaults), else the defaults.
+        let surface = theme.surfaces.normal.bg.or(theme.canvas.bg);
+        let wash = |state: Style, amount: f64, fallback: Style| {
+            state
+                .fg
+                .zip(surface)
+                .and_then(|(fg, bg)| fg.mix(bg, amount))
+                .map_or(fallback, |bg| Style::new().bg(bg))
+        };
+        let row = |state: Style, surface_state: Style, fallback: Style| {
+            if surface_state.bg.is_some() {
+                surface_state
+            } else {
+                wash(state, 0.86, fallback)
+            }
+        };
         Self {
             text: theme.text,
             muted: theme.muted,
@@ -835,18 +852,18 @@ impl From<crate::theme::ComponentTheme> for DiffViewerStyle {
             added: theme.success,
             removed: theme.error,
             hunk: theme.info,
-            added_row: theme
-                .state_surfaces
-                .success
-                .bg
-                .map_or(defaults.added_row, |_| theme.state_surfaces.success),
-            removed_row: theme
-                .state_surfaces
-                .error
-                .bg
-                .map_or(defaults.removed_row, |_| theme.state_surfaces.error),
-            added_emphasis: defaults.added_emphasis,
-            removed_emphasis: defaults.removed_emphasis,
+            added_row: row(
+                theme.success,
+                theme.state_surfaces.success,
+                defaults.added_row,
+            ),
+            removed_row: row(
+                theme.error,
+                theme.state_surfaces.error,
+                defaults.removed_row,
+            ),
+            added_emphasis: wash(theme.success, 0.72, defaults.added_emphasis),
+            removed_emphasis: wash(theme.error, 0.72, defaults.removed_emphasis),
         }
     }
 }
@@ -857,9 +874,8 @@ impl Default for DiffViewerStyle {
             text: Style::new(),
             muted: Style::new().fg(Color::BrightBlack),
             title: Style::new().fg(Color::Cyan),
-            label: Style::new()
-                .fg(Color::BrightWhite)
-                .add_modifier(Modifier::BOLD),
+            // The terminal's own text color, bold: readable on light and dark terminals.
+            label: Style::new().add_modifier(Modifier::BOLD),
             added: Style::new().fg(Color::BrightGreen),
             removed: Style::new().fg(Color::BrightRed),
             hunk: Style::new().fg(Color::BrightCyan),

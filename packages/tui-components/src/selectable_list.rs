@@ -834,6 +834,13 @@ impl<'a> SelectableList<'a> {
             ),
             _ => content,
         };
+        // A label too long for the row ends in an ellipsis rather than being cut silently.
+        let available = width.saturating_sub(self.prefix_width());
+        let content = if content.width() > available && available >= 2 {
+            content.truncate(available)
+        } else {
+            content
+        };
         spans.extend(content.spans.iter().map(|span| {
             // Interaction colors must remain visible over rich labels; inactive
             // rows retain their caller-supplied accents. Modifiers compose.
@@ -866,12 +873,15 @@ impl<'a> SelectableList<'a> {
         } else if state.pressed == Some(index) {
             self.styles.pressed
         } else if state.interaction.focused && state.focused == Some(index) {
-            let base = if state.selected == Some(index) {
-                self.styles.selected
+            if state.selected == Some(index) {
+                // On the selection's own colors, focus adds only its non-color cue: its
+                // foreground and surface would hide the selection (or the text on it).
+                self.styles
+                    .selected
+                    .add_modifier(self.styles.focused.modifiers)
             } else {
-                self.styles.normal
-            };
-            base.patch(self.styles.focused)
+                self.styles.normal.patch(self.styles.focused)
+            }
         } else if state.hovered == Some(index) {
             self.styles.hovered
         } else if state.selected == Some(index) {
@@ -1354,6 +1364,21 @@ impl Component for ItemRows<'_, '_> {
                 .saturating_sub(child.y)
                 .min(child.node.size.height);
             let last_line = end.saturating_sub(child.y).min(child.node.size.height);
+            let fallback = item
+                .background
+                .map_or(self.fallback, |background| self.fallback.bg(background));
+            // A selected, focused, hovered or pressed row's highlight (its background, or
+            // reverse video without colors) spans the row, not just its text.
+            let row_style = self.list.style_for(index, item, self.state);
+            let fallback = if item.background.is_none() && row_style != self.list.styles.normal {
+                let mut highlight = Style::new();
+                highlight.bg = row_style.bg;
+                fallback.patch(
+                    highlight.add_modifier(row_style.modifiers.intersection(Modifier::REVERSED)),
+                )
+            } else {
+                fallback
+            };
             for line_index in first_line..last_line {
                 let row = child.y.saturating_add(line_index);
                 cx.write_line_with_fallback_style(
@@ -1370,8 +1395,7 @@ impl Component for ItemRows<'_, '_> {
                         self.state,
                         usize::try_from(width).unwrap_or(usize::MAX),
                     ),
-                    item.background
-                        .map_or(self.fallback, |background| self.fallback.bg(background)),
+                    fallback,
                 );
             }
         }
@@ -2241,7 +2265,7 @@ mod tests {
 
         list.render(Rect::new(0, 0, 6, 2), &state, &mut frame);
 
-        assert_eq!(frame.buffer().row_symbols(1).as_deref(), Some("  Thr█"));
+        assert_eq!(frame.buffer().row_symbols(1).as_deref(), Some("  Th…┃"));
     }
 
     #[test]
@@ -2270,11 +2294,11 @@ mod tests {
         // The highlight prefix (`> `) comes first; the segment is placed in the rest.
         assert_eq!(
             rows(after, 14, none),
-            ["> app.rs +1   ", "  very/long/pa", "  x           "]
+            ["> app.rs +1   ", "  very/long/p…", "  x           "]
         );
         assert_eq!(
             rows(right, 14, none),
-            ["> app.rs    +1", "  very/long/pa", "  x           "]
+            ["> app.rs    +1", "  very/long/p…", "  x           "]
         );
         assert_eq!(
             rows(after.keep_visible(true), 14, none),
@@ -2291,7 +2315,7 @@ mod tests {
                 15,
                 ScrollbarAxisLayoutMode::Gutter
             ),
-            ["> app.rs    +1█", "  very/lo… +12█", "  x           █"]
+            ["> app.rs    +1┃", "  very/lo… +12┃", "  x           ┃"]
         );
         // Too narrow for anything but the segment.
         assert_eq!(
@@ -2405,7 +2429,7 @@ mod tests {
         // Everything fits: the full width is content and no track is drawn.
         assert_eq!(render(3), ["  One  ", "  Two  ", "  Three"]);
         // Overflowing: the scrollbar overlays the last column without narrowing the rows.
-        assert_eq!(render(2), ["  One █", "  Two │"]);
+        assert_eq!(render(2), ["  One ┃", "  Two │"]);
     }
 
     #[test]

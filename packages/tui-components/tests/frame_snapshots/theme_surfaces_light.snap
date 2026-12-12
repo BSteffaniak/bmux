@@ -13,14 +13,14 @@ area 0,0 40x12
  10|                                        |
  11|                                        |
 [styles]
- s0 bg=white
- s1 fg=blue bg=white mod=bold+underline
- s2 fg=blue bg=#e4e4e7 mod=bold+underline
- s3 fg=blue bg=#e4e4e7 mod=bold
- s4 bg=bright-black
- s5 bg=#e4e4e7
- s6 fg=blue bg=#f4f4f5 mod=bold+underline
- s7 fg=black bg=#e4e4e7
+ s0 fg=#18181b bg=#ffffff
+ s1 fg=#1d4ed8 bg=#ffffff mod=bold+underline
+ s2 fg=#1d4ed8 bg=#fafafa
+ s3 fg=#1d4ed8 bg=#fafafa mod=bold
+ s4 bg=#d4d4d8
+ s5 bg=#fafafa
+ s6 fg=#1d4ed8 bg=#f4f4f5
+ s7 fg=#18181b bg=#fafafa
  s8 bg=#f4f4f5
 [style-runs]
   0 s0*40

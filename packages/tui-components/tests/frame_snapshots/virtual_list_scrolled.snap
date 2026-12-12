@@ -1,7 +1,7 @@
 area 0,0 12x5
 [text]
-  0|line 2     █|
-  1|line 3     █|
+  0|line 2     ┃|
+  1|line 3     ┃|
   2|line 4     │|
   3|line 5     │|
   4|line 6     │|

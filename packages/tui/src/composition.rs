@@ -1044,13 +1044,17 @@ impl<'a, C: ?Sized + ElementObject> Surface<'a, C> {
     }
 
     /// Set complete rectangular background style.
+    ///
+    /// The child inherits it beneath [`Self::content_style`], so content that
+    /// paints with unset colors (a plain text block, a padding fill) shows the
+    /// surface rather than resetting its cells to the terminal's defaults.
     #[must_use]
     pub const fn background(mut self, style: Style) -> Self {
         self.background = style;
         self
     }
 
-    /// Set inherited child content style.
+    /// Set inherited child content style, over the inherited background.
     #[must_use]
     pub const fn content_style(mut self, style: Style) -> Self {
         self.content_style = style;
@@ -1146,7 +1150,7 @@ impl<C: ?Sized + ElementObject> Component for Surface<'_, C> {
             let Some(child_layout) = layout.children.first() else {
                 return;
             };
-            cx.with_style(self.content_style, |cx| {
+            cx.with_style(self.background.patch(self.content_style), |cx| {
                 paint_child(&self.child, child_layout, cx);
             });
         });

@@ -15,10 +15,10 @@ area 0,0 40x12
 [styles]
  s0 bg=black
  s1 fg=bright-cyan bg=black mod=underline
- s2 fg=bright-cyan bg=#27272a mod=underline
+ s2 fg=bright-cyan bg=#27272a
  s3 fg=cyan bg=#27272a mod=bold
  s4 bg=#27272a
- s5 fg=bright-cyan bg=#18181b mod=underline
+ s5 fg=bright-cyan bg=#18181b
  s6 fg=bright-white bg=#27272a
  s7 bg=#18181b
 [style-runs]

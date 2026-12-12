@@ -7,17 +7,18 @@ area 0,0 24x6
   4|└──────────────────────┘|
   5|Markdown supported      |
 [styles]
- s0 plain
- s1 fg=cyan bg=black mod=bold
- s2 bg=black
- s3 fg=bright-black
+ s0 mod=bold
+ s1 fg=red mod=bold
+ s2 plain
+ s3 fg=cyan
+ s4 fg=bright-black
 [style-runs]
-  0 s0*24
-  1 s1*24
-  2 s1*1 s2*1 s3*20 s2*1 s1*1
-  3 s1*1 s2*22 s1*1
-  4 s1*24
-  5 s0*24
+  0 s0*7 s1*2 s2*15
+  1 s3*24
+  2 s3*1 s2*1 s4*20 s2*1 s3*1
+  3 s3*1 s2*22 s3*1
+  4 s3*24
+  5 s4*18 s2*6
 [frame]
  cursor=2,2 visible
  focus-scope=none

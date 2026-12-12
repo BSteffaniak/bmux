@@ -7,12 +7,14 @@ area 0,0 16x4
 [cells]
   3 0:w2"界" 1:cont 2:w2"面" 3:cont
 [styles]
- s0 plain
+ s0 mod=bold
+ s1 plain
+ s2 mod=reversed
 [style-runs]
   0 s0*16
-  1 s0*16
-  2 s0*16
-  3 s0*16
+  1 s1*16
+  2 s2*16
+  3 s1*16
 [frame]
  cursor=none
  focus-scope=none

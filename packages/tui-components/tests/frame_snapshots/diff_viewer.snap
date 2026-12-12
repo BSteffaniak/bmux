@@ -14,7 +14,7 @@ area 0,0 40x10
  s0 fg=bright-black
  s1 fg=cyan
  s2 plain
- s3 fg=bright-white mod=bold
+ s3 mod=bold
  s4 fg=bright-black mod=bold
  s5 fg=bright-black bg=#200a0a
  s6 fg=bright-red bg=#200a0a mod=bold

@@ -97,15 +97,30 @@ impl ComponentChrome {
     /// Build a border from this chrome.
     ///
     /// `default_set` applies when no glyph set is configured. The focus
-    /// gradient applies only when `focused` is true.
+    /// gradient applies only when `focused` is true. Line decorations
+    /// (underlines and strike-through) are dropped from `style`: drawn under
+    /// box-drawing glyphs they break the line into dashes, so a focus style
+    /// that carries an underline as its non-color cue still draws a clean
+    /// border.
     #[must_use]
     pub fn border(self, default_set: BorderSet, style: Style, focused: bool) -> Border {
+        let style = border_glyph_style(style);
         let border = Border::new(self.border_set.unwrap_or(default_set), style);
         match self.focus_gradient {
             Some(gradient) if focused => border.gradient(gradient),
             _ => border,
         }
     }
+}
+
+/// `style` without the line decorations that break box-drawing glyphs apart.
+#[must_use]
+pub const fn border_glyph_style(style: Style) -> Style {
+    style.remove_modifier(
+        Modifier::UNDERLINE
+            .union(Modifier::UNDERLINE_STYLES)
+            .union(Modifier::CROSSED_OUT),
+    )
 }
 
 /// Seed colors from which [`ComponentTheme::derive`] builds a complete theme.
@@ -217,7 +232,7 @@ impl ComponentTheme {
             error: Style::new().fg(Color::Red),
             state_surfaces: ComponentStateSurfaces::NONE,
             border: Style::new().fg(Color::BrightBlack),
-            border_focused: focused,
+            border_focused: Style::new(),
             chrome: ComponentChrome::DEFAULT,
         }
     }
@@ -246,9 +261,7 @@ impl ComponentTheme {
             hover: info,
             selected,
             selected_inactive: selected,
-            disabled: Style::new()
-                .fg(Color::BrightBlack)
-                .add_modifier(Modifier::DIM),
+            disabled: Style::new().fg(Color::Rgb(82, 82, 91)),
             muted: Style::new().fg(Color::BrightBlack),
             link: info.add_modifier(Modifier::UNDERLINE),
             info,
@@ -257,48 +270,54 @@ impl ComponentTheme {
             error: Style::new().fg(Color::Red),
             state_surfaces: ComponentStateSurfaces::NONE,
             border: Style::new().fg(Color::BrightBlack),
-            border_focused: focused,
+            border_focused: Style::new().fg(Color::BrightCyan),
             chrome: ComponentChrome::DEFAULT,
         }
     }
 
     /// Return an opaque light semantic theme suitable for component galleries
     /// and applications that do not supply their own palette.
+    ///
+    /// Every color is explicit RGB: the ANSI palette is tuned for dark
+    /// backgrounds (ANSI white is a light gray darker than the raised surface,
+    /// and ANSI green and yellow are unreadable on white), so a light theme
+    /// cannot rely on it. Text, accents and state colors keep at least 4.5:1
+    /// against every surface.
     #[must_use]
     pub const fn opaque_light() -> Self {
-        let info = Style::new().fg(Color::Blue);
+        let accent = Color::Rgb(29, 78, 216);
+        let info = Style::new().fg(accent);
         let focused = Style::new()
-            .fg(Color::Blue)
+            .fg(accent)
             .add_modifier(Modifier::BOLD)
             .add_modifier(Modifier::UNDERLINE);
-        let selected = Style::new().fg(Color::White).bg(Color::Blue);
+        let text = Color::Rgb(24, 24, 27);
+        let selected = Style::new().fg(Color::Rgb(255, 255, 255)).bg(accent);
         Self {
-            canvas: Style::new().bg(Color::White),
+            canvas: Style::new().fg(text).bg(Color::Rgb(255, 255, 255)),
             surfaces: ComponentSurfaces {
-                normal: Style::new().bg(Color::White),
+                normal: Style::new().bg(Color::Rgb(255, 255, 255)),
                 raised: Style::new().bg(Color::Rgb(244, 244, 245)),
-                overlay: Style::new().bg(Color::Rgb(228, 228, 231)),
-                scrim: Some(Style::new().bg(Color::BrightBlack)),
+                overlay: Style::new().bg(Color::Rgb(250, 250, 250)),
+                scrim: Some(Style::new().bg(Color::Rgb(212, 212, 216))),
             },
-            text: Style::new().fg(Color::Black),
+            text: Style::new().fg(text),
             accent: info,
             title: info.add_modifier(Modifier::BOLD),
             focused,
             hover: info,
             selected,
-            selected_inactive: selected,
-            disabled: Style::new()
-                .fg(Color::BrightBlack)
-                .add_modifier(Modifier::DIM),
-            muted: Style::new().fg(Color::BrightBlack),
+            selected_inactive: Style::new().fg(text).bg(Color::Rgb(228, 228, 231)),
+            disabled: Style::new().fg(Color::Rgb(161, 161, 170)),
+            muted: Style::new().fg(Color::Rgb(97, 97, 106)),
             link: info.add_modifier(Modifier::UNDERLINE),
             info,
-            success: Style::new().fg(Color::Green),
-            warning: Style::new().fg(Color::Yellow),
-            error: Style::new().fg(Color::Red),
+            success: Style::new().fg(Color::Rgb(21, 128, 61)),
+            warning: Style::new().fg(Color::Rgb(146, 84, 6)),
+            error: Style::new().fg(Color::Rgb(185, 28, 28)),
             state_surfaces: ComponentStateSurfaces::NONE,
-            border: Style::new().fg(Color::BrightBlack),
-            border_focused: focused,
+            border: Style::new().fg(Color::Rgb(161, 161, 170)),
+            border_focused: Style::new().fg(accent),
             chrome: ComponentChrome::DEFAULT,
         }
     }
@@ -340,7 +359,7 @@ impl ComponentTheme {
             error: Style::new().fg(Color::Red),
             state_surfaces: ComponentStateSurfaces::NONE,
             border: Style::new().add_modifier(Modifier::DIM),
-            border_focused: focused,
+            border_focused: Style::new(),
             chrome: ComponentChrome::DEFAULT,
         }
     }
@@ -419,12 +438,20 @@ impl ComponentTheme {
     ///
     /// Surface presentation is patched beneath role presentation, so explicit
     /// role foregrounds, backgrounds, and modifiers win deterministically.
+    ///
+    /// The result is the theme as seen on that surface: its normal surface is
+    /// the resolved one, so a component styled from it (whose conversion
+    /// resolves the normal surface) fills its whole area with the surface it
+    /// sits on, such as a list inside a raised picker or an overlay.
     #[must_use]
     pub const fn for_surface(self, depth: ComponentSurfaceDepth) -> Self {
         let surface = self.surfaces.resolve(depth);
         Self {
             canvas: self.canvas,
-            surfaces: self.surfaces,
+            surfaces: ComponentSurfaces {
+                normal: surface,
+                ..self.surfaces
+            },
             text: surface.patch(self.text),
             accent: surface.patch(self.accent),
             title: surface.patch(self.title),
@@ -781,6 +808,100 @@ mod tests {
         assert_eq!(badge.error.fg, theme.error.fg);
         assert_eq!(theme.empty_state_styles().body, normal.muted);
         assert_eq!(theme.progress_bar_styles().indeterminate, normal.accent);
+    }
+}
+
+#[cfg(test)]
+mod builtin_contrast_tests {
+    use bmux_tui::style::{Color, Style};
+
+    use super::{ComponentSurfaceDepth, ComponentTheme};
+
+    fn rgb(color: Option<Color>) -> bmux_color::Rgb {
+        color
+            .and_then(Color::approximate_rgb)
+            .expect("built-in opaque themes use known colors")
+    }
+
+    fn ratio(style: Style, surface: Style) -> f64 {
+        rgb(style.fg).contrast_ratio(rgb(surface.bg))
+    }
+
+    #[test]
+    fn opaque_light_roles_are_readable_on_every_surface() {
+        let theme = ComponentTheme::opaque_light();
+        for depth in [
+            ComponentSurfaceDepth::Normal,
+            ComponentSurfaceDepth::Raised,
+            ComponentSurfaceDepth::Overlay,
+        ] {
+            let surface = theme.surfaces.resolve(depth);
+            for (role, style, minimum) in [
+                ("text", theme.text, 4.5),
+                ("accent", theme.accent, 4.5),
+                ("muted", theme.muted, 4.5),
+                ("info", theme.info, 4.5),
+                ("success", theme.success, 4.5),
+                ("warning", theme.warning, 4.5),
+                ("error", theme.error, 4.5),
+                ("border", theme.border, 2.0),
+            ] {
+                let contrast = ratio(style, surface);
+                assert!(contrast >= minimum, "{role} on {depth:?}: {contrast:.2}");
+            }
+            assert!(ratio(theme.selected, theme.selected) >= 4.5);
+            assert!(ratio(theme.selected_inactive, theme.selected_inactive) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn opaque_surfaces_step_away_from_the_canvas_in_depth_order() {
+        for theme in [
+            ComponentTheme::opaque_dark(),
+            ComponentTheme::opaque_light(),
+        ] {
+            let canvas = rgb(theme.canvas.bg);
+            let raised = rgb(theme.surfaces.raised.bg).contrast_ratio(canvas);
+            let overlay = rgb(theme.surfaces.overlay.bg).contrast_ratio(canvas);
+            assert!(raised > 1.0 && overlay > 1.0, "{raised} {overlay}");
+            assert_eq!(rgb(theme.surfaces.normal.bg), canvas);
+        }
+    }
+
+    #[test]
+    fn opaque_dark_text_and_secondary_text_are_readable() {
+        let theme = ComponentTheme::opaque_dark();
+        for depth in [
+            ComponentSurfaceDepth::Normal,
+            ComponentSurfaceDepth::Raised,
+            ComponentSurfaceDepth::Overlay,
+        ] {
+            let surface = theme.surfaces.resolve(depth);
+            assert!(ratio(theme.text, surface) >= 4.5, "text on {depth:?}");
+            assert!(ratio(theme.muted, surface) >= 3.0, "muted on {depth:?}");
+        }
+    }
+
+    #[test]
+    fn focused_borders_draw_unbroken_lines() {
+        use bmux_tui::style::Modifier;
+        for theme in [
+            ComponentTheme::default(),
+            ComponentTheme::opaque_dark(),
+            ComponentTheme::opaque_light(),
+            ComponentTheme::terminal_default(),
+        ] {
+            let modifiers = theme.border_focused.modifiers;
+            assert!(!modifiers.contains(Modifier::UNDERLINE), "{theme:?}");
+            assert!(!modifiers.contains(Modifier::REVERSED), "{theme:?}");
+        }
+        // Chrome drops line decorations a caller's border style carries.
+        let border = super::ComponentChrome::DEFAULT.border(
+            bmux_tui::chrome::BorderSet::SINGLE,
+            Style::new().add_modifier(Modifier::UNDERLINE),
+            true,
+        );
+        assert!(!border.style.modifiers.contains(Modifier::UNDERLINE));
     }
 }
 

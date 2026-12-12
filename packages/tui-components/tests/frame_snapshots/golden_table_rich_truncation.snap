@@ -3,9 +3,9 @@ area 0,0 5x2
   0|Name |
   1|abcd…|
 [styles]
- s0 plain
- s1 fg=red
- s2 fg=blue
+ s0 mod=bold
+ s1 fg=red mod=reversed
+ s2 fg=blue mod=reversed
 [style-runs]
   0 s0*5
   1 s1*3 s2*2

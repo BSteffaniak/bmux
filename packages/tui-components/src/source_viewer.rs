@@ -204,7 +204,9 @@ pub fn source_projection(input: SourceViewerInput<'_>, width: u16) -> SourceProj
         let text = bmux_tui::composition::TextBlock::new(bmux_tui::text::Text::from_lines([
             Line::from_spans(spans),
         ]))
-        .wrap(bmux_tui::text::TextWrap::Character);
+        // Long lines wrap between words (tokens stay whole, as an editor's soft wrap
+        // keeps them), falling back to graphemes for a word wider than the body.
+        .wrap(bmux_tui::text::TextWrap::Word);
         let layout = text.layout(
             Constraints::for_width(body_width.try_into().unwrap_or(u64::MAX)),
             &mut LayoutCx::new(),

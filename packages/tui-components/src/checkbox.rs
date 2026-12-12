@@ -254,7 +254,11 @@ impl Component for CheckboxComponent<'_, '_> {
         }
         let state = self.state.get();
         let area = LocalRect::new(0, 0, layout.size.width.try_into().unwrap_or(u16::MAX), 1);
-        cx.write_line_with_fallback_style(area, &self.checkbox.line(state), self.fallback);
+        cx.write_line_with_fallback_style(
+            area,
+            &self.checkbox.line(state),
+            crate::common::surface_fallback(self.checkbox.styles.normal, self.fallback),
+        );
         cx.push_hit(
             SceneRegion::new(
                 self.id.as_str(),

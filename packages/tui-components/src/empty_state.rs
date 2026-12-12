@@ -35,6 +35,8 @@ pub struct EmptyStatePolicy {
     pub wrap: bool,
     /// Fill background before rendering.
     pub background: bool,
+    /// Blank rows between the title (with its icon), the body and the actions.
+    pub group_gap: u16,
 }
 
 impl EmptyStatePolicy {
@@ -47,18 +49,22 @@ impl EmptyStatePolicy {
             padding: Insets::new(0, 0, 0, 0),
             wrap: false,
             background: false,
+            group_gap: 0,
         }
     }
 
-    /// Centered placeholder suitable for empty panes.
+    /// Centered placeholder suitable for empty panes, wrapping two columns in
+    /// from each side so text never runs into the pane's edges, with a blank
+    /// row between its title, body and actions.
     #[must_use]
     pub const fn centered() -> Self {
         Self {
             alignment: Alignment::Center,
             placement: EmptyStatePlacement::Center,
-            padding: Insets::new(0, 0, 0, 0),
+            padding: Insets::new(0, 2, 0, 2),
             wrap: true,
             background: false,
+            group_gap: 1,
         }
     }
 
@@ -134,10 +140,11 @@ impl<'a> EmptyStateComponent<'a> {
             body: &[],
             actions: &[],
             policy: EmptyStatePolicy::centered(),
+            // Without colors: a bold title over dimmed secondary text.
             styles: EmptyStateStyles {
-                icon: Style::new(),
-                title: Style::new(),
-                body: Style::new(),
+                icon: Style::new().add_modifier(Modifier::DIM),
+                title: Style::new().add_modifier(Modifier::BOLD),
+                body: Style::new().add_modifier(Modifier::DIM),
                 action: Style::new(),
                 background: Style::new(),
             },
@@ -202,6 +209,7 @@ impl Component for EmptyStateComponent<'_> {
         self.policy.padding.bottom.hash(&mut layout);
         self.policy.padding.left.hash(&mut layout);
         self.policy.wrap.hash(&mut layout);
+        self.policy.group_gap.hash(&mut layout);
 
         let mut paint = std::collections::hash_map::DefaultHasher::new();
         for line in self.body.iter().chain(self.actions) {
@@ -224,7 +232,7 @@ impl Component for EmptyStateComponent<'_> {
         let lines = self.lines();
         let intrinsic_width = lines
             .iter()
-            .map(Line::width)
+            .map(|(line, _)| line.width())
             .max()
             .unwrap_or_default()
             .saturating_add(usize::from(self.policy.padding.horizontal()));
@@ -306,8 +314,16 @@ impl Component for EmptyStateComponent<'_> {
                 }
             })
             .unwrap_or(usize::MAX);
-        for (index, line) in rows.iter().take(visible_rows).enumerate() {
-            let line_width = u16::try_from(line.width()).unwrap_or(u16::MAX);
+        // Actions align as one block (their keys line up), placed as their widest line is.
+        let action_width = rows
+            .iter()
+            .filter(|(_, action)| *action)
+            .map(|(line, _)| line.width())
+            .max()
+            .unwrap_or_default();
+        for (index, (line, action)) in rows.iter().take(visible_rows).enumerate() {
+            let width = if *action { action_width } else { line.width() };
+            let line_width = u16::try_from(width).unwrap_or(u16::MAX);
             let alignment_offset = match self.policy.alignment {
                 Alignment::Left => 0,
                 Alignment::Center => content_width.saturating_sub(line_width.into()) / 2,
@@ -341,40 +357,57 @@ impl Component for EmptyStateComponent<'_> {
     }
 }
 
-fn wrapped_lines(lines: &[Line], width: u16, wrap: bool) -> Vec<Line> {
+/// `lines` wrapped to `width`, each row tagged as an action row or not.
+fn wrapped_lines(lines: &[(Line, bool)], width: u16, wrap: bool) -> Vec<(Line, bool)> {
     if width == 0 {
         return Vec::new();
     }
     let policy = if wrap { TextWrap::Word } else { TextWrap::None };
     lines
         .iter()
-        .flat_map(|line| line.wrap(TextWrapGeometry::uniform(usize::from(width)), policy))
+        .flat_map(|(line, action)| {
+            line.wrap(TextWrapGeometry::uniform(usize::from(width)), policy)
+                .into_iter()
+                .map(move |row| (row, *action))
+        })
         .collect()
 }
 
 impl EmptyStateComponent<'_> {
-    fn lines(&self) -> Vec<Line> {
+    /// The icon and title, the body and the actions, [`EmptyStatePolicy::group_gap`] blank rows
+    /// between each group present; action rows are tagged `true`.
+    fn lines(&self) -> Vec<(Line, bool)> {
         let mut lines = Vec::new();
         if let Some(icon) = self.icon {
-            lines.push(Line::from_spans([bmux_tui::prelude::Span::styled(
-                icon,
-                self.styles.icon,
-            )]));
+            lines.push((
+                Line::from_spans([bmux_tui::prelude::Span::styled(icon, self.styles.icon)]),
+                false,
+            ));
         }
-        lines.push(Line::from_spans([bmux_tui::prelude::Span::styled(
-            self.title,
-            self.styles.title,
-        )]));
-        lines.extend(
-            self.body
-                .iter()
-                .map(|line| line.with_fallback_style(self.styles.body)),
-        );
-        lines.extend(
-            self.actions
-                .iter()
-                .map(|line| line.with_fallback_style(self.styles.action)),
-        );
+        lines.push((
+            Line::from_spans([bmux_tui::prelude::Span::styled(
+                self.title,
+                self.styles.title,
+            )]),
+            false,
+        ));
+        let gap = || (0..self.policy.group_gap).map(|_| (Line::new(), false));
+        if !self.body.is_empty() {
+            lines.extend(gap());
+            lines.extend(
+                self.body
+                    .iter()
+                    .map(|line| (line.with_fallback_style(self.styles.body), false)),
+            );
+        }
+        if !self.actions.is_empty() {
+            lines.extend(gap());
+            lines.extend(
+                self.actions
+                    .iter()
+                    .map(|line| (line.with_fallback_style(self.styles.action), true)),
+            );
+        }
         lines
     }
 }

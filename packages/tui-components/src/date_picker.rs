@@ -943,6 +943,7 @@ impl<'a> DatePicker<'a> {
         if area.is_empty() {
             return;
         }
+        let fallback = crate::common::surface_fallback(self.styles.normal, fallback);
         cx.fill(LocalRect::terminal(area), " ", fallback);
         let geometry = self.geometry(area);
         let mut write = |rect: Rect, line: &Line| {

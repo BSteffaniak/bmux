@@ -6,9 +6,10 @@ area 0,0 20x4
   3|                    |
 [styles]
  s0 plain
+ s1 mod=bold
 [style-runs]
   0 s0*20
-  1 s0*20
+  1 s0*4 s1*12 s0*4
   2 s0*20
   3 s0*20
 [frame]
@@ -30,5 +31,5 @@ area 0,0 20x4
 cells unchanged
 [over]
  area=0,0 20x4 changes-only=true
- marked=16
-  1 4..20
+ marked=14
+  1 4..18
