@@ -1,6 +1,7 @@
 // Contract surface of the `bmux.sidebar` plugin. The manifest's
 // services and capabilities are generated from this world.
 plugin bmux.sidebar version 1;
+import attach_input = bmux.attach_input;
 
 /// What `bmux.sidebar` provides to and requires from the host and other plugins.
 world sidebar {
@@ -23,7 +24,7 @@ world sidebar {
 // After the prefix, like the tabs plugin's tab bindings.
 component {
     name "bmux Sidebar";
-    roles backend;
+    roles backend frontend;
     execution native-fast;
 }
 
@@ -66,3 +67,7 @@ keybinding global "ctrl+alt+s" = toggle;
 
 keybinding runtime "<" = narrow;
 keybinding runtime ">" = widen;
+
+// The sidebar each attachment shows is the presentation of the instance it
+// keeps of this plugin, in either packaging mode.
+contribute attach_input.presentation@1 { order: 10 }

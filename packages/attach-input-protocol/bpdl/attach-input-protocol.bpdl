@@ -99,3 +99,63 @@ interface attach-input {
     /// Handle one input event addressed to the provider's published UI.
     command handle-input(event: input-event) -> input-result;
 }
+
+// ── Kept presentations ──
+//
+// What a plugin shows inside an attach client is the presentation of the
+// instance that attachment keeps for its lifetime. An attach host declares
+// this extension point and keeps one instance of every enabled plugin that
+// contributes to it, bundled or as a dynamic library, offering each the
+// attach presentation port (its surfaces, layout requests, alerts and
+// facts). Input the attachment routes to the presentation's endpoints, the
+// space it allocates its layouts, its presentation commands and the answers
+// to services it asked for arrive as these operations, in order, and each
+// answer is awaited where the attachment needs one. The operations mirror
+// what the presentation registered in its own input registry, and say
+// nothing about what is drawn.
+extension-point presentation version 1 {
+    data {
+        /// Where the presentation is offered input no focused control took
+        /// (shortcuts), lowest first.
+        order: i32,
+    }
+    interface {
+        /// Input addressed to `endpoint`; none when the presentation declines.
+        command input(
+            endpoint: attach-input.input-endpoint,
+            event: attach-input.input-event,
+        ) -> attach-input.input-result?;
+        /// A shortcut nothing focused took; none when not consumed.
+        command shortcut(event: attach-input.input-event) -> attach-input.input-result?;
+        /// Text pasted into the focused control `hook` at `endpoint`.
+        command paste(
+            endpoint: attach-input.input-endpoint,
+            hook: string,
+            text: string,
+        ) -> attach-input.input-result?;
+        /// The control `hook` at `endpoint` gained or lost focus; whether
+        /// that changed what it shows.
+        command focus-changed(
+            endpoint: attach-input.input-endpoint,
+            hook: string,
+            focused: bool,
+        ) -> bool;
+        /// The control `hook` at `endpoint` lost focus; whether that changed
+        /// what it shows.
+        command focus-lost(endpoint: attach-input.input-endpoint, hook: string) -> bool;
+        /// Surface `revision` of the presentation at `endpoint` reached the
+        /// terminal.
+        command committed(endpoint: attach-input.input-endpoint, revision: u64) -> unit;
+        /// The answer to a service the presentation asked the attachment to
+        /// invoke, at the response endpoint it named.
+        command response(
+            endpoint: attach-input.input-endpoint,
+            payload: bytes,
+        ) -> attach-input.input-result?;
+        /// One of the presentation's commands, answered in this attachment.
+        command run-command(name: string, arguments: list<string>) -> attach-input.input-result?;
+        /// The cells the attachment allocates the presentation's layout
+        /// `layout`.
+        command allocated(layout: string, rect: attach-input.input-rect) -> unit;
+    }
+}

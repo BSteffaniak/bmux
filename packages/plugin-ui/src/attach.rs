@@ -1,21 +1,23 @@
-//! Mounting a UI in an attach client's presentation: the runtime publishes
-//! into its registries, follows its allocation and takes its input, so the
-//! author writes only `view` and `update`.
+//! Mounting a UI in an attach presentation: the runtime publishes to its
+//! output, follows its allocation and takes its input, so the author writes
+//! only `view` and `update`. A UI is mounted on a
+//! [`PresentationScope`]: an attach runtime's own registries, or the scope
+//! of a presentation an attachment keeps
+//! (`bmux_attach_input_protocol::kept`).
 
 use std::sync::{Arc, Mutex};
 
 use bmux_plugin::layout::PluginLayoutRequest;
 use bmux_plugin::surface::{PluginSurfacePublication, PluginSurfaceTarget};
-use bmux_plugin::{AttachInputResult, AttachPresentationResources};
+use bmux_plugin::{AttachInputResult, PresentationOutput, PresentationScope};
 
 use crate::runtime::{Mount, PluginUi, UiRuntime};
 
-/// A UI and the registries it publishes into: everything a [`UiHandle`] and
-/// the host's callbacks share.
+/// A UI and the output it publishes to: everything a [`UiHandle`] and the
+/// host's callbacks share.
 struct Shared<A: PluginUi> {
     runtime: Mutex<UiRuntime<A>>,
-    surfaces: Arc<bmux_plugin::surface::PluginSurfaceRegistry>,
-    layouts: Arc<bmux_plugin::layout::PluginLayoutRegistry>,
+    output: Arc<dyn PresentationOutput>,
     /// The layout request last published, so an unchanged one is not resent.
     layout: Mutex<Option<PluginLayoutRequest>>,
 }
@@ -30,16 +32,16 @@ impl<A: PluginUi> Shared<A> {
         let mut ui = self.runtime.lock().ok()?;
         let owner = ui.mount().owner.clone();
         let (value, publication) = work(&mut ui);
-        if !publication.is_empty() && self.surfaces.apply(&owner, publication).is_err() {
-            // The registry no longer holds what the change set patches (an
+        if !publication.is_empty() && self.output.apply_surfaces(&owner, publication).is_err() {
+            // The output no longer holds what the change set patches (an
             // owner's surfaces were replaced or removed): publish whole.
             ui.forget_published();
             let whole = ui.render();
-            if self.surfaces.apply(&owner, whole).is_err() {
+            if self.output.apply_surfaces(&owner, whole).is_err() {
                 // Text selection is the part that grows with what is shown:
                 // drawing the UI without it beats drawing nothing.
                 let bare = ui.without_selection();
-                let _ = self.surfaces.apply(&owner, bare);
+                let _ = self.output.apply_surfaces(&owner, bare);
             }
         }
         let request = ui.app().layout(&ui.cx());
@@ -59,9 +61,9 @@ impl<A: PluginUi> Shared<A> {
             return;
         }
         // Only this mount's request: the owner's other mounts keep theirs.
-        if self.layouts.upsert_request(request.clone()).is_ok() {
+        if self.output.upsert_layout(request.clone()).is_ok() {
             if let Some(previous) = last.as_ref().filter(|previous| previous.id != request.id) {
-                self.layouts.remove_request(&previous.id);
+                self.output.remove_layout(&previous.id);
             }
             *last = Some(request);
         }
@@ -143,7 +145,7 @@ where
     /// [`PluginUi::layout`] asks for), the surface is placed by it (its target
     /// must name that layout) and sized by the allocation.
     pub fn mount(
-        resources: &AttachPresentationResources,
+        scope: &PresentationScope,
         app: A,
         mount: Mount,
         layout: Option<PluginLayoutRequest>,
@@ -152,13 +154,12 @@ where
         let target = mount.target.clone();
         let shared = Arc::new(Shared {
             runtime: Mutex::new(UiRuntime::new(app, mount)),
-            surfaces: resources.surfaces.clone(),
-            layouts: resources.layouts.clone(),
+            output: Arc::clone(&scope.output),
             layout: Mutex::new(None),
         });
         if let PluginSurfaceTarget::Layout(id) = target {
             let ui = Arc::downgrade(&shared);
-            resources.allocations.register(
+            scope.allocations.register(
                 id,
                 Arc::new(move |rect| {
                     if let Some(ui) = ui.upgrade() {
@@ -171,7 +172,7 @@ where
             shared.republish_layout(Some(request));
         }
         let ui = Arc::downgrade(&shared);
-        resources.input.register(
+        scope.input.register(
             endpoint.clone(),
             // Input nothing in the UI takes is declined, so the host can
             // route it elsewhere.
@@ -182,7 +183,7 @@ where
             }),
         );
         let ui = Arc::downgrade(&shared);
-        resources.input.register_paste(
+        scope.input.register_paste(
             endpoint.clone(),
             Arc::new(move |_hook, text| {
                 ui.upgrade()
@@ -191,7 +192,7 @@ where
             }),
         );
         let ui = Arc::downgrade(&shared);
-        resources.input.register_focus_changed(
+        scope.input.register_focus_changed(
             endpoint.clone(),
             Arc::new(move |hook, focused| {
                 // `owner:surface:region`, where the region id may have colons.
@@ -207,7 +208,7 @@ where
             }),
         );
         let ui = Arc::downgrade(&shared);
-        resources.input.register_focus_lost(
+        scope.input.register_focus_lost(
             endpoint,
             Arc::new(move |_hook| {
                 ui.upgrade()
@@ -223,8 +224,8 @@ where
         shared.publish_with(|ui| ((), ui.render()));
         Self {
             handle: UiHandle { shared },
-            allocations: resources.allocations.clone(),
-            input: resources.input.clone(),
+            allocations: scope.allocations.clone(),
+            input: scope.input.clone(),
         }
     }
 
@@ -266,20 +267,16 @@ impl<A: PluginUi> Drop for MountedUi<A> {
         let take_down = ui.take_down();
         drop(ui);
         self.input.remove(&mount.endpoint());
-        let _ = shared.surfaces.apply(&mount.owner, take_down);
+        let _ = shared.output.apply_surfaces(&mount.owner, take_down);
         // The owner's last mount leaves no trace.
-        if shared
-            .surfaces
-            .owner_snapshot(&mount.owner)
-            .is_some_and(|snapshot| snapshot.surfaces.is_empty())
-        {
-            shared.surfaces.remove_owner(&mount.owner);
+        if !shared.output.has_surfaces(&mount.owner) {
+            shared.output.remove_surfaces(&mount.owner);
         }
         if let PluginSurfaceTarget::Layout(id) = &mount.target {
             self.allocations.remove(id);
         }
         if let Some(request) = shared.layout.lock().ok().and_then(|layout| layout.clone()) {
-            shared.layouts.remove_request(&request.id);
+            shared.output.remove_layout(&request.id);
         }
     }
 }

@@ -1754,10 +1754,6 @@ impl AttachViewState {
             surfaces: self.presentation_surfaces.clone(),
             input: self.presentation_input.clone(),
             events: self.presentation_events.clone(),
-            facts: std::sync::Arc::default(),
-            alerts: std::sync::Arc::default(),
-            plugin_settings: std::sync::Arc::default(),
-            local_state_dir: None,
         };
         self.host_views.set_help_open(open, &resources);
         if open {

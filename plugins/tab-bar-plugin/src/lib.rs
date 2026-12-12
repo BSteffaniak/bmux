@@ -9,9 +9,19 @@ pub mod declaration {
             schema: ::bmux_tab_bar_plugin_api::export_schema,
             crate_path: ::bmux_tab_bar_plugin_api,
         },
+        imports: {
+            attach_input: {
+                schema: ::bmux_attach_input_protocol::export_schema,
+                crate_path: ::bmux_attach_input_protocol,
+            },
+        },
     }
 }
 
+use bmux_attach_input_protocol::extension_points::presentation_v1;
+use bmux_attach_input_protocol::kept::{
+    KeptPresentation, KeptSlot, PresentationContributor, StateSource, follow_facts, follow_state,
+};
 use bmux_tab_bar_plugin_api as contract;
 
 /// Generated versioned contract for server-side presentation workflows.
@@ -339,16 +349,10 @@ impl CompanionState {
         }
     }
 
-    /// A companion for one runtime, remembering visibility in the runtime's
-    /// local state directory when its settings ask to.
-    fn for_runtime(
-        settings: Settings,
-        resources: &bmux_plugin::AttachPresentationResources,
-    ) -> Self {
-        let visibility = PresentationVisibility::new(
-            settings.visibility,
-            resources.plugin_local_state_dir(OWNER),
-        );
+    /// A companion for one attachment, remembering visibility in
+    /// `local_state_dir` when its settings ask to.
+    fn for_runtime(settings: Settings, local_state_dir: Option<std::path::PathBuf>) -> Self {
+        let visibility = PresentationVisibility::new(settings.visibility, local_state_dir);
         Self {
             visibility,
             ..Self::new(settings)
@@ -475,6 +479,14 @@ const fn snapshot_has_no_viewport(local: &AttachLocalPresentationSnapshot) -> bo
 #[derive(Default)]
 pub struct TabBarPlugin {
     external: std::sync::Arc<external::ExternalPresentation>,
+    /// The bar of the attachment that keeps this activation.
+    presentation: KeptSlot<TabBarPresentation>,
+}
+
+impl PresentationContributor for TabBarPlugin {
+    fn kept_presentation(&self) -> Option<std::sync::Arc<KeptPresentation>> {
+        self.presentation.presentation()
+    }
 }
 
 impl Plugin for TabBarPlugin {
@@ -483,16 +495,29 @@ impl Plugin for TabBarPlugin {
             .provide::<dyn contract::status_items::v1::StatusItems>()
             .provide::<dyn contract::status_items_state::v1::StatusItemsState>()
             .provide::<dyn contract::notifications::v1::Notifications>()
-            .commands::<dyn declaration::Commands>();
+            .commands::<dyn declaration::Commands>()
+            // Each attachment keeps an instance that shows its tab bar.
+            .extend::<presentation_v1::Point>();
     }
 
     // Lifecycle hooks are `async fn` by signature; activation validates
     // settings and binds the activation's bus, with nothing to await.
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
-        // Validate configuration up front. The backend owns no presentation:
-        // attach runtimes install their own `TabBarPresentation`.
+        // Validate configuration up front.
         Settings::parse(cx.settings())?;
+        // The instance an attachment keeps shows that attachment's bar, and
+        // nothing else: the server's instance serves status items and toasts.
+        if let Some(presentation) =
+            KeptPresentation::for_activation(cx.plugin_id(), cx.capabilities())
+        {
+            let local_state = local_state_dir(cx);
+            let bar =
+                TabBarPresentation::install(cx.settings(), &presentation, &cx.host()?, local_state)
+                    .map_err(author::Error::failed)?;
+            self.presentation.set(presentation, bar);
+            return Ok(());
+        }
         // Retained channels for plugin-contributed status items and toasts;
         // the server forwards them to attach clients (see `publish` in the BPDL world).
         self.external.activate(bmux_plugin::activation_event_bus(
@@ -503,9 +528,21 @@ impl Plugin for TabBarPlugin {
 
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
+        self.presentation.clear();
         self.external.activate(None);
         Ok(())
     }
+}
+
+/// Where the bar remembers what one machine's attachments showed:
+/// `<state dir>/plugins/<plugin id>`.
+fn local_state_dir(cx: &Activation) -> Option<std::path::PathBuf> {
+    let state_dir = &cx.native().connection.state_dir;
+    (!state_dir.is_empty()).then(|| {
+        std::path::Path::new(state_dir)
+            .join("plugins")
+            .join(cx.plugin_id())
+    })
 }
 
 /// Every tab-bar command is answered by the presentation inside the attach
@@ -711,6 +748,8 @@ fn remove_outcome_status(payload: &[u8]) -> Option<String> {
 struct Fixture {
     resources: bmux_plugin::AttachPresentationResources,
     ui: bmux_plugin_ui::MountedUi<CompanionState>,
+    _presentation: std::sync::Arc<KeptPresentation>,
+    _host: std::sync::Arc<bmux_plugin::attach_presentation_port::RegistryPresentationHost>,
 }
 
 #[cfg(test)]
@@ -718,9 +757,15 @@ impl Fixture {
     fn install(settings: Option<&bmux_toml::Value>) -> Result<Self, String> {
         let settings = Settings::parse(settings).map_err(|error| error.to_string())?;
         let resources = bmux_plugin::AttachPresentationResources::isolated(64);
-        let ui = mount(&resources, CompanionState::new(settings));
-        register_presentation_input(&resources.input, &ui.handle());
-        let fixture = Self { resources, ui };
+        let (presentation, host) = in_process(&resources);
+        let ui = mount(&presentation, CompanionState::new(settings));
+        register_presentation_input(presentation.input(), &ui.handle());
+        let fixture = Self {
+            resources,
+            ui,
+            _presentation: presentation,
+            _host: host,
+        };
         fixture.allocate();
         Ok(fixture)
     }
@@ -852,7 +897,7 @@ fn register_visibility_commands(
 /// The tab bar's mounted UI.
 type UiHandle = bmux_plugin_ui::UiHandle<CompanionState>;
 
-/// One runtime-owned tab-bar installation and its subscriptions.
+/// The tab bar one attachment shows, and its subscriptions.
 pub struct TabBarPresentation {
     // Held for its drop, which takes the bar's surfaces, layout and input down.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -861,113 +906,70 @@ pub struct TabBarPresentation {
     task: rt::JoinHandle<()>,
 }
 
-/// Where a presentation reads semantic facts from.
-enum FactSource {
-    /// A registry shared explicitly with this runtime's producers.
-    Registry(std::sync::Arc<bmux_presentation_state::PresentationFactRegistry>),
-    /// This runtime's fact host.
-    Host(std::sync::Arc<std::sync::RwLock<bmux_presentation_state::PresentationFactHostService>>),
-}
-
-impl FactSource {
-    fn with<R>(
-        &self,
-        read: impl FnOnce(&bmux_presentation_state::PresentationFactRegistry) -> R,
-    ) -> Option<R> {
-        match self {
-            Self::Registry(registry) => Some(read(registry)),
-            Self::Host(host) => host.read().ok().map(|host| read(host.registry())),
-        }
-    }
-
-    fn subscribe(
-        &self,
-    ) -> Result<
-        switchy_async::sync::watch::Receiver<bmux_presentation_state::PresentationFactChange>,
-        String,
-    > {
-        self.with(bmux_presentation_state::PresentationFactRegistry::subscribe_changes)
-            .ok_or_else(|| "presentation facts unavailable".to_string())
-    }
-
-    fn indicator(&self) -> Option<live_indicator::LiveIndicator> {
-        self.with(live_indicator::read).flatten()
-    }
-}
-
 impl TabBarPresentation {
-    /// Install and subscribe using the invoking runtime's resources.
+    /// Show the bar on the attachment that keeps `presentation`, following
+    /// its state and presentation facts through `source`, and remembering
+    /// visibility in `local_state_dir`.
     ///
     /// # Errors
     /// Returns configuration, subscription, publication or runtime errors.
     pub fn install(
         settings: Option<&bmux_toml::Value>,
-        resources: &bmux_plugin::AttachPresentationResources,
+        presentation: &KeptPresentation,
+        source: &impl StateSource,
+        local_state_dir: Option<std::path::PathBuf>,
     ) -> Result<Self, String> {
-        // Facts live in this runtime's fact host, where other companions of
-        // the same runtime publish them.
-        let host = resources.facts.clone();
-        Self::install_with_facts(settings, resources, FactSource::Host(host))
-    }
-
-    /// Install using facts owned by the same runtime as the presentation.
-    ///
-    /// Unlike the legacy `install` entry point, this never reads process-global
-    /// presentation facts. The producer registry must be shared explicitly with
-    /// the backend service for this runtime.
-    ///
-    /// # Errors
-    /// Returns configuration, subscription, publication or runtime errors.
-    pub fn install_scoped(
-        settings: Option<&bmux_toml::Value>,
-        resources: &bmux_plugin::AttachPresentationResources,
-        facts: std::sync::Arc<bmux_presentation_state::PresentationFactRegistry>,
-    ) -> Result<Self, String> {
-        Self::install_with_facts(settings, resources, FactSource::Registry(facts))
+        let facts = follow_facts(source)?;
+        Self::install_with_facts(settings, presentation, source, facts, local_state_dir)
     }
 
     fn install_with_facts(
         settings: Option<&bmux_toml::Value>,
-        resources: &bmux_plugin::AttachPresentationResources,
-        fact_registry: FactSource,
+        presentation: &KeptPresentation,
+        source: &impl StateSource,
+        fact_registry: std::sync::Arc<bmux_presentation_state::PresentationFactRegistry>,
+        local_state_dir: Option<std::path::PathBuf>,
     ) -> Result<Self, String> {
         let settings = Settings::parse(settings).map_err(|error| error.to_string())?;
         require_runtime()?;
-        let (tabs, mut tabs_rx) = resources
-            .events
-            .subscribe_state::<tabs_list::TabListSnapshot>(&tabs_list::STATE_KIND)
-            .map_err(|error| error.to_string())?;
-        let (local, mut local_rx) = resources
-            .events
-            .subscribe_state::<AttachLocalPresentationSnapshot>(
-                &ATTACH_LOCAL_PRESENTATION_STATE_KIND,
-            )
-            .map_err(|error| error.to_string())?;
-        let (selection, mut selection_rx) = resources
-            .events
-            .subscribe_state::<bmux_tabs_plugin_api::tabs_local_view::TabSelection>(
-                &bmux_tabs_plugin_api::tabs_local_view::STATE_KIND,
-            )
-            .map_err(|error| error.to_string())?;
-        let workspace_subscription = resources
-            .events
-            .subscribe_state::<bmux_workspaces_plugin_api::workspaces_list::WorkspaceListSnapshot>(
-                &bmux_workspaces_plugin_api::workspaces_list::STATE_KIND,
-            )
-            .ok();
-        let mut facts_rx = fact_registry.subscribe()?;
-        let mut companion = CompanionState::for_runtime(settings, resources);
-        let mut external_feeds = ExternalFeeds::subscribe(&resources.events, &mut companion)?;
-        companion.live_indicator = fact_registry.indicator();
-        let mut workspaces_rx = workspace_subscription.map(|(snapshot, rx)| {
-            companion.workspace_choices.clone_from(&snapshot.workspaces);
-            rx
-        });
-        companion.selected_context_id = selection.context_id;
-        companion.replace_tabs(tabs.as_ref().clone());
-        companion.replace_local_presentation(local.as_ref().clone());
-        let ui = mount(resources, companion);
-        register_presentation_input(&resources.input, &ui.handle());
+        let mut tabs_rx = follow_state(
+            source,
+            tabs_list::STATE_KIND.as_str(),
+            tabs_list::TabListSnapshot {
+                tabs: Vec::new(),
+                revision: 0,
+            },
+        )?;
+        let mut local_rx = follow_state(
+            source,
+            ATTACH_LOCAL_PRESENTATION_STATE_KIND.as_str(),
+            AttachLocalPresentationSnapshot::initial(),
+        )?;
+        let mut selection_rx = follow_state(
+            source,
+            bmux_tabs_plugin_api::tabs_local_view::STATE_KIND.as_str(),
+            bmux_tabs_plugin_api::tabs_local_view::TabSelection { context_id: None },
+        )?;
+        let mut workspaces_rx = follow_state(
+            source,
+            bmux_workspaces_plugin_api::workspaces_list::STATE_KIND.as_str(),
+            bmux_workspaces_plugin_api::workspaces_list::WorkspaceListSnapshot {
+                workspaces: Vec::new(),
+                revision: 0,
+            },
+        )?;
+        let mut facts_rx = fact_registry.subscribe_changes();
+        let mut companion = CompanionState::for_runtime(settings, local_state_dir);
+        let mut external_feeds = ExternalFeeds::subscribe(source, &mut companion)?;
+        companion.live_indicator = live_indicator::read(&fact_registry);
+        companion
+            .workspace_choices
+            .clone_from(&workspaces_rx.borrow_and_update().workspaces);
+        companion.selected_context_id = selection_rx.borrow_and_update().context_id;
+        companion.replace_tabs(tabs_rx.borrow_and_update().as_ref().clone());
+        companion.replace_local_presentation(local_rx.borrow_and_update().as_ref().clone());
+        let ui = mount(presentation, companion);
+        register_presentation_input(presentation.input(), &ui.handle());
         let task_owner = ui.handle();
         let task = rt::spawn_named("tab-bar-presentation", async move {
             loop {
@@ -976,16 +978,11 @@ impl TabBarPresentation {
                     result = facts_rx.changed() => {
                         if result.is_err() { break; }
                         facts_rx.borrow_and_update();
-                        PresentationUpdate::Indicator(fact_registry.indicator())
+                        PresentationUpdate::Indicator(live_indicator::read(&fact_registry))
                     }
-                    result = async {
-                        match &mut workspaces_rx {
-                            Some(rx) => rx.changed().await.ok().map(|()| rx.borrow_and_update().workspaces.clone()),
-                            None => std::future::pending().await,
-                        }
-                    } => {
-                        let Some(workspaces) = result else { workspaces_rx = None; continue; };
-                        PresentationUpdate::Workspaces(workspaces)
+                    result = workspaces_rx.changed() => {
+                        if result.is_err() { break; }
+                        PresentationUpdate::Workspaces(workspaces_rx.borrow_and_update().workspaces.clone())
                     }
                     result = tabs_rx.changed() => {
                         if result.is_err() { break; }
@@ -1005,7 +1002,7 @@ impl TabBarPresentation {
         });
         Ok(Self {
             ui,
-            input: resources.input.clone(),
+            input: std::sync::Arc::clone(presentation.input()),
             task,
         })
     }
@@ -1021,6 +1018,119 @@ impl TabBarPresentation {
     fn handle(&self) -> UiHandle {
         self.ui.handle()
     }
+}
+
+/// A bar shown on test-owned presentation resources, standing in for an
+/// attachment: it publishes straight to them, and their input registry
+/// reaches its own.
+#[cfg(test)]
+struct Installed {
+    bar: TabBarPresentation,
+    _presentation: std::sync::Arc<KeptPresentation>,
+    _host: std::sync::Arc<bmux_plugin::attach_presentation_port::RegistryPresentationHost>,
+}
+
+#[cfg(test)]
+impl std::ops::Deref for Installed {
+    type Target = TabBarPresentation;
+    fn deref(&self) -> &TabBarPresentation {
+        &self.bar
+    }
+}
+
+/// The in-process presentation of `resources`' attachment, with facts it
+/// keeps on their bus.
+#[cfg(test)]
+fn in_process(
+    resources: &bmux_plugin::AttachPresentationResources,
+) -> (
+    std::sync::Arc<KeptPresentation>,
+    std::sync::Arc<bmux_plugin::attach_presentation_port::RegistryPresentationHost>,
+) {
+    let facts = std::sync::Arc::new(
+        bmux_plugin::attach_presentation_port::AttachPresentationFacts::new(std::sync::Arc::clone(
+            &resources.events,
+        ))
+        .expect("presentation facts"),
+    );
+    bmux_attach_input_protocol::kept::in_process(OWNER, resources, std::sync::Arc::default(), facts)
+}
+
+/// Show the bar on `resources`, following their bus.
+#[cfg(test)]
+async fn install_on(
+    settings: Option<&bmux_toml::Value>,
+    resources: &bmux_plugin::AttachPresentationResources,
+) -> Result<Installed, String> {
+    install_on_in(settings, resources, None).await
+}
+
+/// Show the bar on `resources`, remembering visibility in `local_state_dir`,
+/// once it shows the tab list and terminal their bus hold now.
+#[cfg(test)]
+async fn install_on_in(
+    settings: Option<&bmux_toml::Value>,
+    resources: &bmux_plugin::AttachPresentationResources,
+    local_state_dir: Option<std::path::PathBuf>,
+) -> Result<Installed, String> {
+    let (presentation, host) = in_process(resources);
+    let source =
+        bmux_attach_input_protocol::kept::BusSource(std::sync::Arc::clone(&resources.events));
+    let bar = TabBarPresentation::install(settings, &presentation, &source, local_state_dir)?;
+    settle(&bar, resources).await;
+    Ok(Installed {
+        bar,
+        _presentation: presentation,
+        _host: host,
+    })
+}
+
+/// Wait until `bar` follows the tab list and terminal `resources`' bus holds.
+#[cfg(test)]
+async fn settle(bar: &TabBarPresentation, resources: &bmux_plugin::AttachPresentationResources) {
+    let tabs = resources
+        .events
+        .subscribe_state::<tabs_list::TabListSnapshot>(&tabs_list::STATE_KIND)
+        .ok()
+        .map(|(tabs, _)| tabs.as_ref().clone());
+    let local = resources
+        .events
+        .subscribe_state::<AttachLocalPresentationSnapshot>(&ATTACH_LOCAL_PRESENTATION_STATE_KIND)
+        .ok()
+        .map(|(local, _)| local.as_ref().clone());
+    bmux_test_support::wait::until_async(
+        "the bar follows its attachment",
+        || {
+            bar.read(|companion| {
+                tabs.as_ref().is_none_or(|tabs| companion.catalog == *tabs)
+                    && local
+                        .as_ref()
+                        .is_none_or(|local| companion.local_presentation == *local)
+            })
+        },
+        switchy_async::task::yield_now,
+    )
+    .await;
+}
+
+/// Show the bar on `resources`, reading facts from `facts`.
+#[cfg(test)]
+async fn install_on_with_facts(
+    settings: Option<&bmux_toml::Value>,
+    resources: &bmux_plugin::AttachPresentationResources,
+    facts: std::sync::Arc<PresentationFactRegistry>,
+) -> Result<Installed, String> {
+    let (presentation, host) = in_process(resources);
+    let source =
+        bmux_attach_input_protocol::kept::BusSource(std::sync::Arc::clone(&resources.events));
+    let bar =
+        TabBarPresentation::install_with_facts(settings, &presentation, &source, facts, None)?;
+    settle(&bar, resources).await;
+    Ok(Installed {
+        bar,
+        _presentation: presentation,
+        _host: host,
+    })
 }
 
 /// The presentation's task runs on the host runtime through plug-rt; refuse
@@ -1041,13 +1151,13 @@ impl Drop for TabBarPresentation {
     }
 }
 
-/// Mount `companion` as the bar's UI in `resources`: the strip in its
+/// Mount `companion` as the bar's UI on `presentation`: the strip in its
 /// layout split, input at the bar's endpoint.
 fn mount(
-    resources: &bmux_plugin::AttachPresentationResources,
+    presentation: &KeptPresentation,
     companion: CompanionState,
 ) -> bmux_plugin_ui::MountedUi<CompanionState> {
-    bmux_plugin_ui::MountedUi::mount(resources, companion, ui_mount(), None)
+    bmux_plugin_ui::MountedUi::mount(&presentation.scope(), companion, ui_mount(), None)
 }
 
 /// Where the bar's UI is shown: the strip in its layout split, taking input
@@ -1059,36 +1169,6 @@ fn ui_mount() -> bmux_plugin_ui::Mount {
         bmux_plugin::surface::PluginSurfaceTarget::Layout(PluginLayoutId::new(OWNER, LAYOUT_ID)),
     )
     .input(input_endpoint())
-}
-
-/// Subscribe to a tab-bar state channel forwarded from the server.
-///
-/// The server relays retained snapshots as wire bytes; registering the channel
-/// with a decoder lets the attach runtime's generic forwarded-event path
-/// publish them without knowing the payload type. An existing registration
-/// (and its retained value) is reused so reinstalling the companion keeps the
-/// current snapshot.
-fn subscribe_forwarded_state<T>(
-    events: &std::sync::Arc<bmux_plugin::EventBus>,
-    kind: &bmux_plugin_sdk::PluginEventKind,
-    initial: impl FnOnce() -> T,
-) -> Result<
-    (
-        std::sync::Arc<T>,
-        switchy_async::sync::watch::Receiver<std::sync::Arc<T>>,
-    ),
-    String,
->
-where
-    T: bmux_plugin_sdk::EventPayload,
-{
-    if let Ok(subscription) = events.subscribe_state::<T>(kind) {
-        return Ok(subscription);
-    }
-    events.register_state_channel(kind.clone(), initial());
-    events
-        .subscribe_state::<T>(kind)
-        .map_err(|error| format!("subscribing to {kind}: {error}"))
 }
 
 /// Forwarded server state feeds: plugin-contributed status items and toasts,
@@ -1106,33 +1186,35 @@ struct ExternalFeeds {
 }
 
 impl ExternalFeeds {
-    /// Subscribe both feeds and seed `companion` with their retained values.
+    /// Follow the feeds and seed `companion` with their first values.
     fn subscribe(
-        events: &std::sync::Arc<bmux_plugin::EventBus>,
+        source: &impl StateSource,
         companion: &mut CompanionState,
     ) -> Result<Self, String> {
-        let (items, status_items) =
-            subscribe_forwarded_state(events, &status_items_list::STATE_KIND, || {
-                status_items_list::StatusItemSnapshot {
-                    items: Vec::new(),
-                    revision: 0,
-                }
-            })?;
-        let (toasts, notifications) =
-            subscribe_forwarded_state(events, &notifications_list::STATE_KIND, || {
-                notifications_list::NotificationSnapshot {
-                    notifications: Vec::new(),
-                    revision: 0,
-                }
-            })?;
-        let (projection, personal) = subscribe_forwarded_state(
-            events,
-            &personal_view::STATE_KIND,
-            personal_tabs::no_projection,
+        let mut status_items = follow_state(
+            source,
+            status_items_list::STATE_KIND.as_str(),
+            status_items_list::StatusItemSnapshot {
+                items: Vec::new(),
+                revision: 0,
+            },
         )?;
-        companion.replace_status_items(&items);
-        companion.replace_notifications(&toasts);
-        companion.replace_personal(projection.as_ref().clone());
+        let mut notifications = follow_state(
+            source,
+            notifications_list::STATE_KIND.as_str(),
+            notifications_list::NotificationSnapshot {
+                notifications: Vec::new(),
+                revision: 0,
+            },
+        )?;
+        let mut personal = follow_state(
+            source,
+            personal_view::STATE_KIND.as_str(),
+            personal_tabs::no_projection(),
+        )?;
+        companion.replace_status_items(&status_items.borrow_and_update());
+        companion.replace_notifications(&notifications.borrow_and_update());
+        companion.replace_personal(personal.borrow_and_update().as_ref().clone());
         Ok(Self {
             status_items,
             notifications,
@@ -1870,8 +1952,9 @@ mod tests {
         // not a global publisher that could interfere with parallel UI tests.
         let facts = std::sync::Arc::new(PresentationFactRegistry::new());
         let resources = populated_resources(900);
-        let presentation =
-            TabBarPresentation::install_scoped(None, &resources, facts.clone()).unwrap();
+        let presentation = install_on_with_facts(None, &resources, facts.clone())
+            .await
+            .unwrap();
         let baseline = resources.surfaces.owner_snapshot(OWNER).unwrap();
         let text = |snapshot: &PluginSurfaceSnapshot| {
             snapshot
@@ -1985,10 +2068,6 @@ mod tests {
             surfaces: std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(64)),
             input: std::sync::Arc::new(bmux_plugin::AttachPresentationInputRegistry::new()),
             events,
-            facts: std::sync::Arc::default(),
-            alerts: std::sync::Arc::default(),
-            plugin_settings: std::sync::Arc::default(),
-            local_state_dir: None,
         }
     }
 
@@ -2017,8 +2096,8 @@ mod tests {
             .unwrap_or_default()
     }
 
-    #[test]
-    fn visibility_commands_hide_the_bar_but_keep_toasts() {
+    #[switchy_async::test]
+    async fn visibility_commands_hide_the_bar_but_keep_toasts() {
         let fixture = Fixture::install(None).expect("install tab bar");
         let tab = Uuid::from_u128(0x600);
         seed_input_owner(&fixture.ui.handle(), tab);
@@ -2040,7 +2119,12 @@ mod tests {
         assert!(bar_layout_shown(&fixture.resources));
         assert!(bar_surface_ids(&fixture.resources).contains(&"toasts".to_string()));
 
-        let hidden = fixture.resources.input.command(OWNER, "hide", &[]).unwrap();
+        let hidden = fixture
+            .resources
+            .input
+            .command(OWNER, "hide", &[])
+            .await
+            .unwrap();
         assert!(hidden.consumed && hidden.dirty);
         assert!(!bar_layout_shown(&fixture.resources));
         assert_eq!(bar_surface_ids(&fixture.resources), ["toasts"]);
@@ -2062,6 +2146,7 @@ mod tests {
             .resources
             .input
             .command(OWNER, "toggle", &[])
+            .await
             .unwrap();
         assert!(shown.dirty);
         assert!(bar_layout_shown(&fixture.resources));
@@ -2076,25 +2161,26 @@ mod tests {
         let remember = bmux_toml::Value::Table(
             bmux_toml::from_str::<bmux_toml::Table>("remember_visibility = true").unwrap(),
         );
-        let resources = || {
-            let mut resources = scoped_resources();
-            resources.local_state_dir = Some(directory.clone());
-            resources
+        let resources = scoped_resources;
+        let install = async |settings, resources: &bmux_plugin::AttachPresentationResources| {
+            install_on_in(settings, resources, Some(directory.clone()))
+                .await
+                .unwrap()
         };
         let first = resources();
-        let installation = TabBarPresentation::install(Some(&remember), &first).unwrap();
+        let installation = install(Some(&remember), &first).await;
         assert!(bar_layout_shown(&first));
-        first.input.command(OWNER, "hide", &[]).unwrap();
+        first.input.command(OWNER, "hide", &[]).await.unwrap();
         drop(installation);
-        assert!(first.input.command(OWNER, "show", &[]).is_none());
+        assert!(first.input.command(OWNER, "show", &[]).await.is_none());
 
         let restored = resources();
-        let _restored = TabBarPresentation::install(Some(&remember), &restored).unwrap();
+        let _restored = install(Some(&remember), &restored).await;
         assert!(!bar_layout_shown(&restored));
 
         // Remembering is the default.
         let by_default = resources();
-        let _by_default = TabBarPresentation::install(None, &by_default).unwrap();
+        let _by_default = install(None, &by_default).await;
         assert!(!bar_layout_shown(&by_default));
 
         // Turned off, the configured default applies.
@@ -2102,14 +2188,14 @@ mod tests {
             bmux_toml::from_str::<bmux_toml::Table>("remember_visibility = false").unwrap(),
         );
         let configured = resources();
-        let _configured = TabBarPresentation::install(Some(&forgetful), &configured).unwrap();
+        let _configured = install(Some(&forgetful), &configured).await;
         assert!(bar_layout_shown(&configured));
 
         let starts_hidden = bmux_toml::Value::Table(
             bmux_toml::from_str::<bmux_toml::Table>("visible = false").unwrap(),
         );
         let hidden = scoped_resources();
-        let _hidden = TabBarPresentation::install(Some(&starts_hidden), &hidden).unwrap();
+        let _hidden = install_on(Some(&starts_hidden), &hidden).await.unwrap();
         assert!(!bar_layout_shown(&hidden));
         let _ = std::fs::remove_dir_all(directory);
     }
@@ -2146,7 +2232,7 @@ mod tests {
     #[switchy_async::test]
     async fn tab_regions_keep_their_ids_across_republications() {
         let resources = scoped_resources();
-        let presentation = TabBarPresentation::install(None, &resources).unwrap();
+        let presentation = install_on(None, &resources).await.unwrap();
         let id = Uuid::from_u128(7);
         seed_input_owner(&presentation.handle(), id);
         let region = |resources: &bmux_plugin::AttachPresentationResources| {
@@ -2177,7 +2263,7 @@ mod tests {
     #[switchy_async::test]
     async fn ignored_pointer_events_remain_registered_local_declines() {
         let resources = scoped_resources();
-        let presentation = TabBarPresentation::install(None, &resources).unwrap();
+        let presentation = install_on(None, &resources).await.unwrap();
         let id = Uuid::from_u128(7);
         seed_input_owner(&presentation.handle(), id);
         let mut event = AttachInputEvent {
@@ -2201,7 +2287,7 @@ mod tests {
         let revision = resources.surfaces.owner_revision(OWNER);
         for phase in ["up", "leave", "wheel"] {
             event.phase = phase.to_string();
-            let outcome = resources.input.dispatch(&input_endpoint(), &event);
+            let outcome = resources.input.dispatch(&input_endpoint(), &event).await;
             // A local decline must not be mistaken for an absent route and
             // retried as a remote presentation service invocation.
             assert!(outcome.is_registered(), "{phase}");
@@ -2211,7 +2297,7 @@ mod tests {
         event.target = crate::tests::hook_target(&event.hook_id);
         for phase in ["move", "down"] {
             event.phase = phase.to_string();
-            let outcome = resources.input.dispatch(&input_endpoint(), &event);
+            let outcome = resources.input.dispatch(&input_endpoint(), &event).await;
             assert!(outcome.is_registered(), "padding {phase}");
             assert!(outcome.into_result().is_none(), "padding {phase}");
         }
@@ -2220,7 +2306,7 @@ mod tests {
         event.target = crate::tests::hook_target(&event.hook_id);
         event.phase = "down".to_string();
         event.button = Some("right".to_string());
-        let outcome = resources.input.dispatch(&input_endpoint(), &event);
+        let outcome = resources.input.dispatch(&input_endpoint(), &event).await;
         assert!(outcome.is_registered());
         let handled = outcome.into_result().unwrap();
         assert!(handled.consumed);
@@ -2231,8 +2317,8 @@ mod tests {
     async fn scoped_input_keeps_menu_paste_and_focus_on_the_owner() {
         let first_resources = scoped_resources();
         let second_resources = scoped_resources();
-        let first = TabBarPresentation::install(None, &first_resources).unwrap();
-        let second = TabBarPresentation::install(None, &second_resources).unwrap();
+        let first = install_on(None, &first_resources).await.unwrap();
+        let second = install_on(None, &second_resources).await.unwrap();
         let id = Uuid::from_u128(7);
         for presentation in [&first, &second] {
             seed_input_owner(&presentation.handle(), id);
@@ -2251,6 +2337,7 @@ mod tests {
             first_resources
                 .input
                 .invoke(&input_endpoint(), &event)
+                .await
                 .unwrap()
                 .consumed
         );
@@ -2263,6 +2350,7 @@ mod tests {
             first_resources
                 .input
                 .paste(&input_endpoint(), &event.hook_id, "first")
+                .await
                 .unwrap()
                 .consumed
         );
@@ -2280,6 +2368,7 @@ mod tests {
             first_resources
                 .input
                 .notify_focus_lost(&input_endpoint(), &event.hook_id)
+                .await
         );
         assert!(first.read(|companion| companion.editing_tab_id).is_none());
         assert_eq!(second.read(|companion| companion.editing_tab_id), Some(id));
@@ -2296,6 +2385,7 @@ mod tests {
             first_resources
                 .input
                 .invoke(&input_endpoint(), event)
+                .await
                 .unwrap()
                 .consumed
         );
@@ -2336,7 +2426,7 @@ mod tests {
                 .iter()
                 .any(|surface| surface.id.local_id == "menu")
         );
-        let cancelled = first_resources.input.invoke(&input_endpoint(), event);
+        let cancelled = first_resources.input.invoke(&input_endpoint(), event).await;
         assert!(cancelled.is_none_or(|result| result.service_invocation.is_none()));
     }
 
@@ -2378,8 +2468,8 @@ mod tests {
     async fn populated_registries_isolate_scrolling_and_switch_requests() {
         let first_resources = populated_resources(100);
         let second_resources = populated_resources(200);
-        let first = TabBarPresentation::install(None, &first_resources).unwrap();
-        let second = TabBarPresentation::install(None, &second_resources).unwrap();
+        let first = install_on(None, &first_resources).await.unwrap();
+        let second = install_on(None, &second_resources).await.unwrap();
         let mut event = AttachInputEvent {
             click_count: 0,
             target: crate::tests::hook_target("bmux.tab_bar:strip:strip"),
@@ -2407,6 +2497,7 @@ mod tests {
                 resources
                     .input
                     .invoke(&input_endpoint(), &event)
+                    .await
                     .unwrap()
                     .consumed
             );
@@ -2430,6 +2521,7 @@ mod tests {
                 resources
                     .input
                     .invoke(&input_endpoint(), &event)
+                    .await
                     .unwrap()
                     .consumed
             );
@@ -2438,7 +2530,11 @@ mod tests {
             event.event_kind = "key".into();
             event.phase = "press".into();
             event.key = Some("enter".into());
-            let result = resources.input.invoke(&input_endpoint(), &event).unwrap();
+            let result = resources
+                .input
+                .invoke(&input_endpoint(), &event)
+                .await
+                .unwrap();
             assert!(result.release_capture);
             let invocation = result.service_invocation.unwrap();
             assert_eq!(
@@ -2487,8 +2583,8 @@ mod tests {
                 },
             )
             .unwrap();
-        let first = TabBarPresentation::install(None, &first_resources).unwrap();
-        let second = TabBarPresentation::install(None, &second_resources).unwrap();
+        let first = install_on(None, &first_resources).await.unwrap();
+        let second = install_on(None, &second_resources).await.unwrap();
         let mut event = AttachInputEvent {
             target: crate::tests::hook_target(&format!("bmux.tab_bar:strip:tab:{target}")),
             hook_id: format!("bmux.tab_bar:strip:tab:{target}"),
@@ -2500,6 +2596,7 @@ mod tests {
         let opened = first_resources
             .input
             .invoke(&input_endpoint(), &event)
+            .await
             .unwrap();
         assert!(opened.consumed);
         assert_eq!(opened.capture_keyboard, vec!["*"]);
@@ -2509,7 +2606,10 @@ mod tests {
             .unwrap()
             .revision;
         first_resources.input.committed(&input_endpoint(), revision);
-        let rejected = second_resources.input.invoke(&input_endpoint(), &event);
+        let rejected = second_resources
+            .input
+            .invoke(&input_endpoint(), &event)
+            .await;
         assert!(!rejected.is_some_and(|result| result.consumed));
         assert!(second.read(|companion| companion.menu_tab_id).is_none());
         event.event_kind = "key".into();
@@ -2518,6 +2618,7 @@ mod tests {
         let closed = first_resources
             .input
             .invoke(&input_endpoint(), &event)
+            .await
             .unwrap();
         assert!(closed.release_capture);
         assert!(first.read(|companion| companion.menu_tab_id).is_none());
@@ -2527,6 +2628,7 @@ mod tests {
             first_resources
                 .input
                 .invoke(&input_endpoint(), &event)
+                .await
                 .is_none()
         );
         assert!(second_resources.surfaces.owner_snapshot(OWNER).is_some());
@@ -2536,8 +2638,8 @@ mod tests {
     async fn scoped_installations_deliver_updates_and_stop_independently() {
         let first_resources = scoped_resources();
         let second_resources = scoped_resources();
-        let first = TabBarPresentation::install(None, &first_resources).unwrap();
-        let second = TabBarPresentation::install(None, &second_resources).unwrap();
+        let first = install_on(None, &first_resources).await.unwrap();
+        let second = install_on(None, &second_resources).await.unwrap();
         let update = |resources: &bmux_plugin::AttachPresentationResources, label: &str| {
             resources
                 .events
@@ -2594,7 +2696,7 @@ mod tests {
             stopped.read(|companion| companion.local_presentation.mode_label.clone()),
             Some("FIRST".to_string())
         );
-        let restarted = TabBarPresentation::install(None, &first_resources).unwrap();
+        let restarted = install_on(None, &first_resources).await.unwrap();
         assert_eq!(
             restarted
                 .read(|companion| companion.local_presentation.clone())
@@ -2659,7 +2761,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let installation = TabBarPresentation::install(None, &resources).unwrap();
+        let installation = install_on(None, &resources).await.unwrap();
 
         // The server forwards retained snapshots as JSON bytes; the companion
         // registered decoders so the attach runtime's generic path applies them.
@@ -2901,9 +3003,9 @@ width = 60
         Some(ui.event(event)).filter(|result| *result != AttachInputResult::default())
     }
 
-    #[test]
+    #[switchy_async::test]
     #[allow(clippy::too_many_lines)] // One retained-revision scenario: republish, foreign owner, replacement.
-    fn republish_advances_past_retained_owner_revision() {
+    async fn republish_advances_past_retained_owner_revision() {
         let fixture = Fixture::install(None).expect("install tab bar");
         fixture.publish(tabs_list::TabListSnapshot {
             tabs: Vec::new(),
@@ -2981,6 +3083,7 @@ width = 60
             .resources
             .input
             .invoke(&input_endpoint(), &event)
+            .await
             .unwrap();
         assert!(opened.consumed && opened.dirty && opened.service_invocation.is_none());
         assert_eq!(
@@ -3523,7 +3626,7 @@ bar_bg = "#112233"
     #[switchy_async::test]
     async fn forwarded_personal_view_bytes_reach_the_installed_strip() {
         let resources = populated_resources(0x100);
-        let presentation = TabBarPresentation::install(None, &resources).unwrap();
+        let presentation = install_on(None, &resources).await.unwrap();
         // The attach runtime's generic fallback for forwarded plugin-bus
         // payloads: decode into whatever channel registered a decoder.
         let payload = serde_json::to_vec(&projection(

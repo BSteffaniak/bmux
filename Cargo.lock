@@ -4706,6 +4706,7 @@ name = "bmux_agents_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_agents_plugin_api",
+ "bmux_attach_input_protocol",
  "bmux_pane_runtime_plugin_api",
  "bmux_plugin",
  "bmux_plugin_schema_macros",
@@ -4797,7 +4798,11 @@ dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_presentation_scene",
+ "bmux_presentation_state",
  "serde",
+ "serde_json",
+ "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_log",
 ]
 
 [[package]]
@@ -4908,6 +4913,7 @@ dependencies = [
 name = "bmux_broadcast_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_attach_input_protocol",
  "bmux_broadcast_plugin_api",
  "bmux_client",
  "bmux_config",
@@ -6974,6 +6980,7 @@ name = "bmux_sidebar_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_appearance",
+ "bmux_attach_input_protocol",
  "bmux_cell_geometry",
  "bmux_color",
  "bmux_plugin",
@@ -7104,6 +7111,7 @@ dependencies = [
 name = "bmux_tab_bar_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_attach_input_protocol",
  "bmux_attach_view_protocol",
  "bmux_cell_geometry",
  "bmux_keyboard",
@@ -7149,6 +7157,7 @@ name = "bmux_tabs_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_agents_plugin_api",
+ "bmux_attach_input_protocol",
  "bmux_attach_view_protocol",
  "bmux_client",
  "bmux_clients_plugin_api",

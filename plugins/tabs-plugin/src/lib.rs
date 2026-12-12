@@ -10,6 +10,10 @@ pub mod declaration {
             crate_path: ::bmux_tabs_plugin_api,
         },
         imports: {
+            attach_input: {
+                schema: ::bmux_attach_input_protocol::export_schema,
+                crate_path: ::bmux_attach_input_protocol,
+            },
             snapshot: {
                 schema: ::bmux_snapshot_plugin_api::export_schema,
                 crate_path: ::bmux_snapshot_plugin_api,
@@ -1462,6 +1466,14 @@ pub struct TabsPlugin {
     frontend: bmux_plugin::activation_ports::ActivationPorts,
     /// The arrangement and personal view snapshot participants.
     snapshot: Arc<bmux_snapshot_runtime::OwnParticipants>,
+    /// The bell watch of the attachment that keeps this activation.
+    bells: bmux_attach_input_protocol::kept::KeptSlot<BellAlerts>,
+}
+
+impl bmux_attach_input_protocol::kept::PresentationContributor for TabsPlugin {
+    fn kept_presentation(&self) -> Option<Arc<bmux_attach_input_protocol::kept::KeptPresentation>> {
+        self.bells.presentation()
+    }
 }
 
 type StatusBoardHandle = Arc<Mutex<status::StatusBoard>>;
@@ -1528,7 +1540,10 @@ impl Plugin for TabsPlugin {
             // The snapshot plugin saves and restores the shared arrangement
             // and the personal views through its participant point, in
             // either packaging mode.
-            .extend::<participant::Point>();
+            .extend::<participant::Point>()
+            // Each attachment keeps an instance that rings its terminal for
+            // pane bells.
+            .extend::<bmux_attach_input_protocol::extension_points::presentation_v1::Point>();
     }
 
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
@@ -1538,7 +1553,7 @@ impl Plugin for TabsPlugin {
         // opens prompts for commands whose work outlives them (`rename-tab`);
         // the server's backend owns tabs.
         match self.frontend.activate(cx.lifecycle()) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return self.keep_bells(cx),
             Err(error) if cx.lifecycle().scope.role == ComponentRole::Frontend => {
                 return Err(error);
             }
@@ -1646,6 +1661,7 @@ impl Plugin for TabsPlugin {
     /// it writes at most once per save interval, and by now teardown has
     /// stopped it and closed its task scope.
     async fn deactivate(&self, cx: &mut Deactivation) -> author::Result<()> {
+        self.bells.clear();
         let kept = self.frontend.ports().is_ok();
         // The host aborted this activation's prompt tasks before this hook.
         self.frontend.close(cx.lifecycle())?;
@@ -1730,6 +1746,20 @@ impl<H: Host> AttachmentScope<H> {
 }
 
 impl TabsPlugin {
+    /// Ring the terminal of the attachment that keeps this activation (when
+    /// one does) for pane bells.
+    fn keep_bells(&self, cx: &Activation) -> author::Result<()> {
+        let Some(presentation) = bmux_attach_input_protocol::kept::KeptPresentation::for_activation(
+            cx.plugin_id(),
+            cx.capabilities(),
+        ) else {
+            return Ok(());
+        };
+        let bells =
+            BellAlerts::install(&presentation, &cx.host()?).map_err(author::Error::failed)?;
+        self.bells.set(presentation, bells);
+        Ok(())
+    }
     /// Write the live activation's pending attention changes now.
     async fn flush_attention(&self, host: &impl Host) -> author::Result<()> {
         let board = self
@@ -7601,7 +7631,7 @@ mod tests {
         assert!(ack.id.is_some_and(|id| !id.is_empty()));
     }
 
-    fn installed_switch_request(
+    async fn installed_switch_request(
         resources: &bmux_plugin::AttachPresentationResources,
         target: Uuid,
     ) -> Vec<u8> {
@@ -7633,7 +7663,14 @@ mod tests {
             screen_row: None,
             allocation: None,
         };
-        assert!(resources.input.invoke(&endpoint, &event).unwrap().consumed);
+        assert!(
+            resources
+                .input
+                .invoke(&endpoint, &event)
+                .await
+                .unwrap()
+                .consumed
+        );
         let revision = resources
             .surfaces
             .owner_snapshot("bmux.tab_bar")
@@ -7643,7 +7680,7 @@ mod tests {
         event.event_kind = "key".into();
         event.phase = "press".into();
         event.key = Some("enter".into());
-        let result = resources.input.invoke(&endpoint, &event).unwrap();
+        let result = resources.input.invoke(&endpoint, &event).await.unwrap();
         assert!(result.consumed && result.release_capture);
         let invocation = result.service_invocation.unwrap();
         assert_eq!(invocation.endpoint.operation, "switch-tab");
@@ -7860,6 +7897,39 @@ mod tests {
         response
     }
 
+    /// The tab bar shown on `resources` in this process, standing in for an
+    /// attachment that keeps it, with what keeps it shown.
+    fn installed_bar(
+        resources: &bmux_plugin::AttachPresentationResources,
+    ) -> (
+        bmux_tab_bar_plugin::TabBarPresentation,
+        Arc<bmux_attach_input_protocol::kept::KeptPresentation>,
+        Arc<bmux_plugin::attach_presentation_port::RegistryPresentationHost>,
+    ) {
+        let settings: bmux_toml::Value =
+            bmux_toml::from_str("preset = 'classic'\ntab_template = '{name}'").unwrap();
+        let facts = Arc::new(
+            bmux_plugin::attach_presentation_port::AttachPresentationFacts::new(
+                resources.events.clone(),
+            )
+            .unwrap(),
+        );
+        let (presentation, host) = bmux_attach_input_protocol::kept::in_process(
+            "bmux.tab_bar",
+            resources,
+            Arc::default(),
+            facts,
+        );
+        let bar = bmux_tab_bar_plugin::TabBarPresentation::install(
+            Some(&settings),
+            &presentation,
+            &bmux_attach_input_protocol::kept::BusSource(resources.events.clone()),
+            None,
+        )
+        .unwrap();
+        (bar, presentation, host)
+    }
+
     #[test]
     fn service_switch_publication_reaches_installed_strip() {
         let runtime = switchy_async::runtime::Builder::new_current_thread()
@@ -7890,18 +7960,9 @@ mod tests {
             );
             let resources = bmux_plugin::AttachPresentationResources {
                 events: events.clone(),
-                layouts: Arc::new(bmux_plugin::layout::PluginLayoutRegistry::new(64)),
-                allocations: Arc::new(bmux_plugin::layout::AllocationRegistry::default()),
-                surfaces: Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(64)),
-                input: Arc::new(bmux_plugin::AttachPresentationInputRegistry::new()),
-                plugin_settings: Arc::default(),
-                local_state_dir: None,
-                facts: std::sync::Arc::default(),
-                alerts: std::sync::Arc::default(),
+                ..bmux_plugin::AttachPresentationResources::isolated(64)
             };
-            let settings: bmux_toml::Value = bmux_toml::from_str("preset = 'classic'\ntab_template = '{name}'").unwrap();
-            let _installation =
-                bmux_tab_bar_plugin::TabBarPresentation::install(Some(&settings), &resources).unwrap();
+            let _installation = installed_bar(&resources);
             for (target, expected_id) in [("alpha", alpha), ("beta", beta)] {
                 let response = dispatch_tab_over_transport(
                     &router,
@@ -7920,7 +7981,7 @@ mod tests {
                         )
                         .unwrap()
                     } else {
-                        installed_switch_request(&resources, expected_id)
+                        installed_switch_request(&resources, expected_id).await
                     },
                 ).await;
                 let accepted = bmux_plugin_sdk::service_contract::decode_response(&response)

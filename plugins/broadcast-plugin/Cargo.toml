@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+bmux_attach_input_protocol   = { workspace = true }
 bmux_broadcast_plugin_api    = { workspace = true }
 bmux_client                  = { workspace = true }
 bmux_config                  = { workspace = true }
@@ -70,6 +71,7 @@ default = []
 dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
+    "bmux_attach_input_protocol/fail-on-warnings",
     "bmux_broadcast_plugin_api/fail-on-warnings",
     "bmux_client/fail-on-warnings",
     "bmux_config/fail-on-warnings",

@@ -11,6 +11,7 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_agents_plugin_api = { workspace = true }
+bmux_attach_input_protocol = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_plugin = { workspace = true, features = ["tui"] }
 bmux_plugin_schema_macros = { workspace = true }
@@ -46,6 +47,7 @@ switchy_fs       = { workspace = true, features = ["std"] }
 dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
+    "bmux_attach_input_protocol/fail-on-warnings",
     "bmux_agents_plugin_api/fail-on-warnings",
     "bmux_pane_runtime_plugin_api/fail-on-warnings",
     "bmux_plugin/fail-on-warnings",

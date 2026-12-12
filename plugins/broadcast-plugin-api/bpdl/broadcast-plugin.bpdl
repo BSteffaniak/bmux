@@ -1,4 +1,5 @@
 plugin bmux.broadcast version 1;
+import attach_input = bmux.attach_input;
 capability BROADCAST_CONTROL = bmux.broadcast.control.v1;
 capability BROADCAST_OUTPUT = bmux.broadcast.output.v1;
 capability BROADCAST_TURNKEY = bmux.broadcast.turnkey.v1;
@@ -173,3 +174,8 @@ cli-command broadcast-doctor "Broadcast doctor" {
     host-instance;
     hidden;
 }
+
+// Each attachment keeps an instance of this plugin that publishes the
+// broadcast's live indicator as a presentation fact, in either packaging
+// mode.
+contribute attach_input.presentation@1 { order: 40 }

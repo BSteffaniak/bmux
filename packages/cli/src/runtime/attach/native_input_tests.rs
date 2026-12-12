@@ -1004,7 +1004,7 @@ async fn native_text_plugin_capture_has_one_owner_and_never_falls_through_to_pty
             .unwrap();
     }
     view.set_help_open(true);
-    assert!(native_capture_committed_text(&mut view, "blocked"));
+    assert!(native_capture_committed_text(&mut view, "blocked").await);
     assert_eq!(received.lock().unwrap().len(), 3);
 }
 

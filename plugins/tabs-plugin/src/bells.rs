@@ -1,15 +1,16 @@
 //! Pane bells on this client's terminal, by `behavior.bell_action`.
 //!
-//! Runs inside each attach client. It follows how many bells each tab's panes
-//! have rung (`tabs-bells`) and which tab this client shows
-//! (`tabs-local-view`), and rings the terminal once for each new bell its
-//! runtime's bell policy admits: from any tab, only the one shown, or only the
-//! others. Counts it saw before it started are history.
+//! Runs in the instance each attachment keeps of this plugin, bundled or as
+//! a dynamic library. It follows how many bells each tab's panes have rung
+//! (`tabs-bells`) and which tab this client shows (`tabs-local-view`), and
+//! rings the terminal once, through the attach presentation port, for each
+//! new bell the attachment's bell policy admits: from any tab, only the one
+//! shown, or only the others. Counts it saw before it started are history.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
-use bmux_plugin::{AttachAlert, AttachBellPolicy, AttachPresentationResources};
+use bmux_attach_input_protocol::kept::{KeptPresentation, StateSource, follow_state};
+use bmux_plugin::{AttachAlert, AttachBellPolicy};
 use bmux_tabs_plugin_api::{tabs_bells, tabs_local_view};
 use switchy_uuid::Uuid;
 
@@ -50,7 +51,7 @@ impl BellWatch {
     }
 }
 
-/// The running bell watch of one attach runtime; dropping it stops it.
+/// The running bell watch of one attachment; dropping it stops it.
 pub struct BellAlerts {
     task: bmux_plugin_sdk::rt::JoinHandle<()>,
 }
@@ -62,34 +63,42 @@ impl Drop for BellAlerts {
 }
 
 impl BellAlerts {
-    /// Start watching bells for the runtime `resources` belong to.
+    /// Start watching bells for the attachment that keeps `presentation`,
+    /// following its state through `source`.
     ///
     /// # Errors
     /// Returns when there is no async runtime to run in or a channel cannot be
     /// followed.
-    pub fn install(resources: &AttachPresentationResources) -> Result<Self, String> {
+    pub fn install(
+        presentation: &KeptPresentation,
+        source: &impl StateSource,
+    ) -> Result<Self, String> {
         if !bmux_plugin_sdk::rt::runtime_available() {
             return Err("tab bells need an async runtime".to_string());
         }
-        let events = Arc::clone(&resources.events);
-        let (_, mut bells) = subscribe_bells(&events)?;
-        let mut selection = events
-            .subscribe_state::<tabs_local_view::TabSelection>(&tabs_local_view::STATE_KIND)
-            .ok()
-            .map(|(_, receiver)| receiver);
-        let alerts = resources.alerts.clone();
+        let mut bells = follow_state(
+            source,
+            tabs_bells::STATE_KIND.as_str(),
+            tabs_bells::TabBellsSnapshot {
+                tabs: Vec::new(),
+                revision: 0,
+            },
+        )?;
+        let mut selection = follow_state(
+            source,
+            tabs_local_view::STATE_KIND.as_str(),
+            tabs_local_view::TabSelection { context_id: None },
+        )?;
+        let port = presentation.port().clone();
         let task = bmux_plugin_sdk::rt::spawn_named("tabs-bells", async move {
             let mut watch = BellWatch::default();
-            let mut viewing = selection
-                .as_ref()
-                .and_then(|receiver| receiver.borrow().context_id);
-            let snapshot = bells.borrow_and_update().clone();
-            let policy = |alerts: &std::sync::RwLock<bmux_plugin::AttachAlerts>| {
-                alerts
-                    .read()
-                    .map_or(AttachBellPolicy::None, |alerts| alerts.bell_policy())
+            let mut viewing = selection.borrow_and_update().context_id;
+            let policy = |port: &bmux_plugin::attach_presentation_port::AttachPresentationPort| {
+                port.alert_state()
+                    .map_or(AttachBellPolicy::None, |state| state.bell_policy)
             };
-            watch.observe(&snapshot, viewing, policy(&alerts));
+            let snapshot = bells.borrow_and_update().clone();
+            watch.observe(&snapshot, viewing, policy(&port));
             loop {
                 switchy_async::select! {
                     changed = bells.changed() => {
@@ -97,58 +106,24 @@ impl BellAlerts {
                             return;
                         }
                         let snapshot = bells.borrow_and_update().clone();
-                        let rings = watch.observe(&snapshot, viewing, policy(&alerts));
+                        let rings = watch.observe(&snapshot, viewing, policy(&port));
                         if rings > 0
-                            && let Ok(mut alerts) = alerts.write()
+                            && let Err(error) = port.post_alert(AttachAlert::bell())
                         {
-                            alerts.post(AttachAlert::bell());
+                            switchy_log::debug!(%error, "bell not posted");
                         }
                     }
-                    changed = async {
-                        match selection.as_mut() {
-                            Some(receiver) => receiver.changed().await,
-                            None => std::future::pending().await,
+                    changed = selection.changed() => {
+                        if changed.is_err() {
+                            return;
                         }
-                    } => {
-                        match changed {
-                            Ok(()) => {
-                                viewing = selection
-                                    .as_ref()
-                                    .and_then(|receiver| receiver.borrow().context_id);
-                            }
-                            Err(_) => selection = None,
-                        }
+                        viewing = selection.borrow_and_update().context_id;
                     }
                 }
             }
         });
         Ok(Self { task })
     }
-}
-
-type BellsSubscription = (
-    Arc<tabs_bells::TabBellsSnapshot>,
-    switchy_async::sync::watch::Receiver<Arc<tabs_bells::TabBellsSnapshot>>,
-);
-
-/// Follow the forwarded `tabs-bells` state, registering its decoder when
-/// nothing has yet.
-fn subscribe_bells(events: &Arc<bmux_plugin::EventBus>) -> Result<BellsSubscription, String> {
-    if let Ok(subscription) =
-        events.subscribe_state::<tabs_bells::TabBellsSnapshot>(&tabs_bells::STATE_KIND)
-    {
-        return Ok(subscription);
-    }
-    events.register_state_channel(
-        tabs_bells::STATE_KIND,
-        tabs_bells::TabBellsSnapshot {
-            tabs: Vec::new(),
-            revision: 0,
-        },
-    );
-    events
-        .subscribe_state::<tabs_bells::TabBellsSnapshot>(&tabs_bells::STATE_KIND)
-        .map_err(|error| format!("following tab bells: {error}"))
 }
 
 #[cfg(test)]

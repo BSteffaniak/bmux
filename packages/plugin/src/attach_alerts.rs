@@ -1,24 +1,24 @@
 //! Alerts for the person at an attached terminal: its bell and desktop
 //! notifications.
 //!
-//! Plugins post an [`AttachAlert`] to their runtime's [`AttachAlerts`] (its
-//! presentation resources' `alerts`). The attach runtime takes what was
-//! posted, limits bursts, and has its terminal ring the bell or show a
-//! notification in whatever way that terminal supports. Each attach
-//! client alerts its own terminal: two terminals attached to one session decide
-//! independently.
+//! Plugins post an [`AttachAlert`] to their runtime's [`AttachAlerts`]
+//! through the attach presentation port of the instance the attachment
+//! keeps. The attach runtime takes what was posted, limits bursts, and has
+//! its terminal ring the bell or show a notification in whatever way that
+//! terminal supports. Each attach client alerts its own terminal: two
+//! terminals attached to one session decide independently.
 
 use std::sync::Arc;
 
 /// A desktop notification.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AttachNotification {
     pub title: String,
     pub body: String,
 }
 
 /// One alert: ring the bell, show a notification, or both.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AttachAlert {
     pub bell: bool,
     pub notification: Option<AttachNotification>,
@@ -48,7 +48,7 @@ impl AttachAlert {
 }
 
 /// Which panes' bells reach the terminal (`behavior.bell_action`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AttachBellPolicy {
     /// None.
     None,

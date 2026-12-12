@@ -9,9 +9,10 @@
 //! ends; whatever the binder minted from those activations is revoked with
 //! them.
 //!
-//! The host keeps an instance of every frontend-only plugin it runs, and of
-//! any plugin for a command that declares `host_instance` (a dual-role
-//! plugin's command whose work outlives it). Other commands keep their
+//! The host keeps an instance of every frontend-only plugin it runs, of any
+//! plugin for a command that declares `host_instance` (a dual-role plugin's
+//! command whose work outlives it), and, from its start, of every plugin
+//! that contributes a presentation to it ([`OwnedFrontends::keep_presentation`]). Other commands keep their
 //! fresh command-local instance: many caller-process commands are written
 //! for one (a client created only for that command, an activation that
 //! starts per-process work or publishes into whatever registry it is handed).
@@ -145,6 +146,77 @@ impl OwnedFrontends {
         );
         drop(instances);
         Ok(Some(loaded))
+    }
+
+    /// Keep `plugin`'s instance for its presentation, created now if the
+    /// owner does not keep one yet: its frontend component when it declares
+    /// one, else the one component it has (a dynamic library exports one).
+    /// `port` offers the instance its presentation port, before it
+    /// activates. The returned instance is the one later commands of
+    /// `plugin` run on when the owner keeps it for them.
+    ///
+    /// # Errors
+    /// Loading, binding (process-packaged plugins are refused) and
+    /// activation failures; a failed instance is never kept.
+    pub(super) fn keep_presentation(
+        &self,
+        plugin: &bmux_plugin::RegisteredPlugin,
+        state: &RuntimeCommandState,
+        context: &NativeCommandContext,
+        port: Arc<bmux_plugin::ActivationBinder>,
+    ) -> Result<ProductionPlugin> {
+        let id = plugin.declaration.id.as_str();
+        let mut instances = self
+            .instances
+            .lock()
+            .map_err(|_| bmux_error::err!("owned frontend instances poisoned"))?;
+        if let Some(existing) = instances.get(id) {
+            return Ok(existing.plugin.clone());
+        }
+        let role = if plugin
+            .manifest
+            .component_roles
+            .contains(&ComponentRole::Frontend)
+        {
+            ComponentRole::Frontend
+        } else {
+            ComponentRole::Backend
+        };
+        let definitions = super::standalone_provider_definitions(state)?;
+        let loaded = super::load_kept_component(plugin, state, &definitions, role)
+            .with_context(|| format!("failed loading presentation of plugin '{id}'"))?;
+        for binder in [self.binder.clone(), port] {
+            loaded.bind_activation_binder(binder).with_context(|| {
+                format!(
+                    "plugin '{id}' cannot receive this host's activation capabilities \
+                     (a process-packaged plugin cannot be host-owned)"
+                )
+            })?;
+        }
+        if let Some(handles) = &self.host_handles {
+            loaded
+                .bind_host_handles(&handles.events, &handles.ports)
+                .with_context(|| format!("plugin '{id}' cannot receive this host's handles"))?;
+        }
+        if let Err(error) = loaded.activate_owned(context) {
+            let lifecycle = super::command_lifecycle_context(state, &loaded.declaration);
+            if let Err(cleanup) = super::settle_command_cleanup(loaded.deactivate_async(&lifecycle))
+            {
+                switchy_log::warn!(plugin_id = %id, %cleanup, "failed presentation activation cleanup");
+            }
+            return Err(bmux_error::Error::from(error))
+                .with_context(|| format!("presentation of plugin '{id}' failed to activate"));
+        }
+        instances.insert(
+            id.to_string(),
+            Kept {
+                plugin: loaded.clone(),
+                lifecycle: super::command_lifecycle_context(state, &loaded.declaration),
+                runtime: state.runtime_owner.clone(),
+            },
+        );
+        drop(instances);
+        Ok(loaded)
     }
 
     /// Deactivate every owned instance, releasing their activation capabilities.

@@ -5,6 +5,7 @@
 // - `agent-states` — reactive state channel with every pane's agent.
 // - `agents-state` — the same snapshot on request (`bmux agents status`).
 plugin bmux.agents version 1;
+import attach_input = bmux.attach_input;
 capability READ = bmux.agents.read;
 
 // Every pane running an agent and what it is doing, published whenever any
@@ -78,7 +79,7 @@ world agents {
 
 component {
     name "bmux Agents";
-    roles backend;
+    roles backend frontend;
     execution native-fast;
 }
 
@@ -109,3 +110,7 @@ cli-command uninstall "Remove the hooks `bmux agents install` added" {
     execution caller-process;
     positional 0 agent: string required value-name "AGENT" summary "The agent to remove hooks for";
 }
+
+// Each attachment keeps an instance of this plugin that alerts its terminal
+// when an agent needs an answer or finishes, in either packaging mode.
+contribute attach_input.presentation@1 { order: 30 }

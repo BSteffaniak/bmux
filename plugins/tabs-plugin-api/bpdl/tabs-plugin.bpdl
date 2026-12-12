@@ -11,6 +11,7 @@
 
 plugin bmux.tabs version 1;
 import snapshot = bmux.snapshot;
+import attach_input = bmux.attach_input;
 
 capability TABS_READ = bmux.tabs.read;
 capability TABS_WRITE = bmux.tabs.write;
@@ -1293,3 +1294,7 @@ keybinding runtime "alt+shift+l" = resize-active-floating-pane "--direction righ
 // The snapshot plugin saves and restores this state through its
 // participant point, in either packaging mode.
 contribute snapshot.participant@1 { participants: ["bmux.tabs/arrangements", "bmux.tabs/personal-views"] }
+
+// Each attachment keeps an instance of this plugin that rings its terminal
+// for pane bells, in either packaging mode.
+contribute attach_input.presentation@1 { order: 20 }

@@ -490,7 +490,11 @@ mod tests {
         assert_eq!(surfaces.surfaces.len(), 1);
         assert_eq!(resources.layouts.requests().len(), 1);
 
-        let down = resources.input.invoke(&endpoint(), &event("down")).unwrap();
+        let down = resources
+            .input
+            .invoke(&endpoint(), &event("down"))
+            .await
+            .unwrap();
         assert!(down.consumed);
         let invocation = down.service_invocation.unwrap();
         assert_eq!(invocation.endpoint, endpoint());
@@ -499,6 +503,7 @@ mod tests {
             resources
                 .input
                 .invoke(&endpoint(), &event("move"))
+                .await
                 .is_none()
         );
 

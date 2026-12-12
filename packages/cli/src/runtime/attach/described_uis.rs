@@ -155,7 +155,7 @@ impl DescribedUis {
                                 // A remount replaces the old one, which drops first.
                                 mounted.remove(&name);
                                 let ui = MountedUi::mount(
-                                    &resources,
+                                    &resources.scope(),
                                     ui,
                                     Mount::new(owner.clone(), name.clone(), target.clone()),
                                     layout,
@@ -242,10 +242,6 @@ mod tests {
             surfaces: Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(8)),
             input: Arc::default(),
             events: Arc::new(bmux_plugin::EventBus::new()),
-            facts: std::sync::Arc::default(),
-            alerts: std::sync::Arc::default(),
-            plugin_settings: Arc::default(),
-            local_state_dir: None,
         }
     }
 
@@ -334,7 +330,7 @@ mod tests {
             ..AttachInputEvent::default()
         };
         assert!(matches!(
-            resources.input.dispatch(&endpoint, &click),
+            resources.input.dispatch(&endpoint, &click).await,
             bmux_plugin::AttachPresentationInputDispatch::Handled(result) if result.consumed
         ));
         let fired = uis.fired().take();

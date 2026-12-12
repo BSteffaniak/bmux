@@ -7,6 +7,12 @@ pub mod declaration {
             schema: ::bmux_broadcast_plugin_api::export_schema,
             crate_path: ::bmux_broadcast_plugin_api,
         },
+        imports: {
+            attach_input: {
+                schema: ::bmux_attach_input_protocol::export_schema,
+                crate_path: ::bmux_attach_input_protocol,
+            },
+        },
     }
 }
 
@@ -34,6 +40,8 @@ mod setup_ui;
 mod start_identity;
 mod startup_ui;
 pub mod terminal;
+use bmux_attach_input_protocol::extension_points::presentation_v1;
+use bmux_attach_input_protocol::kept::{KeptPresentation, KeptSlot, PresentationContributor};
 use bmux_broadcast_plugin_api::broadcast_control_v1 as control;
 use bmux_plugin::activation_ports::ActivationPorts;
 use bmux_plugin::prompt::PromptPort;
@@ -79,6 +87,14 @@ pub struct BroadcastPlugin {
     /// The serving host's directories, bound at activation: proofs, profiles,
     /// start identities and observers live under them.
     connection: Arc<Mutex<Option<HostConnectionInfo>>>,
+    /// The indicator mirror of the attachment that keeps this activation.
+    presentation: Arc<KeptSlot<BroadcastPresentation>>,
+}
+
+impl PresentationContributor for BroadcastPlugin {
+    fn kept_presentation(&self) -> Option<Arc<KeptPresentation>> {
+        self.presentation.presentation()
+    }
 }
 impl Default for BroadcastPlugin {
     fn default() -> Self {
@@ -109,7 +125,30 @@ impl BroadcastPlugin {
             frontend: Arc::new(ActivationPorts::default()),
             is_frontend: Arc::new(AtomicBool::new(false)),
             connection: Arc::new(Mutex::new(None)),
+            presentation: Arc::default(),
         }
+    }
+    /// Show the live indicator on the attachment that keeps this activation,
+    /// when one does.
+    fn keep_presentation(
+        &self,
+        cx: &Activation,
+        kept: Option<Arc<KeptPresentation>>,
+    ) -> author::Result<()> {
+        let Some(presentation) = kept else {
+            return Ok(());
+        };
+        let connection = &cx.native().connection;
+        let paths = bmux_config::ConfigPaths::new(
+            connection.config_dir.clone().into(),
+            connection.runtime_dir.clone().into(),
+            connection.data_dir.clone().into(),
+            connection.state_dir.clone().into(),
+        );
+        let mirror = BroadcastPresentation::install(paths, presentation.port().clone())
+            .map_err(author::Error::failed)?;
+        self.presentation.set(presentation, mirror);
+        Ok(())
     }
     fn frontend_only(&self) -> bool {
         self.is_frontend.load(Ordering::Acquire)
@@ -209,15 +248,21 @@ impl Plugin for BroadcastPlugin {
             .host_io(HostIo::UnixListen)
             .host_io(HostIo::NamedPipeConnect)
             .host_io(HostIo::NamedPipeListen)
-            .host_io(HostIo::Process);
+            .host_io(HostIo::Process)
+            // Each attachment keeps an instance that shows the live
+            // indicator.
+            .extend::<presentation_v1::Point>();
     }
 
     /// A frontend instance (an attachment's kept instance) only binds the
     /// attachment's prompt and action ports.
     fn activate(&self, cx: &mut Activation) -> impl Future<Output = author::Result<()>> + Send {
-        let bound = if cx.lifecycle().scope.role == ComponentRole::Frontend {
+        let kept = KeptPresentation::for_activation(cx.plugin_id(), cx.capabilities());
+        let bound = if cx.lifecycle().scope.role == ComponentRole::Frontend || kept.is_some() {
             self.is_frontend.store(true, Ordering::Release);
-            self.frontend.activate(cx.lifecycle())
+            self.frontend
+                .activate(cx.lifecycle())
+                .and_then(|()| self.keep_presentation(cx, kept))
         } else {
             if let Ok(mut connection) = self.connection.lock() {
                 *connection = Some(cx.native().connection.clone());
@@ -232,6 +277,7 @@ impl Plugin for BroadcastPlugin {
     /// worker and terminal observers are gone, and the relay is told the
     /// publication stopped here.
     async fn deactivate(&self, cx: &mut Deactivation) -> author::Result<()> {
+        self.presentation.clear();
         if self.frontend_only() {
             return self
                 .frontend

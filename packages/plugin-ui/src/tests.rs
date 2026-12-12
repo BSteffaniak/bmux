@@ -334,6 +334,15 @@ fn an_unchanged_allocation_reaches_only_a_ui_awaiting_one() {
     assert_eq!(ui.app().resized, 2);
 }
 
+/// The value of a future answered without waiting (an in-process handler's).
+fn ready<T>(future: impl std::future::Future<Output = T>) -> T {
+    let context = &mut std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::pin!(future).poll(context) {
+        std::task::Poll::Ready(value) => value,
+        std::task::Poll::Pending => panic!("an in-process handler answers at once"),
+    }
+}
+
 #[test]
 fn a_mounted_ui_follows_its_allocation_and_takes_its_input() {
     use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest};
@@ -344,7 +353,7 @@ fn a_mounted_ui_follows_its_allocation_and_takes_its_input() {
     let mount = Mount::new(OWNER, "tabs", PluginSurfaceTarget::Layout(layout.clone()));
     let endpoint = mount.endpoint();
     let mounted = crate::MountedUi::mount(
-        &resources,
+        &resources.scope(),
         app,
         mount,
         Some(PluginLayoutRequest::split(
@@ -367,7 +376,7 @@ fn a_mounted_ui_follows_its_allocation_and_takes_its_input() {
             .any(|region| region.local_id == "/0/logs" && region.rect.w == 20)
     );
     // A click arrives through the presentation's input registry.
-    let dispatched = resources.input.dispatch(&endpoint, &click("/0/logs", 1));
+    let dispatched = ready(resources.input.dispatch(&endpoint, &click("/0/logs", 1)));
     assert!(matches!(
         dispatched,
         bmux_plugin::AttachPresentationInputDispatch::Handled(result) if result.consumed

@@ -12,6 +12,11 @@
 //! ([`AttachInputEvent`], [`AttachInputResult`]). The contract is
 //! domain-agnostic: pointer, key and allocation input, nothing about what is
 //! drawn.
+//!
+//! The package also declares the attach host's presentation extension point
+//! (`extension_points::presentation_v1`): a plugin that contributes to it is
+//! kept by each attachment for its lifetime, and takes the attachment's input
+//! as that point's operations. [`kept`] is its plugin side.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic)]
@@ -21,6 +26,8 @@ bmux_plugin_schema_macros::schema! {
     source: "bpdl/attach-input-protocol.bpdl",
     export: export_schema,
 }
+
+pub mod kept;
 
 use attach_input::client::{HandleInputEndpoint, HandleInputRequest};
 use attach_input::{

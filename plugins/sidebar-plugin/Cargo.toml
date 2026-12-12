@@ -11,6 +11,7 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_appearance = { workspace = true }
+bmux_attach_input_protocol = { workspace = true }
 bmux_cell_geometry = { workspace = true }
 bmux_color = { workspace = true }
 bmux_plugin = { workspace = true, features = ["tui"] }
@@ -54,6 +55,7 @@ serde_json        = { workspace = true }
 dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
+    "bmux_attach_input_protocol/fail-on-warnings",
     "bmux_plugin/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",

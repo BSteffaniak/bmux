@@ -1,7 +1,8 @@
 //! Alerts on this client's terminal when an agent needs an answer or
 //! finishes its work.
 //!
-//! Runs inside each attach client. It follows every tab's agent
+//! Runs in the instance each attachment keeps of this plugin, bundled or as
+//! a dynamic library. It follows every tab's agent
 //! (`tabs-status`), the tabs' names (`tabs-list`) and which tab this client
 //! shows (`tabs-local-view`), and posts an alert, once, when a tab's agent
 //! starts waiting for an answer or finishes work: a bell, a desktop
@@ -11,10 +12,10 @@
 //! are history.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bmux_plugin::{AttachAlert, AttachPresentationResources};
+use bmux_attach_input_protocol::kept::{KeptPresentation, StateSource, follow_state};
+use bmux_plugin::AttachAlert;
 use bmux_tabs_plugin_api::tabs_status::{AgentActivity, TabStatusSnapshot};
 use bmux_tabs_plugin_api::{tabs_list, tabs_local_view, tabs_status};
 use switchy_uuid::Uuid;
@@ -283,7 +284,7 @@ pub fn alert_for(
     (alert.bell || alert.notification.is_some()).then_some(alert)
 }
 
-/// The running agent alerts of one attach runtime; dropping it stops them.
+/// The running agent alerts of one attachment; dropping it stops them.
 pub struct AgentAlerts {
     task: bmux_plugin_sdk::rt::JoinHandle<()>,
 }
@@ -295,43 +296,45 @@ impl Drop for AgentAlerts {
 }
 
 impl AgentAlerts {
-    /// Start alerting for the runtime `resources` belong to, by `settings`
-    /// (the `bmux.agents` plugin settings).
+    /// Start alerting for the attachment that keeps `presentation`, by
+    /// `settings` (the `bmux.agents` plugin settings), following its state
+    /// through `source`.
     ///
     /// # Errors
     /// Returns invalid settings, or when there is no async runtime to run in
     /// or a channel cannot be followed.
     pub fn install(
         settings: Option<&bmux_toml::Value>,
-        resources: &AttachPresentationResources,
+        presentation: &KeptPresentation,
+        source: &impl StateSource,
     ) -> Result<Self, String> {
         let settings = NotifySettings::parse(settings.and_then(|settings| settings.get("notify")))?;
         if !bmux_plugin_sdk::rt::runtime_available() {
             return Err("agent alerts need an async runtime".to_string());
         }
-        let events = Arc::clone(&resources.events);
-        let mut status = subscribe::<TabStatusSnapshot>(
-            &events,
-            &tabs_status::STATE_KIND,
+        let mut status = follow_state(
+            source,
+            tabs_status::STATE_KIND.as_str(),
             TabStatusSnapshot {
                 tabs: Vec::new(),
                 now_ms: 0,
                 revision: 0,
             },
         )?;
-        let mut list = subscribe::<tabs_list::TabListSnapshot>(
-            &events,
-            &tabs_list::STATE_KIND,
+        let mut list = follow_state(
+            source,
+            tabs_list::STATE_KIND.as_str(),
             tabs_list::TabListSnapshot {
                 tabs: Vec::new(),
                 revision: 0,
             },
         )?;
-        let mut selection = events
-            .subscribe_state::<tabs_local_view::TabSelection>(&tabs_local_view::STATE_KIND)
-            .ok()
-            .map(|(_, receiver)| receiver);
-        let alerts = resources.alerts.clone();
+        let mut selection = follow_state(
+            source,
+            tabs_local_view::STATE_KIND.as_str(),
+            tabs_local_view::TabSelection { context_id: None },
+        )?;
+        let port = presentation.port().clone();
         let task = bmux_plugin_sdk::rt::spawn_named("agent-alerts", async move {
             let mut watch = AgentWatch::default();
             watch.observe(&status.borrow_and_update(), Instant::now());
@@ -362,14 +365,9 @@ impl AgentAlerts {
                         }
                         Vec::new()
                     }
-                    changed = async {
-                        match selection.as_mut() {
-                            Some(receiver) => receiver.changed().await,
-                            None => std::future::pending().await,
-                        }
-                    } => {
+                    changed = selection.changed() => {
                         if changed.is_err() {
-                            selection = None;
+                            return;
                         }
                         Vec::new()
                     }
@@ -378,16 +376,14 @@ impl AgentAlerts {
                     continue;
                 }
                 let names = tab_names(&list.borrow_and_update());
-                let selected = selection
-                    .as_ref()
-                    .and_then(|receiver| receiver.borrow().context_id);
-                let Ok(mut alerts) = alerts.write() else {
-                    return;
-                };
-                let viewing = viewed_tab(selected, alerts.terminal_focused());
+                let selected = selection.borrow().context_id;
+                let focused = port.alert_state().is_ok_and(|state| state.terminal_focused);
+                let viewing = viewed_tab(selected, focused);
                 for change in &found {
-                    if let Some(alert) = alert_for(change, settings, viewing, &names) {
-                        alerts.post(alert);
+                    if let Some(alert) = alert_for(change, settings, viewing, &names)
+                        && let Err(error) = port.post_alert(alert)
+                    {
+                        switchy_log::debug!(%error, "agent alert not posted");
                     }
                 }
             }
@@ -409,26 +405,6 @@ fn tab_names(list: &tabs_list::TabListSnapshot) -> HashMap<Uuid, (String, String
         .iter()
         .map(|tab| (tab.id, (tab.workspace.clone(), tab.name.clone())))
         .collect()
-}
-
-/// Follow a forwarded state channel, registering its decoder (starting from
-/// `initial`) when nothing has yet.
-fn subscribe<T>(
-    events: &Arc<bmux_plugin::EventBus>,
-    kind: &bmux_plugin::PluginEventKind,
-    initial: T,
-) -> Result<switchy_async::sync::watch::Receiver<Arc<T>>, String>
-where
-    T: Clone + bmux_plugin_sdk::EventPayload,
-{
-    if let Ok((_, receiver)) = events.subscribe_state::<T>(kind) {
-        return Ok(receiver);
-    }
-    events.register_state_channel(kind.clone(), initial);
-    events
-        .subscribe_state::<T>(kind)
-        .map(|(_, receiver)| receiver)
-        .map_err(|error| format!("following {kind:?}: {error}"))
 }
 
 #[cfg(test)]

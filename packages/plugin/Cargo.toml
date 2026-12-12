@@ -74,7 +74,7 @@ path       = "tests/fixtures/scoped_loader_native.rs"
 # Default features
 default = []
 
-# Terminal component, surface, and attach-companion hosting. Generic plugin
+# Terminal component, surface, and attach presentation hosting. Generic plugin
 # hosts (loader, registry, scoped runtime) build without terminal UI crates.
 tui = ["dep:bmux_cell_geometry", "dep:bmux_presentation_state", "dep:bmux_tui"]
 

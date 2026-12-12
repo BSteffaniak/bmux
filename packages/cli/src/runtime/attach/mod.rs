@@ -11,6 +11,7 @@ pub mod headless;
 mod host_views;
 pub mod input;
 pub mod ipc_policy;
+mod kept_presentations;
 pub mod layout;
 mod local_presentation;
 mod metadata;

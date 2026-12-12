@@ -240,6 +240,14 @@ impl TestHost {
         }
     }
 
+    /// The host's event bus, which every loaded plugin's activation
+    /// publishes on and subscribes to (a dynamic one over plug-rt): a test
+    /// standing in for what else publishes on a host's bus uses it.
+    #[must_use]
+    pub fn bus(&self) -> Arc<EventBus> {
+        Arc::clone(&self.bus)
+    }
+
     /// This host's installation data directory (plugins' `data_dir`).
     #[must_use]
     pub fn data_dir(&self) -> &std::path::Path {

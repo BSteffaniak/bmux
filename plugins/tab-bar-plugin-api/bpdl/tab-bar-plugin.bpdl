@@ -16,6 +16,7 @@
 // - `notifications-list` — reactive state channel carrying queued toasts.
 plugin bmux.tab_bar version 1;
 import workspaces = bmux.workspaces;
+import attach_input = bmux.attach_input;
 capability INPUT = bmux.tab_bar.input;
 capability STATUS_READ = bmux.tab_bar.status.read;
 capability STATUS_WRITE = bmux.tab_bar.status.write;
@@ -171,7 +172,7 @@ world tab-bar {
 // Global so it works in the default modal keymap's INSERT mode.
 component {
     name "bmux Tab Strip";
-    roles backend;
+    roles backend frontend;
     execution native-fast;
 }
 
@@ -196,3 +197,7 @@ cli-command hide "Hide the tab bar in this client" {
 }
 
 keybinding global "ctrl+alt+b" = toggle;
+
+// The tab bar each attachment shows is the presentation of the instance it
+// keeps of this plugin, in either packaging mode.
+contribute attach_input.presentation@1 { order: 0 }

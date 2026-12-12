@@ -260,15 +260,6 @@ fn register_bundled_definition(
     Ok(embedded)
 }
 
-/// The attach companions bundled plugins contributed to this CLI process.
-/// Host-private: attach runtimes start them with their own resources.
-pub(in crate::runtime) fn host_attach_companions() -> &'static bmux_plugin::AttachCompanionRegistry
-{
-    static COMPANIONS: std::sync::OnceLock<bmux_plugin::AttachCompanionRegistry> =
-        std::sync::OnceLock::new();
-    COMPANIONS.get_or_init(bmux_plugin::AttachCompanionRegistry::new)
-}
-
 /// Register the client-side adapters of the enabled bundled plugins.
 fn install_static_bundled_client_adapters(enabled: &[String], paths: &ConfigPaths) {
     for plugin_id in enabled {
@@ -295,78 +286,11 @@ fn install_bundled_client_adapter(plugin_id: &str, paths: &ConfigPaths) {
             bmux_pane_runtime_plugin::observation::provider(),
         );
     }
-    #[cfg(feature = "bundled-plugin-broadcast")]
-    if plugin_id == "bmux.broadcast" {
-        let paths = paths.clone();
-        host_attach_companions().register(bmux_plugin::AttachCompanion::from_factory(
-            plugin_id,
-            std::sync::Arc::new(move |resources| {
-                Ok(Box::new(
-                    bmux_broadcast_plugin::BroadcastPresentation::install(
-                        paths.clone(),
-                        resources.facts.clone(),
-                    )?,
-                ))
-            }),
-        ));
-    }
     #[cfg(feature = "bundled-plugin-cluster")]
     if plugin_id == "bmux.cluster" {
         crate::runtime::attach::provider::register_plugin_provider(
             bmux_cluster_plugin_client::attach_provider(),
         );
-    }
-    #[cfg(feature = "bundled-plugin-agents")]
-    if plugin_id == "bmux.agents" {
-        // Each client alerts its own terminal when an agent needs an answer
-        // or finishes, by the invoking runtime's `bmux.agents` settings.
-        host_attach_companions().register(bmux_plugin::AttachCompanion::from_factory(
-            plugin_id,
-            std::sync::Arc::new(|resources| {
-                Ok(Box::new(bmux_agents_plugin::AgentAlerts::install(
-                    resources.settings_for("bmux.agents"),
-                    resources,
-                )?))
-            }),
-        ));
-    }
-    #[cfg(feature = "bundled-plugin-windows")]
-    if plugin_id == "bmux.tabs" {
-        // Each client rings its own terminal for pane bells.
-        host_attach_companions().register(bmux_plugin::AttachCompanion::from_factory(
-            plugin_id,
-            std::sync::Arc::new(|resources| {
-                Ok(Box::new(bmux_tabs_plugin::BellAlerts::install(resources)?))
-            }),
-        ));
-    }
-    #[cfg(feature = "bundled-plugin-tab-bar")]
-    if plugin_id == "bmux.tab_bar" {
-        // Settings come from the invoking attach runtime's config, not the
-        // config this process registered companions with.
-        host_attach_companions().register(bmux_plugin::AttachCompanion::from_factory(
-            plugin_id,
-            std::sync::Arc::new(|resources| {
-                Ok(Box::new(bmux_tab_bar_plugin::TabBarPresentation::install(
-                    resources.settings_for("bmux.tab_bar"),
-                    resources,
-                )?))
-            }),
-        ));
-    }
-    #[cfg(feature = "bundled-plugin-sidebar")]
-    if plugin_id == "bmux.sidebar" {
-        host_attach_companions().register(bmux_plugin::AttachCompanion::from_factory(
-            plugin_id,
-            std::sync::Arc::new(|resources| {
-                Ok(Box::new(
-                    bmux_sidebar_plugin::SidebarPresentation::install_for_runtime(
-                        resources.settings_for("bmux.sidebar"),
-                        resources,
-                    )?,
-                ))
-            }),
-        ));
     }
 }
 
@@ -1129,19 +1053,14 @@ pub(super) fn install_enabled_client_adapters(
 /// yet, and companions of plugins it does not enable are left out.
 /// `registry` is the attach's scan of its plugins under `paths`; without one
 /// (the scan failed) the installed companions start.
-pub(in crate::runtime) fn attach_companions_for_registry(
+pub(in crate::runtime) fn attach_presentations_for_registry(
     config: &BmuxConfig,
     registry: Option<&PluginRegistry>,
     paths: &ConfigPaths,
 ) -> AttachPresentationPlugins {
     let Some(registry) = registry else {
-        switchy_log::warn!("attach has no plugin scan; starting installed companions");
-        return AttachPresentationPlugins {
-            companions: host_attach_companions().snapshot(),
-            published: Vec::new(),
-            streamed: Vec::new(),
-            described: Vec::new(),
-        };
+        switchy_log::warn!("attach has no plugin scan; no plugin presents in it");
+        return AttachPresentationPlugins::default();
     };
     install_enabled_client_adapters(config, registry, paths);
     let enabled = effective_enabled_plugins(config, registry)
@@ -1178,29 +1097,94 @@ pub(in crate::runtime) fn attach_companions_for_registry(
         bmux_plugin_ui::described::ui_description_kind,
         bmux_plugin_sdk::PluginEventDelivery::Stream,
     );
+    // Keyed by the contract alone: the manifest's contribution to the
+    // presentation point, readable before any instance exists.
+    let mut kept = registry
+        .iter()
+        .filter(|plugin| enabled.contains(plugin.manifest.id.as_str()))
+        .filter_map(|plugin| {
+            let extension = plugin.manifest.extensions.iter().find(|extension| {
+                extension.extension_point
+                    == <presentation_point::Point as bmux_plugin_sdk::author::ExtensionPoint>::ID
+            })?;
+            match bmux_plugin_sdk::decode_service_message::<presentation_point::Data>(
+                &extension.payload,
+            ) {
+                Ok(data) => Some((data.order, plugin.manifest.id.clone())),
+                Err(error) => {
+                    switchy_log::warn!(
+                        plugin_id = %plugin.manifest.id,
+                        %error,
+                        "presentation contribution does not decode; not kept"
+                    );
+                    None
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    kept.sort();
+    let kept = kept.into_iter().map(|(_, id)| id).collect();
     AttachPresentationPlugins {
-        companions: host_attach_companions()
-            .snapshot()
-            .into_iter()
-            .filter(|companion| enabled.contains(companion.id()))
-            .collect(),
+        kept,
         published,
         streamed,
         described,
     }
 }
 
-/// What presents UI in an attach client: in-process companions of enabled
-/// bundled plugins, and enabled plugins that publish their presentation as
-/// forwarded state (`<id>/presentation`).
+use bmux_attach_input_protocol::extension_points::presentation_v1 as presentation_point;
+
+/// What presents UI in an attach client: enabled plugins whose instance the
+/// attachment keeps for their presentation, and enabled plugins that publish
+/// their presentation as forwarded state (`<id>/presentation`).
+#[derive(Default)]
 pub(in crate::runtime) struct AttachPresentationPlugins {
-    pub companions: Vec<bmux_plugin::AttachCompanion>,
+    /// Enabled plugins contributing to the attach presentation point, in
+    /// their contributions' order.
+    pub kept: Vec<String>,
     pub published: Vec<String>,
     /// Enabled plugins that publish a presentation stream
     /// (`<id>/presentation-stream`).
     pub streamed: Vec<String>,
     /// Enabled plugins that publish a described UI (`<id>/ui`).
     pub described: Vec<String>,
+}
+
+/// Keep `plugin_id`'s presentation in `frontends` (an attachment's) for its
+/// lifetime, offering the activation `port` first. The activation takes its
+/// settings and directories from the attachment's own `config` and `paths`
+/// (a sandboxed attachment's, say), not from the process's command runtime.
+/// Runs on a blocking worker: activation settles synchronously.
+///
+/// # Errors
+/// Lookup, load and activation failures.
+pub(in crate::runtime) fn keep_attach_presentation(
+    state: &RuntimeCommandState,
+    frontends: &OwnedFrontends,
+    plugin_id: &str,
+    port: Arc<bmux_plugin::ActivationBinder>,
+    config: &BmuxConfig,
+    paths: &ConfigPaths,
+) -> Result<ProductionPlugin> {
+    let plugin = state.registry.get(plugin_id).with_context(|| {
+        format_plugin_not_found_message(plugin_id, &state.registry.plugin_ids())
+    })?;
+    let context = plugin_command_context(
+        config,
+        paths,
+        &plugin.declaration,
+        "",
+        &[],
+        state.available_services.clone(),
+        state.available_capability_names.clone(),
+        state.enabled_plugins.clone(),
+        state.plugin_search_roots.clone(),
+        state.registered_plugin_infos.clone(),
+        Vec::new(),
+        None,
+        bmux_plugin_sdk::NativeCommandInvocationSource::Unknown,
+    );
+    frontends.keep_presentation(plugin, state, &context, port)
 }
 
 pub(super) fn validate_enabled_plugins(

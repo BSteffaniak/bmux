@@ -12,6 +12,7 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_agents_plugin_api = { workspace = true }
+bmux_attach_input_protocol = { workspace = true }
 bmux_clients_plugin_api = { workspace = true }
 bmux_contexts_plugin_api = { workspace = true }
 bmux_ipc = { workspace = true }
@@ -61,6 +62,7 @@ bmux_test_support         = { workspace = true }
 dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
+    "bmux_attach_input_protocol/fail-on-warnings",
     "bmux_agents_plugin_api/fail-on-warnings",
     "bmux_ports_plugin_api/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",

@@ -2629,8 +2629,8 @@ fn plugin_crates_never_reach_process_wide_host_registries() {
                 assert!(
                     !source.contains(marker),
                     "{} names `{marker}`; take the host handle from the activation \
-                     (`bmux_plugin::activation_event_bus`, a host port) or the \
-                     installing `AttachPresentationResources` instead",
+                     (`bmux_plugin::activation_event_bus`, a host port such as the attach \
+                     presentation port of an instance an attachment keeps) instead",
                     source_path.display(),
                 );
             }
@@ -2690,6 +2690,59 @@ fn workspace_has_no_process_wide_host_registry_accessors() {
                 );
             }
         }
+    }
+}
+
+/// Attach companions are gone. Bundled plugins' attach-side behavior (the
+/// tab bar, the sidebar, bells, agent alerts, the broadcast indicator) was
+/// installed by the CLI's bundling glue by plugin id, on live in-process
+/// presentation registries a dynamic library cannot reach. Each is now the
+/// presentation of the instance an attachment keeps for its lifetime,
+/// discovered by its contribution to the attach presentation extension point
+/// and reached through the attach presentation port, in both packaging modes.
+#[test]
+fn attach_companions_are_never_reintroduced() {
+    const REMOVED: &[&str] = &[
+        "AttachCompanion",
+        "host_attach_companions",
+        "attach_companions_for_registry",
+        "start_with_resources",
+        "plugin_local_state_dir",
+    ];
+    let root = repo_root();
+    for dir in ["packages", "plugins"] {
+        for source_path in rust_source_files_under(&root.join(dir)) {
+            if source_path.ends_with("architecture_guardrails.rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&source_path)
+                .unwrap_or_else(|error| panic!("reading {}: {error}", source_path.display()));
+            for removed in REMOVED {
+                assert!(
+                    !source.contains(removed),
+                    "{} names the removed attach companion API `{removed}`; contribute to the \
+                     attach presentation extension point and show through the attach \
+                     presentation port (`bmux_attach_input_protocol::kept`)",
+                    source_path.display(),
+                );
+            }
+        }
+    }
+    // The CLI's bundling glue installs no plugin's attach presentation.
+    let glue = std::fs::read_to_string(root.join("packages/cli/src/runtime/plugin_runtime.rs"))
+        .expect("reading the CLI plugin runtime");
+    for presentation in [
+        "TabBarPresentation",
+        "SidebarPresentation",
+        "BellAlerts",
+        "AgentAlerts",
+        "BroadcastPresentation",
+    ] {
+        assert!(
+            !glue.contains(presentation),
+            "the CLI plugin runtime names `{presentation}`: attachments keep the plugin's \
+             instance for its presentation instead"
+        );
     }
 }
 

@@ -336,7 +336,7 @@ impl HostViews {
                 return;
             }
             self.help = Some(MountedUi::mount(
-                resources,
+                &resources.scope(),
                 HelpView::default(),
                 Mount::new(
                     OWNER,

@@ -21,8 +21,10 @@ pub mod activation_ports;
 mod activation_registrations;
 mod attach_alerts;
 #[cfg(feature = "tui")]
-mod attach_companion;
+mod attach_presentation;
 mod attach_presentation_input;
+#[cfg(feature = "tui")]
+pub mod attach_presentation_port;
 pub mod coalesced_report;
 #[cfg(feature = "tui")]
 #[cfg(feature = "tui")]
@@ -73,15 +75,16 @@ pub use activation_registrations::{
 };
 pub use attach_alerts::{AttachAlert, AttachAlerts, AttachBellPolicy, AttachNotification};
 #[cfg(feature = "tui")]
-pub use attach_companion::{
-    AttachCompanion, AttachCompanionCallback, AttachCompanionFactory, AttachCompanionRegistry,
-    AttachPresentationResources,
+pub use attach_presentation::{
+    AttachPresentationResources, PresentationOutput, PresentationScope, RegistryOutput,
 };
 pub use attach_presentation_input::{
     AttachPresentationCommandHandler, AttachPresentationCommittedHandler,
     AttachPresentationFocusChangedHandler, AttachPresentationFocusLostHandler,
     AttachPresentationInputDispatch, AttachPresentationInputHandler,
-    AttachPresentationInputRegistry, AttachPresentationPasteHandler,
+    AttachPresentationInputObserver, AttachPresentationInputRegistry,
+    AttachPresentationPasteHandler, PresentationEndpointRoutes, PresentationFuture,
+    PresentationInputForwarder, PresentationRoutes,
 };
 pub use bmux_plugin_runtime::{
     ConcurrencyGate, EffectiveConcurrencyPolicy, PluginConcurrencyConfig,

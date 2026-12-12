@@ -1508,7 +1508,7 @@ fn publish_native_preedit(view: &mut AttachViewState, text: &str) -> Result<()> 
 // Text is a committed IME/keyboard edit, not another physical key or a
 // bracketed terminal paste. Offer it once to the same prompt/help/plugin
 // capture owners as paste; modal scopes must never fall through to a pane.
-fn native_capture_committed_text(view: &mut AttachViewState, text: &str) -> bool {
+async fn native_capture_committed_text(view: &mut AttachViewState, text: &str) -> bool {
     if text.is_empty() {
         return true;
     }
@@ -1519,7 +1519,7 @@ fn native_capture_committed_text(view: &mut AttachViewState, text: &str) -> bool
         return true;
     }
     view.help_open()
-        || try_handle_plugin_surface_paste(view, text)
+        || try_handle_plugin_surface_paste(view, text).await
         || view.retained_compositor.has_modal_scope()
 }
 
@@ -1538,7 +1538,7 @@ async fn native_committed_text(
     text: &str,
     text_passthrough: bool,
 ) -> Result<()> {
-    if !native_capture_committed_text(view, text)
+    if !native_capture_committed_text(view, text).await
         && text_passthrough
         && let Err(error) =
             send_attach_bytes_to_focused(client, view, text.as_bytes().to_vec()).await
@@ -7299,14 +7299,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         surfaces: view_state.presentation_surfaces.clone(),
         input: view_state.presentation_input.clone(),
         events: view_state.presentation_events.clone(),
-        // The presentation facts this attachment's companions publish and read.
-        facts: std::sync::Arc::default(),
-        alerts: attach_alerts.clone(),
-        plugin_settings: std::sync::Arc::new(attach_config.plugins.settings.clone()),
-        local_state_dir: Some(attach_config_paths().state_dir()),
     };
-    let mut started_companions = Vec::new();
-    let presentation_plugins = super::super::plugin_runtime::attach_companions_for_registry(
+    let presentation_plugins = super::super::plugin_runtime::attach_presentations_for_registry(
         &attach_config,
         attach_registry.as_ref(),
         &attach_paths,
@@ -7347,15 +7341,17 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         .read()
         .map(|feedback| feedback.wake())
         .unwrap_or_default();
-    for companion in presentation_plugins.companions {
-        let id = companion.id().to_owned();
-        match companion.start_with_resources(&presentation_resources) {
-            Ok(started) => started_companions.push(started),
-            Err(error) => {
-                switchy_log::warn!(companion_id = id, %error, "failed starting attach companion");
-            }
-        }
-    }
+    // The presentations of plugins this attachment keeps for its lifetime,
+    // each publishing through its own presentation port.
+    let kept_presentations = super::kept_presentations::KeptPresentations::start(
+        &presentation_plugins.kept,
+        view_state.command_state.as_ref(),
+        view_state.owned_frontends.as_ref(),
+        (&attach_config, &attach_config_paths()),
+        &presentation_resources,
+        &attach_alerts,
+    )
+    .await;
 
     // Honour any startup gates this runtime's frontends registered. Attach startup blocks briefly for each gate so
     // subsystems like the decoration renderer have a chance to publish
@@ -9525,7 +9521,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     }.await;
     // Every exit, also an error, releases what the attachment holds. The
     // server-side releases are best-effort: the connection may be gone.
-    drop(started_companions);
+    drop(kept_presentations);
     super::local_presentation::uninstall(&view_state.presentation_surfaces);
     view_state.presentation_surfaces.clear();
     view_state.presentation_layouts.clear();
@@ -11260,6 +11256,7 @@ pub async fn handle_attach_plugin_command_action(
     if let Some(result) = view_state
         .presentation_input
         .command(plugin_id, command_name, args)
+        .await
     {
         apply_presentation_command_result(client, view_state, &result).await;
         return Ok(());
@@ -14847,9 +14844,11 @@ fn reconcile_presented_interaction(
         .plugin_focus
         .reconcile(&view_state.retained_compositor)
         && let Some((endpoint, hook)) = old_focus
-        && view_state
-            .presentation_input
-            .notify_focus_lost(&endpoint, &hook)
+        && answered_now(
+            view_state
+                .presentation_input
+                .notify_focus_lost(&endpoint, &hook),
+        )
     {
         view_state
             .dirty
@@ -17351,11 +17350,10 @@ async fn sync_plugin_focus(client: &mut StreamingBmuxClient, view_state: &mut At
     }
     let owner_changed = current.is_some() != notified.is_some();
     if let Some((id, endpoint)) = view_state.notified_plugin_focus.take() {
-        let _ = view_state.presentation_input.notify_focus_changed(
-            &endpoint,
-            &plugin_region_hook(&id),
-            false,
-        );
+        let _ = view_state
+            .presentation_input
+            .notify_focus_changed(&endpoint, &plugin_region_hook(&id), false)
+            .await;
     }
     if let Some(id) = current
         && let Some(endpoint) = view_state
@@ -17363,11 +17361,10 @@ async fn sync_plugin_focus(client: &mut StreamingBmuxClient, view_state: &mut At
             .endpoint_for_region(&id)
             .cloned()
     {
-        let _ = view_state.presentation_input.notify_focus_changed(
-            &endpoint,
-            &plugin_region_hook(&id),
-            true,
-        );
+        let _ = view_state
+            .presentation_input
+            .notify_focus_changed(&endpoint, &plugin_region_hook(&id), true)
+            .await;
         view_state.notified_plugin_focus = Some((id, endpoint));
     }
     // Focus moved: a region painting a focused style is re-lowered (only the
@@ -18265,7 +18262,7 @@ pub async fn handle_attach_terminal_event(
     };
     if let Some(text) = paste_text
         && (view_state.help_open()
-            || try_handle_plugin_surface_paste(view_state, text)
+            || try_handle_plugin_surface_paste(view_state, text).await
             || view_state.retained_compositor.has_modal_scope())
     {
         return Ok(AttachLoopControl::Continue);
@@ -19165,7 +19162,11 @@ async fn invoke_plugin_surface_pointer_event(
         alt: modifiers.contains(KeyModifiers::ALT),
         ..Default::default()
     });
-    let result = match view_state.presentation_input.dispatch(&endpoint, &input) {
+    let result = match view_state
+        .presentation_input
+        .dispatch(&endpoint, &input)
+        .await
+    {
         bmux_plugin::AttachPresentationInputDispatch::Handled(result) => result,
         bmux_plugin::AttachPresentationInputDispatch::Unhandled => {
             return Ok(false);
@@ -19230,6 +19231,17 @@ fn update_plugin_surface_focus(
     }
 }
 
+/// Whether a presentation's notification answered `true` at once. A
+/// presentation answering from another image answers later: its
+/// republication then shows what changed.
+fn answered_now(answer: bmux_plugin::PresentationFuture<bool>) -> bool {
+    let context = &mut std::task::Context::from_waker(std::task::Waker::noop());
+    matches!(
+        std::pin::pin!(answer).poll(context),
+        std::task::Poll::Ready(true)
+    )
+}
+
 fn clear_plugin_surface_focus(view_state: &mut AttachViewState) -> bool {
     let Some(target) = view_state.plugin_focus.clear() else {
         return false;
@@ -19241,10 +19253,11 @@ fn clear_plugin_surface_focus(view_state: &mut AttachViewState) -> bool {
         "{}:{}:{}",
         target.owner_plugin_id, target.surface_local_id, target.region_local_id
     );
-    if view_state
-        .presentation_input
-        .notify_focus_lost(endpoint, &hook_id)
-    {
+    if answered_now(
+        view_state
+            .presentation_input
+            .notify_focus_lost(endpoint, &hook_id),
+    ) {
         view_state
             .dirty
             .mark_extension_dirty(AttachDirtySource::PluginCommand);
@@ -19350,7 +19363,7 @@ async fn try_handle_plugin_surface_mouse(
     Ok(consumed)
 }
 
-fn try_handle_plugin_surface_paste(view_state: &mut AttachViewState, text: &str) -> bool {
+async fn try_handle_plugin_surface_paste(view_state: &mut AttachViewState, text: &str) -> bool {
     let Some(target) = view_state.plugin_focus.focused() else {
         return view_state.retained_compositor.has_modal_scope();
     };
@@ -19364,7 +19377,12 @@ fn try_handle_plugin_surface_paste(view_state: &mut AttachViewState, text: &str)
         "{}:{}:{}",
         target.owner_plugin_id, target.surface_local_id, target.region_local_id
     );
-    let Some(result) = view_state.presentation_input.paste(endpoint, &hook, text) else {
+    let endpoint = endpoint.clone();
+    let Some(result) = view_state
+        .presentation_input
+        .paste(&endpoint, &hook, text)
+        .await
+    else {
         return false;
     };
     if result.dirty {
@@ -19381,13 +19399,13 @@ fn try_handle_plugin_surface_paste(view_state: &mut AttachViewState, text: &str)
     result.consumed
 }
 
-fn dispatch_presentation_escape(view_state: &mut AttachViewState, key_name: &str) -> bool {
+async fn dispatch_presentation_escape(view_state: &mut AttachViewState, key_name: &str) -> bool {
     if key_name == "esc"
         && !view_state.retained_compositor.has_modal_scope()
         && view_state.plugin_focus.focused().is_none()
     {
         let input = AttachInputEvent::of(bmux_plugin::AttachInput::Shortcut { key: key_name });
-        if let Some(result) = view_state.presentation_input.shortcut(&input) {
+        if let Some(result) = view_state.presentation_input.shortcut(&input).await {
             if result.dirty {
                 view_state
                     .dirty
@@ -19407,7 +19425,7 @@ async fn try_handle_plugin_surface_key(
     let Some(key_name) = attach_input_key_name(key) else {
         return Ok(false);
     };
-    if dispatch_presentation_escape(view_state, &key_name) {
+    if dispatch_presentation_escape(view_state, &key_name).await {
         return Ok(true);
     }
     let Some(target) = view_state.plugin_focus.focused().cloned() else {
@@ -19435,7 +19453,11 @@ async fn try_handle_plugin_surface_key(
     ))
     .modifiers(attach_key_modifiers(key))
     .panes(attach_input_focused_context(view_state), None);
-    let result = match view_state.presentation_input.dispatch(&endpoint, &input) {
+    let result = match view_state
+        .presentation_input
+        .dispatch(&endpoint, &input)
+        .await
+    {
         bmux_plugin::AttachPresentationInputDispatch::Handled(result) => result,
         bmux_plugin::AttachPresentationInputDispatch::Unhandled => {
             // A key the focused control does not take goes to the pane, and
@@ -19543,7 +19565,10 @@ async fn execute_surface_action(
         .await
         .and_then(|payload| decode_surface_action_response(&invocation.payload, payload));
     if let (Ok(payload), Some(endpoint)) = (&outcome, &invocation.response_endpoint)
-        && let Some(result) = view_state.presentation_input.response(endpoint, payload)
+        && let Some(result) = view_state
+            .presentation_input
+            .response(endpoint, payload)
+            .await
     {
         if result.dirty {
             view_state
@@ -22840,13 +22865,19 @@ mod tests {
             .is_none()
         );
     }
+    /// The tab bar shown on an attachment's presentation in this process,
+    /// with what keeps it: dropping it takes the bar down.
     #[cfg(feature = "bundled-plugin-tab-bar")]
-    fn installed_menu_action(
-        state: &mut super::AttachViewState,
-    ) -> (
+    type InstalledBar = (
         bmux_tab_bar_plugin::TabBarPresentation,
-        bmux_plugin::AttachPresentationResources,
-    ) {
+        std::sync::Arc<bmux_attach_input_protocol::kept::KeptPresentation>,
+        std::sync::Arc<bmux_plugin::attach_presentation_port::RegistryPresentationHost>,
+    );
+
+    #[cfg(feature = "bundled-plugin-tab-bar")]
+    async fn installed_menu_action(
+        state: &mut super::AttachViewState,
+    ) -> (InstalledBar, bmux_plugin::AttachPresentationResources) {
         use bmux_tabs_plugin_api::tabs_list;
         let events = std::sync::Arc::new(bmux_plugin::EventBus::new());
         let target = switchy_uuid::Uuid::from_u128(42);
@@ -22881,13 +22912,46 @@ mod tests {
             allocations: std::sync::Arc::new(bmux_plugin::layout::AllocationRegistry::default()),
             surfaces: std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(64)),
             input: std::sync::Arc::new(bmux_plugin::AttachPresentationInputRegistry::new()),
-            facts: std::sync::Arc::default(),
-            alerts: std::sync::Arc::default(),
-            plugin_settings: std::sync::Arc::default(),
-            local_state_dir: None,
         };
-        let installation =
-            bmux_tab_bar_plugin::TabBarPresentation::install(None, &resources).unwrap();
+        let facts = std::sync::Arc::new(
+            bmux_plugin::attach_presentation_port::AttachPresentationFacts::new(
+                resources.events.clone(),
+            )
+            .unwrap(),
+        );
+        let (presentation, host) = bmux_attach_input_protocol::kept::in_process(
+            "bmux.tab_bar",
+            &resources,
+            std::sync::Arc::default(),
+            facts,
+        );
+        let bar = bmux_tab_bar_plugin::TabBarPresentation::install(
+            None,
+            &presentation,
+            &bmux_attach_input_protocol::kept::BusSource(resources.events.clone()),
+            None,
+        )
+        .unwrap();
+        // The bar follows the attachment's state as it arrives.
+        bmux_test_support::wait::until_async(
+            "the bar shows its tab",
+            || {
+                resources
+                    .surfaces
+                    .owner_snapshot("bmux.tab_bar")
+                    .is_some_and(|snapshot| {
+                        snapshot.surfaces.iter().any(|surface| {
+                            surface
+                                .interactive_regions
+                                .iter()
+                                .any(|region| region.local_id.starts_with("tab:"))
+                        })
+                    })
+            },
+            switchy_async::task::yield_now,
+        )
+        .await;
+        let installation = (bar, presentation, host);
         state.presentation_input = resources.input.clone();
         state.presentation_layouts = resources.layouts.clone();
         state.presentation_allocations = resources.allocations.clone();
@@ -23168,13 +23232,14 @@ mod tests {
             state.pane_buffers.get_mut(&pane_id).unwrap(),
             b"\x1b[?1049h\x1b[?1003h\x1b[?1006h",
         );
-        let (installation, resources) = installed_menu_action(&mut state);
+        let (installation, resources) = installed_menu_action(&mut state).await;
         let mut survivor = super::AttachViewState::new(bmux_client::AttachOpenInfo {
             context_id: None,
             session_id: switchy_uuid::Uuid::new_v4(),
             can_write: true,
         });
-        let (_survivor_installation, survivor_resources) = installed_menu_action(&mut survivor);
+        let (_survivor_installation, survivor_resources) =
+            installed_menu_action(&mut survivor).await;
         let before = survivor_resources.surfaces.surfaces();
         dispatch_installed_menu(&mut client, &mut state, &resources).await;
         assert!(
@@ -23203,7 +23268,7 @@ mod tests {
                 session_id: Uuid::new_v4(),
                 can_write: true,
             });
-            let (_installation, resources) = installed_menu_action(&mut state);
+            let (_installation, resources) = installed_menu_action(&mut state).await;
             let endpoint = bmux_plugin::AttachInputEndpoint {
                 capability: "bmux.tab_bar.input".into(),
                 interface_id: "presentation-input".into(),
@@ -23253,18 +23318,30 @@ mod tests {
             event.event_kind = "key".into();
             event.phase = "press".into();
             event.key = Some("backspace".into());
-            assert!(resources.input.invoke(&endpoint, &event).unwrap().consumed);
+            assert!(
+                resources
+                    .input
+                    .invoke(&endpoint, &event)
+                    .await
+                    .unwrap()
+                    .consumed
+            );
             event.key = Some("enter".into());
-            let empty = resources.input.invoke(&endpoint, &event).unwrap();
+            let empty = resources.input.invoke(&endpoint, &event).await.unwrap();
             assert!(empty.status_message.unwrap().contains("must not be empty"));
             assert!(empty.service_invocation.is_none());
             event.key = Some("界".into());
-            assert!(resources.input.invoke(&endpoint, &event).unwrap().consumed);
-            assert!(super::try_handle_plugin_surface_paste(
-                &mut state, " renamed"
-            ));
+            assert!(
+                resources
+                    .input
+                    .invoke(&endpoint, &event)
+                    .await
+                    .unwrap()
+                    .consumed
+            );
+            assert!(super::try_handle_plugin_surface_paste(&mut state, " renamed").await);
             event.key = Some("enter".into());
-            let result = resources.input.invoke(&endpoint, &event).unwrap();
+            let result = resources.input.invoke(&endpoint, &event).await.unwrap();
             let invocation = result.service_invocation.expect("rename submission");
             assert!(
                 invocation
@@ -32652,8 +32729,8 @@ mod tests {
         assert_eq!(adjust_help_overlay_scroll(0, 4, 0, 5), 0);
     }
 
-    #[test]
-    fn help_takes_its_keys_through_its_published_region() {
+    #[switchy_async::test]
+    async fn help_takes_its_keys_through_its_published_region() {
         let mut view_state = AttachViewState::with_private_presentation(AttachOpenInfo {
             context_id: None,
             session_id: Uuid::new_v4(),
@@ -32690,7 +32767,7 @@ mod tests {
             "opening help hands it the keyboard"
         );
         let endpoint = region.endpoint.clone().expect("a runtime endpoint");
-        let key = |name: &str, phase| {
+        let key = async |name: &str, phase| {
             let event = AttachInputEvent::of(bmux_plugin::AttachInput::Key { key: name, phase })
                 .target(Some(bmux_plugin::AttachInputTarget {
                     surface: super::super::host_views::HELP.to_owned(),
@@ -32698,22 +32775,26 @@ mod tests {
                     revision: help.revision,
                     key: None,
                 }));
-            match view_state.presentation_input.dispatch(&endpoint, &event) {
+            match view_state
+                .presentation_input
+                .dispatch(&endpoint, &event)
+                .await
+            {
                 bmux_plugin::AttachPresentationInputDispatch::Handled(result) => result.consumed,
                 _ => false,
             }
         };
-        assert!(key("down", bmux_plugin::AttachKeyPhase::Press));
-        assert!(key("down", bmux_plugin::AttachKeyPhase::Repeat));
+        assert!(key("down", bmux_plugin::AttachKeyPhase::Press).await);
+        assert!(key("down", bmux_plugin::AttachKeyPhase::Repeat).await);
         assert_eq!(view_state.host_views.help_scroll(), 2);
-        assert!(key("pagedown", bmux_plugin::AttachKeyPhase::Press));
+        assert!(key("pagedown", bmux_plugin::AttachKeyPhase::Press).await);
         assert!(view_state.host_views.help_scroll() > 2);
         assert!(
-            key("x", bmux_plugin::AttachKeyPhase::Press),
+            key("x", bmux_plugin::AttachKeyPhase::Press).await,
             "a modal view keeps the keys it does not use"
         );
-        key("down", bmux_plugin::AttachKeyPhase::Release);
-        assert!(key("esc", bmux_plugin::AttachKeyPhase::Press));
+        key("down", bmux_plugin::AttachKeyPhase::Release).await;
+        assert!(key("esc", bmux_plugin::AttachKeyPhase::Press).await);
         assert!(!view_state.help_open());
         assert_eq!(view_state.host_views.help_scroll(), 0);
         assert!(
@@ -33184,8 +33265,8 @@ server_timeout = 2345
         assert!(!terminal_render_capabilities(&view_state).left_right_margins);
     }
 
-    #[test]
-    fn native_committed_text_into_active_prompt_marks_overlay_dirty_without_full_frame() {
+    #[switchy_async::test]
+    async fn native_committed_text_into_active_prompt_marks_overlay_dirty_without_full_frame() {
         let mut view_state = AttachViewState::new(AttachOpenInfo {
             context_id: None,
             session_id: Uuid::new_v4(),
@@ -33197,7 +33278,7 @@ server_timeout = 2345
         );
         view_state.dirty.clear_frame_damage();
 
-        assert!(native_capture_committed_text(&mut view_state, "hello"));
+        assert!(native_capture_committed_text(&mut view_state, "hello").await);
         let damage = view_state.dirty.frame_damage(&AttachScene {
             session_id: view_state.attached_id,
             focus: bmux_attach_layout_protocol::AttachFocusTarget::None,

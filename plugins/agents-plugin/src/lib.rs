@@ -19,11 +19,20 @@ pub mod declaration {
             schema: ::bmux_agents_plugin_api::export_schema,
             crate_path: ::bmux_agents_plugin_api,
         },
+        imports: {
+            attach_input: {
+                schema: ::bmux_attach_input_protocol::export_schema,
+                crate_path: ::bmux_attach_input_protocol,
+            },
+        },
     }
 }
 
 mod alerts;
 mod identify;
+
+use bmux_attach_input_protocol::extension_points::presentation_v1;
+use bmux_attach_input_protocol::kept::{KeptPresentation, KeptSlot, PresentationContributor};
 mod integration;
 mod rules;
 mod tracker;
@@ -38,7 +47,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bmux_agents_plugin_api::agent_states::{self, AgentSnapshot, AgentSource, AgentState};
 use bmux_pane_runtime_plugin_api::pane_runtime_state as api_pane_state;
-use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt::time::sleep;
 use declaration::provides::agents_state::v1::AgentsState;
@@ -236,18 +245,38 @@ static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 #[derive(Default)]
 pub struct AgentsPlugin {
     tracker: Arc<Mutex<tracker::Tracker>>,
+    /// The alerts of the attachment that keeps this activation.
+    alerts: KeptSlot<AgentAlerts>,
+}
+
+impl PresentationContributor for AgentsPlugin {
+    fn kept_presentation(&self) -> Option<Arc<KeptPresentation>> {
+        self.alerts.presentation()
+    }
 }
 
 impl Plugin for AgentsPlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn AgentsState>()
-            .commands::<dyn declaration::Commands>();
+            .commands::<dyn declaration::Commands>()
+            // Each attachment keeps an instance that alerts its terminal.
+            .extend::<presentation_v1::Point>();
     }
 
     // `Plugin::activate` is async by signature; activation registers the
     // state channel and starts the observer, with nothing to await.
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        // The instance an attachment keeps only alerts that attachment's
+        // terminal; the server's instance tracks the agents.
+        if let Some(presentation) =
+            KeptPresentation::for_activation(cx.plugin_id(), cx.capabilities())
+        {
+            let alerts = AgentAlerts::install(cx.settings(), &presentation, &cx.host()?)
+                .map_err(author::Error::invalid_arguments)?;
+            self.alerts.set(presentation, alerts);
+            return Ok(());
+        }
         let settings =
             Settings::parse(cx.settings()).map_err(PluginCommandError::invalid_arguments)?;
         let context = cx.native_with_capabilities();
@@ -280,6 +309,14 @@ impl Plugin for AgentsPlugin {
             events,
         };
         observer.spawn(tasks)
+    }
+
+    // `Plugin::deactivate` is async by signature; stopping the alerts is a
+    // synchronous drop.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
+        self.alerts.clear();
+        Ok(())
     }
 }
 

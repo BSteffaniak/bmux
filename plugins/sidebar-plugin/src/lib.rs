@@ -7,11 +7,22 @@ pub mod declaration {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/sidebar-plugin.bpdl",
         manifest: true,
+        imports: {
+            attach_input: {
+                schema: ::bmux_attach_input_protocol::export_schema,
+                crate_path: ::bmux_attach_input_protocol,
+            },
+        },
     }
 }
 
 mod activity;
 mod look;
+
+use bmux_attach_input_protocol::extension_points::presentation_v1;
+use bmux_attach_input_protocol::kept::{
+    KeptPresentation, KeptSlot, PresentationContributor, StateSource, follow_facts, follow_state,
+};
 mod personal_tabs;
 mod ui;
 mod view;
@@ -19,7 +30,7 @@ mod view;
 use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest};
 use bmux_plugin::surface::PluginSurfaceRegion;
 use bmux_plugin::{ExtensionRect, RenderColor, RenderNamedColor, RenderStyle};
-use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::rt;
 use bmux_plugin_sdk::{TypedServiceEndpoint as _, prelude::*};
 use bmux_presentation_state::visibility::{
@@ -434,43 +445,28 @@ fn parse_organization(
     Ok(())
 }
 
-/// Where a presentation reads semantic facts from.
-enum FactSource {
-    /// A registry shared explicitly with this runtime's producers.
-    Registry(std::sync::Arc<bmux_presentation_state::PresentationFactRegistry>),
-    /// This runtime's fact host, where other companions of the same runtime
-    /// publish facts.
-    Host(std::sync::Arc<std::sync::RwLock<bmux_presentation_state::PresentationFactHostService>>),
-}
+/// Where a presentation reads semantic facts from: the attachment's facts,
+/// mirrored into a registry of the presentation's own.
+struct FactSource(std::sync::Arc<bmux_presentation_state::PresentationFactRegistry>);
 
 impl FactSource {
     fn with<R>(
         &self,
         read: impl FnOnce(&bmux_presentation_state::PresentationFactRegistry) -> R,
-    ) -> Option<R> {
-        match self {
-            Self::Registry(registry) => Some(read(registry)),
-            Self::Host(host) => host.read().ok().map(|host| read(host.registry())),
-        }
+    ) -> R {
+        read(&self.0)
     }
 
     fn subscribe(
         &self,
-    ) -> Result<
-        switchy_async::sync::watch::Receiver<bmux_presentation_state::PresentationFactChange>,
-        String,
-    > {
-        self.with(bmux_presentation_state::PresentationFactRegistry::subscribe_changes)
-            .ok_or_else(|| "presentation facts unavailable".to_string())
+    ) -> switchy_async::sync::watch::Receiver<bmux_presentation_state::PresentationFactChange> {
+        self.0.subscribe_changes()
     }
 }
 
 impl std::fmt::Debug for FactSource {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Registry(_) => "FactSource::Registry",
-            Self::Host(_) => "FactSource::Host",
-        })
+        formatter.write_str("FactSource")
     }
 }
 
@@ -900,7 +896,6 @@ impl CompanionState {
         self.facts
             .as_ref()
             .and_then(|facts| facts.with(|registry| tab_fact(tab, registry)))
-            .flatten()
     }
 
     /// Every listed row as a component, keyed by what it shows.
@@ -1792,20 +1787,57 @@ async fn next_selection(slot: &mut Option<SelectionReceiver>) -> Option<Uuid> {
 }
 
 #[derive(Default)]
-pub struct SidebarPlugin;
+pub struct SidebarPlugin {
+    /// The sidebar of the attachment that keeps this activation.
+    presentation: KeptSlot<SidebarPresentation>,
+}
+
+impl PresentationContributor for SidebarPlugin {
+    fn kept_presentation(&self) -> Option<std::sync::Arc<KeptPresentation>> {
+        self.presentation.presentation()
+    }
+}
 
 impl Plugin for SidebarPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.commands::<dyn declaration::Commands>();
+        d.commands::<dyn declaration::Commands>()
+            // Each attachment keeps an instance that shows its sidebar.
+            .extend::<presentation_v1::Point>();
     }
 
-    // Lifecycle hooks are `async fn` by signature; activation only validates
-    // settings, with nothing to await.
+    // Lifecycle hooks are `async fn` by signature; activation installs the
+    // sidebar synchronously, with nothing to await.
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
-        // Validate configuration up front. The backend owns no presentation:
-        // attach runtimes install their own `SidebarPresentation`.
+        // Validate configuration up front.
         Settings::parse(cx.settings())?;
+        // The instance an attachment keeps shows that attachment's sidebar;
+        // the server's instance shows nothing.
+        let Some(presentation) =
+            KeptPresentation::for_activation(cx.plugin_id(), cx.capabilities())
+        else {
+            return Ok(());
+        };
+        let state_dir = &cx.native().connection.state_dir;
+        let local_state = (!state_dir.is_empty()).then(|| {
+            std::path::Path::new(state_dir)
+                .join("plugins")
+                .join(cx.plugin_id())
+        });
+        let sidebar = SidebarPresentation::install_for_runtime(
+            cx.settings(),
+            &presentation,
+            &cx.host()?,
+            local_state,
+        )
+        .map_err(author::Error::failed)?;
+        self.presentation.set(presentation, sidebar);
+        Ok(())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
+        self.presentation.clear();
         Ok(())
     }
 }
@@ -1877,67 +1909,82 @@ pub struct SidebarPresentation {
 }
 
 impl SidebarPresentation {
-    /// Install and start the sidebar for the invoking attach runtime.
-    ///
-    /// Facts come from the runtime's fact host, where the runtime's other
-    /// companions publish them, and remembered visibility from the runtime's
-    /// local state directory.
+    /// Show the sidebar on the attachment that keeps `presentation`,
+    /// following its state and presentation facts through `source`, and
+    /// remembering what it shows in `local_state_dir`.
     ///
     /// # Errors
     /// Returns configuration, subscription, publication or runtime errors.
     pub fn install_for_runtime(
         settings: Option<&bmux_toml::Value>,
-        resources: &bmux_plugin::AttachPresentationResources,
+        presentation: &KeptPresentation,
+        source: &impl StateSource,
+        local_state_dir: Option<std::path::PathBuf>,
     ) -> Result<Self, String> {
-        let host = resources.facts.clone();
-        Self::install_with_facts(settings, resources, FactSource::Host(host))
-    }
-
-    /// Install and start an instance-owned frontend without global registries.
-    ///
-    /// Facts must be the registry used by this runtime's backend producer service.
-    /// Layout, input and surfaces retain the existing compositor contract.
-    ///
-    /// # Errors
-    /// Returns configuration, subscription, publication or runtime errors.
-    pub fn install_scoped(
-        settings: Option<&bmux_toml::Value>,
-        resources: &bmux_plugin::AttachPresentationResources,
-        facts: std::sync::Arc<bmux_presentation_state::PresentationFactRegistry>,
-    ) -> Result<Self, String> {
-        Self::install_with_facts(settings, resources, FactSource::Registry(facts))
+        let facts = follow_facts(source)?;
+        Self::install_with_facts(
+            settings,
+            presentation,
+            source,
+            FactSource(facts),
+            local_state_dir,
+        )
     }
 
     fn install_with_facts(
         settings: Option<&bmux_toml::Value>,
-        resources: &bmux_plugin::AttachPresentationResources,
+        presentation: &KeptPresentation,
+        source: &impl StateSource,
         facts: FactSource,
+        local_state_dir: Option<std::path::PathBuf>,
     ) -> Result<Self, String> {
         if !bmux_plugin_sdk::rt::runtime_available() {
             return Err("sidebar companion requires an async runtime".to_string());
         }
         let settings = Settings::parse(settings).map_err(|error| error.to_string())?;
-        let (initial, mut tabs_rx) = resources
-            .events
-            .subscribe_state::<tabs_list::TabListSnapshot>(&tabs_list::STATE_KIND)
-            .map_err(|error| format!("subscribing to tabs list: {error}"))?;
-        let (initial_selection, mut selection_rx) = subscribe_selection(&resources.events);
-        let (initial_personal, mut personal_rx) = subscribe_personal_view(&resources.events)?;
-        let mut facts_rx = facts.subscribe()?;
-        let (initial_status, mut status_rx) = subscribe_tab_status(&resources.events)?;
-        let (initial_appearance, mut appearance_rx) = subscribe_appearance(&resources.events);
-        let mut companion = CompanionState::new(settings, resources.plugin_local_state_dir(OWNER));
+        let mut tabs_rx = follow_state(
+            source,
+            tabs_list::STATE_KIND.as_str(),
+            tabs_list::TabListSnapshot {
+                tabs: Vec::new(),
+                revision: 0,
+            },
+        )
+        .map_err(|error| format!("following the tabs list: {error}"))?;
+        let (initial_selection, mut selection_rx) = subscribe_selection(source)?;
+        let mut personal_rx = follow_state(
+            source,
+            personal_view::STATE_KIND.as_str(),
+            no_personal_view(),
+        )
+        .map_err(|error| format!("following the personal tab view: {error}"))?;
+        let mut facts_rx = facts.subscribe();
+        let mut status_rx = follow_state(
+            source,
+            tabs_status::STATE_KIND.as_str(),
+            tabs_status::TabStatusSnapshot {
+                tabs: Vec::new(),
+                now_ms: 0,
+                revision: 0,
+            },
+        )
+        .map_err(|error| format!("following tab status: {error}"))?;
+        let mut appearance_rx = Some(follow_state(
+            source,
+            bmux_appearance::RUNTIME_APPEARANCE_STATE_KIND.as_str(),
+            bmux_appearance::RuntimeAppearance::default(),
+        )?);
+        let mut companion = CompanionState::new(settings, local_state_dir);
         companion.facts = Some(facts);
-        companion.activity.replace(initial_status.as_ref().clone());
-        if let Some(appearance) = &initial_appearance {
-            companion.apply_appearance(appearance);
-        }
+        companion
+            .activity
+            .replace(status_rx.borrow_and_update().as_ref().clone());
         companion.selected_context_id = initial_selection;
-        companion.set_personal(initial_personal.as_ref().clone());
-        companion.replace_tabs(initial.as_ref().clone());
-        let mut presentation = Self::mount(companion, resources);
-        let ui = presentation.ui.handle();
-        presentation.task = Some(rt::spawn_named("sidebar-presentation", async move {
+        companion.set_personal(personal_rx.borrow_and_update().as_ref().clone());
+        companion.replace_tabs(tabs_rx.borrow_and_update().as_ref().clone());
+        let mut sidebar = Self::mount(companion, presentation);
+        let ui = sidebar.ui.handle();
+        sidebar.task = Some(rt::spawn_named("sidebar-presentation", async move {
             // Ages and working/done states change with time alone.
             let mut tick = rt::time::interval(std::time::Duration::from_secs(1));
             // The working spinner's frames, only while one can be on screen.
@@ -1984,35 +2031,37 @@ impl SidebarPresentation {
                 ui.update_if(|companion| companion.apply_changes(changes));
             }
         }));
-        Ok(presentation)
+        Ok(sidebar)
     }
 
-    /// Install into `resources` without facts, a state subscription or
+    /// Install on `presentation` without facts, a state subscription or
     /// remembered state. Callers feed snapshots through [`Self::publish`].
     ///
     /// # Errors
     /// Returns invalid settings.
     pub fn install(
         settings: Option<&bmux_toml::Value>,
-        resources: &bmux_plugin::AttachPresentationResources,
+        presentation: &KeptPresentation,
     ) -> Result<Self, String> {
         let settings = Settings::parse(settings).map_err(|error| error.to_string())?;
-        Ok(Self::mount(CompanionState::new(settings, None), resources))
+        Ok(Self::mount(
+            CompanionState::new(settings, None),
+            presentation,
+        ))
     }
 
-    /// Mount `companion` as the sidebar's UI in `resources`, with its
+    /// Mount `companion` as the sidebar's UI on `presentation`, with its
     /// commands.
-    fn mount(
-        companion: CompanionState,
-        resources: &bmux_plugin::AttachPresentationResources,
-    ) -> Self {
-        let ui = bmux_plugin_ui::MountedUi::mount(resources, companion, ui_mount(), None);
-        register_visibility_commands(&resources.input, &ui.handle());
-        register_width_commands(&resources.input, &ui.handle());
-        register_activate_tab_response(&resources.input, &ui.handle());
+    fn mount(companion: CompanionState, presentation: &KeptPresentation) -> Self {
+        let ui =
+            bmux_plugin_ui::MountedUi::mount(&presentation.scope(), companion, ui_mount(), None);
+        let input = presentation.input();
+        register_visibility_commands(input, &ui.handle());
+        register_width_commands(input, &ui.handle());
+        register_activate_tab_response(input, &ui.handle());
         Self {
             ui,
-            input: resources.input.clone(),
+            input: std::sync::Arc::clone(input),
             task: None,
         }
     }
@@ -2024,6 +2073,120 @@ impl SidebarPresentation {
     pub fn publish(&self, snapshot: tabs_list::TabListSnapshot) -> Result<(), String> {
         self.ui.update(|companion| companion.replace_tabs(snapshot));
         Ok(())
+    }
+}
+
+/// A sidebar shown on test-owned presentation resources, standing in for an
+/// attachment: it publishes straight to them, and their input registry
+/// reaches its own.
+#[cfg(test)]
+struct OnResources {
+    sidebar: SidebarPresentation,
+    _presentation: std::sync::Arc<KeptPresentation>,
+    _host: std::sync::Arc<bmux_plugin::attach_presentation_port::RegistryPresentationHost>,
+}
+
+#[cfg(test)]
+impl std::ops::Deref for OnResources {
+    type Target = SidebarPresentation;
+    fn deref(&self) -> &SidebarPresentation {
+        &self.sidebar
+    }
+}
+
+#[cfg(test)]
+impl SidebarPresentation {
+    fn in_process(
+        resources: &bmux_plugin::AttachPresentationResources,
+    ) -> (
+        std::sync::Arc<KeptPresentation>,
+        std::sync::Arc<bmux_plugin::attach_presentation_port::RegistryPresentationHost>,
+    ) {
+        let facts = std::sync::Arc::new(
+            bmux_plugin::attach_presentation_port::AttachPresentationFacts::new(
+                std::sync::Arc::clone(&resources.events),
+            )
+            .expect("presentation facts"),
+        );
+        bmux_attach_input_protocol::kept::in_process(
+            OWNER,
+            resources,
+            std::sync::Arc::default(),
+            facts,
+        )
+    }
+
+    /// [`Self::install`] on `resources`.
+    fn install_on(
+        settings: Option<&bmux_toml::Value>,
+        resources: &bmux_plugin::AttachPresentationResources,
+    ) -> Result<OnResources, String> {
+        let (presentation, host) = Self::in_process(resources);
+        let sidebar = Self::install(settings, &presentation)?;
+        Ok(OnResources {
+            sidebar,
+            _presentation: presentation,
+            _host: host,
+        })
+    }
+
+    /// [`Self::mount`] on `resources`.
+    fn mount_on(
+        companion: CompanionState,
+        resources: &bmux_plugin::AttachPresentationResources,
+    ) -> OnResources {
+        let (presentation, host) = Self::in_process(resources);
+        let sidebar = Self::mount(companion, &presentation);
+        OnResources {
+            sidebar,
+            _presentation: presentation,
+            _host: host,
+        }
+    }
+
+    /// [`Self::install_for_runtime`] on `resources`, following their bus.
+    fn install_runtime_on(
+        settings: Option<&bmux_toml::Value>,
+        resources: &bmux_plugin::AttachPresentationResources,
+        local_state_dir: Option<std::path::PathBuf>,
+    ) -> Result<OnResources, String> {
+        let (presentation, host) = Self::in_process(resources);
+        let source =
+            bmux_attach_input_protocol::kept::BusSource(std::sync::Arc::clone(&resources.events));
+        let sidebar = Self::install_for_runtime(settings, &presentation, &source, local_state_dir)?;
+        Ok(OnResources {
+            sidebar,
+            _presentation: presentation,
+            _host: host,
+        })
+    }
+
+    /// The runtime sidebar on `resources`, reading facts from `facts`.
+    fn install_runtime_with_facts(
+        settings: Option<&bmux_toml::Value>,
+        resources: &bmux_plugin::AttachPresentationResources,
+        facts: std::sync::Arc<bmux_presentation_state::PresentationFactRegistry>,
+    ) -> Result<OnResources, String> {
+        let (presentation, host) = Self::in_process(resources);
+        let source =
+            bmux_attach_input_protocol::kept::BusSource(std::sync::Arc::clone(&resources.events));
+        let sidebar =
+            Self::install_with_facts(settings, &presentation, &source, FactSource(facts), None)?;
+        Ok(OnResources {
+            sidebar,
+            _presentation: presentation,
+            _host: host,
+        })
+    }
+}
+
+/// The value of a future answered without waiting (an in-process handler's).
+#[cfg(test)]
+fn ready<T>(future: impl std::future::Future<Output = T>) -> T {
+    let context = &mut std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::pin!(future).poll(context) {
+        std::task::Poll::Ready(value) => value,
+        std::task::Poll::Pending => panic!("an in-process handler answers at once"),
     }
 }
 
@@ -2754,46 +2917,22 @@ type SelectionReceiver = switchy_async::sync::watch::Receiver<
 >;
 
 /// This attachment's client-local selection (`tabs-local-view`) and its
-/// receiver; both absent on buses that do not publish it.
+/// receiver.
 fn subscribe_selection(
-    events: &std::sync::Arc<bmux_plugin::EventBus>,
-) -> (Option<Uuid>, Option<SelectionReceiver>) {
-    events
-        .subscribe_state::<bmux_tabs_plugin_api::tabs_local_view::TabSelection>(
-            &bmux_tabs_plugin_api::tabs_local_view::STATE_KIND,
-        )
-        .ok()
-        .map_or((None, None), |(selection, rx)| {
-            (selection.context_id, Some(rx))
-        })
+    source: &impl StateSource,
+) -> Result<(Option<Uuid>, Option<SelectionReceiver>), String> {
+    let mut selection = follow_state(
+        source,
+        bmux_tabs_plugin_api::tabs_local_view::STATE_KIND.as_str(),
+        bmux_tabs_plugin_api::tabs_local_view::TabSelection { context_id: None },
+    )
+    .map_err(|error| format!("following the tab selection: {error}"))?;
+    let current = selection.borrow_and_update().context_id;
+    Ok((current, Some(selection)))
 }
 
 type AppearanceReceiver =
     switchy_async::sync::watch::Receiver<std::sync::Arc<bmux_appearance::RuntimeAppearance>>;
-
-/// The runtime's appearance and its changes, on buses that carry it.
-fn subscribe_appearance(
-    events: &std::sync::Arc<bmux_plugin::EventBus>,
-) -> (
-    Option<bmux_appearance::RuntimeAppearance>,
-    Option<AppearanceReceiver>,
-) {
-    let kind = bmux_appearance::RUNTIME_APPEARANCE_STATE_KIND;
-    // Installed before the runtime first publishes it: register the channel,
-    // so that publication still arrives.
-    if events
-        .subscribe_state::<bmux_appearance::RuntimeAppearance>(&kind)
-        .is_err()
-    {
-        events.register_state_channel(kind.clone(), bmux_appearance::RuntimeAppearance::default());
-    }
-    events
-        .subscribe_state::<bmux_appearance::RuntimeAppearance>(&kind)
-        .ok()
-        .map_or((None, None), |(appearance, rx)| {
-            (Some(appearance.as_ref().clone()), Some(rx))
-        })
-}
 
 /// The next appearance. A bus without the channel, or one whose channel
 /// closed, never yields.
@@ -2812,70 +2951,19 @@ async fn next_appearance(
     }
 }
 
-/// Follow the tabs plugin's forwarded `tabs-status` state on this runtime's
-/// bus, registering its decoder when nothing has yet.
-fn subscribe_tab_status(
-    events: &std::sync::Arc<bmux_plugin::EventBus>,
-) -> Result<
-    (
-        std::sync::Arc<tabs_status::TabStatusSnapshot>,
-        switchy_async::sync::watch::Receiver<std::sync::Arc<tabs_status::TabStatusSnapshot>>,
-    ),
-    String,
-> {
-    if let Ok(subscription) =
-        events.subscribe_state::<tabs_status::TabStatusSnapshot>(&tabs_status::STATE_KIND)
-    {
-        return Ok(subscription);
+/// The personal tab view of an attachment that has none yet (the nil view).
+const fn no_personal_view() -> personal_view::PersonalViewProjection {
+    personal_view::PersonalViewProjection {
+        last_removed: None,
+        following: None,
+        is_default: true,
+        view_id: Uuid::nil(),
+        name: String::new(),
+        view_revision: 0,
+        binding_revision: 0,
+        active_workspace_id: Uuid::nil(),
+        workspaces: Vec::new(),
     }
-    events.register_state_channel(
-        tabs_status::STATE_KIND,
-        tabs_status::TabStatusSnapshot {
-            tabs: Vec::new(),
-            now_ms: 0,
-            revision: 0,
-        },
-    );
-    events
-        .subscribe_state::<tabs_status::TabStatusSnapshot>(&tabs_status::STATE_KIND)
-        .map_err(|error| format!("subscribing to tab status: {error}"))
-}
-
-/// This attachment's personal tab view projection, delivered only to it by
-/// the tabs plugin through the runtime's generic forwarded-state path;
-/// registers its decoder when nothing has yet (the tab bar may have). The nil
-/// view means none.
-fn subscribe_personal_view(
-    events: &std::sync::Arc<bmux_plugin::EventBus>,
-) -> Result<
-    (
-        std::sync::Arc<personal_view::PersonalViewProjection>,
-        switchy_async::sync::watch::Receiver<std::sync::Arc<personal_view::PersonalViewProjection>>,
-    ),
-    String,
-> {
-    let kind = &personal_view::STATE_KIND;
-    if let Ok(subscription) = events.subscribe_state::<personal_view::PersonalViewProjection>(kind)
-    {
-        return Ok(subscription);
-    }
-    events.register_state_channel(
-        kind.clone(),
-        personal_view::PersonalViewProjection {
-            last_removed: None,
-            following: None,
-            is_default: true,
-            view_id: Uuid::nil(),
-            name: String::new(),
-            view_revision: 0,
-            binding_revision: 0,
-            active_workspace_id: Uuid::nil(),
-            workspaces: Vec::new(),
-        },
-    );
-    events
-        .subscribe_state::<personal_view::PersonalViewProjection>(kind)
-        .map_err(|error| format!("subscribing to the personal tab view: {error}"))
 }
 
 /// The list's scrollbar at column `x`, colored as the appearance colors
@@ -3000,10 +3088,25 @@ fn activate_tab_invocation(tab: Uuid) -> Option<bmux_plugin::AttachInputServiceI
     })
 }
 
-bmux_plugin_sdk::plugin!(SidebarPlugin, create = |_| Ok(SidebarPlugin));
+bmux_plugin_sdk::plugin!(SidebarPlugin, create = |_| Ok(SidebarPlugin::default()));
 
 #[cfg(test)]
 mod tests {
+    /// Wait until `read` gives `expected`: a presentation follows the
+    /// attachment's state as it arrives.
+    async fn eventually<T: PartialEq + std::fmt::Debug + Send + Sync>(
+        read: impl Fn() -> T + Send + Sync,
+        expected: T,
+    ) {
+        let waited = switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+            while read() != expected {
+                switchy_async::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "{:?} never became {expected:?}", read());
+    }
+
     #[switchy_async::test]
     async fn scoped_frontends_keep_fact_geometry_and_lifetime_independent() {
         use bmux_presentation_state::{PresentationFactRegistry, PresentationFactSnapshot};
@@ -3032,18 +3135,25 @@ mod tests {
         }
         let first_facts = Arc::new(PresentationFactRegistry::new());
         let second_facts = Arc::new(PresentationFactRegistry::new());
-        let first = SidebarPresentation::install_scoped(
+        let first = SidebarPresentation::install_runtime_with_facts(
             Some(&shown_toml()),
             &first_resources,
             first_facts.clone(),
         )
         .unwrap();
-        let second = SidebarPresentation::install_scoped(
+        let second = SidebarPresentation::install_runtime_with_facts(
             Some(&shown_toml()),
             &second_resources,
             second_facts,
         )
         .unwrap();
+        for sidebar in [&first, &second] {
+            eventually(
+                || sidebar.ui.read(|companion| companion.snapshot.tabs.len()),
+                Some(1),
+            )
+            .await;
+        }
         let saved_second = second_resources.surfaces.owner_snapshot(OWNER).unwrap();
         let before = first_resources
             .surfaces
@@ -3273,8 +3383,8 @@ mod tests {
     #[test]
     fn republish_advances_past_retained_owner_revision() {
         let resources = bmux_plugin::AttachPresentationResources::isolated(64);
-        let presentation =
-            SidebarPresentation::install(Some(&shown_toml()), &resources).expect("install sidebar");
+        let presentation = SidebarPresentation::install_on(Some(&shown_toml()), &resources)
+            .expect("install sidebar");
         presentation
             .publish(tabs_list::TabListSnapshot {
                 tabs: Vec::new(),
@@ -3327,7 +3437,7 @@ mod tests {
     #[test]
     fn two_runtimes_keep_independent_sidebars() {
         let install = |resources: &bmux_plugin::AttachPresentationResources| {
-            SidebarPresentation::install(Some(&shown_toml()), resources).unwrap()
+            SidebarPresentation::install_on(Some(&shown_toml()), resources).unwrap()
         };
         let (first_resources, second_resources) = (
             bmux_plugin::AttachPresentationResources::isolated(64),
@@ -3389,10 +3499,8 @@ mod tests {
 
     fn runtime_resources(
         tabs: tabs_list::TabListSnapshot,
-        local_state_dir: Option<std::path::PathBuf>,
     ) -> bmux_plugin::AttachPresentationResources {
-        let mut resources = bmux_plugin::AttachPresentationResources::isolated(8);
-        resources.local_state_dir = local_state_dir;
+        let resources = bmux_plugin::AttachPresentationResources::isolated(8);
         resources
             .events
             .register_state_channel(tabs_list::STATE_KIND, tabs);
@@ -3430,29 +3538,50 @@ mod tests {
     #[switchy_async::test]
     async fn runtime_install_reads_facts_from_the_runtime_fact_host() {
         let tab_id = Uuid::from_u128(0x200);
-        let resources = runtime_resources(one_tab(tab_id), None);
-        let presentation = SidebarPresentation::install_for_runtime(None, &resources).unwrap();
+        let resources = runtime_resources(one_tab(tab_id));
+        let presentation = SidebarPresentation::install_runtime_on(None, &resources, None).unwrap();
+        // Another presentation of the attachment publishes a fact on its tab.
+        let snapshot = bmux_presentation_state::PresentationFactSnapshot {
+            revision: 1,
+            facts: vec![PresentationFact {
+                entity: PresentationEntityRef::new("bmux.tabs", tab_id.to_string()),
+                key: "activity".into(),
+                role: PresentationFactRole::Warning,
+                short_text: "building".into(),
+                detail_text: None,
+                icon_id: None,
+                priority: 1,
+            }],
+        };
+        let state = bmux_plugin::attach_presentation_port::PresentationFactsState {
+            producers: std::iter::once(("runtime-test".to_owned(), snapshot)).collect(),
+        };
         resources
-            .facts
-            .read()
-            .unwrap()
-            .registry()
-            .publish(
-                "runtime-test",
-                bmux_presentation_state::PresentationFactSnapshot {
-                    revision: 1,
-                    facts: vec![PresentationFact {
-                        entity: PresentationEntityRef::new("bmux.tabs", tab_id.to_string()),
-                        key: "activity".into(),
-                        role: PresentationFactRole::Warning,
-                        short_text: "building".into(),
-                        detail_text: None,
-                        icon_id: None,
-                        priority: 1,
-                    }],
-                },
+            .events
+            .emit_json(
+                &bmux_plugin::PluginEventKind::from(
+                    bmux_plugin::attach_presentation_port::PRESENTATION_FACTS_KIND,
+                ),
+                &serde_json::to_value(&state).unwrap(),
             )
             .unwrap();
+        bmux_test_support::wait::until_async(
+            "the tab and its fact",
+            || {
+                presentation
+                    .ui
+                    .read(|companion| {
+                        companion
+                            .snapshot
+                            .tabs
+                            .first()
+                            .is_some_and(|tab| companion.tab_fact(tab).is_some())
+                    })
+                    .unwrap_or(false)
+            },
+            switchy_async::task::yield_now,
+        )
+        .await;
         let (tab, fact) = presentation
             .ui
             .read(|companion| {
@@ -3484,15 +3613,16 @@ mod tests {
     #[switchy_async::test]
     async fn visibility_commands_hide_and_show_only_this_runtime() {
         let tab_id = Uuid::from_u128(0x300);
-        let first = runtime_resources(one_tab(tab_id), None);
-        let second = runtime_resources(one_tab(tab_id), None);
-        let _first = SidebarPresentation::install_for_runtime(Some(&shown_toml()), &first).unwrap();
+        let first = runtime_resources(one_tab(tab_id));
+        let second = runtime_resources(one_tab(tab_id));
+        let _first =
+            SidebarPresentation::install_runtime_on(Some(&shown_toml()), &first, None).unwrap();
         let _second =
-            SidebarPresentation::install_for_runtime(Some(&shown_toml()), &second).unwrap();
+            SidebarPresentation::install_runtime_on(Some(&shown_toml()), &second, None).unwrap();
         assert!(sidebar_split_visible(&first));
         assert_eq!(sidebar_surface_count(&first), 1);
 
-        let hidden = first.input.command(OWNER, "hide", &[]).unwrap();
+        let hidden = ready(first.input.command(OWNER, "hide", &[])).unwrap();
         assert!(hidden.consumed && hidden.dirty);
         assert!(!sidebar_split_visible(&first));
         assert_eq!(sidebar_surface_count(&first), 0);
@@ -3500,9 +3630,13 @@ mod tests {
         assert_eq!(sidebar_surface_count(&second), 1);
 
         // Hiding again changes nothing.
-        assert!(!first.input.command(OWNER, "hide", &[]).unwrap().dirty);
+        assert!(
+            !ready(first.input.command(OWNER, "hide", &[]))
+                .unwrap()
+                .dirty
+        );
 
-        let shown = first.input.command(OWNER, "toggle", &[]).unwrap();
+        let shown = ready(first.input.command(OWNER, "toggle", &[])).unwrap();
         assert!(shown.dirty);
         assert!(sidebar_split_visible(&first));
         assert_eq!(sidebar_surface_count(&first), 1);
@@ -3510,13 +3644,13 @@ mod tests {
 
     #[switchy_async::test]
     async fn hidden_sidebar_ignores_its_empty_allocation() {
-        let resources = runtime_resources(one_tab(Uuid::from_u128(0x400)), None);
+        let resources = runtime_resources(one_tab(Uuid::from_u128(0x400)));
         let presentation =
-            SidebarPresentation::install_for_runtime(Some(&shown_toml()), &resources).unwrap();
+            SidebarPresentation::install_runtime_on(Some(&shown_toml()), &resources, None).unwrap();
         let id = PluginLayoutId::new(OWNER, LAYOUT_ID);
         let shown = ExtensionRect::new(0, 0, 28, 20);
         resources.allocations.notify(&id, shown);
-        resources.input.command(OWNER, "hide", &[]).unwrap();
+        ready(resources.input.command(OWNER, "hide", &[])).unwrap();
         resources
             .allocations
             .notify(&id, ExtensionRect::new(28, 0, 0, 0));
@@ -3525,7 +3659,7 @@ mod tests {
             presentation.ui.read(|companion| companion.allocation),
             Some(Some(shown))
         );
-        resources.input.command(OWNER, "show", &[]).unwrap();
+        ready(resources.input.command(OWNER, "show", &[])).unwrap();
         assert_eq!(sidebar_surface_count(&resources), 1);
     }
 
@@ -3543,24 +3677,35 @@ mod tests {
             )
             .unwrap(),
         );
-        let resources = runtime_resources(one_tab(Uuid::from_u128(0x500)), Some(directory.clone()));
-        let presentation =
-            SidebarPresentation::install_for_runtime(Some(&remember), &resources).unwrap();
-        resources.input.command(OWNER, "hide", &[]).unwrap();
+        let resources = runtime_resources(one_tab(Uuid::from_u128(0x500)));
+        let presentation = SidebarPresentation::install_runtime_on(
+            Some(&remember),
+            &resources,
+            Some(directory.clone()),
+        )
+        .unwrap();
+        ready(resources.input.command(OWNER, "hide", &[])).unwrap();
         drop(presentation);
-        assert!(resources.input.command(OWNER, "show", &[]).is_none());
+        assert!(ready(resources.input.command(OWNER, "show", &[])).is_none());
 
-        let restored = runtime_resources(one_tab(Uuid::from_u128(0x500)), Some(directory.clone()));
-        let _remembering =
-            SidebarPresentation::install_for_runtime(Some(&remember), &restored).unwrap();
+        let restored = runtime_resources(one_tab(Uuid::from_u128(0x500)));
+        let _remembering = SidebarPresentation::install_runtime_on(
+            Some(&remember),
+            &restored,
+            Some(directory.clone()),
+        )
+        .unwrap();
         assert!(!sidebar_split_visible(&restored));
         assert_eq!(sidebar_surface_count(&restored), 0);
 
         // Remembering is the default.
-        let by_default =
-            runtime_resources(one_tab(Uuid::from_u128(0x500)), Some(directory.clone()));
-        let _by_default =
-            SidebarPresentation::install_for_runtime(Some(&shown_toml()), &by_default).unwrap();
+        let by_default = runtime_resources(one_tab(Uuid::from_u128(0x500)));
+        let _by_default = SidebarPresentation::install_runtime_on(
+            Some(&shown_toml()),
+            &by_default,
+            Some(directory.clone()),
+        )
+        .unwrap();
         assert!(!sidebar_split_visible(&by_default));
 
         // Turned off, the configured default applies.
@@ -3573,9 +3718,13 @@ mod tests {
             )
             .unwrap(),
         );
-        let forgetful = runtime_resources(one_tab(Uuid::from_u128(0x500)), Some(directory.clone()));
-        let _forgetful =
-            SidebarPresentation::install_for_runtime(Some(&forget), &forgetful).unwrap();
+        let forgetful = runtime_resources(one_tab(Uuid::from_u128(0x500)));
+        let _forgetful = SidebarPresentation::install_runtime_on(
+            Some(&forget),
+            &forgetful,
+            Some(directory.clone()),
+        )
+        .unwrap();
         assert!(sidebar_split_visible(&forgetful));
         let _ = std::fs::remove_dir_all(directory);
     }
@@ -3811,14 +3960,14 @@ mod tests {
         resources
             .events
             .register_state_channel(tabs_list::STATE_KIND, snapshot(1));
-        let presentation = SidebarPresentation::install_for_runtime(None, &resources).unwrap();
+        let presentation = SidebarPresentation::install_runtime_on(None, &resources, None).unwrap();
         let revision = |presentation: &SidebarPresentation| {
             presentation
                 .ui
                 .read(|companion| companion.snapshot.revision)
                 .unwrap()
         };
-        assert_eq!(revision(&presentation), 1);
+        eventually(|| revision(&presentation), 1).await;
         resources
             .events
             .publish_state(&tabs_list::STATE_KIND, snapshot(2))
@@ -3861,7 +4010,7 @@ mod tests {
                 revision: 1,
             },
         );
-        let presentation = SidebarPresentation::install_for_runtime(None, &resources).unwrap();
+        let presentation = SidebarPresentation::install_runtime_on(None, &resources, None).unwrap();
         let listed = |presentation: &SidebarPresentation| {
             presentation
                 .ui
@@ -3875,7 +4024,8 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(listed(&presentation).len(), 3, "the catalog without a view");
+        // The catalog without a view.
+        eventually(|| listed(&presentation).len(), 3).await;
         // The runtime's generic fallback for forwarded plugin-bus payloads.
         let member = |id: Uuid, name: &str| personal_view::PersonalViewMember {
             member_id: Uuid::new_v4(),
@@ -3940,7 +4090,7 @@ mod tests {
                 context_id: Some(second),
             },
         );
-        let presentation = SidebarPresentation::install_for_runtime(None, &resources).unwrap();
+        let presentation = SidebarPresentation::install_runtime_on(None, &resources, None).unwrap();
         let active = |presentation: &SidebarPresentation| {
             presentation
                 .ui
@@ -3955,7 +4105,7 @@ mod tests {
                 })
                 .unwrap()
         };
-        assert_eq!(active(&presentation), vec![second]);
+        eventually(|| active(&presentation), vec![second]).await;
 
         resources
             .events
@@ -4007,7 +4157,7 @@ mod tests {
         let create = || {
             let resources = bmux_plugin::AttachPresentationResources::isolated(4);
             let presentation =
-                SidebarPresentation::install(Some(&shown_toml()), &resources).unwrap();
+                SidebarPresentation::install_on(Some(&shown_toml()), &resources).unwrap();
             (presentation, resources)
         };
         let (first, first_resources) = create();
@@ -5173,7 +5323,7 @@ mod tests {
     /// A sidebar installed like an attach client's, shown at `placement`
     /// and allocated `rect`, remembering its width in `state_dir`.
     struct Installed {
-        _presentation: SidebarPresentation,
+        _presentation: OnResources,
         layouts: std::sync::Arc<bmux_plugin::layout::PluginLayoutRegistry>,
         allocations: std::sync::Arc<bmux_plugin::layout::AllocationRegistry>,
         input: std::sync::Arc<bmux_plugin::AttachPresentationInputRegistry>,
@@ -5190,7 +5340,7 @@ mod tests {
                 bmux_toml::Value::String(placement.into()),
             );
             let settings = Settings::parse(Some(&bmux_toml::Value::Table(settings))).unwrap();
-            let presentation = SidebarPresentation::mount(
+            let presentation = SidebarPresentation::mount_on(
                 CompanionState::new(settings, Some(state_dir.to_path_buf())),
                 &resources,
             );
@@ -5274,7 +5424,7 @@ mod tests {
                 screen_row: Some(3),
                 allocation: None,
             };
-            self.input.dispatch(&input_endpoint(), &event)
+            ready(self.input.dispatch(&input_endpoint(), &event))
         }
 
         fn handled(&self, phase: &str, col: u16) -> AttachInputResult {
@@ -5403,9 +5553,7 @@ mod tests {
         ));
         assert_eq!(shown_surfaces(&sidebar.surfaces), []);
         assert!(
-            sidebar
-                .input
-                .command(OWNER, "toggle", &[])
+            ready(sidebar.input.command(OWNER, "toggle", &[]))
                 .unwrap()
                 .consumed
         );
@@ -5427,7 +5575,7 @@ mod tests {
                 .any(|region| region.local_id == id),
             "{id} is shown"
         );
-        let result = sidebar.input.dispatch(&input_endpoint(), &press(&id));
+        let result = ready(sidebar.input.dispatch(&input_endpoint(), &press(&id)));
         assert!(
             matches!(result, bmux_plugin::AttachPresentationInputDispatch::Handled(result) if result.consumed)
         );
@@ -5494,7 +5642,7 @@ mod tests {
         click_control(&sidebar, WindowControl::Minimize);
         // Widened past what the terminal can spare.
         for _ in 0..10 {
-            sidebar.input.command(OWNER, "widen", &[]).unwrap();
+            ready(sidebar.input.command(OWNER, "widen", &[])).unwrap();
         }
         assert_eq!(sidebar.requested_width(), 48);
         assert_eq!(host_frame(&sidebar, 60), (40, 20));
@@ -5513,7 +5661,7 @@ mod tests {
         assert_eq!(host_frame(&sidebar, 100), (28, 72));
         click_control(&sidebar, WindowControl::Minimize);
         assert_eq!(sidebar.requested_width(), 2);
-        sidebar.input.command(OWNER, "widen", &[]).unwrap();
+        ready(sidebar.input.command(OWNER, "widen", &[])).unwrap();
         assert_eq!(sidebar.requested_width(), 30);
         assert_eq!(host_frame(&sidebar, 100), (30, 70));
         drop(sidebar);
@@ -5706,7 +5854,7 @@ mod tests {
     fn widen_and_narrow_commands_step_the_width() {
         let dir = scratch_dir();
         let sidebar = Installed::new("left", ExtensionRect::new(0, 0, 28, 20), &dir);
-        let run = |name: &str| sidebar.input.command(OWNER, name, &[]).unwrap();
+        let run = |name: &str| ready(sidebar.input.command(OWNER, name, &[])).unwrap();
         assert!(run("widen").consumed);
         assert_eq!(sidebar.requested_width(), 30);
         run("narrow");
@@ -5757,7 +5905,8 @@ mod tests {
     #[test]
     fn clicking_or_entering_a_tab_card_switches_to_it() {
         let resources = bmux_plugin::AttachPresentationResources::isolated(4);
-        let presentation = SidebarPresentation::install(Some(&shown_toml()), &resources).unwrap();
+        let presentation =
+            SidebarPresentation::install_on(Some(&shown_toml()), &resources).unwrap();
         let second = Uuid::from_u128(2);
         presentation
             .publish(tabs_list::TabListSnapshot {
@@ -5802,7 +5951,7 @@ mod tests {
             event("key", "press", None, Some("enter")),
         ] {
             let bmux_plugin::AttachPresentationInputDispatch::Handled(result) =
-                resources.input.dispatch(&input_endpoint(), &event)
+                ready(resources.input.dispatch(&input_endpoint(), &event))
             else {
                 panic!("{} {} was not handled", event.event_kind, event.phase);
             };
@@ -5818,7 +5967,7 @@ mod tests {
             event("pointer", "up", Some("left"), None),
         ] {
             let switched = matches!(
-                resources.input.dispatch(&input_endpoint(), &event),
+                ready(resources.input.dispatch(&input_endpoint(), &event)),
                 bmux_plugin::AttachPresentationInputDispatch::Handled(result)
                     if result.service_invocation.is_some()
             );
@@ -5926,7 +6075,8 @@ mod tests {
             // Mounted, as an attach client shows it: the runtime retries a
             // publication the host refuses without its text selection.
             let resources = bmux_plugin::AttachPresentationResources::isolated(4);
-            let _mounted = bmux_plugin_ui::MountedUi::mount(&resources, state, ui_mount(), None);
+            let _mounted =
+                bmux_plugin_ui::MountedUi::mount(&resources.scope(), state, ui_mount(), None);
             main_surface(&resources.surfaces).unwrap()
         };
         // 100 rows of cards (about 45 tabs) keep their text selection.
@@ -5971,7 +6121,8 @@ mod tests {
                 longest_run,
                 1 << 20,
             ));
-        let _mounted = bmux_plugin_ui::MountedUi::mount(&resources, state, ui_mount(), None);
+        let _mounted =
+            bmux_plugin_ui::MountedUi::mount(&resources.scope(), state, ui_mount(), None);
         let published = main_surface(&resources.surfaces).unwrap();
         assert!(published.metadata.is_none());
         assert_ne!(surface_ops(&published).len(), 0);
@@ -6400,7 +6551,7 @@ mod tests {
         let second = Uuid::from_u128(32);
         let facts = std::sync::Arc::new(bmux_presentation_state::PresentationFactRegistry::new());
         let mut state = CompanionState::new(shown_settings(), None);
-        state.facts = Some(FactSource::Registry(facts.clone()));
+        state.facts = Some(FactSource(facts.clone()));
         state.replace_tabs(tabs_list::TabListSnapshot {
             tabs: vec![
                 tabs_list::TabListEntry {
@@ -6604,7 +6755,8 @@ mod tests {
     #[test]
     fn clicking_a_tab_optimistically_highlights_it_and_reconciles_on_server_update_or_error() {
         let resources = bmux_plugin::AttachPresentationResources::isolated(4);
-        let presentation = SidebarPresentation::install(Some(&shown_toml()), &resources).unwrap();
+        let presentation =
+            SidebarPresentation::install_on(Some(&shown_toml()), &resources).unwrap();
         let (first, second, third) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
         let unmarked_tabs = |revision| tabs_list::TabListSnapshot {
             tabs: [first, second, third]
@@ -6632,10 +6784,11 @@ mod tests {
 
         // Clicking `second` optimistically highlights `second` immediately and
         // republishes the sidebar surface before any server update arrives.
-        let bmux_plugin::AttachPresentationInputDispatch::Handled(result) = resources
-            .input
-            .dispatch(&input_endpoint(), &tab_click_event(second))
-        else {
+        let bmux_plugin::AttachPresentationInputDispatch::Handled(result) = ready(
+            resources
+                .input
+                .dispatch(&input_endpoint(), &tab_click_event(second)),
+        ) else {
             panic!("tab click was not handled");
         };
         assert!(result.consumed);
@@ -6673,9 +6826,7 @@ mod tests {
             bmux_workspaces_plugin_api::workspaces_commands::WorkspaceCommandError::NotFound,
         ))
         .unwrap();
-        let response_result = resources
-            .input
-            .response(&response_endpoint, &error_payload)
+        let response_result = ready(resources.input.response(&response_endpoint, &error_payload))
             .expect("response endpoint must be registered");
         assert!(response_result.dirty);
         assert_eq!(
@@ -6685,9 +6836,11 @@ mod tests {
 
         // Clicking `third` highlights `third` optimistically, and an
         // authoritative `TabSelection` update reconciles cleanly to `second`.
-        let _ = resources
-            .input
-            .dispatch(&input_endpoint(), &tab_click_event(third));
+        let _ = ready(
+            resources
+                .input
+                .dispatch(&input_endpoint(), &tab_click_event(third)),
+        );
         assert_eq!(
             presentation.ui.read(CompanionState::active_item),
             Some(Some(SidebarHit::Tab(third)))
