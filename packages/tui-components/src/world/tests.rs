@@ -821,6 +821,109 @@ fn routing_goes_by_identity_when_the_world_was_rebuilt_in_another_order() {
     assert_eq!(state.selected[1].get(), None);
 }
 
+/// Draw one surface at `placement` through `terminal` with the camera `camera`.
+fn draw_at(terminal: &mut Terminal<Vec<u8>>, state: &State, placement: Placement, camera: &Camera) {
+    terminal
+        .draw(|cx| {
+            let world = state.single(placement);
+            let layout = world.layout(camera, VIEWPORT);
+            world.paint(cx, &layout);
+        })
+        .expect("drawn");
+}
+
+#[test]
+fn a_content_change_under_a_still_camera_is_drawn() {
+    let turned = Placement::turned(Vec3::ZERO, 0.4, 0.2, 0.0, 0.1);
+    let perspective = Camera::new(Vec3::new(0.2, 0.3, 5.0), Vec3::ZERO);
+    let facing = faced(&State::default().single(head_on()), SurfaceId(0));
+    for (name, placement, camera) in [
+        ("faced", head_on(), facing),
+        ("perspective", turned, perspective),
+    ] {
+        let state = State::default();
+        let mut cached = Terminal::new(Vec::new(), VIEWPORT);
+        cached.set_picture_cache(Some(PictureCacheConfig {
+            verify: false,
+            ..PictureCacheConfig::DEFAULT
+        }));
+        let mut plain = Terminal::new(Vec::new(), VIEWPORT);
+        plain.set_picture_cache(None);
+        for frame in 0..10_u16 {
+            let change = frame == 5 || frame == 8;
+            if change {
+                // Select a row: the content's revision changes, the camera does not.
+                state.selected[0].set(Some(frame % 7));
+            }
+            let before = plain.writer().len();
+            draw_at(&mut cached, &state, placement, &camera);
+            draw_at(&mut plain, &state, placement, &camera);
+            assert_eq!(cached.writer(), plain.writer(), "{name} frame {frame}");
+            if change {
+                // The change did reach the screen.
+                assert!(plain.writer().len() > before, "{name} frame {frame}");
+            }
+        }
+        let counters = cached.picture_cache_stats().expect("a cache");
+        assert!(counters.hits > 0, "{name}: {counters:?}");
+    }
+}
+
+#[test]
+fn the_world_stages_native_draws_where_the_presenter_takes_them() {
+    use bmux_tui::native_picture::{NativeProjections, PictureCapabilities};
+    let state = State::default();
+    let world = World::new("native")
+        .with(Surface::component(
+            SurfaceId(0),
+            head_on(),
+            SIZE,
+            state.rows(0),
+        ))
+        .with(Surface::component(
+            SurfaceId(1),
+            Placement::turned(Vec3::new(2.5, 0.0, 0.0), 0.6, 0.0, 0.0, 0.1),
+            SIZE,
+            state.rows(1),
+        ));
+    // Head-on at scale one (cells), the other turned (projective).
+    let camera = faced(&world, SurfaceId(0));
+    let layout = world.layout(&camera, VIEWPORT);
+    let classes: Vec<ProjectionClass> = layout
+        .placed()
+        .iter()
+        .map(|p| p.view.projection().class())
+        .collect();
+    assert!(
+        classes.contains(&ProjectionClass::IntegerTranslate),
+        "{classes:?}"
+    );
+    assert!(
+        classes.contains(&ProjectionClass::Projective),
+        "{classes:?}"
+    );
+    let staged = |capabilities: PictureCapabilities| {
+        let mut buffer = Buffer::empty(VIEWPORT);
+        let mut frame = Frame::new(&mut buffer);
+        frame.set_picture_capabilities(capabilities);
+        world.paint(&mut PaintCx::new(&mut frame), &layout);
+        let draws = frame.native_pictures().len();
+        drop(frame);
+        (draws, buffer)
+    };
+    let (none, cells) = staged(PictureCapabilities::CELLS_ONLY);
+    assert_eq!(none, 0);
+    // An affine presenter cannot draw the perspective surface: cells only.
+    assert_eq!(
+        staged(PictureCapabilities::native(NativeProjections::Affine)).0,
+        0
+    );
+    // A projective one draws it natively, beside the same cells.
+    let (native, beside) = staged(PictureCapabilities::native(NativeProjections::Projective));
+    assert_eq!(native, 1);
+    assert_eq!(text(&beside), text(&cells));
+}
+
 #[test]
 fn face_keeps_a_sane_distance_for_any_field_of_view() {
     let state = State::default();
@@ -873,4 +976,67 @@ fn face_keeps_a_sane_distance_for_any_field_of_view() {
         assert!(orbit.face(&bad, SurfaceId(0), VIEWPORT));
         assert!((orbit.distance - OrbitCamera::DEFAULT.distance).abs() < 1e-12);
     }
+}
+
+/// A gallery of panels on an arc and a floor in front of it (the showcase's shapes).
+fn gallery() -> Vec<(Placement, Size)> {
+    let mut surfaces: Vec<(Placement, Size)> = (0..4_i32)
+        .map(|index| {
+            let angle = ((f64::from(index) - 1.5) * 27.0).to_radians();
+            let center = Vec3::new(
+                10.0 * libm::sin(angle),
+                0.0,
+                10.0f64.mul_add(-libm::cos(angle), 10.0),
+            );
+            (
+                Placement::turned(center, -angle, 0.0, 0.0, 0.1),
+                Size::new(40, 13),
+            )
+        })
+        .collect();
+    surfaces.push((
+        Placement::new(
+            Vec3::new(0.0, -1.6, 2.0),
+            Vec3::X,
+            Vec3::new(0.0, 0.0, -1.0),
+            0.15,
+        )
+        .expect("a placement"),
+        Size::new(64, 32),
+    ));
+    surfaces
+}
+
+#[test]
+fn near_views_of_a_gallery_are_never_refused() {
+    let surfaces = gallery();
+    let viewport = Size::new(200, 60);
+    let mut refused = Vec::new();
+    for yaw in 0..24 {
+        for pitch in -4..=4 {
+            for step in 0..30 {
+                for fov in [20.0_f64, 45.0, 90.0, 150.0] {
+                    let orbit = OrbitCamera {
+                        target: Vec3::new(0.0, 0.0, 0.0),
+                        yaw: f64::from(yaw) * 15.0_f64.to_radians(),
+                        pitch: f64::from(pitch) * 20.0_f64.to_radians(),
+                        distance: 0.05 * libm::pow(2.0, f64::from(step) * 0.6),
+                        fov_y: fov.to_radians(),
+                    };
+                    let Some(lens) = Lens::new(&orbit.camera(), viewport, World::CELL_ASPECT)
+                    else {
+                        continue;
+                    };
+                    for (index, (placement, size)) in surfaces.iter().enumerate() {
+                        let seen =
+                            super::view::view(&lens, placement, *size, World::CELL_ASPECT, true);
+                        if let Err(Culled::Refused(error)) = seen {
+                            refused.push((yaw, pitch, step, fov, index, error));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(refused.is_empty(), "{} refused: {refused:?}", refused.len());
 }

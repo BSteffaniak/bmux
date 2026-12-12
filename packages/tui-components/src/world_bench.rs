@@ -292,18 +292,21 @@ fn unchanged_surfaces_replay_from_the_cache() {
     let orbit = bench.terminal.picture_cache_stats().expect("a cache");
     assert_eq!(orbit.recorded, warm.recorded, "{orbit:?}");
     assert!(orbit.hits >= warm.hits + 10 * SURFACES, "{orbit:?}");
-    // Still: the whole world is one picture, drawn every frame.
-    let mut bench = Bench::new(Scenario::Still, true);
-    for _ in 0..WARMUP {
-        bench.render();
+    // Still, and still facing a panel head-on (painted as a cached child, so the world's
+    // picture holds no nested picture): the whole world is one picture, drawn every frame.
+    for scenario in [Scenario::Still, Scenario::Face] {
+        let mut bench = Bench::new(scenario, true);
+        for _ in 0..WARMUP {
+            bench.render();
+        }
+        let warm = bench.terminal.picture_cache_stats().expect("a cache");
+        for _ in 0..10 {
+            bench.render();
+        }
+        let still = bench.terminal.picture_cache_stats().expect("a cache");
+        assert_eq!(still.recorded, warm.recorded, "{scenario:?} {still:?}");
+        assert_eq!(still.hits, warm.hits + 10, "{scenario:?} {still:?}");
     }
-    let warm = bench.terminal.picture_cache_stats().expect("a cache");
-    for _ in 0..10 {
-        bench.render();
-    }
-    let still = bench.terminal.picture_cache_stats().expect("a cache");
-    assert_eq!(still.recorded, warm.recorded, "{still:?}");
-    assert_eq!(still.hits, warm.hits + 10, "{still:?}");
     // And both write what painting writes.
     for scenario in [Scenario::Orbit, Scenario::Still, Scenario::Face] {
         let mut cached = Bench::new(scenario, true);
