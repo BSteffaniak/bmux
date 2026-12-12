@@ -675,7 +675,11 @@ impl<'a> EventCx<'a> {
     /// any other projection, [`Self::local_point`] is the local cell a terminal
     /// cell's centre samples, and [`Self::visible_rect`] the cells sampling a
     /// rectangle (axis-aligned projections) or covering its projection (others),
-    /// as the resampler paints and registers hit regions. A composition outside
+    /// as the resampler paints and registers hit regions. Covering rectangles of
+    /// neighbouring regions overlap under rotation, skew or perspective, so a
+    /// component that finds its target by rectangle there should receive events
+    /// localized by [`crate::resample::PictureMapping::forward_mouse`] instead;
+    /// `local_point` is exact under every class. A composition outside
     /// [`crate::projection::ProjectionLimits::DEFAULT`] routes with nothing
     /// visible.
     pub fn with_projection<R>(
