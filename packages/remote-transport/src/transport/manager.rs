@@ -32,6 +32,7 @@ use super::{
 use crate::relay::RelayPolicy;
 use bmux_error::{Context, Result};
 use bmux_plugin_runtime::rt::io::Duplex;
+use bmux_plugin_runtime::rt::quic::p2p::P2pEndpoint;
 use bmux_plugin_runtime::rt::{self, quic};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -210,12 +211,12 @@ impl ConnectionManager {
         Self::new(secret, transport)
     }
 
-    /// This device's standby home (the relay policy's second, bmux's
-    /// relays under `auto`), when it has one: where pairing retries when
-    /// the primary route fails.
+    /// This device's homes (its relay policy's): pairing retries through
+    /// the standby home (bmux's relays under `auto`) when the primary
+    /// route fails.
     #[must_use]
-    pub fn standby_home(&self) -> Option<crate::relay::Home> {
-        self.transport.relay.homes().into_iter().nth(1)
+    pub fn homes(&self) -> switchy_connect::homes::Homes {
+        self.transport.relay.connect_homes()
     }
 
     /// Whether session streams go over links when the host has them.
@@ -544,20 +545,24 @@ impl ConnectionManager {
         self.dialer
             .get_or_try_init(|| async {
                 let homes = self.transport.relay.homes();
-                let mut endpoints = Vec::with_capacity(homes.len());
+                let connect_homes = self.transport.relay.connect_homes();
                 let bind_ip = self.transport.bind_addr.map(|addr| addr.ip());
-                for (index, home) in homes.into_iter().enumerate() {
-                    let endpoint = if index == 0 {
-                        self.endpoint().await?
-                    } else {
-                        super::links::bind_home(&self.session, &home, bind_ip).await?
-                    };
-                    endpoints.push((home, endpoint));
-                }
+                let homes = &homes;
+                let backends = connect_homes
+                    .bind(|index, _| async move {
+                        let endpoint = if index == 0 {
+                            self.endpoint().await?
+                        } else {
+                            super::links::bind_home(&self.session, &homes[index], bind_ip).await?
+                        };
+                        Ok::<_, bmux_error::Error>(P2pEndpoint::new(endpoint))
+                    })
+                    .await?;
                 Ok::<_, bmux_error::Error>(super::links::Dialer::new(
                     &self.device,
                     &self.session,
-                    endpoints,
+                    connect_homes,
+                    backends,
                     switchy_p2p::TransportLimits {
                         max_idle_timeout: Some(SESSION_IDLE_TIMEOUT),
                         ..switchy_p2p::TransportLimits::default()

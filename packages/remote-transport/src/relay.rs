@@ -55,6 +55,14 @@ pub struct Home {
     pub hint_relays: Vec<String>,
 }
 
+impl Home {
+    /// The home as `switchy_connect` homes it: by name, on its hint relays.
+    #[must_use]
+    pub fn connect_home(&self) -> switchy_connect::homes::Home {
+        switchy_connect::homes::Home::new(self.name, self.hint_relays.iter().cloned())
+    }
+}
+
 impl RelayPolicy {
     /// The policy a name chooses: `auto`, `n0` (or `default`), `bmux` or
     /// `disabled` (or `none`); `None` for any other.
@@ -107,6 +115,13 @@ impl RelayPolicy {
             Self::Disabled => RelayMode::Disabled,
             Self::Custom { urls, .. } => RelayMode::Custom { urls: urls.clone() },
         }
+    }
+
+    /// [`Self::homes`] as `switchy_connect` homes them: what links dial
+    /// through, and where a pairing dial retries.
+    #[must_use]
+    pub fn connect_homes(&self) -> switchy_connect::homes::Homes {
+        self.homes().iter().map(Home::connect_home).collect()
     }
 
     /// Where endpoints under this policy are homed, the primary first.
@@ -188,6 +203,29 @@ mod tests {
 
     fn parse(text: &str) -> RelayPolicy {
         serde_json::from_str::<Holder>(text).unwrap().relay
+    }
+
+    #[test]
+    fn each_home_dials_its_own_relays_and_n0_every_other() {
+        use switchy_p2p::RelayHints;
+        let homes = RelayPolicy::Auto.connect_homes();
+        let bmux = vec!["https://use1.relay.bmux.io".to_owned()];
+        assert_eq!(homes.hints("n0"), RelayHints::Except(bmux.clone()));
+        assert_eq!(homes.hints("bmux"), RelayHints::Only(bmux));
+        let custom = RelayPolicy::Custom {
+            urls: vec!["https://a.example".to_owned()],
+            standby: vec!["https://b.example".to_owned()],
+        }
+        .connect_homes();
+        assert_eq!(
+            custom.hints("custom"),
+            RelayHints::Only(vec!["https://a.example".to_owned()])
+        );
+        assert_eq!(custom.relays(), ["https://a.example", "https://b.example"]);
+        assert_eq!(
+            RelayPolicy::Disabled.connect_homes().relays(),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ use crate::transport::manager::{ConnectionManager, HostRoute, refusal, unsupport
 use crate::trust::Role;
 use bmux_error::{Result, bail};
 use std::time::Duration;
+use switchy_connect::homes::{Dialed, Retried, RetryError};
 use switchy_uuid::Uuid;
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -61,7 +62,8 @@ fn route_failure(error: &bmux_error::Error) -> bool {
 }
 
 /// Dial the host for pairing: over the link's route, then once through
-/// the standby home when that fails for the route.
+/// the standby home when that fails for the route
+/// ([`Homes::dial_with_retry`](switchy_connect::homes::Homes::dial_with_retry)).
 async fn dial(
     manager: &ConnectionManager,
     link: &PairingLink,
@@ -71,59 +73,68 @@ async fn dial(
         addrs: link.addrs.clone(),
         relay: link.relay.clone(),
     };
-    let error = match manager.dial(&primary, PAIR_ALPN, DIAL_TIMEOUT).await {
-        Ok(connection) => {
+    let dialed = manager
+        .homes()
+        .dial_with_retry(
+            &links::peer_addr(&primary),
+            |error, retry| {
+                if !route_failure(error) {
+                    return false;
+                }
+                switchy_log::info!(
+                    host = %link.host_key.fmt_short(),
+                    primary_relay = ?link.relay,
+                    error = %format!("{error:#}"),
+                    home = retry.home.as_str(),
+                    relay = %retry.relay,
+                    "connections.pair.retry_standby"
+                );
+                true
+            },
+            |addr| {
+                let route = HostRoute {
+                    addrs: addr.direct().collect(),
+                    relay: addr.relays().next().map(ToOwned::to_owned),
+                    ..primary.clone()
+                };
+                async move { manager.dial(&route, PAIR_ALPN, DIAL_TIMEOUT).await }
+            },
+        )
+        .await;
+    match dialed {
+        Ok(Dialed {
+            value: connection,
+            retried: None,
+        }) => {
             switchy_log::info!(
                 host = %link.host_key.fmt_short(),
                 relay = ?link.relay,
                 "connections.pair.route_primary"
             );
-            return Ok((
+            Ok((
                 connection,
                 PairRoute {
                     home: "primary".to_owned(),
                     relay: link.relay.clone(),
                     primary_failure: None,
                 },
-            ));
+            ))
         }
-        Err(error) => error,
-    };
-    let standby = manager.standby_home().and_then(|home| {
-        let relay = home.hint_relays.into_iter().find(|relay| {
-            link.relay
-                .as_deref()
-                .is_none_or(|primary| primary.trim_end_matches('/') != relay.trim_end_matches('/'))
-        })?;
-        Some((home.name, relay))
-    });
-    let Some((home, relay)) = standby.filter(|_| route_failure(&error)) else {
-        return Err(error);
-    };
-    let primary_failure = format!("{error:#}");
-    switchy_log::info!(
-        host = %link.host_key.fmt_short(),
-        primary_relay = ?link.relay,
-        error = %primary_failure,
-        home,
-        relay = %relay,
-        "connections.pair.retry_standby"
-    );
-    let route = HostRoute {
-        relay: Some(relay.clone()),
-        ..primary
-    };
-    match manager.dial(&route, PAIR_ALPN, DIAL_TIMEOUT).await {
-        Ok(connection) => Ok((
+        Ok(Dialed {
+            value: connection,
+            retried: Some(Retried { retry, first }),
+        }) => Ok((
             connection,
             PairRoute {
-                home: home.to_owned(),
-                relay: Some(relay),
-                primary_failure: Some(primary_failure),
+                home: retry.home,
+                relay: Some(retry.relay),
+                primary_failure: Some(format!("{first:#}")),
             },
         )),
-        Err(retry) => Err(retry.context(format!(
-            "could not pair through the {home} relay {relay} either, after the primary route failed: {primary_failure}"
+        Err(RetryError::NotRetried(error)) => Err(error),
+        Err(RetryError::Retried { retried, error }) => Err(error.context(format!(
+            "could not pair through the {} relay {} either, after the primary route failed: {:#}",
+            retried.retry.home, retried.retry.relay, retried.first
         ))),
     }
 }

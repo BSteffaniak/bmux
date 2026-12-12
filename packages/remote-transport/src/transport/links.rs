@@ -50,7 +50,6 @@
 use super::delegation;
 use super::manager::HostRoute;
 use super::{SESSION_V2_ALPN, close};
-use crate::relay::Home;
 use async_trait::async_trait;
 use bmux_error::{Context as _, Result};
 use bmux_plugin_runtime::rt::quic::p2p::{P2pConnection, P2pEndpoint};
@@ -65,10 +64,11 @@ pub use switchy_connect::Link;
 use switchy_connect::admission::{
     Admission, Admitted, Credential, Credentialed, PeerInfo, Refusal as Refused,
 };
+use switchy_connect::homes::Homes;
 use switchy_connect::observe::{BackendReport, DecisionOutcome, RouteDecision};
 pub use switchy_connect::observe::{ConnectorReport, LinkReport};
 use switchy_connect::p2p::P2pSession;
-use switchy_connect::policy::{Criterion, RoutePolicy};
+use switchy_connect::policy::RoutePolicy;
 use switchy_connect::pool::{Dial, DialRefusal, LinkPool, PoolError};
 use switchy_connect::resume::{KindId, ResumeConfig};
 use switchy_connect::{Backend, Channel, Connector, ConnectorConfig, DialContext, LinkEvent};
@@ -247,10 +247,19 @@ fn connector_secret(key: &quic::SecretKey) -> switchy_p2p::SecretKey {
     switchy_p2p::SecretKey::from_bytes(&key.to_bytes())
 }
 
-/// Relay URLs compared as origins (`https://r.example` and
-/// `https://r.example/` are one relay).
-fn same_relay(a: &str, b: &str) -> bool {
-    a.trim_end_matches('/') == b.trim_end_matches('/')
+/// Where `route`'s host is: its addresses and its saved relay.
+#[must_use]
+pub fn peer_addr(route: &HostRoute) -> PeerAddr {
+    let addr = route
+        .addrs
+        .iter()
+        .fold(PeerAddr::new(peer_id(&route.host_key)), |addr, direct| {
+            addr.with_hint(AddrHint::Direct(*direct))
+        });
+    route
+        .relay
+        .iter()
+        .fold(addr, |addr, relay| addr.with_relay(relay.clone()))
 }
 
 /// How quickly links measure their routes and move off a throttled one.
@@ -309,14 +318,9 @@ impl LinkTuning {
 }
 
 /// The routes a policy prefers, in order: its homes, the primary first.
-fn policy(homes: &[Home], tuning: &LinkTuning) -> RoutePolicy {
+fn policy(homes: &Homes, tuning: &LinkTuning) -> RoutePolicy {
     let mut policy = tuning.apply(RoutePolicy::default());
-    if homes.len() > 1 {
-        policy.criteria.push(Criterion::Prefer {
-            order: homes.iter().map(|home| home.name.to_owned()).collect(),
-            weight: 1.0,
-        });
-    }
+    policy.criteria.extend(homes.prefer(1.0));
     policy
 }
 
@@ -477,40 +481,13 @@ pub fn path_of(link: &Link) -> (&'static str, Option<Duration>) {
 // ---- Connecting side ------------------------------------------------------------
 
 /// One connecting home as a backend: a `switchy_p2p` backend over the home's
-/// endpoint that dials only the hints it is homed for, and vouches for
-/// every channel with the device key before the link uses it.
+/// endpoint that dials only through its home's relays
+/// ([`Homes::backend`]), and vouches for every channel with the device key
+/// before the link uses it.
 struct HomeBackend {
     inner: switchy_connect::P2pBackend<P2pEndpoint>,
-    /// Relays this home dials through; empty for a home that finds peers
-    /// itself (n0's), which takes every relay hint no other home claims.
-    relays: Vec<String>,
-    /// Relays other homes claim.
-    others: Vec<String>,
     device: quic::SecretKey,
     endpoint_id: quic::PublicKey,
-}
-
-impl HomeBackend {
-    /// `addr` with only the hints this home uses: every direct address, and
-    /// its own relays.
-    fn hints(&self, addr: &PeerAddr) -> PeerAddr {
-        let hints = addr
-            .hints
-            .iter()
-            .filter(|hint| match hint {
-                AddrHint::Relay(url) => {
-                    if self.relays.is_empty() {
-                        !self.others.iter().any(|other| same_relay(other, url))
-                    } else {
-                        self.relays.iter().any(|own| same_relay(own, url))
-                    }
-                }
-                _ => true,
-            })
-            .cloned()
-            .collect();
-        PeerAddr { id: addr.id, hints }
-    }
 }
 
 #[async_trait]
@@ -520,7 +497,7 @@ impl Backend for HomeBackend {
     }
 
     fn can_reach(&self, addr: &PeerAddr) -> bool {
-        self.inner.can_reach(&self.hints(addr))
+        self.inner.can_reach(addr)
     }
 
     fn local_hints(&self) -> Vec<AddrHint> {
@@ -528,7 +505,7 @@ impl Backend for HomeBackend {
     }
 
     fn reachability(&self, addr: &PeerAddr) -> std::result::Result<Vec<AddrHint>, String> {
-        self.inner.reachability(&self.hints(addr))
+        self.inner.reachability(addr)
     }
 
     fn observer(&self) -> Option<Observer<EndpointEvent>> {
@@ -546,10 +523,7 @@ impl Backend for HomeBackend {
         limits: &TransportLimits,
         context: &DialContext,
     ) -> std::result::Result<Channel, ConnectError> {
-        let channel = self
-            .inner
-            .dial(&self.hints(addr), protocol, limits, context)
-            .await?;
+        let channel = self.inner.dial(addr, protocol, limits, context).await?;
         let Channel::Session(session) = channel else {
             return Err(ConnectError::dial("a p2p backend produced a pipe"));
         };
@@ -682,7 +656,7 @@ impl HostLink {
 /// host over all of them (a [`LinkPool`] keyed by host key).
 pub struct Dialer {
     pool: LinkPool<quic::PublicKey>,
-    homes: Vec<Home>,
+    homes: Homes,
     limits: TransportLimits,
 }
 
@@ -696,8 +670,9 @@ impl std::fmt::Debug for Dialer {
 }
 
 impl Dialer {
-    /// Links from `endpoints` (one per home, bound with the process's own
-    /// key `session`), each channel vouched for by `device`, dialed with
+    /// Links over `backends` (one per home of `homes`, each over an
+    /// endpoint bound with the process's own key `session`: see
+    /// [`Homes::bind`]), each channel vouched for by `device`, dialed with
     /// `limits` and measured as `tuning` says. A host that refuses the
     /// link ALPN is not dialed for a link again for [`LINKLESS_RECHECK`].
     /// Must be made on the host runtime.
@@ -705,24 +680,16 @@ impl Dialer {
     pub fn new(
         device: &quic::SecretKey,
         session: &quic::SecretKey,
-        endpoints: Vec<(Home, quic::Endpoint)>,
+        homes: Homes,
+        backends: Vec<switchy_connect::P2pBackend<P2pEndpoint>>,
         limits: TransportLimits,
         tuning: &LinkTuning,
     ) -> Self {
-        let homes: Vec<Home> = endpoints.iter().map(|(home, _)| home.clone()).collect();
-        let backends: Vec<Arc<dyn Backend>> = endpoints
+        let backends: Vec<Arc<dyn Backend>> = backends
             .into_iter()
-            .map(|(home, endpoint)| {
-                let others = homes
-                    .iter()
-                    .filter(|other| other.name != home.name)
-                    .flat_map(|other| other.hint_relays.iter().cloned())
-                    .collect();
+            .map(|inner| {
                 Arc::new(HomeBackend {
-                    inner: switchy_connect::P2pBackend::new(P2pEndpoint::new(endpoint))
-                        .with_name(home.name),
-                    relays: home.hint_relays,
-                    others,
+                    inner,
                     device: device.clone(),
                     endpoint_id: session.public(),
                 }) as Arc<dyn Backend>
@@ -755,22 +722,7 @@ impl Dialer {
     /// Where to dial `route`'s host: its addresses, its saved relay, and
     /// every home's own relays (bmux's, under `auto`).
     fn addr(&self, route: &HostRoute) -> PeerAddr {
-        let mut addr = PeerAddr::new(peer_id(&route.host_key));
-        for direct in &route.addrs {
-            addr = addr.with_hint(AddrHint::Direct(*direct));
-        }
-        let relays = route
-            .relay
-            .iter()
-            .chain(self.homes.iter().flat_map(|home| home.hint_relays.iter()));
-        let mut seen: Vec<&str> = Vec::new();
-        for relay in relays {
-            if !seen.iter().any(|known| same_relay(known, relay)) {
-                seen.push(relay);
-                addr = addr.with_hint(AddrHint::Relay(relay.clone()));
-            }
-        }
-        addr
+        self.homes.addr(peer_addr(route))
     }
 
     /// The link to `route`'s host, dialing one when there is none or the
@@ -1307,7 +1259,7 @@ pub fn describe_link(report: &LinkReport) -> Vec<String> {
 /// Fails when the endpoint cannot be bound.
 pub async fn bind_home(
     secret: &quic::SecretKey,
-    home: &Home,
+    home: &crate::relay::Home,
     bind_ip: Option<std::net::IpAddr>,
 ) -> Result<quic::Endpoint> {
     let config = quic::EndpointConfig {
