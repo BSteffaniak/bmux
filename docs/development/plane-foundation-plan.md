@@ -879,10 +879,11 @@ recordings replay through operations.
 `bmux_tui::picture::cache::PictureCache`, lent to a frame with `Frame::lend_picture_cache` and
 taken back after its paint (one lending is one frame of the cache). `PaintCx::paint_retained`
 (and `paint_retained_at`, for a child placed other than by one of its parent's `ChildLayout`s)
-consults it. Composition containers paint every child through it, and so do the
+consults it. Composition containers paint every child through it (`Surface`'s child and
+`Overlay`'s foreground included, since the direct child paint cleanup below), and so do the
 `bmux_tui_components` containers that place children (`Dialog`, `FormField`, `ModalFrame` panel,
 child and title, `PanelGroup`, `PickerFrame` chrome and content, `Pane` surface and title,
-`ScrollView` content). `PaintCx::paint_component` paints through it when the component's layout is
+`ScrollView` content, `VirtualList` items, a `Plane`'s live item bodies). `PaintCx::paint_component` paints through it when the component's layout is
 exactly the requested area; a layout of another size (one that ignored its tight constraints) is
 painted directly clipped to the area, as before F4. Components that paint their own pieces
 directly (surfaces, rows, glyphs) are cached as part of whatever paints them through the cache.
@@ -934,7 +935,8 @@ documents the key, verification, eviction and counters in the performance contra
 `packages/tui-components/README.md` keeps wrapped-row caches unsupported and points to pictures.
 `scripts/check-tui-paint-caches.sh` (run in CI with `bmux_tui`) rejects rendered-row, wrapped-row
 and line caches in the TUI layers and any use of `PictureCache`, `lend_picture_cache` or
-`take_picture_cache` outside `bmux_tui`.
+`take_picture_cache` outside `bmux_tui`, and (see "Direct child paints") any direct `.paint(`
+call in the TUI layers' library code that `scripts/tui-direct-paints.allow` does not list.
 
 ### F4 API changes
 
@@ -950,7 +952,9 @@ and line caches in the TUI layers and any use of `PictureCache`, `lend_picture_c
 - Changed: `ComponentRevision` has a private field (construct it with `new`); `PaintCx::{clock,
   layout_cx, clip, cursor, selection, focus_scope}` are no longer `const` (they note the read);
   `PaintCx::paint_component` (when the layout is exactly the area), composition children and the
-  child-placing `bmux_tui_components` containers paint through `paint_retained`.
+  child-placing `bmux_tui_components` containers paint through `paint_retained`; since the direct
+  child paint cleanup, so do `Surface`'s child, `Overlay`'s foreground, `VirtualList` items and
+  a `Plane`'s live item bodies.
 
 ### F4 measurements
 
@@ -1016,6 +1020,97 @@ units of work (full repaint 5,800,779.57 units a frame, as at F3; idle root surf
 against 32,378 at F1). Those paths prepare frames through `PresentationState` and now lend it the
 cache each frame, which costs no counted work beyond noise; they paint no `paint_retained`
 components, so their output is unchanged.
+
+### Direct child paints
+
+A child painted with a direct `child.paint(layout, cx)` call never reaches the cache: it has no
+entry of its own and is cached only as part of whatever ancestor reaches it through
+`paint_retained`. Every direct `.paint(` call in the library code of `bmux_tui`,
+`bmux_tui_components`, `bmux_tui_runtime` and `bmux_arrange` was audited: of the 315 `.paint(`
+calls in those crates, 52 were library code (the rest are tests painting the component under
+test) and 4 of those painted a reusable child component subtree past the cache.
+
+Routed through `paint_retained` (no output changes; every frame snapshot, picture replay and
+cached-frame check is unchanged):
+
+- `Surface`'s child (under its content style). It keeps a picture when it paints over blank cells
+  or opaquely, so a panel whose border or background changes (focus) draws its content.
+- `Overlay`'s foreground: the background's cells under it are cleared to blank first, so a dialog
+  over live content keeps a picture and is drawn while the content beneath it changes.
+- `VirtualList` items (built per frame from their source, at their item's layout): scrolling moves
+  items to new rows, and pictures are local, so items shown again are drawn.
+- A `Plane`'s live item bodies at `Live` and `Reflowed` detail, when their layout is exactly the
+  item's size (as `paint_component`); a body of another size paints clipped to the item, as
+  before. A body painting text over the card's interior fill keeps no picture (as any child
+  writing over its parent's fill); one that paints opaquely is drawn while the plane pans.
+
+The 49 library calls that paint directly (the 48 others and the routed plane body's fallback),
+each listed with its reason in `scripts/tui-direct-paints.allow`:
+
+- **Framework (4)**: `paint_retained_at`'s own paint, `paint_component` for a layout that ignored
+  its tight constraints, `PictureRecording::record_component`, `Element` forwarding to what it
+  erases. The snapshot harness's scene backgrounds (2) are test support.
+- **Delegation (11)**: a wrapper painting the component it wraps or builds from the same layout
+  node (`Padding` and `Fill` to their `Surface`, `Disclosure`, `DialogComponent`,
+  `TextInputBoxComponent`, `ModalFrame`'s tree, scrim and borrowed child, `Pane`'s and
+  `VirtualList`'s borrowed components, `TextInputComponent`). The wrapper's entry is keyed by the
+  same `LayoutId`, so a second entry would collide with it.
+- **Not components (19)**: scrollbars, lists, menus and date pickers painted from caller state into
+  an area, rasters, the plane's overview and zoom control. They have no layout node, identity or
+  revision; they are cached with the component that calls them.
+- **Background fills (9)**: an empty `Surface` built during paint to fill a component's own layout
+  child before the component writes over it (status, key hint and progress bars, sparklines,
+  empty states, text views, selectable lists, the picker frame's panel). Drawing its picture
+  copies as many cells as the fill writes, plus a lookup and fingerprint every frame and two
+  recordings; the component's entry includes it.
+- **Viewports declaring no revision (2)**: `SelectableList`'s `ItemRows` and `Table`'s `BodyRows`
+  borrow paint-time state and report no revision, so the cache would always paint them, after
+  hashing the scroll view's revision (an allocation) every frame.
+- **The text view's viewport (1)**: its revision includes the scroll offset and its text is the
+  view's, so whenever the view repaints its viewport changed too; routed, it only added a lookup a
+  frame (cache_showcase: two more entries, a miss on each changing frame, no hit), and it paints
+  over the view's background fill, which keeps no picture anyway.
+- **A plane body of another size (1)**, painted clipped to its item as `paint_component` does.
+
+`scripts/check-tui-paint-caches.sh` lists every direct `.paint(` call outside test modules
+(`#[cfg(test)] mod name {` at the top level, `tests.rs`, `*_tests.rs`, `tests/`) and benches, and
+fails on any the allowlist does not name (one entry per call: `path: the trimmed source line`) and
+on any entry that no longer matches a call. New tests check the routed paths draw from the cache:
+`an_overlay_foreground_is_drawn_from_the_cache_while_its_background_changes`,
+`a_surface_child_is_drawn_from_the_cache_while_its_border_changes` (`bmux_tui`) and
+`scrolled_items_are_drawn_from_the_picture_cache` (`bmux_tui_components`, comparing the bytes
+written with and without the cache); each fails without its routing.
+
+**Measurements** (release builds; instructions per frame retired by the draw, through
+`Terminal::draw` with verification off, 100x40, after ten warm-up frames; instruction counts
+repeat within about 0.3% between builds):
+
+| Scenario | Before, cached | After, cached | No cache | Change |
+| --- | ---: | ---: | ---: | ---: |
+| A dialog (bordered `Surface`, 12 rows) in an `Overlay` over 31 rows, one changing each frame | 1,518,683 | 1,370,533 | 1,493,878 | −9.8% |
+| A bordered panel of 36 rows whose border colour changes every 4 frames | 1,555,588 | 1,518,330 | 1,546,666 | −2.4% |
+| A `VirtualList` of bordered two-line cards scrolling a row every 2 frames | 2,778,512 | 1,721,305 | 2,499,126 | −38.0% |
+| A `VirtualList` of one-line text rows scrolling a row every 2 frames | 1,178,608 | 1,203,232 | 905,418 | +2.1% |
+| `plane_showcase` at zoom 1 panning a column every 2 frames (bodies declare no revision) | 2,047,240 | 2,050,126 | 2,042,668 | +0.1% |
+
+Before, the cached dialog and the cached card list cost more than no cache at all (the containers
+recorded and missed while their children were painted); after, both are cheaper than no cache.
+One-line text rows cost a little more: drawing a row's picture copies the whole row where the
+paint wrote a few cells, and each newly revealed row is recorded and confirmed; the list itself
+already cost 30% more with the cache than without before this change (it repaints every frame it
+scrolls). Plane bodies that declare no revision (the showcase's) skip the cache after reading
+their revision.
+
+The `components` bench (`scripts/perf-render.py`) does not reach the routed paths (its rows are a
+`Column`'s children and its cards are painted with `paint_component`): every scenario matches the
+committed baselines within 0.03% of instructions, with identical allocations and bytes. The
+`cache_showcase` counters are unchanged (warm-up: 94 hits, 42 misses; 100 steady frames: 1,185
+hits, 110 misses, 91.5%; 100 frames with everything changing: no hit, 2,098 misses; settling again:
+1,147 hits, 162 misses; 21 entries, no revision mismatch): its panels' children were already
+painted through the cache, and with the text view's viewport routed it only gained two entries
+and 200 misses over the 100 changing frames, which is why that call stays direct. Hit rates as a
+ratio can fall where caching moves up a level (the bordered panel: 36 hits a frame on its rows
+before, one on its content after), so the instruction counts above are the measure.
 
 ## F5: the cell resampler
 
