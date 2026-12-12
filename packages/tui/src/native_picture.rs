@@ -13,13 +13,17 @@
 //! focus, selection and semantics are the same whoever presents, and a presenter that ignores
 //! native draws shows exactly what a terminal shows. A native presenter draws the cells, then
 //! each native picture in order through its projection, clipped to [`NativePicture::visible`]
-//! minus [`NativePicture::hidden`] (cells painted over after the draw, or occluded), above the
-//! images before [`NativePicture::image_boundary`] and below the later ones.
+//! minus [`NativePicture::hidden`] (cells the fallback did not replace outright, cells painted
+//! over after the draw, and occluded cells), above the images before
+//! [`NativePicture::image_boundary`] and below the later ones.
 //!
 //! [`PicturePath::Pixels`] asks a presenter to rasterize the picture to pixels itself
 //! ([`PictureRasterizer`], then [`warp_picture`]) for a projection it cannot draw natively.
 //! [`ReferencePresenter`] is the deterministic reference presenter the tests present through.
 //! The design is the plan's F7 (`docs/development/plane-foundation-plan.md`).
+
+#[cfg(test)]
+mod tests;
 
 use crate::buffer::Buffer;
 use crate::geometry::{Point, Rect};
@@ -185,8 +189,10 @@ impl NativePicture {
     }
 
     /// Cells of [`Self::visible`] where the draw must not show, as row runs sorted by row and
-    /// column: cells that no longer hold the draw's fallback when the frame was prepared, and
-    /// cells a later occlusion covers.
+    /// column: cells its fallback did not replace outright (where the picture is transparent,
+    /// drawn over or restyled, the cells under it show), cells that no longer hold that
+    /// fallback when the frame was prepared (painted over later), and cells a later occlusion
+    /// covers.
     #[must_use]
     pub fn hidden(&self) -> &[Rect] {
         &self.hidden
@@ -223,8 +229,9 @@ impl NativePicture {
     }
 }
 
-/// A native draw staged on a frame: the draw, the fallback cells it left (frame cells) and how
-/// many occlusions came before it. Its hidden cells are resolved when the frame is prepared.
+/// A native draw staged on a frame: the draw, the fallback cells it left (frame cells), which of
+/// them it replaced outright, and how many occlusions came before it. Its hidden cells are
+/// resolved when the frame is prepared.
 #[derive(Debug, Clone)]
 pub(crate) struct StagedNative {
     pub(crate) picture: Picture,
@@ -232,6 +239,8 @@ pub(crate) struct StagedNative {
     pub(crate) path: PicturePath,
     pub(crate) image_boundary: usize,
     pub(crate) fallback: Buffer,
+    /// Per cell of `fallback` (row-major), whether the draw replaced it outright.
+    pub(crate) owned: Vec<bool>,
     pub(crate) occlusions_before: usize,
 }
 
@@ -259,7 +268,16 @@ impl StagedNative {
             let mut start = None;
             for x in visible.x..visible.right() {
                 let point = Point::new(x, y);
-                let hide = !fallback_area.contains(point)
+                let owned = fallback_area.contains(point)
+                    && self
+                        .owned
+                        .get(
+                            usize::from(y - fallback_area.y) * usize::from(fallback_area.width)
+                                + usize::from(x - fallback_area.x),
+                        )
+                        .copied()
+                        .unwrap_or(false);
+                let hide = !owned
                     || !self.fallback.same_cell_at(buffer, point)
                     || later.iter().any(|area| area.contains(point));
                 match (hide, start) {

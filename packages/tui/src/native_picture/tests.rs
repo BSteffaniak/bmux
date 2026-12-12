@@ -1,0 +1,475 @@
+use std::path::PathBuf;
+
+use super::{
+    NativeProjections, PictureCapabilities, PictureRasterizer, PicturePath, PixelMetrics,
+    Provenance, ReferencePresenter, ReferenceRasterizer,
+};
+use crate::buffer::Buffer;
+use crate::component::{
+    Component, ComponentRevision, Constraints, LayoutCx, LayoutId, LayoutNode, LogicalSize,
+};
+use crate::damage::{Damage, DamagePolicy};
+use crate::frame::Frame;
+use crate::geometry::{Point, Rect};
+use crate::hit::HitRegion;
+use crate::paint::{LocalRect, PaintCx};
+use crate::picture::cache::PictureCacheConfig;
+use crate::picture::{Picture, PictureCellCoverage, PictureRecording, PictureReplay};
+use crate::presentation::{PreparedPresentation, PresentationState};
+use crate::projection::{Projection, ProjectionClass, Quad};
+use crate::snapshot::{check_snapshot, frame_snapshot, native_presentation_snapshot, track_writes};
+use crate::style::{Color, Style};
+use crate::text::Line;
+
+const AREA: Rect = Rect::new(0, 0, 32, 12);
+const CARD: Rect = Rect::new(0, 0, 10, 4);
+const METRICS: PixelMetrics = PixelMetrics::new(4, 8);
+
+const AFFINE: PictureCapabilities = PictureCapabilities::native(NativeProjections::Affine);
+const PROJECTIVE: PictureCapabilities = PictureCapabilities::native(NativeProjections::Projective);
+const PIXELS: PictureCapabilities =
+    PictureCapabilities::native(NativeProjections::Affine).with_pixel_fallback(true);
+
+/// Every capability set the tests present with.
+const CAPABILITIES: [PictureCapabilities; 4] = [
+    PictureCapabilities::CELLS_ONLY,
+    AFFINE,
+    PIXELS,
+    PROJECTIVE,
+];
+
+/// A filled card with a title, a transparent corner and a hit region.
+fn card(cx: &mut PaintCx<'_, '_>) {
+    cx.fill(
+        LocalRect::new(0, 0, 10, 3),
+        " ",
+        Style::new().bg(Color::Blue),
+    );
+    cx.write_line(
+        LocalRect::new(1, 1, 8, 1),
+        &Line::from("native"),
+    );
+    cx.fill(
+        LocalRect::new(0, 3, 6, 1),
+        "=",
+        Style::new().fg(Color::Yellow).bg(Color::Green),
+    );
+    cx.push_hit(HitRegion::new("card", Rect::new(0, 0, 10, 4)));
+}
+
+fn card_picture() -> Picture {
+    PictureRecording::new(CARD).record(card).expect("the card records")
+}
+
+fn background(cx: &mut PaintCx<'_, '_>) {
+    cx.fill(LocalRect::terminal(AREA), ".", Style::new().fg(Color::Red));
+}
+
+fn scaled() -> Projection {
+    Projection::scale(1.5).expect("a scale").offset_by(4, 2)
+}
+
+fn rotated() -> Projection {
+    Projection::rotate(0.2).expect("a rotation").offset_by(8, 1)
+}
+
+fn perspective() -> Projection {
+    Projection::quad_to_quad(
+        Quad::from_cell_rect(CARD),
+        Quad {
+            corners: [[4.0, 1.0], [26.0, 2.0], [28.0, 10.0], [2.0, 9.0]],
+        },
+    )
+    .expect("a perspective")
+}
+
+fn projections() -> [(&'static str, Projection); 3] {
+    [
+        ("scaled", scaled()),
+        ("rotated", rotated()),
+        ("perspective", perspective()),
+    ]
+}
+
+/// The background with the card drawn through `projection`.
+fn scene(projection: Projection) -> impl Fn(&mut PaintCx<'_, '_>) {
+    move |cx| {
+        background(cx);
+        cx.draw_picture_projected(&card_picture(), &projection)
+            .expect("a projected draw");
+    }
+}
+
+/// Paint `paint` into a frame for `capabilities`, with written spans tracked.
+fn framed(
+    capabilities: PictureCapabilities,
+    paint: &dyn Fn(&mut PaintCx<'_, '_>),
+) -> (String, Vec<super::NativePicture>) {
+    let mut buffer = Buffer::empty(AREA);
+    let mut frame = Frame::new(&mut buffer);
+    frame.set_picture_capabilities(capabilities);
+    track_writes(&mut frame);
+    paint(&mut PaintCx::new(&mut frame));
+    (frame_snapshot(&frame), frame.native_pictures())
+}
+
+/// `snapshot` without its native draws.
+fn without_native(snapshot: &str) -> String {
+    let mut out = String::new();
+    let mut skipping = false;
+    for line in snapshot.lines() {
+        if line.starts_with('[') {
+            skipping = line == "[native-pictures]";
+        }
+        if !skipping {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Prepare one full frame of `paint` for `capabilities`.
+fn prepared(
+    capabilities: PictureCapabilities,
+    paint: impl FnOnce(&mut PaintCx<'_, '_>),
+) -> PreparedPresentation {
+    let mut state = PresentationState::new(AREA);
+    state.set_picture_capabilities(capabilities);
+    state
+        .prepare(Damage::Full, paint)
+        .expect("a first frame is prepared")
+}
+
+fn snapshot_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/native_snapshots")
+        .join(format!("{name}.snap"))
+}
+
+fn check(name: &str, capabilities: PictureCapabilities, prepared: &PreparedPresentation) {
+    check_snapshot(
+        &snapshot_path(name),
+        &native_presentation_snapshot(prepared, capabilities, METRICS),
+    );
+}
+
+#[test]
+fn capabilities_choose_each_draws_path() {
+    use PicturePath::{Cells, Native, Pixels};
+    use ProjectionClass::{Affine, IntegerTranslate, Projective, UniformScale};
+    assert_eq!(PictureCapabilities::default(), PictureCapabilities::CELLS_ONLY);
+    let table = [
+        (PictureCapabilities::CELLS_ONLY, [Cells, Cells, Cells, Cells]),
+        (AFFINE, [Cells, Native, Native, Cells]),
+        (PIXELS, [Cells, Native, Native, Pixels]),
+        (PROJECTIVE, [Cells, Native, Native, Native]),
+        (
+            PictureCapabilities::CELLS_ONLY.with_pixel_fallback(true),
+            [Cells, Pixels, Pixels, Pixels],
+        ),
+    ];
+    for (capabilities, paths) in table {
+        for (class, path) in [IntegerTranslate, UniformScale, Affine, Projective]
+            .into_iter()
+            .zip(paths)
+        {
+            assert_eq!(capabilities.path(class), path, "{capabilities:?} {class:?}");
+        }
+    }
+    assert!(!PictureCapabilities::CELLS_ONLY.draws_pictures());
+    assert_eq!(PROJECTIVE.intersect(PIXELS), AFFINE);
+    assert_eq!(
+        PROJECTIVE.intersect(PictureCapabilities::CELLS_ONLY),
+        PictureCapabilities::CELLS_ONLY
+    );
+}
+
+/// The cells and every metadata channel are the cell presenter's, whatever the capabilities:
+/// native draws are only added beside them.
+#[test]
+fn cells_and_metadata_do_not_depend_on_the_capabilities() {
+    for (name, projection) in projections() {
+        let (cells_only, none) = framed(PictureCapabilities::CELLS_ONLY, &scene(projection));
+        assert!(none.is_empty(), "{name}: a cell frame stages no draw");
+        assert!(!cells_only.contains("[native-pictures]"));
+        for capabilities in CAPABILITIES {
+            let (snapshot, draws) = framed(capabilities, &scene(projection));
+            assert_eq!(without_native(&snapshot), cells_only, "{name} {capabilities:?}");
+            let expected = capabilities.path(projection.class());
+            assert_eq!(
+                draws.iter().map(super::NativePicture::path).collect::<Vec<_>>(),
+                if expected == PicturePath::Cells {
+                    Vec::new()
+                } else {
+                    vec![expected]
+                },
+                "{name} {capabilities:?}"
+            );
+        }
+    }
+}
+
+/// An integer translation is exact in cells and never staged.
+#[test]
+fn integer_translations_are_never_native() {
+    let (_, draws) = framed(PROJECTIVE.with_pixel_fallback(true), &|cx| {
+        cx.draw_picture_projected(&card_picture(), &Projection::offset(3, 2))
+            .expect("an exact draw");
+    });
+    assert!(draws.is_empty());
+}
+
+/// Cells painted over a draw later, and later occlusions, hide it there and nowhere else.
+#[test]
+fn later_paints_and_occlusions_hide_the_draw() {
+    let (_, draws) = framed(AFFINE, &|cx| {
+        scene(scaled())(cx);
+        cx.write_line(LocalRect::new(5, 3, 4, 1), &Line::from("over"));
+        cx.occlude(LocalRect::new(12, 6, 2, 1));
+    });
+    let [draw] = draws.as_slice() else {
+        panic!("one draw: {draws:?}");
+    };
+    for x in 5..9 {
+        assert!(!draw.shows(Point::new(x, 3)), "the label hides {x},3");
+    }
+    assert!(!draw.shows(Point::new(12, 6)) && !draw.shows(Point::new(13, 6)));
+    assert!(draw.shows(Point::new(4, 2)) && draw.shows(Point::new(11, 6)));
+    assert_eq!(
+        draw.hidden(),
+        &[Rect::new(5, 3, 4, 1), Rect::new(12, 6, 2, 1)],
+        "nothing else is hidden"
+    );
+    // A later picture drawn over it hides it where its fallback replaced the first one's.
+    let (_, draws) = framed(AFFINE, &|cx| {
+        scene(scaled())(cx);
+        cx.draw_picture_projected(&card_picture(), &scaled().offset_by(3, 1))
+            .expect("a second draw");
+    });
+    assert_eq!(draws.len(), 2);
+    assert!(!draws[0].shows(Point::new(9, 4)) && draws[1].shows(Point::new(9, 4)));
+}
+
+/// A recorded paint that draws a projected picture stages the same draw when it is replayed,
+/// through either path, as painting it there does.
+#[test]
+fn replayed_pictures_stage_the_same_draws() {
+    let bounds = Rect::new(0, 0, 24, 10);
+    let inner = |cx: &mut PaintCx<'_, '_>| {
+        cx.draw_picture_projected(&card_picture(), &Projection::scale(1.5).unwrap().offset_by(1, 1))
+            .expect("a projected draw");
+        cx.write_line(LocalRect::new(2, 2, 3, 1), &Line::from("top"));
+    };
+    for capabilities in CAPABILITIES {
+        for (x, y) in [(3, 1), (-4, 2), (20, 5)] {
+            let (direct, direct_draws) = framed(capabilities, &|cx| {
+                background(cx);
+                cx.with_child(x, y, LocalRect::terminal(bounds), inner);
+            });
+            for replay in [PictureReplay::Auto, PictureReplay::Operations] {
+                let (replayed, replayed_draws) = framed(capabilities, &|cx| {
+                    background(cx);
+                    let picture = cx.record_picture(bounds, inner).expect("records");
+                    cx.draw_picture_with(&picture, x, y, replay);
+                });
+                assert_eq!(replayed, direct, "{capabilities:?} at {x},{y} {replay:?}");
+                assert_eq!(replayed_draws.len(), direct_draws.len());
+                for (a, b) in replayed_draws.iter().zip(&direct_draws) {
+                    assert!(a.same_draw(b), "{capabilities:?} at {x},{y} {replay:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A component drawing a projected picture, painted from the picture cache, stages the draw it
+/// stages when painted.
+#[test]
+fn cached_components_stage_their_draws() {
+    struct Thumbnail;
+    impl Component for Thumbnail {
+        fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+            LayoutNode::leaf(
+                LayoutId::new("thumbnail"),
+                constraints.constrain(LogicalSize::new(24, 10)),
+            )
+        }
+
+        fn paint(&self, _layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+            let projection = Projection::scale(1.5).unwrap().offset_by(1, 1);
+            cx.paint_projected(&projection, CARD, card)
+                .expect("a projected paint");
+        }
+
+        fn revision(&self) -> ComponentRevision {
+            ComponentRevision::new(1, 1)
+        }
+    }
+    let paint = |cx: &mut PaintCx<'_, '_>| {
+        background(cx);
+        cx.paint_component(&Thumbnail, Rect::new(2, 1, 24, 10));
+    };
+    let expected = prepared(AFFINE, paint);
+    assert_eq!(expected.native_pictures().len(), 1);
+    let mut state = PresentationState::new(AREA);
+    state.set_picture_cache(Some(PictureCacheConfig {
+        verify: false,
+        ..PictureCacheConfig::DEFAULT
+    }));
+    state.set_picture_capabilities(AFFINE);
+    for frame in 0..6 {
+        let prepared = state.prepare(Damage::Full, paint).expect("a full frame");
+        assert_eq!(prepared.buffer(), expected.buffer(), "frame {frame}");
+        assert_eq!(prepared.native_pictures().len(), 1, "frame {frame}");
+        assert!(
+            prepared.native_pictures()[0].same_draw(&expected.native_pictures()[0]),
+            "frame {frame}"
+        );
+        state
+            .present_prepared(Some(prepared), |_, _| Ok::<_, ()>(()))
+            .expect("delivered");
+    }
+    let stats = state.picture_cache_stats().expect("a cache");
+    assert!(stats.hits > 0, "{stats:?}");
+    assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+}
+
+/// Changing the capabilities drops the committed cells, so the next frame is full.
+#[test]
+fn changing_capabilities_repaints_in_full() {
+    let mut state = PresentationState::new(AREA);
+    let first = state.prepare(Damage::Full, scene(scaled()));
+    state
+        .present_prepared(first, |_, _| Ok::<_, ()>(()))
+        .expect("delivered");
+    assert!(state.retained_buffer().is_some());
+    state.set_picture_capabilities(PictureCapabilities::CELLS_ONLY);
+    assert!(state.retained_buffer().is_some(), "unchanged capabilities keep the cells");
+    state.set_picture_capabilities(AFFINE);
+    assert!(state.retained_buffer().is_none());
+    assert_eq!(state.picture_capabilities(), AFFINE);
+}
+
+/// The reference rasterizer leaves transparent and restyled cells transparent, and a presenter
+/// that declared nothing shows the cells only.
+#[test]
+fn rasterizing_and_presenting_follow_the_coverage_and_the_declaration() {
+    let picture = PictureRecording::new(Rect::new(0, 0, 3, 1))
+        .record(|cx| {
+            cx.set_cell(0, 0, "a", Style::new().bg(Color::Red));
+            cx.restyle(LocalRect::new(2, 0, 1, 1), Style::new().fg(Color::Green));
+        })
+        .expect("records");
+    assert_eq!(picture.coverage_at(Point::new(0, 0)), PictureCellCoverage::DrawnOver);
+    assert_eq!(picture.coverage_at(Point::new(1, 0)), PictureCellCoverage::Transparent);
+    assert_eq!(picture.coverage_at(Point::new(2, 0)), PictureCellCoverage::Restyled);
+    assert_eq!(picture.coverage_at(Point::new(9, 9)), PictureCellCoverage::Transparent);
+    let image = ReferenceRasterizer::default().rasterize(&picture, METRICS);
+    assert_eq!((image.width(), image.height()), (12, 8));
+    assert_eq!(image.pixel(0, 0), [0xcd, 0, 0, 0xff], "a red background");
+    assert_eq!(image.pixel(5, 4)[3], 0, "a transparent cell");
+    assert_eq!(image.pixel(9, 4)[3], 0, "a restyled cell");
+
+    let frame = prepared(PROJECTIVE, scene(perspective()));
+    assert_eq!(frame.native_pictures().len(), 1);
+    let cells = ReferencePresenter::new(METRICS, PictureCapabilities::CELLS_ONLY).present(&frame);
+    let native = ReferencePresenter::new(METRICS, PROJECTIVE).present(&frame);
+    let area = cells.area();
+    let mut shown = 0;
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            assert_eq!(cells.provenance(Point::new(x, y)), Some(Provenance::Cell));
+            if native.provenance(Point::new(x, y)) == Some(Provenance::Native) {
+                shown += 1;
+            }
+        }
+    }
+    assert!(shown > 20, "the perspective draw shows natively: {shown} cells");
+}
+
+/// Snapshots of each capability set presenting each kind of projection.
+#[test]
+fn reference_presentations() {
+    for (name, projection) in projections() {
+        for (label, capabilities) in [
+            ("cells", PictureCapabilities::CELLS_ONLY),
+            ("affine", AFFINE),
+            ("pixels", PIXELS),
+            ("projective", PROJECTIVE),
+        ] {
+            check(
+                &format!("{name}_{label}"),
+                capabilities,
+                &prepared(capabilities, scene(projection)),
+            );
+        }
+    }
+}
+
+/// A label painted over a native draw, and an overlay occluding it, show over it.
+#[test]
+fn reference_presentations_of_covered_draws() {
+    check(
+        "covered_by_label",
+        AFFINE,
+        &prepared(AFFINE, |cx| {
+            scene(scaled())(cx);
+            cx.write_line(LocalRect::new(5, 3, 7, 1), &Line::from("covered"));
+        }),
+    );
+    check(
+        "occluded_by_overlay",
+        PROJECTIVE,
+        &prepared(PROJECTIVE, |cx| {
+            scene(perspective())(cx);
+            cx.occlude(LocalRect::new(10, 4, 8, 3));
+            cx.fill(
+                LocalRect::new(10, 4, 8, 3),
+                " ",
+                Style::new().bg(Color::White),
+            );
+        }),
+    );
+}
+
+/// A regional frame after a frame with native draws is prepared in full, and lists the draws
+/// again.
+#[test]
+fn regional_frames_after_native_draws_are_full() {
+    let mut state = PresentationState::new(AREA);
+    state.set_picture_capabilities(AFFINE);
+    let first = state.prepare(Damage::Full, scene(scaled()));
+    state
+        .present_prepared(first, |_, _| Ok::<_, ()>(()))
+        .expect("delivered");
+    let region = Damage::regions([Rect::new(28, 10, 2, 1)], AREA, DamagePolicy::default());
+    assert!(region.is_regional());
+    let second = state
+        .prepare(region, |cx| {
+            scene(scaled())(cx);
+            cx.write_line(LocalRect::new(28, 10, 2, 1), &Line::from("ok"));
+        })
+        .expect("a frame");
+    assert_eq!(second.damage(), &Damage::Full);
+    assert_eq!(second.native_pictures().len(), 1);
+    check("regional_after_native", AFFINE, &second);
+    state
+        .present_prepared(Some(second), |_, _| Ok::<_, ()>(()))
+        .expect("delivered");
+    // Once no frame lists native draws, regional frames are regional again.
+    let third = state
+        .prepare(Damage::Full, background)
+        .expect("a frame");
+    assert!(third.native_pictures().is_empty());
+    state
+        .present_prepared(Some(third), |_, _| Ok::<_, ()>(()))
+        .expect("delivered");
+    let fourth = state
+        .prepare(
+            Damage::regions([Rect::new(28, 10, 2, 1)], AREA, DamagePolicy::default()),
+            background,
+        )
+        .expect("a frame");
+    assert!(fourth.damage().is_regional());
+}

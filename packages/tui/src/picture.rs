@@ -528,6 +528,7 @@ pub struct PictureRecording {
     clock: Option<crate::clock::PresentationClock>,
     inherited_style: Style,
     cells_only: bool,
+    picture_capabilities: crate::native_picture::PictureCapabilities,
 }
 
 impl PictureRecording {
@@ -542,6 +543,7 @@ impl PictureRecording {
             clock: None,
             inherited_style: Style::new(),
             cells_only: false,
+            picture_capabilities: crate::native_picture::PictureCapabilities::CELLS_ONLY,
         }
     }
 
@@ -585,6 +587,17 @@ impl PictureRecording {
         self
     }
 
+    /// Paint for a presenter declaring `capabilities`: projected draws they cover are recorded
+    /// as native draws ([`crate::native_picture`]), staged again wherever the picture is drawn.
+    #[must_use]
+    pub const fn picture_capabilities(
+        mut self,
+        capabilities: crate::native_picture::PictureCapabilities,
+    ) -> Self {
+        self.picture_capabilities = capabilities;
+        self
+    }
+
     /// Record `paint`, which paints in the picture's local coordinates.
     ///
     /// # Errors
@@ -607,6 +620,7 @@ impl PictureRecording {
         let (recorder, channels) = {
             let mut frame = Frame::new(&mut buffer);
             frame.set_clock(self.clock);
+            frame.set_picture_capabilities(self.picture_capabilities);
             let mut recorder = Recorder::new(self.bounds, self.budget);
             if self.cells_only {
                 recorder.cells_only();

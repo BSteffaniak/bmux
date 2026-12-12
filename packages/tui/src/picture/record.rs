@@ -125,13 +125,15 @@ pub struct OpContext {
 
 /// A projected picture staged for the presenter to draw itself ([`crate::native_picture`]): the
 /// picture, its projection to the painting context, and the fallback cells the resampler left,
-/// covering the local rectangle `at`.
+/// covering the local rectangle `at`, with those it replaced outright (the cells the draw owns).
 #[derive(Debug, Clone)]
 pub struct NativeOp {
     pub picture: Picture,
     pub projection: crate::projection::Projection,
     pub at: LocalRect,
     pub fallback: Arc<Buffer>,
+    /// Per cell of `at` (row-major), whether the resampler replaced it outright.
+    pub owned: Arc<[bool]>,
 }
 
 impl PartialEq for NativeOp {
@@ -140,6 +142,7 @@ impl PartialEq for NativeOp {
         self.at == other.at
             && self.projection == other.projection
             && *self.fallback == *other.fallback
+            && self.owned == other.owned
             && self.picture.same_paint(&other.picture)
     }
 }
@@ -323,7 +326,10 @@ impl Op {
                     }
             }
             Self::NativePicture(native) => {
-                size_of::<NativeOp>() + size_of::<Buffer>() + native.fallback.cells().len() * 16
+                size_of::<NativeOp>()
+                    + size_of::<Buffer>()
+                    + native.fallback.cells().len() * 16
+                    + native.owned.len()
             }
             Self::DrawPicture { .. }
             | Self::SetCell { .. }

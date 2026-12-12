@@ -73,9 +73,7 @@ impl PaintCx<'_, '_> {
         }
         let picture = self.record_picture(bounds, paint)?;
         if !mapping.visible().is_empty() {
-            let mut target = Target::new(self, mapping.visible());
-            Resampler::new(&picture, &mapping, ResampleOptions::DEFAULT).draw(&mut target);
-            self.offer_native_picture(&picture, projection, &mapping);
+            self.resample(&picture, projection, &mapping, ResampleOptions::DEFAULT);
         }
         Ok(mapping)
     }
@@ -87,18 +85,29 @@ impl PaintCx<'_, '_> {
         self.frame.picture_capabilities()
     }
 
-    /// After `picture` was resampled through `projection` (to this context) with `mapping`,
-    /// stage it for the presenter when the frame's capabilities cover the projection, with the
-    /// fallback cells the resampler just left.
-    fn offer_native_picture(
+    /// Resample `picture` through `projection` (to this context) with `mapping`, whose visible
+    /// cells are not empty, and stage it for the presenter when the frame's capabilities cover
+    /// the projection, with the fallback cells the resampler replaced outright.
+    fn resample(
         &mut self,
         picture: &Picture,
         projection: &Projection,
         mapping: &PictureMapping,
+        options: ResampleOptions,
     ) {
-        if self.frame.picture_capabilities().path(projection.class()) == PicturePath::Cells {
+        let native =
+            self.frame.picture_capabilities().path(projection.class()) != PicturePath::Cells;
+        let owned = {
+            let mut target = Target::new(self, mapping.visible());
+            if native {
+                target.track_owned();
+            }
+            Resampler::new(picture, mapping, options).draw(&mut target);
+            target.owned
+        };
+        let Some(owned) = owned else {
             return;
-        }
+        };
         let visible = mapping.visible();
         let Ok(x) = i32::try_from(i64::from(visible.x) - i64::from(self.origin_x)) else {
             return;
@@ -114,6 +123,7 @@ impl PaintCx<'_, '_> {
             projection: *projection,
             at: LocalRect::new(x, y, visible.width, visible.height),
             fallback: std::sync::Arc::new(fallback),
+            owned: owned.into(),
         });
     }
 
@@ -140,8 +150,11 @@ impl PaintCx<'_, '_> {
         }
         let placed = translate_and_clip(self.origin_x, self.origin_y, op.at, self.frame.area())
             .intersection(visible);
-        let fallback = if placed.is_empty() {
-            Buffer::empty(Rect::new(visible.x, visible.y, 0, 0))
+        let (fallback, owned) = if placed.is_empty() {
+            (
+                Buffer::empty(Rect::new(visible.x, visible.y, 0, 0)),
+                Vec::new(),
+            )
         } else {
             let left = i64::from(self.origin_x) + i64::from(op.at.x);
             let top = self.origin_y + op.at.y;
@@ -151,7 +164,18 @@ impl PaintCx<'_, '_> {
                 placed.width,
                 placed.height,
             );
-            Buffer::region_of(&op.fallback, from, placed)
+            let stride = usize::from(op.at.width);
+            let mut owned =
+                Vec::with_capacity(usize::from(placed.width) * usize::from(placed.height));
+            for row in from.y..from.bottom() {
+                let start = usize::from(row) * stride + usize::from(from.x);
+                owned.extend_from_slice(
+                    op.owned
+                        .get(start..start + usize::from(from.width))
+                        .unwrap_or_default(),
+                );
+            }
+            (Buffer::region_of(&op.fallback, from, placed), owned)
         };
         let (image_boundary, occlusions_before) = self.frame.layer_counts();
         self.frame.stage_native_picture(StagedNative {
@@ -160,6 +184,7 @@ impl PaintCx<'_, '_> {
             path,
             image_boundary,
             fallback,
+            owned,
             occlusions_before,
         });
     }
@@ -206,9 +231,7 @@ impl PaintCx<'_, '_> {
                 mapping,
             });
         }
-        let mut target = Target::new(self, mapping.visible());
-        Resampler::new(picture, &mapping, options).draw(&mut target);
-        self.offer_native_picture(picture, projection, &mapping);
+        self.resample(picture, projection, &mapping, options);
         Ok(ProjectedDraw {
             path: ReplayPath::Resampled,
             mapping,
@@ -228,6 +251,9 @@ impl PaintCx<'_, '_> {
 /// call can bypass the translation.
 struct Target<'frame, 'buffer> {
     cx: PaintCx<'frame, 'buffer>,
+    /// While a native draw is pending, per visible cell (row-major), whether the resampler
+    /// replaced it outright: the cells the native draw owns.
+    owned: Option<Vec<bool>>,
 }
 
 impl<'frame, 'buffer> Target<'frame, 'buffer> {
@@ -255,6 +281,33 @@ impl<'frame, 'buffer> Target<'frame, 'buffer> {
                 clip: visible,
                 inherited_style: Style::new(),
             },
+            owned: None,
+        }
+    }
+
+    /// Note which visible cells the resampler replaces outright.
+    fn track_owned(&mut self) {
+        let clip = self.cx.clip;
+        self.owned = Some(vec![
+            false;
+            usize::from(clip.width) * usize::from(clip.height)
+        ]);
+    }
+
+    /// Note that `width` cells from terminal cell `(x, y)` were replaced outright.
+    fn own(&mut self, x: u16, y: u16, width: u16) {
+        let clip = self.cx.clip;
+        let Some(owned) = self.owned.as_mut() else {
+            return;
+        };
+        if y < clip.y || y >= clip.bottom() {
+            return;
+        }
+        let row = usize::from(y - clip.y) * usize::from(clip.width);
+        let start = x.max(clip.x);
+        let end = x.saturating_add(width).min(clip.right());
+        for column in start..end {
+            owned[row + usize::from(column - clip.x)] = true;
         }
     }
 
@@ -356,8 +409,20 @@ impl<'frame, 'buffer> Target<'frame, 'buffer> {
         y: u16,
         cells: impl IntoIterator<Item = SizedCell<'symbol>>,
     ) {
-        let (x, y) = (self.x(x), self.y(y));
-        self.cx.replace_cells(x, y, cells);
+        let (local_x, local_y) = (self.x(x), self.y(y));
+        if self.owned.is_none() {
+            self.cx.replace_cells(local_x, local_y, cells);
+            return;
+        }
+        let mut width = 0_u16;
+        self.cx.replace_cells(
+            local_x,
+            local_y,
+            cells.into_iter().inspect(|cell| {
+                width = width.saturating_add(u16::from(cell.width.max(1)));
+            }),
+        );
+        self.own(x, y, width);
     }
 
     fn restyle(&mut self, x: u16, y: u16, style: Style) {

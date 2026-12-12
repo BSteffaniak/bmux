@@ -979,6 +979,96 @@ fn image(contribution: &ImageContribution) -> String {
     }
 }
 
+/// One native draw: its path, projection, picture, layering and hidden cells.
+fn native_picture(draw: &crate::native_picture::NativePicture) -> String {
+    let projection = draw.mapping().terminal_projection();
+    let matrix = projection
+        .matrix()
+        .iter()
+        .map(|value| format!("{value}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let picture = draw.picture();
+    let mut cells = String::new();
+    let bounds = picture.bounds();
+    for y in bounds.y..bounds.bottom() {
+        for x in bounds.x..bounds.right() {
+            if let Some(cell) = picture.buffer().get(Point::new(x, y)) {
+                let _ = write!(
+                    cells,
+                    "{}:{:?}:{:?};",
+                    cell.symbol.as_str(),
+                    cell.style,
+                    picture.coverage_at(Point::new(x, y))
+                );
+            }
+        }
+    }
+    format!(
+        " path={} class={:?} matrix=[{matrix}] picture={} cells={:016x} visible={} images-before={} hidden=[{}]",
+        match draw.path() {
+            crate::native_picture::PicturePath::Cells => "cells",
+            crate::native_picture::PicturePath::Native => "native",
+            crate::native_picture::PicturePath::Pixels => "pixels",
+        },
+        projection.class(),
+        rect(picture.bounds()),
+        digest(cells.as_bytes()),
+        rect(draw.visible()),
+        draw.image_boundary(),
+        draw.hidden()
+            .iter()
+            .map(|run| rect(*run))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+/// Serialize `prepared` as a native presenter sees it.
+///
+/// It is presented by the [`crate::native_picture::ReferencePresenter`] with `capabilities` at
+/// `metrics`. The snapshot holds the cells (as
+/// [`buffer_snapshot`]), every native draw, which source shows at each cell's centre (`.` the
+/// cells, `N` a native draw, `P` the pixel fallback) and a digest of the pixels.
+#[must_use]
+pub fn native_presentation_snapshot(
+    prepared: &crate::presentation::PreparedPresentation,
+    capabilities: crate::native_picture::PictureCapabilities,
+    metrics: crate::native_picture::PixelMetrics,
+) -> String {
+    use crate::native_picture::{Provenance, ReferencePresenter};
+    let mut out = buffer_snapshot(prepared.buffer());
+    section(
+        &mut out,
+        "native-pictures",
+        prepared.native_pictures().iter().map(native_picture),
+    );
+    let presented = ReferencePresenter::new(metrics, capabilities).present(prepared);
+    let area = presented.area();
+    let _ = writeln!(
+        out,
+        "[reference] capabilities={:?} pixel-fallback={} cell={}x{} pixels={}x{} digest={:016x}",
+        capabilities.native,
+        capabilities.pixel_fallback,
+        metrics.cell_width,
+        metrics.cell_height,
+        presented.image().width(),
+        presented.image().height(),
+        digest(presented.image().rgba()),
+    );
+    for y in area.y..area.bottom() {
+        let row: String = (area.x..area.right())
+            .map(|x| match presented.provenance(Point::new(x, y)) {
+                Some(Provenance::Native) => 'N',
+                Some(Provenance::Pixels) => 'P',
+                Some(Provenance::Cell) | None => '.',
+            })
+            .collect();
+        let _ = writeln!(out, " {row}");
+    }
+    out
+}
+
 /// Write `[name]` and its lines, or nothing when there are none.
 fn section(out: &mut String, name: &str, lines: impl IntoIterator<Item = String>) {
     let mut lines = lines.into_iter().peekable();
@@ -1061,6 +1151,11 @@ fn write_selection(out: &mut String, selection: &crate::selection::SelectionScen
 /// Images, occlusions, links, damage, scroll hints, moves, and availability declarations.
 fn write_presentation(out: &mut String, frame: &Frame<'_>) {
     section(out, "images", frame.images().iter().map(image));
+    section(
+        out,
+        "native-pictures",
+        frame.native_pictures().iter().map(native_picture),
+    );
     section(
         out,
         "occlusions",

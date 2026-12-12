@@ -30,12 +30,14 @@ type LinkRemap = BTreeMap<LinkKey, Option<LinkKey>>;
 
 impl<'buffer> PaintCx<'_, 'buffer> {
     /// A recording of a paint clipped to the local rectangle `bounds`, carrying this context's
-    /// presentation clock and inherited style, so the picture paints as it would here.
+    /// presentation clock, inherited style and picture capabilities, so the picture paints as it
+    /// would here.
     #[must_use]
     pub const fn picture_recording(&self, bounds: Rect) -> PictureRecording {
         PictureRecording::new(bounds)
             .clock(self.frame.clock())
             .inherited_style(self.inherited_style)
+            .picture_capabilities(self.frame.picture_capabilities())
     }
 
     /// Record `paint` (in local coordinates, clipped to `bounds`) into a picture, with this
