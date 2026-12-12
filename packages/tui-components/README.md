@@ -754,10 +754,11 @@ the viewport grown by three cells. A `ConnectorSelection` holds those and
 reuses its buffers frame after frame. Drawing a selection draws exactly what
 the whole set draws.
 
-The raster interns each stroke's style once (cells are eight bytes: dots,
-priority and an ink index), plots a stroke's dots a cell at a time, and paints
-its glyphs without building a string per cell (`PaintCx::rasterize_chars`);
-`SubcellRaster::reset` reuses its storage.
+The raster interns each connector's style once (a `SubcellStroke` for all its
+segments; cells are eight bytes: dots, priority and an ink index), applies each
+dot straight to its cell, samples a segment already on the raster without
+clipping it, and paints its glyphs without building a string per cell
+(`PaintCx::rasterize_chars`); `SubcellRaster::reset` reuses its storage.
 
 ## Plane drawing
 

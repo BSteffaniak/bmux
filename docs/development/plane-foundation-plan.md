@@ -1073,6 +1073,45 @@ frame digest (`frame_snapshot`) is identical between master and this change at e
 `every_path_paints_the_same_frames` checks the source path against the slice at four camera
 positions per zoom.
 
+### Strokes
+
+Drawn through the plane, bdag's graph was 4–8% slower at zoom 0.01 than its own canvas, with
+`SubcellRaster::line` about half the frame: far zoomed out a frame is tens of thousands of strokes
+a few dots long, where per-stroke and per-dot overheads dominate. With no change in output:
+
+- A stroke applies each dot to its cell as it comes (as `dot_id` does). Grouping consecutive dots
+  per cell (equal to dot by dot) cost a compare and a branch per dot, more than the writes it
+  saved on short strokes.
+- Samples skip the per-dot finiteness test: a stroke's endpoints and parameter are finite once
+  it is accepted.
+- A segment inside the raster grown by one dot is not clipped: neither clipping cuts it, so it is
+  sampled exactly as before, without four divisions.
+- `SubcellRaster::stroke` returns a `SubcellStroke` pen interning its ink once for any number of
+  lines, polylines and curves; the connector layer draws each connector's segments with one.
+
+`subcell::bench` (`cargo test -p bmux_tui --release --lib subcell::bench -- --ignored
+--nocapture`) strokes 60,000 short segments (up to 12 dots, some crossing the edge, four inks) on
+a 200 x 60 Braille raster under each clipping, then 6,000 short S-curves, and prints the median
+and fastest of 31 batches with a digest of the raster. Before and after, run alternately three
+times on a loaded Apple M5 Pro (medians, ranges over the rounds; digests identical):
+
+| Case | Before | After |
+| --- | ---: | ---: |
+| 60,000 lines, parametric clipping | 4.41–4.48 ms | 2.36–2.44 ms |
+| 60,000 lines, snapped clipping | 4.24–4.28 ms | 2.39–2.43 ms |
+| 6,000 S-curves | 1.05–1.20 ms | 0.82–0.94 ms |
+
+`plane_bench` does not move beyond noise (medians over the same three alternating rounds; frame
+digests, allocations and bytes identical): its 5,371 connectors are long S-curves whose time is
+the per-dot sampling itself, which both versions do identically.
+
+| Zoom | Slice before | Slice after | Source before | Source after |
+| --- | ---: | ---: | ---: | ---: |
+| 0.01 | 0.97–0.98 ms | 0.98–1.00 ms | 0.97–1.02 ms | 0.95–0.96 ms |
+| 0.1 | 2.12–2.24 ms | 2.09–2.14 ms | 2.10–2.13 ms | 2.10–2.11 ms |
+| 0.3 | 2.28–2.43 ms | 2.23–2.33 ms | 2.22–2.28 ms | 2.29–2.30 ms |
+| 1.0 | 1.03–1.10 ms | 1.03–1.05 ms | 1.00–1.02 ms | 1.00–1.03 ms |
+
 ### Widened items and the pointer
 
 The hovered card or pill widens to show its whole name, over its neighbours. Two gaps made bdag

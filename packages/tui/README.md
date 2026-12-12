@@ -103,7 +103,10 @@ falls in the dot its floor names. Primitives:
 
 - `dot`, `point`: one dot.
 - `line`: clipped to the raster plus one dot (Liang–Barsky), then stepped (DDA);
-  `polyline` joins several.
+  `polyline` joins several. A segment already inside needs no clipping.
+- `stroke`: a `SubcellStroke` pen interning its ink once for any number of
+  lines, polylines and curves (a connector's segments), drawing exactly what
+  `line`, `polyline` and `cubic` draw.
 - `dot_line`: Bresenham between integer dots, for integer layouts.
 - `cubic` / `cubic_with`: a cubic Bézier, halved (de Casteljau) until flat
   within `SubcellCurve::flatness` or `max_depth` deep, dropping pieces whose
