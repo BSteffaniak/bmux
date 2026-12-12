@@ -616,10 +616,9 @@ fn cached_and_uncached_frames_write_the_same_bytes() {
             );
         }
         let stats = cached.terminal.picture_cache_stats().expect("a cache");
-        // Content that changes every frame is never drawn from a picture, nor recorded, and
-        // a virtual list paints one-row items directly.
+        // Content that changes every frame is never drawn from a picture, nor recorded.
         match change {
-            Change::All | Change::ListRows => {
+            Change::All => {
                 assert_eq!((stats.hits, stats.recorded), (0, 0), "{name}: {stats:?}");
             }
             Change::Period(_) => {}
@@ -627,6 +626,7 @@ fn cached_and_uncached_frames_write_the_same_bytes() {
             | Change::Pan
             | Change::Overlay
             | Change::ListCards
+            | Change::ListRows
             | Change::PlaneBodies
             | Change::PlaneThumbnails
             | Change::ThumbnailZoom => assert!(stats.hits > 0, "{name}: {stats:?}"),

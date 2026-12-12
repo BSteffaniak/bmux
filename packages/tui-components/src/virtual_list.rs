@@ -1977,16 +1977,7 @@ impl<'a, Src: ?Sized> VirtualSourceList<'a, Src> {
                     width,
                     visible.height,
                 ),
-                |cx| {
-                    // A one-row leaf (a label, a log line) paints in about what finding,
-                    // fingerprinting and drawing its picture cost, so only items with more to
-                    // paint go through the picture cache.
-                    if layout.children.is_empty() && layout.size.height <= 1 {
-                        cx.with_child_size(0, 0, layout.size, |cx| element.paint(layout, cx));
-                    } else {
-                        cx.paint_retained_at(&element, 0, 0, layout);
-                    }
-                },
+                |cx| cx.paint_retained_at(&element, 0, 0, layout),
             );
             let semantic_id = item.id.as_str().to_owned();
             cx.push_hit(
@@ -4496,13 +4487,21 @@ mod tests {
     }
 
     #[test]
-    fn one_row_leaf_items_paint_directly() {
+    fn one_row_leaf_items_are_drawn_from_the_picture_cache() {
         let (plain, plain_paints, _) = scroll_counted(1, 24, false);
         let (cached, cached_paints, stats) = scroll_counted(1, 24, true);
         assert_eq!(plain, cached, "the cache changes no byte written");
-        // A one-row leaf costs about what its picture would; it paints every frame it shows.
-        assert_eq!(cached_paints, plain_paints);
+        // A one-row leaf (a label, a log line) is drawn from its picture as a taller item is:
+        // drawing a short row's picture costs less than painting it.
         let stats = stats.expect("a cache");
-        assert_eq!((stats.hits, stats.recorded), (0, 0), "{stats:?}");
+        assert!(
+            cached_paints * 2 < plain_paints,
+            "{cached_paints} of {plain_paints} paints: {stats:?}"
+        );
+        assert!(
+            stats.hits * 2 > u64::try_from(plain_paints).unwrap_or(0),
+            "{stats:?}"
+        );
+        assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
     }
 }
