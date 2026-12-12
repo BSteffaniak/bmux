@@ -738,11 +738,27 @@ impl SubcellRaster {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let steps = (length * 1.2).ceil().max(1.0) as u64;
         let mut plot = self.plot(ink);
+        // Steps are viewport-sized, far below f64's exact integer range.
+        #[allow(clippy::cast_precision_loss)]
+        let count = steps as f64;
+        if (t0, t1) == (0.0, 1.0) {
+            // Every unclipped or snapped segment: `(t1 - t0).mul_add(q, t0)` below is
+            // `1.0 * q + 0.0`, exactly `q` (a quotient in `[0, 1]`), so `t` is `s / steps` itself
+            // and the samples are the same without the multiply-add.
+            for s in 0..=steps {
+                #[allow(clippy::cast_precision_loss)]
+                let t = s as f64 / count;
+                // Finite: the endpoints are, and `t` lies in `[0, 1]`.
+                plot.dot(
+                    finite_dot_index(dx.mul_add(t, a.0)),
+                    finite_dot_index(dy.mul_add(t, a.1)),
+                );
+            }
+            return;
+        }
         for s in 0..=steps {
-            // Steps are viewport-sized, far below f64's exact integer range. Over `[0, 1]`
-            // (every unclipped or snapped segment) `t` is exactly `s / steps`.
             #[allow(clippy::cast_precision_loss)]
-            let t = (t1 - t0).mul_add(s as f64 / steps as f64, t0);
+            let t = (t1 - t0).mul_add(s as f64 / count, t0);
             // Finite: the endpoints are, and `t` lies in `[0, 1]`.
             plot.dot(
                 finite_dot_index(dx.mul_add(t, a.0)),
