@@ -732,20 +732,22 @@ fn decode_pane_runtime_snapshot(
 }
 
 /// Persist the pane runtime's snapshot payload to `path`, durably, as the snapshot
-/// orchestration does (for a simulated server). Returns each session's panes it recorded.
+/// orchestration does (for a simulated server). Returns each session's panes the payload
+/// records, and whether writing it succeeded: a write that failed may still have replaced
+/// the previous snapshot (its directory's sync failed after the rename, say).
 ///
 /// # Errors
 ///
-/// * If the payload cannot be built or written
+/// * If the payload cannot be built (nothing was written)
 #[cfg(feature = "simulator")]
 pub(crate) fn persist_to(
     host: &crate::runtime::PaneRuntimeHost,
     path: &std::path::Path,
     recorded: &[SessionId],
-) -> bmux_error::Result<Vec<(Uuid, Vec<Uuid>)>> {
+) -> bmux_error::Result<(Vec<(Uuid, Vec<Uuid>)>, std::io::Result<()>)> {
     let payload = build_pane_runtime_payload(host, recorded)?;
-    crate::atomic_state::commit(path, &payload)?;
-    Ok(payload_panes(&payload))
+    let written = crate::atomic_state::commit(path, &payload);
+    Ok((payload_panes(&payload), written))
 }
 
 /// Restore the payload [`persist_to`] wrote to `path` (nothing when there is none), after

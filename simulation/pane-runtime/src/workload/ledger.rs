@@ -99,8 +99,9 @@ pub(super) struct State {
     pub(super) executions: BTreeMap<u128, Launch>,
     /// Mutation ids handed out so far.
     pub(super) mutations: u64,
-    /// The panes the last snapshot recorded, once one was taken.
-    pub(super) persisted: Option<Vec<Pane>>,
+    /// The panes of each snapshot the disk may hold, once one was taken: the last one written,
+    /// and any whose write failed since (a failed write may still have replaced it).
+    pub(super) persisted: Option<Vec<Vec<Pane>>>,
 }
 
 /// A program execution the workload launched (see `executions.rs`).

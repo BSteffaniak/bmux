@@ -247,51 +247,57 @@ impl Shared {
     /// Persist the server's panes, as the snapshot orchestration does from time to time.
     pub(super) fn persist(&self, driver: u64) {
         let panes = Arc::clone(&self.lock().panes);
-        // (A failing disk may keep it from being written: then the last one stands.)
-        if let Ok(persisted) = panes.persist(&self.snapshot) {
-            event(
-                "snapshot",
-                format!("d{driver}: the server persisted {} panes", persisted.len()),
-                Tone::Info,
-            );
-            self.lock().persisted = Some(persisted);
+        match panes.persist(&self.snapshot) {
+            Ok(persisted) => {
+                event(
+                    "snapshot",
+                    format!("d{driver}: the server persisted {} panes", persisted.len()),
+                    Tone::Info,
+                );
+                self.lock().persisted = Some(vec![persisted]);
+            }
+            // A failing disk may keep it from being written: then the last one stands. Or the
+            // write failed after replacing the last one (its directory's sync, say): then
+            // either may stand, a power loss deciding which.
+            Err(failed) => {
+                event(
+                    "snapshot",
+                    format!("d{driver}: persisting failed: {}", failed.error),
+                    Tone::Info,
+                );
+                if let Some(attempted) = failed.attempted {
+                    let mut state = self.lock();
+                    // Before any snapshot, there was none: restoring then restores nothing.
+                    let candidates = state.persisted.get_or_insert_with(|| vec![Vec::new()]);
+                    if !candidates.contains(&attempted) {
+                        candidates.push(attempted);
+                    }
+                }
+            }
         }
     }
 
     /// Check invariant 19 on what a resurrection restored (`got`) and skipped, against what
-    /// the snapshot recorded (`persisted`), the shells the workload opened and the executions
-    /// it launched.
+    /// the snapshots the disk may hold recorded (`candidates`), the shells the workload opened
+    /// and the executions it launched: it must have restored one of them.
     fn check_restored(
         &self,
-        persisted: &[Pane],
+        candidates: &[Vec<Pane>],
         got: &[Pane],
         skipped: &[String],
         shells: &[Pane],
         executions: &[Pane],
     ) {
-        for id in skipped {
-            let shell = shells.iter().any(|pane| pane.has_id(id))
-                && !executions.iter().any(|pane| pane.has_id(id));
-            if shell || !persisted.iter().any(|pane| pane.has_id(id)) {
-                self.violated(
-                    Invariant::Resurrection,
-                    format!("restoring the last snapshot skipped pane {id}, not an execution's"),
-                );
-            }
-        }
-        let expected: Vec<Pane> = persisted
+        let problems: Vec<Vec<String>> = candidates
             .iter()
-            .filter(|pane| !skipped.iter().any(|id| pane.has_id(id)))
-            .copied()
+            .map(|persisted| restore_problems(persisted, got, skipped, shells, executions))
             .collect();
-        if got != expected.as_slice() {
-            self.violated(
-                Invariant::Resurrection,
-                format!(
-                    "the snapshot recorded panes {persisted:?} (executions' {skipped:?}), but \
-                     {got:?} were restored"
-                ),
-            );
+        if !problems.iter().any(Vec::is_empty)
+            && let Some(problems) = problems.last()
+        {
+            for problem in problems {
+                self.violated(Invariant::Resurrection, problem);
+            }
         }
         // Executions' panes the workload knows of are never restored.
         if let Some(pane) = got.iter().find(|pane| executions.contains(pane)) {
@@ -314,7 +320,7 @@ impl Shared {
                 .collect();
             (state.persisted.clone(), executions, state.order.clone())
         };
-        let Some(persisted) = persisted else {
+        let Some(candidates) = persisted else {
             return Vec::new();
         };
         // 19. A crashed server's successor restores the panes the last snapshot recorded, but
@@ -334,7 +340,7 @@ impl Shared {
             }
         };
         let got: Vec<Pane> = restored.iter().map(|(pane, _)| *pane).collect();
-        self.check_restored(&persisted, &got, &skipped, &shells, &executions);
+        self.check_restored(&candidates, &got, &skipped, &shells, &executions);
         event(
             "resurrect",
             format!(
@@ -495,4 +501,38 @@ fn start_witnesses() -> Vec<Witness> {
         }
     }
     witnesses
+}
+
+/// How a resurrection that restored `got` and skipped `skipped` departs from restoring the
+/// snapshot that recorded `persisted`, given the shells the workload opened and the executions
+/// it launched (invariant 19): nothing when it restored that snapshot.
+fn restore_problems(
+    persisted: &[Pane],
+    got: &[Pane],
+    skipped: &[String],
+    shells: &[Pane],
+    executions: &[Pane],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for id in skipped {
+        let shell = shells.iter().any(|pane| pane.has_id(id))
+            && !executions.iter().any(|pane| pane.has_id(id));
+        if shell || !persisted.iter().any(|pane| pane.has_id(id)) {
+            problems.push(format!(
+                "restoring the last snapshot skipped pane {id}, not an execution's"
+            ));
+        }
+    }
+    let expected: Vec<Pane> = persisted
+        .iter()
+        .filter(|pane| !skipped.iter().any(|id| pane.has_id(id)))
+        .copied()
+        .collect();
+    if got != expected.as_slice() {
+        problems.push(format!(
+            "the snapshot recorded panes {persisted:?} (executions' {skipped:?}), but {got:?} \
+             were restored"
+        ));
+    }
+    problems
 }

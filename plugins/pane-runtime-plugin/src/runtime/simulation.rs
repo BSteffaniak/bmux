@@ -582,7 +582,7 @@ impl Panes {
         loop {
             let (frames, pending) =
                 super::frames_for_panes(&refs, client_id, usize::MAX, OutputReader::Push)
-                .map_err(|error| format!("taking frames failed: {error:?}"))?;
+                    .map_err(|error| format!("taking frames failed: {error:?}"))?;
             for frame in frames {
                 replica
                     .grid
@@ -874,11 +874,23 @@ impl Panes {
     ///
     /// # Errors
     ///
-    /// * If the snapshot cannot be built or written
-    pub fn persist(&self, path: &std::path::Path) -> Result<Vec<Pane>, String> {
-        crate::snapshot::persist_to(&self.server.host, path, &self.server.sessions.ids())
-            .map(|sessions| flatten_panes(&sessions))
-            .map_err(|error| format!("{error:#}"))
+    /// * If the snapshot cannot be built or written; a failed write may still have replaced
+    ///   the previous snapshot with this one ([`PersistFailed::attempted`])
+    pub fn persist(&self, path: &std::path::Path) -> Result<Vec<Pane>, PersistFailed> {
+        let (sessions, written) =
+            crate::snapshot::persist_to(&self.server.host, path, &self.server.sessions.ids())
+                .map_err(|error| PersistFailed {
+                    attempted: None,
+                    error: format!("{error:#}"),
+                })?;
+        let panes = flatten_panes(&sessions);
+        match written {
+            Ok(()) => Ok(panes),
+            Err(error) => Err(PersistFailed {
+                attempted: Some(panes),
+                error: error.to_string(),
+            }),
+        }
     }
 
     /// Restore the panes [`Self::persist`] recorded at `path` (if any), as a server starting
@@ -1086,6 +1098,17 @@ const MANAGED_TARGET: &str = "5d1e6a7e5d1e6a7e5d1e6a7e5d1e6a7e5d1e6a7e5d1e6a7e5d
 const MANAGED_IDENTITY: &str = r#"{"simulation":"pane-runtime"}"#;
 
 /// The panes of each session in `sessions` (session id, pane ids).
+/// Why [`Panes::persist`] failed.
+#[derive(Debug)]
+pub struct PersistFailed {
+    /// The panes of the snapshot it was writing when the write failed, which may have replaced
+    /// the previous one all the same (and a power loss may still undo that); `None` when it
+    /// failed before writing anything.
+    pub attempted: Option<Vec<Pane>>,
+    /// What failed.
+    pub error: String,
+}
+
 fn flatten_panes(sessions: &[(Uuid, Vec<Uuid>)]) -> Vec<Pane> {
     sessions
         .iter()
