@@ -183,6 +183,7 @@ async function run() {
     const scale = Math.min(container.clientWidth / canvas.width, container.clientHeight / canvas.height);
     canvas.style.width = `${canvas.width * scale}px`;
     canvas.style.height = `${canvas.height * scale}px`;
+    renderer.sync_layers(); // Native picture draws follow the Canvas's CSS box.
     layoutPending = false;
     if (!info?.viewport_allowed) return; // Mirror mode never sends resize.
     const cols = Math.min(65535, Math.floor(container.clientWidth / metric.width));
@@ -290,6 +291,7 @@ async function run() {
   watchDpr();
   // Transport publications and native presentation revisions are independent.
   let pollCursor = null;
+  let presentationVersion = null;
   let transportHighWater = null;
   let generation = null;
   try {
@@ -299,9 +301,16 @@ async function run() {
       const timeout = setTimeout(() => controller.abort(), 35000);
       try {
         if (info === null) await refreshInfo(controller);
-        const requestCursor = pollCursor;
-        const path = requestCursor === null ? '/presentation?version=1'
-          : `/presentation?version=1&after=${encodeURIComponent(requestCursor)}&base=${encodeURIComponent(requestCursor)}`;
+        // Presentation version 2 adds native picture draws beside the cells. Declare what
+        // this renderer draws only to a host that offers it; otherwise stay on version 1.
+        // Changing version repairs with a full snapshot: deltas name one version's base.
+        const pictures = info?.presentation_versions?.includes(2) ? renderer.picture_capabilities() : 'none';
+        const version = pictures === 'none' ? 1 : 2;
+        const declaration = version === 2 ? `&pictures=${encodeURIComponent(pictures)}` : '';
+        const requestCursor = version === presentationVersion ? pollCursor : null;
+        presentationVersion = version;
+        const path = requestCursor === null ? `/presentation?version=${version}${declaration}`
+          : `/presentation?version=${version}&after=${encodeURIComponent(requestCursor)}&base=${encodeURIComponent(requestCursor)}${declaration}`;
         const response = await request(path, controller);
         if (response.status === 204) {
           // Publication rejection does not advance snapshots; refresh its status
@@ -324,7 +333,7 @@ async function run() {
           throw new Error('transport revision did not advance');
         }
         transportHighWater = transport;
-        if (response.headers.get('Content-Type') !== 'application/vnd.bmux.presentation-v1') {
+        if (response.headers.get('Content-Type') !== `application/vnd.bmux.presentation-v${version}`) {
           throw new Error('unexpected presentation representation');
         }
         const bytes = await boundedBytes(response);

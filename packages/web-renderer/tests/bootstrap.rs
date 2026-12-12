@@ -105,7 +105,10 @@ fn document_host_is_mount_based_and_canvas_initialization_is_fixed_frame_only() 
 fn transport_cursor_is_independent_from_native_presentation_revision() {
     let source = include_str!("../browser/bootstrap.js");
     assert!(source.contains("let pollCursor = null;"));
-    assert!(source.contains("const requestCursor = pollCursor;"));
+    assert!(
+        source
+            .contains("const requestCursor = version === presentationVersion ? pollCursor : null;")
+    );
     assert!(source.contains("encodeURIComponent(requestCursor)"));
     assert!(source.contains("const parsed = BigInt(value);"));
     assert!(source.contains("parsed > 18446744073709551615n"));
@@ -132,4 +135,21 @@ fn transport_cursor_is_independent_from_native_presentation_revision() {
     assert!(source.contains(
         "Snapshot failed; reconnecting with a full snapshot.';\n        pollCursor = null;"
     ));
+}
+
+#[test]
+fn native_pictures_are_negotiated_explicitly_and_only_with_version_two_hosts() {
+    let source = include_str!("../browser/bootstrap.js");
+    // The declaration is the renderer's own, sent only to a host advertising version 2.
+    assert!(source.contains(
+        "info?.presentation_versions?.includes(2) ? renderer.picture_capabilities() : 'none'"
+    ));
+    assert!(source.contains("const version = pictures === 'none' ? 1 : 2;"));
+    assert!(source.contains("`&pictures=${encodeURIComponent(pictures)}`"));
+    // Each version answers with its own representation, and a version change repairs in full.
+    assert!(source.contains("`application/vnd.bmux.presentation-v${version}`"));
+    // Native draws follow the Canvas's CSS layout.
+    assert!(source.contains("renderer.sync_layers();"));
+    // Hosts that only offer version 1 remain supported.
+    assert!(source.contains("!next.presentation_versions.includes(1)"));
 }
