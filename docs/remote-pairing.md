@@ -39,7 +39,7 @@ bmux connect --pair --name desk              # choose the saved name
 bmux connect --pair --device-name work-mac   # what the host owner sees
 ```
 
-Paste the link at `Pairing link (input hidden): `. The device proves it holds
+Paste the link at the `Pairing link (input hidden):` prompt. The device proves it holds
 the link's secret, and both sides show the same phrase:
 
 - the device prints `Verify on the host: xxxx-xxxx-xxxx-xxxx`;

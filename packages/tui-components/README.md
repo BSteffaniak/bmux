@@ -190,7 +190,7 @@ let chrome = Pane::new()
 
 `Pane::action_group(group, actions)` appends actions drawn as one cluster:
 `PaneTitleGroup` gives the `start` cap, the `separator` between members and the
-`end` cap (`PaneTitleGroup::joined()` is `┤ `, ` `, ` ├`), with no border
+`end` cap (`PaneTitleGroup::joined()` is `"┤ "`, `" "`, `" ├"`), with no border
 between members. Unstyled pieces change only the border cells' symbols, so the
 caps keep the border's colours and join its line; a group keeps one border cell
 before
@@ -908,12 +908,12 @@ tables, charts, code viewers and text on such a plane.
 Interactive components should follow the same shape as the existing text input
 control:
 
-- `*State` stores runtime UI state such as focus, hover, pressed, drag, cursor,
+* `*State` stores runtime UI state such as focus, hover, pressed, drag, cursor,
   selection, and scroll offsets.
-- `*Policy` declares behavior such as keyboard handling, mouse support,
+* `*Policy` declares behavior such as keyboard handling, mouse support,
   activation, dragging, resizing, and bounds rules.
-- `*Styles` or `*Theme` stores rendering configuration.
-- `*Outcome` reports whether an event was ignored, handled, needs redraw, or
+* `*Styles` or `*Theme` stores rendering configuration.
+* `*Outcome` reports whether an event was ignored, handled, needs redraw, or
   produced a semantic action.
 
 Mouse capability is first-class. Components that handle pointer input should
@@ -1056,15 +1056,15 @@ vertical moves keep edge signals and soft-wrap-aware movement.
 including one inside `TextInputBoxComponent` and its form-field chrome, into a
 secret field for API keys and passwords:
 
-- `TextInputMask::bullets()` / `Mask(char)` paints one glyph per grapheme
+* `TextInputMask::bullets()` / `Mask(char)` paints one glyph per grapheme
   (default `•`); wrapping, layout height, cursor and click mapping use the glyph
   count, never the secret's own display width. Newlines are masked too.
-- `TextInputMask::Hidden` paints nothing; a focused field shows only its cursor.
-- Selection is disabled (shift keys, select-all bindings, drag and multi-click),
+* `TextInputMask::Hidden` paints nothing; a focused field shows only its cursor.
+* Selection is disabled (shift keys, select-all bindings, drag and multi-click),
   so nothing can be copied out. Word and hard-line motions and deletions span
   the whole secret so the cursor does not reveal its structure.
-- `Debug` prints `<redacted>` and `snapshot()` records no text or cursor.
-- `wipe()` and dropping a masked state wipe the text and its undo snapshots.
+* `Debug` prints `<redacted>` and `snapshot()` records no text or cursor.
+* `wipe()` and dropping a masked state wipe the text and its undo snapshots.
 
 `TextInputPolicy::secret_field()` is a single-row preset where Enter submits and
 only click-to-cursor is enabled. Read the value with `state.buffer().text()`,

@@ -799,7 +799,7 @@ reports, or treating text as opaque) fails the suite.
   (testing). Crate-internal: `PictureRecording::cells_only`, `PaintCx::draw_picture_cells`.
 - Changed: `PaintCx::declare_images` is no longer `const` (it records).
 
-### Measurements
+### F3 measurements
 
 `cell_bench` (`cargo test -p bmux_tui --release cell_bench -- --ignored --nocapture`), Apple M5
 Pro shared with parallel builds (absolute times are about twice the F1 table's; compare within a

@@ -363,6 +363,7 @@ In bmux:
 
 In MoosicBox:
 
+<!-- markdownlint-disable MD029 -->
 4. **Epoch-offset replays drew one number too few.** A replay with `SIMULATOR_EPOCH_OFFSET`
    skipped a generator draw, so replays of multi-task runs took different paths (switchy_time).
 5. **`block_on` slept through its own future's wake-up.** The simulator's `block_on` polled
@@ -381,6 +382,7 @@ In MoosicBox:
     every attached process (`CTRL_CLOSE_EVENT` cannot be ignored); the simulator let them run
     (switchy_pty).
 12. **simvar_harness's own tests no longer compiled.**
+<!-- markdownlint-enable MD029 -->
 
 In the simulation itself:
 

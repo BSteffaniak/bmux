@@ -604,7 +604,7 @@ A plugin's package is the BPDL file whose `plugin` id equals the plugin
 id: the plugin API crate's schema when one exists, otherwise a
 `bpdl/<plugin>.bpdl` in the plugin crate. It declares exactly one world.
 
-### `command`
+### Plugin `command`
 
 A plugin-level `command name(params) title "..."` declares a CLI command.
 Parameters must be scalars, optional scalars or `list<string>`; they lower

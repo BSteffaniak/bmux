@@ -240,13 +240,13 @@ See `assets/decorations/pulse.lua` for a fully-worked example.
 
 The sandbox injects a `bmux` global with:
 
-- `bmux.log(level, msg)` — routed through the plugin's tracing bridge.
-- `bmux.rgb(r, g, b)` — returns a color table shaped for the scene
+* `bmux.log(level, msg)` — routed through the plugin's tracing bridge.
+* `bmux.rgb(r, g, b)` — returns a color table shaped for the scene
   protocol's `Color::Rgb` variant.
-- `bmux.named(name)` — named-palette color (e.g. `"bright_white"`).
-- `bmux.hsl_to_rgb(h, s, l)` — standard HSL→RGB conversion returning
+* `bmux.named(name)` — named-palette color (e.g. `"bright_white"`).
+* `bmux.hsl_to_rgb(h, s, l)` — standard HSL→RGB conversion returning
   a `(r, g, b)` tuple.
-- `bmux.call_service(request)` — calls a declared plugin service and
+* `bmux.call_service(request)` — calls a declared plugin service and
   returns its decoded JSON-shaped response table.
 
 ### Declaring plugin data access
