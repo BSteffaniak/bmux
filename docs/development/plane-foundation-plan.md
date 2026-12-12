@@ -422,6 +422,111 @@ writes took about 2.7 times master's time. Copies into a buffer without tables o
 for rich content as for plain. The row writers pack a packable style per cell (a few shifts),
 `put_ascii_run`, `put_blank_run` and fills once per run.
 
+## F2: one projection type
+
+Before F2 every layer moved geometry its own way. `Projection` (a matrix and its class) described
+how a picture is drawn, but the resampler's `PictureMapping` held it beside the drawing context's
+integer origin and added that origin by hand at every step (samples, anchors, covered cells, the
+visible rectangle). `PaintCx` and `EventCx` carried integer translations, and pointer input into a
+resampled picture had to leave `EventCx` for `PictureMapping::forward_mouse`. Prepared grid
+fragments and `ProjectedBounds` used `GridTransform` (an origin and a scale in thousandths). The
+plane camera mapped world to screen with its own formulas, and `PlaneState::projection()` only
+approximated them ("may round differently in the last bit"), so a picture drawn through the camera
+could land one cell away from the geometry the camera painted.
+
+F2 makes `bmux_tui::projection::Projection` the one value all of them use, keeps integer
+translation as the fast path, and changes no output: every frame snapshot, picture replay check,
+parity fixture and resampler test is unchanged.
+
+### Encoding
+
+A projection maps a local point `p` to `M·(p − pre) + post`:
+
+- `M` is the normalised 3x3 matrix it always held (affine maps with `i = 1`, homographies with
+  `|i| = 1`), with its *kernel* class, which picks the formula that evaluates it (an addition, one
+  fused multiply-add per axis, two, or a division by `w`).
+- `pre` and `post` are exact translations kept outside the matrix, as `f64` pairs. `pre` is a pivot
+  subtracted before `M` (a camera's world point); `post` an offset added after it (a context's
+  origin, a placement in whole cells).
+- The *class* is the class of the combined matrix `T(post)·M·T(−pre)`: the simplest of integer
+  translate, uniform scale, affine and projective that represents the map. Consumers branch on it.
+
+Why the parts: composing a matrix with a translation is a matrix product, which rounds (each entry
+is a chain of fused multiply-adds). A picture drawn at a context's origin or through a camera would
+then be sampled a last bit away from the arithmetic that placed the rest of the frame, and a cell
+edge can fall either side of it. Kept apart, one value reproduces each layer's existing arithmetic
+bit for bit: `PictureMapping`'s `M⁻¹(t − origin)` and `M(p) + origin`, and the camera's
+`(w − camera)·zoom + centre` and `(s − centre)/zoom + camera`.
+
+- **Evaluation.** `apply(p)` evaluates the kernel at `p − pre` and adds `post` as `− (0 − post)`,
+  which leaves a result of `−0` as `−0` when `post` is zero, so a projection without parts
+  evaluates exactly as before F2. `apply_inverse(t)` evaluates the kernel's inverse at `t − post`
+  and adds `pre` the same way. `project` and `unproject` (the checked forms, which refuse points
+  behind a projective horizon) test `w` at `p − pre`.
+- **Matrix and equality.** `matrix()` returns the combined, normalised matrix (it is no longer
+  `const`); without parts it is `M`, as before. Equality compares the encoding. The matrix
+  constructors (`from_matrix`, `from_affine`, `translate`, `scale`, `scale_xy`, `scale_about`,
+  `rotate`, `skew`, `quad_to_quad`) build projections without parts, so they validate, classify,
+  compare and evaluate exactly as before.
+- **Composition.** `offset_by(dx, dy)` (the projection followed by a whole-cell translation: `post`
+  grows) and `child(dx, dy)` (a whole-cell translation followed by the projection, for a child
+  placed at `(dx, dy)`: `pre` shrinks) are exact and infallible and never change the class.
+  `then` multiplies the combined matrices, as before; the result has no parts. `inverse` inverts
+  the kernel as before and swaps the parts (`pre` becomes `post`), so a camera's inverse evaluates
+  as `to_world` does.
+- **Size.** Thirteen `f64` and two class bytes: 112 bytes, `Copy`. Nothing stores one per cell.
+
+### Fast path
+
+Integer translation stays integers wherever it is hot:
+
+- `PaintCx` keeps its origin as `i32`/`i64` fields: that origin *is* the integer-translate class,
+  unboxed. Every cell write, clip and metadata registration is unchanged, with no float.
+  `PaintCx::projection()` reports the origin as a projection (`Projection::offset`).
+- `EventCx` keeps its translation as integers and holds a projection only below a
+  `with_projection` that is not an integer translation (one routing through a resampled picture).
+- Drawing a picture through a projection asks `Projection::translation()`, which answers the whole
+  cells of an integer translation (`None` for any other class); those draws take F3's exact replay,
+  as before.
+- The plane camera's `to_screen` and `to_world` stay inline: they are the camera projection's
+  uniform-scale formula with no projection built per point, and a property test checks them bit
+  for bit against `PlaneState::projection()`.
+
+### API changes
+
+- `bmux_tui::projection::Projection`: added `offset` (`const`), `offset_by`, `child`,
+  `scale_from(scale, from, to)` (the uniform scale about a pivot `from` placed at `to`, a camera's
+  map) and `translation`; `matrix()` is no longer `const` and returns the combined matrix.
+- `PaintCx`: added `projection()` and `paint_projected(projection, bounds, paint)`, painting a
+  subtree through any projection: an integer translation paints it directly as a child (nothing
+  recorded), any other projection records it into a picture and resamples it. It returns the
+  `PictureMapping` either way, for routing input.
+- `PictureMapping` holds one projection from picture to terminal (`terminal_projection()`); every
+  sample, anchor, covered cell and visible rectangle is computed through it, and no origin
+  arithmetic remains. `projection()` returns the projection to the drawing context by value (it
+  returned a reference), and `origin()` is kept.
+- `EventCx`: added `with_projection(projection, clip, f)` and `projection()`. Below a projection
+  that is not an integer translation, `local_point` returns the local cell a terminal cell's centre
+  samples (as `PictureMapping::to_local`), `visible_rect` and `find_visible_rect` the cells
+  sampling a rectangle on an axis-aligned grid and the cells covering its projection otherwise (as
+  the resampler registers hit regions), and `with_child` and `with_transform` compose whole-cell
+  placements into the projection with `child`. Above one, nothing changed.
+- `ProjectedBounds::from_projection(area, projection)`; `ProjectedBounds::new(area, transform)` is
+  `from_projection(area, &transform.projection())`. `GridTransform` stays as the restricted form
+  prepared grid fragments carry (a checked scale in thousandths, `Eq`), defined as a projection.
+- `bmux_tui_components::plane`: `PlaneState::projection()` is exact (built with `scale_from`), and
+  `Projection` implements `WorldToScreen`, so connectors, items, zones and labels can be drawn
+  through any projection.
+
+### Migration
+
+Every changed signature was searched for across the workspace. `PictureMapping::projection()`
+callers (the resample showcase and its frame test) read `.class()`, which works on the value. No
+caller used `Projection::matrix()` in a `const` context. `PaintCx`, `EventCx::with_transform`,
+`EventCx::with_child` and `GridTransform` keep their signatures, so the CLI, attach pipeline and
+plugins compile unchanged. The resample showcase routes clicks through
+`EventCx::with_projection` instead of forwarding events through the mapping by hand.
+
 ## F3: pictures
 
 A paint can be recorded into a `bmux_tui::picture::Picture` and drawn again at any integer
