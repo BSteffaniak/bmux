@@ -223,3 +223,30 @@ fn dynamic_cluster_launches_report_after_their_command() {
         "dynamic cluster launches should start on the kept instance and report after their command returns: {json:#}"
     );
 }
+
+#[test]
+fn dynamic_tab_bar_and_sidebar_present_in_the_attachment() {
+    let (json, pass) = run_with_dylibs(
+        "kept_presentations_real_attach.dsl",
+        &[
+            Dylib {
+                plugin_id: "bmux.tab_bar",
+                crate_dir: "plugins/tab-bar-plugin",
+                // The attachment keeps this library for its tab bar, which
+                // publishes through its attach presentation port and takes
+                // the attachment's input through the presentation point; the
+                // server serves status items and toasts from its own copy.
+                component: "backend",
+            },
+            Dylib {
+                plugin_id: "bmux.sidebar",
+                crate_dir: "plugins/sidebar-plugin",
+                component: "frontend",
+            },
+        ],
+    );
+    assert!(
+        pass,
+        "the dynamic tab bar and sidebar should present in the attachment: {json:#}"
+    );
+}

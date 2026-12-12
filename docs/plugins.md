@@ -40,26 +40,30 @@ being called from the terminal frame loop. The canonical path is:
    owner removal is available for other lifecycle models.
 6. Answer commands that change client-local presentation state (for example
    showing or hiding a strip in one client) with
-   `AttachPresentationInputRegistry::register_command(plugin_id, name, handler)`.
-   The attach runtime offers a plugin command to a registered presentation
-   handler before running it on a plugin instance, and applies the returned
-   `AttachInputResult` (redraw, status message, service invocation). Declare
-   the command in the plugin manifest as usual so keybindings and the command
-   palette can name it, and remove the handlers with `remove_commands` when the
-   presentation is dropped.
-7. Keep presentation state that should survive reattaching under
-   `AttachPresentationResources::plugin_local_state_dir(plugin_id)`. It is
-   `None` for runtimes that offer no persisted local state.
+   `AttachPresentationInputRegistry::register_command(plugin_id, name, handler)`
+   on the presentation's own input registry. The attach runtime offers a
+   plugin command to the presentation that answers it before running it on a
+   plugin instance, and applies the returned `AttachInputResult` (redraw,
+   status message, service invocation). Declare the command in the plugin
+   manifest as usual so keybindings and the command palette can name it.
+7. Keep presentation state that should survive reattaching under the
+   activation connection's `state_dir` (`<state_dir>/plugins/<plugin id>`).
 
-The selected execution model is an **in-process attach-client companion**.
-Geometry-dependent projection belongs beside the attach host because terminal
-dimensions, resolved allocations, and committed input coordinates are
-client-local facts. Server-side plugins continue to publish authoritative typed
-domain state; the companion consumes that state and publishes generic retained
-layout/surface snapshots locally. Declarative server-published retained
-presentation is not the canonical model because it would either guess client
-geometry or require synchronous geometry/render round trips. Another execution
-mechanism must not be introduced while this canonical path exists.
+The execution model is the **instance an attachment keeps for its
+presentation** (see "Attach presentations" in
+[plugin-author-api.md](plugin-author-api.md)). Geometry-dependent projection
+belongs beside the attach host because terminal dimensions, resolved
+allocations, and committed input coordinates are client-local facts. The
+attachment keeps one instance of every enabled plugin that contributes to its
+presentation extension point (`bmux.attach_input.presentation/v1`), bundled or
+as a dynamic library, for its lifetime. Server-side plugins continue to
+publish authoritative typed domain state; the kept instance follows it as
+JSON state and publishes generic retained layout and surface changes through
+its attach presentation port, and takes the attachment's input as the point's
+operations. Declarative server-published retained presentation remains for
+plugins outside the attach client, but it is not the canonical model for
+geometry-dependent UI because it would either guess client geometry or
+require synchronous geometry/render round trips.
 
 The public primitives are intentionally generic: layout edges, rectangles,
 paint operations, semantic regions, focus, cursor roles, and typed dispatch.
@@ -77,8 +81,9 @@ the ANSI 256-color cube when truecolor is unavailable, and Unicode borders
 degrade to ASCII when box drawing is unavailable. Producers can use the same
 `TerminalRenderCapabilities` facts for product-specific glyph choices.
 
-The in-process registries are the attach host's publication mechanism. They
-support late subscribers through retained snapshots and watch revisions.
+The registries are the attach host's own publication mechanism: a kept
+presentation reaches them through its port, never directly. They support late
+subscribers through retained snapshots and watch revisions.
 
 ### Writing plugin UIs
 

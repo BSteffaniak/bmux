@@ -442,6 +442,10 @@ library (process-packaged plugins contribute nothing):
 | `bmux.host.remote-access/v1` | `host_remote_access::RemoteAccess`: asked for every request on a stream admitted from outside the host                                                                                  |
 | `bmux.host.connections/v1`   | `host_connections::Connections`: `connected` before a bound connection's first request, `disconnected` when it ends, `attached` when the server picks a connection to show something on |
 
+An attachment declares `bmux.attach_input.presentation/v1` on its own
+`ExtensionPoints` and collects the contributions of the instances it keeps
+for their presentation (see [Attach presentations](#attach-presentations)).
+
 Every loaded plugin also owns the points under its id
 (`bmux.snapshot.participant/v1` is the snapshot plugin's), read through its
 activation's port (`bmux_plugin::owned_extensions`). At shutdown the server
@@ -605,17 +609,18 @@ author API is the same in both modes. A long call (the session terminal
 runs a whole attach on the invoking CLI's terminal) is answered with the
 call's outcome instead.
 
-| Port                          | Offered by                     | Taken with                                                     |
-| ----------------------------- | ------------------------------ | -------------------------------------------------------------- |
-| Wire events (`WireEventSink`) | the server                     | `wire_events::WireEventPort::for_activation`                   |
-| Connection principals         | the server                     | `connection_principals::PrincipalPort::for_activation`         |
-| Stream admission              | the server                     | `stream_admission::IngressPort::for_activation`                |
-| Performance capture settings  | the server                     | `host_ports::take::<PerformanceSettingsHandle>`                |
-| Shutdown progress             | the server                     | `shutdown_progress_port::ShutdownProgressPort::for_activation` |
-| Recording bridge              | a host, to `bmux.recording`    | `bmux_recording_bridge::take_bridge`                           |
-| Recording producer sink       | a host, to `bmux.pane_runtime` | `bmux_recording_bridge::take_producer`                         |
-| Startup ready gates           | an attachment                  | `StartupGatePort::for_activation`                              |
-| Session terminal              | the CLI, to `bmux.sessions`    | `bmux_session_terminal::take`                                  |
+| Port                          | Offered by                                                    | Taken with                                                           |
+| ----------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Wire events (`WireEventSink`) | the server                                                    | `wire_events::WireEventPort::for_activation`                         |
+| Connection principals         | the server                                                    | `connection_principals::PrincipalPort::for_activation`               |
+| Stream admission              | the server                                                    | `stream_admission::IngressPort::for_activation`                      |
+| Performance capture settings  | the server                                                    | `host_ports::take::<PerformanceSettingsHandle>`                      |
+| Shutdown progress             | the server                                                    | `shutdown_progress_port::ShutdownProgressPort::for_activation`       |
+| Recording bridge              | a host, to `bmux.recording`                                   | `bmux_recording_bridge::take_bridge`                                 |
+| Recording producer sink       | a host, to `bmux.pane_runtime`                                | `bmux_recording_bridge::take_producer`                               |
+| Startup ready gates           | an attachment                                                 | `StartupGatePort::for_activation`                                    |
+| Attach presentation           | an attachment, to each instance it keeps for its presentation | `bmux_attach_input_protocol::kept::KeptPresentation::for_activation` |
+| Session terminal              | the CLI, to `bmux.sessions`                                   | `bmux_session_terminal::take`                                        |
 
 A host offers a port to every activation, or to one plugin's alone (a
 port's object may carry what only its owner may see: the recording sink
@@ -628,6 +633,78 @@ payload ahead: when a woken recipient has nothing waiting on the host, and
 again once the host took what was waiting. State one plugin keeps for
 another is a typed BPDL service of its owner (for example
 `clients-attachments-v1`, `contexts-bindings-v1`), never a shared object.
+
+## Attach presentations
+
+What a plugin shows inside an attach client (a tab bar, a sidebar, alerts on
+the attached terminal) is the presentation of an instance the attachment
+keeps for its lifetime. The attachment declares the extension point
+`bmux.attach_input.presentation/v1`
+(`packages/attach-input-protocol/bpdl/attach-input-protocol.bpdl`) and, when
+it starts, keeps one instance of every enabled plugin whose manifest
+contributes to it: the plugin's frontend component when it declares one, else
+the one component its dynamic library exports. Nothing names a plugin: the
+contribution in the manifest is the key. The same code runs bundled and as a
+dynamic library.
+
+```bpdl
+import attach_input = bmux.attach_input;
+contribute attach_input.presentation@1 { order: 10 }
+```
+
+```rust
+impl Plugin for Bar {
+    fn declare(d: &mut Declarations<Self>) {
+        d.extend::<presentation_v1::Point>();
+    }
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        // Only an attachment's activation carries the port.
+        let kept = KeptPresentation::for_activation(cx.plugin_id(), cx.capabilities());
+        if let Some(presentation) = kept {
+            let ui = MountedUi::mount(&presentation.scope(), app, mount, None);
+            let tabs = follow_state(&cx.host()?, tabs_list::STATE_KIND.as_str(), empty)?;
+            self.kept.set(presentation, (ui, tabs));
+        }
+        Ok(())
+    }
+}
+impl PresentationContributor for Bar {
+    fn kept_presentation(&self) -> Option<Arc<KeptPresentation>> {
+        self.kept.presentation()
+    }
+}
+```
+
+- **Output.** The activation's attach presentation port
+  (`bmux_plugin::attach_presentation_port`) is a host port: its surfaces and
+  layout requests (`KeptPresentation::scope`, a `PresentationScope` a
+  `bmux_plugin_ui::MountedUi` mounts on), alerts for the attached terminal
+  (`post_alert`, `alert_state`: its bell policy and focus) and presentation
+  facts (`publish_facts`). What crosses it is serializable data; the host
+  binds one port per plugin, so a plugin publishes only its own surfaces,
+  layouts and facts.
+- **Input.** The presentation keeps its own input and allocation registries.
+  Every registration reaches the host as routes (which endpoints take which
+  input, which presentation commands it answers), and the attachment forwards
+  what matches as the point's operations (`input`, `shortcut`, `paste`,
+  `focus-changed`, `focus-lost`, `committed`, `response`, `run-command`,
+  `allocated`), one call after another, awaiting each answer it needs. The
+  blanket `presentation_v1::Behavior` for `PresentationContributor` dispatches
+  them into those registries.
+- **State.** A presentation reads what it follows (forwarded server state,
+  the attachment's own state such as `tabs-local-view` or the local
+  presentation, the facts every presentation of the attachment published on
+  `bmux.attach/presentation-facts`) as JSON state through its activation's
+  host services (`follow_state`, `follow_facts`), registering a channel
+  nobody registered yet. Settings are the activation's; state kept across
+  attaches goes under the connection's `state_dir`.
+
+`kept::in_process` shows a presentation on an attach runtime's registries in
+the host's own process image, for tests standing in for an attachment. The
+tab bar's `both_modes` test keeps the bar under a `TestHost` standing in for
+an attachment (its point and port), bundled and as a dynamic library, and
+`packages/cli/tests/frontend_ports_dylib_integration.rs` runs the tab bar and
+the sidebar as dynamic libraries in a real attachment.
 
 ## Logging
 
@@ -779,20 +856,11 @@ component roles from the same package.
 
 ## Known gaps
 
-- Attach clients declare no extension points. What a plugin shows in an
-  attach client reaches it as contracts, not contributions: published
-  presentations, presentation streams and described UIs (forwarded `publish`
-  state or streams, discovered from manifests), input through the
-  provider-scoped `attach-input` interface, and prompts and actions through
-  the activation ports an attachment binds to its kept frontend instances.
-  The in-process attach companions of bundled plugins (tab bar, sidebar,
-  bells, agent alerts, broadcast indicator) are still installed by the
-  CLI's bundling glue by plugin id: each takes the attachment's live
-  presentation registries (`AttachPresentationResources`), which cannot
-  cross into a dynamic library, and an attachment keeps no instance of
-  those plugins to collect contributions from. Moving them onto a host
-  point means giving each a frontend component the attachment keeps for its
-  lifetime.
+- An attachment whose embedder supplies its own frontend bindings
+  (`NativeAttachHost::set_frontend_bindings`) keeps no plugin instances, so
+  no presentations either: the embedder's bindings carry no activation binder
+  for kept instances. Attachments that own their frontends (every one the CLI
+  and the native hosts start) keep them.
 - `TestHost` has no virtual clock. Plugins use the real plug-rt timers, and
   tests wait with bounded polls. A test-driven clock is not tractable without
   changing production timing: bundled plug-rt time *is* Tokio's (the

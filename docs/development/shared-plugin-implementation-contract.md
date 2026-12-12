@@ -224,7 +224,8 @@ M6: BMUX plugin `host_runtime.rs`, `typed_service_caller.rs`,
 `wire_event_sink.rs`, `contribution.rs`, `cancellation.rs`.
 M7: BMUX plugin presentation modules: `render.rs`, `layout.rs`, `surface.rs`,
 `component_render.rs`, `component_viewport.rs`,
-`attach_companion.rs`, `attach_presentation_input.rs`; neutral TUI/frame
+`attach_presentation.rs`, `attach_presentation_port.rs`,
+`attach_presentation_input.rs`; neutral TUI/frame
 transport modules if concretely required, never product-specific logic.
 M8: BMUX `packages/cli/src/**`, `packages/server/**`, `packages/client/**`,
 `packages/config/**`; excludes packages/cli tests assigned X2, root manifests

@@ -116,7 +116,8 @@ UI from `snapshot()`, then only what changed from `update`, `input` and
 `resize`. Attach clients apply them in order; one that joins, or misses a
 frame, asks for a snapshot on `<stream>/resync`, which reaches the plugin as an
 event: answer it with `resync(payload)`, passing the event's bytes (the client's
-hello). `snapshot()` still answers, for clients that never draw pictures. Process plugins run long with
+hello). `snapshot()` still answers, for clients that never draw pictures.
+Process plugins run long with
 `process_persistent_worker = true` and may publish at any time.
 
 ### Described UIs: other languages
@@ -320,7 +321,10 @@ text input for editing and `caret` for the cursor.
 
 `UiRuntime` runs a UI without any host: `resize`, `input(&event)`, `paste`,
 `focus_lost` and `send` return the change sets the host would receive, which
-you can apply to a `PluginSurfaceRegistry` and inspect. `MountedUi` works with
-`AttachPresentationResources::isolated(..)`, so a test can dispatch input
-through `resources.input` exactly as an attach client does. See the tests in
-`packages/plugin-ui/src/tests.rs` and the tab bar's.
+you can apply to a `PluginSurfaceRegistry` and inspect. `MountedUi` mounts on
+a `PresentationScope`: in a plugin, the scope of the presentation an
+attachment keeps (`KeptPresentation::scope`); in a test,
+`AttachPresentationResources::isolated(..).scope()`, or a presentation shown
+on those resources with `bmux_attach_input_protocol::kept::in_process`, so a
+test can dispatch input through `resources.input` exactly as an attach client
+does. See the tests in `packages/plugin-ui/src/tests.rs` and the tab bar's.

@@ -181,9 +181,9 @@ Semantics:
 - The host has no per-plugin unload signal, and state is in memory in the
   server process. Call `clear-status-items` from your plugin's `deactivate`.
 - Toasts expire by wall-clock time. The provider keeps the newest 16, and the
-  attach companion shows the newest `notifications.max_visible` in the top-right
-  corner (below the bar when it sits on top), using the `toast_stack` component.
-  `dismiss` removes one of your toasts early.
+  bar each attachment keeps shows the newest `notifications.max_visible` in the
+  top-right corner (below the bar when it sits on top), using the
+  `toast_stack` component. `dismiss` removes one of your toasts early.
 - Rendering: normal-severity items use the module style. Other severities tint
   it (info cyan, success green, warning yellow, critical bold red). Items appear
   left of the built-in mode/role/follow/hint modules, use at most half the bar,
@@ -192,6 +192,7 @@ Semantics:
 Delivery: the provider publishes retained `status-items-list` and
 `notifications-list` snapshots (`bmux.tab_bar/status-items-list`,
 `bmux.tab_bar/notifications-list`) on the plugin event bus. The server forwards
-them to attach clients (`publish ... forward` in the BPDL world), and the attach
-companion registers decoding channels for them. `examples/native-plugin`
+them to attach clients (`publish ... forward` in the BPDL world), and the
+instance each attachment keeps for its bar follows them.
+`examples/native-plugin`
 (`status-set`, `status-clear`, `notify`) is a complete cross-dylib example.

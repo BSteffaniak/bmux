@@ -19,8 +19,9 @@ The premature cutover has now been repaired through the plugin-owned path:
   `bmux.tabs` clients.
 - Attach-local mode/role/follow/hint/catalog labels flow through the neutral
   `AttachLocalPresentationSnapshot` protocol; no core status model was restored.
-- Generic attach companion lifecycle in `packages/plugin` now owns start/stop
-  orchestration without naming presentation domains.
+- Attachments keep the instances of plugins contributing to the attach
+  presentation extension point for their lifetime, without naming
+  presentation domains (attach companions installed by plugin id are gone).
 - Release PTY evidence confirms the default bottom row contains `tab-1`,
   `NORMAL`, and `write` with expected RGB segment transitions.
 - Projection fixtures cover 20/40/80/120/240 columns, empty/one/many windows,
