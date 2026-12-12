@@ -714,3 +714,158 @@ fn a_live_item_painted_over_another_takes_its_cells() {
     );
     assert_eq!(routed.item, Some(ItemId(2)));
 }
+
+/// An opaque live body (it fills every cell it is given) with a declared revision, counting its
+/// paints; `natural` makes it ignore its tight constraints and take that size instead.
+struct Opaque<'a> {
+    id: u64,
+    natural: Option<LogicalSize>,
+    paints: &'a std::cell::Cell<usize>,
+}
+
+impl Component for Opaque<'_> {
+    fn layout(&self, constraints: Constraints, _cx: &mut LayoutCx) -> LayoutNode {
+        let size = self.natural.unwrap_or_else(|| {
+            LogicalSize::new(
+                constraints.max_width(),
+                constraints.max_height().unwrap_or(0),
+            )
+        });
+        LayoutNode::leaf(LayoutId::new(format!("opaque/{}", self.id)), size)
+    }
+
+    fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+        self.paints.set(self.paints.get() + 1);
+        let width = u16::try_from(layout.size.width).unwrap_or(0);
+        let height = u16::try_from(layout.size.height).unwrap_or(0);
+        cx.fill(
+            LocalRect::new(0, 0, width, height),
+            ".",
+            Style::new().bg(bmux_tui::style::Color::Blue),
+        );
+        cx.write_line(
+            LocalRect::new(0, 0, width, 1),
+            &Line::raw(format!("body {}", self.id)),
+        );
+    }
+
+    fn revision(&self) -> bmux_tui::component::ComponentRevision {
+        bmux_tui::component::ComponentRevision::new(1, self.id)
+    }
+}
+
+/// Two items with [`Opaque`] bodies, the second ignoring its tight constraints when `natural`.
+struct OpaqueItems<'a> {
+    described: BTreeMap<ItemId, PlaneItem<'static>>,
+    natural: Option<LogicalSize>,
+    paints: [&'a std::cell::Cell<usize>; 2],
+}
+
+impl PlaneItems for OpaqueItems<'_> {
+    fn item(&self, id: ItemId) -> Option<PlaneItem<'_>> {
+        self.described.get(&id).cloned()
+    }
+
+    fn content(&self, id: ItemId) -> Option<ItemContent<'_>> {
+        let second = id == ItemId(2);
+        Some(ItemContent::component(Opaque {
+            id: id.0,
+            natural: self.natural.filter(|_| second),
+            paints: self.paints[usize::from(second)],
+        }))
+    }
+}
+
+/// Paint 16 frames of two live items with opaque bodies while the plane pans a column a frame,
+/// with the picture cache or without it: the bytes written, each body's paints and the cache
+/// counters.
+fn pan_opaque(
+    natural: Option<LogicalSize>,
+    cached: bool,
+) -> (
+    Vec<Vec<u8>>,
+    [usize; 2],
+    Option<bmux_tui::picture::cache::PictureCacheStats>,
+) {
+    use bmux_tui::picture::cache::PictureCacheConfig;
+    use bmux_tui::terminal::Terminal;
+
+    let paints = [std::cell::Cell::new(0), std::cell::Cell::new(0)];
+    let described = [(1, 2.0), (2, 22.0)]
+        .into_iter()
+        .map(|(i, x)| {
+            let id = ItemId(i);
+            let item = PlaneItem::new(id, WorldRect::new(x, 2.0, 16.0, 8.0), format!("opaque_{i}"));
+            (id, item)
+        })
+        .collect::<BTreeMap<_, _>>();
+    let items = OpaqueItems {
+        described,
+        natural,
+        paints: [&paints[0], &paints[1]],
+    };
+    let index = PlaneIndex::from_items(items.described.values().map(|item| (item.id, item.rect)));
+    let styles = PlaneStyles::from(ComponentTheme::opaque_dark());
+    let mut terminal = Terminal::new(Vec::new(), VIEW);
+    terminal.set_picture_cache(cached.then_some(PictureCacheConfig {
+        verify: false,
+        ..PictureCacheConfig::DEFAULT
+    }));
+    let mut written = Vec::new();
+    for frame in 0..16_u32 {
+        // Both items stay wholly in view while the camera moves.
+        let mut state = state_at(20.0 + f64::from(frame % 3), 7.0, 1.0);
+        let plane = Plane::new(&items, &index, styles).options(super::PlaneOptions {
+            overview: None,
+            zoom_control: None,
+            ..super::PlaneOptions::DEFAULT
+        });
+        terminal
+            .draw(|cx| {
+                let paint = plane.paint(cx, &mut state, VIEW);
+                assert_eq!(paint.live.len(), 2, "frame {frame}");
+                assert!(
+                    paint
+                        .live
+                        .iter()
+                        .all(|live| live.level == DetailLevel::Live),
+                    "frame {frame}"
+                );
+            })
+            .expect("drawn");
+        written.push(std::mem::take(terminal.writer_mut()));
+    }
+    (
+        written,
+        [paints[0].get(), paints[1].get()],
+        terminal.picture_cache_stats(),
+    )
+}
+
+#[test]
+fn opaque_bodies_are_drawn_from_the_picture_cache_while_the_plane_pans() {
+    let (plain, plain_paints, _) = pan_opaque(None, false);
+    let (cached, cached_paints, stats) = pan_opaque(None, true);
+    assert_eq!(plain, cached, "the cache changes no byte written");
+    let stats = stats.expect("a cache");
+    assert_eq!(plain_paints, [16, 16]);
+    // Painted while their pictures warm up, are recorded and confirmed, then drawn.
+    assert!(
+        cached_paints.iter().all(|&paints| paints <= 4),
+        "{cached_paints:?}: {stats:?}"
+    );
+    assert!(stats.hits >= 24, "{stats:?}");
+    assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+}
+
+#[test]
+fn a_body_ignoring_its_constraints_paints_clipped_with_the_cache_on() {
+    // Wider and taller than its item's 14 x 6 content: painted clipped to the item each frame.
+    let natural = Some(LogicalSize::new(40, 12));
+    let (plain, plain_paints, _) = pan_opaque(natural, false);
+    let (cached, cached_paints, stats) = pan_opaque(natural, true);
+    assert_eq!(plain, cached, "the cache changes no byte written");
+    let stats = stats.expect("a cache");
+    assert_eq!(cached_paints[1], plain_paints[1], "{stats:?}");
+    assert!(cached_paints[0] <= 4, "{cached_paints:?}: {stats:?}");
+}
