@@ -298,8 +298,26 @@ pub struct Plane<'a, S: PlaneItems + ?Sized> {
     focused: Option<ItemId>,
     thumbnails: &'a dyn ThumbnailRenderer,
     detail_scale: Option<DetailScale<'a>>,
-    overview_shading: Option<OverviewShading>,
+    overview_shading: OverviewChoice,
 }
+
+/// How a [`Plane`]'s overview is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum OverviewChoice {
+    /// Shaded with the default shading for planes of at least
+    /// [`OVERVIEW_SHADING_THRESHOLD`] items, dotted below.
+    Auto,
+    /// Dotted ([`OverviewLayout::paint`]).
+    Dotted,
+    /// Shaded ([`OverviewLayout::paint_shaded`]).
+    Shaded(OverviewShading),
+}
+
+/// The fewest items for a plane's overview to be shaded by default.
+///
+/// At that density a dotted map turns into a field of full Braille cells, while a shaded one
+/// ([`Plane::overview_shading`]) still reads as density.
+pub const OVERVIEW_SHADING_THRESHOLD: usize = 1024;
 
 impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
     /// A frame of `items` (looked up through `index`), without connectors or zones, with the
@@ -323,7 +341,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             focused: None,
             thumbnails: &ProjectedPictures,
             detail_scale: None,
-            overview_shading: None,
+            overview_shading: OverviewChoice::Auto,
         }
     }
 
@@ -446,13 +464,36 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
     }
 
     /// Return this frame drawing its overview shaded
-    /// ([`OverviewLayout::paint_shaded`]): items blended in by coverage in their
-    /// [`PlaneItems::overview_tone`], over the outermost zones' hues and the visible region's
-    /// tint. Without it (the default) the overview draws every item as dots.
+    /// ([`OverviewLayout::paint_shaded`]) with `shading`: items blended in by coverage in
+    /// their [`PlaneItems::overview_tone`], over the outermost zones' hues and the visible
+    /// region's tint.
+    ///
+    /// By default a plane of at least [`OVERVIEW_SHADING_THRESHOLD`] items draws its overview
+    /// shaded with [`OverviewShading::DEFAULT`] and a smaller one draws every item as dots;
+    /// [`Self::overview_dotted`] keeps the dots at any size.
     #[must_use]
     pub const fn overview_shading(mut self, shading: OverviewShading) -> Self {
-        self.overview_shading = Some(shading);
+        self.overview_shading = OverviewChoice::Shaded(shading);
         self
+    }
+
+    /// Return this frame drawing its overview as dots ([`OverviewLayout::paint`]) however many
+    /// items it has.
+    #[must_use]
+    pub const fn overview_dotted(mut self) -> Self {
+        self.overview_shading = OverviewChoice::Dotted;
+        self
+    }
+
+    /// The shading this frame's overview is drawn with, if any.
+    const fn shading(&self) -> Option<OverviewShading> {
+        match self.overview_shading {
+            OverviewChoice::Shaded(shading) => Some(shading),
+            OverviewChoice::Auto if self.index.len() >= OVERVIEW_SHADING_THRESHOLD => {
+                Some(OverviewShading::DEFAULT)
+            }
+            OverviewChoice::Auto | OverviewChoice::Dotted => None,
+        }
     }
 
     /// The plane's extent: the configured bounds or the index's.
@@ -939,7 +980,7 @@ impl<'a, S: PlaneItems + ?Sized> Plane<'a, S> {
             if let Some(overview) =
                 OverviewLayout::compute(self.extent(), visible_world, viewport, config)
             {
-                if let Some(shading) = &self.overview_shading {
+                if let Some(shading) = &self.shading() {
                     let items = self.index.iter().map(|(id, rect)| {
                         OverviewItem::new(rect, self.items.overview_emphasis(id))
                             .tone(self.items.overview_tone(id))

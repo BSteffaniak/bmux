@@ -918,3 +918,84 @@ fn the_camera_projection_is_its_mapping_bit_for_bit() {
     assert_eq!(projection.class(), ProjectionClass::IntegerTranslate);
     assert_eq!(projection.translation(), Some([90, 25]));
 }
+
+/// A plane of at least `OVERVIEW_SHADING_THRESHOLD` items draws its overview shaded by
+/// default; a smaller one, or one asking for dots, draws it dotted.
+#[test]
+fn large_planes_shade_their_overview_by_default() {
+    use std::collections::BTreeMap;
+
+    use bmux_tui::buffer::Buffer;
+    use bmux_tui::frame::Frame;
+    use bmux_tui::geometry::Point;
+    use bmux_tui::paint::PaintCx;
+
+    use super::{OVERVIEW_SHADING_THRESHOLD, Plane, PlaneCamera, PlaneItem, PlaneStyles};
+    use crate::theme::ComponentTheme;
+
+    // Whether the overview `count` items draw (dotted when `dotted`) holds half-block
+    // shading, and whether it holds Braille dots.
+    let overview = |count: usize, dotted: bool| {
+        let columns = 40;
+        let items: BTreeMap<ItemId, PlaneItem> = (0..count)
+            .map(|index| {
+                let id = ItemId(u64::try_from(index).expect("small"));
+                let (column, row) = (index % columns, index / columns);
+                let rect = WorldRect::new(
+                    f64::from(u32::try_from(column).expect("small")) * 10.0,
+                    f64::from(u32::try_from(row).expect("small")) * 3.0,
+                    8.0,
+                    1.0,
+                );
+                (id, PlaneItem::new(id, rect, "item"))
+            })
+            .collect();
+        let index = PlaneIndex::from_items(items.values().map(|item| (item.id, item.rect)));
+        let viewport = Rect::new(0, 0, 120, 40);
+        let mut state = PlaneState::default();
+        state.set_viewport(viewport);
+        state.set_camera(PlaneCamera::new(20.0, 5.0, 1.0));
+        let mut buffer = Buffer::empty(viewport);
+        let mut frame = Frame::new(&mut buffer);
+        let plane = Plane::new(
+            &items,
+            &index,
+            PlaneStyles::from(ComponentTheme::opaque_dark()),
+        );
+        let plane = if dotted {
+            plane.overview_dotted()
+        } else {
+            plane
+        };
+        let paint = plane.paint(&mut PaintCx::new(&mut frame), &mut state, viewport);
+        let inner = paint.overview.expect("an overview").inner();
+        let symbols: Vec<String> = (inner.y..inner.bottom())
+            .flat_map(|y| (inner.x..inner.right()).map(move |x| Point::new(x, y)))
+            .map(|cell| {
+                frame
+                    .buffer()
+                    .get(cell)
+                    .expect("on screen")
+                    .symbol
+                    .as_str()
+                    .to_owned()
+            })
+            .collect();
+        let braille = symbols
+            .iter()
+            .filter(|symbol| {
+                symbol
+                    .chars()
+                    .next()
+                    .is_some_and(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
+            })
+            .count();
+        (symbols.iter().any(|symbol| symbol == "▀"), braille)
+    };
+    let (shaded, _) = overview(OVERVIEW_SHADING_THRESHOLD + 176, false);
+    assert!(shaded, "a large plane's overview is shaded");
+    let (shaded, braille) = overview(OVERVIEW_SHADING_THRESHOLD + 176, true);
+    assert!(!shaded && braille > 0, "asked for dots");
+    let (shaded, braille) = overview(OVERVIEW_SHADING_THRESHOLD - 1, false);
+    assert!(!shaded && braille > 0, "a smaller plane keeps the dots");
+}

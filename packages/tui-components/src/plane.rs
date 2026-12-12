@@ -108,7 +108,10 @@ pub use live::{
 pub use overview::{
     OverviewConfig, OverviewEmphasis, OverviewItem, OverviewLayout, OverviewShading, OverviewZone,
 };
-pub use paint::{DetailScale, InitialFraming, Plane, PlaneOptions, PlanePaint, PlaneScratch};
+pub use paint::{
+    DetailScale, InitialFraming, OVERVIEW_SHADING_THRESHOLD, Plane, PlaneOptions, PlanePaint,
+    PlaneScratch,
+};
 pub use styles::{
     OverviewStyles, PlaneCues, PlanePalette, PlaneStyles, ZoomControlStyles, blend, tint,
 };
