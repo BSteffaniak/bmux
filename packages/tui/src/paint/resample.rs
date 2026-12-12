@@ -127,6 +127,67 @@ impl PaintCx<'_, '_> {
         });
     }
 
+    /// Stage a native draw of `picture` through `projection` (from its local cells to this
+    /// context's) over the cells this context already holds, which hold the draw's fallback:
+    /// cells painted from a producer that resampled the picture elsewhere (another process).
+    /// The draw owns the cells of `shown` (local row runs) inside its visible cells, so it shows
+    /// there unless something painted over them later changes them, or a later occlusion
+    /// covers them, exactly as a draw staged by [`Self::draw_picture_resampled`]. Cells are
+    /// not touched.
+    ///
+    /// Under a frame whose capabilities draw `projection` through cells (a terminal's) this
+    /// does nothing, at the cost of one capability test. It is recorded like every native
+    /// draw, so a replay stages it under the replaying frame's capabilities.
+    pub fn stage_picture_over_cells(
+        &mut self,
+        picture: &Picture,
+        projection: &Projection,
+        shown: &[LocalRect],
+    ) {
+        if !recording!(self)
+            && self
+                .frame
+                .picture_capabilities()
+                .path(projection.class())
+                == PicturePath::Cells
+        {
+            return;
+        }
+        let mapping = self.picture_mapping(picture, projection);
+        let visible = mapping.visible();
+        if visible.is_empty() {
+            return;
+        }
+        let Ok(x) = i32::try_from(i64::from(visible.x) - i64::from(self.origin_x)) else {
+            return;
+        };
+        let y = i64::from(visible.y) - self.origin_y;
+        let width = usize::from(visible.width);
+        let mut owned = vec![false; width * usize::from(visible.height)];
+        for run in shown {
+            let placed = translate_and_clip(self.origin_x, self.origin_y, *run, visible);
+            for row in placed.y..placed.bottom() {
+                let start =
+                    usize::from(row - visible.y) * width + usize::from(placed.x - visible.x);
+                if let Some(cells) = owned.get_mut(start..start + usize::from(placed.width)) {
+                    cells.fill(true);
+                }
+            }
+        }
+        let fallback = Buffer::region_of(
+            self.frame.buffer(),
+            visible,
+            Rect::new(0, 0, visible.width, visible.height),
+        );
+        self.native_picture(NativeOp {
+            picture: picture.clone(),
+            projection: *projection,
+            at: LocalRect::new(x, y, visible.width, visible.height),
+            fallback: std::sync::Arc::new(fallback),
+            owned: owned.into(),
+        });
+    }
+
     /// Stage a native draw ([`crate::native_picture::NativePicture`]) of `op` here, when the
     /// frame's capabilities cover its projection; recorded as an operation, so a replay stages
     /// it again under the replaying frame's capabilities.

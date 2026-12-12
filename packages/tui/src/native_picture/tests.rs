@@ -574,3 +574,88 @@ fn regional_frames_after_native_draws_are_full() {
         .expect("a frame");
     assert!(fourth.damage().is_regional());
 }
+
+/// The cells where `draw` shows, as local row runs.
+fn shown_runs(draw: &super::NativePicture) -> Vec<LocalRect> {
+    let visible = draw.visible();
+    let mut runs = Vec::new();
+    for y in visible.y..visible.bottom() {
+        let mut start = None;
+        for x in visible.x..=visible.right() {
+            let shows = x < visible.right() && draw.shows(Point::new(x, y));
+            match (shows, start) {
+                (true, None) => start = Some(x),
+                (false, Some(from)) => {
+                    runs.push(LocalRect::new(i32::from(from), i64::from(y), x - from, 1));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    runs
+}
+
+/// A draw staged over cells another painter resampled (a producer in another process) is the
+/// draw that painter staged: same mapping, path and shown cells.
+#[test]
+fn a_draw_staged_over_received_cells_is_the_painted_draw() {
+    for (name, projection) in projections() {
+        let mut painted = Buffer::empty(AREA);
+        let draws = {
+            let mut frame = Frame::new(&mut painted);
+            frame.set_picture_capabilities(PROJECTIVE);
+            scene(projection)(&mut PaintCx::new(&mut frame));
+            frame.native_pictures()
+        };
+        assert_eq!(draws.len(), 1, "{name}");
+        let shown = shown_runs(&draws[0]);
+        for capabilities in [PROJECTIVE, PictureCapabilities::CELLS_ONLY] {
+            let mut received = Buffer::empty(AREA);
+            let mut frame = Frame::new(&mut received);
+            frame.set_picture_capabilities(capabilities);
+            let mut cx = PaintCx::new(&mut frame);
+            for y in AREA.y..AREA.bottom() {
+                cx.copy_cells(&painted, y, AREA.x..AREA.right());
+            }
+            cx.stage_picture_over_cells(&card_picture(), &projection, &shown);
+            let staged = frame.native_pictures();
+            if capabilities == PictureCapabilities::CELLS_ONLY {
+                assert!(staged.is_empty(), "{name}: a cell frame stages nothing");
+                continue;
+            }
+            assert_eq!(staged.len(), 1, "{name}");
+            assert_eq!(staged[0].mapping(), draws[0].mapping(), "{name}");
+            assert_eq!(staged[0].path(), draws[0].path(), "{name}");
+            assert_eq!(staged[0].hidden(), draws[0].hidden(), "{name}");
+        }
+    }
+}
+
+/// Cells painted over a staged draw afterwards hide it there, as they hide a painted one.
+#[test]
+fn cells_painted_over_a_staged_draw_hide_it() {
+    let mut painted = Buffer::empty(AREA);
+    let draws = {
+        let mut frame = Frame::new(&mut painted);
+        frame.set_picture_capabilities(PROJECTIVE);
+        scene(scaled())(&mut PaintCx::new(&mut frame));
+        frame.native_pictures()
+    };
+    let shown = shown_runs(&draws[0]);
+    let cell = Point::new(
+        u16::try_from(shown[0].x).unwrap(),
+        u16::try_from(shown[0].y).unwrap(),
+    );
+    let mut received = Buffer::empty(AREA);
+    let mut frame = Frame::new(&mut received);
+    frame.set_picture_capabilities(PROJECTIVE);
+    let mut cx = PaintCx::new(&mut frame);
+    for y in AREA.y..AREA.bottom() {
+        cx.copy_cells(&painted, y, AREA.x..AREA.right());
+    }
+    cx.stage_picture_over_cells(&card_picture(), &scaled(), &shown);
+    assert!(frame.native_pictures()[0].shows(cell));
+    PaintCx::new(&mut frame).set_cell(i32::from(cell.x), i64::from(cell.y), "!", Style::new());
+    assert!(!frame.native_pictures()[0].shows(cell));
+}

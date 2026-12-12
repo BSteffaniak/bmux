@@ -808,6 +808,9 @@ pub enum RenderLayerItem {
     Graphic(TerminalGraphicOverlay),
     /// Live terminal content the host composes in place (see [`ContentEmbed`]).
     Embed(ContentEmbed),
+    /// A picture a native presenter draws over the cells painted before it, which hold its
+    /// fallback (see [`crate::picture`]); other presenters show those cells.
+    Picture(crate::picture::PictureDraw),
 }
 
 /// Live terminal content the host shows inside a surface, at `rect`.
@@ -1015,6 +1018,8 @@ impl RenderLayerItem {
             Self::Op(op) => op.painted_rects(),
             Self::Graphic(graphic) => vec![graphic.cell_rect],
             Self::Embed(embed) => vec![embed.rect],
+            // It paints no cells of its own: where it shows is what changes when it does.
+            Self::Picture(draw) => draw.shown.clone(),
         }
     }
 }

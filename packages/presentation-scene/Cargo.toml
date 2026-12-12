@@ -15,6 +15,9 @@ bmux_cell_geometry = { workspace = true }
 serde              = { workspace = true, features = ["derive", "rc"] }
 switchy_uuid       = { workspace = true, features = ["serde"] }
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [features]
 default          = []
 fail-on-warnings = ["bmux_cell_geometry/fail-on-warnings"]

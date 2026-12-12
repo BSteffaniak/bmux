@@ -9,6 +9,7 @@
 
 pub mod interaction;
 pub mod paint;
+pub mod picture;
 pub mod scene;
 pub mod theme;
 
