@@ -1991,6 +1991,101 @@ Open the printed URL (port 8080; arguments: the asset directory and the port). T
 the capabilities viewers declared; a browser shows the card at pixel resolution, and
 `curl 'http://127.0.0.1:8080/presentation?version=1'` still receives the cells-only bytes.
 
+## Pictures across process boundaries
+
+F7 gave every in-process frame authority native pictures, and the web host carries them to
+browsers. Content painted anywhere else still reached its presenter as cells: a process plugin
+(or any host-side painter) that draws a projected picture in its UI publishes the resampled
+fallback as text runs, so even bterm shows the fallback; and the attach observer, the CLI's
+browser attach and the private observer stream (`BMAO`) prepared their frames cells only. This
+section carries pictures across those boundaries, explicitly negotiated at each, without
+changing a byte for a peer that does not ask.
+
+### What crosses: cells stay, the picture rides beside them
+
+A plugin UI's publication is shared: one presentation stream reaches every attach client of the
+server, terminals and bterm alike, old and new. So the cells a terminal needs must be in it
+whoever else follows it, and they already are: the fallback the producer's resampler wrote,
+lowered to text runs exactly as before. What is new is a *picture draw* beside them, a keyed
+scene item (`RenderLayerItem::Picture`, `bmux_presentation_scene::paint::PictureDraw`) placed
+after the cells it draws over:
+
+- **`id`**: the picture's content identity, the SHA-256 of its canonical cell encoding.
+- **`picture`**: the cells, carried once (`ScenePicture`: bounds and, per cell, symbol, style
+  and how it covers what is under it: transparent, opaque, drawn over or restyled; a blend is
+  sent as opaque, as the resampler treats it). A stream sends them with the first draw of an
+  identity and in every snapshot; later draws of the same identity carry only `id`.
+- **`matrix`**: the 3x3 projection from the picture's local cells to surface cells (the
+  `terminal_projection()` of the producer's draw), as exact `f64` bits.
+- **`shown`**: the surface cells where the draw shows in the producer's frame (`visible()` minus
+  `hidden()`), as row runs: the cells its fallback replaced outright and nothing painted over
+  later.
+
+The item's key and `z` order it among the surface's items, and the surface's clip clips it, as
+for every item. Hit regions, focus, selection and semantics stay those of the cells.
+
+The attach client paints the cells as it always has, then, at the draw's place in paint order,
+calls `PaintCx::stage_picture_over_cells(picture, projection, shown)`. Under a cells-only frame
+that returns at once (one capability test, no decoding): a terminal shows byte for byte what it
+showed before, because its cells are exactly the bytes it received before. Under a frame
+prepared for a native presenter (bterm), it stages a native draw whose fallback is the cells
+already in the frame and which owns the `shown` cells, so the draw's hidden cells are resolved
+at prepare time exactly as for an in-process draw: anything the client paints over them later
+(another surface, an overlay, a selection) hides it there. The picture itself is rebuilt in the
+client by recording a paint of the transported cells (replace for opaque, draw over, restyle),
+once per payload, and kept on that payload; it is a decoded transport payload, not a cache of
+any paint the client does, and is disposable like every picture.
+
+Why not resample in the client instead of sending the fallback: old peers and terminals need the
+cells in the shared stream anyway, and a picture resampled over the client's background is not
+the producer's fallback where the picture is transparent, drawn over or restyled (and text runs
+paint with terminal semantics, not overlay semantics), so cells would differ. Sending both keeps
+terminals exact by construction and costs the picture's cells once per identity.
+
+### Negotiation
+
+Each transport declares the capability in its own handshake; absent means cells only, with
+today's bytes.
+
+- **Presentation streams** (`StreamedUi`). An attach client's resync request on
+  `<stream>/resync` (its hello: sent on joining and after any gap) now carries a
+  `PresentationStreamHello` (version 2 and the picture capabilities its presenter declared). An
+  empty request is a version 1 client, which cannot decode picture items. The producer answers
+  `StreamedUi::resync(payload)` with a snapshot and emits picture draws only while a hello
+  declared native projections and no version 1 hello was ever seen (an old client pins the
+  stream to cells until the plugin restarts: the stream is shared, and nothing tells the
+  producer when that client leaves). An old client cannot decode a frame with picture items and
+  skips it as malformed; its own hello pins the stream to cells, and the snapshot answering it
+  holds none. Plugins that answer resyncs with `snapshot()` keep version 1.
+- **Retained presentation state** (`PublishedUi`, a JSON state channel) has no handshake and
+  keeps only the latest value for every client: it stays cells only. A UI that wants native
+  pictures out of process publishes a stream.
+- **Described UIs** (other languages) describe elements, not paints: they have no projected
+  pictures to carry and stay cells only.
+- **In-process UIs** (`MountedUi`) cross no boundary; `UiRuntime::set_picture_capabilities`
+  lets their host opt in.
+- **The attach observer.** `AttachObserverPublisher::set_picture_capabilities_source` gives a
+  publisher a live declaration, read before each prepared frame (a change makes the next frame
+  full). The CLI's browser attach (`runtime::web_attach`) sets it to the browser feed's demand
+  (`ViewControl::picture_capabilities`, the union of what subscribed viewers declared, as the
+  web host applies `BrowserPublisher::picture_capabilities()`), so a browser viewer of an attach
+  receives native draws over `BMWP\x06` and every other viewer the version 1 bytes.
+- **The private observer stream** (`BMAO`). Version 3 of the request may set flag bit 0
+  (projective pictures); the response is `BMAO\x03` and records are `BMWP\x06` when a frame has
+  draws, `\x05` otherwise. A version 2 request is answered exactly as before.
+
+### Bounds and reuse
+
+- A picture holds at most 65,536 cells, a surface 64 picture draws, a draw 16,384 shown runs
+  (the web wire's bounds). A producer leaves a draw over them to its fallback cells; a client
+  rejects a frame that exceeds them and resyncs.
+- A stream sends a picture's cells once per identity between snapshots; at most 256 identities
+  are outstanding, beyond which the producer sends a snapshot, which resets both ends. A client
+  keeps the payloads of the identities sent since the last snapshot, and resyncs on a draw
+  naming an identity it does not hold.
+- Keyed diffing does the rest: an unchanged draw is not republished, and a pan republishes the
+  draw's matrix and shown runs (and, as before, the fallback cells that moved), never its cells.
+
 ## F8: projective planes and a 3D world
 
 F8 shows components on planes in perspective and places many of them in a small 3D world,
