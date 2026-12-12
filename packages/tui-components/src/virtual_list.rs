@@ -1977,7 +1977,7 @@ impl<'a, Src: ?Sized> VirtualSourceList<'a, Src> {
                     width,
                     visible.height,
                 ),
-                |cx| cx.with_child_size(0, 0, layout.size, |cx| element.paint(layout, cx)),
+                |cx| cx.paint_retained_at(&element, 0, 0, layout),
             );
             let semantic_id = item.id.as_str().to_owned();
             cx.push_hit(
@@ -4382,5 +4382,55 @@ mod tests {
 
         assert_eq!(cx.measured_nodes(), measured);
         assert_eq!(reordered.item_offset(&state, &"a"), Some(2));
+    }
+
+    #[test]
+    fn scrolled_items_are_drawn_from_the_picture_cache() {
+        use super::VirtualListComponent;
+        use bmux_tui::chrome::Border;
+        use bmux_tui::composition::Surface;
+        use bmux_tui::picture::cache::PictureCacheConfig;
+        use bmux_tui::terminal::Terminal;
+
+        let list = (0_u64..40).fold(VirtualList::new("cards"), |list, key| {
+            list.component(
+                key,
+                Surface::new(
+                    TextBlock::new(format!("card {key}\nits body")).id(format!("text/{key}")),
+                )
+                .id(format!("card/{key}"))
+                .border(Border::rounded()),
+            )
+        });
+        let area = Rect::new(0, 0, 20, 12);
+        let mut output = Vec::new();
+        let mut counters = None;
+        for cached in [false, true] {
+            let state = std::cell::RefCell::new(VirtualListState::new(0));
+            let mut terminal = Terminal::new(Vec::new(), area);
+            terminal.set_picture_cache(cached.then_some(PictureCacheConfig {
+                verify: false,
+                ..PictureCacheConfig::DEFAULT
+            }));
+            let mut written = Vec::new();
+            for frame in 0..24 {
+                // The list moves every other frame, so the list itself always repaints; the cards
+                // it shows again, at new rows, are drawn from their pictures.
+                if frame % 2 == 0 {
+                    state.borrow_mut().scroll_by(1, u64::from(area.height));
+                }
+                let component = VirtualListComponent::new("cards", &list, &state);
+                terminal
+                    .draw(|cx| cx.paint_component(&component, area))
+                    .expect("drawn");
+                written.push(std::mem::take(terminal.writer_mut()));
+            }
+            output.push(written);
+            counters = terminal.picture_cache_stats();
+        }
+        assert_eq!(output[0], output[1], "the cache changes no byte written");
+        let stats = counters.expect("a cache");
+        assert!(stats.hits >= 24, "{stats:?}");
+        assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
     }
 }
