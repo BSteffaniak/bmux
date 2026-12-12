@@ -404,11 +404,11 @@ impl Gallery {
                 interaction!(value);
                 value.set_selected(Some(selected));
                 let state = Cell::new(value);
-                let result = f(&SelectableListComponent::new(
-                    self.id.clone(),
-                    &items,
-                    &state,
-                ));
+                // The sample items never change: one revision for them all.
+                let result = f(
+                    &SelectableListComponent::new(self.id.clone(), &items, &state)
+                        .items_revision(0),
+                );
                 save_interaction!(state.get());
                 if commit {
                     let value = state.get();
@@ -470,12 +470,10 @@ impl Gallery {
                 interaction!(value);
                 value.set_selected(Some(selected));
                 let state = RefCell::new(value);
-                let result = f(&TableComponent::new(
-                    self.id.clone(),
-                    &columns,
-                    &rows,
-                    &state,
-                ));
+                // The sample rows never change: one revision for them all.
+                let result = f(
+                    &TableComponent::new(self.id.clone(), &columns, &rows, &state).rows_revision(0),
+                );
                 save_interaction!(state.borrow());
                 if commit {
                     self.state.lock().expect("gallery state poisoned")["selected"] =

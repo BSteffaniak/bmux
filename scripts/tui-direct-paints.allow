@@ -52,7 +52,7 @@ packages/tui-components/src/scroll_view.rs: .paint(local_rect(area, scrollbar_ar
 packages/tui-components/src/scroll_view.rs: .paint(local_rect(area, scrollbar_area), &scrollbar, cx);
 packages/tui-components/src/scroll_view.rs: .paint(track, &scrollbar, cx);
 packages/tui-components/src/scrollbar.rs: self.scrollbar.paint(area, &state, cx);
-packages/tui-components/src/select_dropdown.rs: SelectableList::new(&items).paint(
+packages/tui-components/src/select_dropdown.rs: .paint(
 packages/tui-components/src/select_dropdown.rs: self.select.paint(area, &state, self.fallback, cx);
 packages/tui-components/src/split_button.rs: self.menu().paint(list, &state.menu, background, cx);
 packages/tui-components/src/terminal_view.rs: TrackScrollbar::new().paint(track, extent, &self.state.scroll.get(), cx);

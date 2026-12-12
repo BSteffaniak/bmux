@@ -325,12 +325,14 @@ impl<'a> SelectDropdown<'a> {
         );
         if state.open {
             let items = self.list_items();
-            SelectableList::new(&items).paint(
-                self.list_area(area).intersection(area),
-                &state.list,
-                fallback,
-                cx,
-            );
+            SelectableList::new(&items)
+                .items_revision(self.items_revision())
+                .paint(
+                    self.list_area(area).intersection(area),
+                    &state.list,
+                    fallback,
+                    cx,
+                );
         }
     }
 
@@ -627,6 +629,18 @@ impl<'a> SelectDropdown<'a> {
                 background: None,
             })
             .collect()
+    }
+
+    /// The revision of the option rows: everything [`Self::list_items`] reads from the
+    /// options, so the open list's rows can be drawn from a picture while it holds.
+    fn items_revision(&self) -> u64 {
+        let mut revision = std::collections::hash_map::DefaultHasher::new();
+        for option in self.options {
+            option.id.hash(&mut revision);
+            option.label.hash(&mut revision);
+            option.disabled.hash(&mut revision);
+        }
+        revision.finish()
     }
 
     fn list_height(&self) -> u16 {
@@ -1626,5 +1640,61 @@ mod snapshot_event_tests {
         );
         assert_eq!(rebuilt.selected(), Some(0));
         assert!(!rebuilt.is_open());
+    }
+
+    /// The open list's rows declare the options' revision: drawn from a picture while the
+    /// options hold, and painted again when a label or a disabled flag changes.
+    #[test]
+    fn open_option_rows_follow_their_options_through_the_picture_cache() {
+        use bmux_tui::picture::cache::{PictureCacheConfig, PictureCacheStats};
+        use bmux_tui::terminal::Terminal;
+        use bmux_tui::text::Line;
+
+        fn frames(cached: bool) -> (Vec<Vec<u8>>, Option<PictureCacheStats>) {
+            let area = Rect::new(0, 0, 16, 6);
+            let mut terminal = Terminal::new(Vec::new(), area);
+            terminal.set_picture_cache(cached.then_some(PictureCacheConfig {
+                verify: false,
+                ..PictureCacheConfig::DEFAULT
+            }));
+            let mut state = SelectDropdownState::new(Some(0));
+            state.open = true;
+            let mut written = Vec::new();
+            for frame in 0..24 {
+                // Each set of options is held for six frames, long enough to be drawn.
+                let phase = frame / 6;
+                let options = [
+                    SelectOption::new("one", format!("One {}", phase % 2)),
+                    SelectOption {
+                        disabled: phase == 2,
+                        ..SelectOption::new("two", "Two")
+                    },
+                ];
+                let select = SelectDropdown::new(&options);
+                terminal
+                    .draw(|cx| {
+                        cx.write_line(
+                            bmux_tui::paint::LocalRect::new(0, 0, 16, 1),
+                            &Line::from(format!("tick {frame}")),
+                        );
+                        select.paint(
+                            Rect::new(0, 1, 16, 3),
+                            &state,
+                            bmux_tui::style::Style::new(),
+                            cx,
+                        );
+                    })
+                    .expect("drawn");
+                written.push(std::mem::take(terminal.writer_mut()));
+            }
+            (written, terminal.picture_cache_stats())
+        }
+
+        let (plain, _) = frames(false);
+        let (cached, stats) = frames(true);
+        assert_eq!(plain, cached, "the cache changes no byte written");
+        let stats = stats.expect("a cache");
+        assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
+        assert!(stats.hits > 0, "{stats:?}");
     }
 }
